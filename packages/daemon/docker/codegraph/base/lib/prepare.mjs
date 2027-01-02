@@ -237,6 +237,26 @@ async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
   }
 }
 
+// Whether the store's base may stand for entry of bucket (R14): the store's record of it, written when its download
+// passed the digest checks, names that bucket, the entry's object generations, raw size and raw SHA-256, and its
+// database still has that size. Else prepare downloads the entry and checks it again.
+function storedMatches(base, entry, bucket) {
+  const record = base.entry ?? {};
+  if (
+    base.bucket !== bucket ||
+    record.manifest?.objectGeneration !== entry.manifest?.objectGeneration ||
+    record.database?.objectGeneration !== entry.database?.objectGeneration ||
+    record.raw?.size !== entry.raw?.size ||
+    record.raw?.sha256 !== entry.raw?.sha256
+  )
+    return false;
+  try {
+    return fs.statSync(base.db).size === entry.raw.size;
+  } catch {
+    return false;
+  }
+}
+
 // The candidates newest first: the usable entries of the first bucket (regional first) that has any, with the bases
 // already in the store; those whose commit is an ancestor of HEAD before the others.
 async function candidates({ backend, order, repo, repositoryId, engineHash, repoDir, root }) {
@@ -274,8 +294,9 @@ async function candidates({ backend, order, repo, repositoryId, engineHash, repo
     )
       continue;
     const known = byGeneration.get(base.generation);
-    if (known) known.stored = base;
-    else
+    if (known) {
+      if (storedMatches(base, known.entry, known.bucket)) known.stored = base;
+    } else if (storedMatches(base, base.entry, base.bucket))
       byGeneration.set(base.generation, {
         entry: base.entry,
         bucket: base.bucket,
