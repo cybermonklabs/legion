@@ -100,7 +100,7 @@ function v1Form(route: string): V1Form {
     case "/agents/{session_id}/artifacts":
     case "/projects/{key}/artifacts": {
       const listed = documentsAtV1(template, query);
-      if (listed.suffix !== undefined)
+      if (listed.suffix !== undefined && !query.has("include_deleted"))
         return { routes: contents(`${v1At(template, params)}${listed.suffix}`) };
       const routes = [v1At(template, params, listed.query)];
       return include.has("text") || include.has("blocks")

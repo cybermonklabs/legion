@@ -7,8 +7,8 @@ import {
   type DispatchClient,
   type DocumentArtifact,
   type DocumentRead,
+  DocumentsMovedError,
   type IssuePart,
-  ProjectDocumentsMovedError,
 } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
 import { orLeftOut, type Reading } from "./as-of";
@@ -60,7 +60,7 @@ async function liveOrDeletedByReference(
     try {
       listed = await withDeleted();
     } catch (failed) {
-      throw deleted || failed instanceof ProjectDocumentsMovedError ? failed : error;
+      throw deleted || failed instanceof DocumentsMovedError ? failed : error;
     }
     let found: DocumentArtifact;
     try {
@@ -78,12 +78,23 @@ export function listWithDeleted(
   read: AsOfRead = {},
   reference?: string
 ): Promise<readonly DocumentArtifact[]> {
-  const withDeleted = { includeDeleted: true };
   return owner.kind === "project"
-    ? read.asOf === undefined
-      ? client.listProjectDocuments(owner.project, { ...withDeleted, reference })
-      : client.listProjectArtifacts(owner.project, true, read, withDeleted)
-    : client.listIssueArtifacts(owner.issue, read, withDeleted);
+    ? projectDocumentsNamed(client, owner.project, reference, read, true)
+    : client.listIssueArtifacts(owner.issue, read, { includeDeleted: true });
+}
+
+function projectDocumentsNamed(
+  client: DispatchClient,
+  project: string,
+  reference: string | undefined,
+  read: AsOfRead,
+  includeDeleted = false
+): Promise<readonly DocumentArtifact[]> {
+  return client.listProjectDocuments(
+    project,
+    { includeDeleted, ...(read.asOf === undefined ? { reference } : {}) },
+    read
+  );
 }
 
 interface FoundDocument {
@@ -239,10 +250,7 @@ export async function resolveArtifact<Part extends IssuePart = never>(
     ) {
       return resolvedDocument(owner, routed);
     }
-    const unlinked =
-      read.asOf === undefined
-        ? await client.listProjectDocuments(owner.project, { reference: artifactReference })
-        : await client.listProjectArtifacts(owner.project, true, read);
+    const unlinked = await projectDocumentsNamed(client, owner.project, artifactReference, read);
     const artifacts =
       routed === undefined
         ? unlinked

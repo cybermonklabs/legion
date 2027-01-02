@@ -595,14 +595,16 @@ describe("DispatchClient", () => {
   // If this test fails because it is brittle, delete it.
   test("maps project document and reference routes to authenticated API requests", async () => {
     const read = () => jsonResponse({ ok: true });
+    const runbook = () =>
+      jsonResponse({ items: [{ id: "artifact-1", slug: "runbook-md" }], total: 1 });
     const { fetchImpl, requests } = fakeFetch([
-      read(),
+      runbook(),
       jsonResponse(
         routeAnswer("POST /api/v2/projects/{key}/artifacts", {
           artifact: { project: "CORE", name: "runbook.md", slug: "runbook-md" },
         })
       ),
-      read(),
+      runbook(),
       read(),
       jsonResponse(
         routeAnswer(
@@ -636,7 +638,7 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    await client.listProjectArtifacts("CORE", true);
+    await client.listProjectDocuments("CORE");
     await client.projectArtifact("CORE", { name: "runbook.md", content: "# Runbook", actor });
     await client.getProjectArtifact("CORE", "runbook-md");
     await client.getArtifactAsks("artifact-1");
@@ -662,9 +664,9 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/projects/CORE/artifacts?unlinked=true",
+      "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0",
       "/api/v2/projects/CORE/artifacts",
-      "/api/v1/projects/CORE/artifacts/runbook-md",
+      "/api/v2/projects/CORE/artifacts?issue=none&slug=runbook-md&include_deleted=true",
       "/api/v1/artifacts/artifact-1/asks",
       "/api/v2/artifacts/artifact-1/asks",
       "/api/v1/artifacts/artifact-1/comments",

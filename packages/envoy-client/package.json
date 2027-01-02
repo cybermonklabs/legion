@@ -417,6 +417,10 @@
       "types": "./test/approval-readers.ts",
       "bun": "./test/approval-readers.ts"
     },
+    "./test/artifact-list": {
+      "types": "./test/artifact-list.ts",
+      "bun": "./test/artifact-list.ts"
+    },
     "./test/dispatch-cli-live": {
       "types": "./test/dispatch-cli-live.ts",
       "bun": "./test/dispatch-cli-live.ts"
