@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,12 +30,21 @@ type taskCheckState struct {
 	basisOwed          bool
 }
 
-// PublishedPullChecks records which published states belong to each pull.
+// PublishedPullChecks records the check scopes at one repository and revision.
 // The event cursor binds the projection to the containing check state set.
 type PublishedPullChecks struct {
-	EventSeq            int64            `json:"event_seq"`
-	VerificationVersion int              `json:"verification_version"`
-	Pulls               []PullCheckScope `json:"pulls"`
+	EventSeq            int64                `json:"event_seq"`
+	VerificationVersion int                  `json:"verification_version"`
+	Pulls               []PullCheckScope     `json:"pulls"`
+	RevisionChecks      []RevisionCheckScope `json:"revision_checks"`
+}
+
+// RevisionCheckScope records an ordinary check at the standalone revision.
+type RevisionCheckScope struct {
+	Check   string   `json:"check"`
+	State   string   `json:"state"`
+	Reason  string   `json:"reason"`
+	Results []string `json:"results"`
 }
 
 type PullCheckScope struct {
@@ -182,8 +192,6 @@ func (w *TaskWorkflow) taskPullChecks(set *TaskCheckSet, facts taskCheckState, p
 	return w.scopedPullChecks(set, facts, pull)
 }
 
-// A revision-only launch can name a pull through the work it was taken to
-// attest. Only its recorded inputs at that revision can supply pull authority.
 func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *report.Placement, head string, visit func(string, *TaskPull, int)) bool {
 	if head == "" {
 		return false
@@ -197,15 +205,15 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		visit(repo, pull, number)
 		return true
 	}
-	hasProducer, matched, known := false, false, true
+	hasProducer, hasUndelivered := false, false
+	var producers []*TaskAttempt
 	for _, edge := range a.Inputs {
 		if !edge.Attests {
 			continue
 		}
 		input := w.Attempt(edge.Attempt)
 		if input == nil {
-			known = false
-			continue
+			return false
 		}
 		pull := w.ReportedPull(input)
 		if !w.suppliesPullOutput(input, pull) {
@@ -213,24 +221,106 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		}
 		hasProducer = true
 		if input.Report == nil {
-			known = false
+			return false
+		}
+		hasUndelivered = hasUndelivered || !input.Delivered && input.Report.Commit != ""
+		if input.Report.Commit == head && ResultPullRequest(input) != nil {
+			producers = append(producers, input)
+		}
+	}
+	attested := len(producers)
+	if hasProducer {
+		if head != placement.Revision || !report.InputRevisionCovers(a.Inputs, repo, head, w.testingInputRevision) {
+			return false
+		}
+		for _, edge := range a.Inputs {
+			if edge.Attests {
+				continue
+			}
+			input := w.Attempt(edge.Attempt)
+			if input != nil && PlanTask(input.Definition).Joins() && input.Report != nil &&
+				input.Report.Commit == head && ResultPullRequest(input) != nil {
+				producers = append(producers, input)
+			}
+		}
+	}
+	matched, matchedAttested := false, false
+	for i, input := range producers {
+		if hasUndelivered && input.Delivered {
 			continue
 		}
-		if input.Report.Commit != head {
-			continue
-		}
+		pull := w.ReportedPull(input)
 		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
-			known = false
-			continue
+			if i >= attested && matchedAttested {
+				continue
+			}
+			return false
 		}
 		matched = true
+		matchedAttested = matchedAttested || i < attested
 		visit(w.pullCheckRepository(pull), pull, pull.Number)
 	}
-	if !hasProducer && known {
+	if !matched {
 		visit(repo, nil, 0)
-		return true
 	}
-	return matched && known
+	return true
+}
+
+func (w *TaskWorkflow) testingInputRevision(id string) (report.InputRevision, bool) {
+	input := w.Attempt(id)
+	if input == nil {
+		return report.InputRevision{}, false
+	}
+	var defaultRepository string
+	if w.Repository != nil {
+		defaultRepository = *w.Repository
+	}
+	source := report.InputRevision{Inputs: input.Inputs, Delivered: input.Delivered}
+	if input.Report == nil {
+		source.Repository = report.ReportingInputRepository(nil, input.Definition.Repository, defaultRepository, nil)
+		return source, false
+	}
+	var placement *report.Placement
+	for _, launch := range input.Launches {
+		if uint64(launch.Number) == input.Report.Launch {
+			placement = launch.Placement
+			break
+		}
+	}
+	source.Head = input.Report.Commit
+	source.Repository = report.ReportingInputRepository(placement, input.Definition.Repository, defaultRepository, input.Report.PullRequest)
+	return source, true
+}
+
+// StandaloneTestingBasis identifies a confirmed revision whose checks have no pull scope.
+func (w *TaskWorkflow) StandaloneTestingBasis(a *TaskAttempt, placement *report.Placement) bool {
+	if !PlanTask(a.Definition).Testing() || placement.Repository == "" || placement.PullRequest != 0 ||
+		!commitid.Valid(placement.Revision) || commitid.Zero(placement.Revision) {
+		return false
+	}
+	standalone := false
+	bound := w.visitTestingCheckTargets(a, placement, placement.Revision, func(_ string, _ *TaskPull, number int) {
+		standalone = number == 0
+	})
+	return bound && standalone
+}
+
+// StandaloneTestingPlacements returns the bound check bases of selected testing attempts.
+func (w *TaskWorkflow) StandaloneTestingPlacements() []report.Placement {
+	var placements []report.Placement
+	for i := range w.Tasks {
+		a := w.TaskResultAttempt(&w.Tasks[i])
+		if a == nil || w.RevokedByFold(a) {
+			continue
+		}
+		launch := a.LatestLaunch()
+		if launch == nil || launch.Placement == nil || launch.Session == "" || launch.Retired ||
+			!w.StandaloneTestingBasis(a, launch.Placement) {
+			continue
+		}
+		placements = append(placements, *launch.Placement)
+	}
+	return placements
 }
 
 // TestingDecision judges a tester's launch from the checks published at its tested head. An
@@ -264,7 +354,19 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
 			return
 		}
 		var ids []string
-		if number > 0 {
+		if number == 0 {
+			scope := facts.pullChecks
+			if head != placement.Revision || scope == nil || scope.RevisionChecks == nil ||
+				facts.checkArtifact != w.verificationArtifact || scope.VerificationVersion != w.verificationVersion {
+				scopeKnown, unownedOpen = false, true
+				return
+			}
+			checks := make([]TaskCheck, 0, len(scope.RevisionChecks))
+			for _, check := range scope.RevisionChecks {
+				checks = append(checks, TaskCheck{ID: check.Check, State: check.State, Reason: check.Reason, Cursor: scope.EventSeq})
+			}
+			set = &TaskCheckSet{Checks: checks}
+		} else {
 			var known bool
 			ids, known = w.taskPullChecks(set, facts, pull, number)
 			if !known {

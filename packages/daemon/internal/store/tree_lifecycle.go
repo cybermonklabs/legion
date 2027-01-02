@@ -326,7 +326,7 @@ func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error
 }
 
 // PutTaskClaimsIntoTheirIssuesTree moves the claims that an earlier release stored under a child's own key as
-// their tree when a task started them. The change of the column alone leaves a turn in progress as it is. A
+// their tree when a task started them. The move leaves a turn in progress as it is. A
 // claim of a tree that is still live under that key stays there, since that tree's own stops end it.
 //
 // This move, the issue's own key in GrantClaim and the correction of a Sandbox's label in ensureSandbox and
@@ -346,7 +346,7 @@ func (s *Store) PutTaskClaimsIntoTheirIssuesTree(ctx context.Context, project st
 	return nil
 }
 
-const taskClaimsJoinTheirIssuesTree = `update claims c set tree = i.tree, tree_epoch = 0
+const taskClaimsJoinTheirIssuesTree = `update claims c set tree = i.tree, tree_epoch = 0, tree_left = false, operator_tree = false
 	from issues i
 	where c.project = lower($1) and i.key = c.issue and c.tree = c.issue and i.tree <> c.issue
 		and exists (select 1 from task_agent_launches l where l.claim_token = c.token)

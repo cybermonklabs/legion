@@ -1,0 +1,35 @@
+kind: Changed
+body: |-
+  A join of a keyword index's segments may take 15 minutes, up from 4, and gives way to an index
+  build. While `pg_textsearch` joins segments in a step of the job `search index compaction`,
+  every concurrent index build in the database waits for that step: a release's own builds of
+  small tables for seconds, the job for owed indexes without a limit, a build of a meaning graph
+  for up to 24 hours, and the others for 5 minutes. The step's process now looks every 2 seconds,
+  and cancels the step at the limit or as soon as a session waits for it. The build then also
+  waits until the step has given back the pages it wrote, which took 107 s after 625 s of work.
+  Such a step logs `dispatch: a step that joins segments of a search index was cancelled` and
+  starts from the beginning at a later poll. It does not count towards the two cut-offs in a row
+  after which the index is left alone for an hour.
+  A process that stops no longer ends its step: PostgreSQL goes on with it, the join stands once
+  it is published, and no other process begins a step meanwhile. Every `worker` process looks at
+  each of its polls for a build that waits for such a step, cancels it then, and says so in
+  `dispatch: cancelled another process's step that joins segments of a search index`. With no
+  `worker` process running, no such look happens. No process cancels a step that is older than 16
+  minutes: that one ends by itself or at its `statement_timeout`, after 20 minutes, and then
+  cleans up. A step that still runs after 30 minutes hangs: each `worker` process then logs
+  one warning, `dispatch: a step that joins segments of a search index still runs long after its
+  time limit`, which says how to end it.
+  More large joins now succeed. With `DISPATCH_SEARCH_INDEX_JOINS=writes`, the default, searches are
+  slow after one, or by keyword only, for up to about two and a half minutes (on a full copy of
+  production's data), while a later step gives the join's old pages back. That is no reason to roll
+  back by itself. The search worker's own write of an item can be cut off meanwhile; it is tried again
+  with fewer rows, and no text is lost. With `writes` a write-out can still join segments itself, and
+  that join keeps its limit of 4 minutes.
+  An operator ends a step with the new command `envoy-dispatch end-search-index-step`, and no longer
+  with `pg_cancel_backend`: a process can cancel the same step again while it gives its pages back,
+  and that loses the rest of them until a `REINDEX`. The new lease is `search-index-compaction-end`.
+  The repair of meaning vectors after an owner's move no longer waits while a step joins segments.
+  No setting changes.
+time: 2026-12-30T07:40:00Z
+custom:
+  Issue: INFRA-7170
