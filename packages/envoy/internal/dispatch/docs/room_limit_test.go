@@ -67,7 +67,7 @@ func loadedCharge(t *testing.T, service *Service, id string) int64 {
 		t.Fatalf("decode the guarded part of document %s: %v", id, err)
 	}
 	stored := storedLogOf(t, service, id)
-	return openCharge(live, int64(len(loaded.Update)+len(loaded.guarded.update)), stored) + blocksCharge(live)
+	return openCharge(live, int64(len(loaded.Update)+loaded.guarded.size()), stored) + blocksCharge(live)
 }
 
 func blocksCharge(live *crdt.Doc) (charge int64) {

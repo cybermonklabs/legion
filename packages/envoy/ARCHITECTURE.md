@@ -1338,6 +1338,7 @@ The six share one module, which pins their dependency versions, and one image; t
   An open document that holds an update which waits for a missing one is copied under the lock, because only the document itself can take the missing one.
   Where the stored history of a closed document holds such an update, or too many items for an edit to own, the edit folds that history before its lock (`foldedDocument`).
   No copy holds a page's update that waits for a missing one, because the store keeps it apart as a guarded range (`doc_guarded_ranges`), and a newer row brings it once the missing one is stored.
+  A load restores such parts in the order of their rows, one after the other, and joins only neighbours that have at most 1 MiB together (`joinSmallUpdates`).
   So such an update makes an edit load again under its lock only where it was stored after the edit's load.
   A copy whose room keeps no rendering under the served block schema is rendered before the lock too.
   An opening that runs again keeps what the edit prepared, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.

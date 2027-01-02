@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch restores the edits of a document that wait for an earlier one in the order in which they were stored, one after the other.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-7364
