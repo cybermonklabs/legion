@@ -228,7 +228,7 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
 	}
 	for _, slot := range workflow.Tasks {
 		task, dropping := removed[slot.Key]
-		if !dropping || slot.Cancelled {
+		if !dropping || slot.Cancelled || reasons[task.ID] == "" {
 			continue
 		}
 		id := task.ID
