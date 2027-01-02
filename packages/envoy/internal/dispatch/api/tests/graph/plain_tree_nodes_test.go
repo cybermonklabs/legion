@@ -520,3 +520,45 @@ func TestThePlainTreeBranchReadStopsWhereTheIssueReadStops(t *testing.T) {
 		t.Errorf("alice's branch read of the requirement lists %v, want its check", got)
 	}
 }
+
+// TestThePlainTreeReadsARequirementWhereItWasMovedWithItsRank: a requirement moved after another
+// under its comment has the rank the conversation read gives it, and a requirement moved to another
+// comment stands under that comment alone, in the issue's read and in a branch read of each
+// comment. Production change that fails it: a plain read that keeps a node under the place a move
+// retracted, or drops its rank.
+func TestThePlainTreeReadsARequirementWhereItWasMovedWithItsRank(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	first := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	second := rig.comment("alice", map[string]any{"body": "Readers rely on the order."})
+	ranked, moved := rig.requirement("alice", first), rig.requirement("alice", first)
+	rig.write("alice moves a requirement after the other", "alice", map[string]any{"op": "move", "node": ranked.Address, "under": first, "after": moved.Address})
+	rig.write("alice moves the other requirement to the second comment", "alice", map[string]any{"op": "move", "node": moved.Address, "under": second})
+	one, two := addressedNode(first).ID, addressedNode(second).ID
+	want := []string{
+		fmt.Sprintf("requirement %s settled under comment %s", addressedNode(ranked.Address).ID, one),
+		fmt.Sprintf("requirement %s settled under comment %s", addressedNode(moved.Address).ID, two),
+	}
+	slices.Sort(want)
+	read, _ := plainTreeOf(t, rig.handler, rig.issue, nil, "alice")
+	if got := specRowsOf(read.Nodes); !slices.Equal(got, want) {
+		t.Errorf("the issue's read lists\n  %v\nwant\n  %v", got, want)
+	}
+	for _, post := range []string{one, two} {
+		if node, _ := treeNodeOf(read.Nodes, graphstore.KindComment, post); node.ChildCount != 1 {
+			t.Errorf("the issue's read counts %d children of comment %s, want one requirement", node.ChildCount, post)
+		}
+		branch, _ := plainTreeOf(t, rig.handler, rig.issue, url.Values{"branch": {post}}, "alice")
+		if got := specRowsOf(branch.Nodes); len(got) != 1 || !slices.Contains(want, got[0]) {
+			t.Errorf("the branch read of comment %s lists %v, want the one requirement under it", post, got)
+		}
+	}
+	node, _ := treeNodeOf(read.Nodes, graphstore.KindRequirement, addressedNode(ranked.Address).ID)
+	held, _ := treeNodeOf(conversationOf(t, rig.handler, rig.issue, "alice"), graphstore.KindRequirement, addressedNode(ranked.Address).ID)
+	if node.Rank == nil || *node.Rank == "" {
+		t.Errorf("the issue's read gives the moved requirement no rank")
+	}
+	if got, wanted := specFieldsOf(t, node), specFieldsOf(t, held); got != wanted {
+		t.Errorf("the issue's read gives the moved requirement\n  %s\nand the conversation read\n  %s", got, wanted)
+	}
+}
