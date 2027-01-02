@@ -789,6 +789,13 @@ function sessionOf(work: Workflow, agent: string): string | null {
   return (named.findLast((launch) => !launch.ended_at) ?? named.at(-1))?.session ?? null;
 }
 
+// The plan can have an agent of the same role whose task is over, so an agent with an open launch comes first.
+function sessionToTell(work: Workflow, agents: string[]): string | null {
+  const launches = work.attempts
+    .flatMap((attempt) => attempt.launches)
+    .filter((launch) => agents.includes(launch.agent_key ?? "") && launch.session);
+  return (launches.findLast((launch) => !launch.ended_at) ?? launches.at(-1))?.session ?? null;
+}
 function sessionsOf(work: Workflow, agents: string[]): { all: string[]; runs: boolean } {
   const launches = work.attempts
     .flatMap((attempt) => attempt.launches)
@@ -986,7 +993,8 @@ function programsIn(processes: Process[]) {
     return {
       role: known.role,
       agent,
-      program: claude
+      // A command of an agent that was killed can run on, and it has the settings of the agent.
+      program: program.some((each) => each.claude && each.name === "claude")
         ? "claude-code"
         : omp.length > 0
           ? "omp"
@@ -1479,7 +1487,7 @@ type Entry = {
   timestamp?: string;
   isSidechain?: boolean;
   message?: { content?: string | Part[] };
-  attachment?: { prompt?: string | Part[] };
+  attachment?: { prompt?: string | Part[]; type?: string; plugin?: string; content?: unknown };
 };
 function entryOf(line: string): Entry | undefined {
   try {
@@ -1487,6 +1495,13 @@ function entryOf(line: string): Entry | undefined {
   } catch {
     return undefined;
   }
+}
+
+// Claude Code keeps a message of Envoy that came in the middle of a turn as a note of the plugin.
+function notesOf({ attachment }: Entry): Part[] {
+  const { type, plugin, content } = attachment ?? {};
+  if (type !== "plugin_note" || plugin !== "claude-envoy" || !Array.isArray(content)) return [];
+  return content.map((text) => ({ text: String(text) }));
 }
 
 type Line = {
@@ -1504,7 +1519,7 @@ function conversationIn(files: [string, string][]): Line[] {
     if (!entry?.uuid || known.has(entry.uuid) || entry.isSidechain) continue;
     known.add(entry.uuid);
     const at = entry.timestamp ? Date.parse(entry.timestamp) / 1000 : null;
-    const content = entry.message?.content ?? entry.attachment?.prompt ?? [];
+    const content = entry.message?.content ?? entry.attachment?.prompt ?? notesOf(entry);
     for (const part of typeof content === "string" ? [{ text: content }] : (content as Part[])) {
       if (part.type === "tool_use") {
         const id = part.id ?? "";
@@ -1968,10 +1983,7 @@ async function holderOf(issue: string, role: string): Promise<string | undefined
 
 async function say(issue: string, text: string, role: string) {
   const work = await workOf(issue);
-  const to =
-    agentsIn(work, role)
-      .map((agent) => sessionOf(work, agent))
-      .findLast((session) => session !== null) ?? (await holderOf(issue, role));
+  const to = sessionToTell(work, agentsIn(work, role)) ?? (await holderOf(issue, role));
   if (!to || text === "") throw new Error(`there is no session of the ${role}, or no text for it`);
   await dispatch("comment", "--issue", issue, "--body", text, "--mention", `session:${to}`);
 }
@@ -3361,6 +3373,27 @@ async function selfTest() {
   );
   const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
   same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
+  const ofClaude = (pid: number, name: string): Process => ({
+    ...{ pid, parent: 1, name, word: "", hidden: false },
+    ...{ role: "implementer", generation: 1, agent: "a", claude: true },
+  });
+  same(
+    "the program of an agent of Claude Code, and what is left when it was killed",
+    [
+      [ofClaude(7, "bash"), ofClaude(8, "claude")],
+      [ofClaude(7, "agent-secrets"), ofClaude(8, "dispatch")],
+    ].map((processes) => programsIn(processes).map(({ program }) => program)),
+    [["claude-code"], ["agent-secrets, dispatch"]]
+  );
+  const opened = { agent_key: "a", session: "s1" };
+  const over = { agent_key: "b", session: "s2", ended_at: "x" };
+  same(
+    "the session that a message goes to",
+    [launched(opened, over), launched({ ...opened, ended_at: "x" }, over), launched()].map((work) =>
+      sessionToTell(work, ["a", "b"])
+    ),
+    ["s1", "s2", null]
+  );
   const claimOf = (slot: string, role: string, session?: string) =>
     ({ token: `legion-p-x-1-${slot}`, role, session }) as Claim;
   same(
@@ -3405,6 +3438,21 @@ async function selfTest() {
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, `${session}.jsonl`), "");
   }
+  const notes = [
+    { type: "plugin_note", plugin: "claude-envoy", content: ["stop"] },
+    { type: "plugin_note", plugin: "claude-envoy", content: [], heldContent: ["later"] },
+    { type: "plugin_note", plugin: "other", content: ["no"] },
+    { type: "other", plugin: "claude-envoy", content: ["no"] },
+  ].map((attachment, index) =>
+    JSON.stringify({ type: "attachment", uuid: `n${index}`, attachment })
+  );
+  same(
+    "the messages that Claude Code got in the middle of a turn",
+    conversationIn([["./one/claude/projects/p/1.jsonl", notes.join("\n")]]).map(
+      ({ kind, text }) => `${kind} ${text}`
+    ),
+    ["message stop"]
+  );
   const proc = join(volume, "proc");
   const stat = (ticks: number) => `7 (a b) c) S ${"0 ".repeat(18)}${ticks} 0`;
   for (const [path, text] of [
