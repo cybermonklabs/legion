@@ -125,6 +125,7 @@ const (
 	tablePrewarmSessionsEnv   = "DISPATCH_MEANING_PREWARM_SESSIONS"
 	tableVectorArmsEnv        = "DISPATCH_MEANING_VECTOR_ARMS"
 	tableVersionPassEnv       = "DISPATCH_VERSION_PASS"
+	tableSearchPagesWarmEnv   = "DISPATCH_SEARCH_PAGES_WARM_BYTES"
 )
 
 var tableProductionEnv = []string{tableGraphBuildCPUsEnv, tableGraphBuildMemoryEnv,

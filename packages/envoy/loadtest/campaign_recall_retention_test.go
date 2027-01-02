@@ -754,6 +754,23 @@ func TestARunsLifeHoldsTheWaitForTheReadOfSearchItems(t *testing.T) {
 	}
 }
 
+func TestACampaignPlansTheReadOfSearchItemsWhereItsLoadsWaitForIt(t *testing.T) {
+	table := testShapeTable()
+	testTableShapeAt(table, 0)["search_pages_warm_bytes"] = 69793218560
+	c, tools := testStoreCampaign(t, table), &recallPlanTools{}
+	c.tools = tools
+	plan := func() {
+		_, _ = c.plan(t.Context(), filepath.Join(t.TempDir(), "plan.json"), testCampaignSnapshot, testCampaignSnapshot.Add(time.Hour),
+			[]campaignPlannedRun{{Shape: "prod-32", Kind: shapeKindFirst}, {Shape: "large-48", Kind: shapeKindFirst}}, false, func(string) string { return "" }, nil)
+	}
+	plan()
+	c.st.Config.ReplayArgs = append(c.st.Config.ReplayArgs, "--expect-search-read", "dispatch: read the pages")
+	plan()
+	if len(tools.plans) != 2 || slices.Contains(tools.plans[0], "-search-read-bytes") || !slices.Equal(checkArgs(tools.plans[1], "-search-read-bytes"), []string{"prod-32=69793218560"}) {
+		t.Errorf("campaign-plan was given %q, want prod-32's bytes alone, and only once the loads wait for the read", tools.plans)
+	}
+}
+
 func recallStoppedAtItsLimit(f *recallRetentionFixture, below bool) {
 	limit := "LIMIT|seconds|60|elapsed|75|stop_seconds|60|stop_elapsed|15|stopped|1|units|3"
 	f.files["outcome/stdout"] = []byte(recallRetentionStdout + "\nU|issue|none|every|1.0|0.5|0.0\n")

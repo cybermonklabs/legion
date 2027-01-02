@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -15,7 +14,9 @@ func TestShapesReportPostsEachRunsTablesBeforeTheLoadAndMovesNoVerdict(t *testin
 		"search_items_unwritten":   map[string]any{"table": true, "most": 500, "first_rows": 31, "rows": 31, "reached_at": "2027-01-06T12:30:00Z"},
 		"document_scope_questions": map[string]any{"table": true, "documents": 900, "with_row": 900},
 		"search_read":              map[string]any{"expected": true, "left_out": "long texts: 16384 of 24576 bytes, no room in memory"}}}
+	filled.env = map[string]string{tableSearchPagesWarmEnv: "69793218560"}
 	partly.files = map[string]any{"start-tables.json": map[string]any{"at": "2027-01-06T12:30:00Z",
+		"search_read":              map[string]any{"expected": true, "left_out": "index by words: 8192 of 16384 bytes, no room in memory"},
 		"search_items_unwritten":   map[string]any{"table": true, "not_waited": "the base's build clears no such table", "rows": 640},
 		"document_scope_questions": map[string]any{"table": true, "documents": 900, "with_row": 899}}}
 	older.files = map[string]any{"start-tables.json": map[string]any{"at": "2027-01-06T12:30:00Z",
@@ -44,11 +45,13 @@ func TestShapesReportPostsEachRunsTablesBeforeTheLoadAndMovesNoVerdict(t *testin
 				rows = append(rows, line)
 			}
 		}
-		leftOut := slices.ContainsFunc(rows, func(row string) bool {
-			return strings.Contains(row, "| family.search.read.p95 |") && strings.Contains(row, run.Instance.Tier+" left out long texts: 16384 of 24576 bytes, no room in memory")
-		})
-		if leftOut != (name == "a") {
-			t.Errorf("%s says beside run %s's search times that its machine had no room for search_items: %t\n%s", shapesReportMarkdownFile, name, leftOut, strings.Join(rows, "\n"))
+		const slower = "The table or its index by words was not whole in memory"
+		said := map[string]string{"a": run.Instance.Tier + ", at most 69793218560 bytes, left out long texts: 16384 of 24576 bytes, no room in memory",
+			"b": run.Instance.Tier + " left out index by words: 8192 of 16384 bytes, no room in memory. " + slower}[name]
+		for _, row := range rows {
+			if strings.Contains(row, "| family.search.read.p95 |") && (!strings.Contains(row, said) || strings.Contains(row, "into the memory of") != (said != "") || strings.Contains(row, slower) != (name == "b")) {
+				t.Errorf("%s says beside run %s's search times %s, want %q of what its machine holds of search_items", shapesReportMarkdownFile, name, row, said)
+			}
 		}
 		for _, want := range wants {
 			if !strings.Contains(strings.Join(rows, "\n"), want) {
