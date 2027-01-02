@@ -336,17 +336,31 @@ func (f *fixEnd) takeMerger(task, head string, pull int) attestationTask {
 	return f.take(id, claim.RoleMerger, head, pull)
 }
 
+// launches counts the launches Dispatch records across the attempts of task.
+func (f *fixEnd) launches(task string) int {
+	f.t.Helper()
+	n := 0
+	for _, a := range f.view().Attempts {
+		if a.Definition.ID == task {
+			n += len(a.Launches)
+		}
+	}
+	return n
+}
+
 // mergedFacts is the report of a merger that merged pull at head as merge.
 func mergedFacts(summary, head string, pull int, merge string) report.Facts {
 	return report.Facts{Summary: summary, Commit: head,
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull, MergeCommit: merge}}
 }
 
-// requireUnfinished fails when the merge of task went ahead, the issue closed, or the work was delivered.
+// requireUnfinished fails when the merge of task went ahead, the issue closed, the work was delivered, or a merger
+// started during the hold.
 func (f *fixEnd) requireUnfinished(stage, task string, hold time.Duration) {
 	f.t.Helper()
 	var merger dispatch.WorkflowTaskSlot
 	var view dispatch.WorkflowSnapshot
+	starts := taskRoleRuntimeStarts(f.r, claim.RoleMerger)
 	if testwait.Holds(hold, testwait.Poll, func() bool {
 		view = f.view()
 		id := f.mergerID(view, task)
@@ -357,10 +371,10 @@ func (f *fixEnd) requireUnfinished(stage, task string, hold time.Duration) {
 		work := typedPlanSlot(f.t, view, task)
 		delivered := work.Attempt != "" && attestationAttempt(f.t, view, work.Attempt).Delivered
 		return !view.Open || view.Status == "done" || delivered || at >= 0 && (merger.Ready || merger.LaunchReady || merger.Attempt != "") ||
-			taskRoleRuntimeStarts(f.r, claim.RoleMerger) != 0
+			taskRoleRuntimeStarts(f.r, claim.RoleMerger) != starts
 	}) {
-		f.t.Fatalf("%s: the work of %s went on to its merge: issue open %t status %s, merger %+v, merger starts %d",
-			stage, task, view.Open, view.Status, merger, taskRoleRuntimeStarts(f.r, claim.RoleMerger))
+		f.t.Fatalf("%s: the work of %s went on to its merge: issue open %t status %s, merger %+v, merger starts %d (were %d)",
+			stage, task, view.Open, view.Status, merger, taskRoleRuntimeStarts(f.r, claim.RoleMerger), starts)
 	}
 }
 
@@ -717,7 +731,7 @@ func (f *fixEnd) testedWorkThenFailure() fixEndTestedWork {
 	w.head = f.r.repo.Commit(t, w.branch, map[string]string{"change.txt": "the change\n"}, "Implement the change")
 	_, w.pull = attestationPull(f.r, w.branch, w.head, f.base)
 	w.original = f.report(w.work, pullFacts("Implemented the change.", w.head, w.pull))
-	w.launches = launchesOfToken(f.r.rt, w.work.worker.token)
+	w.launches = f.launches("work")
 
 	f.ci(w.head, w.branch, "")
 	w.test = f.take("test", claim.RoleTester, w.head, 0, w.pull)
@@ -743,8 +757,8 @@ func (f *fixEnd) testedWorkThenFailure() fixEndTestedWork {
 			t.Errorf("the fix's brief lacks %q:\n%s", evidence, w.fix.message)
 		}
 	}
-	if got := launchesOfToken(f.r.rt, w.work.worker.token) - w.launches; got != 1 {
-		t.Fatalf("the failed build started %d implementer processes, want one fix", got)
+	if got := f.launches("work") - w.launches; got != 1 {
+		t.Fatalf("the failed build started %d launches of the work, want one fix", got)
 	}
 	f.requireUnfinished("the required build failed", "work", time.Second)
 	return w
@@ -756,7 +770,7 @@ func fixEndPendingThenFailed(t *testing.T) {
 	})
 	w := f.testedWorkThenFailure()
 	unchanged := f.report(w.fix, pullFacts("Read the failed build and left the change as it was.", w.head, w.pull))
-	fixRuns := launchesOfToken(f.r.rt, w.work.worker.token)
+	fixRuns := f.launches("work")
 
 	var notice []fixEndDelivery
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch's notice of the unchanged fix to the architect", func() bool {
@@ -771,12 +785,12 @@ func fixEndPendingThenFailed(t *testing.T) {
 	again := f.ci(w.head, w.branch, "failure")
 	if testwait.Holds(5*time.Second, testwait.Poll, func() bool {
 		view := f.view()
-		return launchesOfToken(f.r.rt, w.work.worker.token) != fixRuns || len(view.CIFailures) != 1 || len(f.returns(view, w.fix.start.Run)) != 0 ||
+		return f.launches("work") != fixRuns || len(view.CIFailures) != 1 || len(f.returns(view, w.fix.start.Run)) != 0 ||
 			typedPlanSlot(t, view, "work").Attempt != w.fix.start.Run
 	}) {
 		view := f.view()
-		t.Fatalf("the repeated build failure at %s started another fix: implementer launches %d, then %d; failures %+v; returns of the fix %+v",
-			w.head, fixRuns, launchesOfToken(f.r.rt, w.work.worker.token), view.CIFailures, f.returns(view, w.fix.start.Run))
+		t.Fatalf("the repeated build failure at %s started another fix: launches of the work %d, then %d; failures %+v; returns of the fix %+v",
+			w.head, fixRuns, f.launches("work"), view.CIFailures, f.returns(view, w.fix.start.Run))
 	}
 	if got := f.architectComments(w.head, fixEndCheck); len(got) != 1 || strings.Contains(got[0].body, again) {
 		t.Fatalf("after the repeated failure the architect has %+v, want only the one notice", got)
@@ -910,6 +924,17 @@ func fixEndContainingTester(t *testing.T) {
 		t.Fatalf("the containing tester does not attest P's exact attempt %s: %+v", pOriginal.Run, got)
 	}
 
+	// A failure at P's former head is obsolete once the edit moved the pull: it wakes no one and returns nothing.
+	f.ciFormer(headP, branch, "failure")
+	if testwait.Holds(3*time.Second, testwait.Poll, func() bool {
+		view := f.view()
+		return len(f.notices()) != 0 || typedPlanSlot(t, view, "p").Attempt != pOriginal.Run ||
+			len(view.CIFailures) != 0 || len(f.returns(view, pOriginal.Run)) != 0
+	}) {
+		t.Fatalf("the obsolete failure at %s woke the tester or returned P: notices %+v, P %s, returns %+v",
+			headP, f.notices(), typedPlanSlot(t, f.view(), "p").Attempt, f.returns(f.view(), pOriginal.Run))
+	}
+
 	// The required build fails at the tester's edited head. Dispatch tells the assigned tester alone; no fix starts.
 	f.ci(headEdit, branch, "failure")
 	f.requireNotice("the current failure at the containing tester's head", tester.worker.token, pull, headEdit)
@@ -920,17 +945,6 @@ func fixEndContainingTester(t *testing.T) {
 		taskRoleRuntimeStarts(f.r, claim.RoleImplementer) != pStarts || taskRoleRuntimeStarts(f.r, claim.RoleMerger) != 0 {
 		t.Fatalf("the current failure started a fix or returned P: failures %+v, P %s, implementer starts %d (was %d), merger starts %d",
 			view.CIFailures, typedPlanSlot(t, view, "p").Attempt, taskRoleRuntimeStarts(f.r, claim.RoleImplementer), pStarts, taskRoleRuntimeStarts(f.r, claim.RoleMerger))
-	}
-
-	// An obsolete failure at P's former head wakes no one and returns nothing.
-	f.ciFormer(headP, branch, "failure")
-	if testwait.Holds(3*time.Second, testwait.Poll, func() bool {
-		view := f.view()
-		return len(f.notices()) != 1 || typedPlanSlot(t, view, "p").Attempt != pOriginal.Run ||
-			len(view.CIFailures) != 0 || len(f.returns(view, pOriginal.Run)) != 0
-	}) {
-		t.Fatalf("the obsolete failure at %s woke the tester or returned P: notices %+v, P %s, returns %+v",
-			headP, f.notices(), typedPlanSlot(t, f.view(), "p").Attempt, f.returns(f.view(), pOriginal.Run))
 	}
 
 	// Only the tester's report naming P returns P, and it returns once. The tester records its check failing at the
