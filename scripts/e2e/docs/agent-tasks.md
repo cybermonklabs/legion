@@ -3,9 +3,9 @@
 The script shows on staging that a message and a task reach a real agent once, also when the agent program, its launcher, Dispatch or the daemon is away.
 It judges what Dispatch, the pod, Envoy's requests and the implementer's own conversation say, and never what an agent answers in words.
 
-Call it as `scripts/e2e/agent-tasks.sh --program omp|claude-code --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
-It can read only the conversations of Oh My Pi (`omp`) and Claude Code (`claude-code`), so a run with any other program exits 2.
-Each judge gets a conversation in one form for both programs:
+Call it as `scripts/e2e/agent-tasks.sh --program omp|claude-code|codex --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
+It can read only the conversations of Oh My Pi (`omp`), Claude Code (`claude-code`) and Codex (`codex`), so a run with any other program exits 2.
+Each judge gets a conversation in one form for each program:
 
 - A command that Oh My Pi moved to the background has the output that came later.
 

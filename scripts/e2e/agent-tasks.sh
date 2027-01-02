@@ -8,7 +8,7 @@
 # next-task, another-agent, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle or
 # idle-dropped; the guide scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of the
 # project, and pause and pause-kept pause the project, so each of them must be the only run there. Only the
-# conversations of Oh My Pi and of Claude Code can be read.
+# conversations of Oh My Pi, Claude Code and Codex can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -802,7 +802,10 @@ case $case in
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-case $program in omp | claude-code) ;; *) unknown "only the conversations of omp and claude-code can be read, not those of $program" ;; esac
+case $program in
+  claude-code | omp | codex) ;;
+  *) unknown "only the conversations of claude-code, omp and codex can be read, not those of $program" ;;
+esac
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 self_test >/dev/null || unknown "the judges do not see their own faults"
 
