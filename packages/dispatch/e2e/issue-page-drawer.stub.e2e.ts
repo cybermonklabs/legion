@@ -316,6 +316,23 @@ drawerTest(`the focus on the way back across 1280 px: ${ROWS.stored}`, async ({ 
   await onTheNewPage(page);
   await arrive(page, `/issues/${scene.issue}`, 1279);
   await openByControl(page);
+  const thrown: string[] = [];
+  page.on("pageerror", (error) => thrown.push(error.message));
+  await property(page, "Due date")
+    .getByRole("button", { name: new RegExp(`Due date of ${scene.issue}$`) })
+    .click();
+  const due = property(page, "Due date").getByLabel(`Due date of ${scene.issue}`, { exact: true });
+  await expect(due, "the Due date value opened no date editor").toBeFocused();
+  for (const width of [1280, 1279]) {
+    await resizeTo(page, viewportAt(width));
+    await expect(drawer(page), `at ${width} px Details did not stay open`).toBeVisible();
+    await expect(due, `at ${width} px the date editor closed as Details moved`).toBeVisible();
+    await expect(
+      due,
+      `at ${width} px the date editor lost the focus as Details moved`
+    ).toBeFocused();
+  }
+  expect(thrown, "moving Details with the date editor open threw").toEqual([]);
   await detailsClose(page).focus();
   await resizeTo(page, viewportAt(1280));
   await expect(drawer(page), "at 1280 px the drawer did not stay open").toBeVisible();

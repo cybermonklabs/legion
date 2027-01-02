@@ -263,15 +263,20 @@ function DetailsDrawer({
   useLayoutEffect(() => {
     const place = dock ?? home.current;
     if (place === null || holder.parentElement === place) return;
+    if (holder.isConnected && place.isConnected && typeof place.moveBefore === "function") {
+      place.moveBefore(holder, null);
+      return;
+    }
     const focused = document.activeElement;
     const kept = focused instanceof HTMLElement && holder.contains(focused) ? focused : null;
     const field =
       kept instanceof HTMLTextAreaElement || kept instanceof HTMLInputElement ? kept : null;
-    const selection = field === null ? null : ([field.selectionStart, field.selectionEnd] as const);
+    const start = field?.selectionStart ?? null;
+    const end = field?.selectionEnd ?? null;
     place.append(holder);
     if (kept === null) return;
     kept.focus({ preventScroll: true });
-    if (field !== null && selection !== null) field.setSelectionRange(selection[0], selection[1]);
+    if (field !== null && start !== null && end !== null) field.setSelectionRange(start, end);
   }, [dock, holder]);
   useDetailsFocusKeeper(box, open);
   useColumnSide(box, open && !isPhoneViewport);
