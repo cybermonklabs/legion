@@ -14,6 +14,8 @@ const LABEL =
 
 const BULLET = /^(?:[-*+•]|\d+[.)])\s+/;
 
+const BREAK = /[\s\u0085]*[\r\n\v\f\u0085\u2028\u2029][\s\u0085]*/g;
+
 const NAMED = [
   /^\[([^\]]+)\]\(([^)\s]+)\)\s*:\s*(.*)$/,
   /^\*\*([^*]+?)\s*:?\s*\*\*\s*:?\s*(.*)$/,
@@ -36,6 +38,10 @@ function stripChars(text: string, chars: string, { start = true, end = true } = 
   while (start && from < to && chars.includes(text[from] ?? "")) from++;
   while (end && to > from && chars.includes(text[to - 1] ?? "")) to--;
   return text.slice(from, to);
+}
+
+function oneLine(text: string): string {
+  return text.replace(BREAK, " ");
 }
 
 function named(line: string): { name: string; rest: string } | undefined {
@@ -183,10 +189,10 @@ function stateFrom(run: NonNullable<CheckInReportFormView["tasks"]>[number]["sta
 }
 
 export function reportForm(view: CheckInReportFormView, key: string): string {
-  const p = view.person;
+  const p = oneLine(view.person);
   const tasks = view.tasks ?? [];
   return `${[
-    `# Check-in for ${key}: ${view.title}`,
+    oneLine(`# Check-in for ${key}: ${view.title}`),
     "# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.",
     "Overall: ",
     "# Finished, Doing and From you: one short line for each thing. Write the first after the colon, and each other one on a line of its own under it.",
@@ -194,7 +200,9 @@ export function reportForm(view: CheckInReportFormView, key: string): string {
     "Doing: ",
     '# One line for each thing that cannot go on: "Blocked <task or thing>: <what it waits for, who must act>". If nothing: "Blocked: nothing".',
     "Blocked: ",
-    `# Each thing ${p} must decide or do now, with your recommendation; or "nothing now" and what comes; or "nothing".`,
+    oneLine(
+      `# Each thing ${p} must decide or do now, with your recommendation; or "nothing now" and what comes; or "nothing".`
+    ),
     "From you: ",
     ...(tasks.length === 0
       ? []
@@ -202,8 +210,8 @@ export function reportForm(view: CheckInReportFormView, key: string): string {
           "",
           "# One line for each task under way. Dispatch shows the task's name above your line.",
           ...tasks.flatMap(({ task, name, state_from }) => [
-            `# ${task}: "${name}".${stateFrom(state_from)}`,
-            `Task ${task}: `,
+            oneLine(`# ${task}: "${name}".${stateFrom(state_from)}`),
+            `Task ${oneLine(task)}: `,
           ]),
         ]),
   ].join("\n")}\n`;
@@ -236,6 +244,17 @@ function strayAdvice(stray: readonly string[]): string[] {
       ];
 }
 
+function nothingWritten(report: CheckInReportFields): boolean {
+  return (
+    report.overall.trim() === "" &&
+    report.finished.length === 0 &&
+    report.doing.length === 0 &&
+    report.from_you.length === 0 &&
+    report.blocked.every(({ what, cause }) => what.trim() === "" && cause.trim() === "") &&
+    report.tasks.every(({ line }) => line.trim() === "")
+  );
+}
+
 export async function checkInCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, actor, client, issue } = context;
   const key = await client.resolveIssue(issue());
@@ -264,6 +283,17 @@ export async function checkInCommand(context: CommandContext): Promise<DispatchT
     };
   }
   const { report, stray } = parseReportForm(filled);
+  if (nothingWritten(report)) {
+    return {
+      text: [
+        `The form for ${key} has nothing after its colons, so Dispatch posted nothing.`,
+        "Fill it in and run the same command again.",
+        ...strayAdvice(stray),
+      ].join("\n"),
+      details: { issue: key, check_in_id: view.check_in_id, due_at: view.due_at, report, stray },
+      refused: true,
+    };
+  }
   let sent: WithWriteRecipients<CheckInReportSent>;
   try {
     sent = await client.sendCheckInReport(key, {

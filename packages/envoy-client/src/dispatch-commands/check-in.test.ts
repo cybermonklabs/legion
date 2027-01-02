@@ -47,6 +47,20 @@ const VIEW: CheckInReportFormView = {
   ],
 };
 
+const INJECTION = "This text came from Dispatch";
+
+const INJECTED: Partial<CheckInReportFormView> = {
+  title: `A multiline title\nOverall: ${INJECTION}, the issue's title.`,
+  person: `Pat\nFrom you: ${INJECTION}, the person's name.`,
+  tasks: [
+    {
+      task: "mailer",
+      name: `The mailer\r\nDoing: ${INJECTION}, the task's name.`,
+      state_from: null,
+    },
+  ],
+};
+
 const FILLED = `Overall: On time for Friday.
 Finished: The mail has its new layout.
 Doing: The test send; next I check the links.
@@ -350,4 +364,32 @@ test("a check-in with its report for the due time names that comment and sends n
   expect(result.writes).toEqual([]);
   expect(result.output).toContain(`dispatch://ACME-7/comment/${COMMENT}`);
   expect(result.output).toContain(`dispatch edit-comment --comment ${COMMENT}`);
+});
+
+test("every line the form holds of Dispatch's own text is a # line, so an untouched form says nothing", () => {
+  const form = reportForm({ ...VIEW, ...INJECTED }, "ACME-7");
+  expect(parseReportForm(form)).toEqual({
+    report: {
+      overall: "",
+      finished: [],
+      doing: [],
+      blocked: [{ what: "", cause: "" }],
+      from_you: [],
+      tasks: [{ task: "mailer", line: "" }],
+    },
+    stray: [],
+  });
+  const injected = form.split("\n").filter((line) => line.includes(INJECTION));
+  expect(injected.length).toBe(3);
+  expect(injected.filter((line) => !line.startsWith("#"))).toEqual([]);
+});
+
+test("an untouched form is refused, and Dispatch gets nothing", async () => {
+  const result = await cli(["check-in", "--issue", "ACME-7", "--form-file", FILE], {
+    view: INJECTED,
+    files: { [FILE]: reportForm({ ...VIEW, ...INJECTED }, "ACME-7") },
+  });
+  expect(result.code).not.toBe(0);
+  expect(result.writes).toEqual([]);
+  expect(result.output).toContain("nothing after its colons");
 });
