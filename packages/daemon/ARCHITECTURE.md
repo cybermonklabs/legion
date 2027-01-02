@@ -91,6 +91,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn`, `launcher_compact` and `launcher_task_waits` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   `launcher_admission` names only the generation: it closes or opens the runner's turn admission, or reads it, before and after a suspend of the actor.
+  The daemon also reads it, and changes nothing, before its cleanup pass closes the pod of an issue that left the workflow.
   While admission is closed the runner starts no turn and a client's new message gets the hub's own error `admission_closed` and is sent again later; a turn that runs goes on, a stop still ends it, and a message that went in before the close gets its usual answer.
   A turn that the program starts by itself, as Claude Code does for the end of a background job, still starts, since the runner cannot refuse it, and sets `inputSinceClose`.
   The answer gives `closed`, `turnOpen` (a turn of the runner or of the program runs or waits for the journal), `jobsRunning` (a background job of the program runs; for Claude Code, a task that is not ambient in its last `background_tasks_changed` since the launcher opened it, or the end of such a task that Claude Code told (`task_notification`) and has not yet taken up, until its next `session_state_changed` idle), `resultWaiting` (the end of a job, what the agent has to read about a cancelled call, or the question about a task that the agent left open, waits to go into the conversation; the jobs that a person's stop ended do not count, since they wait for the next prompt, and a result that only the program has stops counting when a turn that the model completed came after what the runner told of it), `workOwed` (a new try, or interrupted or cancelled work, waits) and `inputSinceClose`.
@@ -1148,6 +1149,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A merged child leaving the workflow without closing can still have a worker for an open daemon check.
   A separate cleanup pass closes such a pod that still stands while the child's tree runs on, and the pod of each issue that closed in a tree that lingers, without reading its workspace either.
   It asks Dispatch whether a retro that is a task there still stands, and keeps the pod where it gets no answer.
+  When nothing else holds such a pod, it also asks the launcher of each agent in it for the agent's turn admission, at most once a minute (`launcherSaysWork`, `internal/daemon/idle.go`).
+  It never asks about an agent of an issue that is still in the workflow.
+  It keeps the pod while the launcher says that a turn is open, that a background job runs or that the agent goes on with a failed turn, and while the launcher does not answer or holds the end of a turn back.
+  A result that waits for a next prompt does not keep it, since an issue that is over gets none.
+  For an agent that the launcher does not run, the pass reads the last activity report of its plugin.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.

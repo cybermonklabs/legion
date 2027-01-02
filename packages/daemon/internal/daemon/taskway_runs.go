@@ -740,15 +740,19 @@ func (t *taskwayRuns) tellArchitect(issue, key, reason string, worker claim.Toke
 	return errors.New("the daemon still starts")
 }
 
-func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
+func (t *taskwayRuns) livingRun(token claim.Token) (taskway.Run, bool) {
 	if t == nil {
-		return false
+		return taskway.Run{}, false
 	}
 	_, registry, _ := t.held()
 	if registry == nil {
-		return false
+		return taskway.Run{}, false
 	}
-	run, ordered := registry.AgentRun(token)
+	return registry.AgentRun(token)
+}
+
+func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
+	run, ordered := t.livingRun(token)
 	return ordered && run.Generation == generation
 }
 

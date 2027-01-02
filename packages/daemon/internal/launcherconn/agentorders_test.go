@@ -115,6 +115,58 @@ func TestACompactionCarriesItsInstructionsAndEndsWithTheLaunchersAnswer(t *testi
 	}
 }
 
+func TestTheAdmissionOfAnAgentIsReadWithoutAChange(t *testing.T) {
+	t.Parallel()
+	takes := shimwire.LauncherHello{AgentPrograms: []string{"claude-code"}, Orders: []string{shimwire.LauncherOrderAdmission}}
+	working := shimwire.LauncherAdmissionStatus{JobsRunning: true, WorkOwed: true}
+	stale := &shimwire.LauncherOrderError{Code: shimwire.OrderStale, Message: "generation 7 has ended"}
+	for _, tc := range []struct {
+		name   string
+		answer shimwire.LauncherAdmissionAnswer
+		want   shimwire.LauncherAdmissionStatus
+		refuse string
+	}{
+		{"it says what the agent does", shimwire.LauncherAdmissionAnswer{Status: &working}, working, ""},
+		{"it refused", shimwire.LauncherAdmissionAnswer{Error: stale}, shimwire.LauncherAdmissionStatus{}, stale.Message},
+		{"it has no agent run", shimwire.LauncherAdmissionAnswer{Unsupported: true}, shimwire.LauncherAdmissionStatus{},
+			"the launcher has no agent run for generation 7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, peer := serveAgentLogin(t, takes, agentLoginState(7, openAgent))
+			type reading struct {
+				status shimwire.LauncherAdmissionStatus
+				err    error
+			}
+			read := make(chan reading, 1)
+			go func() {
+				status, err := r.AgentAdmission(t.Context(), workerToken, loginPod, 7)
+				read <- reading{status, err}
+			}()
+			asked := answerOf[shimwire.LauncherAdmission](t, peer)
+			if asked.ID == "" || asked.Generation != 7 || asked.Op != shimwire.AdmissionOpStatus {
+				t.Fatalf("the launcher got %+v, want the status of generation 7 asked under an id", asked)
+			}
+			tc.answer.ID = asked.ID
+			if err := peer.write.WriteFrame(tc.answer); err != nil {
+				t.Fatal(err)
+			}
+			got := <-read
+			refusal := ""
+			if got.err != nil {
+				refusal = got.err.Error()
+			}
+			if got.status != tc.want || refusal != tc.refuse {
+				t.Fatalf("the admission reads %+v and %v, want %+v and the refusal %q", got.status, got.err, tc.want, tc.refuse)
+			}
+		})
+	}
+	r, _ := serveAgentLogin(t, bothOrders, agentLoginState(7, openAgent))
+	if _, err := r.AgentAdmission(t.Context(), workerToken, loginPod, 7); !errors.Is(err, runtime.ErrOrderNotTaken) {
+		t.Fatalf("a launcher that does not take the order answers %v, want that nothing was sent", err)
+	}
+}
+
 // No launcher of these cases reads its connection, so an order that is sent does not end with the
 // wanted error.
 func TestAnOrderIsSentOnlyToTheLauncherThatHasTheAgentOpenAndTakesIt(t *testing.T) {

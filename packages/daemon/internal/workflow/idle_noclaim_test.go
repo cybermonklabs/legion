@@ -58,7 +58,9 @@ func TestTheCloseOfALeftPodNamesItsLiveRoles(t *testing.T) {
 		{name: "an open look after the root left", view: lingering(func(v *pods.IdleView) { v.CheckLookOpen = true }), want: IdleHoldTreeNotLive},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := LeftPodClose(tc.view)
+			got := LeftPodClose(tc.view, func(c pods.IdleClaim) claim.SessionWork {
+				return claim.ReadSessionWork(c.ActivityAt, c.LastTurnAt, c.ActivityBackground)
+			})
 			if got.Hold != tc.want || got.Close != (tc.want == IdleHoldNone) {
 				t.Fatalf("decision = %+v, want hold %s and a close only where nothing holds", got, tc.want)
 			}
