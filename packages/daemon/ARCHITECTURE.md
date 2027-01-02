@@ -46,6 +46,17 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
   Codex gets no tool server for Envoy: it runs the command `envoy` in its shell, which finds the program in the same way.
 
+- A conversation of the harness has no launcher socket, so `envoy-agent` joins it at the harness's gateway instead (`-harness-gateway`, `-harness-token-file`, `-harness-session`): it registers the conversation's session ID at Envoy and submits each message with `_dev.theorem.legion/submit`, as the gateway's relay service `service:envoy`, which the gateway lets message a session and not read it.
+  The ID that the program gives a message, the same for each copy that Envoy stores, is the submit's delivery ID, so a message that Envoy sends again adds nothing.
+  The program acknowledges a message only after the gateway answers with the input's place in the conversation's log and no quarantine reason, or refuses it for good.
+  It keeps a message that the gateway cannot take now without holding up the later ones: a conversation set aside, `forbidden` (which the gateway also answers while the conversation's tree has no free slot), a gateway with no submit method, and a call with no answer in 30 seconds.
+  A message that stalls the gateway, or whose submit loses the connection a second time, goes behind the others and waits some seconds.
+  When the gateway refuses a message's pictures, as invalid or too large, the message goes again once with a line of text for each picture.
+  The program ends, and leaves the message to Envoy, when the gateway says the conversation has ended or holds no such conversation; it serves no `envoy` command socket, since that socket belongs to the agent that starts it.
+  A message that may wake starts a turn in an idle conversation, and goes into a running turn while that turn still takes input, else into the next one; a quiet one waits for the next turn.
+  An answer in Dispatch comes back to the conversation because the conversation wrote as its own session: where a tool's environment sets `DISPATCH_HOST`, the driver sets `DISPATCH_SESSION_ID` to the conversation's own ID, over any value of `--tool-env`, `--tool-secret-env` or the session's spec.
+  That is the environment a tool starts with, not a credential bound to the session: a tool can still change its own environment.
+
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
@@ -63,6 +74,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The launcher asks a worker about a launch of which the worker says nothing (`internal/agentrun/open_task.go`).
   It looks when a turn ends by itself: a task is started, no report of that launch is saved, and no wait that the agent declared for it is open; or a message said that a launch waits and the agent did not start it.
+  The daemon's notice that a launch waits can reach the worker past the launcher, through the program's own Envoy plugin, so the daemon also sends the launcher `launcher_task_waits` for each launch whose notice Envoy took, and again after the session registered anew or the daemon started anew: the launcher counts that word as such a message.
   A wait is open until its `wake_at`, or until a later turn of the agent starts that is not a compaction.
   So an agent that answers another message during its wait, and ends that turn, is asked: it declares the wait again, or nobody would wake it.
   A background job that runs does not count as a wait, because a job that never ends would hold the task and nobody would hear of it: the question names the job and asks for a wait with a time.
@@ -74,7 +86,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It never goes into a turn that works, and it does not start when the worker has saved its report by then.
   When the agent ends its turn again without an answer, the turn's end names the launch in `silent`, and the daemon tells the architect once for each launch.
 
-- The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
+- The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn`, `launcher_compact` and `launcher_task_waits` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   `launcher_admission` names only the generation: it closes or opens the runner's turn admission, or reads it, before and after a suspend of the actor.
   While admission is closed the runner starts no turn and a client's new message gets the hub's own error `admission_closed` and is sent again later; a turn that runs goes on, a stop still ends it, and a message that went in before the close gets its usual answer.
   A turn that the program starts by itself, as Claude Code does for the end of a background job, still starts, since the runner cannot refuse it, and sets `inputSinceClose`.
@@ -566,6 +578,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - An agent that takes its tasks by command is given its next task in its open turn (`inTurn` in `internal/core/taskgraph/start.go`).
   The report of its earlier task must be accepted first, and the running process and its session must fit the new task.
+  An agent that was started for a task is given that task in its first turn too, because its first words order it to start the task.
   Every other task waits for the end of the turn: one in another checkout, for another model or role type, at a commit that only a new process checks out, or for an agent whose tasks are typed to it.
   No decision about an agent in its turn starts, stops or replaces a process.
   After the task is bound, the daemon reads the issue once more, because nothing else in the turn tells the holds of the pod that the agent can have begun it.
@@ -928,6 +941,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
   The authenticated role launcher advertises whether it can open a task's assigned worktree before it starts the worker.
   Role initialization opens that worktree at the confirmed revision when it is new, keeps an existing copy and its edits, and uses the issue's working copy for the default placement.
+  A merger or retro agent whose task names the issue's working copy, a pull request and its head gets such a worktree of its own, because the implementer pushes from a copy of its own and the issue's working copy stays on the default branch: it opens at the head of the agent's first such task, and the brief of each task gives the command that moves it to that task's head, so the agent keeps its process and its conversation from one pull request to the next.
   A role that cannot open its assigned checkout reports the mismatch for its own generation.
 
 - A Claude Code launch that names its claim takes ownership of its session before the launcher reads the session's saved files: claim, session, launch generation and an id of that one opening, in a row of the session table.

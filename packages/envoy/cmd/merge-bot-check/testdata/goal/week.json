@@ -413,7 +413,7 @@
             "status": "completed",
             "conclusion": "success"
           },
-          {"id": 32, "name": "ci-ok", "status": "completed", "conclusion": "success"}
+          { "id": 32, "name": "ci-ok", "status": "completed", "conclusion": "success" }
         ],
         "failed_targets": {}
       },
