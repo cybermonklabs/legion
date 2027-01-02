@@ -592,6 +592,11 @@ The six share one module, which pins their dependency versions, and one image; t
   It makes no consumer of its own on the log: a private project's messages stand on the same topics as all others, and NATS checks a denied topic when a message is sent live and not when a consumer hands out a stored one.
   It is a program of its own beside `envoy`, since `envoy topic follow` already means an agent's own topics.
 
+- `envoy-agent` (`cmd/envoy-agent`, `internal/beside`) shows an agent that follows a pull request what the agent acts on, not each event of GitHub: of the pull request's own events only its close, its reopening and its removal from the merge queue, and of its checks a short result for the newest head, once for each result.
+  A session that follows `….pr.<n>.checks` by that name, and a controller that sees every event, get each settlement whole.
+  The program learns the newest head from each event of the pull request itself, also one that it does not show, and keeps that and the last result shown for each commit in its memory alone, by the message's id, so a message that comes again gets the same answer and a restart shows at most one settlement more.
+  After it shows the close, it ends each of the session's follows that name the pull request, as it carries out a removal by Dispatch, so that a session does not collect the events of pull requests that have ended.
+
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 
 - The Actions refusal collector runs as one process outside the Dispatch server and uses the event store's public jobs and pull request check views.

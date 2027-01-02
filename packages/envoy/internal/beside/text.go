@@ -145,10 +145,14 @@ func (e dispatchEvent) notFor(session, topic string) bool {
 		return true
 	}
 	switch e.Type {
-	case "subscription.removed", "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
+	case "subscription.removed", "subscription.remove_requested", "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
 		return e.Payload.SessionID != session
 	}
 	return false
+}
+
+func (e dispatchEvent) removal() bool {
+	return e.Type == "subscription.removed" || e.Type == "subscription.remove_requested"
 }
 
 // plainWord is a session ID that a shell reads as one word, as it stands.

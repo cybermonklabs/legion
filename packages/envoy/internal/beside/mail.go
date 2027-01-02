@@ -64,6 +64,7 @@ type Mail struct {
 	confirmed []listenerwire.GapKey
 	sentGap   *listenerwire.GapKey
 	recent    []*Received
+	pulls     pullRequests
 }
 
 // Received is a message as the agent's inbox shows it.
@@ -210,7 +211,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 			m.close(d)
 			return
 		}
-		if d.event.Type == "subscription.removed" && d.event.Payload.SessionID == m.cfg.Session {
+		if d.event.removal() && d.event.Payload.SessionID == m.cfg.Session {
 			m.cfg.Unfollowed(d.event.Payload.Topics)
 		}
 		if d.event.personsMessage() {
@@ -218,7 +219,16 @@ func (m *Mail) take(d *delivery, data []byte) {
 			return
 		}
 	}
-	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
+	view := viewPullRequest(&m.pulls, e, d.topic, m.follows, m.cfg.EveryEvent)
+	if view.Skip {
+		m.close(d)
+		return
+	}
+	text := view.Text
+	if text == "" {
+		text = cardText(e, d.topic)
+	}
+	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(text), Quiet: d.event.removal()}
 	switch {
 	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
 		message.Writer = legionacp.ActorLegion
@@ -226,6 +236,10 @@ func (m *Mail) take(d *delivery, data []byte) {
 		message.Writer = "agent:" + e.SourceSession
 	}
 	m.put(d, message)
+	if len(view.Unfollow) > 0 {
+		m.follows = without(m.follows, view.Unfollow)
+		m.cfg.Unfollowed(view.Unfollow)
+	}
 }
 
 func (m *Mail) put(d *delivery, message Message) {

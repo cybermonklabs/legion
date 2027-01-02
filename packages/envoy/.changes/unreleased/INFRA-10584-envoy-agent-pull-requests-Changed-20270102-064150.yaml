@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `envoy-agent` shows an agent less of a pull request that it follows. Of the pull request's own events (`….pr.<n>`) it shows only the close, the reopening and the removal from the merge queue. A settlement of the pull request's checks comes as a short card: the result (`passed`, `failed`, `incomplete` or `unknown`), the counts, the failing checks with their links, and how to get every run. No card comes for a settlement of an older head of the pull request, or for one that repeats the result already shown for its commit. An agent that follows `….pr.<n>.checks` by that name still gets each settlement whole, and with the flag `-every-event` the agent still gets every event and every settlement whole.
+  After the program shows the close of a pull request, it ends the session's follows of that pull request (`….pr.<n>`, `….pr.<n>.…`, `….pr_workflow.<n>.…` and `….stream.<n>.…`), and the card says so and how to follow it again.
+  A removal of topics by Dispatch that comes as `subscription.remove_requested` now ends those topics too, as one that comes as `subscription.removed` does.
+time: 2027-01-02T06:41:50Z
+custom:
+  Issue: INFRA-10584

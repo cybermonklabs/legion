@@ -10,6 +10,7 @@ go_library(
         "names.go",
         "pictures.go",
         "program.go",
+        "pull_requests.go",
         "text.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/beside",
