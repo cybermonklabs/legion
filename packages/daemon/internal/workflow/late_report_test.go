@@ -64,7 +64,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedWhileItsTaskIsHeld(t *testing.T
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer)
 		reviewRequestsChanges(t, pool, engine, root.Key)
 		implementing := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, implementing)
@@ -86,10 +86,10 @@ func TestALateReportIsTakenAfterAnEventAndRefusedWhileItsTaskIsHeld(t *testing.T
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer)
 		reviewRequestsChanges(t, pool, engine, root.Key)
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-		implementer := seedPhaseWorker(t, pool, root.Key, claim.RoleImplementer, "")
+		implementer := seedPhaseWorker(t, pool, root.Key, claim.RoleImplementer)
 		apply := applyFacts(t, pool, engine)
 		if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
@@ -112,7 +112,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedWhileItsTaskIsHeld(t *testing.T
 	t.Run("the owner's stop ended the tester's step", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester, "")
+		tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester)
 		root := stoppedAtTesting(t, pool, engine)
 		const held = "the tester does not run phase held of LEGION-208; this completion changed nothing"
 
@@ -130,7 +130,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedWhileItsTaskIsHeld(t *testing.T
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester, "")
+		tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester)
 
 		stale := reportOf(claim.RoleTester, tester, "test-1")
 		stale.Generation = 2
@@ -180,7 +180,7 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			walksTodaysLine(t, pool, root.Key, root.Generation)
-			implementer := seedPhaseWorker(t, pool, root.Key, claim.RoleImplementer, "")
+			implementer := seedPhaseWorker(t, pool, root.Key, claim.RoleImplementer)
 			if result := complete(t, pool, engine, "implemented", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer,
 				Summary: "implemented", Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1}); result.Refusal != nil {
 				t.Fatalf("the implementer's completion of implementing was refused: %+v", result.Refusal)
@@ -189,7 +189,7 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 				move(t, pool, engine, root.Key, trigger, record.TaskPlace{}, record.PhaseRow{})
 			}
 			assertWalksAt(t, pool, engine, root.Key, tc.at, tc.place)
-			worker := seedPhaseWorker(t, pool, root.Key, tc.role, "")
+			worker := seedPhaseWorker(t, pool, root.Key, tc.role)
 			if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 			}

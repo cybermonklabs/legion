@@ -212,6 +212,14 @@ func TestAFailedClaimClosesTheCheckItWorked(t *testing.T) {
 	}
 }
 
+func savedWithLook(fact intake.ClaimFailed, look supervise.CheckLook) intake.ClaimFailed {
+	fact.PendingLook = &look
+	if !look.OpenedAt.IsZero() {
+		fact.OpenedAt = look.OpenedAt
+	}
+	return fact
+}
+
 func TestAFailedClaimClosesTheCheckOfItsPendingLookBeforeTheTurnStarts(t *testing.T) {
 	t.Parallel()
 	rig, first, second := twoMergeChecks(t, phase.Verifying, "testing")
@@ -223,13 +231,14 @@ func TestAFailedClaimClosesTheCheckOfItsPendingLookBeforeTheTurnStarts(t *testin
 	})
 	first = readNamedCheck(t, rig, first)
 	previous := supervise.CheckLook{Look: first.Looks, OpenedAt: first.OpenedAt}
+	pending := supervise.CheckLook{Look: second.Looks, OpenedAt: second.OpenedAt}
 	failure := failedClaim(waitRoot, claim.RoleTester)
 	c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, State: supervise.StateFailed,
 		ServingCheckLook: previous, Failure: "could not start the check", FailureCause: failure.Cause, Budgets: failure.Budgets}
 	if got := c.ServingCheck(); got != previous {
-		t.Fatalf("claim serves %+v, want the stored look until the pending task starts", got)
+		t.Fatalf("claim serves %+v, want the look that it served last", got)
 	}
-	rig.fact(intake.ClaimFailedOf(c, failure.Limits))
+	rig.fact(savedWithLook(intake.ClaimFailedOf(c, failure.Limits), pending))
 	if got := readNamedCheck(t, rig, second); got.LookOpen || got.Open() || got.Outcome != record.CheckNotRun {
 		t.Fatalf("pending check after claim failure = %+v, want it closed as not run", got)
 	}
@@ -244,19 +253,30 @@ func TestAFailedClaimWithAPendingTaskOfNoLookClosesTheCheckItServed(t *testing.T
 		status := PhaseStatus(at)
 		for _, tc := range []struct {
 			name    string
+			saved   func(fact intake.ClaimFailed, second record.ProductionCheck) intake.ClaimFailed
 			ownLook bool
 		}{
-			{name: "a phase task"},
-			{name: "an operator's task"},
-			{name: "an unread look of the newer check", ownLook: true},
+			{name: "no message"},
+			{name: "a message of no look that the release before saved", saved: func(fact intake.ClaimFailed, _ record.ProductionCheck) intake.ClaimFailed {
+				return savedWithLook(fact, supervise.CheckLook{})
+			}},
+			{name: "an unread look of the newer check that the release before saved", ownLook: true,
+				saved: func(fact intake.ClaimFailed, second record.ProductionCheck) intake.ClaimFailed {
+					return savedWithLook(fact, supervise.CheckLook{Look: second.Looks, OpenedAt: second.OpenedAt})
+				}},
 		} {
 			t.Run(string(at)+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 				rig, first, second := twoMergeChecks(t, at, status)
 				failure := failedClaim(waitRoot, claim.RoleTester)
 				c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, State: supervise.StateFailed,
-					ServingCheckLook: supervise.CheckLook{Look: first.Looks, OpenedAt: first.OpenedAt}, Failure: "could not start the task", FailureCause: failure.Cause, Budgets: failure.Budgets}
-				rig.fact(intake.ClaimFailedOf(c, failure.Limits))
+					ServingCheckLook: supervise.CheckLook{Look: first.Looks, OpenedAt: first.OpenedAt},
+					Failure:          "could not start the task", FailureCause: failure.Cause, Budgets: failure.Budgets}
+				fact := intake.ClaimFailedOf(c, failure.Limits)
+				if tc.saved != nil {
+					fact = tc.saved(fact, second)
+				}
+				rig.fact(fact)
 				charged, other := first, second
 				if tc.ownLook {
 					charged, other = second, first
@@ -307,14 +327,14 @@ func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 			t.Run(string(at)+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 				rig, first, second := twoMergeChecks(t, at, status)
-				_ = tc.look(t, rig, first)
+				look := tc.look(t, rig, first)
 				first, second = readNamedCheck(t, rig, first), readNamedCheck(t, rig, second)
 				before := rig.issue(waitRoot)
 				died := len(noticesOfKind(t, rig.pool, waitRoot, "worker-died"))
 				failure := failedClaim(waitRoot, claim.RoleTester)
 				c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, State: supervise.StateFailed,
 					Failure: "could not start the look", FailureCause: failure.Cause, Budgets: failure.Budgets}
-				rig.fact(intake.ClaimFailedOf(c, failure.Limits))
+				rig.fact(savedWithLook(intake.ClaimFailedOf(c, failure.Limits), look))
 				for _, check := range []record.ProductionCheck{first, second} {
 					if got := readNamedCheck(t, rig, check); !reflect.DeepEqual(got, check) {
 						t.Fatalf("a failure naming a look that no longer holds changed a check: %+v -> %+v", check, got)

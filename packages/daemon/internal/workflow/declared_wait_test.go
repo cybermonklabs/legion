@@ -575,33 +575,6 @@ func TestDeclaredWaitTimeQueuesTheTaskOfAClaimNeverReleased(t *testing.T) {
 	}
 }
 
-func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		holds bool
-	}{
-		{"same taken entry", true},
-		{"death in the taken task's first turn", true},
-		{"the taken task of no entry sent again", true},
-		{"relaunch sentence", true},
-		{"owed newer entry", false},
-		{"operator task with no entry", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			run := seedWaitTester(t, pool)
-			run = declareWaitOn(t, pool, engine, run, "ses", "send-wait", waitTesterClock())
-			kept := runWaitOf(t, pool, run.Ref)
-			if (kept.Wait.EndedAt == nil) != tc.holds {
-				t.Fatalf("send %s left wait %+v", tc.name, kept.Wait)
-			}
-		})
-	}
-}
-
 func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"unchanged", "completion", "held", "phase changed", "left workflow", "tree lingers", "fresh session", "run ended"} {
@@ -974,24 +947,30 @@ func TestWaitSettlementReturnsDecodeErrorsOnlyForNeededPhases(t *testing.T) {
 
 func TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue(t *testing.T) {
 	t.Parallel()
-	for _, resume := range []bool{true, false} {
-		t.Run(map[bool]string{true: "resume", false: "new entry"}[resume], func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start record.SuperviseRequest
+		keeps bool
+	}{
+		{"resume", record.SuperviseRequest{Phase: phase.Testing, ResumeTask: true}, true},
+		{"the taken entry again", record.SuperviseRequest{Phase: phase.Testing, Entry: waitTesterEntry}, true},
+		{"new entry", record.SuperviseRequest{Phase: phase.Testing, Entry: waitTesterEntry + 1}, false},
+		{"an operator's task of no entry", record.SuperviseRequest{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			run := seedWaitTester(t, pool)
 			run = declareWaitOn(t, pool, engine, run, "ses", "enqueue-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
-				start := record.SuperviseRequest{Op: "start", Tree: waitTesterIssue, Role: claim.RoleTester,
-					Generation: 1, Phase: phase.Testing, Task: "the new task", ResumeTask: resume}
-				if !resume {
-					start.Entry = waitTesterEntry + 1
-				}
+				start := tc.start
+				start.Op, start.Tree, start.Role, start.Generation, start.Task = "start", waitTesterIssue, claim.RoleTester, 1, "the new task"
 				return StartOrOwe(ctx, tx, record.NewStore(), waitTesterIssue, start, waitTesterClock())
 			})
 			kept := runWaitOf(t, pool, run.Ref)
-			if (kept.Wait.EndedAt == nil) != resume {
-				t.Fatalf("resume %t left wait %+v", resume, kept.Wait)
+			if (kept.Wait.EndedAt == nil) != tc.keeps {
+				t.Fatalf("the start left wait %+v, want it standing %t", kept.Wait, tc.keeps)
 			}
 			rows := outboxOf(t, pool, string(record.OutboxKindSupervise))
 			if len(rows) != 1 {

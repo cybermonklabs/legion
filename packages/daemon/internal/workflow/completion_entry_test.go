@@ -43,7 +43,7 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			root := stepRoot(t, pool, phase.Implementing)
 			seedAt(t, pool, root, phase.Implementing)
-			tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester, "")
+			tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester)
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertPhase(t, pool, phase.Testing)
 			first := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Entry.Entry
@@ -258,7 +258,7 @@ func TestACompletionOfAnEntryRaisedBeforeItsTaskWasHeldIsUnspent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
-			tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester, "")
+			tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester)
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

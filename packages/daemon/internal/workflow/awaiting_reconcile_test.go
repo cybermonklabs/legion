@@ -40,7 +40,6 @@ func stepGates(step record.DesignStep, gate *record.DesignGate) map[record.Desig
 
 func TestDecideAwaitsTable(t *testing.T) {
 	t.Parallel()
-	_ = time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name string
 		view func(*awaitView)
@@ -73,12 +72,16 @@ func TestDecideAwaitsTable(t *testing.T) {
 		{"an architect still starting", func(v *awaitView) {
 			v.Run = record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateLaunching}}
 		}, actStay, "still starting"},
-		{"an architect that has not taken its task", func(v *awaitView) {
-			v.Run = record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateWorking}}
-		}, actStay, "not taken its task"},
-		{"an architect working the task it took", func(v *awaitView) {
+		{"an architect in a turn", func(v *awaitView) {
 			v.Run = record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateWorking}}
 		}, actEnter, "awaiting an answer"},
+		{"an architect whose relaunched process is ready", func(v *awaitView) {
+			v.Run = record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateReady}}
+		}, actEnter, "awaiting an answer"},
+		{"an architect whose relaunched process is ready, and a person who already acted after the hand-back", func(v *awaitView) {
+			v.Run = record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateReady}}
+			v.Asks[0].PersonSeq = 7
+		}, actTellInPlace, "already acted"},
 		{"a person who already acted after the hand-back", func(v *awaitView) { v.Asks[0].PersonSeq = 7 }, actTellInPlace, "already acted"},
 		{"a person who acted before it", func(v *awaitView) { v.Asks[0].PersonSeq = 4 }, actEnter, "awaiting an answer"},
 		{"a person's answer of the gate's approval request after it", func(v *awaitView) {

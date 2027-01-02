@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, pending string) claim.Token {
+func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
 	if err != nil {
@@ -37,12 +37,6 @@ func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 		session_file = excluded.session_file, state = excluded.state`,
 		string(token), project, issue, issue, string(role)); err != nil {
 		t.Fatalf("seed the %s %s: %v", issue, role, err)
-	}
-	if pending != "" {
-		if _, err := pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, phase,
-			generation, queued_at) values ($1, 'd-1', $2, 'testing', 1, now())`, string(token), pending); err != nil {
-			t.Fatalf("seed the %s %s's task: %v", issue, role, err)
-		}
 	}
 	return token
 }
@@ -79,7 +73,7 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 				Tree: "LEGION-209", Project: "LEGION", Title: "a root writing its design", Phase: phase.Admitted, Generation: 1,
 				Status: "in_progress", Rank: "U", HandedOver: true})
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-			seedPhaseWorker(t, pool, "LEGION-209", role, "")
+			seedPhaseWorker(t, pool, "LEGION-209", role)
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:"+string(role)+":2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: role, Launch: 2},

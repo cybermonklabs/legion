@@ -89,7 +89,7 @@ func (w *returnWalk) working(task string, at phase.Phase, run record.Run) string
 		w.t.Fatal(err)
 	}
 	session := "session-" + task
-	_, err := st.AdmitClaim(ctx, supervise.Claim{Token: run.Claim, Project: "legion", Tree: w.issue.Tree, Issue: w.issue.Key,
+	_, err = st.AdmitClaim(ctx, supervise.Claim{Token: run.Claim, Project: "legion", Tree: w.issue.Tree, Issue: w.issue.Key,
 		Role: run.Role, Generation: w.issue.Generation, State: supervise.StateWorking, Locator: &loc, Session: session,
 		GivenEntry: run.Entry.Entry, LastTurnStart: stepClock})
 	if err != nil {

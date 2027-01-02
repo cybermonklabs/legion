@@ -35,12 +35,3 @@ func TestOwedEntryWeighsARoleAgainstItsOwnEntries(t *testing.T) {
 		t.Fatal("a queued start of the reviewer's entry 1 holds nothing back, want the reviewer not owed a second one")
 	}
 }
-
-func TestArchitectStartPendingSupersedesNoTaskOfAnotherRole(t *testing.T) {
-	t.Parallel()
-	root := record.Issue{Key: "LEGION-802", Tree: "LEGION-802", Generation: 7}
-	run := record.RoleRun{Claim: &record.RoleClaim{Role: claim.RoleArchitect, State: supervise.StateIdle, GivenEntry: 1}}
-	if why, pending := ArchitectStartPending(root, 2, run); !pending {
-		t.Fatalf("the architect's claim holding the implementer's entry 1 untaken reads as no start on its way (%q), want the start held back behind it", why)
-	}
-}

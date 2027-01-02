@@ -1223,7 +1223,7 @@ func TestALateCompletionBeforeAPlanRoleStepIsTakenAndMovesNothing(t *testing.T) 
 	}
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer)
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 

@@ -97,7 +97,7 @@ func TestAStoppedTaskGetsNoWork(t *testing.T) {
 				h.stand(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
 				seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
-				seedPhaseWorker(t, pool, key, h.role(), "")
+				seedPhaseWorker(t, pool, key, h.role())
 
 				engine, logged := loggingEngine()
 				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: h.role(), Launch: 2},

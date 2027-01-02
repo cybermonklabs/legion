@@ -157,15 +157,6 @@ func closedSummaryNews() News {
 		}}
 }
 
-func waitingSummaryNews() News {
-	return News{Audience: record.AudienceArchitect, Tree: newsTree, Steps: newsSteps, Gates: newsGates(),
-		Items: []NewsChange{specChanges(3)},
-		Members: []NewsMember{
-			{Issue: "LEGION-210", Phase: phase.Testing, Role: claim.RoleTester, Items: []NewsChange{specChanges(4)}},
-			{Issue: "LEGION-211", Phase: phase.Accepting, Role: claim.RoleArchitect, Items: []NewsChange{specChanges(4)}},
-		}}
-}
-
 func newsItem(t *testing.T, text, opening string) string {
 	t.Helper()
 	var item []string
@@ -628,26 +619,6 @@ func TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet(t *tes
 	for _, never := range []string{"the next start of", "a task tells"} {
 		if strings.Contains(text, never) {
 			t.Errorf("the summary sent after the gate closed says %q:\n%s", never, text)
-		}
-	}
-}
-
-func TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken(t *testing.T) {
-	t.Parallel()
-	text := RenderNews(waitingSummaryNews())
-	t.Logf("the summary of waiting news:\n%s", text)
-	const owed = "owed version 5 of the spec document, since version 4, which its phase last took; "
-	for opening, want := range map[string]string{
-		"- LEGION-210, in testing: ":   owed + "its tester holds a task it has not taken yet, and the news waits until it takes that task.",
-		"- LEGION-211, in accepting: ": owed + "its architect holds a task it has not taken yet, and the news waits until it takes that task.",
-	} {
-		if line := newsLine(t, text, opening); line != opening+want {
-			t.Errorf("the summary's line = %q, want %q", line, opening+want)
-		}
-	}
-	for _, never := range []string{"a task tells", "the next start of", "You hold it in accepting"} {
-		if strings.Contains(text, never) {
-			t.Errorf("the summary of waiting news says %q:\n%s", never, text)
 		}
 	}
 }

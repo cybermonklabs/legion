@@ -260,7 +260,7 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 		root := stepRoot(t, pool, phase.Implementing)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		heldReview(t, pool, root.Key, root.Generation)
-		seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+		seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer)
 		if issue := issueOf(t, pool, engine, root.Key); !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
 			return step.Task == "b" && step.Role == claim.RoleReviewer && step.Held
 		}) {

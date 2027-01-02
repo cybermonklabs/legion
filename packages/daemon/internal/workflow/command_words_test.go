@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 var legionToolOperations = []string{
@@ -28,6 +29,7 @@ func TestTheWordsAnAgentByCommandGetsNameNoOperationOfTheLegionTool(t *testing.T
 		"news to a worker":                 holderRule("LEGION-7", phase.Implementing, nil),
 		"news of a member":                 memberWords(NewsMember{Issue: "LEGION-8", State: NewsYouAnswer, Back: []phase.Phase{phase.Implementing}}, nil),
 		"a retro":                          openMergedFindingsClause + retroReportClause,
+		"the guidance of a retro":          supervise.StartTask{RetroRun: 1}.RetroGuidance(),
 		"a review round":                   reviewround.RoundSentence("abc123"),
 	}
 	for name, text := range said {

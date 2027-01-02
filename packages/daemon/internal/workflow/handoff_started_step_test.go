@@ -22,7 +22,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}
 			seedAt(t, pool, issue, issue.Phase)
-			token := seedPhaseWorker(t, pool, issue.Key, claim.RoleTester, "")
+			token := seedPhaseWorker(t, pool, issue.Key, claim.RoleTester)
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token})
 			switch which {
 			case "no entry":

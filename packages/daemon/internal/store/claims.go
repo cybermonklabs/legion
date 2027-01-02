@@ -667,7 +667,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		returning claims.over`,
 		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.OperatorTree,
 		c.Session, c.SessionFile, locator, storedClaimState(c.State), c.Failure,
-		c.Budgets.LaunchFailures, c.Budgets.Deaths, 0, 0, // no send is counted any more
+		c.Budgets.LaunchFailures, c.Budgets.Deaths, 0, 0,
 		c.BootTokenHash, c.CapabilityHash, c.UncertainStreak, c.LastStartRow, int64(c.ServingGeneration), c.GivenEntry, c.ServedEntry,
 		enrollmentID, enrollmentIncarnation,
 		int64(c.AgentResumeGeneration), delivered,

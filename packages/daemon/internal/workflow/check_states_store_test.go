@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -54,22 +53,4 @@ func TestTheEngineTakesAStateEventAndChangesNothing(t *testing.T) {
 	if messages := roleMessagesOf(t, pool, issue); len(messages) != 0 {
 		t.Fatalf("the state event of a failed CI run sent %+v, want no message: the task workflow's read tells a failure", messages)
 	}
-
-	_ = mergingEngine()
-	totals := 0
-	counted := &beginCounter{Pool: pool}
-	if counted.begun != 0 || totals != 0 {
-		t.Fatalf("before the state event's transaction ReadFact began %d transactions and read totals %d times, want neither: it starts and ends no step",
-			counted.begun, totals)
-	}
-}
-
-type beginCounter struct {
-	*pgxpool.Pool
-	begun int
-}
-
-func (p *beginCounter) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	p.begun++
-	return p.Pool.BeginTx(ctx, options)
 }

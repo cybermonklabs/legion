@@ -3064,9 +3064,12 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	tester := claim.Token("legion-legion-legion-208-tester")
-	_ = supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
+	held := supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
 		Generation: 1, State: supervise.StateQueued, LastStartRow: 17, Session: "ses_tester", SessionFile: "/tmp/tester.jsonl",
 		UpdateRound: supervise.PodRound("a-pod-uid")}
+	if _, err := st.PutClaim(ctx, held); err != nil {
+		t.Fatalf("record the tester's claim: %v", err)
+	}
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('supervise', 'LEGION-208', '{"op": "bogus", "tree": "LEGION-208", "role": "tester", "generation": 1}', 0, now(), '')`)

@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
@@ -16,6 +17,7 @@ func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
 		Generation: root.Generation, News: true}}
 	wakeStart := record.QueuedSupervise{ID: 7, Request: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect,
 		Generation: root.Generation, Task: "Your pod was released and has come back."}}
+	idle := &record.RoleClaim{State: supervise.StateIdle, Tree: root.Key, GivenEntry: rowEntry - 1}
 
 	for _, tc := range []struct {
 		name    string
@@ -28,21 +30,17 @@ func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
 			why: "a start of news alone reaches no claim that does not exist, and hands no entry's work to one that does",
 		},
 		{
-			name: "a claim holding an untaken task of news alone", run: record.RoleRun{},
-			why: "the task holds no entry's work, and the entry's task takes its place while no turn has taken it",
-		},
-		{
-			name: "a claim holding an untaken task of news alone, and a start of news alone queued",
-			run:  record.RoleRun{Queued: []record.QueuedSupervise{newsStart}},
-			why:  "neither brings the architect the work its row names",
+			name: "a claim between turns, and a start of news alone queued",
+			run:  record.RoleRun{Queued: []record.QueuedSupervise{newsStart}, Claim: idle},
+			why:  "the start does not bring the architect the work its row names",
 		},
 		{
 			name: "control: no claim, and a wake's start queued", run: record.RoleRun{Queued: []record.QueuedSupervise{wakeStart}},
 			pending: true, why: "that start creates the claim, and a second would start two architects of one tree",
 		},
 		{
-			name: "control: a claim holding an untaken wake's task", run: record.RoleRun{},
-			pending: true, why: "a wake's task is superseded by nothing, so the claim sends it first and the start would wait behind it",
+			name: "control: a claim between turns, and a wake's start queued", run: record.RoleRun{Queued: []record.QueuedSupervise{wakeStart}, Claim: idle},
+			pending: true, why: "the architect gets the wake's work first, and the next pass starts the entry's",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

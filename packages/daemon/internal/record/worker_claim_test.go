@@ -308,31 +308,6 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 	}
 }
 
-func TestARowThatSpeaksForNoClaimOfARoleRefusesAClaim(t *testing.T) {
-	t.Parallel()
-	const keyed claim.Token = "legion-legion-legion-208-implementer"
-	for _, tc := range []struct {
-		name   string
-		naming func(claim.Token) OutboxPayload
-	}{
-		{"an architect's provider-errors notice", func(named claim.Token) OutboxPayload {
-			return Notice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Reason: "6 turns in a row ended in a provider error"}
-		}},
-		{"a controller notice of a claim's refused writes", func(named claim.Token) OutboxPayload {
-			return ControllerNotice{Kind: ClaimWriteRefusedNotice, Role: claim.RoleTester, Reason: "the claim's writes are refused"}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := NewOutboxRow("LEGION-208", tc.naming(""), time.Now()); err != nil {
-				t.Fatalf("%T naming no claim was refused, want it written: %v", tc.naming(""), err)
-			}
-			if _, err := NewOutboxRow("LEGION-208", tc.naming(keyed), time.Now()); err == nil {
-				t.Errorf("%T naming the claim %q was written, want it refused: the row speaks for no one claim of a role", tc.naming(keyed), keyed)
-			}
-		})
-	}
-}
-
 func TestTheWorkerAtAPhaseIsTheRoleOfItsOpenRun(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)

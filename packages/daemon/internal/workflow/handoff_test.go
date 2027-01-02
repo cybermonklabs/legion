@@ -98,7 +98,7 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "U"}, tc.at)
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 1, ApprovedVersion: new(1)})
-			token := seedPhaseWorker(t, pool, "LEGION-208", claim.RolePlanner, "")
+			token := seedPhaseWorker(t, pool, "LEGION-208", claim.RolePlanner)
 			if tc.at == phase.Admitted {
 				seedDefaultPlan(t, pool, "LEGION-208", 1)
 			}

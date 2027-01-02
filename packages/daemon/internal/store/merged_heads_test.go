@@ -83,27 +83,11 @@ func (r mergedHeadsRecord) linkedMerge(key string, number int, head string) {
 	})
 }
 
-func (r mergedHeadsRecord) delivery(key, tree string, role claim.Role, head string) {
-	r.t.Helper()
-	ctx := context.Background()
-	token, err := claim.NewToken(mergedHeadsProject, key, role)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	c := tmuxClaim(token)
-	c.Tree, c.Issue, c.Role = tree, key, role
-	if _, err := r.st.PutClaim(ctx, c); err != nil {
-		r.t.Fatalf("put the claim %s: %v", token, err)
-	}
-	if head != "" {
-	}
-}
-
 func TestMergedHeadsAreConfirmedOwnRepositoryHeads(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	r := mergedHeadsRecord{t: t, st: st}
-	snapshot, started, delivered, task := mergedHead("9"), mergedHead("1"), mergedHead("2"), mergedHead("3")
+	snapshot, started, task := mergedHead("9"), mergedHead("1"), mergedHead("3")
 	startMerge, linked := mergedHead("a"), mergedHead("b")
 	for _, tc := range []struct {
 		name  string
@@ -137,14 +121,6 @@ func TestMergedHeadsAreConfirmedOwnRepositoryHeads(t *testing.T) {
 				r.nextChange(issue, 7, startMerge)
 				r.linkedMerge(issue, 6990, linked)
 			}},
-		{name: "a pending delivery authorizes no exclusion beside the confirmed snapshot", issue: "LEGION-805", want: []string{snapshot},
-			seed: func(issue string) {
-				r.issue("LEGION-804", "LEGION-804")
-				r.issue(issue, "LEGION-804")
-				r.merged(issue, 7, snapshot)
-				r.delivery(issue, "LEGION-804", claim.RoleImplementer, delivered)
-				r.delivery("LEGION-804", "LEGION-804", claim.RoleImplementer, mergedHead("5"))
-			}},
 		{name: "a task's merged pull request's head, and not an open or a closed one's", issue: "LEGION-806", want: []string{task},
 			seed: func(issue string) {
 				r.issue(issue, issue)
@@ -158,8 +134,6 @@ func TestMergedHeadsAreConfirmedOwnRepositoryHeads(t *testing.T) {
 				r.merged(issue, 7, "c0de")
 				r.pullRequest(issue, "legion/"+issue, 8, mergedHead("8"), record.PullRequestOpen)
 				r.queuedStart(issue, issue, "")
-				r.delivery(issue, issue, claim.RoleImplementer, "")
-				r.delivery(issue, issue, claim.RoleTester, "not-a-commit")
 			}},
 		{name: "each head once where every place names it", issue: "LEGION-808", want: []string{snapshot},
 			seed: func(issue string) {
@@ -167,7 +141,6 @@ func TestMergedHeadsAreConfirmedOwnRepositoryHeads(t *testing.T) {
 				r.pullRequest(issue, "legion/"+issue+"-a", 9, snapshot, record.PullRequestMerged)
 				r.merged(issue, 9, snapshot)
 				r.queuedStart(issue, issue, snapshot)
-				r.delivery(issue, issue, claim.RoleImplementer, snapshot)
 			}},
 		{name: "nothing of another issue", issue: "LEGION-810",
 			seed: func(issue string) {
@@ -176,14 +149,11 @@ func TestMergedHeadsAreConfirmedOwnRepositoryHeads(t *testing.T) {
 				r.merged("LEGION-809", 7, snapshot)
 				r.pullRequest("LEGION-809", "legion/LEGION-809-a", 1, task, record.PullRequestMerged)
 				r.queuedStart("LEGION-809", "LEGION-809", started)
-				r.delivery("LEGION-809", "LEGION-809", claim.RoleImplementer, delivered)
 			}},
 		{name: "a queued start alone authorizes no exclusion", issue: "LEGION-812",
 			seed: func(issue string) { r.issue(issue, issue); r.queuedStart(issue, issue, started) }},
 		{name: "a next change alone authorizes no exclusion", issue: "LEGION-813",
 			seed: func(issue string) { r.nextChange(issue, 7, startMerge) }},
-		{name: "a pending delivery alone authorizes no exclusion", issue: "LEGION-814",
-			seed: func(issue string) { r.issue(issue, issue); r.delivery(issue, issue, claim.RoleImplementer, delivered) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r.t = t

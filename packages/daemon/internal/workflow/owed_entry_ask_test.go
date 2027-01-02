@@ -115,7 +115,7 @@ func seedRootArchitect(t *testing.T, pool *pgxpool.Pool, given int64, slotted bo
 func seedRootArchitectClaim(t *testing.T, pool *pgxpool.Pool, given int64) claim.Token {
 	t.Helper()
 	seedArchitectEntryRow(t, pool)
-	token := seedPhaseWorker(t, pool, entryIssue, claim.RoleArchitect, "")
+	token := seedPhaseWorker(t, pool, entryIssue, claim.RoleArchitect)
 	seedGivenEntry(t, pool, token, given)
 	return token
 }
@@ -263,7 +263,7 @@ func seedRootArchitectOfNoEntry(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	seedIssue(t, pool, architectEntryRoot())
 	seedSlot(t, pool, record.Slot{Issue: entryIssue, Index: 0})
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleArchitect, Claim: wakeToken(t, claim.RoleArchitect)})
-	return seedPhaseWorker(t, pool, entryIssue, claim.RoleArchitect, "")
+	return seedPhaseWorker(t, pool, entryIssue, claim.RoleArchitect)
 }
 
 func TestALiveRootArchitectWhoseRowNamesNoEntryAsksAndIsRaisedItsFirstEntryAndQueuedItsStartOnce(t *testing.T) {

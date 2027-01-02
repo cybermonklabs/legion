@@ -47,7 +47,7 @@ func defaultAtJoin(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Iss
 	}
 	move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer)
 	assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 	if !issueOf(t, pool, engine, root.Key).RunsAt(phase.Testing, claim.RoleReviewer) {
 		t.Fatalf("%s at the join runs no reviewer's step", root.Key)
@@ -61,7 +61,7 @@ func ownerAtReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "acceptance:owner")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer)
 	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 	return root, reviewer
 }

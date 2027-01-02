@@ -312,22 +312,6 @@ func TestAnsweredModelMigrationRollsBackAndForwards(t *testing.T) {
 	sameClaim(t, onlyClaim(t, st), c)
 }
 
-func TestAClaimsPluginContractRoundTrips(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := migratedStore(t)
-	want := tmuxClaim("legion-LEGION-209-pluginholder")
-	if _, err := store.PutClaim(ctx, want); err != nil {
-		t.Fatalf("put claim: %v", err)
-	}
-	sameClaim(t, onlyClaim(t, store), want)
-
-	if _, err := store.PutClaim(ctx, want); err != nil {
-		t.Fatalf("put claim again: %v", err)
-	}
-	sameClaim(t, onlyClaim(t, store), want)
-}
-
 func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

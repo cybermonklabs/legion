@@ -39,7 +39,7 @@ func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 		}},
 		{name: "the review's end, the acceptance's start, and the reviewer's late report", from: phase.Reviewing, writes: 3, marked: "report", walk: func(t *testing.T, pool *pgxpool.Pool) {
 			engine := returnEngine()
-			reviewer := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
+			reviewer := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer})
 			startedUncounted(t, pool, "LEGION-208", placeOf("step", 4))
 			openUncountedRuns(t, pool, engine)

@@ -123,7 +123,7 @@ func TestEachClaimAtAJoinIsAnsweredItsOwnStepsTask(t *testing.T) {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root, reviewer := defaultAtJoin(t, pool, engine)
-	tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester, "")
+	tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester)
 	workers := []struct {
 		role  claim.Role
 		token claim.Token

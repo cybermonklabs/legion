@@ -29,7 +29,7 @@ func TestUnderTaskSynchronizationAReadyPhaseWorkerQueuesNoLegacyStart(t *testing
 			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
+			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester)
 			engine, logged := loggingEngine()
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",

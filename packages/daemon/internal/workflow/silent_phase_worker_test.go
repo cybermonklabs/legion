@@ -123,11 +123,6 @@ func TestAnUnpromptedPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskOfItsPhase(t
 			},
 		},
 		{
-			name: "the claim holds a task of this run and phase it still works",
-			change: func(s *silentRun) {
-			},
-		},
-		{
 			name: "a start for the phase is queued and the outbox has still to run it",
 			change: func(s *silentRun) {
 				s.run.Queued = []record.QueuedSupervise{{ID: 9, Request: record.SuperviseRequest{

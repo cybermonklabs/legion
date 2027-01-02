@@ -243,7 +243,7 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 		session string
 	}{{claim.RoleImplementer, "ses-implementer"}, {claim.RoleTester, "ses-tester"}}
 	for _, c := range claims {
-		seedClaimSession(t, pool, seedPhaseWorker(t, pool, key, c.role, ""), c.session)
+		seedClaimSession(t, pool, seedPhaseWorker(t, pool, key, c.role), c.session)
 	}
 	mustTake(t, "the owner's plan", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer:a", "tester:a", "reviewer"))))
 	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "implementer", "reviewer"}) {
@@ -284,7 +284,7 @@ func TestAnEntryOnAClaimWhoseSessionIsAnotherAgentsWritesItsRecordFresh(t *testi
 			apply := applyFacts(t, pool, engine)
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
-			token := seedPhaseWorker(t, pool, key, claim.RoleImplementer, "")
+			token := seedPhaseWorker(t, pool, key, claim.RoleImplementer)
 			seedClaimSession(t, pool, token, session)
 			seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: gateDoc, LatestVersion: 2, ApprovedVersion: new(2), EverOpened: true})
 			seedRecord(t, pool, func(tx pgx.Tx) error {

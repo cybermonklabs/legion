@@ -201,8 +201,8 @@ func newHeldParkRig(t *testing.T) *heldParkRig {
 	seedAt(t, rig.pool, record.Issue{Key: parkGrandchild, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 		Title: parkGrandchild, Parent: &parent, Phase: phase.Implementing, Generation: waitGeneration, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "W", LastDispatchSeq: 1}, phase.Implementing)
-	return &heldParkRig{waitRig: rig, checker: seedPhaseWorker(t, rig.pool, waitChild, claim.RoleTester, ""),
-		worker: seedPhaseWorker(t, rig.pool, parkGrandchild, claim.RoleImplementer, "")}
+	return &heldParkRig{waitRig: rig, checker: seedPhaseWorker(t, rig.pool, waitChild, claim.RoleTester),
+		worker: seedPhaseWorker(t, rig.pool, parkGrandchild, claim.RoleImplementer)}
 }
 
 func (r *heldParkRig) releases(issue string, token claim.Token) (ends []int64, fence int64, starts []int64) {
