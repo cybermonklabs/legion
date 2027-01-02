@@ -1363,7 +1363,8 @@ type Config struct {
 	// BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER or an entry of BROKER_NATS_SERVICES that is
 	// no edge listener's is set. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
-	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
+	// broker's Postgres at every decision but those for a server with the layout step native, where
+	// the hold counts for nothing: false, it never reads it and decides as if the row held
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
 	// refusing every client but the operator and the connection-cut login until a row that verifies is
@@ -1439,8 +1440,9 @@ type Config struct {
 	// legacy,native, the default, or legacy. The path that a session's token was told counts, so a program
 	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and servers
 	// with the layout step native let in native alone whatever it holds. The broker refuses to
-	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
-	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
+	// start where it leaves out legacy, and where native is offered, this is legacy and
+	// BROKER_NATIVE_NATS_URLS is unset. A broker without BROKER_NATS_URLS lets nobody in, and takes it
+	// only to refuse a wrong value.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
