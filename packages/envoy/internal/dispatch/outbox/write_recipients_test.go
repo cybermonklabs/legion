@@ -143,7 +143,7 @@ func TestARepeatedWriteKnowsWhomItToldWhileThePassKeepsEveryRow(t *testing.T) {
 					t.Fatalf("publish the event %s ago: %v", row.age, err)
 				}
 			}
-			deleted, err := store.DeleteUnlistedRecipients(ctx, database.Pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour), func() bool { return false })
+			deleted, err := store.DeleteUnlistedRecipients(ctx, database.Pool, time.Now().Add(-store.RecipientsKept), func() bool { return false })
 			if err != nil || (deleted == 0) != row.known {
 				t.Fatalf("the pass deleted %d rows (%v), want some: %t", deleted, err, !row.known)
 			}

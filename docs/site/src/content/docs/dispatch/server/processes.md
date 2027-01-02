@@ -523,10 +523,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The previous build must keep reading and writing the migrated schema: spread a change over releases by the [store rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases).
 
 - **An event's static recipients.**
-  A write records who its event reaches and marks the event, and the outbox sends the event to the recipients recorded for it and to no session or role beside them.
+  A write records who its event reaches, and the outbox sends the event to the recipients recorded for it and to no session or role beside them.
   Nothing in a running server enforces the rollback floor: a process of a build before it can serve beside this one, and so can one of `legion-envoy-v102.7.0` with `DISPATCH_RECIPIENTS_AT_COMMIT=off`.
   Such a process records no recipients, so its events reach only their own topics.
-  The server that publishes such an event logs `dispatch outbox: published an event whose write recorded no recipients` with its `event_id`.
   A role's row holds when the event's copy was first tried and why its last try failed.
   `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.
   Dispatch stops retrying a role's copy 72 hours after its first try, except for the controller feed.

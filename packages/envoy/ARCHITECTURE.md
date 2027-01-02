@@ -1337,7 +1337,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The outbox decides that copy by every attempt of the mention: it holds the edit while one can still reach the session, sends it where none did, and sends nothing where one did.
   A pending attempt of a role that names no session yet can reach the role's holder alone, or any session while the holder cannot be read.
   `events.NewBroker` records them, so no writer can forget to.
-  The outbox sends an event with no mark, which only an older server can write, to the rows that it has and to its own topic, and logs it once it is published.
+  The outbox sends an event to the rows that it has and to its own topic.
   The write reads an issue's route in SQL, where a route that does not parse names nobody, so the trigger `issues_route_parses` refuses to store one.
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.

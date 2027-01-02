@@ -1406,7 +1406,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		arms = ",\n" + arms
 	}
 	args = append(args, stored...)
-	var recordedWarnings, unrecorded []int64
+	var recordedWarnings []int64
 	batch := &pgx.Batch{}
 	batch.Queue(`
 		with event_record_hold as (
@@ -1483,13 +1483,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				  and delivery_attempt_wait_key(sent.comment_id, sent.target, sent.attempt) <> all($34::text[])
 			)),
 			(select array_agg(warning_id) from recorded where warning_id is not null),
-			(select array_agg(event_id) from recorded),
-			(select array_agg(recorded.event_id) from recorded where recorded.closed and not exists (
-				select from event_recipients_written w where w.event_id = recorded.event_id
-			))
+			(select array_agg(event_id) from recorded)
 		from event_record_hold
 	`, args...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &events.updated, &unrecorded)
+		return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &events.updated)
 	})
 	if err := deps.lanes.statement(func() error {
 		if deadline, ok := ctx.Deadline(); ok {
@@ -1505,9 +1502,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	deps.EventsPublished.Add(int64(len(events.closed.ids)))
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
-	}
-	for _, id := range unrecorded {
-		deps.log().Warn("dispatch outbox: published an event whose write recorded no recipients", "event_id", id)
 	}
 	return holds, events, nil
 }

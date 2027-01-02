@@ -175,7 +175,7 @@ SMALL_PARTS = {
         "TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFails",
         "TestAnEventGoesToItsRecordedRecipientsWhateverItsRoutingIsNow",
         "TestAnEventWhosePayloadDoesNotDecodeGoesToItsRecordedRecipients",
-        "TestAnEventWhoseWriteRecordedNoRecipientsIsNamedOnceItIsPublished",
+        "TestAnEventWhoseWriteRecordedNoRecipientsReachesNoSession",
         "TestEveryArmAnEventTypeTakesHasItsCase",
         "TestTheRecordsOfTwoHoldersWithOppositeResultsAreBothWritten",
     ],

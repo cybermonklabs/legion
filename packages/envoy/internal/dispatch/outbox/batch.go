@@ -137,9 +137,7 @@ type batchEvent struct {
 	held             []blocker
 	outcome          outcome
 	accountedIntents []string
-	// marked is that the event's recorded recipients are still kept. Only the answer to a write
-	// reads it (readEvents): a batch sends to the rows it finds.
-	marked bool
+	recipientsGone   bool
 }
 
 func newBatchEvent(pending pendingEvent, copyForm subjectnames.SessionCopyForm) *batchEvent {

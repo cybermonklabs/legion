@@ -134,7 +134,7 @@ func aMarkedComment(t *testing.T, database *store.Store) model.Event {
 	seedIssue(t, database, "T-1", nil)
 	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
 		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}}})
-	storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, markedCommentRows())
+	storetest.WriteRecipientRows(t, database, event.ID, model.PersonWordsEventTypesSQL, markedCommentRows())
 	return event
 }
 

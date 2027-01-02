@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net"
 	"reflect"
@@ -27,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -55,7 +53,7 @@ func requireRecordedRecipients(t *testing.T, unreadable bool) {
 			IssueKey: new("T-1"), Type: eventType, Actor: alice, Payload: declaredVariants(t, eventType)[0].payload,
 		})
 		rows := listedRowsOf(eventType)
-		storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, rows)
+		storetest.WriteRecipientRows(t, database, event.ID, model.PersonWordsEventTypesSQL, rows)
 		if unreadable {
 			makePayloadUnreadable(t, database, event.ID)
 		}
@@ -139,7 +137,7 @@ func TestAnUndecodedEventReachesItsRecordedRecipients(t *testing.T) {
 				event, written.kind, written.payload); err != nil {
 				t.Fatalf("make the event a %s of a later build: %v", written.kind, err)
 			}
-			storetest.MarkWithRows(t, database, event, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
+			storetest.WriteRecipientRows(t, database, event, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
 				{Kind: model.RecipientKindSession, Addressee: recorded, Reason: model.RecipientReasonRoute, Place: 1},
 			})
 			setRoute(t, database, "session:session-present-route")
@@ -337,7 +335,7 @@ func TestALostHoldKeepsTheRowAndSubjectOfARoleItReached(t *testing.T) {
 	}
 }
 
-func TestAnEventWhoseWriteRecordedNoRecipientsIsNamedOnceItIsPublished(t *testing.T) {
+func TestAnEventWhoseWriteRecordedNoRecipientsReachesNoSession(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const routed = "session-route"
@@ -348,9 +346,8 @@ func TestAnEventWhoseWriteRecordedNoRecipientsIsNamedOnceItIsPublished(t *testin
 	}
 	unrecorded := insertUnmarkedEvent(t, database, message("message-1")).ID
 	recorded := writeEvent(t, database, message("message-2")).ID
-	logs := &logtest.Buffer{}
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), Logger: slog.New(slog.NewTextHandler(logs, nil))}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
@@ -368,10 +365,6 @@ func TestAnEventWhoseWriteRecordedNoRecipientsIsNamedOnceItIsPublished(t *testin
 	}
 	if want := []string{strconv.FormatInt(recorded, 10)}; !slices.Equal(told, want) {
 		t.Errorf("the route's session got the events %v, want %v alone", told, want)
-	}
-	lines := slices.Collect(strings.Lines(logs.Lines("recorded no recipients")))
-	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf("event_id=%d\n", unrecorded)) {
-		t.Errorf("the log holds the lines %q, want one that names event %d", lines, unrecorded)
 	}
 }
 

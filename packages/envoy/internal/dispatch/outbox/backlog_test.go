@@ -667,11 +667,10 @@ func BenchmarkTheBacklogReadOf100000Events(b *testing.B) {
 			select 'TT-' || n, seq, 'message.created', '{"kind":"user","id":"alice"}',
 			       jsonb_build_object('id', gen_random_uuid(), 'issue_key', 'TT-' || n, 'body', 'owed'), true
 			from generate_series(1, %d) seq, generate_series(1, %d) n`, each, issues),
-		`insert into event_recipients_written (event_id) select id from events`,
 		`insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 			select e.id, 'session', substring(i.route from 9), 'route', 1, true, true, e.created_at
 			from events e join issues i on i.key = e.issue_key`,
-		`analyze issues, events, event_delivery_state, event_delivery_queue, event_recipients, event_recipients_written`,
+		`analyze issues, events, event_delivery_state, event_delivery_queue, event_recipients`,
 	} {
 		if _, err := database.Pool.Exec(b.Context(), statement); err != nil {
 			b.Fatalf("seed the backlog: %v", err)
