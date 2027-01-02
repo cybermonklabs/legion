@@ -1,0 +1,30 @@
+Fault: the daemon takes the parent-status repair of a verified-closed Legion root (a system move to in_progress that clears closed_at) as a lifecycle resume and re-admits the root: the event filter passes it, the lifecycle apply resumes on it, and admission re-admits it without a person's todo
+Expect: the repair of [A-Z0-9]+-[0-9]+ gave it a slot or a turn
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..4b79b3494577 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -1483,2 +1483,5 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
+ 	}
++	if a.engine.NeedsTaskRootReopen(stored) && observation.Status == "in_progress" {
++		return a.readmit(ctx, tx, stored, o, false)
++	}
+ 	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus {
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 0e6a7f21ca28..603731f83ddc 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2366,3 +2366,3 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
+ 	}
+-	resume := (change.Resumed || ownResume) && !parked
++	resume := (change.Resumed || ownResume || fact.Status == "in_progress") && !parked
+ 	// The daemon's own todo names no person in its event. It resumes a stop only as the write a
+diff --git a/packages/daemon/internal/intake/task_issue.go b/packages/daemon/internal/intake/task_issue.go
+index 73c404723949..bda28ab39ff8 100644
+--- a/packages/daemon/internal/intake/task_issue.go
++++ b/packages/daemon/internal/intake/task_issue.go
+@@ -123,3 +123,3 @@ func (p taskLifecyclePayload) canChangeWork() bool {
+ 	return p.LegionLabelChange == "removed" || p.explicitStop() ||
+-		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo")
++		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo" || p.Status == "in_progress" && slices.Contains(p.Changed, "closed_at"))
+ }

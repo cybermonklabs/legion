@@ -1,5 +1,5 @@
 Fault: a session that no longer holds the managing architect role on the parent may still set the parked child to todo: the current-managing-architect refusal is gone
-Expect: status=200 body=\{"key":"[A-Z]+-[0-9]+","project":"[A-Z]+","number":[0-9]+,"title":"[^"]*","status":"todo"
+Expect: (?:status=200 body=\{"key":"[A-Z]+-[0-9]+","project":"[A-Z]+","number":[0-9]+,"title":"[^"]*","status":"todo")|(?:a resume of the parked child of [A-Z0-9]+-[0-9]+ by an unrelated architect answered 200)
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
 index f4eb13c3305..a4ae97c6795 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go

@@ -1,5 +1,5 @@
 Fault: a verified close of work with no merged pull request and no Verification check is not blocked as missing delivery
-Expect: the close answered 200 \{.*"outcome":"closed"
+Expect: (?:the close answered 200 \{.*"outcome":"closed")|(?:the close of [A-Z0-9]+-[0-9]+ with nothing delivered ended \{"state":"closed")
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
 index c7d044c19ae..e555533e845 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go

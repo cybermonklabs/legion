@@ -1,5 +1,5 @@
 Fault: an agent (a worker's session) may reopen a closed child of a listed project: the reopen authority check never refuses
-Expect: child after v1 patch by the agent: todo, want done
+Expect: (?:child after v1 patch by the agent: todo, want done)|(?:a reopen in the listed project of [A-Z0-9]+-[0-9]+ by the worker answered 200)
 diff --git a/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go b/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
 index dec25ef5969..4734e4a4456 100644
 --- a/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
