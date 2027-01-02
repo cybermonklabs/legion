@@ -4,6 +4,9 @@
     "key": {
       "type": "string"
     },
+    "open": {
+      "$ref": "#/components/schemas/OpenRow"
+    },
     "parent": {
       "type": [
         "null",
@@ -12,9 +15,6 @@
     },
     "state": {
       "type": "string"
-    },
-    "stuck": {
-      "$ref": "#/components/schemas/StuckRow"
     },
     "timeline": {
       "$ref": "#/components/schemas/TimelineRow"

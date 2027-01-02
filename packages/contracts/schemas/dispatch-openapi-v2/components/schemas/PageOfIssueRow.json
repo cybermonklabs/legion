@@ -13,8 +13,8 @@
     "offset": {
       "type": "integer"
     },
-    "stuck": {
-      "$ref": "#/components/schemas/StuckPage"
+    "open": {
+      "$ref": "#/components/schemas/OpenPage"
     },
     "telemetry": {
       "$ref": "#/components/schemas/Telemetry"
