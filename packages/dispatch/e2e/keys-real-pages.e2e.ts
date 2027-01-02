@@ -361,3 +361,51 @@ test("keys-inbox: Settings refuses j for the ask card's Rewrite as the Inbox's N
   );
   await jStillMovesOn(page);
 });
+
+async function storeKeys(
+  page: Page,
+  keys: Readonly<Record<string, readonly string[]>>
+): Promise<void> {
+  await page.addInitScript(
+    ({ key, stored }) => {
+      try {
+        window.localStorage.setItem(key, stored);
+      } catch {}
+    },
+    { key: STORED_KEYS, stored: JSON.stringify(keys) }
+  );
+}
+
+test("keys-probe: with no key asked for, x on the List marks and v switches to the Board", async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: LIST_TITLE });
+  await xStillMarks(page, page.getByRole("checkbox", { name: `Select ${issue.key}` }));
+});
+
+test("keys-probe: with x stored for Toggle List / Board, the List's checks fail", async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  await storeKeys(page, { "project.toggle-view": ["v", "x"] });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: LIST_TITLE });
+  await xStillMarks(page, page.getByRole("checkbox", { name: `Select ${issue.key}` }));
+});
+
+test("keys-probe: with no key asked for, j on the Inbox moves on and r asks for a rewrite", async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  await seedInbox();
+  await jStillMovesOn(page);
+});
+
+test("keys-probe: with j stored for Rewrite, the Inbox's checks fail", async ({ page }) => {
+  await page.setViewportSize(WIDE);
+  await storeKeys(page, { "ask.rewrite": ["r", "j"] });
+  await seedInbox();
+  await jStillMovesOn(page);
+});
