@@ -184,8 +184,6 @@ func TestIssueTimelineChildRunsNotReadInTheBudgetAreNullAndMarked(t *testing.T) 
 	}
 }
 
-// writeTimelineEndedRuns records count ended implement runs of issue, the k-th by session worker-k
-// from start plus k minutes to start plus k+1 minutes.
 // TestIssueTimelineEndsARunThatAnImportCarriedOn: the issue's own timeline and its parent's give
 // such a run the end that /steps gives it.
 func TestIssueTimelineEndsARunThatAnImportCarriedOn(t *testing.T) {
@@ -258,6 +256,8 @@ func TestIssueTimelineEndsARunThatAnImportCarriedOn(t *testing.T) {
 	}
 }
 
+// writeTimelineEndedRuns records count ended implement runs of issue, the k-th by session worker-k
+// from start plus k minutes to start plus k+1 minutes.
 func writeTimelineEndedRuns(t *testing.T, tour *testserver.RouteTour, issue string, start time.Time, count int) {
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, fmt.Sprintf("record %d ended runs of %s", count, issue), `
