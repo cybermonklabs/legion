@@ -168,14 +168,11 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	}
 }
 
-func TestTheCensusReadsAFollowThatHasNoRow(t *testing.T) {
+func TestTheCensusReadsAFollow(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "FOLLOW", "An issue", "# Spec\n").Key
-	ask := testserver.OpenAskAs(t, handler, issue, "ses_follows", "Who follows?")
-	if rows := apitest.CountRows(t, database, `select count(*) from ask_followers where ask_id = $1::uuid`, ask); rows != 0 {
-		t.Fatalf("the follower has %d rows, want none, so this test proves nothing", rows)
-	}
+	testserver.OpenAskAs(t, handler, issue, "ses_follows", "Who follows?")
 	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)

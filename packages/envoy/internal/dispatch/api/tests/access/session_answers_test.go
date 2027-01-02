@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -117,26 +118,20 @@ func TestSessionAnswersListsAReplacedAnswerOnceAtItsLatestWords(t *testing.T) {
 	}
 }
 
-// The answer listed is the one the ask's node holds, as every read of an answer reads it (R3). The
-// row and the node differ only where a process of the release before wrote the row alone; here
-// the row alone is rewritten with other words and another selection, and the list reads alice's
-// answer as the node holds it.
+// The answer listed is the one the ask's node holds, as every read of an answer reads it (R3), also where the state in the
+// row says another thing.
 func TestSessionAnswersListsTheAnswerTheAsksNodeHolds(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
 	askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
 	answered := f.Answer(t, askID, []string{"Postgres"}, "Postgres, for the pool.", nil)
 	f.PublishOutbox(t)
-	if tag, err := f.Database.Pool.Exec(context.Background(), `
-		update asks set answer = jsonb_set(jsonb_set(given.answer, '{text}', to_jsonb('SQLite, as the row alone says.'::text)), '{selected}', '["SQLite"]')
-		from ask_answers given where given.ask_id = asks.id and asks.id = $1
-	`, askID); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("rewrite the row's answer of ask %s alone, as the release before writes it: %v", askID, err)
-	}
+	facts.LetRowsDiffer(t, f.Database.Pool)
+	apitest.SeedExec(t, f.Database, "the ask open in its row alone", `update asks set state = 'open' where id = $1`, askID)
 
 	item := f.Only(t, apitest.AnswersSession)
 	if item.ID != askID || item.Author != answersAlice || item.Text != "Postgres, for the pool." || !slices.Equal(item.Selected, []string{"Postgres"}) {
-		t.Fatalf("item = %+v, want alice's answer as the ask's node holds it, not the row's words", item)
+		t.Fatalf("item = %+v, want alice's answer as the ask's node holds it", item)
 	}
 	if !item.At.Equal(answered.Answer.At) {
 		t.Fatalf("item at = %s, want the answer's time %s", item.At, answered.Answer.At)
@@ -746,11 +741,6 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 	for askID, age := range map[string]time.Duration{old: 73 * time.Hour, recent: 71 * time.Hour} {
 		at := now.Add(-age)
 		stamp := at.Format(time.RFC3339Nano)
-		if _, err := f.Database.Pool.Exec(context.Background(), `
-			update asks set answer = jsonb_set(given.answer, '{at}', to_jsonb($2::text)) from ask_answers given where given.ask_id = asks.id and asks.id = $1
-		`, askID, stamp); err != nil {
-			t.Fatalf("age ask %s: %v", askID, err)
-		}
 		held, err := f.Database.Pool.Exec(context.Background(), `
 			update graph_tuples set to_id = $2 where from_kind = $3 and from_id = $1 and kind = $4 and to_kind = $5 and asserted
 		`, askID, stamp, graphstore.KindAsk, graphstore.TupleAnsweredAt, graphstore.KindValue)
