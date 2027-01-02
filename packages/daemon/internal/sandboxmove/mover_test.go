@@ -626,8 +626,11 @@ func TestTheReleaseSavesAnIssuesWorkDeletesNothingAndRecordsItsOwnDeleteAfter(t 
 	if err := cluster.Delete(context.Background(), cluster.boxes[0].Sandbox); err != nil {
 		t.Fatal(err)
 	}
-	if rec, err = m.Deleted(context.Background(), rec); err != nil || rec.Phase != PhaseSaved {
-		t.Fatalf("Deleted = %+v, %v; want the record it replaced, at saved", rec, err)
+	if rec, err = m.Deleted(context.Background(), rec); err != nil || rec.Phase != PhaseDeleted || rec.DeletedAt.IsZero() {
+		t.Fatalf("Deleted = %+v, %v; want the record it wrote, at deleted with its time", rec, err)
+	}
+	if again, err := m.Deleted(context.Background(), rec); err != nil || again.Phase != PhaseDeleted || !again.DeletedAt.Equal(rec.DeletedAt) {
+		t.Fatalf("a second Deleted = %+v, %v; want the record as the first wrote it", again, err)
 	}
 	reading := read(t, m)
 	if faults := reading.Faults(); len(faults) != 0 || len(cluster.early) != 0 {
