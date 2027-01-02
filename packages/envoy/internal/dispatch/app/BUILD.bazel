@@ -47,6 +47,7 @@ go_test(
         "absent_fields_test.go",
         "body_arms_test.go",
         "call_test.go",
+        "checked_text_test.go",
         "declared_test.go",
         "document_members_test.go",
         "dry_run_test.go",
