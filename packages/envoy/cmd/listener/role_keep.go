@@ -929,27 +929,14 @@ var errRoleNotKeepable = errors.New("no claim can be keyed by this role, so noth
 
 var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: its grant publishes no kept role lane")
 
-func (cfg listenerDeliveryHandlerConfig) noteLaneMessageElsewhere(role string, item contracts.Envelope) {
-	side := cfg.sides.of(role)
-	if side.listener() {
-		return
-	}
-	cfg.roleLaneElsewhere.Inc([2]string{"side", string(side.side)})
-	if side.service() {
-		cfg.logger.Error("listener role lane holds a message that a program wrote straight into the stream for a role that the role service serves: it is kept for its hour, and nobody is handed it",
-			slog.String("role", role), slog.String("event_id", item.EventID),
-			slog.String("source", item.Source), slog.String("source_session", item.SourceSession))
-	}
-}
-
-func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, sequence uint64, reason roleKeepReason, holder string) bool {
+func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, sequence uint64, reason roleKeepReason, holder string) error {
 	kept, err := keepForNextHolder(cfg, role, item, bus.ForwardKeep(origin, bus.Keep{}))
 	if originCopyTooLarge(err) {
 		endLaneMessage(cfg, role, origin, sequence, item, err)
-		return true
+		return nil
 	}
 	if err != nil {
-		return false
+		return err
 	}
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{
 		metricStatus: roleKeptDeliveryStatus,
@@ -962,7 +949,7 @@ func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item co
 				slog.Int64("kept_until", kept.until))
 		},
 	})
-	return true
+	return nil
 }
 
 func runKeptRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {

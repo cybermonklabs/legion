@@ -819,7 +819,18 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 }
 
 func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role, origin string, sequence uint64) (string, uint64, session.SessionEntry, bool) {
-	cfg.noteLaneMessageElsewhere(role, item)
+	keep := func(reason roleKeepReason, holder string) (handled bool) {
+		err := keepRoleLaneMessage(cfg, role, item, origin, sequence, reason, holder)
+		if _, away := awayOf(err); away {
+			cfg.roleForwards.handOver(role, item, origin, sequence)
+			return true
+		}
+		return err == nil
+	}
+	if !cfg.sides.of(role).listener() {
+		cfg.roleForwards.handOver(role, item, origin, sequence)
+		return "", 0, session.SessionEntry{}, false
+	}
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	var failure *roles.ReadError
@@ -830,7 +841,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 		if resolved.State == roles.Live {
 			return sessionID, resolved.HolderEpoch, resolved.Entry, true
 		}
-		if reason, keepable := roleKeptReason(role, resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, sequence, reason, sessionID) {
+		if reason, keepable := roleKeptReason(role, resolved); keepable && keep(reason, sessionID) {
 			return "", 0, session.SessionEntry{}, false
 		}
 		if resolved.State == roles.Unclaimed {
@@ -855,8 +866,8 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 	}
 	switch failure.Step {
 	case roles.ClaimRead:
-		if keepRoleLaneMessage(cfg, role, item, origin, sequence, roleClaimUnread, "") {
-			cfg.logger.Warn("listener role holder lookup failed; the message was kept until a claim read answers, or ended where its copy may not be stored",
+		if keep(roleClaimUnread, "") {
+			cfg.logger.Warn("listener role holder lookup failed; the message was kept until a claim read answers, handed to the role service, or ended where its copy may not be stored",
 				slog.String("role", role),
 				slog.String("event_id", item.EventID),
 				slog.String("error", failure.Err.Error()))

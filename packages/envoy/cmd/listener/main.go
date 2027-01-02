@@ -1349,7 +1349,7 @@ func main() {
 		keepPublish:           client.PublishStoredAckKeptFor,
 		sides:                 sides,
 		roleLaneElsewhere: met.NewCounter("envoy_listener_role_lane_messages_elsewhere_total",
-			"Messages that a program wrote straight into the stream for a role that this listener does not serve, by side: each is kept for its hour and handed to nobody"),
+			"Messages that a program published on the subject of a role that this listener does not serve, by side: each is handed to the side that serves the role, and counts as failed where that side does not take it"),
 		laneRefused:          laneRefused,
 		sourceRefused:        sourceRefused,
 		originCopiesTooLarge: originCopiesTooLarge,

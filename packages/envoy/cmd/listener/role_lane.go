@@ -47,7 +47,9 @@ type roleForwarder struct {
 }
 
 func newRoleForwarder(cfg listenerDeliveryHandlerConfig) *roleForwarder {
-	return &roleForwarder{cfg: cfg, slots: make(chan struct{}, roleForwardWaitLimit), queues: map[string][]roleForward{}}
+	f := &roleForwarder{cfg: cfg, slots: make(chan struct{}, roleForwardWaitLimit), queues: map[string][]roleForward{}}
+	f.cfg.roleForwards = f
+	return f
 }
 
 func (f roleForward) forwarded() contracts.Envelope {
@@ -189,16 +191,12 @@ func (f *roleForwarder) release() {
 	f.pending.Done()
 }
 
-// finish keeps a message whose role left the listener after its holder was resolved: nobody sends it again, since it
-// came over core NATS.
 func (f *roleForwarder) finish(forward roleForward, err error) {
 	defer f.release()
-	if away, ok := awayOf(err); ok {
+	if _, away := awayOf(err); away {
 		clearLedgerAttempt(f.cfg, forward.item, forward.attempt)
-		f.cfg.noteLaneMessageElsewhere(away.role, forward.item)
-		if keepRoleLaneMessage(f.cfg, away.role, forward.item, forward.origin, forward.sequence, roleClaimUnread, "") {
-			return
-		}
+		f.handOver(roleframe.RoleOf(forward.item), forward.item, forward.origin, forward.sequence)
+		return
 	}
 	finishRoleForward(f.cfg, forward, err, nil)
 }

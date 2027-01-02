@@ -335,6 +335,7 @@ go_library(
         "role_keep_unread.go",
         "role_keep_walks.go",
         "role_lane.go",
+        "role_lane_elsewhere.go",
         "role_lane_refusal.go",
         "role_lists.go",
         "role_mail.go",

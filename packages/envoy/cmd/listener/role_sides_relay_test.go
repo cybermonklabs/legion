@@ -301,7 +301,7 @@ func TestTheReadersAnswerEndsARoleMessageThatItGotBeforeItsListenerStoppedServin
 	}
 }
 
-func TestAMessageThatAProgramPublishesOnARolesOwnTopicWaitsAtAListenerThatDoesNotServeTheRole(t *testing.T) {
+func TestAMessageThatAProgramPublishesOnARolesOwnTopicReachesTheSideThatServesTheRole(t *testing.T) {
 	t.Parallel()
 	const beforeForward, betweenTries = "right before the forward", "between two tries of the forward"
 	for _, row := range []struct {
@@ -320,25 +320,28 @@ func TestAMessageThatAProgramPublishesOnARolesOwnTopicWaitsAtAListenerThatDoesNo
 			rig := newSidesRig(t, onListener(sidesSmall), onListener())
 			rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
 			side := row.group.Side
-			if side != roles.GroupListener {
-				rig.serve(t, onListener(sidesSmall), row.group)
+			switch side {
+			case roles.GroupService:
+				rig.movesToTheService(t, true)
+			case roles.GroupMoving:
+				rig.readsTheMove(t)
 			}
 			delivery := rig.harness.config
 			delivery.sides, delivery.roleLaneElsewhere = rig.deps.sides, rig.deps.delivery.roleLaneElsewhere
 			delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 				switch row.moves {
 				case beforeForward:
-					rig.readsTheMove(t)
+					rig.movesToTheService(t, true)
 				case betweenTries:
 					return func() (bus.StoredAck, error) {
-						rig.readsTheMove(t)
+						rig.movesToTheService(t, true)
 						return bus.StoredAck{}, rig.deps.sides.serves(sidesRole)
 					}, nil
 				}
 				return rig.deps.delivery.forwardRole(ctx, subject, item, msgID, timeout, keep)
 			}
 			if row.moves != "" {
-				side = roles.GroupMoving
+				side = roles.GroupService
 			}
 			lane := wireTestRoleForwarder(t, delivery)
 			conn := rig.harness.client.Connection()
@@ -352,30 +355,31 @@ func TestAMessageThatAProgramPublishesOnARolesOwnTopicWaitsAtAListenerThatDoesNo
 			if err := rig.admin.Publish(contracts.RoleTopicPrefix+sidesRole, marshalListenerEnvelope(t, item)); err != nil {
 				t.Fatal(err)
 			}
-			places := func() (kept, handed int) {
+			places := func() (kept, handed, atService int) {
 				for _, stored := range rig.storedFor(t, sidesHolder) {
 					if stored.EventID == item.EventID {
 						handed++
 					}
 				}
-				return rig.copiesInLane(t, item.EventID), handed
+				return rig.copiesInLane(t, item.EventID), handed, rig.mailOf(t, sidesRole)
 			}
-			testwait.Eventually(t, "the listener to keep or hand over the message that a program published on the role's topic", func() bool {
-				kept, handed := places()
-				return kept+handed > 0
+			const notTaken = "listener could not hand a message that a program published on a role's subject"
+			testwait.Eventually(t, "the message to reach a side, or to count as not delivered", func() bool {
+				kept, handed, atService := places()
+				return kept+handed+atService > 0 || strings.Contains(rig.harness.logs.String(), notTaken)
 			})
 			lane.roleForwards.settled(t)
 			sweepOnce(testwait.Context(t), *rig.deps.delivery)
-			serves := side == roles.GroupListener
-			if kept, handed := places(); serves && (kept != 0 || handed != 1) || !serves && (kept != 1 || handed != 0) {
-				t.Errorf("the message has %d copies in the kept lane and %d with the holder of the listener's claim", kept, handed)
+			want := map[roles.GroupSide][3]int{roles.GroupListener: {0, 1, 0}, roles.GroupService: {0, 0, 1}, roles.GroupMoving: {}}[side]
+			if kept, handed, atService := places(); [3]int{kept, handed, atService} != want {
+				t.Errorf("the message has %d copies in the kept lane, %d with the holder of the listener's claim and %d at the service, want %v", kept, handed, atService, want)
 			}
-			if counted := strings.Contains(rig.metrics(), fmt.Sprintf("test_role_lane_elsewhere_total{side=%q} 1\n", side)); counted == serves {
+			if counted := strings.Contains(rig.metrics(), fmt.Sprintf("test_role_lane_elsewhere_total{side=%q} 1\n", side)); counted == (side == roles.GroupListener) {
 				t.Errorf("the metrics count the message for the side %s: %t", side, counted)
 			}
-			errors := passLines(t, rig.harness.logs.String(), map[string]any{"level": "ERROR", "event_id": item.EventID})
-			if logged := len(errors) == 1; len(errors) > 1 || logged != (side == roles.GroupService) {
-				t.Errorf("the listener logs %v as errors, want one line on service and none on another side", errors)
+			failed := passLines(t, rig.harness.logs.String(), map[string]any{"level": "ERROR", "event_id": item.EventID})
+			if told := len(failed) == 1; len(failed) > 1 || told != (side == roles.GroupMoving) {
+				t.Errorf("the listener logs %v as errors, want one line for a message that no side took and none for another", failed)
 			}
 		})
 	}

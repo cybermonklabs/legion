@@ -103,13 +103,12 @@ func TestAListenerProcessLetsGoOfAHeldRoleOnceItsGroupGoesToTheService(t *testin
 	if err := hub.admin.Publish(contracts.RoleTopicPrefix+sidesRole, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatal(err)
 	}
-	handed, kept := 0, 0
-	testwait.Until(t, "the listener to take the message that a program wrote for a role of the service", func() (string, bool) {
-		handed, kept = hub.stored(t, contracts.LegacyAgentSubject(holder)), hub.stored(t, bus.KeptRoleSubject(sidesRole))
-		return "no copy in the kept lane or with the session of the old claim", handed+kept > 0
+	testwait.Eventually(t, "the listener to say that no role service took the message that a program published for a role of the service", func() bool {
+		return strings.Contains(metrics(), listenerDurableOutcomesMetric+`{delivery_status="failed"} 1`)
 	})
-	if counted := metricSamples(metrics(), "envoy_listener_role_lane_messages_elsewhere_total{"); handed != 0 || len(counted) != 1 || !strings.HasSuffix(counted[0], `{side="service"} 1`) {
-		t.Errorf("the session of the old claim has %d copies of that message, the kept lane %d, and the metrics count %v; want it kept, and counted once for the service", handed, kept, counted)
+	handed, kept := hub.stored(t, contracts.LegacyAgentSubject(holder)), hub.stored(t, bus.KeptRoleSubject(sidesRole))
+	if counted := metricSamples(metrics(), "envoy_listener_role_lane_messages_elsewhere_total{"); handed != 0 || kept != 0 || len(counted) != 1 || !strings.HasSuffix(counted[0], `{side="service"} 1`) {
+		t.Errorf("the session of the old claim has %d copies of that message, the kept lane %d, and the metrics count %v; want none, and the message counted once for the service", handed, kept, counted)
 	}
 
 	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusServiceUnavailable {

@@ -60,6 +60,16 @@ func (r *sidesRig) moves(t *testing.T, to roles.Group) {
 	rolestoretest.Serve(t, r.admin, small, to)
 }
 
+func (r *sidesRig) movesToTheService(t *testing.T, held bool) {
+	t.Helper()
+	r.moves(t, onService())
+	r.stop()
+	r.startService(t)
+	if held {
+		r.claimsDirectly(t, sidesHolder, sidesRole)
+	}
+}
+
 func TestAMessageThatIsStoredLateReachesTheSideThatServesItsRoleByNow(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -81,12 +91,7 @@ func TestAMessageThatIsStoredLateReachesTheSideThatServesItsRoleByNow(t *testing
 				value, err := last(ctx, stream, subject)
 				if stream == bus.Stream && !moved {
 					moved = true
-					rig.moves(t, onService())
-					rig.stop()
-					rig.startService(t)
-					if row.held {
-						rig.claimsDirectly(t, sidesHolder, sidesRole)
-					}
+					rig.movesToTheService(t, row.held)
 				}
 				return value, err
 			}
