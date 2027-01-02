@@ -198,7 +198,7 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
 	// and went back to todo has started and is waiting again.
 	active := slices.Contains(model.IssueStatusesInFlight, step.StatusBefore)
 	daemon := writer.ProvesProjectDaemon(step.Project)
-	managingPark := status == "backlog" && child && active && before.Architect && after.Architect && writer.Actor.Proven && !daemon
+	managingPark := status == "backlog" && child && active && writer.Actor.Proven && !daemon
 	changesParkedStatus := changesStatus && slices.Contains(model.IssueStatusesParked, step.StatusBefore)
 	resume := childBefore && changesParkedStatus && status == "todo"
 	todoFromTriageOrActive := status == "todo" && (step.StatusBefore == model.IssueStatusTriage || active)
