@@ -719,7 +719,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 				if err == nil && fill.twice && guard.changed != 0 {
 					var owed, written, strayed int64
 					err = tx.QueryRow(ctx, statement, first, past).Scan(&owed, &written, &strayed)
-					guard.strayed += strayed
+					guard.changed, guard.strayed = guard.changed+written, guard.strayed+strayed
 				}
 				return stale, err
 			}
