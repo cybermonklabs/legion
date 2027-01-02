@@ -851,11 +851,12 @@ type Process = {
   generation: number | null;
   agent: string;
   claude: boolean;
+  codex: boolean;
   hidden: boolean;
 };
 function listProcesses() {
   const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
-  const wanted = /^(LEGION_ROLE|LEGION_GENERATION|XDG_STATE_HOME|CLAUDE_CONFIG_DIR)=/;
+  const wanted = /^(LEGION_ROLE|LEGION_GENERATION|XDG_STATE_HOME|CLAUDE_CONFIG_DIR|CODEX_HOME)=/;
   const found = [];
   let seen = false;
   for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
@@ -899,7 +900,8 @@ function processesIn(text: string): Process[] {
     const env = new Map(
       settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
     );
-    const home = env.get("CLAUDE_CONFIG_DIR") ?? env.get("XDG_STATE_HOME") ?? "";
+    const home =
+      env.get("CLAUDE_CONFIG_DIR") ?? env.get("CODEX_HOME") ?? env.get("XDG_STATE_HOME") ?? "";
     const generation = Number(env.get("LEGION_GENERATION") ?? "");
     return {
       ...process,
@@ -907,6 +909,7 @@ function processesIn(text: string): Process[] {
       generation: generation > 0 ? generation : null,
       agent: home.startsWith(`${stateDir}/`) ? home.slice(stateDir.length + 1).split("/")[0] : "",
       claude: env.has("CLAUDE_CONFIG_DIR"),
+      codex: env.has("CODEX_HOME"),
     };
   });
 }
@@ -921,10 +924,11 @@ function programsIn(processes: Process[]) {
       (each) => each.name !== "envoy-agent" && !own.some(({ pid }) => pid === each.parent)
     );
     const claude = own.some((each) => each.claude);
+    const codex = !claude && own.some((each) => each.codex);
     const leadsToOmp = (each: Process): boolean =>
       each.name === "omp" || below(each.pid).some(leadsToOmp);
     const omp: Process[] = [];
-    for (let next = claude ? [] : tops.filter(leadsToOmp); next.length > 0; ) {
+    for (let next = claude || codex ? [] : tops.filter(leadsToOmp); next.length > 0; ) {
       const direct = omp.length > 0 ? next.filter(({ name }) => name === "omp") : [];
       const [oldest] = (direct.length > 0 ? direct : next).sort((a, b) => a.pid - b.pid);
       omp.push(oldest);
@@ -941,9 +945,11 @@ function programsIn(processes: Process[]) {
       agent,
       program: claude
         ? "claude-code"
-        : omp.length > 0
-          ? "omp"
-          : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
+        : codex
+          ? "codex"
+          : omp.length > 0
+            ? "omp"
+            : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
       pids: program.map(({ pid }) => pid),
       generation: known.generation,
       processes: own.length,
@@ -952,21 +958,24 @@ function programsIn(processes: Process[]) {
 }
 
 const adapter = "/claude-agent-acp/dist/index.js";
+const codexAdapter = "/codex-acp/dist/index.js";
 type Program = {
   agent: string;
   role: string;
   generation: number | null;
   way: "v1" | "v2";
   claude: boolean;
+  codex: boolean;
   pids: number[];
 };
 function startedIn(processes: Process[]): Program[] {
   const below = (top: Process): Process[] =>
     processes
       .filter(({ parent }) => parent === top.pid)
-      .flatMap((each) => (["claude", "omp"].includes(each.name) ? [each] : below(each)));
+      .flatMap((each) => (["claude", "omp", "codex"].includes(each.name) ? [each] : below(each)));
   return processes.flatMap((top) => {
-    const relayed = top.word.endsWith(adapter);
+    const codex = top.word.endsWith(codexAdapter);
+    const relayed = codex || top.word.endsWith(adapter);
     if (top.agent === "" || (!relayed && top.word !== "worker-shim")) return [];
     const found = below(top);
     if (!relayed && found.length === 0) return [];
@@ -976,7 +985,8 @@ function startedIn(processes: Process[]): Program[] {
       role,
       generation,
       way: relayed ? "v2" : "v1",
-      claude: relayed || found.some(({ name }) => name === "claude"),
+      claude: (relayed && !codex) || found.some(({ name }) => name === "claude"),
+      codex,
       pids: [...(relayed ? [top.pid] : []), ...found.map(({ pid }) => pid)],
     };
   });
@@ -1088,7 +1098,12 @@ async function readTalks(wanted: Wanted[]) {
     for (const line of text.split("\n"))
       try {
         const one = JSON.parse(line);
-        const id = one.uuid ?? (one.type === "session" ? undefined : one.id);
+        const id =
+          one.uuid ??
+          (one.type === "session" ? undefined : one.id) ??
+          (one.type === "response_item"
+            ? (one.payload?.id ?? `${one.timestamp}#${ids.size}`)
+            : undefined);
         if (typeof id === "string") ids.add(id);
       } catch {}
     const [first] = ids;
@@ -1124,6 +1139,10 @@ async function startsOf(issue: string) {
     const starts = startsIn(pod.uid, issue, claims, await programsOf(pod));
     const wanted = starts.map(({ claim: { session, sessionFile = "" }, program }): Wanted => {
       if (session === "") return { glob: "", file: "" };
+      if (program.codex) {
+        const home = `${stateDir.slice(1)}/${program.agent}/codex/sessions`;
+        return { glob: `${home}/*/*/*/rollout-*-${session}.jsonl`, file: "" };
+      }
       if (!program.claude) return { glob: "", file: sessionFile };
       const home = `${stateDir.slice(1)}/${program.agent}/claude/projects`;
       return { glob: `${home}/*/${session}.jsonl`, file: "" };
@@ -1363,6 +1382,144 @@ function conversationIn(files: [string, string][]): Line[] {
     }
   }
   return lines;
+}
+
+type RolloutRow = {
+  timestamp?: string;
+  type?: string;
+  payload?: {
+    type?: string;
+    id?: string;
+    role?: string;
+    name?: string;
+    call_id?: string;
+    arguments?: string;
+    input?: string;
+    output?: unknown;
+    message?: string;
+    content?: { text?: unknown }[];
+    action?: Record<string, unknown>;
+  };
+};
+function wordsIn(said: unknown): string {
+  if (typeof said === "string") return said;
+  if (Array.isArray(said))
+    return said.flatMap((part) => (typeof part?.text === "string" ? part.text : [])).join("\n");
+  if (typeof said === "object" && said !== null && "content" in said) return wordsIn(said.content);
+  return said === undefined ? "" : JSON.stringify(said);
+}
+function commandIn(words: unknown): string | undefined {
+  if (typeof words === "string") return words;
+  if (!Array.isArray(words)) return;
+  const [shell, flag, script] = words.map(String);
+  const wrapped = words.length === 3 && /(^|\/)(ba|z)?sh$/.test(shell) && /^-l?c$/.test(flag);
+  return wrapped ? script : words.join(" ");
+}
+const plain = (words: string) =>
+  words.replaceAll(/\\([\s\S])/g, (_, each: string) => ({ n: "\n", t: "\t" })[each] ?? each);
+function spokenIn(words: string): string {
+  try {
+    return JSON.parse(`"${words}"`);
+  } catch {
+    return plain(words);
+  }
+}
+function scriptCommandsIn(script: unknown): string | undefined {
+  if (typeof script !== "string") return;
+  const given =
+    /tools\.exec_command\(\s*\{[^}]*?\bcmd"?\s*:\s*(["'`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g;
+  const found = [...script.matchAll(given)].map(([, quote, words]) =>
+    quote === '"' ? spokenIn(words) : plain(words)
+  );
+  return found.length > 0 ? found.join("\n") : undefined;
+}
+// Codex answers a call of its shell before the command ends, and asks again for the rest with write_stdin, with wait or
+// with a script of its own. So the call gets one result here, when its command ended, with all that the command printed.
+// The head that Codex writes above it has times and IDs of its own in each call. It goes, and the exit code of a command
+// that failed stays, as Claude Code writes it. A command with a terminal ends its lines with CR LF, which goes too.
+type OpenCall = { id: string; name: string; printed: string[] };
+function stillRuns(name: string, text: string): string | undefined {
+  const cell = /^Script running with cell ID ([\w:.-]+)/.exec(text)?.[1];
+  if (cell) return `cell ${cell}`;
+  const command = /^(?:(?:Chunk ID|Wall time): .*\n)*Process running with session ID (\d+)/;
+  const told = /"session_id"\s*:\s*(\d+)/;
+  const session = (command.exec(text) ?? (name === "exec" ? told.exec(text) : null))?.[1];
+  return session && `session ${session}`;
+}
+function askedAgain(name: string, given: Record<string, unknown>): string | undefined {
+  if (name === "wait" && given.cell_id !== undefined) return `cell ${given.cell_id}`;
+  if (name === "write_stdin" && !given.chars) return `session ${given.session_id}`;
+  const { input } = given;
+  if (name !== "exec" || typeof input !== "string" || input.includes("tools.exec_command(")) return;
+  const session = /tools\.write_stdin\(\s*\{[^}]*?\bsession_id"?\s*:\s*(\d+)/.exec(input)?.[1];
+  return session && `session ${session}`;
+}
+function printedIn(text: string): [string, string] {
+  const mark = /^Output:\n/m.exec(text);
+  if (!mark) return [text, ""];
+  const head = text.slice(0, mark.index);
+  const code = /^Process exited with code (\d+)$/m.exec(head)?.[1] ?? "0";
+  const failed = code === "0" ? (/^Script failed$/m.exec(head)?.[0] ?? "") : `Exit code ${code}`;
+  return [failed, text.slice(mark.index + mark[0].length).replaceAll("\r\n", "\n")];
+}
+
+function rolloutIn(text: string): Line[] {
+  const tools = new Map<string, string>();
+  const running = new Map<string, OpenCall>();
+  const asks = new Map<string, OpenCall>();
+  return text.split("\n").flatMap((line, row): Line[] => {
+    const { timestamp, type, payload: item } = (entryOf(line) ?? {}) as RolloutRow;
+    if (!item) return [];
+    const at = timestamp ? Date.parse(timestamp) / 1000 : null;
+    const id = item.call_id ?? item.id ?? `row-${row}`;
+    if (type === "event_msg" && item.type === "error")
+      return [{ at, id, kind: "answer", name: "", text: `API Error: ${item.message ?? ""}` }];
+    if (type !== "response_item") return [];
+    if (item.type === "message") {
+      const text = wordsIn(item.content);
+      if (item.role === "assistant") return [{ at, id, kind: "answer", name: "", text }];
+      return [
+        { at, id, kind: "message", name: item.role === "user" ? "" : (item.role ?? ""), text },
+      ];
+    }
+    if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+      const name = tools.get(id) ?? "";
+      const call = asks.get(id) ?? { id, name, printed: [] };
+      const said = wordsIn(item.output);
+      const [head, printed] = printedIn(said);
+      const open = stillRuns(name, said);
+      if (open) {
+        running.set(open, call);
+        call.printed.push(printed);
+        return [];
+      }
+      // A cancel ends the call, and its command runs on: a later ask for it brings a second result.
+      if (!said.startsWith("aborted by user after"))
+        for (const [key, each] of running) if (each === call) running.delete(key);
+      const all = [head, ...call.printed, printed].filter(Boolean).join("\n");
+      return [{ at, id: call.id, kind: "result", name: call.name, text: all }];
+    }
+    if (!["function_call", "custom_tool_call", "local_shell_call"].includes(item.type ?? ""))
+      return [];
+    const name = item.name ?? (item.type === "local_shell_call" ? "local_shell" : "");
+    tools.set(id, name);
+    let given: Record<string, unknown> = { ...item.action };
+    if (item.type === "custom_tool_call") given = { input: item.input };
+    if (item.type === "function_call")
+      try {
+        given = JSON.parse(item.arguments ?? "{}");
+      } catch {
+        given = { arguments: item.arguments };
+      }
+    const asked = running.get(askedAgain(name, given) ?? "");
+    if (asked) {
+      asks.set(id, asked);
+      return [];
+    }
+    const command = commandIn(given.cmd ?? given.command) ?? scriptCommandsIn(given.input);
+    const said = command === undefined ? given : { ...given, command };
+    return [{ at, id, kind: "call", name, text: JSON.stringify(said) }];
+  });
 }
 
 async function readStored(sessions: string[]) {
@@ -1708,16 +1865,29 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       const hidden = processes.find((each) => each.hidden);
       if (hidden)
         throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
-      return programsIn(processes).map((each) => ({
+      const programs = programsIn(processes).map((each) => ({
         ...each,
         conversation: sessionOf(work, each.agent),
+      }));
+      if (programs.every((each) => each.conversation !== null)) return programs;
+      const claims = await claimsOf("--issue", issue).catch((): Claim[] => []);
+      return programs.map((each) => ({
+        ...each,
+        conversation:
+          each.conversation ??
+          (claims.find((claim) => slotOf(claim, issue) === each.agent)?.session || null),
       }));
     }
     case "conversation": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
       const agents = agentsIn(work, role);
-      const paths = agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`);
-      const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
+      const paths = agents.flatMap((key) => [
+        `-path './${key}/claude/projects/*.jsonl'`,
+        `-path './${key}/codex/sessions/*/rollout-*.jsonl'`,
+      ]);
+      const found = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
+      const ofCodex = ([path]: [string, string]) => path.includes("/codex/sessions/");
+      const files = found.filter((each) => !ofCodex(each));
       const { all, runs } = sessionsOf(work, agents);
       const claimed = runs
         ? []
@@ -1728,22 +1898,31 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
               return [];
             }
           );
-      const missing = [...new Set([...all, ...claimed])].filter(
-        (session) => !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
+      const sessions = [...new Set([...all, ...claimed])];
+      const rollouts = found.filter(
+        (each) => ofCodex(each) && sessions.some((session) => each[0].endsWith(`-${session}.jsonl`))
+      );
+      const missing = sessions.filter(
+        (session) =>
+          !files.some(([path]) => path.endsWith(`/${session}.jsonl`)) &&
+          !rollouts.some(([path]) => path.endsWith(`-${session}.jsonl`))
       );
       const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(missing)})`;
       const stored: string[] =
         missing.length === 0
           ? []
           : await inPod(pod, "bun", "-e", read).then(JSON.parse, (error) => {
-              if (files.length > 0 && `${error}`.includes("no process names the database"))
-                return [];
+              const onDisk = files.length + rollouts.length > 0;
+              if (onDisk && `${error}`.includes("no process names the database")) return [];
               throw error;
             });
-      if (files.length + stored.length === 0)
-        throw new Error(`no conversation of the ${role} is on the disk or in the database`);
-      if (stored.length === 0) return conversationIn(files);
-      return inOrder([conversationIn(files), ...stored.map(storedIn)]);
+      if (files.length + rollouts.length + stored.length === 0)
+        throw new Error(
+          `no conversation of the ${role} is on the disk (Claude Code, Codex) or in the database (Oh My Pi)`
+        );
+      if (stored.length + rollouts.length === 0) return conversationIn(files);
+      const talks = [...rollouts.map(([, text]) => rolloutIn(text)), ...stored.map(storedIn)];
+      return inOrder([conversationIn(files), ...talks]);
     }
     case "saved": {
       const pod = await podOf(issue);
@@ -2572,6 +2751,7 @@ async function selfTest() {
     generation: 3,
     agent: "task-1f",
     claude: true,
+    codex: false,
     hidden: false,
     ...more,
   });
@@ -2865,6 +3045,151 @@ async function selfTest() {
     ["s5"]
   );
 
+  const codexRows = [
+    { type: "session_meta", payload: { id: "th" } },
+    {
+      type: "response_item",
+      payload: { type: "message", role: "developer", content: [{ text: "rules" }] },
+    },
+    {
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ text: "do it" }] },
+    },
+    { type: "event_msg", payload: { type: "user_message", message: "do it" } },
+    { type: "response_item", payload: { type: "reasoning", summary: [] } },
+    {
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        name: "exec_command",
+        call_id: "c1",
+        arguments: '{"cmd":"sleep 100"}',
+      },
+    },
+    {
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "c1", output: "slept" },
+    },
+    {
+      type: "response_item",
+      payload: {
+        type: "local_shell_call",
+        call_id: "c2",
+        action: { command: ["bash", "-lc", "ls"] },
+      },
+    },
+    {
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "c2", output: [{ text: "a" }] },
+    },
+    {
+      type: "response_item",
+      payload: { type: "message", role: "assistant", content: [{ text: "done" }] },
+    },
+    { type: "event_msg", payload: { type: "error", message: "429 quota" } },
+    { type: "compacted", payload: { message: "summary" } },
+  ].map((row) => JSON.stringify({ timestamp: "1970-01-01T00:00:09.500Z", ...row }));
+  same("a conversation of Codex", rolloutIn([...codexRows, "{"].join("\n")), [
+    { at: 9.5, id: "row-1", kind: "message", name: "developer", text: "rules" },
+    { at: 9.5, id: "row-2", kind: "message", name: "", text: "do it" },
+    {
+      at: 9.5,
+      id: "c1",
+      kind: "call",
+      name: "exec_command",
+      text: '{"cmd":"sleep 100","command":"sleep 100"}',
+    },
+    { at: 9.5, id: "c1", kind: "result", name: "exec_command", text: "slept" },
+    { at: 9.5, id: "c2", kind: "call", name: "local_shell", text: '{"command":"ls"}' },
+    { at: 9.5, id: "c2", kind: "result", name: "local_shell", text: "a" },
+    { at: 9.5, id: "row-9", kind: "answer", name: "", text: "done" },
+    { at: 9.5, id: "row-10", kind: "answer", name: "", text: "API Error: 429 quota" },
+  ]);
+  const script = [
+    '// @exec: {"yield_time_ms":600000}',
+    'let r = await tools.exec_command({"cmd":"dispatch task start \\"X\\"","yield_time_ms":30000});',
+    'text(await tools.exec_command({cmd:"git push"}));',
+  ].join("\n");
+  const exec = { type: "custom_tool_call", name: "exec", call_id: "e1", input: script };
+  same(
+    "the commands in a script of Codex",
+    JSON.parse(rolloutIn(JSON.stringify({ type: "response_item", payload: exec }))[0].text).command,
+    'dispatch task start "X"\ngit push'
+  );
+  const codexTalk = (...items: Record<string, unknown>[]) =>
+    rolloutIn(
+      items.map((payload) => JSON.stringify({ type: "response_item", payload })).join("\n")
+    ).map(({ id, kind, name, text }) => [id, kind, name, text]);
+  const asks = (name: string, call_id: string, given: unknown) =>
+    name === "exec"
+      ? { type: "custom_tool_call", name, call_id, input: given }
+      : { type: "function_call", name, call_id, arguments: JSON.stringify(given) };
+  const gives = (call_id: string, output: string) => ({
+    type: "function_call_output",
+    call_id,
+    output,
+  });
+  const yielded = (session: number, output: string) =>
+    `Chunk ID: a1\nWall time: 1.0 seconds\nProcess running with session ID ${session}\nOutput:\n${output}`;
+  const exited = (code: number, output: string) =>
+    `Chunk ID: a2\nWall time: 5.0 seconds\nProcess exited with code ${code}\nOutput:\n${output}`;
+  const loop = 'tools.exec_command({\n  cmd: "count",\n  yield_time_ms: 1000,\n})';
+  const look =
+    "do { r = await tools.write_stdin({session_id: 8, chars: ''}) } while (r.session_id)";
+  same(
+    "a command of Codex that runs on after its first answer",
+    [
+      ...codexTalk(
+        asks("exec_command", "c1", { cmd: "count" }),
+        gives("c1", yielded(7, "1\n")),
+        asks("write_stdin", "c2", { session_id: 7, chars: "" }),
+        gives("c2", yielded(7, "")),
+        asks("write_stdin", "c3", { session_id: 7, chars: "" }),
+        gives("c3", exited(0, "2\n")),
+        asks("write_stdin", "c4", { session_id: 7, chars: "" }),
+        gives("c4", "Unknown process id 7")
+      ),
+      ...codexTalk(asks("exec_command", "c5", { cmd: "count" }), gives("c5", yielded(7, "1\n"))),
+      ...codexTalk(asks("exec_command", "c6", { cmd: "no" }), gives("c6", exited(1, "no\r\n"))),
+      ...codexTalk(
+        asks("exec", "e1", loop),
+        gives("e1", "Script running with cell ID g2:2\nWall time 1.0 seconds\nOutput:\n\n1"),
+        asks("wait", "e2", { cell_id: "g2:2" }),
+        gives("e2", "aborted by user after 5.0s"),
+        asks("wait", "e3", { cell_id: "g2:2" }),
+        gives("e3", "Script completed\nWall time 9.0 seconds\nOutput:\n\n2")
+      ),
+      ...codexTalk(
+        asks("exec", "e4", loop),
+        gives("e4", 'Script completed\nWall time 1.0 seconds\nOutput:\n\n{"session_id":8}'),
+        asks("exec", "e5", look),
+        gives("e5", "Script running with cell ID 3\nWall time 1.0 seconds\nOutput:\n"),
+        asks("wait", "e6", { cell_id: "3" }),
+        gives("e6", "Script completed\nWall time 9.0 seconds\nOutput:\n\n3")
+      ),
+    ],
+    [
+      ["c1", "call", "exec_command", '{"cmd":"count","command":"count"}'],
+      ["c1", "result", "exec_command", "1\n\n2\n"],
+      ["c4", "call", "write_stdin", '{"session_id":7,"chars":""}'],
+      ["c4", "result", "write_stdin", "Unknown process id 7"],
+      ["c5", "call", "exec_command", '{"cmd":"count","command":"count"}'],
+      ["c6", "call", "exec_command", '{"cmd":"no","command":"no"}'],
+      ["c6", "result", "exec_command", "Exit code 1\nno\n"],
+      ["e1", "call", "exec", JSON.stringify({ input: loop, command: "count" })],
+      ["e1", "result", "exec", "aborted by user after 5.0s\n\n1"],
+      ["e1", "result", "exec", "\n1\n\n2"],
+      ["e4", "call", "exec", JSON.stringify({ input: loop, command: "count" })],
+      ["e4", "result", "exec", '\n{"session_id":8}\n\n3'],
+    ]
+  );
+  same(
+    "the forms of a command in a script of Codex",
+    ["cmd: 'echo \\'a\\''", 'workdir: "/w",\n  cmd: `echo\\n$(b)`', '"cmd": "echo \\"c\\""'].map(
+      (given) => scriptCommandsIn(`const r = await tools.exec_command({ ${given} });`)
+    ),
+    ["echo 'a'", "echo\n$(b)", 'echo "c"']
+  );
   same("a conversation", conversationIn(files), [
     { at: 9.5, id: "1", kind: "message", name: "", text: "do it" },
     { at: 9.5, id: "3", kind: "answer", name: "", text: "I do." },
@@ -2911,6 +3236,30 @@ async function selfTest() {
   const other = { agent: "architect", role: "architect", claude: false };
   const older = [tree(5, 1, "legion", shim), tree(6, 5, "sh"), tree(7, 6, "claude")];
   const newer = [tree(8, 1, "legion"), tree(9, 8, "node", relay), tree(10, 9, "claude")];
+  const codexAdapterWord = `/opt/legion/codex-acp/node_modules/@agentclientprotocol${codexAdapter}`;
+  const ofCodex = { claude: false, codex: true };
+  const codexStarted = [
+    tree(20, 1, "legion", { claude: false }),
+    tree(21, 20, "node", { ...ofCodex, word: codexAdapterWord }),
+    tree(22, 21, "codex", ofCodex),
+    tree(23, 22, "bash", ofCodex),
+  ];
+  same(
+    "an agent of Codex in the launcher",
+    startedIn(codexStarted).map(({ agent, way, claude, codex, pids }) => [
+      agent,
+      way,
+      claude,
+      codex,
+      pids,
+    ]),
+    [["task-1f", "v2", false, true, [21, 22]]]
+  );
+  same(
+    "the program of an agent of Codex",
+    programsIn(codexStarted.slice(1)).map(({ program }) => program),
+    ["codex"]
+  );
   same(
     "how each agent was started",
     startedIn([

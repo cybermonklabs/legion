@@ -842,8 +842,8 @@ case "$case $planted" in
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
 case $program in
-  claude-code | omp) ;;
-  *) unknown "only the conversations of claude-code and omp can be read, not those of $program" ;;
+  claude-code | omp | codex) ;;
+  *) unknown "only the conversations of claude-code, omp and codex can be read, not those of $program" ;;
 esac
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 hold=${AGENT_REPORT_HOLD:-$hold}
