@@ -40,7 +40,8 @@ func TestTheFillOfTheReleaseBeforeEndsPastConversations(t *testing.T) {
 	changeRow(t, database, `insert into user_agent_thread_dismissed (message_id, login, dismissed_at) values ($1, 'carol', now())`, message)
 	changeRow(t, database, `insert into user_agent_reply_read (login, session_id, reply_id) values ('carol', 's1', $1)`, read)
 
-	tables := []string{"user_agent_comment_thread_dismissed", "user_agent_reply_read", "user_agent_thread_dismissed", "user_threads"}
+	ended := []string{"user_agent_comment_thread_dismissed", "user_agent_thread_dismissed"}
+	tables := slices.Concat(ended, []string{"user_agent_reply_read", "user_threads"})
 	unkey := func(tables ...string) {
 		t.Helper()
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -75,8 +76,8 @@ func TestTheFillOfTheReleaseBeforeEndsPastConversations(t *testing.T) {
 	}
 	contentWant(t, database, `select coalesce(stopped_because, 'no stop') from key_fill_control`, "no stop")
 	for _, table := range tables {
-		if record := readKeyFill(t, database, table); !record.done || record.filled == 0 {
-			t.Errorf("the step of %s is %+v, want it done with its rows filled", table, record)
+		if record := readKeyFill(t, database, table); !record.done || (record.filled == 0) != slices.Contains(ended, table) {
+			t.Errorf("the step of %s is %+v, want it done, with rows filled unless a migration ended it first", table, record)
 		}
 	}
 	contentWant(t, database, `select count(*)::text from user_threads where subject_project is null and owner is null`, "0")
