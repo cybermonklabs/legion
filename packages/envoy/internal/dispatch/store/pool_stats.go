@@ -12,7 +12,7 @@ func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
 // PoolStats is one open pool's connection counts and the cancels of its statements. Cancels is nil
 // until the pool has opened a connection, and on a pool that keeps pgx's close
 // (AbortedStatementBound): health, room-appends, listen and leases. Places is nil on a pool other than the
-// shared one at which no request has waited for a connection.
+// shared one at which no request has waited for a connection, and to which none goes on.
 type PoolStats struct {
 	Name    string
 	Stat    *pgxpool.Stat

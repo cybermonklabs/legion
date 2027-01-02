@@ -33,6 +33,7 @@ func CheckRequestShare(share float64) error {
 }
 
 type requestPlaces struct {
+	set   connwait.PlaceSet
 	mu    sync.Mutex
 	pools map[*pgxpool.Pool]*connwait.Places
 }
@@ -45,7 +46,7 @@ func (p *requestPlaces) share(pool *pgxpool.Pool, share float64) *connwait.Place
 		if p.pools == nil {
 			p.pools = make(map[*pgxpool.Pool]*connwait.Places)
 		}
-		places = connwait.NewPlaces(int(math.Round(share * float64(pool.Stat().MaxConns()))))
+		places = p.set.New(int(math.Round(share * float64(pool.Stat().MaxConns()))))
 		p.pools[pool] = places
 	}
 	return places
@@ -72,18 +73,11 @@ func (p *requestPlaces) counts(pool *pgxpool.Pool) *connwait.PlaceCounts {
 	return &counts
 }
 
-type poolAheadKey struct{}
-
-// GoesOnTo is ctx for a request that waits for its first connection at another pool and then goes on
-// to p: it is let in only while p has room too.
+// GoesOnTo is ctx for a request that gets its first connection at the system pool and then goes on to p,
+// a request pool (connwait.GoesOnTo). It is ctx itself where p is the system pool.
 func (p *Pool) GoesOnTo(ctx context.Context) context.Context {
-	return context.WithValue(ctx, poolAheadKey{}, p.pool)
-}
-
-func (p *requestPlaces) ahead(ctx context.Context, at *pgxpool.Pool) *connwait.Places {
-	ahead, _ := ctx.Value(poolAheadKey{}).(*pgxpool.Pool)
-	if ahead == nil || ahead == at {
-		return nil
+	if p.request == nil {
+		return ctx
 	}
-	return p.of(ahead)
+	return connwait.GoesOnTo(ctx, p.request.system.tracing.places.of(p.pool))
 }

@@ -57,7 +57,7 @@ func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 		return true, nil
 	}
 	if errors.Is(err, context.DeadlineExceeded) && !pgconn.Timeout(err) {
-		err = connwait.Refuse(ctx, false)
+		err = connwait.Refuse(ctx)
 	}
 	if err != nil {
 		return false, fmt.Errorf("record DPoP proof: %w", err)

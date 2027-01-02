@@ -40,7 +40,7 @@ import (
 // failed still counts.
 //
 // It also holds what a wait for a pooled connection needs to know of its request (connwait):
-// whether the request has had one, how long it waited before the first, whether a wait of it was
+// whether the request has had one of its own, how long it waited before the first, whether a wait of it was
 // refused, whether it has committed and whether it called anything outside. Three of its waits are on
 // the line of a request that has them, each the longest of its kind: db_first_wait_ms, up to the
 // request's first connection, and db_later_wait_ms, after it, are the waits that connwait bounds, the
@@ -58,7 +58,6 @@ type Timing struct {
 	githubCalls atomic.Int64
 	accessCheck atomic.Int64
 
-	connected       atomic.Bool
 	started         atomic.Bool
 	startMu         sync.Mutex
 	startCame       chan struct{}
@@ -69,7 +68,7 @@ type Timing struct {
 	commitWait      atomic.Int64
 	outside         atomic.Bool
 	unbounded       atomic.Bool
-	refusedWait     atomic.Pointer[RefusedWait]
+	refusedWait     atomic.Bool
 
 	outer *Timing
 }
@@ -102,27 +101,14 @@ func (t *Timing) AddPoolWait(waited time.Duration) {
 	}
 }
 
-// NoteConnection notes that the request has had a pooled connection.
-func (t *Timing) NoteConnection() {
-	if t != nil && !t.connected.Load() {
-		t.connected.Store(true)
-	}
-}
-
-// Connected reports whether the request, or the one it was sent for, has had a pooled connection.
-func (t *Timing) Connected() bool {
-	return t != nil && (t.connected.Load() || t.outer.Connected())
-}
-
-// NoteStart notes that the request has had a pooled connection of its own, where NoteConnection also
-// stands for that of a read it shared with others.
+// NoteStart notes that the request has had a pooled connection of its own. That of a read it shares
+// with others is none.
 func (t *Timing) NoteStart() {
 	if t == nil || t.started.Load() {
 		return
 	}
 	t.startMu.Lock()
 	defer t.startMu.Unlock()
-	t.NoteConnection()
 	if t.started.CompareAndSwap(false, true) && t.startCame != nil {
 		close(t.startCame)
 	}
@@ -147,7 +133,7 @@ func (t *Timing) StartCame() <-chan struct{} {
 	return t.startCame
 }
 
-// AddUnconnectedWait adds one wait of a request that had had no connection until its end, which the
+// AddUnconnectedWait adds one wait of a request that had had no connection of its own until its end, which the
 // waits after it take off their bound, and keeps the longest.
 func (t *Timing) AddUnconnectedWait(waited time.Duration) {
 	if t != nil {
@@ -156,7 +142,7 @@ func (t *Timing) AddUnconnectedWait(waited time.Duration) {
 	}
 }
 
-// AddLaterWait keeps the longest bounded wait of a request that had had a connection.
+// AddLaterWait keeps the longest bounded wait of a request that had had a connection of its own.
 func (t *Timing) AddLaterWait(waited time.Duration) {
 	if t != nil {
 		keepLongest(&t.laterWait, waited)
@@ -171,7 +157,7 @@ func keepLongest(kept *atomic.Int64, waited time.Duration) {
 	}
 }
 
-// UnconnectedWait is how long the request has waited in all before its first connection.
+// UnconnectedWait is how long the request has waited in all before its first connection of its own.
 func (t *Timing) UnconnectedWait() time.Duration {
 	if t == nil {
 		return 0
@@ -218,25 +204,15 @@ func (t *Timing) Unbounded() bool {
 	return t != nil && (t.unbounded.Load() || t.Committed() || t.outer.Unbounded())
 }
 
-// NoteRefusedWait notes that wait, one of the request for a pooled connection, was refused. The first
-// one stands.
-func (t *Timing) NoteRefusedWait(wait RefusedWait) {
+// NoteRefusedWait notes that a wait of the request for a pooled connection was refused.
+func (t *Timing) NoteRefusedWait() {
 	if t != nil {
-		t.refusedWait.CompareAndSwap(nil, &wait)
+		t.refusedWait.Store(true)
 	}
 }
 
-// RefusedWait is the wait of the request for a pooled connection that was refused first, or "" where
-// none was.
-func (t *Timing) RefusedWait() RefusedWait {
-	if t == nil {
-		return ""
-	}
-	if wait := t.refusedWait.Load(); wait != nil {
-		return *wait
-	}
-	return ""
-}
+// RefusedWait reports whether a wait of the request for a pooled connection was refused.
+func (t *Timing) RefusedWait() bool { return t != nil && t.refusedWait.Load() }
 
 // CalledOutside reports whether the request has called another service (NoteOutsideCall), GitHub
 // among them.

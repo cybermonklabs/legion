@@ -3452,13 +3452,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a new request is let in only while requests have, or wait for, fewer of the pool's connections than its limit, and one that has started goes straight to the pool.
   The count is of connections and not of open requests, so a request that waits for GitHub, for a slow client or for news holds nobody back, and no such wait has to be named.
   The connection carries its place and the pool's release hook gives it back, so the place comes back on every path that gives the connection back.
-  A request has started once it has had a connection of its own (`accesslog.Timing.Started`): a shared read, such as that of a sign-in, connects each request that joined it without starting it.
+  A request has started once it has had a connection of its own (`accesslog.Timing.Started`), and that one fact also decides how long it waits and which refusal it gets.
+  The connection of a shared read, such as that of a sign-in, starts none of the requests that joined it.
   Each pool has its own count, since its connections are its own.
   A request of a route with `OnRequestPool` first needs the system pool for the layers before its handler, and would then stand in the small pool's queue as one that has started.
   So it is let in only while both have room (`Pool.GoesOnTo`), unless its route sets `RunsNoStatement`.
-  It never has a place at a pool where it neither has a connection nor waits for one, since that would hold others back at an idle pool.
-  So a burst can bring more started requests to the small pool than it has connections, and no more than the system pool lets in at once.
-  The server's own work and the shared reads take no place.
+  The mark stands before the decision of a credential, because the check of a broker token already takes a connection of the request's own.
+  Once it is let in, the small pool has one place less for other new requests until it comes there: without that, one free place would let in every request that waits, since each comes only after its first statement.
+  That ends after 100 ms at the latest, since a request that first calls another service would otherwise hold others back at an idle pool.
+  One lock holds the lines of all the pools of a store (`connwait.PlaceSet`), so whoever gives a place back lets in the request that has waited longest of those that can go on, in the same step.
+  The shared reads, and work that no request does, take no place.
 
 - A read that several requests share runs under no request's limit (`connwait.Shared`, `connwait.Group`).
   Each request that waits for it has its own limit on the read's wait for a connection, so the request that began the read cannot take it from the others.

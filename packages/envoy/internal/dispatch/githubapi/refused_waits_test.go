@@ -20,7 +20,7 @@ import (
 )
 
 func waitForConnection(ctx context.Context) error {
-	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), connwait.DefaultBounds, connwait.NewPlaces(1), nil)
+	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), connwait.DefaultBounds, connwait.NewPlaces(1))
 	err := wait.Err()
 	wait.End(err == nil)
 	if err != nil {
@@ -184,7 +184,7 @@ func TestEachCallerOfOneProxyReadHasItsOwnWait(t *testing.T) {
 			shared := connwait.SharedOf(ctx)
 			shared.Begin(bounds)
 			<-free
-			shared.End(true)
+			shared.End()
 			return proxyResponse{status: http.StatusOK}, nil
 		}
 		read := func() <-chan error {

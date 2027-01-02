@@ -148,20 +148,15 @@ func (t requestTimer) TraceAcquireStart(ctx context.Context, pool *pgxpool.Pool,
 	}
 	span := &timedSpan{Context: ctx, timing: timing, started: time.Now(), committed: timing.Committed()}
 	if timing != nil && shared == nil && bounds != nil {
-		span.Context = connwait.Begin(ctx, timing, *bounds, t.places.of(pool), t.places.ahead(ctx, pool))
+		span.Context = connwait.Begin(ctx, timing, *bounds, t.places.of(pool))
 	}
 	return span
 }
 
 func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
-	connected := data.Conn != nil
-	if shared := connwait.SharedOf(ctx); shared != nil {
-		switch {
-		case t.boundsOf(ctx) != nil:
-			shared.End(connected)
-		case connected:
-			shared.Connected()
-		}
+	connected, shared := data.Conn != nil, connwait.SharedOf(ctx)
+	if shared != nil && t.boundsOf(ctx) != nil {
+		shared.End()
 	}
 	span := timedSpanOf(ctx)
 	if span == nil {
@@ -179,10 +174,8 @@ func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data
 		if places := wait.End(connected); places != nil {
 			data.Conn.PgConn().CustomData()[requestPlaceKey] = places
 		}
-	} else if connected && connwait.SharedOf(ctx) == nil {
+	} else if connected && shared == nil {
 		span.timing.NoteStart()
-	} else if connected {
-		span.timing.NoteConnection()
 	}
 }
 

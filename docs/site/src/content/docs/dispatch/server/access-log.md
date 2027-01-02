@@ -39,9 +39,9 @@ The maxima cover every caller of the process, so they do not prove which observa
 
 Three fields show the longest time that the request waited for one database connection:
 
-- `db_first_wait_ms`: before it had its first connection, or until it was refused one.
+- `db_first_wait_ms`: before it had its first connection of its own, or until it was refused one.
 
-- `db_later_wait_ms`: after its first connection.
+- `db_later_wait_ms`: after its first connection of its own.
 
 - `db_wait_after_commit_ms`: after it had committed.
 

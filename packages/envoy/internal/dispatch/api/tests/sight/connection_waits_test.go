@@ -277,7 +277,7 @@ func TestALoginWhoseRequestWasRefusedIsNotRenewed(t *testing.T) {
 		release := storetest.HoldConnections(t, process.served.Pool, 0)
 		close(people.proceed)
 		answer := testwait.Receive(t, "the answer while the pool is held", answers)
-		apitest.RequireTryAgain(t, "the request while the pool is held", answer.response.Result(), apicode.DatabaseBusy)
+		apitest.RequireTryAgain(t, "the request while the pool is held", answer.response.Result(), apicode.Overloaded)
 		release()
 		notRenewed(t, renewal)
 	})

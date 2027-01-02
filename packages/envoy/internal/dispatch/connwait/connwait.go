@@ -1,5 +1,5 @@
 // Package connwait bounds how long a request waits for a pooled database connection. A request waits
-// a short time for its first connection, longer for each later one, and without a bound once it has
+// a short time for its first connection of its own, longer for each later one, and without a bound once it has
 // committed, once another service has done or may have done a write that it asked for, once an answer
 // other than the refusal of a wait has begun, and where it is background work.
 // Once one wait of a request is refused, each later one is refused at once, so a request that goes on
@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -26,8 +27,8 @@ import (
 )
 
 // Bounds is how long a request waits for a pooled connection before the wait is refused. First is
-// what all its waits have together until one of them has had a connection, and Later is what each
-// wait has after that.
+// what all its waits have together until the request has had a connection of its own, and Later is what
+// each wait has after that.
 type Bounds struct {
 	First, Later time.Duration
 }
@@ -45,7 +46,7 @@ func (b Bounds) Check() error {
 
 // RefusedError ends a wait that passed its bound. It wraps no context error, since a caller that
 // tests for one reads it as its client's leaving or as a limit of its own. Later reports that the
-// request had had a connection when the wait was refused.
+// request had had a connection of its own when the wait was refused.
 type RefusedError struct {
 	Later bool
 }
@@ -63,23 +64,20 @@ func Refused(err error) (*RefusedError, bool) {
 	return refused, errors.As(err, &refused)
 }
 
-// Refuse refuses a wait of ctx's request that its caller ended by a bound of its own, later than the
-// request's first connection or not, and gives the refusal. It counts as any refused wait does.
-func Refuse(ctx context.Context, later bool) error {
-	refused := &RefusedError{Later: later}
-	noteRefused(ctx, accesslog.TimingOf(ctx), refused)
+// Refuse refuses a wait of ctx's request that its caller ended by a bound of its own, and gives the
+// refusal. It counts as any refused wait does.
+func Refuse(ctx context.Context) error {
+	timing := accesslog.TimingOf(ctx)
+	refused := &RefusedError{Later: timing.Started()}
+	noteRefused(ctx, timing, refused)
 	return refused
 }
 
 func noteRefused(ctx context.Context, timing *accesslog.Timing, refused *RefusedError) {
-	wait := accesslog.FirstWait
-	if refused.Later {
-		wait = accesslog.LaterWait
-	}
 	if apart := apartOf(ctx); apart != nil {
-		apart.NoteRefusedWait(wait)
+		apart.Store(true)
 	} else {
-		timing.NoteRefusedWait(wait)
+		timing.NoteRefusedWait()
 	}
 	if end, held := ctx.Value(endOnRefusalKey{}).(context.CancelCauseFunc); held {
 		end(refused)
@@ -110,7 +108,7 @@ type apartKey struct{}
 // Apart is ctx for a wait that its request can go without, or for one of several reads that the
 // request answers one by one: a refused wait under it ends the later waits under it alone.
 func Apart(ctx context.Context) context.Context {
-	return context.WithValue(ctx, apartKey{}, &accesslog.Timing{})
+	return context.WithValue(ctx, apartKey{}, new(atomic.Bool))
 }
 
 // Wait is the context that one wait of a request for a pooled connection runs on. It ends with its
@@ -120,7 +118,7 @@ type Wait struct {
 	context.Context
 	timing     *accesslog.Timing
 	places     *Places
-	ahead      *Places
+	journey    *journey
 	placed     bool
 	done       chan struct{}
 	stopParent func() bool
@@ -129,6 +127,7 @@ type Wait struct {
 	err    error
 	bounds Bounds
 	began  time.Time
+	until  time.Time
 	timer  *time.Timer
 }
 
@@ -143,11 +142,11 @@ func newWait(ctx context.Context, timing *accesslog.Timing) *Wait {
 
 // Begin starts a wait of the request whose line timing is, under bounds, at the pool whose places are
 // places. It returns once the request has its place, or once the wait has ended without one. End ends
-// the wait. ahead is nil, or the places of another pool that the request goes to next: a new request
-// is let in only while that pool has room too, so that it does not start and then wait there.
-func Begin(ctx context.Context, timing *accesslog.Timing, bounds Bounds, places, ahead *Places) *Wait {
+// the wait. A new request that stood in line has half of bounds.First for the connection itself from
+// then on, since the line serves the one that has waited longest, whose bound has all but passed.
+func Begin(ctx context.Context, timing *accesslog.Timing, bounds Bounds, places *Places) *Wait {
 	w := newWait(ctx, timing)
-	w.places, w.ahead = places, ahead
+	w.places, w.journey = places, journeyOf(ctx)
 	w.begin(bounds, time.Now())
 	w.enter()
 	return w
@@ -156,7 +155,7 @@ func Begin(ctx context.Context, timing *accesslog.Timing, bounds Bounds, places,
 // End ends the wait. connected reports whether it got its connection. The places it returns then are
 // those that the caller gives one back to once the connection goes back (Places.GiveBack).
 func (w *Wait) End(connected bool) *Places {
-	w.end(connected)
+	w.end()
 	w.stopParent()
 	if connected {
 		w.timing.NoteStart()
@@ -168,7 +167,7 @@ func (w *Wait) End(connected bool) *Places {
 	if connected {
 		return w.places
 	}
-	w.places.GiveBack()
+	w.places.giveUp(w.journey)
 	return nil
 }
 
@@ -177,53 +176,22 @@ func (w *Wait) enter() {
 		return
 	}
 	if w.timing.Started() || w.timing.Unbounded() {
-		w.places.take()
+		w.places.take(w.journey)
 		w.placed = true
 		return
 	}
 	var stood bool
-	if w.placed, stood = w.awaitPlaces(); w.placed && stood {
+	if w.placed, stood = w.places.await(w.journey, w.timing.StartCame(), w.done); w.placed && stood {
 		w.leaveLine()
 	}
 }
 
-// awaitPlaces gets a new request its place once the pool ahead has room too. It keeps no place at the
-// pool ahead, and none here while it stands in line there, so neither pool counts a request that is
-// elsewhere.
-func (w *Wait) awaitPlaces() (got, stood bool) {
-	started := w.timing.StartCame()
-	for {
-		got, inLine := w.places.await(started, w.done)
-		stood = stood || inLine
-		if !got || w.ahead == nil || w.timing.Started() || w.ahead.hasRoom() {
-			return got, stood
-		}
-		w.places.GiveBack()
-		stood = true
-		if room, _ := w.ahead.await(started, w.done); !room {
-			return false, stood
-		}
-		w.ahead.GiveBack()
-	}
-}
-
-// leaveLine gives a request that stood in line at least half its first bound for the connection
-// itself: the line serves the one that has waited longest, whose bound has all but passed.
 func (w *Wait) leaveLine() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.timer != nil && w.err == nil {
-		w.timer.Reset(max(w.bounds.First/2, time.Until(w.began.Add(w.bounds.First))))
+	if least := time.Now().Add(w.bounds.First / 2); w.until.Before(least) {
+		w.until = least
 	}
-}
-
-// started reports whether the request has had a connection of its own. A wait that joined a shared
-// read has started once that read has had one.
-func (w *Wait) started() bool {
-	if w.places != nil {
-		return w.timing.Started()
-	}
-	return w.timing.Connected()
 }
 
 // Done is closed when the wait's parent ends or the wait is refused.
@@ -243,60 +211,43 @@ func (w *Wait) begin(bounds Bounds, began time.Time) {
 	if w.err != nil {
 		return
 	}
-	if before := refusedBefore(w, w.timing); before != nil {
-		w.refuseLocked(before.Later)
-		return
-	}
-	if w.refusedForTest() {
-		w.refuseLocked(w.started())
+	if refusedBefore(w, w.timing) || w.refusedForTest() {
+		w.refuseLocked(w.timing.Started())
 		return
 	}
 	w.bounds, w.began = bounds, began
 	left := bounds.Later
-	if !w.started() && !w.timing.Unbounded() {
+	if !w.timing.Started() && !w.timing.Unbounded() {
 		left = bounds.First - w.timing.UnconnectedWait()
 	}
 	if left <= 0 {
 		w.refuseLocked(false)
 		return
 	}
-	w.timer = time.AfterFunc(left-time.Since(began), w.expire)
-}
-
-func (w *Wait) connect() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.noteWaitedLocked()
-	w.timing.NoteConnection()
-}
-
-func (w *Wait) noteWaitedLocked() {
-	switch {
-	case w.began.IsZero() || w.timing.Unbounded():
-	case w.started():
-		w.timing.AddLaterWait(time.Since(w.began))
-	default:
-		w.timing.AddUnconnectedWait(time.Since(w.began))
-	}
+	w.until = began.Add(left)
+	w.timer = time.AfterFunc(time.Until(w.until), w.expire)
 }
 
 func (w *Wait) unbound() { w.timing.Unbound() }
 
-func (w *Wait) wasRefused() bool {
-	_, refused := Refused(w.Err())
+func (w *Wait) refusal() *RefusedError {
+	refused, _ := Refused(w.Err())
 	return refused
 }
 
-func (w *Wait) end(connected bool) {
+func (w *Wait) end() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.timer != nil {
 		w.timer.Stop()
 		w.timer = nil
 	}
-	w.noteWaitedLocked()
-	if connected {
-		w.timing.NoteConnection()
+	switch {
+	case w.began.IsZero() || w.timing.Unbounded():
+	case w.timing.Started():
+		w.timing.AddLaterWait(time.Since(w.began))
+	default:
+		w.timing.AddUnconnectedWait(time.Since(w.began))
 	}
 	w.began = time.Time{}
 }
@@ -311,8 +262,11 @@ func (w *Wait) expire() {
 		w.timer.Reset(w.bounds.Later)
 		return
 	}
-	started := w.started()
-	if left := w.bounds.Later - time.Since(w.began); started && left > 0 {
+	started, until := w.timing.Started(), w.until
+	if started {
+		until = w.began.Add(w.bounds.Later)
+	}
+	if left := time.Until(until); left > 0 {
 		w.timer.Reset(left)
 		return
 	}
@@ -331,30 +285,26 @@ func (w *Wait) refuseLocked(later bool) {
 	noteRefused(w, w.timing, refused)
 }
 
-func apartOf(ctx context.Context) *accesslog.Timing {
-	apart, _ := ctx.Value(apartKey{}).(*accesslog.Timing)
+func apartOf(ctx context.Context) *atomic.Bool {
+	apart, _ := ctx.Value(apartKey{}).(*atomic.Bool)
 	return apart
 }
 
 // RefusedBefore is the refusal that the next wait under ctx would get at once because an earlier one
-// was refused, or nil where none was, or where the request's waits have no bound any more. It says what
-// the first refusal said, or that the request has begun where another of its reads got a connection since.
+// was refused, or nil where none was, or where the request's waits have no bound any more.
 func RefusedBefore(ctx context.Context) error {
-	if refused := refusedBefore(ctx, accesslog.TimingOf(ctx)); refused != nil {
-		return refused
+	if timing := accesslog.TimingOf(ctx); refusedBefore(ctx, timing) {
+		return &RefusedError{Later: timing.Started()}
 	}
 	return nil
 }
 
-func refusedBefore(ctx context.Context, timing *accesslog.Timing) *RefusedError {
-	first := timing.RefusedWait()
+func refusedBefore(ctx context.Context, timing *accesslog.Timing) bool {
+	refused := timing.RefusedWait()
 	if apart := apartOf(ctx); apart != nil {
-		first = apart.RefusedWait()
+		refused = apart.Load()
 	}
-	if first == "" || timing.Unbounded() {
-		return nil
-	}
-	return &RefusedError{Later: first == accesslog.LaterWait || timing.Started()}
+	return refused && !timing.Unbounded()
 }
 
 func (w *Wait) finishLocked(err error) {
@@ -370,16 +320,15 @@ func (w *Wait) finishLocked(err error) {
 
 // Shared is a read that several requests wait on, which runs on a context of its own (Carry). Its
 // waits for a connection have no bound, whoever began it: each request that joins it (Join) runs its
-// own bound while the read waits, and has had a connection once the read has. A read that itself
+// own bound while the read waits, and does not start by the read's connection. A read that itself
 // joins another passes the other's waits on to the requests that joined it.
 type Shared struct {
 	mu        sync.Mutex
 	waiting   int
 	bounds    Bounds
-	connected bool
 	unbounded bool
 	joined    []*member
-	refused   bool
+	refused   *RefusedError
 	stop      context.CancelCauseFunc
 	stopped   bool
 }
@@ -388,19 +337,17 @@ type member struct{ joiner }
 
 type joiner interface {
 	begin(bounds Bounds, began time.Time)
-	connect()
-	end(connected bool)
+	end()
 	unbound()
-	wasRefused() bool
+	refusal() *RefusedError
 }
 
 type unlimited struct{}
 
 func (unlimited) begin(Bounds, time.Time) {}
-func (unlimited) connect()                {}
-func (unlimited) end(bool)                {}
+func (unlimited) end()                    {}
 func (unlimited) unbound()                {}
-func (unlimited) wasRefused() bool        { return false }
+func (unlimited) refusal() *RefusedError  { return nil }
 
 type sharedKey struct{}
 
@@ -465,24 +412,29 @@ func (s *Shared) stopWith(stop context.CancelCauseFunc) {
 }
 
 func (s *Shared) stopUnwantedLocked() {
-	if s.stop == nil || s.stopped || s.unbounded || !s.allRefusedLocked() {
+	if s.stop == nil || s.stopped || s.unbounded {
 		return
 	}
-	s.stopped = true
-	s.stop(&RefusedError{Later: s.connected})
+	if refused := s.refusalLocked(); refused != nil {
+		s.stopped = true
+		s.stop(refused)
+	}
 }
 
-func (s *Shared) wasRefused() bool {
+func (s *Shared) refusal() *RefusedError {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.allRefusedLocked()
+	return s.refusalLocked()
 }
 
-func (s *Shared) allRefusedLocked() bool {
-	if len(s.joined) == 0 {
-		return s.refused
+func (s *Shared) refusalLocked() *RefusedError {
+	all := s.refused
+	for _, j := range s.joined {
+		if all = j.refusal(); all == nil {
+			return nil
+		}
 	}
-	return !slices.ContainsFunc(s.joined, func(j *member) bool { return !j.wasRefused() })
+	return all
 }
 
 // Begin notes that the read waits for a connection of a pool whose requests wait under bounds.
@@ -501,32 +453,18 @@ func (s *Shared) begin(bounds Bounds, began time.Time) {
 	}
 }
 
-// End notes that a wait that Begin noted has ended. connected reports whether it got its connection.
-func (s *Shared) End(connected bool) { s.end(connected) }
+// End notes that a wait that Begin noted has ended.
+func (s *Shared) End() { s.end() }
 
-func (s *Shared) end(connected bool) {
+func (s *Shared) end() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.waiting--
-	s.connected = s.connected || connected
-	for _, j := range s.joined {
-		if s.waiting == 0 {
-			j.end(s.connected)
-		} else if connected {
-			j.connect()
-		}
+	if s.waiting > 0 {
+		return
 	}
-}
-
-// Connected notes that the read has a connection of a pool on which no request's wait has a bound.
-func (s *Shared) Connected() { s.connect() }
-
-func (s *Shared) connect() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.connected = true
 	for _, j := range s.joined {
-		j.connect()
+		j.end()
 	}
 }
 
@@ -568,19 +506,16 @@ func (s *Shared) add(waiter joiner) (remove func(), open bool) {
 	if s.unbounded {
 		j.unbound()
 	}
-	if s.connected {
-		j.connect()
-	}
 	if s.waiting > 0 {
 		j.begin(s.bounds, time.Now())
 	}
 	return sync.OnceFunc(func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.refused = j.wasRefused()
+		s.refused = j.refusal()
 		s.joined = slices.DeleteFunc(s.joined, func(other *member) bool { return other == j })
 		if s.waiting > 0 {
-			j.end(false)
+			j.end()
 		}
 		s.stopUnwantedLocked()
 	}), true

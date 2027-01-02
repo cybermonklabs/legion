@@ -27,7 +27,7 @@ func (rec *recorder) WriteHeader(status int) {
 
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
-	if rec.timing.RefusedWait() == "" {
+	if !rec.timing.RefusedWait() {
 		rec.timing.Unbound()
 	}
 	if rec.observer != nil {

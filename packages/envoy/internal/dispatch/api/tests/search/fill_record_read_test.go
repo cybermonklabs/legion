@@ -85,7 +85,7 @@ func TestAFillReadThatItsFirstRequestCannotAwaitAnswersTheOthers(t *testing.T) {
 			shared := connwait.SharedOf(ctx)
 			shared.Begin(bounds)
 			<-free
-			shared.End(true)
+			shared.End()
 			return true, nil
 		}
 		state := func() chan core.FillState {

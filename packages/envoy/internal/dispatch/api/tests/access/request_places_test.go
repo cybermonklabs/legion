@@ -59,10 +59,15 @@ func holdAsRequests(t *testing.T, pool *store.Pool) (release func()) {
 
 func requirePlaces(t *testing.T, what string, pool *store.Pool, taken int) {
 	t.Helper()
+	counted := false
 	for _, stats := range pool.Stats() {
+		counted = counted || stats.Name == "requests" && stats.Places != nil
 		if stats.Places != nil && (stats.Places.Waiting != 0 || stats.Name == "requests" && stats.Places.Taken != taken || stats.Name != "requests" && stats.Places.Taken != 0) {
 			t.Errorf("%s: the pool %s has %+v, want %d taken of requests, none of any other, and nobody in line", what, stats.Name, *stats.Places, taken)
 		}
+	}
+	if !counted {
+		t.Errorf("%s: the pool counts no places of requests", what)
 	}
 }
 
@@ -102,8 +107,8 @@ func (c *requestTally) requireOnlyNewRefused(t *testing.T) {
 // several statements, and sends each refused one again.
 func TestAnOverloadRefusesNoRequestThatHasStarted(t *testing.T) {
 	t.Parallel()
-	const clients, statements, each = 150, 5, `select pg_sleep(0.02)`
-	bounds := connwait.Bounds{First: 300 * time.Millisecond, Later: 300 * time.Millisecond}
+	const clients, statements, each = 400, 5, `select pg_sleep(0.02)`
+	bounds := connwait.Bounds{First: 300 * time.Millisecond, Later: time.Second}
 	pool := storetest.WithConnectionWaits(t, storetest.Open(t), bounds).Pool
 	ctx, stop := context.WithTimeout(testwait.Context(t), 3*time.Second)
 	defer stop()
@@ -130,7 +135,7 @@ func TestAnOverloadRefusesNoRequestThatHasStarted(t *testing.T) {
 
 // TestABurstOfSignInsRefusesNoRequestThatHasStarted gives each request its first connection at the system pool and its reads
 // at the request pool, whose sizes stand to each other as a server's do. A request that is let in has no place at the
-// request pool before it comes there, so more come at once than that pool has connections. The reads take the database times
+// request pool before it comes there, and holds other new ones back until then. The reads take the database times
 // of a day's search records in production, as 20 steps of their distribution.
 func TestABurstOfSignInsRefusesNoRequestThatHasStarted(t *testing.T) {
 	t.Parallel()
@@ -179,7 +184,6 @@ func TestABurstOfSignInsRefusesNoRequestThatHasStarted(t *testing.T) {
 	running.Wait()
 	tally.requireOnlyNewRefused(t)
 	requirePlaces(t, "after the load, the system's pools", system, 0)
-	requirePlaces(t, "after the load, the request pool", requests, 0)
 }
 
 func TestANewRequestIsHeldBackByThePoolsThatItsRouteUses(t *testing.T) {
@@ -189,11 +193,12 @@ func TestANewRequestIsHeldBackByThePoolsThatItsRouteUses(t *testing.T) {
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	var requests *store.Store
-	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database,
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database,
 		Register: testserver.BesideRequests(t, roles.Load, func(t testing.TB, system *store.Store) *store.Store {
 			requests = storetest.RequestAsReleased(t, system)
 			return requests
 		}, apptest.RegisterModules)})
+	handler, agent := rig.Handler, rig.AgentOf(t, apitest.BrokerTestPerson, "CORE")
 	apitest.CreateInteractionIssue(t, handler, "CORE", "Held", "The spec.")
 	const onRequestPool, onSystemPool, withoutStatement = "/api/v2/projects/CORE/labels", "/api/v2/issues/CORE-1", "/api/v2/me"
 	read := func(path string) *httptest.ResponseRecorder {
@@ -201,18 +206,26 @@ func TestANewRequestIsHeldBackByThePoolsThatItsRouteUses(t *testing.T) {
 		handler.ServeHTTP(answer, apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "alice").WithContext(testwait.Context(t)))
 		return answer
 	}
+	callers := map[string]func(path string) *httptest.ResponseRecorder{
+		"a person": read,
+		"an agent": func(path string) *httptest.ResponseRecorder { return agent(http.MethodGet, path, nil) },
+	}
 	requireDone := func(when, path string) {
 		t.Helper()
-		if answer := read(path); answer.Code != http.StatusOK {
-			t.Errorf("%s, GET %s: status=%d body=%s, want 200", when, path, answer.Code, answer.Body)
+		for caller, read := range callers {
+			if answer := read(path); answer.Code != http.StatusOK {
+				t.Errorf("%s, GET %s by %s: status=%d body=%s, want 200", when, path, caller, answer.Code, answer.Body)
+			}
 		}
 	}
 	requireRefused := func(when, path string) {
 		t.Helper()
-		began := time.Now()
-		apitest.RequireTryAgain(t, when+", GET "+path, read(path).Result(), apicode.Overloaded)
-		if took := time.Since(began); took < bounds.First || took > bounds.Later/2 {
-			t.Errorf("%s, GET %s was refused after %s, want the first bound of %s", when, path, took, bounds.First)
+		for caller, read := range callers {
+			began := time.Now()
+			apitest.RequireTryAgain(t, when+", GET "+path+" by "+caller, read(path).Result(), apicode.Overloaded)
+			if took := time.Since(began); took < bounds.First || took > bounds.Later/2 {
+				t.Errorf("%s, GET %s by %s was refused after %s, want the first bound of %s", when, path, caller, took, bounds.First)
+			}
 		}
 	}
 	requireDone("while both pools are free", onRequestPool)
