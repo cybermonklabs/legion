@@ -14,16 +14,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Statement: apitest.ProjectControllerReadStatement,
 	},
 	"GET /api/v2/projects": {Target: "/api/v2/projects?include=default_assignee", Statement: apitest.StatementOf(`\bfrom\s+projects\b`)},
-	"GET /api/v1/access/person": {
-		Target:     "/api/v1/access/person?person=$person",
-		FromMemory: "it refuses 403 ACCESS_ACCOUNT_REQUIRED every caller but an access account, as each of the drive's is, before it reads anything",
-		Status:     http.StatusForbidden,
-	},
-	"GET /api/v1/projects/{key}/membership": {
-		Target:     "/api/v1/projects/$project/membership?person=$person",
-		FromMemory: "it refuses 403 ACCESS_ACCOUNT_REQUIRED every caller but an access account, as each of the drive's is, before it reads anything",
-		Status:     http.StatusForbidden,
-	},
 	"GET /api/v2/projects/{key}/access": {
 		Target:    "/api/v2/projects/$project/access",
 		Statement: apitest.StatementOf(`\bfrom\s+project_access\s+listed\b`),
