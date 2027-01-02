@@ -17,8 +17,6 @@ export interface RowWriter {
   document: RowDocument | undefined;
 }
 
-// An edit that a page keeps in localStorage as it is left (unload-fallback.ts). It lives here, with
-// the other rows, so that the modules that take it import no module of the unload fallback.
 export interface UnloadRow {
   artifactId: string;
   at: number;

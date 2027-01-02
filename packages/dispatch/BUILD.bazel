@@ -922,11 +922,8 @@ bun_script_test(
     tools = ["node"],
 )
 
-# The import rules of web/src, the e2e code and the proof editor (.dependency-cruiser.json), held to
-# the two known lists at the root, which only shrink against the change base
-# (web/scripts/check-modules.ts). @dispatch_ratchets_base holds, as files.tar, the lists, the three
-# roots and tools/moves/registry/ at the base: the check tells the files a change touches, and a
-# move, from it.
+# The import rules of web/src, e2e and the proof editor (.dependency-cruiser.json), held to the two
+# known lists at the root, which only shrink against the change base (web/scripts/check-modules.ts).
 bun_script_test(
     name = "check_modules",
     size = "small",

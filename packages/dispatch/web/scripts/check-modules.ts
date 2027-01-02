@@ -1,6 +1,6 @@
-// check:modules holds the import rules of the Dispatch web app, its e2e code and the proof editor
-// to two known lists at the repository root, so that no change adds a breach and the lists only get
-// shorter.
+// check:modules holds the import rules of the Dispatch web app, its browser tests and the proof
+// editor to two known lists at the repository root, so that no change adds a breach and the lists
+// only get shorter.
 //
 //   .dependency-cruiser.json                       the rules (dependency-cruiser 18.9.0)
 //   .dependency-cruiser-known-violations.json      each breach of a rule at adoption, with its owner
@@ -8,38 +8,27 @@
 //
 // For the imports of each file the change touches, it fails on a breach that no entry holds and on
 // an entry that no breach holds (delete it: the breach is gone). It fails on an entry with no
-// owner, on a public file of the rule feature-private that matches no tracked file under
-// web/src/features, and on a rule whose entries for the files the change touches outnumber those
-// at the change base. A file the change does not touch is the same as on main, so a difference
-// there is drift on main: the check reports it, and the list may record it. A feature-cycle entry
-// belongs to each file of its first folder. A run with no change-base repository (a local run)
-// checks every file and compares no list with a base.
+// owner, on a public file of the rule feature-private that is gone, and on a rule whose entries
+// for the files the change touches outnumber those at the change base. A change that adds a
+// directory under tools/moves/registry/ is a move, which cannot also delete entries: there an
+// entry that no breach holds and a public file that is gone are printed and pass. A file the change does not touch is the same as on main, so a difference there is
+// drift on main: the check reports it, and the list may record it. A feature-cycle entry belongs
+// to each file of its first folder. A run with no base tree (a local run) checks every file. Run
+// it from anywhere:
 //
-// A change that adds a directory under tools/moves/registry/ is a move (tools/moves). A move
-// rewrites paths by its path map and cannot also delete entries, so under a move the check prints
-// a stale entry and a public file that matches no tracked file, and passes on them; the next change
-// of the wave deletes them. The base of that test is the change-base repository's, else --base
-// <ref>, else the merge base of HEAD with origin/main; with none of them it grants no move.
-// Run it from anywhere:
+//   bun packages/dispatch/web/scripts/check-modules.ts                   check
+//   bun packages/dispatch/web/scripts/check-modules.ts --report owners   check, and print each entry
+//   bun packages/dispatch/web/scripts/check-modules.ts --prune           delete the stale entries
+//   bun packages/dispatch/web/scripts/check-modules.ts --write           rewrite both lists
 //
-//   bun packages/dispatch/web/scripts/check-modules.ts                  check
-//   bun packages/dispatch/web/scripts/check-modules.ts --base <ref>     check, a move judged at <ref>
-//   bun packages/dispatch/web/scripts/check-modules.ts --report owners  check, and print each entry
-//                                                                       with its rule and owner
-//   bun packages/dispatch/web/scripts/check-modules.ts --prune          delete each stale entry
-//   bun packages/dispatch/web/scripts/check-modules.ts --write          rewrite both lists from the
-//                                                                       breaches
-//
-// --prune and --write keep each entry's owner. The base comparison makes a rewrite that adds
-// entries for the files a change touches fail.
+// --prune and --write keep each entry's owner. The base comparison makes a rewrite that adds entries for the
+// files a change touches fail.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { git } from "./census/git";
-import { changeBase, touchedFiles } from "./change-base";
-import { commitOf, movesOf, REGISTRY, registryAtCommit, registryInTree } from "./moves";
-import { trackedFiles } from "./tree-files";
+import { type Base, changeBase, touchedFiles, unpacked } from "./change-base";
+import { movesOf, registryAtCommit, registryInTree } from "./moves";
 
 export const ROOTS = [
   "packages/dispatch/web/src",
@@ -49,16 +38,11 @@ export const ROOTS = [
 export const KNOWN = ".dependency-cruiser-known-violations.json";
 export const KNOWN_CYCLES = ".dependency-cruiser-known-feature-cycles.json";
 export const FEATURE_CYCLE = "feature-cycle";
-// The rule whose to.pathNot names the public files of each feature (R5's rule 2).
-export const FEATURE_PRIVATE = "feature-private";
 const RELATIVE_EXIT = "no-relative-package-exit";
 const FEATURES = "packages/dispatch/web/src/features/";
 const TEST_FILE =
   /(\.test\.|\.spec\.|\.e2e\.|fixture|\.coverage\.)[^/]*$|\/(__tests__|fixtures|__fixtures__|testdata)\//;
 const OWNER = /^[A-Z][A-Z0-9]*-[0-9]+$/;
-// The environment variable that names the state file of the change-base repository
-// (bazel/change_base.bzl), as a runfiles path. Unset in a local run.
-const BASE_STATE = "CHANGE_BASE_STATE";
 
 export type Entry = { rule: string; from: string; to: string; owner?: string };
 
@@ -277,8 +261,23 @@ const counts = (entries: Entry[], by: (e: Entry) => string): Map<string, number>
   return out;
 };
 
-// problems fail the run; drift and moved are printed, and pass.
-export type Result = { problems: string[]; drift: string[]; moved: string[]; report: string[] };
+export function prune(found: Entry[], listed: Entry[]): Entry[] {
+  const left = counts(found, key);
+  return listed.filter((e) => {
+    const n = left.get(key(e)) ?? 0;
+    left.set(key(e), n - 1);
+    return n > 0;
+  });
+}
+
+export function deadPublicFiles(rules: readonly Rule[], files: readonly string[]): string[] {
+  const named = patterns(rules.find((r) => r.name === "feature-private")?.to.pathNot);
+  const publics = named.filter((pattern) => !pattern.includes("$1"));
+  if (publics.length === 0) throw new Error("the rule feature-private names no public file");
+  return publics.filter((pattern) => !files.some((file) => new RegExp(pattern).test(file)));
+}
+
+export type Result = { problems: string[]; stale: string[]; drift: string[]; report: string[] };
 
 // An entry belongs to the change when the change touches its from file, or adds its to file (a new
 // file can take over an import that an unchanged file writes). A feature-cycle entry belongs to
@@ -300,19 +299,17 @@ export function touches(
 
 // Compares the breaches with the list (new, stale, owner), and the list with the list at the
 // change base. isTouched tells an entry of a file the change touches. base is undefined where
-// the run has no base or the base holds no list. Under a move (moved), a stale entry is printed
-// and passes: a move rewrites the paths of the lists and cannot also delete entries.
+// the run has no base or the base holds no list.
 export function compare(
   file: string,
   found: Entry[],
   listed: Entry[],
   base: Entry[] | undefined,
-  isTouched: (e: Entry) => boolean = () => true,
-  moved = false
+  isTouched: (e: Entry) => boolean = () => true
 ): Result {
   const problems: string[] = [];
+  const stale: string[] = [];
   const drift: string[] = [];
-  const movedLeft: string[] = [];
   const report: string[] = [];
   const left = counts(listed, key);
   for (const e of sorted(found)) {
@@ -327,14 +324,9 @@ export function compare(
     const n = left.get(key(e)) ?? 0;
     if (n > 0) {
       left.set(key(e), n - 1);
-      const stale = `stale entry in ${file}: ${e.rule}: ${e.from} -> ${e.to}`;
-      if (moved) {
-        movedLeft.push(`${stale} (a move leaves it; the next change deletes it)`);
-      } else {
-        (isTouched(e) ? problems : drift).push(
-          `${stale} (no such breach now; delete the entry, or run with --prune)`
-        );
-      }
+      (isTouched(e) ? stale : drift).push(
+        `stale entry in ${file}: ${e.rule}: ${e.from} -> ${e.to} (no such breach now; run with --prune)`
+      );
     }
     if (!e.owner || !OWNER.test(e.owner)) {
       problems.push(`entry in ${file} with no owner issue key: ${e.rule}: ${e.from} -> ${e.to}`);
@@ -368,62 +360,7 @@ export function compare(
   for (const rule of [...head.keys()].sort()) report.push(`${rule}: ${head.get(rule)} listed`);
   const owners = [...counts(listed, (e) => e.owner ?? "none")].sort();
   report.push(`entries by owner: ${owners.map(([owner, n]) => `${owner} ${n}`).join(", ")}`);
-  return { problems, drift, moved: movedLeft, report };
-}
-
-// The list without its stale entries (each entry that no breach matches, one for one), in its
-// order and with each other entry as it is, its owner among its fields; and the stale entries.
-export function prune(found: Entry[], listed: Entry[]): { kept: Entry[]; pruned: Entry[] } {
-  const left = counts(found, key);
-  const kept: Entry[] = [];
-  const pruned: Entry[] = [];
-  for (const e of listed) {
-    const n = left.get(key(e)) ?? 0;
-    if (n > 0) {
-      left.set(key(e), n - 1);
-      kept.push(e);
-    } else {
-      pruned.push(e);
-    }
-  }
-  return { kept, pruned };
-}
-
-// The path that a public-file pattern of feature-private names: the pattern with its anchors and
-// escapes taken out, as the rule writes each public file (^packages/...\.tsx$).
-const namedPath = (pattern: string): string =>
-  pattern.replace(/^\^/, "").replace(/\$$/, "").replace(/\\(.)/g, "$1");
-
-// The public files of the rule feature-private (each to.pathNot pattern but the feature's own
-// folder, which holds $1) that match no tracked file under web/src/features: a name that a rename
-// or a deletion left behind, or a typing slip, which would let nothing through and reads as a rule.
-// Throws where the rules hold no feature-private rule with a to.pathNot list.
-export function deadPublicFiles(rules: readonly Rule[], tracked: readonly string[]): string[] {
-  const rule = rules.find((r) => r.name === FEATURE_PRIVATE);
-  if (rule === undefined)
-    throw new Error(`.dependency-cruiser.json holds no rule ${FEATURE_PRIVATE}`);
-  const publics = patterns(rule.to.pathNot).filter((p) => !p.includes("$1"));
-  if (publics.length === 0) {
-    throw new Error(`the rule ${FEATURE_PRIVATE} names no public file in its to.pathNot`);
-  }
-  const features = tracked.filter((path) => path.startsWith(FEATURES));
-  return publics
-    .filter((p) => {
-      const test = new RegExp(p);
-      return !features.some((path) => test.test(path));
-    })
-    .map((p) => `${namedPath(p)} (pattern ${p})`);
-}
-
-// --report owners: each entry of a list with its rule and owner, and the count of each owner.
-export function ownerReport(file: string, listed: Entry[]): string[] {
-  const lines = [`${file}: ${listed.length} entries`];
-  for (const e of sorted(listed)) {
-    lines.push(`  ${e.rule}  ${e.from} -> ${e.to}  owner ${e.owner ?? "none"}`);
-  }
-  const owners = [...counts(listed, (e) => e.owner ?? "none")].sort();
-  lines.push(`  owners: ${owners.map(([owner, n]) => `${owner} ${n}`).join(", ") || "none"}`);
-  return lines;
+  return { problems, stale, drift, report };
 }
 
 function readList(path: string, what: string): Entry[] {
@@ -438,99 +375,11 @@ function readList(path: string, what: string): Entry[] {
   });
 }
 
-// What the change-base repository must hold for this check: both lists, each root (to tell the
-// files the change touches) and the move registry.
-const BASE_PATHS = [KNOWN, KNOWN_CYCLES, ...ROOTS.map((root) => `${root}/`), REGISTRY];
-
-// The change base as a directory of the base's files, where the run has one. state is the state
-// of the change_base repository (bazel/change_base.bzl) whose state file CHANGE_BASE_STATE names,
-// or unset in a run with no such repository (a local run). Under state base, tree is that
-// repository's files.tar unpacked into a temporary directory, which remove() deletes.
-export type BaseTree = { state: string; tree?: string; remove(): void };
-
-function baseTree(): BaseTree {
-  const base = changeBase(BASE_STATE);
-  if (base?.files === undefined) return { state: base?.state ?? "unset", remove: () => {} };
-  const repository = dirname(base.files);
-  const held = readFileSync(join(repository, "paths"), "utf8").split("\n").filter(Boolean);
-  const missing = BASE_PATHS.filter(
-    (path) => !held.some((p) => p === path || (p.endsWith("/") && path.startsWith(p)))
-  );
-  if (missing.length > 0) {
-    throw new Error(
-      `the change base ${repository} does not hold ${missing.join(", ")}: add them to the paths of its change_base in MODULE.bazel`
-    );
-  }
-  const archive = join(repository, "files.tar");
-  if (!existsSync(archive)) throw new Error(`the change base holds no ${archive}`);
-  const tree = mkdtempSync(join(tmpdir(), "check-modules-base-"));
-  const remove = () => rmSync(tree, { recursive: true, force: true });
-  const untar = spawnSync("tar", ["-xf", archive, "-C", tree], { encoding: "utf8" });
-  if (untar.error || untar.status !== 0) {
-    remove();
-    throw new Error(
-      `tar -xf ${archive} exited ${untar.status}: ${untar.error?.message ?? untar.stderr.trim()}`
-    );
-  }
-  return { state: base.state, tree, remove };
-}
-
-// The directories a change adds under tools/moves/registry/, and the base that judged them: the
-// change base's tree, else the commit --base names, else the merge base of HEAD with origin/main.
-// A run with neither a change base nor origin/main grants no move, and the note says so.
-export async function movesAgainst(
-  root: string,
-  base: BaseTree,
-  ref: string | undefined
-): Promise<{ moves: string[]; note: string; judged: boolean }> {
-  if (base.tree !== undefined) {
-    return {
-      moves: await movesOf(root, registryInTree(base.tree)),
-      note: "at the change base",
-      judged: true,
-    };
-  }
-  if (process.env[BASE_STATE]) {
-    return {
-      moves: [],
-      note: `the change base's state is ${base.state}, so no move is granted`,
-      judged: false,
-    };
-  }
-  if (ref !== undefined) {
-    const commit = await commitOf(root, ref);
-    if (commit === undefined) throw new Error(`--base ${ref} names no commit`);
-    return {
-      moves: await movesOf(root, await registryAtCommit(root, commit)),
-      note: `at --base ${ref} = ${commit}`,
-      judged: true,
-    };
-  }
-  try {
-    const main = await commitOf(root, "origin/main");
-    if (main === undefined)
-      return { moves: [], note: "no origin/main, so no move is granted", judged: false };
-    const commit = (await git(["merge-base", "HEAD", main], root, [0, 1])).trim();
-    if (commit === "") {
-      return {
-        moves: [],
-        note: "HEAD shares no commit with origin/main, so no move is granted",
-        judged: false,
-      };
-    }
-    return {
-      moves: await movesOf(root, await registryAtCommit(root, commit)),
-      note: `at the merge base of HEAD with origin/main, ${commit}`,
-      judged: true,
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      moves: [],
-      note: `git cannot read origin/main (${message}), so no move is granted`,
-      judged: false,
-    };
-  }
+async function movesAt(root: string, base: Base | undefined, tree: string | undefined) {
+  if (tree !== undefined) return movesOf(root, registryInTree(tree));
+  if (base !== undefined) return [];
+  const commit = (await git(["merge-base", "HEAD", "origin/main"], root)).trim();
+  return movesOf(root, await registryAtCommit(root, commit));
 }
 
 function cruise(root: string): Cruise {
@@ -566,147 +415,7 @@ function cruise(root: string): Cruise {
   return JSON.parse(run.stdout) as Cruise;
 }
 
-export type Flags = { mode: "check" | "prune" | "write"; report: boolean; base?: string };
-
-const USAGE =
-  "usage: check-modules.ts [--base <ref>] [--report owners], or check-modules.ts --prune, or check-modules.ts --write";
-
-// The command line after the script. Throws, with the usage, on anything else.
-export function flagsOf(args: readonly string[]): Flags {
-  const flags: Flags = { mode: "check", report: false };
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if ((arg === "--prune" || arg === "--write") && flags.mode === "check") {
-      flags.mode = arg === "--prune" ? "prune" : "write";
-    } else if (arg === "--report" && args[i + 1] === "owners" && !flags.report) {
-      flags.report = true;
-      i += 1;
-    } else if (
-      arg === "--base" &&
-      flags.base === undefined &&
-      args[i + 1]?.startsWith("-") === false
-    ) {
-      flags.base = args[i + 1];
-      i += 1;
-    } else {
-      throw new Error(`${arg} is not an option here; ${USAGE}`);
-    }
-  }
-  if (flags.mode !== "check" && (flags.report || flags.base !== undefined)) {
-    throw new Error(`--${flags.mode} takes no other option; ${USAGE}`);
-  }
-  return flags;
-}
-
-const listAt = (dir: string, file: string, what: string): Entry[] | undefined =>
-  existsSync(join(dir, file)) ? readList(join(dir, file), what) : undefined;
-
-async function check(
-  root: string,
-  result: Cruise,
-  forbidden: Rule[],
-  lists: [string, Entry[]][],
-  base: BaseTree,
-  flags: Flags
-): Promise<number> {
-  // Under a base tree, only the entries of the files the change touches must match the lists.
-  const tree = base.tree;
-  const touched = tree === undefined ? undefined : touchedFiles(root, tree, ROOTS);
-  const added = new Set(
-    [...(touched ?? [])].filter((path) => tree !== undefined && !existsSync(join(tree, path)))
-  );
-  const addedEdges = folderEdgesInto(result, added);
-  const { moves, note, judged } = await movesAgainst(root, base, flags.base);
-  const moved = moves.length > 0;
-  const problems: string[] = [];
-  const drift: string[] = [];
-  const movedLeft: string[] = [];
-  const heads: [string, Entry[]][] = [];
-  for (const [file, found] of lists) {
-    const listed = listAt(root, file, file) ?? [];
-    heads.push([file, listed]);
-    const baseList =
-      tree === undefined ? undefined : listAt(tree, file, `the change base's ${file}`);
-    const r = compare(file, found, listed, baseList, touches(touched, added, addedEdges), moved);
-    console.log(
-      `${file}: ${found.length} breaches${baseList ? `, ${baseList.length} entries at the change base` : ""}`
-    );
-    for (const line of r.report) console.log(`  ${line}`);
-    problems.push(...r.problems);
-    drift.push(...r.drift);
-    movedLeft.push(...r.moved);
-  }
-  // A public file of rule 2 is a pattern of a path; one that matches no tracked file lets nothing
-  // through. The tracked files are git's (staged ones among them), or in a Bazel test its files.
-  const tracked = await trackedFiles(root, [FEATURES.slice(0, -1)]);
-  if (tracked.length === 0) {
-    console.log(`check:modules: UNKNOWN: read no tracked file under ${FEATURES}`);
-    return 2;
-  }
-  const dead = deadPublicFiles(forbidden, tracked);
-  console.log(
-    `check:modules: ${FEATURE_PRIVATE}'s public files read against ${tracked.length} tracked files under ${FEATURES}: ${dead.length} match none`
-  );
-  for (const d of dead) {
-    (moved ? movedLeft : problems).push(
-      `a public file of ${FEATURE_PRIVATE} matches no tracked file under ${FEATURES}: ${d}`
-    );
-  }
-  console.log(
-    `check:modules: ${
-      touched === undefined
-        ? "no base tree: every file checked"
-        : `this change touches ${touched.size} file(s) under ${ROOTS.join(", ")}`
-    }; ${
-      tree !== undefined
-        ? "compared with the lists at the change base"
-        : `no lists at a change base (state ${base.state}): no shrink-only comparison`
-    }`
-  );
-  console.log(
-    moved
-      ? `check:modules: move: applies, the head adds ${moves.join(", ")} (${note}), so a stale entry or public file prints and passes`
-      : `check:modules: move: does not apply, ${judged ? `the head adds no directory under ${REGISTRY} (${note})` : note}`
-  );
-  if (drift.length > 0) {
-    console.log(
-      `check:modules: ${drift.length} difference(s) in files this change does not touch, from main (drift); --write records them:`
-    );
-    for (const d of drift.slice(0, 20)) console.log(`  ${d}`);
-  }
-  for (const m of movedLeft) console.log(`check:modules: ${m}`);
-  let status = 0;
-  if (flags.report) {
-    for (const [file, listed] of heads)
-      for (const line of ownerReport(file, listed)) console.log(line);
-    const cycles = lists.find(([file]) => file === KNOWN_CYCLES)?.[1].length ?? 0;
-    const listedCycles = heads.find(([file]) => file === KNOWN_CYCLES)?.[1].length ?? 0;
-    console.log(
-      `check:modules: feature-directory edges inside a cycle: ${cycles}; ${KNOWN_CYCLES} holds ${listedCycles} entries`
-    );
-    if (heads.every(([, listed]) => listed.length === 0)) {
-      console.log("check:modules: --report owners: UNKNOWN: the known lists hold no entry");
-      status = 2;
-    }
-  }
-  for (const p of problems) console.log(`check:modules: ${p}`);
-  if (problems.length > 0) {
-    console.log(
-      `check:modules: ${problems.length} problem(s). A new import must go through a public file (rule feature-private lists them in .dependency-cruiser.json), or the code must move; the known lists only shrink.`
-    );
-    return 1;
-  }
-  if (status === 0) console.log("check:modules: clean");
-  return status;
-}
-
-async function main(args: readonly string[]): Promise<number> {
-  const flags = flagsOf(args);
-  if (flags.base !== undefined && process.env[BASE_STATE]) {
-    throw new Error(
-      `--base names the base of a run with no change-base repository, and ${BASE_STATE} names one`
-    );
-  }
+async function main(args: readonly string[], base: Base | undefined, tree: string | undefined) {
   const root = join(import.meta.dir, "..", "..", "..", "..");
   const result = cruise(root);
   // A cruise of a tree it could not read reads as clean; a floor makes that fail.
@@ -716,7 +425,6 @@ async function main(args: readonly string[]): Promise<number> {
     );
     return 2;
   }
-  console.log(`check:modules: dependency-cruiser read ${result.summary.totalCruised} files`);
   const { forbidden } = JSON.parse(
     readFileSync(join(root, ".dependency-cruiser.json"), "utf8")
   ) as {
@@ -726,37 +434,92 @@ async function main(args: readonly string[]): Promise<number> {
     [KNOWN, breaches(result, forbidden)],
     [KNOWN_CYCLES, featureCycles(result)],
   ];
-  if (flags.mode === "write") {
+  if (args.includes("--write") || args.includes("--prune")) {
     for (const [file, found] of lists) {
-      const old = listAt(root, file, file) ?? [];
-      writeFileSync(join(root, file), `${JSON.stringify(rewrite(found, old), null, 2)}\n`);
-      console.log(`check:modules: wrote ${found.length} entries to ${file}`);
-    }
-    return 0;
-  }
-  if (flags.mode === "prune") {
-    for (const [file, found] of lists) {
-      const { kept, pruned } = prune(found, listAt(root, file, file) ?? []);
-      writeFileSync(join(root, file), `${JSON.stringify(kept, null, 2)}\n`);
+      const path = join(root, file);
+      const old = existsSync(path) ? readList(path, file) : [];
+      const list = args.includes("--write") ? rewrite(found, old) : prune(found, old);
+      writeFileSync(path, `${JSON.stringify(list, null, 2)}\n`);
       console.log(
-        `check:modules: pruned ${pruned.length} stale entries from ${file}, kept ${kept.length}`
+        `check:modules: wrote ${list.length} entries to ${file}, which held ${old.length}`
       );
-      for (const e of pruned)
-        console.log(`  ${e.rule}: ${e.from} -> ${e.to} (owner ${e.owner ?? "none"})`);
     }
     return 0;
   }
-  const base = baseTree();
-  try {
-    return await check(root, result, forbidden, lists, base, flags);
-  } finally {
-    base.remove();
+  // Under a base tree, only the entries of the files the change touches must match the lists.
+  const touched = tree === undefined ? undefined : touchedFiles(root, tree, ROOTS);
+  const added = new Set(
+    [...(touched ?? [])].filter((path) => tree !== undefined && !existsSync(join(tree, path)))
+  );
+  const addedEdges = folderEdgesInto(result, added);
+  const problems: string[] = [];
+  const stale: string[] = [];
+  const drift: string[] = [];
+  console.log(`check:modules: dependency-cruiser read ${result.summary.totalCruised} files`);
+  for (const [file, found] of lists) {
+    const path = join(root, file);
+    const listed = existsSync(path) ? readList(path, file) : [];
+    const atBase = tree === undefined ? undefined : join(tree, file);
+    const baseList =
+      atBase !== undefined && existsSync(atBase)
+        ? readList(atBase, `the change base's ${file}`)
+        : undefined;
+    const r = compare(file, found, listed, baseList, touches(touched, added, addedEdges));
+    console.log(
+      `${file}: ${found.length} breaches${baseList ? `, ${baseList.length} entries at the change base` : ""}`
+    );
+    for (const line of r.report) console.log(`  ${line}`);
+    for (const e of args.includes("owners") ? sorted(listed) : []) {
+      console.log(`  ${e.owner}: ${e.rule}: ${e.from} -> ${e.to}`);
+    }
+    problems.push(...r.problems);
+    stale.push(...r.stale);
+    drift.push(...r.drift);
   }
+  const files = result.modules.map((module) => module.source);
+  for (const pattern of deadPublicFiles(forbidden, files)) {
+    stale.push(`public file of feature-private that is gone: ${pattern}`);
+  }
+  const moves = await movesAt(root, base, tree);
+  if (moves.length === 0) problems.push(...stale);
+  else {
+    console.log(
+      `check:modules: a move (${moves.join(", ")}) leaves ${stale.length} stale line(s):`
+    );
+    for (const line of stale) console.log(`  ${line}`);
+  }
+  console.log(
+    `check:modules: ${
+      touched === undefined
+        ? "no base tree: every file checked"
+        : `this change touches ${touched.size} file(s) under ${ROOTS.join(", ")}`
+    }; ${
+      tree !== undefined
+        ? "compared with the lists at the change base"
+        : `no lists at a change base (state ${base?.state ?? "unset"}): no shrink-only comparison`
+    }`
+  );
+  if (drift.length > 0) {
+    console.log(
+      `check:modules: ${drift.length} difference(s) in files this change does not touch, from main (drift); --write records them:`
+    );
+    for (const d of drift.slice(0, 20)) console.log(`  ${d}`);
+  }
+  for (const p of problems) console.log(`check:modules: ${p}`);
+  if (problems.length > 0) {
+    console.log(
+      `check:modules: ${problems.length} problem(s). A new import must go through a public file (rule feature-private lists them in .dependency-cruiser.json), or the code must move; the known lists only shrink.`
+    );
+    return 1;
+  }
+  console.log("check:modules: clean");
+  return 0;
 }
 
 if (import.meta.main) {
   try {
-    process.exitCode = await main(process.argv.slice(2));
+    const base = changeBase("CHANGE_BASE_STATE");
+    process.exitCode = await unpacked(base, (tree) => main(process.argv.slice(2), base, tree));
   } catch (error) {
     console.error(`check:modules: cannot check: ${error instanceof Error ? error.message : error}`);
     process.exitCode = 2;

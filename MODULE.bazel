@@ -528,10 +528,8 @@ change_base(
     ],
 )
 
-# Every file the readers of packages/dispatch/web/scripts/ratchets/readers/ read at the base, and
-# what //packages/dispatch:check_modules compares with it: both known lists, its roots (web/src, e2e,
-# the proof editor's src) and tools/moves/registry/. An archive, since packages/dispatch,
-# packages/proof-editor and tools/moves/registry hold BUILD files.
+# Every file that the readers of packages/dispatch/web/scripts/ratchets/readers/ and
+# //packages/dispatch:check_modules read at the base. An archive, since packages/dispatch, packages/proof-editor and tools/moves/registry hold BUILD files.
 change_base(
     name = "dispatch_ratchets_base",
     archive = True,

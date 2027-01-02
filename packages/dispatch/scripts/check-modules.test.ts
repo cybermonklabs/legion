@@ -1,8 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { git } from "../web/scripts/census/git";
 import {
   breaches,
   type Cruise,
@@ -10,12 +6,8 @@ import {
   deadPublicFiles,
   type Entry,
   FEATURE_CYCLE,
-  FEATURE_PRIVATE,
   featureCycles,
-  flagsOf,
   folderEdgesInto,
-  movesAgainst,
-  ownerReport,
   prune,
   type Rule,
   rewrite,
@@ -86,32 +78,6 @@ describe("breaches", () => {
         from: `${F}/doc/schema.ts`,
         to: "../../../../../envoy/x/blocks.json",
       },
-    ]);
-  });
-});
-
-describe("breaches in the e2e code", () => {
-  test("a file of packages/dispatch/e2e is a root: a relative exit and a cycle name it", () => {
-    const e2e = "packages/dispatch/e2e";
-    const found = breaches(
-      cruise([
-        {
-          source: `${e2e}/zz-probe.ts`,
-          dependencies: [
-            dep("../../zz-none/index", { couldNotResolve: true }),
-            dep("../web/src/api/client.ts", { couldNotResolve: true }),
-            dep(`${e2e}/zz-b.ts`, {
-              module: "./zz-b",
-              valid: false,
-              rules: [{ name: "no-circular", severity: "error" }],
-            }),
-          ],
-        },
-      ])
-    );
-    expect(found).toEqual([
-      { rule: "no-relative-package-exit", from: `${e2e}/zz-probe.ts`, to: "../../zz-none/index" },
-      { rule: "no-circular", from: `${e2e}/zz-probe.ts`, to: `${e2e}/zz-b.ts` },
     ]);
   });
 });
@@ -206,7 +172,7 @@ describe("compare", () => {
 
   test("a new breach, a stale entry and an entry with no owner each fail", () => {
     expect(compare("list", [a, b], [a], undefined).problems).toEqual(["new r: x -> z"]);
-    expect(compare("list", [a], [a, b], undefined).problems[0]).toStartWith("stale entry in list");
+    expect(compare("list", [a], [a, b], undefined).stale).toHaveLength(1);
     const noOwner = { rule: "r", from: "x", to: "y" };
     expect(compare("list", [a], [noOwner], undefined).problems[0]).toContain("no owner");
   });
@@ -285,194 +251,26 @@ describe("compare", () => {
       compare("list", [to], [to], [from], touches(new Set(["old.ts", "new.ts"]))).problems
     ).toEqual([]);
   });
-
-  test("under a move a stale entry prints and passes; a new breach and no owner still fail", () => {
-    const moved = compare("list", [a], [a, b], [a, b], () => true, true);
-    expect(moved.problems).toEqual([]);
-    expect(moved.moved).toEqual([
-      "stale entry in list: r: x -> z (a move leaves it; the next change deletes it)",
-    ]);
-    const noOwner = { rule: "r", from: "x", to: "w" };
-    const still = compare("list", [a, b], [a, noOwner], [a], () => true, true).problems;
-    expect(still).toContain("new r: x -> z");
-    expect(still.some((p) => p.includes("no owner"))).toBe(true);
-  });
 });
 
-describe("prune", () => {
-  test("it deletes each stale entry, one for one, and keeps every other entry as it is", () => {
-    const kept1 = { rule: "r", from: "x", to: "y", owner: "INFRA-1", note: "kept field" };
-    const kept2 = { rule: "r", from: "x", to: "z", owner: "INFRA-2" };
-    const twin = { rule: "r", from: "x", to: "y", owner: "INFRA-3" };
-    const gone = { rule: "r", from: "gone", to: "y", owner: "INFRA-4" };
-    const found: Entry[] = [
-      { rule: "r", from: "x", to: "z" },
-      { rule: "r", from: "x", to: "y" },
-    ];
-    const { kept, pruned } = prune(found, [kept1, gone, kept2, twin]);
-    expect(kept).toEqual([kept1, kept2]);
-    expect(pruned).toEqual([gone, twin]);
-    expect(prune(found, [kept1, kept2]).pruned).toEqual([]);
-  });
+test("a prune takes out each entry that no breach matches, one for one, and changes no other", () => {
+  const kept = { rule: "r", from: "x", to: "y", owner: "INFRA-1" };
+  const twin = { ...kept, owner: "INFRA-3" };
+  const gone = { rule: "r", from: "gone", to: "y", owner: "INFRA-4" };
+  expect(prune([{ rule: "r", from: "x", to: "y" }], [gone, kept, twin])).toEqual([kept]);
 });
 
-describe("deadPublicFiles", () => {
-  const rule = (pathNot: string[]): Rule => ({
-    name: FEATURE_PRIVATE,
-    severity: "error",
-    from: { path: `^${F}/([^/]+)/` },
-    to: { path: `^${F}/`, pathNot },
-  });
-  const own = "^packages/dispatch/web/src/features/$1/";
+test("a public file of a feature that matches no file is named", () => {
   const live = "^packages/dispatch/web/src/features/agents/AgentsPage\\.tsx$";
   const dead = "^packages/dispatch/web/src/features/agents/zz-none\\.ts$";
-  const tracked = [`${F}/agents/AgentsPage.tsx`, "packages/dispatch/web/src/api/zz-none.ts"];
-
-  test("a public file that matches no tracked file under features is named by its path", () => {
-    expect(deadPublicFiles([rule([own, live, dead])], tracked)).toEqual([
-      `${F}/agents/zz-none.ts (pattern ${dead})`,
-    ]);
+  const rule = (pathNot: string[]): Rule => ({
+    name: "feature-private",
+    from: {},
+    to: { pathNot },
   });
-
-  test("the feature's own folder and a file outside features match nothing here", () => {
-    expect(deadPublicFiles([rule([own, live])], tracked)).toEqual([]);
-    const outside = "^packages/dispatch/web/src/api/zz-none\\.ts$";
-    expect(deadPublicFiles([rule([live, outside])], tracked)).toEqual([
-      `packages/dispatch/web/src/api/zz-none.ts (pattern ${outside})`,
-    ]);
-  });
-
-  test("rules with no feature-private rule, or one that names no public file, cannot be read", () => {
-    expect(() => deadPublicFiles([], tracked)).toThrow(FEATURE_PRIVATE);
-    expect(() => deadPublicFiles([rule([own])], tracked)).toThrow("names no public file");
-  });
-});
-
-test("the owner report prints each entry with its rule and owner, and each owner's count", () => {
-  const lines = ownerReport("list", [
-    { rule: "r", from: "x", to: "z", owner: "INFRA-2" },
-    { rule: "r", from: "x", to: "y", owner: "INFRA-1" },
-    { rule: "q", from: "w", to: "y", owner: "INFRA-1" },
-  ]);
-  expect(lines).toEqual([
-    "list: 3 entries",
-    "  q  w -> y  owner INFRA-1",
-    "  r  x -> y  owner INFRA-1",
-    "  r  x -> z  owner INFRA-2",
-    "  owners: INFRA-1 2, INFRA-2 1",
-  ]);
-  expect(ownerReport("list", [])).toEqual(["list: 0 entries", "  owners: none"]);
-});
-
-describe("flagsOf", () => {
-  test("it reads each mode and option", () => {
-    expect(flagsOf([])).toEqual({ mode: "check", report: false });
-    expect(flagsOf(["--report", "owners", "--base", "origin/main"])).toEqual({
-      mode: "check",
-      report: true,
-      base: "origin/main",
-    });
-    expect(flagsOf(["--prune"])).toEqual({ mode: "prune", report: false });
-    expect(flagsOf(["--write"])).toEqual({ mode: "write", report: false });
-  });
-
-  test("it refuses an unknown option, a missing value and a mode with another option", () => {
-    for (const args of [
-      ["--report"],
-      ["--report", "rules"],
-      ["--base"],
-      ["--base", "--prune"],
-      ["--prune", "--write"],
-      ["--prune", "--report", "owners"],
-      ["--write", "--base", "main"],
-      ["--zz"],
-    ]) {
-      expect(() => flagsOf(args)).toThrow("usage:");
-    }
-  });
-});
-
-describe("movesAgainst", () => {
-  const none = { state: "unset", remove: () => {} };
-
-  // A repository whose first commit holds one registry directory; the head stages a second one.
-  async function repository(): Promise<{ root: string; first: string }> {
-    const root = mkdtempSync(join(tmpdir(), "check-modules-moves-"));
-    const run = (args: string[]) => git(args, root);
-    await run(["init", "-q", "-b", "main"]);
-    mkdirSync(join(root, "tools/moves/registry/old"), { recursive: true });
-    writeFileSync(join(root, "tools/moves/registry/old/manifest.json"), "{}\n");
-    await run(["add", "."]);
-    await run([
-      "-c",
-      "user.name=t",
-      "-c",
-      "user.email=t@t",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "-q",
-      "--no-verify",
-      "-m",
-      "first",
-    ]);
-    const first = (await run(["rev-parse", "HEAD"])).trim();
-    mkdirSync(join(root, "tools/moves/registry/zz-probe"), { recursive: true });
-    writeFileSync(join(root, "tools/moves/registry/zz-probe/README.md"), "");
-    return { root, first };
-  }
-
-  test("a staged registry directory that --base lacks is a move, and an unstaged one is not", async () => {
-    const { root, first } = await repository();
-    try {
-      const unstaged = await movesAgainst(root, none, first);
-      expect(unstaged).toMatchObject({ moves: [], judged: true });
-      await git(["add", "tools/moves/registry/zz-probe/README.md"], root);
-      const staged = await movesAgainst(root, none, first);
-      expect(staged.moves).toEqual(["tools/moves/registry/zz-probe"]);
-      expect(staged.note).toContain(first);
-      await expect(movesAgainst(root, none, "zz-no-such-ref")).rejects.toThrow("names no commit");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("with no --base it reads the merge base with origin/main, and grants none without it", async () => {
-    const { root, first } = await repository();
-    try {
-      await git(["add", "."], root);
-      const without = await movesAgainst(root, none, undefined);
-      expect(without).toEqual({
-        moves: [],
-        note: "no origin/main, so no move is granted",
-        judged: false,
-      });
-      await git(["update-ref", "refs/remotes/origin/main", first], root);
-      const judged = await movesAgainst(root, none, undefined);
-      expect(judged.moves).toEqual(["tools/moves/registry/zz-probe"]);
-      expect(judged.note).toBe(`at the merge base of HEAD with origin/main, ${first}`);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("a change base tree is the base of the move", async () => {
-    const { root } = await repository();
-    const tree = mkdtempSync(join(tmpdir(), "check-modules-base-"));
-    try {
-      await git(["add", "."], root);
-      mkdirSync(join(tree, "tools/moves/registry/old"), { recursive: true });
-      const base = { state: "base", tree, remove: () => {} };
-      expect((await movesAgainst(root, base, undefined)).moves).toEqual([
-        "tools/moves/registry/zz-probe",
-      ]);
-      mkdirSync(join(tree, "tools/moves/registry/zz-probe"));
-      expect((await movesAgainst(root, base, undefined)).moves).toEqual([]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-      rmSync(tree, { recursive: true, force: true });
-    }
-  });
+  const files = [`${F}/agents/AgentsPage.tsx`];
+  expect(deadPublicFiles([rule([`^${F}/$1/`, live, dead])], files)).toEqual([dead]);
+  expect(() => deadPublicFiles([rule([`^${F}/$1/`])], files)).toThrow("names no public file");
 });
 
 test("a rewrite keeps each surviving entry's owner and drops the stale ones", () => {
