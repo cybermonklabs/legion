@@ -1269,6 +1269,12 @@ describe("arguments", () => {
       "a reason that is not UTF-8 text": json(genJson({ reason: "a\ud800b" })),
       "a requester that holds NUL": json(genJson({ requestedBy: "a\u0000" })),
       "a requester of 1025 UTF-8 bytes": json(genJson({ requestedBy: "x".repeat(1025) })),
+      "a reason of spaces, tabs and newlines": json(genJson({ reason: " \t\r\n " })),
+      "a reason of U+0085 alone": json(genJson({ reason: "\u0085" })),
+      "a reason of U+FEFF alone": json(genJson({ reason: "\ufeff" })),
+      "a reason of U+0085, U+FEFF and U+3000": json(genJson({ reason: "\u0085\ufeff\u3000" })),
+      "a requester of U+0085 alone": json(genJson({ requestedBy: "\u0085" })),
+      "a requester of U+FEFF alone": json(genJson({ requestedBy: "\ufeff" })),
     };
     const accepted = [];
     for (const [label, text] of Object.entries(cases)) {
@@ -1280,6 +1286,15 @@ describe("arguments", () => {
       }
     }
     assert.deepEqual(accepted, []);
+    const around = json(genJson({ reason: "\u0085a\ufeff", requestedBy: "\ufeffb\u0085" }));
+    assert.deepEqual(
+      parseArgs([...base, ...engine, "--withdrawal", around]).withdrawals.map((item) => [
+        item.reason,
+        item.requestedBy,
+      ]),
+      [["\u0085a\ufeff", "\ufeffb\u0085"]],
+      "CONTROL: text with those characters around it is not blank"
+    );
     assert.throws(
       () =>
         parseArgs([

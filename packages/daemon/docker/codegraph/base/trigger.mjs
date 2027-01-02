@@ -53,6 +53,9 @@ const WITHDRAWAL_KEYS = ["repositoryId", "engine", "reason", "requestedBy"];
 const WITHDRAWAL_TEXT_BYTES = 1024;
 const COMMIT = /^[0-9a-f]{40}$/;
 const REPOSITORY_ID = /^[1-9][0-9]*$/;
+// A blank reason or requester: only characters that are JavaScript white space (\s, which holds U+FEFF), or U+0085,
+// which Go's strings.TrimSpace also removes. The Go reader of the same items refuses the same texts.
+const BLANK = /^[\s\u0085\ufeff]*$/;
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)[A-Za-z0-9._/-]+(?<![./])$/;
 // A flag name: what an unknown-argument refusal echoes of its argument, which can be any text (a path).
 const FLAG = /^--[a-z][a-z0-9-]*$/;
@@ -297,7 +300,7 @@ export function parseWithdrawal(text) {
     refuse();
   const readable = (field) =>
     typeof field === "string" &&
-    field.trim() !== "" &&
+    !BLANK.test(field) &&
     !field.includes("\0") &&
     field.isWellFormed() &&
     Buffer.byteLength(field, "utf8") <= WITHDRAWAL_TEXT_BYTES;
