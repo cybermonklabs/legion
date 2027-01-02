@@ -151,7 +151,6 @@ begin
     )
     select distinct tree.key from tree order by 1);
   perform verification_owe(marked.key) from unnest(below) marked (key) order by marked.key;
-  perform verification_owe_linked_pull_requests(below);
   return null;
 end
 $$;
