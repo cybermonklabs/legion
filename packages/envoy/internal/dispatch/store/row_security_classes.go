@@ -167,7 +167,8 @@ type RowSecurityParent struct {
 // Repository is the SQL over row t of the repository whose source rule it takes, where that is not t.repo.
 //
 // EveryProjectReader writes into the table's own rule that a full member who sees every project reads a row with
-// EveryProjectTarget. A table does not need it: such a viewer's projects hold that mark (dispatch_viewer_projects).
+// EveryProjectTarget. Nearly no row needs it, because the projects of such a viewer hold that mark (dispatch_viewer_projects):
+// only one that also names what is no project, as NobodyTarget is, has no other reader.
 //
 // Holds says what a row of the server's own work names or quotes.
 //

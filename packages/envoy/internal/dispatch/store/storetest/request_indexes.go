@@ -235,27 +235,7 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "session_addressed_visible", reason: "finds whether the person of a limited reader sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads every version that still lacks its search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "a save leaves its words out only while less than 3 MB of text waits"},
-}, slices.Concat(viewerProjectsExceptions(), eventKeyExceptions())...)
-
-// viewerProjectsReaders ask dispatch_viewer_projects for the projects of their reader, and read no other project.
-var viewerProjectsReaders = []string{
-	"dispatch_ask_anchor_keys", "dispatch_ask_block_anchor_keys", "dispatch_ask_block_keys", "dispatch_ask_search_keys",
-	"dispatch_comment_anchor_keys", "dispatch_comment_block_anchor_keys", "dispatch_component_child_keys",
-	"dispatch_component_dependent_keys", "dispatch_component_member_keys", "dispatch_document_search_keys",
-	"dispatch_embedding_window_keys", "dispatch_external_link_keys", "dispatch_issue_inherited_values",
-	"dispatch_issue_search_keys", "dispatch_read_issue_rank_revision", "dispatch_read_issue_rank_revisions",
-	"dispatch_read_project_rank_revision", "dispatch_session_ask_keys", "dispatch_status_comments",
-	"dispatch_text_version_search_keys", "dispatch_title_writer_keys", "dispatch_writer_keys",
-}
-
-func viewerProjectsExceptions() []indexException {
-	var exceptions []indexException
-	for _, function := range viewerProjectsReaders {
-		exceptions = append(exceptions, indexException{table: "projects", function: function,
-			reason: "asks dispatch_viewer_projects, which reads every project to say whether an open viewer sees them all", sizeBound: "one row per project, created by a person"})
-	}
-	return exceptions
-}
+}, eventKeyExceptions()...)
 
 func eventKeyExceptions() []indexException {
 	var exceptions []indexException

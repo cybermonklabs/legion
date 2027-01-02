@@ -3,15 +3,12 @@
 package store
 
 import (
-	"errors"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const markedNotice, noticeAuthor = "6d3f4b2e-9a0c-5e1f-8b7a-2c4d6e8f0a11", `{"kind":"system","id":"dispatch-outbox"}`
@@ -81,9 +78,9 @@ func plantForEveryProject(t *testing.T, database *Store, name string) {
 }
 
 // TestARowForReadersOfEveryProjectIsReadByThem asks each table of the registry that can hold the mark. While nothing is
-// private every full member sees every project. Once something is, a member who lacks one project reads no such row, and nor
-// does an agent whose credential names one project, although its person sees them all. A limited person never does, whatever
-// projects are on their list. A row that also names a project is for those alone who see that one too.
+// private every full member sees every project. Once something is, a member whose list lacks a private project reads no such
+// row, and nor does an agent whose list lacks one, although its person sees them all. A limited person never does, whatever
+// projects are on their list. A project beside the mark opens the row to nobody: it asks for both.
 func TestARowForReadersOfEveryProjectIsReadByThem(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
@@ -111,8 +108,8 @@ func TestARowForReadersOfEveryProjectIsReadByThem(t *testing.T) {
 		others           map[string]Viewer
 	}{
 		{"with a private project", "private", map[string]Viewer{
-			"a member who sees every project":                {Person: "dave", Open: true, Sees: everyDirectProject},
-			"an agent whose credential covers every project": {Session: agentOfPublic, Open: true, Sees: everyDirectProject},
+			"a member who sees every project":                         {Person: "dave", Open: true, Sees: everyDirectProject},
+			"an agent whose credential names the one private project": {Session: agentOfPublic, Open: true, Sees: everyDirectProject},
 		}, map[string]Viewer{
 			"a member who does not see the private project": {Person: "erin", Open: true, Sees: publicProjectAlone},
 			// The viewer of an agent is open as its person is. The projects are those of its credential.
@@ -147,30 +144,35 @@ func TestARowForReadersOfEveryProjectIsReadByThem(t *testing.T) {
 		if !table.EachTarget {
 			continue
 		}
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+		for _, beside := range everyDirectProject {
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(t.Context(), `update public.`+name+` set `+table.TargetColumn()+` = array['*', $1]`, beside)
 				return err
+			}); err != nil {
+				t.Fatalf("add %s to the row of %s: %v", beside, name, err)
 			}
-			_, err := tx.Exec(t.Context(), `update public.`+name+` set `+table.TargetColumn()+` = '{*,DIRPRIV}'`)
-			return err
-		}); err != nil {
-			t.Fatalf("add the private project to the row of %s: %v", name, err)
-		}
-		if reads(Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, name) {
-			t.Errorf("a member who does not see the private project reads a row of %s that also names it", name)
-		}
-		if !reads(Viewer{Person: "dave", Open: true, Sees: everyDirectProject}, name) {
-			t.Errorf("a member who sees every project does not read a row of %s that also names the private one", name)
+			if reads(Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, name) {
+				t.Errorf("a member who does not see the private project reads the row of %s with the mark and %s", name, beside)
+			}
+			if !reads(Viewer{Person: "dave", Open: true, Sees: everyDirectProject}, name) {
+				t.Errorf("a member who sees every project does not read the row of %s with the mark and %s", name, beside)
+			}
 		}
 	}
 }
 
-// TestOnlyWhoSeesEveryProjectAnswersANoticeWithItsWords: a reply that quotes the notice holds its words, so it is for the same
-// readers, and so is each block of it. The rules judge what a request writes too: who reads none of it can write none.
+// TestOnlyWhoSeesEveryProjectAnswersANoticeWithItsWords: an answer that quotes the notice holds its words, so it is for the
+// same readers, and so is each block of it. The rules judge what a request writes too. messages has a rule of its own for the
+// mark, so the block is also written alone, below an answer that the tables' owner has stored.
 func TestOnlyWhoSeesEveryProjectAnswersANoticeWithItsWords(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
 	writeNotice(t, database)
+	const answer = `insert into messages (issue_key, author, body, in_reply_to, replies_to_quote)
+		values ('DIRPUB-1', jsonb_build_object('kind', 'user', 'id', $1::text), 'Seen.', $2::uuid, 'Dispatch did not deliver 1 event.') returning id::text`
 	for _, row := range []struct {
 		name   string
 		viewer Viewer
@@ -181,29 +183,29 @@ func TestOnlyWhoSeesEveryProjectAnswersANoticeWithItsWords(t *testing.T) {
 		{"a limited person with every project", Viewer{Person: "frank", Sees: everyDirectProject}, false},
 	} {
 		ctx := WithViewer(t.Context(), row.viewer)
-		err := pgx.BeginFunc(ctx, request, func(tx pgx.Tx) error {
-			var reply string
-			if err := tx.QueryRow(ctx, `insert into messages (issue_key, author, body, in_reply_to, replies_to_quote)
-				values ('DIRPUB-1', jsonb_build_object('kind', 'user', 'id', $1::text), 'Seen.', $2::uuid, 'Dispatch did not deliver 1 event.') returning id::text`,
-				row.viewer.Person, markedNotice).Scan(&reply); err != nil {
+		var stored string
+		if err := database.Pool.QueryRow(t.Context(), answer, row.viewer.Person, markedNotice).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		_, block := request.Exec(ctx, blockOfMessage, stored)
+		whole := pgx.BeginFunc(ctx, request, func(tx pgx.Tx) error {
+			var written string
+			if err := tx.QueryRow(ctx, answer, row.viewer.Person, markedNotice).Scan(&written); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, blockOfMessage, reply)
+			_, err := tx.Exec(ctx, blockOfMessage, written)
 			return err
 		})
-		var refused *pgconn.PgError
-		if row.writes && err != nil {
-			t.Errorf("%s cannot answer the notice with its words: %v", row.name, err)
+		for what, err := range map[string]error{"a block of an answer with the notice's words": block, "the whole answer": whole} {
+			if row.writes && err != nil {
+				t.Errorf("%s cannot write %s: %v", row.name, what, err)
+			}
+			if !row.writes && !refusedByPolicy(err) {
+				t.Errorf("%s writes %s: %v, want it refused", row.name, what, err)
+			}
 		}
-		if !row.writes && (!errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege) {
-			t.Errorf("%s answers the notice with its words: %v, want the write refused", row.name, err)
-		}
-		ordinary := pgx.BeginFunc(ctx, request, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `insert into messages (issue_key, author, body) values ('DIRPUB-1', jsonb_build_object('kind', 'user', 'id', $1::text), 'A word.')`, row.viewer.Person)
-			return err
-		})
-		if ordinary != nil {
-			t.Errorf("control: %s cannot write a message that quotes nothing: %v", row.name, ordinary)
+		if _, err := request.Exec(ctx, `insert into messages (issue_key, author, body) values ('DIRPUB-1', jsonb_build_object('kind', 'user', 'id', $1::text), 'A word.')`, row.viewer.Person); err != nil {
+			t.Errorf("control: %s cannot write a message that quotes nothing: %v", row.name, err)
 		}
 	}
 }
