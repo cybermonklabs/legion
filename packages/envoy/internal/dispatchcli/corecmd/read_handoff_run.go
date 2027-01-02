@@ -42,6 +42,9 @@ func readHandoff(ctx context.Context, x dispatchcli.Exec, target readTarget, opt
 	}
 	out := documentReadOutput{Node: node, Handoff: record.Body, Versions: page.Total, Version: &record.Version, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(*record.Body)))}
 	content := *record.Body
+	if options.output == "-" {
+		return printReadContent(x, []byte(content))
+	}
 	if options.output != "" {
 		if err := saveReadOutput(options.output, []byte(content)); err != nil {
 			return err

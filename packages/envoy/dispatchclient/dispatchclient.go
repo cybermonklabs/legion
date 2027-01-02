@@ -121,7 +121,9 @@ func (e *Error) Error() string { return e.Problem.Detail }
 // retry rule and, on a success, decodes the body into answer, a pointer to a dispatchwire type, when
 // answer is not nil; a failure is an *Error. Raw sends the caller's bytes to the caller's route with
 // no skew check and no invocation, and sends again only once, after a 401 BROKER_TOKEN_NOT_ACTIVE.
-// Mode reads the write mode once and keeps it for the call.
+// Mode reads the write mode once and keeps it for the call: it takes the public document that the
+// client's Index read from the server in the call, and reads that document itself only when the
+// Index read none.
 type Client interface {
 	Send(ctx context.Context, req Request, answer any) (Answer, error)
 	Raw(ctx context.Context, method, path string, header http.Header, body []byte) (Answer, error)

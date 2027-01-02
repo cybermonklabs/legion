@@ -22,14 +22,14 @@ func addRead(r dispatchcli.Registrar) {
 	flags.String("references", "", "Read all references in the in or out direction")
 	flags.Bool("blocks", false, "Show block IDs and the document version")
 	flags.String("as-of", "", "Read the record as it stood at TIME")
-	flags.StringP("output", "o", "", "Write only the document, handoff or file contents to FILE")
+	flags.StringP("output", "o", "", "Write only the document, handoff or file contents to FILE, or to stdout with -")
 	r.Add(r.Root(), cmd, dispatchcli.Command{Tool: "dispatch_read", Run: runRead, Declaration: clikit.Declaration{
 		Kind: clikit.Composite, Source: "dispatch", Right: clikit.NoRight,
 		Description: "Read an issue, document, uploaded file or handoff by its Dispatch address. Append @vN to select a stored version.",
 		Arguments:   []clikit.Argument{{Name: "REF", Binding: "ref", Description: "Issue key or address of an item in Dispatch", Required: true}},
 		Flags:       map[string]clikit.FlagDetails{"references": {Values: []string{"in", "out"}}, "view": {Values: []string{"plan", "conversation"}}},
 		Input:       "None. The command does not read stdin.",
-		Output:      "The selected record and its metadata. --output writes only the contents to a file.",
+		Output:      "The selected record and its metadata. --output FILE writes only the contents to FILE, and --output - writes them alone to stdout.",
 		Fields:      []string{"key", "title", "status", "parent", "claim", "claim_liveness", "reach", "advances", "advances_revision", "components", "progress", "left_out", "events", "children", "comment", "ask", "message", "replies", "history", "view", "items", "blocked_by", "start_wait", "start_hold_reason", "legion", "node", "/node/ref", "/node/kind", "markdown", "file", "handoff", "versions", "links", "referenced_by", "references", "token", "delete_count", "version", "approval", "asks", "blocks", "open_threads", "sha256"},
 		Authority:   "Uses the caller's Dispatch credential to read only records it can see.",
 		Examples:    []clikit.Example{{Command: "dispatch read DSP-1/spec@v2", Class: "fake"}},

@@ -1,102 +1,40 @@
 package text
 
-import (
-	"fmt"
-	"unicode/utf16"
-	"unicode/utf8"
-)
+import "github.com/sjawhar/envoy/internal/dispatchref"
 
-func RuneUnits16(r rune) int {
-	if r > 0xFFFF {
-		return 2
-	}
-	return 1
-}
+// RuneUnits16 is the number of UTF-16 units r takes (dispatchref.RuneUnits16).
+func RuneUnits16(r rune) int { return dispatchref.RuneUnits16(r) }
 
-func Units16(value string) int {
-	units := 0
-	for _, r := range value {
-		units += RuneUnits16(r)
-	}
-	return units
-}
+// Units16 is the length of value in UTF-16 units (dispatchref.Units16).
+func Units16(value string) int { return dispatchref.Units16(value) }
 
-func RunesUnits16(runes []rune) int {
-	units := 0
-	for _, r := range runes {
-		units += RuneUnits16(r)
-	}
-	return units
-}
+// RunesUnits16 is the length of runes in UTF-16 units (dispatchref.RunesUnits16).
+func RunesUnits16(runes []rune) int { return dispatchref.RunesUnits16(runes) }
 
-func Encode16(value string) []uint16 {
-	units := make([]uint16, 0, Units16(value))
-	for _, r := range value {
-		units = utf16.AppendRune(units, r)
-	}
-	return units
-}
+// Encode16 is value in UTF-16 units (dispatchref.Encode16).
+func Encode16(value string) []uint16 { return dispatchref.Encode16(value) }
 
-func Decode16(units []uint16) string {
-	return string(utf16.Decode(units))
-}
+// Decode16 is the string that units spell (dispatchref.Decode16).
+func Decode16(units []uint16) string { return dispatchref.Decode16(units) }
 
+// HeadUnits16 is value cut to at most limit UTF-16 units without breaking a character
+// (dispatchref.HeadUnits16).
 func HeadUnits16(value string, limit int) (string, bool) {
-	if len(value) <= limit {
-		return value, false
-	}
-	offset, _ := DisplayByte16(value, limit)
-	return value[:offset], offset < len(value)
+	return dispatchref.HeadUnits16(value, limit)
 }
 
+// DisplayByte16 is the byte offset in value of UTF-16 unit at (dispatchref.DisplayByte16).
 func DisplayByte16(value string, at int) (offset int, inside bool) {
-	units := 0
-	for index, r := range value {
-		if units >= at {
-			return index, false
-		}
-		width := RuneUnits16(r)
-		if units+width > at {
-			return index, true
-		}
-		units += width
-	}
-	return len(value), false
+	return dispatchref.DisplayByte16(value, at)
 }
 
+// WriteByte16 is the byte offset in body of UTF-16 unit offset (dispatchref.WriteByte16).
 func WriteByte16(body string, offset int) (int, error) {
-	if offset < 0 {
-		return 0, fmt.Errorf("offset %d is outside the body", offset)
-	}
-	units := 0
-	at := 0
-	for units < offset && at < len(body) {
-		r, size := utf8.DecodeRuneInString(body[at:])
-		at += size
-		units += RuneUnits16(r)
-	}
-	switch {
-	case units > offset:
-		return 0, fmt.Errorf("offset %d is inside a character", offset)
-	case units < offset:
-		return 0, fmt.Errorf("offset %d is outside the body of %d UTF-16 units", offset, units)
-	}
-	return at, nil
+	return dispatchref.WriteByte16(body, offset)
 }
 
+// WriteOffset16 is the UTF-16 unit offset in body of byte offset byteOffset
+// (dispatchref.WriteOffset16).
 func WriteOffset16(body string, byteOffset int) (int, error) {
-	if byteOffset < 0 || byteOffset > len(body) {
-		return 0, fmt.Errorf("byte offset %d is outside the body of %d bytes", byteOffset, len(body))
-	}
-	units := 0
-	at := 0
-	for at < byteOffset {
-		r, size := utf8.DecodeRuneInString(body[at:])
-		at += size
-		units += RuneUnits16(r)
-	}
-	if at != byteOffset {
-		return 0, fmt.Errorf("byte offset %d is inside a character", byteOffset)
-	}
-	return units, nil
+	return dispatchref.WriteOffset16(body, byteOffset)
 }

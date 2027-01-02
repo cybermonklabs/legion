@@ -21,12 +21,18 @@ func TestParseReference(t *testing.T) {
 		ref, kind, issue, project, session, external string
 		version                                      int
 	}{
-		{"dsp-1", Issue, "DSP-1", "", "", "", 0},
+		{"DSP-1", Issue, "DSP-1", "", "", "", 0},
 		{"dispatch://DSP-1/spec", Spec, "DSP-1", "", "", "", 0},
+		{"DSP-1/spec@v3", Spec, "DSP-1", "", "", "", 3},
+		{"DSP-1/artifact/spec@v3", Spec, "DSP-1", "", "", "", 3},
 		{"DSP-1/plan@v2", Plan, "DSP-1", "", "", "", 2},
-		{"https://dispatch.example/issues/DSP-1/artifacts/Notes%20and%20logs?version=3", Artifact, "DSP-1", "", "", "", 3},
+		{"https://dispatch.example/issues/DSP-1/artifacts/notes-md?v=3", Artifact, "DSP-1", "", "", "", 3},
+		{"https://dispatch.example/issues/DSP-1/spec#top", Spec, "DSP-1", "", "", "", 0},
+		{"https://dispatch.example/projects/OPS/documents/notes-md?version=3", Artifact, "", "OPS", "", "", 3},
 		{"OPS/artifact/notes", Artifact, "", "OPS", "", "", 0},
+		{"DSP/artifact/Notes%20and%20logs@v3", Artifact, "", "DSP", "", "", 3},
 		{"dispatch://agent/S/artifact/notes@v1", AgentFile, "", "", "S", "", 1},
+		{"dispatch://agent/no%20session/artifact/notes", AgentFile, "", "", "no%20session", "", 0},
 		{"theorem-labs/infra#17", Issue, "", "", "", "theorem-labs/infra#17", 0},
 		{testID + "@v4", Artifact, "", "", "", "", 4},
 	} {
@@ -44,7 +50,7 @@ func TestParseReference(t *testing.T) {
 			}
 		})
 	}
-	for _, ref := range []string{"DSP-1/ask/123", "DSP-1/artifact/notes@v0", "DSP-1/artifact/notes@v01", "DSP-1/artifact/a%2fb", "dispatch://agent/no session/artifact/notes", "dispatch://agent/no%20session/artifact/notes", "https://dispatch.example/agents/no%C2%A0session/artifacts/notes"} {
+	for _, ref := range []string{"dsp-1", "dispatch://dsp-1/spec", "DSP-1/ask/123", "DSP-1/artifact/notes@v0", "DSP-1/artifact/notes@v01", "DSP-1/artifact/notes@v+1", "DSP-1/artifact/notes%2Dmd", "DSP-1/artifact/a%2fb", "dispatch://agent/no session/artifact/notes", "https://dispatch.example/agents/no%C2%A0session/artifacts/notes", "https://dispatch.example/issues/DSP-1/artifacts/notes-md?v=01", "https://dispatch.example/issues/DSP-1/spec#b-ship-it"} {
 		t.Run(ref, func(t *testing.T) {
 			x := &cmdtest.Exec{}
 			_, err := Resolve(t.Context(), x, ref, "")
@@ -154,6 +160,20 @@ func TestResolveRefusesAnArtifactIDOutsideItsOwner(t *testing.T) {
 	got, err := Resolve(t.Context(), x, "DSP-1/artifact/"+testID, "")
 	if err == nil || !strings.Contains(err.Error(), "No artifact matches") || got.ID != "" || len(x.Calls) != 1 {
 		t.Fatalf("resolved %+v, %v, calls %+v, want one read and a refusal", got, err, x.Calls)
+	}
+}
+
+func TestResolveIssueAsksForTwoIssuesOfTheReferenceAtTheCut(t *testing.T) {
+	const cut = "2026-10-01T08:00:00Z"
+	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
+		"resolve-issue": {{Body: []byte(`{"items":[{"key":"DSP-7"}],"total":1}`)}},
+	}}
+	got, err := ResolveIssue(t.Context(), x, Ref{Kind: Issue, External: "sjawhar/legion#12"}, cut, "")
+	if err != nil || got != "DSP-7" {
+		t.Fatalf("resolved %q, %v, want DSP-7", got, err)
+	}
+	if len(x.Calls) != 1 || x.Calls[0].Name != "resolve-issue" || x.Calls[0].In.Query.Encode() != "as_of=2026-10-01T08%3A00%3A00Z&limit=2&ref=sjawhar%2Flegion%2312" {
+		t.Fatalf("calls = %+v, want one resolve-issue query with the reference, the cut and a limit of 2", x.Calls)
 	}
 }
 

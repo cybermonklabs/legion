@@ -4,6 +4,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatchref"
 )
 
 // referenceEnd is where the first character of body stands that ends a reference, or the length of
@@ -146,7 +148,7 @@ func (l Located) indexed() bool {
 // page names; links at any other address stay URL references so a post never loses an ordinary
 // external link. It reads what text cites, which the graph indexes, so a reference past the bounds
 // the index keys (InBound) names nothing there: a `dispatch://` one is dropped, a dashboard page
-// whose block is past them names its document (pageInBound), and one whose document or item is past
+// whose block is past them names its document (LocateSpan), and one whose document or item is past
 // them is the URL it is, as one that names no page is.
 //
 // Each reference carries its byte offset into body, so a caller can find the block a mention sits
@@ -413,41 +415,12 @@ func pickerPunctuation(b byte) bool {
 }
 
 // LocateSpan is what raw, one reference span as SpanReference leaves it, names as ExtractAt reads
-// it: a `dispatch://` address that parses, held to the bounds the index keys when bounded
-// (InBound), else nothing; a page of the dashboard at one of origins (parseServer), held to the
-// bounds when bounded (pageInBound); and any other URL as itself, Kind "url", so a post never
-// loses an ordinary link.
+// it (dispatchref.LocateSpan): a `dispatch://` address that parses, held to the bounds the index
+// keys when bounded (InBound), else nothing; a page of the dashboard at one of origins, held to the
+// bounds when bounded; and any other URL as itself, Kind "url", so a post never loses an ordinary
+// link.
 func LocateSpan(raw string, origins Origins, bounded bool) (Ref, bool) {
-	if rest, dispatch := strings.CutPrefix(raw, "dispatch://"); dispatch {
-		ref, ok := parseDispatch(rest)
-		return ref, ok && (!bounded || InBound(ref))
-	}
-	if ref, ok := parseServer(raw, origins); ok {
-		if bounded {
-			ref, ok = pageInBound(ref)
-		}
-		if ok {
-			return ref, true
-		}
-	}
-	return Ref{Kind: "url", ID: raw}, true
-}
-
-// pageInBound is what a dashboard page cites in text: what the page names while it is in bound
-// (InBound), else the document or item of a block that is not, while that one's target id fits -
-// the page still opens it - else nothing.
-func pageInBound(ref Ref) (Ref, bool) {
-	if InBound(ref) {
-		return ref, true
-	}
-	if ref.Kind != "block" {
-		return Ref{}, false
-	}
-	ref.Kind, ref.Block = "artifact", ""
-	if ref.Item != "" {
-		ref.Kind, ref.Item = ref.Item, ""
-	}
-	return ref, targetFits(ref)
+	return dispatchref.LocateSpan(raw, origins, bounded)
 }
 
 // SpanReference is the reference body writes at [start, end), one reference span

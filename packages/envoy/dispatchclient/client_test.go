@@ -181,6 +181,27 @@ func TestModeReadsOnceForEachClient(t *testing.T) {
 	}
 }
 
+func TestModeTakesTheDocumentTheRouteCheckReadInTheCall(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		fmt.Fprint(w, issueDocument(true))
+	}))
+	defer server.Close()
+	opts := Options{BaseURL: server.URL, Doer: server.Client(), Cache: t.TempDir()}
+	opts.Index = NewIndex(opts)
+	c := New(opts)
+	route := tools.Route{Method: http.MethodPatch, Path: issuePath, Document: tools.Public}
+	if err := opts.Index.Check(t.Context(), route, []string{"target"}, []string{"text"}); err != nil {
+		t.Fatal(err)
+	}
+	mode, err := c.Mode(t.Context())
+	if mode != Invocations || err != nil || reads.Load() != 1 {
+		t.Fatalf("mode %q, error %v, document reads %d, want invocations from the one read of the route check", mode, err, reads.Load())
+	}
+}
+
 func TestRawRefreshesOnlyDefinitiveBrokerRefusal(t *testing.T) {
 	t.Parallel()
 	body := []byte{0, 1, 255, '\n'}

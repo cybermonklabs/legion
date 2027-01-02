@@ -29,7 +29,10 @@ type Target struct {
 	Deleted       bool
 	DeletedAt     *time.Time
 	Artifacts     []documents.ArtifactAddress
+	DeletedBy     *issues.Actor
 }
+
+type address = documents.AttributedAddress[issues.Actor]
 
 // Steps names the declared requests. Zero fields use the ordinary Dispatch step names.
 type Steps struct {
@@ -58,7 +61,7 @@ func ResolveRef(ctx context.Context, x dispatchcli.Exec, ref Ref, asOf string, s
 	if len(options) != 0 {
 		opts = options[0]
 	}
-	var issueArtifacts []documents.ArtifactAddress
+	var issueArtifacts []address
 	if ref.External != "" {
 		issue, err := ResolveIssue(ctx, x, ref, asOf, steps.ExternalIssue)
 		if err != nil {
@@ -69,7 +72,7 @@ func ResolveRef(ctx context.Context, x dispatchcli.Exec, ref Ref, asOf string, s
 	if ref.Kind == Issue || ref.Kind == Spec || ref.Kind == Plan || ref.Issue != "" && opts.Deleted {
 		var answer struct {
 			issues.DocumentLookup
-			issues.IssueArtifacts[documents.ArtifactAddress]
+			issues.IssueArtifacts[address]
 		}
 		query := documents.LookupQuery{AsOf: asOf}.Values()
 		_, err := x.Step(ctx, step(steps.Issue, "read-issue"), dispatchcli.StepInput{Path: map[string]string{"key": ref.Issue}, Query: query}, &answer)
@@ -99,24 +102,26 @@ func ResolveRef(ctx context.Context, x dispatchcli.Exec, ref Ref, asOf string, s
 		}
 	}
 	if ref.ID != "" {
-		var answer documents.ArtifactAddress
+		var answer address
 		query := documents.LookupQuery{AsOf: asOf}.Values()
 		if _, err := x.Step(ctx, step(steps.Artifact, "read-artifact"), dispatchcli.StepInput{Path: map[string]string{"id": ref.ID}, Query: query}, &answer); err != nil {
 			return Target{}, err
 		}
-		if answer.ID != ref.ID || !owns(ref, answer) {
+		if answer.ID != ref.ID || !owns(ref, answer.ArtifactAddress) {
 			return Target{}, missing(ref, nil)
 		}
-		result := found(ref, answer)
-		result.Artifacts = issueArtifacts
+		result := attributed(ref, answer)
+		for _, row := range issueArtifacts {
+			result.Artifacts = append(result.Artifacts, row.ArtifactAddress)
+		}
 		return result, nil
 	}
 	if ref.Project != "" && asOf == "" {
-		var answer documents.ArtifactAddress
+		var answer address
 		path := map[string]string{"key": ref.Project, "slug": ref.Slug}
 		_, err := x.Step(ctx, step(steps.ProjectArtifact, "read-project-artifact"), dispatchcli.StepInput{Path: path}, &answer)
-		if err == nil && answer.ID != "" && owns(ref, answer) && (opts.Canonical || answer.Slug == ref.Slug) {
-			return found(ref, answer), nil
+		if err == nil && answer.ID != "" && owns(ref, answer.ArtifactAddress) && (opts.Canonical || answer.Slug == ref.Slug) {
+			return attributed(ref, answer), nil
 		}
 		if err != nil && !isRefusal(err, "ARTIFACT_NOT_FOUND", "ARTIFACT_REFERENCE_AMBIGUOUS") && !(opts.Deleted && isRefusal(err, "ARTIFACT_DELETED")) {
 			return Target{}, err
@@ -170,8 +175,7 @@ func ResolveIssue(ctx context.Context, x dispatchcli.Exec, ref Ref, asOf, name s
 	if ref.External == "" {
 		return ref.Issue, nil
 	}
-	query := documents.LookupQuery{AsOf: asOf, Limit: 2}.Values()
-	query.Set("ref", ref.External)
+	query := issues.IssueRefQuery{Ref: ref.External, AsOf: asOf, Limit: 2}.Values()
 	var answer dispatchwire.Page[issues.IssueAddress]
 	if _, err := x.Step(ctx, step(name, "resolve-issue"), dispatchcli.StepInput{Query: query}, &answer); err != nil {
 		return "", err
@@ -192,7 +196,7 @@ func step(given, ordinary string) string {
 	return ordinary
 }
 
-func list(ctx context.Context, x dispatchcli.Exec, ref Ref, asOf string, steps Steps, filtered, deleted bool) ([]documents.ArtifactAddress, error) {
+func list(ctx context.Context, x dispatchcli.Exec, ref Ref, asOf string, steps Steps, filtered, deleted bool) ([]address, error) {
 	q := documents.LookupQuery{AsOf: asOf, Limit: 200, IncludeDeleted: deleted}
 	if filtered {
 		q.Slug = ref.Slug
@@ -215,9 +219,9 @@ func list(ctx context.Context, x dispatchcli.Exec, ref Ref, asOf string, steps S
 		path = map[string]string{"session_id": ref.Session}
 		q.AsOf = ""
 	}
-	var rows []documents.ArtifactAddress
+	var rows []address
 	for {
-		var reply dispatchwire.Page[documents.ArtifactAddress]
+		var reply dispatchwire.Page[address]
 		if _, err := x.Step(ctx, name, dispatchcli.StepInput{Path: path, Query: q.Values()}, &reply); err != nil {
 			return nil, err
 		}
@@ -232,14 +236,14 @@ func list(ctx context.Context, x dispatchcli.Exec, ref Ref, asOf string, steps S
 	}
 }
 
-func selectRow(ref Ref, rows []documents.ArtifactAddress) (Target, bool, error) {
-	var matching []documents.ArtifactAddress
+func selectRow(ref Ref, rows []address) (Target, bool, error) {
+	var matching []address
 	for _, row := range rows {
-		if row.ID == "" || !owns(ref, row) {
+		if row.ID == "" || !owns(ref, row.ArtifactAddress) {
 			continue
 		}
 		if row.Slug == ref.Slug {
-			return found(ref, row), true, nil
+			return attributed(ref, row), true, nil
 		}
 		if row.Name == ref.Slug {
 			matching = append(matching, row)
@@ -249,10 +253,16 @@ func selectRow(ref Ref, rows []documents.ArtifactAddress) (Target, bool, error) 
 	case 0:
 		return Target{}, false, nil
 	case 1:
-		return found(ref, matching[0]), true, nil
+		return attributed(ref, matching[0]), true, nil
 	default:
 		return Target{}, false, clikit.Failure(clikit.Problem{Code: "ARTIFACT_AMBIGUOUS", Detail: fmt.Sprintf("More than one artifact is named %q. Give its slug or artifact ID.", ref.Slug)})
 	}
+}
+
+func attributed(ref Ref, row address) Target {
+	target := found(ref, row.ArtifactAddress)
+	target.DeletedBy = row.DeletedBy
+	return target
 }
 
 func owns(ref Ref, row documents.ArtifactAddress) bool {
@@ -281,14 +291,14 @@ func value(ptr *string) string {
 	return *ptr
 }
 
-func missing(ref Ref, rows []documents.ArtifactAddress) error {
+func missing(ref Ref, rows []address) error {
 	detail := fmt.Sprintf("No artifact matches %q.", ref.Slug)
 	if ref.Slug == "" {
 		detail = "No artifact matches this address."
 	}
 	var names []string
 	for _, row := range rows {
-		if owns(ref, row) && row.Slug != "" && !slices.Contains(names, row.Slug) {
+		if owns(ref, row.ArtifactAddress) && row.Slug != "" && !slices.Contains(names, row.Slug) {
 			names = append(names, row.Slug)
 		}
 		if len(names) == 8 {

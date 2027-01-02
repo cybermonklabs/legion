@@ -18,8 +18,8 @@ var (
 func TestAnIssueKeyAndAUTF16UnitAreReadByTheSharedRulesAlone(t *testing.T) {
 	t.Parallel()
 	const moved = "../../../../dispatch/internal"
-	units16 := []string{"../dispatch/text", "../dispatch/text/units16cases", moved + "/text", moved + "/text/units16cases"}
-	for _, root := range []string{"../dispatch", moved, "../../cmd/dispatch", "../../going", "../codesurvival", "../../../dispatch/web/src"} {
+	units16 := []string{"../dispatchref", "../dispatch/text/units16cases", moved + "/text", moved + "/text/units16cases"}
+	for _, root := range []string{"../dispatch", "../dispatchref", moved, "../../cmd/dispatch", "../../going", "../codesurvival", "../../../dispatch/web/src"} {
 		read := 0
 		err := filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
 			if err != nil {
@@ -43,7 +43,7 @@ func TestAnIssueKeyAndAUTF16UnitAreReadByTheSharedRulesAlone(t *testing.T) {
 				t.Errorf("%s writes the key pattern %q: take the shape from internal/contracts/keyshape, or from @legion/contracts in web code", at, found)
 			}
 			if found := ownUnits16.Find(source); found != nil && !slices.Contains(units16, filepath.ToSlash(filepath.Dir(at))) {
-				t.Errorf("%s reads UTF-16 units by itself (%q): call internal/dispatch/text, or @legion/contracts/text-cut in web code", at, found)
+				t.Errorf("%s reads UTF-16 units by itself (%q): call internal/dispatchref, or @legion/contracts/text-cut in web code", at, found)
 			}
 			return nil
 		})

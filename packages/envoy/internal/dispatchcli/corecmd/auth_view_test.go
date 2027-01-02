@@ -27,13 +27,13 @@ func TestAuthViewReportsIdentityAndReplacesRights(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			x := &cmdtest.Exec{
 				Identity: dispatchcli.Identity{Session: "local-session", Source: dispatchcli.Terminal},
-				Replies:  map[string][]cmdtest.Reply{"me": {{Status: http.StatusOK, Body: []byte(tc.body)}}},
+				Replies:  map[string][]cmdtest.Reply{"read-identity": {{Status: http.StatusOK, Body: []byte(tc.body)}}},
 				Held:     []clikit.Right{"approve"}, HeldKnown: true,
 			}
 			if err := runAuthView(context.Background(), x, nil); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(x.Names(), []string{"me"}) || len(x.RawCalls) != 0 || x.SessionReads != 1 {
+			if !slices.Equal(x.Names(), []string{"read-identity"}) || len(x.RawCalls) != 0 || x.SessionReads != 1 {
 				t.Errorf("steps = %v, raw requests = %d, identity reads = %d", x.Names(), len(x.RawCalls), x.SessionReads)
 			}
 			if !x.HeldKnown || !slices.Equal(x.Held, tc.rights) {
@@ -66,7 +66,7 @@ func TestAuthViewLeavesRightsOnRefusal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			x := &cmdtest.Exec{
 				SessionErr: tc.sessionErr,
-				Replies:    map[string][]cmdtest.Reply{"me": {tc.reply}},
+				Replies:    map[string][]cmdtest.Reply{"read-identity": {tc.reply}},
 				Held:       []clikit.Right{"settings"}, HeldKnown: true,
 			}
 			if err := runAuthView(context.Background(), x, nil); err == nil {

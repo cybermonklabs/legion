@@ -70,12 +70,14 @@ func (c *client) Mode(ctx context.Context) (Mode, error) {
 	if c.mode != "" {
 		return c.mode, nil
 	}
-	ctx, cancel := c.opts.callContext(ctx)
-	defer cancel()
-	kept := c.documents.load(tools.Public)
-	fresh, err := c.documents.refresh(ctx, tools.Public, kept)
-	if err != nil {
-		return "", err
+	fresh := c.documents.served(tools.Public)
+	if fresh == nil {
+		ctx, cancel := c.opts.callContext(ctx)
+		defer cancel()
+		var err error
+		if fresh, err = c.documents.refresh(ctx, tools.Public, c.documents.load(tools.Public)); err != nil {
+			return "", err
+		}
 	}
 	c.mode = Keyed
 	if fresh.doc.invocations {
