@@ -68,6 +68,22 @@ def lost(loss):
     return found
 
 
+def beside(where, event, configuration):
+    """What is wrong with the sign-ins of the service beside a wave. A driver that names no time between them had none."""
+    if "service_every_ms" not in configuration:
+        return []
+    told = event.get("service")
+    if not told or not told["sign_ins"]:
+        return [f"{where}: not measured, since no service signed in beside it"]
+    return [f"{where}: a service was refused {told['refused']} of {told['sign_ins']} times"] if told["refused"] else []
+
+
+def services(each):
+    """The sign-ins of the service over all waves of a kind: how many were refused, and the slowest one of the median wave."""
+    told = [event["service"] for event in each.values() if event.get("service")]
+    return {"service_refused": sum(one["refused"] for one in told), "service_ms": median([one["slowest_ms"] for one in told if "slowest_ms" in one])} if told else {}
+
+
 def judge_again(configuration, waves):
     """The waves in which each session waits as the client does: all of them have to be in after five minutes."""
     failures, table = [], []
@@ -84,11 +100,11 @@ def judge_again(configuration, waves):
                 failures.append(f"{where}: not measured, since {event['in']} sessions were in and {event['renewed']} stored that their path is in use")
             if event["in_after_five_minutes"] != event["sessions"]:
                 failures.append(f"{where}: {event['in_after_five_minutes']} of {event['sessions']} sessions were in after five minutes, and {event['in']} at the end")
-            failures += [f"{where}: {found}" for found in lost(event.get("loss"))]
+            failures += [f"{where}: {found}" for found in lost(event.get("loss"))] + beside(where, event, configuration)
         table.append({
             "wave": "again", "hang_ms": 0, "side": side, "waves": len(each), "refused": median([e["refused"] for e in each.values()]),
             "last_ms": median([e["last_ms"] for e in each.values() if e["in"]]),
-        })
+        } | services(each))
     return failures, table
 
 
@@ -113,6 +129,8 @@ def judge_stops(configuration, events):
                         failures.append(f"{where}, turn {turn}: not measured, since the last session was in after {event['last_ms']} ms, the commits stopped at {event['stopped_at_ms']} ms, and the longest took {event['longest_commit_ms']} ms")
                     if side == "candidate" and (event["cut"] or event["without_a_path"]):
                         failures.append(f"{where}, turn {turn}: {event['cut']} connections cut and {event['without_a_path']} sessions without a path")
+                    if side == "candidate":
+                        failures += beside(f"{where}, turn {turn}", event, configuration)
                 first = next(iter(each.values()), {})
                 rows[side] = {
                     "wave": wave, "hang_ms": hang, "side": side, "waves": len(each),
@@ -121,7 +139,7 @@ def judge_stops(configuration, events):
                     "slow_stretches": sum(e["slow_commits_ms"] > SLOW_STRETCH_MS for e in each.values()),
                     "connection_cut": " ".join(map(str, first.get("connection_cut", []))),
                     "ended_rows": " ".join(f"{table}={count}" for table, count in sorted(first.get("ended_rows", {}).items())),
-                }
+                } | services(each)
             for row in rows.values():
                 row["refused_to_main"] = row["refused"] / rows["main"]["refused"] if row["waves"] and rows["main"]["refused"] else None
             table += rows.values()
@@ -225,7 +243,7 @@ def show_table(columns, rows):
 
 
 def show(summary):
-    show_table(("wave", "hang_ms", "side", "refused", "refused_to_main", "last_ms", "ratio", "calm_ratio", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
+    show_table(("wave", "hang_ms", "side", "refused", "refused_to_main", "last_ms", "ratio", "calm_ratio", "service_refused", "service_ms", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
     if summary.get("use"):
         print()
         show_table(("wave", "hang_ms", "side", "process", "seconds", "highest", "full_s", "idle_s", "refused_full", "refused_idle"), summary["use"])

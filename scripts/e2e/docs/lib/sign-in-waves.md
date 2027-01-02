@@ -18,6 +18,8 @@ They are not production source.
 
 - `sign-in-waves-loss.go.txt` has the person who loses a project in the wave `again`: their connections, the loss as Dispatch sends it (`lossnotes`), and when each connection was gone.
 
+- `sign-in-waves-service.go.txt` has the service that signs in beside each wave.
+
 - `sign-in-waves-postgres.sh` starts and stops the PostgreSQL server of `--commit-us`, and divides the processors between it and all else.
 
 - `sync-floor.c` is the library that this server loads before its own.

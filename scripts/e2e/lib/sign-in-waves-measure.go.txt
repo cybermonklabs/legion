@@ -105,6 +105,7 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 			}
 		})
 	}
+	serviceToken := s.hubToken(wavesServiceAccount)
 	began = time.Now()
 	tally.began = began
 	var seconds []wavesSecond
@@ -115,6 +116,8 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 			return in, refused
 		})
 	})
+	var service map[string]any
+	beside.Go(func() { service = s.serviceSignsIn(t.Context(), serviceToken, in) })
 	var beat, look int64
 	var own []int64
 	if again {
@@ -136,7 +139,7 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 	for _, connection := range connections {
 		_ = connection.Close()
 	}
-	row = map[string]any{"refused": tally.refused, "told": tally.told, "cut": cut, "in": len(took), "seconds": seconds}
+	row = map[string]any{"refused": tally.refused, "told": tally.told, "cut": cut, "in": len(took), "seconds": seconds, "service": service}
 	if len(took) > 0 {
 		row["last_ms"], row["median_ms"] = took[len(took)-1].Milliseconds(), took[len(took)/2].Milliseconds()
 	}

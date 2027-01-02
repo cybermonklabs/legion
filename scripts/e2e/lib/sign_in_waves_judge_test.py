@@ -203,6 +203,27 @@ class Judge(unittest.TestCase):
         del again[-1]["loss"]
         self.assertEqual(self.failures(again), ["main, again, turn 4: not measured, since no person lost a project in it"])
 
+    def test_no_service_is_refused_beside_a_wave(self):
+        served = evidence(again=["main"], service_every_ms=200)
+        for event in served[1:]:
+            event["service"] = {"sign_ins": 20, "refused": 0, "told": {}, "slowest_ms": 900}
+        self.assertEqual(self.failures(served), [])
+        for side, kind, service, says in (
+            ("candidate", "known", {"sign_ins": 20, "refused": 1, "slowest_ms": 900}, ["candidate, known, 0 ms, turn 3: a service was refused 1 of 20 times"]),
+            ("main", "known", {"sign_ins": 20, "refused": 1, "slowest_ms": 900}, []),
+            ("main", "again", {"sign_ins": 20, "refused": 20}, ["main, again, turn 3: a service was refused 20 of 20 times"]),
+            ("main", "again", {"sign_ins": 0, "refused": 0}, ["main, again, turn 3: not measured, since no service signed in beside it"]),
+            ("candidate", "over", None, ["candidate, over, 0 ms, turn 3: not measured, since no service signed in beside it"]),
+        ):
+            with self.subTest(side=side, kind=kind, service=service):
+                other = copy.deepcopy(served)
+                event = next(event for event in other[1:] if (event["side"], event["wave"], event["hang_ms"], event["turn"]) == (side, kind, 0, 3))
+                event["service"] = service
+                result = judge.judge(other)
+                self.assertEqual(result["failures"], says)
+                row = next(row for row in result["table"] if (row["side"], row["wave"], row["hang_ms"]) == (side, kind, 0))
+                self.assertEqual((row["service_refused"], row["service_ms"]), (service["refused"] if service else 0, 900))
+
     def test_the_use_of_each_process_is_told_and_not_judged(self):
         events = evidence(processes=2, processors=2, pod_processors=20, rounds=1, hangs_ms=[0])
         main = next(event for event in events if event.get("side") == "main" and event["wave"] == "known")
