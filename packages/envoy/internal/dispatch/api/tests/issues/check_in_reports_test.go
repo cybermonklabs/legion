@@ -875,3 +875,30 @@ func TestACheckInsOwnThreadOpeningIsNoQuestion(t *testing.T) {
 		t.Fatalf("the report form gives the questions %+v after the session's reply, want none", form.Questions)
 	}
 }
+
+func TestACheckInQuestionKeepsALongReplyWholeAndSaysWhereItCutsALongerOne(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.Comment(t, map[string]any{"body": "Report on the digest here."}, "bob")
+	f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	background := strings.Repeat("The digest goes to the finance team each morning. ", 20)
+	f.reply(t, thread, background+"Which mailbox does it go to?", "bob")
+	form := f.reportForm(t, f.Issue)
+	if len(form.Questions) != 1 || form.Questions[0].Text != strings.TrimSpace(background)+" Which mailbox does it go to?" {
+		t.Fatalf("the report form gives the questions %+v, want bob's whole reply of %d characters, the question at its end included",
+			form.Questions, len(background)+len("Which mailbox does it go to?"))
+	}
+	f.reply(t, thread, "It goes to the finance mailbox.", apitest.AnswersSession)
+
+	longer := f.reply(t, thread, strings.Repeat("The digest goes to the finance team each morning. ", 60)+"Which mailbox?", "bob")
+	form = f.reportForm(t, f.Issue)
+	link := "dispatch://" + f.Issue + "/comment/" + longer
+	if len(form.Questions) != 1 || form.Questions[0].ID != longer {
+		t.Fatalf("the report form gives the questions %+v, want bob's reply %s alone", form.Questions, longer)
+	}
+	text := form.Questions[0].Text
+	if kept, notice, cut := strings.Cut(text, " … (cut after 2,000 characters; the whole reply: "); !cut || notice != link+")" ||
+		len([]rune(kept)) > 2000 || !strings.HasPrefix(kept, "The digest goes to the finance team each morning.") {
+		t.Fatalf("the report form gives the longer reply as %q, want at most 2,000 characters of it, then that it is cut, with the link %s", text, link)
+	}
+}

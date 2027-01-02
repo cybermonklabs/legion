@@ -123,7 +123,7 @@ func ReportDue(row Row, reminded *time.Time) time.Time {
 // QuestionLimit is the count of questions that a reminder and the report form give, the newest.
 const QuestionLimit = 5
 
-const questionRunes = 300
+const questionRunes = 2000
 
 // Querier reads rows: a pool or a transaction.
 type Querier interface {
@@ -133,11 +133,12 @@ type Querier interface {
 // OpenQuestions reads the questions of the check-in id that nobody answered: each reply in its
 // thread that its owner wrote with no agent in between, after the last comment of the check-in's
 // session there, and that no comment answers. The comment that opens the thread is where the
-// check-in lives, so it is none. It gives the newest QuestionLimit, oldest
-// first, each text on one line and cut at a space after at most questionRunes characters.
+// check-in lives, so it is none. It gives the newest QuestionLimit, oldest first, each text on one
+// line. A text longer than questionRunes characters is cut at a space before that, and says where
+// the whole reply is.
 func OpenQuestions(ctx context.Context, q Querier, id string) ([]Question, error) {
-	rows, err := q.Query(ctx, `select asked.id::text, asked.body from (
-			select c.id, c.body, c.created_at from public.check_ins ci
+	rows, err := q.Query(ctx, `select asked.id::text, asked.body, asked.issue_key from (
+			select c.id, c.body, c.created_at, ci.issue_key from public.check_ins ci
 			join public.comments c on c.reply_to = ci.thread_id
 			where ci.id = $1 and c.deleted_at is null
 			  and c.author->>'kind' = 'user' and c.author->'act' is null and lower(c.author->>'id') = lower(ci.owner_login)
@@ -152,8 +153,9 @@ func OpenQuestions(ctx context.Context, q Querier, id string) ([]Question, error
 	}
 	questions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Question, error) {
 		var question Question
-		err := row.Scan(&question.ID, &question.Text)
-		question.Text = cutQuestion(question.Text)
+		var issueKey string
+		err := row.Scan(&question.ID, &question.Text, &issueKey)
+		question.Text = cutQuestion(question.Text, ThreadURL(issueKey, question.ID))
 		return question, err
 	})
 	if err != nil {
@@ -162,7 +164,7 @@ func OpenQuestions(ctx context.Context, q Querier, id string) ([]Question, error
 	return questions, nil
 }
 
-func cutQuestion(text string) string {
+func cutQuestion(text, link string) string {
 	text = oneLine(text)
 	runes := []rune(text)
 	if len(runes) <= questionRunes {
@@ -172,7 +174,7 @@ func cutQuestion(text string) string {
 	if space := strings.LastIndexByte(cut, ' '); space > 0 {
 		cut = cut[:space]
 	}
-	return cut + " …"
+	return cut + " … (cut after 2,000 characters; the whole reply: " + link + ")"
 }
 
 // Row is one check-in and whether its issue is open.
@@ -314,7 +316,7 @@ func Message(in MessageInput) string {
 			asked = append(asked, "- "+ThreadURL(in.IssueKey, question.ID)+": "+oneLine(question.Text))
 		}
 		parts = append(parts, strings.Join(asked, "\n"))
-		overall = "# First yes or no, then why, to each question above. Then: on time, late or stuck, by how much, and the main reason."
+		overall = "# Answer each question above first, one sentence each. Then: on time, late or stuck, by how much, and the main reason."
 	}
 	if prompt, own := OwnPrompt(in.Prompt); own {
 		parts = append(parts, prompt)
@@ -327,9 +329,9 @@ func Message(in MessageInput) string {
 		}, "\n"))
 	}
 	parts = append(parts,
-		"Fill in the form below after each colon. Keep the # Due at: line as it is: it names the reminder that the report answers, "+
-			"and dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.",
-		"# Due at: "+in.DueAt.UTC().Format(time.RFC3339Nano),
+		"Fill in the form below after each colon. Keep the # Check-in for and # Due at: lines as they are: they name the reminder "+
+			"that the report answers, and dispatch check-in refuses a form without them. Dispatch ignores the other lines that start with #.",
+		"# Check-in for "+in.IssueKey+"\n# Due at: "+in.DueAt.UTC().Format(time.RFC3339Nano),
 		overall+"\nOverall: ",
 		"# Each thing "+person+" can now use or see that is new since your last check-in, one line each.\nFinished: ",
 		"# Each thing being made now, and your own next step, one line each.\nDoing: ",

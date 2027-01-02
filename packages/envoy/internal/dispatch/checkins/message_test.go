@@ -32,9 +32,10 @@ func TestAReminderOfTheDefaultPromptCarriesTheFormWithALineForEachTaskUnderWay(t
 		"\n" +
 		reminderGuide +
 		"\n" +
-		"Fill in the form below after each colon. Keep the # Due at: line as it is: it names the reminder that the report answers, " +
-		"and dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.\n" +
+		"Fill in the form below after each colon. Keep the # Check-in for and # Due at: lines as they are: they name the reminder " +
+		"that the report answers, and dispatch check-in refuses a form without them. Dispatch ignores the other lines that start with #.\n" +
 		"\n" +
+		"# Check-in for ACME-7\n" +
 		"# Due at: 2027-01-02T08:00:00Z\n" +
 		"\n" +
 		"# Does the work meet the deadline? On time, late or stuck, by how much, and the main reason.\n" +
@@ -101,7 +102,7 @@ func TestAReminderGivesEachQuestionOfTheOwnerThatNobodyAnsweredWithItsLink(t *te
 		"\n\nQuestions that Pat asked in the thread and nobody answered:\n" +
 			"- dispatch://ACME-7/comment/0a0a0a0a-0000-4000-8000-000000000001: Will the mail go out on Friday?\n" +
 			"- dispatch://ACME-7/comment/0a0a0a0a-0000-4000-8000-000000000002: Can bob read the preview?\n\n",
-		"\n# First yes or no, then why, to each question above. Then: on time, late or stuck, by how much, and the main reason.\nOverall: \n",
+		"\n# Answer each question above first, one sentence each. Then: on time, late or stuck, by how much, and the main reason.\nOverall: \n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("the reminder reads\n%s\nwant it to hold\n%s", got, want)
@@ -136,12 +137,13 @@ func TestAReminderKeepsEachTaskNameAndQuestionOnOneLineOfItsOwn(t *testing.T) {
 	}
 }
 
-func TestAReminderSaysThatTheDueAtLineStaysInTheForm(t *testing.T) {
+func TestAReminderSaysThatTheIssueAndDueAtLinesStayInTheForm(t *testing.T) {
 	t.Parallel()
 	got := checkins.Message(reminderInput(checkins.DefaultPrompt))
 	if strings.Contains(got, "Lines that start with # are from Dispatch, and it ignores them.") ||
-		!strings.Contains(got, "Keep the # Due at: line as it is: it names the reminder that the report answers, "+
-			"and dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.") {
-		t.Fatalf("the reminder reads\n%s\nwant it to say that the # Due at: line stays, since dispatch check-in refuses a form without it", got)
+		!strings.Contains(got, "Keep the # Check-in for and # Due at: lines as they are: they name the reminder that the report answers, "+
+			"and dispatch check-in refuses a form without them. Dispatch ignores the other lines that start with #.") ||
+		!strings.Contains(got, "\n\n# Check-in for ACME-7\n# Due at: ") {
+		t.Fatalf("the reminder reads\n%s\nwant a # Check-in for line above # Due at:, and that both stay, since dispatch check-in refuses a form without them", got)
 	}
 }

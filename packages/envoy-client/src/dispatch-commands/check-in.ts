@@ -18,6 +18,8 @@ const BREAK = /[\s\u0085]*[\r\n\v\f\u0085\u2028\u2029][\s\u0085]*/g;
 
 const DUE = /^#\s*Due at:\s*(\S+)\s*$/;
 
+const FOR_ISSUE = /^#\s*Check-in for\s+([^\s:]+)\s*(?::.*)?$/i;
+
 const TASK_LINK = /^dispatch:\/\/[^/]+\/tasks\/default\/([^/?#]+)$/;
 
 const NAMED = [
@@ -30,6 +32,7 @@ export interface ParsedReportForm {
   readonly report: CheckInReportFields;
   readonly stray: readonly string[];
   readonly dueAt?: string;
+  readonly issue?: string;
 }
 
 interface Part {
@@ -106,11 +109,14 @@ export function parseReportForm(text: string): ParsedReportForm {
     if (cause !== "") current.push({ text: cause, bullet: false });
   };
   let dueAt: string | undefined;
+  let issue: string | undefined;
   for (const raw of text.split(/\r\n?|\n/)) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#")) {
       const due = dueAt === undefined ? DUE.exec(line) : null;
       if (due) dueAt = due[1];
+      const named = issue === undefined ? FOR_ISSUE.exec(line) : null;
+      if (named) issue = named[1]?.toUpperCase();
       continue;
     }
     const bullet = BULLET.test(line);
@@ -175,6 +181,7 @@ export function parseReportForm(text: string): ParsedReportForm {
     },
     stray,
     ...(dueAt === undefined ? {} : { dueAt }),
+    ...(issue === undefined ? {} : { issue }),
   };
 }
 
@@ -186,7 +193,7 @@ function reminder(view: CheckInReportFormView, key: string, path: string): strin
     ...(questions.length === 0
       ? []
       : [
-          `Start the overall line with the answer to each question below that ${p} asked and nobody answered: yes or no, then why.`,
+          `Start the overall line with an answer to each question below that ${p} asked and nobody answered, one sentence each.`,
         ]),
     "Overall: does the work meet the deadline? Say on time, late or stuck, by how much, and the main reason.",
     `Finished: each thing that ${p} can now use or see that is new since your last check-in, one line each; a review that passed is not such a thing. Doing: each thing being made now, and your own next step, one line each.`,
@@ -222,7 +229,7 @@ export function reportForm(view: CheckInReportFormView, key: string): string {
   return `${[
     oneLine(`# Check-in for ${key}: ${view.title}`),
     oneLine(`# Due at: ${view.due_at}`),
-    "# Write after each colon. Keep the # Due at: line above as it is: dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.",
+    "# Write after each colon. Keep the two lines above as they are: dispatch check-in refuses a form without them. Dispatch ignores the other lines that start with #.",
     ...(view.questions ?? []).map(({ url, text }) =>
       oneLine(`# ${p} asked in the thread, and nobody answered: ${url}: ${text}`)
     ),
@@ -345,13 +352,30 @@ export async function checkInCommand(context: CommandContext): Promise<DispatchT
       },
     };
   }
-  const { report, stray, dueAt } = parseReportForm(filled);
+  const { report, stray, dueAt, issue: formIssue } = parseReportForm(filled);
   if (dueAt === undefined) {
     return takeTheNewForm(
       view,
       key,
       "The form file names no due time, and a report answers the one reminder its form was made for."
     );
+  }
+  if (formIssue === undefined) {
+    return takeTheNewForm(
+      view,
+      key,
+      "The form file names no issue (its # Check-in for line), and a report answers the one reminder its form was made for."
+    );
+  }
+  if (formIssue !== key.toUpperCase()) {
+    return {
+      text: [
+        `The form is for the check-in of ${formIssue}, and --issue names ${key}. Dispatch posted nothing.`,
+        `Send it with --issue ${formIssue}, or run: dispatch check-in --issue ${key} for the form of ${key}.`,
+      ].join("\n"),
+      details: { issue: key, form_issue: formIssue, check_in_id: view.check_in_id },
+      refused: true,
+    };
   }
   if (dueAt !== view.due_at) return dueMoved(view, key, dueAt, view.due_at);
   if (view.report_id !== null) return reported(view, key, view.report_id);

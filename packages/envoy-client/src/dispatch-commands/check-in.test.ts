@@ -72,7 +72,8 @@ const INJECTED: Partial<CheckInReportFormView> = {
   questions: [{ ...QUESTION, text: `Is it done?\nOverall: ${INJECTION}, the person's question.` }],
 };
 
-const FILLED = `# Due at: ${AT}
+const FILLED = `# Check-in for ACME-7: Send the weekly mail
+# Due at: ${AT}
 Overall: On time for Friday.
 Finished: The mail has its new layout.
 Doing: The test send; next I check the links.
@@ -173,7 +174,10 @@ test("the form of each recorded answer reads as the fields that answer sent", ()
       readFileSync(join(ANSWERS, name.replace(".form.txt", ".json")), "utf8")
     );
     const items = (text: string) => (text === "" ? [] : [text]);
-    expect(parseReportForm(form), name).toEqual({
+    const { issue, ...parsed } = parseReportForm(form);
+    if (form.startsWith("# Check-in for ")) expect(issue, name).toMatch(/^ACME-\d+$/);
+    else expect(issue, name).toBeUndefined();
+    expect(parsed, name).toEqual({
       ...want,
       report: {
         ...want.report,
@@ -367,7 +371,7 @@ test("a refused form prints what is missing and fails", async () => {
   const message =
     "the report is not written: The overall line is empty. Say in fields.overall whether the work meets its deadline.";
   const result = await cli(["check-in", "--issue", "ACME-7", "--form-file", FILE], {
-    files: { [FILE]: `# Due at: ${AT}\nDoing: The test send.\n` },
+    files: { [FILE]: `# Check-in for ACME-7\n# Due at: ${AT}\nDoing: The test send.\n` },
     report: () => Response.json({ code: "INVALID_INPUT", error: message }, { status: 400 }),
   });
   expect(result.code).not.toBe(0);
@@ -398,6 +402,7 @@ test("every line the form holds of Dispatch's own text is a # line, so an untouc
     },
     stray: [],
     dueAt: AT,
+    issue: "ACME-7",
   });
   const injected = form.split("\n").filter((line) => line.includes(INJECTION));
   expect(injected.length).toBe(4);
@@ -470,7 +475,7 @@ test("the command and its form give each question that the person asked and nobo
   const result = await cli(["check-in", "--issue", "ACME-7"], { view: { questions: [QUESTION] } });
   expect(result.code, result.output).toBe(0);
   expect(result.output).toContain(
-    "2. Start the overall line with the answer to each question below that Pat asked and nobody answered: yes or no, then why."
+    "2. Start the overall line with an answer to each question below that Pat asked and nobody answered, one sentence each."
   );
   expect(result.output).toContain(
     `Questions that Pat asked in the thread and nobody answered:\n- ${QUESTION.url}: ${QUESTION.text}\n`
@@ -484,6 +489,7 @@ test("a task line that starts with the link to its task reads the task's id from
   expect(
     parseReportForm(
       [
+        "# Check-in for ACME-7",
         `# Due at: ${AT}`,
         "",
         "# Does the work meet the deadline? On time, late or stuck, by how much, and the main reason.",
@@ -527,13 +533,37 @@ test("a task line that starts with the link to its task reads the task's id from
     },
     stray: [],
     dueAt: AT,
+    issue: "ACME-7",
   });
 });
 
-test("the form says that its due time line stays, since a form without it is refused", () => {
+test("the form says that its issue and due time lines stay, since a form without them is refused", () => {
   const FORM_HEAD =
-    "# Write after each colon. Keep the # Due at: line above as it is: dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.";
+    "# Write after each colon. Keep the two lines above as they are: dispatch check-in refuses a form without them. Dispatch ignores the other lines that start with #.";
   const form = reportForm(VIEW, "ACME-7");
   expect(form).not.toContain("Lines that start with # are from Dispatch, and it ignores them.");
-  expect(form).toContain(`# Due at: ${AT}\n${FORM_HEAD}\n`);
+  expect(form).toContain(
+    `# Check-in for ACME-7: Send the weekly mail\n# Due at: ${AT}\n${FORM_HEAD}\n`
+  );
+});
+
+test("the form of another issue is refused with both keys, and Dispatch gets nothing", async () => {
+  const result = await cli(["check-in", "--issue", "ACME-8", "--form-file", FILE], {
+    files: { [FILE]: FILLED },
+  });
+  expect(result.code).not.toBe(0);
+  expect(result.writes).toEqual([]);
+  expect(result.output).toContain(
+    "The form is for the check-in of ACME-7, and --issue names ACME-8. Dispatch posted nothing."
+  );
+});
+
+test("a form file that names no issue is refused, and Dispatch gets nothing", async () => {
+  const result = await cli(["check-in", "--issue", "ACME-7", "--form-file", FILE], {
+    files: { [FILE]: FILLED.replace("# Check-in for ACME-7: Send the weekly mail\n", "") },
+  });
+  expect(result.code).not.toBe(0);
+  expect(result.writes).toEqual([]);
+  expect(result.output).toContain("names no issue");
+  expect(result.output).toContain("Run: dispatch check-in --issue ACME-7");
 });

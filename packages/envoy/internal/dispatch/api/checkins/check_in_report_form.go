@@ -37,7 +37,7 @@ type checkInReportFormView struct {
 type checkInFormQuestion struct {
 	ID   string `json:"id" description:"The comment's id."`
 	URL  string `json:"url" description:"The comment's address in the check-in's thread."`
-	Text string `json:"text" description:"The comment's text on one line, cut at a space after at most 300 characters."`
+	Text string `json:"text" description:"The comment's text on one line. A text longer than 2,000 characters is cut at a space before that, and then ends with where the whole reply is."`
 }
 
 type checkInReportFormTask struct {
