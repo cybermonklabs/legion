@@ -286,7 +286,7 @@ func TestNothingReadsACopyThatGoesInTheFollowers(t *testing.T) {
 		sessions := "?id=" + followsInTheGraphAlone + "&id=" + followsInTheTableAlone
 		edges := "/references?from=" + url.QueryEscape("dispatch://"+of.Issue+"/ask/"+followed)
 		return slices.Concat(
-			readsNow(fromFacts, "/api/v1/asks/"+followed+"/followers", "/api/v1/agents/known"+sessions, "/api/v2/known-sessions"+sessions,
+			readsNow(fromFacts, "/api/v2/asks/"+followed+"?include=thread", "/api/v1/agents/known"+sessions, "/api/v2/known-sessions"+sessions,
 				"/api/v1/agents/"+followsInTheGraphAlone+"/answers", "/api/v2/agents/"+followsInTheGraphAlone+"/answers",
 				"/api/v1"+edges, "/api/v2"+edges),
 			readsInThePast(fromEvents, "/api/v1/agents/"+followsInTheGraphAlone+"/answers"),

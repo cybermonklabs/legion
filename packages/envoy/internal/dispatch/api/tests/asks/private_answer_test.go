@@ -146,7 +146,7 @@ func answerListsOf(of answeredProject) []answerList {
 		{target: "/api/v1/issues/" + of.reopened + "/asks?state=all", atPast: true, finds: reopenedIn},
 		{target: "/api/v1" + ask, atPast: true, finds: wordOf},
 		{target: "/api/v2" + ask + "?include=thread", finds: wordOf},
-		{target: "/api/v1/asks/" + of.marks[2] + "/followers", finds: wordOf},
+		{target: "/api/v2/asks/" + of.marks[2] + "?include=thread", finds: wordOf},
 		{target: "/api/v1/artifacts/" + of.Document + "/asks?state=all", atPast: true, finds: wordOf},
 		{target: "/api/v1/agents/" + of.session + "/answers", atPast: true, finds: wordOf, hiddenAs: http.StatusOK},
 		{target: "/api/v1/artifacts/" + of.spec + "/blocks", finds: wordOf},

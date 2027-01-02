@@ -46,7 +46,10 @@ go_library(
         "workflow_run.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/contracts",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",

@@ -38,6 +38,7 @@ type oneRegistration struct {
 var oneRegistrations = map[string]oneRegistration{
 	"PUB":  {project: "PUB", title: "registration under PUB", capabilities: []string{"btw", "pub-cap"}, topic: "notifications.team.one-registration-pub"},
 	"PRIV": {project: "PRIV", title: "registration under PRIV", capabilities: []string{"aside", "priv-cap"}, topic: "notifications.team.one-registration-priv"},
+	"NEXT": {project: "NEXT", title: "registration under NEXT", capabilities: []string{"btw", "next-cap"}, topic: "notifications.team.one-registration-next"},
 }
 
 func (r oneRegistration) token(rig *privateRig, target string) string {

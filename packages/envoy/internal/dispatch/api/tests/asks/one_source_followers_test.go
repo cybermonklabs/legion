@@ -47,7 +47,7 @@ func TestEachListOfFollowersReadsTheGraph(t *testing.T) {
 		return response.Body.Bytes()
 	}
 	for _, path := range []string{
-		"/api/v1/asks/" + ask, "/api/v1/asks/" + ask + "/followers", "/api/v2/asks/" + ask + "?include=thread",
+		"/api/v1/asks/" + ask, "/api/v2/asks/" + ask + "?include=thread",
 		"/api/v1/issues/" + issue.Key + "/asks?thread=1", "/api/v1/inbox", "/api/v2/me/inbox",
 	} {
 		lists := followerLists(t, read(path))

@@ -385,6 +385,10 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 			t.Logf("%s inherits its stored rows and protection from %s", table, RowSecurityClasses[table].PartitionOf)
 			continue
 		}
+		if RowSecurityClasses[table].Leaving != "" {
+			t.Logf("no fill gives %s its keys back", table)
+			continue
+		}
 		if len(added) == 0 {
 			t.Logf("%s has no nullable added protection to strip; its original project identity remains stored", table)
 			continue

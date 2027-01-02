@@ -5,7 +5,6 @@
  *  The card's head reads the priority the server answers an issue takes from its parent. */
 import { readFileSync } from "node:fs";
 
-import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { type FakeSession, setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, requestApproval } from "./api";
 import { inboxPane, readingViewOf, selectRow } from "./inbox-pane";
@@ -17,6 +16,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { threadsAt } from "./issue-views";
 import { hasReadingPane } from "./reading-pane";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -67,10 +67,6 @@ interface Seeded {
   readonly issue: string;
   readonly root: string;
   readonly session: FakeSession;
-}
-
-function threadsAt(key: string, record: string): string {
-  return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
 }
 
 function threadsPane(page: Page): Locator {
