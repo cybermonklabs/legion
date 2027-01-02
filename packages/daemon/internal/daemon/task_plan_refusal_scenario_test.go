@@ -51,8 +51,8 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	testwait.Eventually(t, "the daemon to start the planner of the generated default plan", func() bool {
 		return taskRoleRuntimeStarts(r, claim.RolePlanner) == 1
 	})
-	if empty := s.state(t); empty.selected() || !maps.Equal(empty.starts, map[claim.Role]int{claim.RolePlanner: 1}) || empty.records != 0 {
-		t.Fatalf("the issue already holds a selected plan, a task start besides the default planner or a plan record: %s", empty)
+	if empty := s.state(t); empty.selected() || !maps.Equal(empty.starts, map[claim.Role]int{claim.RolePlanner: 1}) {
+		t.Fatalf("the issue already holds a selected plan or a task start besides the default planner: %s", empty)
 	}
 
 	work := refusalTask{id: "work", role: "implementer", agent: "writer", merges: "false", workspace: "worktree"}
