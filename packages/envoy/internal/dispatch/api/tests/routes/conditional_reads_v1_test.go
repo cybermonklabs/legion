@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -58,6 +59,7 @@ type v1ConditionalRig struct {
 func newV1ConditionalRig(t *testing.T, withBroker bool) *v1ConditionalRig {
 	t.Helper()
 	listenerURL, listener := testserver.NewFakeListener(t, nil, []map[string]any{apitest.StatesSession("session-condvone-first", apitest.StatesSeen)})
+	listener.RefuseList = func(http.ResponseWriter, string) bool { time.Sleep(2500 * time.Millisecond); return false }
 	rig := &v1ConditionalRig{listener: listener}
 	options := testserver.TestServerOptions{EnvoyURL: listenerURL, ListenerRosterUncached: true}
 	if withBroker {
