@@ -24,7 +24,7 @@ import (
 func TestARefusedIdentityStopsTheRenewalLoopWithAPlainError(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
-		return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this account"}
+		return 400, map[string]any{"error": "invalid_request", "error_description": refusalBody}
 	})
 	client := refusalClient(t, broker)
 	err := client.Run(context.Background(), func(context.Context, *Token) error {
@@ -35,7 +35,7 @@ func TestARefusedIdentityStopsTheRenewalLoopWithAPlainError(t *testing.T) {
 	if !errors.As(err, &refused) {
 		t.Fatalf("Run = %v, want the broker's refusal", err)
 	}
-	if !strings.Contains(err.Error(), "no entry lists this account") {
+	if !strings.Contains(err.Error(), refusalBody) {
 		t.Errorf("Run's error is %q, want the broker's own words in it", err)
 	}
 	if trades := len(broker.Requests()); trades != 1 {

@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "clikit",
+    srcs = [
+        "color.go",
+        "completion.go",
+        "declaration.go",
+        "help.go",
+        "output.go",
+        "problem.go",
+        "program.go",
+        "rights.go",
+        "settings.go",
+        "settings_prod.go",
+        "settings_testhooks.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/clikit",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clikit/problem",
+        "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_pflag//:pflag",
+        "@org_golang_x_term//:term",
+    ],
+)
+
+go_test(
+    name = "clikit_test",
+    size = "small",  # keep
+    srcs = [
+        "color_linux_test.go",
+        "completion_test.go",
+        "output_test.go",
+        "program_test.go",
+        "removedcheck_test.go",
+        "rights_test.go",
+        "settings_testhooks_test.go",
+        "version_test.go",
+    ],
+    deps = [
+        ":clikit",
+        "@com_github_spf13_cobra//:cobra",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)

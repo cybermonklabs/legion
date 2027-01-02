@@ -1,0 +1,72 @@
+# c-help-rights parts (6), (7) and (8) for envoy. Each envoy command declares that it needs no
+# right, so envoy's help lists every command and has no last line, with and with no credential, and
+# with no server it sends no request; help --json prints the same bytes with and with no credential
+# and offline; __complete offers the commands that the text help lists. No call has a file of held
+# rights. (The trace of part (7) is help_rights_trace.txtar.)
+env ENVOY_TEST_ANCESTRY=timer
+
+# With no credential and no server.
+exec $CLI_BINARY help
+stdout '^  envoy session list +\S'
+stdout '^  envoy session view +\S'
+stdout '^  envoy session send +\S'
+stdout '^  envoy session broadcast +\S'
+stdout '^  envoy topic publish +\S'
+stdout '^  envoy topic follow +\S'
+stdout '^  envoy topic unfollow +\S'
+stdout '^  envoy topic list +\S'
+stdout '^  envoy inbox view +\S'
+stdout '^  envoy role view +\S'
+stdout '^  envoy role claim +\S'
+stdout '^  envoy config view +\S'
+stdout '^  envoy config check +\S'
+! stdout 'more commands? needs?'
+stdout '^Catalogue: envoy help --json\n\z'
+exec $CLI_BINARY help --json
+cp stdout none.json
+stdout '"path":\["topic","publish"\],"kind":"[a-z ]+","right":"none"'
+! stdout '"right":"(?:[^n]|n[^o]|no[^n]|non[^e]|none[^"])'
+
+# With a credential: a bearer and a listener, which the help never calls.
+fake-start listener ENVOY_URL
+env ENVOY_TOKEN=help-rights-token
+fake-mark listener
+exec $CLI_BINARY help
+stdout '^  envoy session list +\S'
+stdout '^  envoy config check +\S'
+! stdout 'more commands? needs?'
+stdout '^Catalogue: envoy help --json\n\z'
+exec $CLI_BINARY --help
+! stdout 'more commands? needs?'
+stdout '^Catalogue: envoy help --json\n\z'
+exec $CLI_BINARY topic --help
+stdout '^  publish '
+! stdout 'more commands? needs?'
+exec $CLI_BINARY help --json
+cmp stdout none.json
+fake-idle listener
+
+# Offline: ENVOY_URL names no server.
+env ENVOY_URL=http://127.0.0.1:9
+exec $CLI_BINARY help --json
+cmp stdout none.json
+exec $CLI_BINARY help
+! stdout 'more commands? needs?'
+
+# __complete offers each command of the text help.
+exec $CLI_BINARY __complete ''
+stdout '^session\t'
+stdout '^topic\t'
+stdout '^inbox\t'
+stdout '^role\t'
+stdout '^config\t'
+exec $CLI_BINARY __complete topic ''
+stdout '^publish\t'
+stdout '^follow\t'
+stdout '^unfollow\t'
+stdout '^list\t'
+exec $CLI_BINARY __complete session ''
+stdout '^list\t'
+stdout '^view\t'
+stdout '^send\t'
+stdout '^broadcast\t'

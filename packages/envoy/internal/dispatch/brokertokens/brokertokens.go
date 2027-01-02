@@ -141,7 +141,7 @@ func New(cfg Config) (*Client, error) {
 	broker := cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL)))
 	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
 		Broker: broker, Account: strings.TrimSpace(cfg.Account), Session: SessionName, Reason: requestReason,
-		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: overHTTP1(cfg.HTTP), Log: cfg.Log,
+		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: overHTTP1(cfg.HTTP), Log: cfg.Log, Getenv: os.Getenv,
 	})
 	if err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package cipherclient
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -14,7 +15,7 @@ func TestMetadataDescribeNeverPrintsTheAudiencesCredential(t *testing.T) {
 		"https://broker.example/?k=" + secret,
 		secret,
 	} {
-		described := NewMetadataIdentity(audience).Describe()
+		described := NewMetadataIdentity(audience, os.Getenv).Describe()
 		if strings.Contains(described, secret) {
 			t.Errorf("Describe for audience %q = %q: it prints the credential", audience, described)
 		}
@@ -22,7 +23,7 @@ func TestMetadataDescribeNeverPrintsTheAudiencesCredential(t *testing.T) {
 			t.Errorf("Describe for audience %q = %q: it does not name %s", audience, described, MachineAudienceVar)
 		}
 	}
-	if described := NewMetadataIdentity("https://broker.example").Describe(); !strings.Contains(described, "https://broker.example") {
+	if described := NewMetadataIdentity("https://broker.example", os.Getenv).Describe(); !strings.Contains(described, "https://broker.example") {
 		t.Errorf("control: Describe for a plain audience = %q, want it to print the audience whole", described)
 	}
 }

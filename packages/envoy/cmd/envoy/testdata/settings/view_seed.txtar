@@ -1,0 +1,77 @@
+# config view --fields seed answers what seed-check FILE answered: the selected file's seed kind,
+# resolved as the NATS reader would take it, never printed; an unusable seed exits 1 naming the
+# field. The NATS_NKEY_SEED variables are not read.
+fake-start listener LISTENER
+exec sed -i s,@LISTENER@,$LISTENER, no-seed.json empty-seed.json literal-seed.json command-seed.json failing-seed.json spaced-seed.json nbsp-seed.json nul-seed.json
+env NATS_NKEY_SEED='ignored seed'
+env NATS_NKEY_SEED_FILE=ignored-pointer
+
+cd selected
+cp ../no-seed.json envoy.json
+exec $CLI_BINARY config view --config envoy.json --fields seed
+stdout '^none$'
+! stderr .
+cp ../empty-seed.json envoy.json
+exec $CLI_BINARY config view --config envoy.json --fields seed
+stdout '^empty$'
+cp ../literal-seed.json envoy.json
+exec $CLI_BINARY config view --config envoy.json --fields seed
+stdout '^literal$'
+! stdout seed-
+cp ../command-seed.json envoy.json
+exec $CLI_BINARY config view --config envoy.json --fields seed
+stdout '^command$'
+! stdout seed-
+! stderr .
+cd $WORK
+
+# Each unusable seed exits 1, names the field and prints no value.
+cp failing-seed.json selected.json
+exits 1 $CLI_BINARY config view --config selected.json --fields seed
+! stdout .
+stderr '^SEED_UNUSABLE: selected\.json: envoy\.natsSeed: the command exited with status 1$'
+! stderr seed-
+cp spaced-seed.json selected.json
+exits 1 $CLI_BINARY config view --config selected.json --fields seed
+stderr 'selected\.json: envoy\.natsSeed: the command printed more than one line, or whitespace inside its value'
+! stderr 'a b'
+cp nbsp-seed.json selected.json
+exits 1 $CLI_BINARY config view --config selected.json --json --fields /seed
+! stdout .
+stderr '"code":"SEED_UNUSABLE"'
+stderr 'selected\.json: envoy\.natsSeed: holds whitespace or a control character'
+! stderr 'seed.literal'
+cp nul-seed.json selected.json
+exits 1 $CLI_BINARY config view --config selected.json --fields seed
+! stdout .
+stderr '^SEED_UNUSABLE: selected\.json: envoy\.natsSeed: holds whitespace or a control character$'
+! stderr literal
+
+# The file is checked before the seed's command runs.
+cp schema-seed.json selected.json
+exits 1 $CLI_BINARY config view --config selected.json --fields seed
+stderr '^SETTINGS_INVALID: selected\.json: dispatch\.enabled: Expected boolean$'
+! exists ran
+
+fake-idle listener
+
+-- selected/seed --
+ seed-command﻿
+-- no-seed.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","token":"!false"}}
+-- empty-seed.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","token":"!false","natsSeed":""}}
+-- literal-seed.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","token":"!false","natsSeed":"seed-literal"}}
+-- command-seed.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","token":"!false","natsSeed":"!cat seed; echo seed-stderr >&2"}}
+-- failing-seed.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","natsSeed":"!echo seed-stdout; echo seed-stderr >&2; exit 1"}}
+-- spaced-seed.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","natsSeed":"!printf 'a b'"}}
+-- nbsp-seed.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","natsSeed":"seed\u00a0literal"}}
+-- nul-seed.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","natsSeed":"seed\u0000literal"}}
+-- schema-seed.json --
+{"envoy":{"natsSeed":"!touch ran; echo seed-command"},"dispatch":{"enabled":1}}

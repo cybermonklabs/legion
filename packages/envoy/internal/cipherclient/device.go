@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
-	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/oauth2"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 var SignInScopes = []string{"openid", "email"}
@@ -30,8 +32,9 @@ type DeviceFlow struct {
 	ClientID, ClientSecret string
 	HTTP                   *http.Client
 
-	mu     sync.Mutex
-	config *oauth2.Config
+	mu            sync.Mutex
+	config        *oauth2.Config
+	refreshConfig *oauth2.Config
 }
 
 type SignIn struct {
@@ -41,31 +44,68 @@ type SignIn struct {
 }
 
 func (d *DeviceFlow) discover(ctx context.Context) (*oauth2.Config, error) {
+	return d.discoverConfig(d.context(ctx), false)
+}
+
+func (d *DeviceFlow) discoverConfig(ctx context.Context, forRefresh bool) (*oauth2.Config, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.config != nil {
-		return d.config, nil
+	cached := &d.config
+	if forRefresh {
+		cached = &d.refreshConfig
 	}
-	answered := &oauthrefusal.Recorder{}
-	provider, err := gooidc.NewProvider(oauthrefusal.Record(d.context(ctx), answered), d.Issuer)
-	readErr := answered.ReadErr()
-	switch {
-	case err != nil && readErr != nil:
-		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Masked(errors.Join(err, readErr), redact.Class(readErr).Error()))
-	case err != nil && answered.Status/100 > 2:
-		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Masked(err, redact.Answered(answered.Status, nil)))
-	case err != nil && answered.Status != 0:
-		return nil, fmt.Errorf("read %s: its discovery document names another issuer or is not one", d.issuer())
-	case err != nil:
+	if *cached != nil {
+		return *cached, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(d.Issuer, "/")+"/.well-known/openid-configuration", nil)
+	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Class(err))
 	}
-	endpoint := provider.Endpoint()
-	if endpoint.DeviceAuthURL == "" || endpoint.TokenURL == "" {
-		return nil, fmt.Errorf("%s names no device_authorization_endpoint or token_endpoint, so it serves no device sign-in", d.issuer())
+	resp, err := oauth2.NewClient(ctx, nil).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Class(err))
 	}
-	endpoint.AuthStyle = oauth2.AuthStyleInParams
-	d.config = &oauth2.Config{ClientID: d.ClientID, ClientSecret: d.ClientSecret, Endpoint: endpoint, Scopes: SignInScopes}
-	return d.config, nil
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("read %s: %s", d.issuer(), redact.Answered(resp.StatusCode, nil))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, redact.AnswerLimit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Class(err))
+	}
+	var metadata map[string]json.RawMessage
+	var issuer string
+	if len(body) > redact.AnswerLimit || !uniqueJSON(body) || json.Unmarshal(body, &metadata) != nil ||
+		json.Unmarshal(metadata["issuer"], &issuer) != nil || issuer == "" || issuer != d.Issuer {
+		return nil, fmt.Errorf("read %s: its discovery document names another issuer or is not one", d.issuer())
+	}
+	endpoint := oauth2.Endpoint{AuthStyle: oauth2.AuthStyleInParams}
+	endpoint.TokenURL, err = d.discoveryEndpoint("token_endpoint", metadata["token_endpoint"])
+	if err != nil {
+		return nil, err
+	}
+	const deviceEndpoint = "device_authorization_endpoint"
+	if !forRefresh && metadata[deviceEndpoint] != nil {
+		endpoint.DeviceAuthURL, err = d.discoveryEndpoint(deviceEndpoint, metadata[deviceEndpoint])
+		if err != nil {
+			return nil, err
+		}
+	}
+	*cached = &oauth2.Config{ClientID: d.ClientID, ClientSecret: d.ClientSecret, Endpoint: endpoint, Scopes: SignInScopes}
+	return *cached, nil
+}
+
+func (d *DeviceFlow) discoveryEndpoint(name string, raw json.RawMessage) (string, error) {
+	var value string
+	if json.Unmarshal(raw, &value) != nil || value == "" {
+		return "", fmt.Errorf("%s names no %s", d.issuer(), name)
+	}
+	endpoint, err := url.Parse(value)
+	allowHTTP := strings.HasPrefix(d.Issuer, "http:")
+	if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "https" && !(allowHTTP && endpoint.Scheme == "http")) {
+		return "", fmt.Errorf("%s names a %s that must be an HTTPS URL, or an HTTP URL for an HTTP issuer", d.issuer(), name)
+	}
+	return value, nil
 }
 
 func (d *DeviceFlow) issuer() string {
@@ -83,6 +123,9 @@ func (d *DeviceFlow) Start(ctx context.Context) (*oauth2.DeviceAuthResponse, err
 	config, err := d.discover(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if config.Endpoint.DeviceAuthURL == "" {
+		return nil, fmt.Errorf("%s names no device_authorization_endpoint, so it serves no device sign-in", d.issuer())
 	}
 	answer, err := config.DeviceAuth(d.context(ctx))
 	if err != nil {
@@ -129,24 +172,42 @@ func BoundDeviceAuth(da *oauth2.DeviceAuthResponse, now time.Time) (hourEnds boo
 var ErrSignInEnded = errors.New("the issuer no longer honours this sign-in")
 
 func (d *DeviceFlow) Refresh(ctx context.Context, refreshToken string) (*SignIn, error) {
-	config, err := d.discover(ctx)
+	token, err := d.refresh(ctx, refreshToken)
 	if err != nil {
 		return nil, err
 	}
-	token, err := config.TokenSource(d.context(ctx), &oauth2.Token{RefreshToken: refreshToken}).Token()
+	return d.signIn(token, false)
+}
+
+func (d *DeviceFlow) refresh(ctx context.Context, refreshToken string) (*oauth2.Token, error) {
+	ctx = d.context(ctx)
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, redirects.Refused(oauth2.NewClient(ctx, nil)))
+	config, err := d.discoverConfig(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	token, err := config.TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken}).Token()
 	if err != nil {
 		if oauthrefusal.EndsGrant(err) {
 			return nil, WithHint(fmt.Errorf("%s: %w", d.issuer(), ErrSignInEnded), FailureSignInRefused)
 		}
 		return nil, fmt.Errorf("renew the sign-in at %s: %w", d.issuer(), redact.Class(err))
 	}
-	return d.signIn(token, false)
+	return token, nil
+}
+
+func (d *DeviceFlow) idToken(token *oauth2.Token) (string, error) {
+	idToken, _ := token.Extra("id_token").(string)
+	if idToken == "" {
+		return "", fmt.Errorf("%s answered no id_token: the sign-in asked for the %q scope and must be answered one", d.issuer(), "openid")
+	}
+	return idToken, nil
 }
 
 func (d *DeviceFlow) signIn(token *oauth2.Token, needRefresh bool) (*SignIn, error) {
-	idToken, _ := token.Extra("id_token").(string)
-	if idToken == "" {
-		return nil, fmt.Errorf("%s answered no id_token: the sign-in asked for the %q scope and must be answered one", d.issuer(), "openid")
+	idToken, err := d.idToken(token)
+	if err != nil {
+		return nil, err
 	}
 	if needRefresh && token.RefreshToken == "" {
 		return nil, fmt.Errorf("%s answered no refresh token, so this machine could not renew the sign-in without the person again", d.issuer())
@@ -182,11 +243,15 @@ type PersonIdentity struct {
 }
 
 func (p *PersonIdentity) Token(ctx context.Context) (string, string, error) {
-	signIn, err := p.Flow.Refresh(ctx, p.RefreshToken)
+	token, err := p.Flow.refresh(ctx, p.RefreshToken)
 	if err != nil {
 		return "", "", err
 	}
-	return signIn.IDToken, oauthwire.SubjectTokenTypePerson, nil
+	idToken, err := p.Flow.idToken(token)
+	if err != nil {
+		return "", "", err
+	}
+	return idToken, oauthwire.SubjectTokenTypePerson, nil
 }
 
 func (p *PersonIdentity) Describe() string {

@@ -35,5 +35,6 @@ paths:
   - packages/envoy/dispatchwire
   - packages/envoy/dispatchwire/events
   - packages/envoy/dispatchwire/report
+  - packages/envoy/dispatchwire/tools
   - packages/envoy/dispatchbody/lineending
 ---

@@ -149,7 +149,7 @@ func TestAPublicRoleClaimFiltersItsMergedInterestsAndRefreshesItsOwnScope(t *tes
 				rig.broker.Says(reduced, claims)
 				answer := rig.call(t, http.MethodPost, reduced, path, body)
 				requireStatus(t, answer, http.StatusOK, "the claimant's own public claim after losing every project")
-				var result roleSetResponse
+				var result listenerwire.RoleSetResponse
 				if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil {
 					t.Fatal(err)
 				}
@@ -661,7 +661,7 @@ func TestAnOwnPublicRoleClaimOmitsUnjudgedTopicsAfterItLands(t *testing.T) {
 			rig.broker.Says("authorization-unknown-list-owner", claims)
 			answer := rig.call(t, http.MethodPost, "authorization-unknown-list-owner", path, fmt.Sprintf(`{"session_id":%q,"role":"authorization-lead"}`, privOwner))
 			requireStatus(t, answer, http.StatusOK, "the owner's public role claim with an unknown private list")
-			var result roleSetResponse
+			var result listenerwire.RoleSetResponse
 			if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
@@ -1357,7 +1357,7 @@ func TestACanonicalOwnRoleClaimWithoutAPredecessorPreservesTheKnownStoreOutcome(
 					}
 					return
 				}
-				var result roleSetResponse
+				var result listenerwire.RoleSetResponse
 				if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil {
 					t.Fatal(err)
 				}

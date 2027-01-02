@@ -1,0 +1,52 @@
+# c-writes part (8) on the standalone path and on each socket kind: on a success with --json,
+# stdout holds the listener's answer bytes; on each failure, stdout is empty and stderr holds one
+# RFC 9457 object.
+[socket] env ENVOY_TEST_ANCESTRY=omp
+[!socket] env ENVOY_TEST_ANCESTRY=timer
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+env ENVOY_MACHINE_ID=machine-1
+[socket] fake-start socket ENVOY_AGENT_SOCKET unix
+[socket] kind-session session.route 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+[socket] fake-route socket GET /session session.route
+
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/send sent.route
+fake-route listener POST /v1/messages/publish published.route
+
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+cmp stdout sent.json
+envoy-exit 0 topic publish notifications.team.example --message-file body.txt --json
+cmp stdout published.json
+
+fake-route listener POST /v1/messages/send kept.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+problem-only
+fake-route listener POST /v1/messages/send refused.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+problem-only
+fake-route listener POST /v1/messages/publish dropped.route
+envoy-exit 75 topic publish notifications.team.example --message-file body.txt --json
+problem-only
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file missing.txt --json
+problem-only
+
+-- kept.route --
+[{"status":202,"body_file":"kept.json"}]
+-- kept.json --
+{"event_id":"e-4","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"kept","kept_until":99}
+-- refused.route --
+[{"status":400,"body_file":"refused.json"}]
+-- refused.json --
+{"error":"the recipient refuses messages"}
+-- dropped.route --
+[{"drop":true}]
+-- body.txt --
+hello
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e-2","source":"agent","source_event_id":"","topic":"notifications.team.example","dedupe_key":"","payload_summary":"","trace_id":"","recipients":2}
