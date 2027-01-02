@@ -35,18 +35,18 @@ func LockDirectPost(ctx context.Context, tx pgx.Tx, id string) error {
 	return nil
 }
 
-func (s *Server) DocumentOwnerOf(ctx context.Context, q Queryer, id string, version ApiVersion, deleted DeletedDocument) (Owner, error) {
+func (s *Server) DocumentOwnerOf(ctx context.Context, q Queryer, id string, version ApiVersion, deleted DeletedDocument) (model.Artifact, Owner, error) {
 	artifact, err := LoadArtifactRowByID(ctx, q, id)
 	if err == nil && deleted == RefusesDeleted {
 		err = ArtifactDeletedError(artifact)
 	}
 	if err != nil {
-		return Owner{}, err
+		return model.Artifact{}, Owner{}, err
 	}
 	if err := RefuseNoProjectDocument(version, artifact); err != nil {
-		return Owner{}, err
+		return model.Artifact{}, Owner{}, err
 	}
-	return DocumentOwner(artifact.ID), nil
+	return artifact, DocumentOwner(artifact.ID), nil
 }
 
 func (s *Server) LoadProject(ctx context.Context, q Queryer, key string) (model.Project, error) {
@@ -106,6 +106,6 @@ func (s *Server) RefuseMissingIssueOnPool(ctx context.Context, key string) error
 	return RefuseMissingIssue(ctx, pool, key)
 }
 
-func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (Owner, error) {
+func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (model.Artifact, Owner, error) {
 	return s.DocumentOwnerOf(ctx, q, r.PathValue("id"), RequestAPIVersion(r), deleted)
 }

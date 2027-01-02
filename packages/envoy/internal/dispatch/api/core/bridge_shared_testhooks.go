@@ -620,6 +620,8 @@ type SuggestionSourceFieldsForTest struct {
 
 const TelemetryConfiguredForTest = telemetryConfigured
 
+var UnreadDirectRepliesArgsForTest = UnreadDirectRepliesArgs
+
 var V1LegacyRegistryForTest = v1LegacyRegistry
 
 const ViewQuietForTest = viewQuiet

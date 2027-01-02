@@ -1005,9 +1005,9 @@ The six share one module, which pins their dependency versions, and one image; t
   A limited member is held to it then too.
   An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.MessageClause`).
   An agent reads what it wrote itself, also to an agent whose answers it may not read, so each list, count and mark of a person's conversations with agents asks for the answers of the agent that is addressed (`access.ConversationClause`) and not for the first message.
-  Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with two exceptions.
-  A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_thread_dismissed_clear`).
+  Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with one exception.
   An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
+  A dismissal of a conversation follows that rule too: it covers the replies that the one who dismisses may read, and stands for each reader until they may read one that it does not cover (`inboxsql.AgentDismissals`).
   A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.AttemptClause`) and name no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
   The answer kept for a stop's idempotency key goes back only to a caller who still sees the agent.
@@ -1784,7 +1784,6 @@ The six share one module, which pins their dependency versions, and one image; t
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
   A row in `agent_sessions` alone is no such record, because a migration gave one to each agent that the listener listed, also to one that never used Dispatch.
   `dispatch_session_recorded` tells such a row from one that a use, an entry of the agent or a person tied to it stands behind.
-  A statement that judges the conversations with thousands of agents asks for the list once, within itself (`access.AskedSessions`): Postgres starts the function anew for each agent, which takes about a millisecond.
   The records that hide an agent are the projects that it wrote in or reached, and those in its row of `agent_sessions`: the project that it belongs to, and each project that a credential of it listed.
   A project that the credential has lost stays in that list, because the agent can hold what it read there; it only hides the agent, and gives it no project.
   What the person who started the agent sees does not count: one person's login can run agents of many projects, and a full member's credential reaches a private project only when its list names it.
@@ -4427,8 +4426,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A reader who may not see the session that holds a claim or a route is told nothing of that session's state (`RouteRoster.hides`, `internal/dispatch/api/core/roster_sight.go`).
   A roster read for a reader who does not see every agent hides each one until the read has asked about those that its answer shows (`SeeAgentsOf`), so a read that leaves the question out shows too little, never too much.
   Where the context of that question names no reader, the roster keeps the one that it was read for (`RouteRoster.readBy`).
-  It asks for each answer that shows a route or a claim of a session, by the access that the answer itself was read by.
-  It asks also where the listener lists none of their agents, unless it lists no agent at all, so that a free route and a held one are read by the same steps.
+  The read asks with an empty list too, so that a free route and a held one are read by the same steps.
+  It asks for each answer that shows a route or a claim of a session, also where the listener lists none of their agents, and by the access that the answer itself was read by.
   The access rule costs by the number of agents that it is asked about, so of the reads that judge a route or a claim only a list that `route_status` narrows asks about every agent (`SeeEveryAgent`).
   The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
   A route to a role of a project that the reader does not see reads `no_holder` too, whoever holds the role, and so does one to a role of a project that does not exist, to a reader who does not see every row (`access.ReadsDelivery`).
