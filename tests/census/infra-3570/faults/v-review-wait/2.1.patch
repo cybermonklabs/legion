@@ -1,0 +1,12 @@
+Fault: GitHub's check rollup for another commit counts as the checks of the pull request head, so readiness at another revision ends the review round
+Expect: ended the round on readiness with the checks of [0-9a-f]{40}
+diff --git a/packages/envoy/internal/dispatch/delivery/window_github_readiness.go b/packages/envoy/internal/dispatch/delivery/window_github_readiness.go
+index 3c5351c..2b35133 100644
+--- a/packages/envoy/internal/dispatch/delivery/window_github_readiness.go
++++ b/packages/envoy/internal/dispatch/delivery/window_github_readiness.go
+@@ -211,5 +211,2 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
+ 		}
+-		if rollup.Commit.OID != sha {
+-			return nil, fmt.Errorf("check rollup page %d answered commit %q, want %q", pageIndex+1, rollup.Commit.OID, sha)
+-		}
+ 		if rollup.Contexts == nil {

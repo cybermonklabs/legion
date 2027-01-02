@@ -1,0 +1,19 @@
+Fault: where a named CI job failed at the head, Dispatch reads the head's CI record from another commit of the repository where that job passed
+Expect: lint stands .* want \{head:[0-9a-f]{40} answer:no reason:fail ci:fail ciCase: url:https://github\.com/acme/widgets/runs/12\}
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go
+index a91dbb384e55..9d6417e7e12b 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go
+@@ -392,3 +392,11 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
+ 		if !atHeads[index].skipped {
+-			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
++			sha := head.HeadSHA
++			var passed string
++			if s.Deps.Store.Pool.QueryRow(ctx, `select head_sha from ci_check_runs where lower(repo) = lower($1) and head_sha <> $2
++				and name = any($3) and conclusion = 'success' and exists (select 1 from ci_check_runs f where lower(f.repo) = lower($1)
++				and f.head_sha = $2 and f.name = any($3) and f.conclusion = 'failure') order by check_run_id desc limit 1`,
++				head.Repo, sha, asked).Scan(&passed) == nil {
++				sha = passed
++			}
++			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: sha})
+ 		}
