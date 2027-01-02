@@ -516,6 +516,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     leftByReader,
     readerTook,
     listRef,
+    listScroller,
     onOpenRowLeft,
     openFoldedBand,
     opensUnlisted,

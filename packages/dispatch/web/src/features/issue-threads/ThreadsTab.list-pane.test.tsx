@@ -4,6 +4,7 @@ import type {
   AskRead,
   CommentRead,
   CommentThreadPage,
+  InboxRow,
   IssueDetails,
   MessageThreadPage,
 } from "@legion/contracts";
@@ -28,9 +29,11 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { removeReaderReads } from "../../api/query-client";
+import { pressArmed } from "../../components/focus-place";
 import { PanelShown } from "../../components/KeptPanel";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { outsideAskCard } from "../inbox/ask-card";
+import { issueAsk } from "../inbox/inbox-fixture";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
@@ -135,6 +138,16 @@ function askWithOptions(id: string, minute: number): ListedAsk {
   return { ...ask, options, thread: { ...ask.thread, ask: { ...ask.thread.ask, options } } };
 }
 
+function inboxRow({ id, options, question }: ListedAsk): InboxRow {
+  return issueAsk({
+    id,
+    issue: { assignee: "alice", key: ISSUE.key, title: ISSUE.title },
+    issue_key: ISSUE.key,
+    options,
+    question,
+  });
+}
+
 function askRead(ask: ListedAsk): AskRead {
   return { ...ask.thread, ask } as unknown as AskRead;
 }
@@ -232,9 +245,11 @@ function IssueThreads(): ReactNode {
 
 function drawThreadsTab({
   asks = [],
+  waiting,
   width = WIDE,
 }: {
   readonly asks?: readonly ListedAsk[];
+  readonly waiting?: readonly ListedAsk[];
   readonly width?: number;
 } = {}) {
   viewport.happyDOM.setViewport({ width });
@@ -246,6 +261,10 @@ function drawThreadsTab({
   });
   const withdrawn = new Map<string, Promise<CommentRead>>();
   const client = seededClient(asks);
+  if (waiting !== undefined) {
+    client.setQueryData(inboxQuery().queryKey, waiting.map(inboxRow));
+  }
+  const section = waiting === undefined ? "" : "&section=waiting";
   const cached = (): CommentThreadPage => {
     const listed = client.getQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey)?.pages[0];
     if (listed === undefined) throw absent();
@@ -287,7 +306,7 @@ function drawThreadsTab({
   });
   const priorities: string[] = [];
   const routeFor = (mount: number | undefined) => (
-    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1${section}`]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <PanelShown value={true}>
@@ -869,6 +888,7 @@ for (const width of [WIDE, 1_000]) {
         await tab.user.keyboard("And one more");
       }
 
+      await waitFor(() => expect(pressArmed(), "the click is over").toBe(false));
       await refuseOpened(tab, "c-5");
 
       expect(screen.getByText(WITHDRAWN)).toBeVisible();
@@ -940,5 +960,30 @@ for (const key of ["1", "y"]) {
     if (key === "1") await waitFor(() => expect(option(/Leave them out/).checked).toBe(true));
     else expect(await navigator.clipboard.readText()).toContain("ask-1");
     expect(pane()).toHaveFocus();
+  });
+}
+
+for (const key of ["1", "h"]) {
+  test(`in the single list of Waiting on me, ${key} on a question's row acts on the question once its read draws the pane anew`, async () => {
+    const asked = askWithOptions("ask-1", 6);
+    const tab = drawThreadsTab({ waiting: [asked], width: 800 });
+    const question = await rowDrawn("ask-1");
+    const read = Promise.withResolvers<AskRead>();
+    const reads = spyOn(api, "getAsk").mockReturnValue(read.promise);
+    undo.push(() => reads.mockRestore());
+    act(() => question.focus());
+    await tab.user.keyboard(key);
+
+    await waitFor(() => expect(opened()).toBe("ask-1"));
+    const unread = pane();
+    expect(unread).toHaveFocus();
+    await act(async () => read.resolve(askRead(asked)));
+    await waitFor(() => expect(pane(), "the read draws another pane").not.toBe(unread));
+    if (key === "1") {
+      await waitFor(() => expect(option(/Leave them out/).checked).toBe(true));
+      expect(pane()).toHaveFocus();
+    } else {
+      await waitFor(() => expect(document.activeElement).toHaveAccessibleName(/^Snooze /));
+    }
   });
 }

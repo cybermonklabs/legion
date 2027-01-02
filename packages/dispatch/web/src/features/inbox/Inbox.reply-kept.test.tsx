@@ -771,6 +771,85 @@ test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
   }
 );
 
+for (const leave of ["Back", "Escape"] as const) {
+  test(`below the split width, ${leave} from a thread kept for the reply typed in it puts the focus on the row at its place`, async () => {
+    const user = userEvent.setup();
+    const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+    const restoreFocus = emulateChromiumFocusFixup();
+    const reads = threadAboveAsk();
+    const { queryClient, unmount } = renderInbox("/?group=none");
+    try {
+      await waitFor(() => expect(rowIds()).toEqual([THREAD, NEXT]));
+      await user.click(shortRow(THREAD));
+      const view = await screen.findByTestId("inbox-reading-view");
+      await user.click(await within(view).findByRole("textbox", { name: "Reply" }));
+      await user.keyboard("Raise it");
+
+      await reads.leave(queryClient);
+      expect(screen.getByTestId("inbox-reading-view")).toBe(view);
+      await leaveReadingView(user, view, leave);
+      expect(shortRow(NEXT)).toHaveFocus();
+    } finally {
+      unmount();
+      restoreFocus();
+      restoreWidth();
+      reads.restore();
+    }
+  });
+
+  test.each(["another row", "no row"] as const)(
+    `below the split width, ${leave} from a question that somebody else answered while the reader typed in it, with %s left, puts the focus at its place`,
+    async (left) => {
+      const user = userEvent.setup();
+      const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+      const restoreFocus = emulateChromiumFocusFixup();
+      const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+      const second = inboxIssue(NEXT, "CORE-2", "Which format?");
+      const rows = left === "no row" ? [first] : [second, first];
+      let served = rows;
+      const mocks = [
+        spyOn(api, "getInbox").mockImplementation(async () => served),
+        mockAskReads([first, second]),
+        mockIssueReads(),
+      ];
+      const { queryClient, unmount } = renderInbox("/?group=none");
+      try {
+        await waitFor(() => expect(rowIds()).toContain("ask-a"));
+        await user.click(shortRow("ask-a"));
+        const view = await screen.findByTestId("inbox-reading-view");
+        await user.click(await within(view).findByLabelText("Your answer"));
+        await user.keyboard("The second one");
+
+        served = rows.filter(({ id }) => id !== "ask-a");
+        await act(async () => {
+          await queryClient.refetchQueries({ queryKey: ["inbox"] });
+        });
+        await afterFrameAndTasks();
+        expect(screen.getByTestId("inbox-reading-view")).toBe(view);
+        await leaveReadingView(user, view, leave);
+        if (left === "another row") expect(shortRow(NEXT)).toHaveFocus();
+        else expect(screen.getByTestId("inbox-list")).toHaveFocus();
+      } finally {
+        unmount();
+        restoreFocus();
+        restoreWidth();
+        for (const mock of mocks) mock.mockRestore();
+      }
+    }
+  );
+}
+
+async function leaveReadingView(user: UserEvent, view: HTMLElement, leave: "Back" | "Escape") {
+  if (leave === "Back") {
+    await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
+  } else {
+    act(() => within(view).getByTestId("inbox-pane-scroller").focus());
+    await user.keyboard("{Escape}");
+  }
+  await waitFor(() => expect(view.isConnected).toBe(false));
+  await afterFrameAndTasks();
+}
+
 test("in Done below the split width, a dismissed thread opened with nothing typed closes its reading view when it goes back into the Inbox, and the page says it left Done", async () => {
   const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const reads = doneThreads();

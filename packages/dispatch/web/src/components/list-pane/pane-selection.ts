@@ -9,12 +9,18 @@ import { takesText } from "../../features/shell/keymap";
 import { focusOnDocument } from "../../features/shell/roving";
 import { holdThroughOwnBack } from "../../features/shell/typing-hold";
 import { useHistoryEntry } from "../../lib/page-address";
-import { focusLost, scrollToNearest } from "../focus-place";
+import { focusLost, focusOwnStop, scrollToNearest } from "../focus-place";
 import type { LandingTarget } from "../SelectionBar";
 import { useKeepStart } from "./keep-start";
 import { keptRowAmong } from "./kept-rows";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
-import { type KeepBegun, type ListRow, type PlacedRow, useSelectionPlace } from "./selection-place";
+import {
+  type KeepBegun,
+  type ListRow,
+  type Neighbours,
+  type PlacedRow,
+  useSelectionPlace,
+} from "./selection-place";
 
 export type SelectMode = "column-default" | "push" | "replace";
 
@@ -85,6 +91,7 @@ export interface PaneSelectionOptions<Row extends ListRow> {
   leftByReader: (id: string) => boolean;
   readerTook: (id: string) => boolean;
   listRef: RefObject<HTMLElement | null>;
+  listScroller: RefObject<HTMLElement | null>;
   onOpenRowLeft: (id: string) => void;
   ownSendLanded: (id: string) => boolean;
   ownSendHeld: (row: Row) => boolean;
@@ -137,6 +144,7 @@ export function usePaneSelection<Row extends ListRow>({
   leftByReader,
   readerTook,
   listRef,
+  listScroller,
   onOpenRowLeft,
   openFoldedBand,
   opensUnlisted,
@@ -174,11 +182,18 @@ export function usePaneSelection<Row extends ListRow>({
     () => (paneSubject.current?.kept === true ? paneSubject.current.row : undefined),
     idOf
   );
-  const { movedSelected, neighbourOfSelected, nextAfterSelected, notePlace, stoodAt } =
-    useSelectionPlace(presented, selectedId, keepBegun, idOf);
+  const {
+    movedSelected,
+    neighbourOfSelected,
+    nextAfterSelected,
+    notePlace,
+    placeOfSelected,
+    stoodAt,
+  } = useSelectionPlace(presented, selectedId, keepBegun, idOf);
   const revealNext = useRef(true);
 
   const leaving = useRef<string | undefined>(undefined);
+  const pageLeft = useRef(false);
   const listAnswered = useRef(false);
 
   const onPage = useRef(true);
@@ -208,6 +223,7 @@ export function usePaneSelection<Row extends ListRow>({
 
   const leaveView = (by: "page" | "reader" = "reader"): void => {
     if (!onPage.current) return;
+    pageLeft.current = by === "page";
     if (!address.overList) {
       select(undefined);
       return;
@@ -661,23 +677,34 @@ export function usePaneSelection<Row extends ListRow>({
     }
   }, [columns, drawUndrawnRow, paneId, rowElement]);
 
-  const lastSelected = useRef<string | undefined>(undefined);
-  useLayoutEffect(() => {
-    const left = lastSelected.current;
-    lastSelected.current = columns ? undefined : openId;
-    if (!pane || columns || left === undefined || selectedId !== undefined) {
-      return;
-    }
-    if (placeKeptAtBack()) return;
-    if (focusTo.current?.acted.has(left) === true) return;
-    if (answerRecorded(left)) return;
-    const row = rowElement(left);
-    if (row === null) {
-      focusUndrawnRow(left);
-      return;
-    }
+  const focusListed = (id: string): boolean => {
+    const row = rowElement(id);
+    if (row === null) return focusUndrawnRow(id);
     row.focus({ preventScroll: true });
     placeInView(row, { block: "center" });
+    return true;
+  };
+  const lastSelected = useRef<
+    { readonly id: string; readonly place: Neighbours | undefined } | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    const last = lastSelected.current;
+    lastSelected.current =
+      columns || openId === undefined ? undefined : { id: openId, place: placeOfSelected() };
+    if (!pane || columns || last === undefined || selectedId !== undefined) {
+      return;
+    }
+    const byPage = pageLeft.current;
+    pageLeft.current = false;
+    if (placeKeptAtBack()) return;
+    if (focusTo.current?.acted.has(last.id) === true) return;
+    if (answerRecorded(last.id)) return;
+    if (focusListed(last.id) || byPage || last.place === undefined || !focusLost()) return;
+    const visible = presented.current;
+    const at = stoodAt(visible, last.place);
+    const standing = visible[at] ?? visible[at - 1];
+    if (standing !== undefined && focusListed(idOf(standing.row))) return;
+    if (listScroller.current !== null) focusOwnStop(listScroller.current);
   });
 
   useEffect(() => () => landedWatch.current?.abort(), []);

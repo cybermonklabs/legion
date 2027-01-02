@@ -27,7 +27,7 @@ export const INBOX_REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) 
 interface PendingLanding {
   readonly id: string;
   readonly target: ReadingViewTarget;
-  scroller?: HTMLElement | undefined;
+  readonly scroller?: HTMLElement | undefined;
 }
 
 type Landing = { readonly focus: HTMLElement } | { readonly press: HTMLElement };
@@ -167,6 +167,9 @@ export function useReadingViewLanding({
 }): (id: string, target?: ReadingViewTarget) => void {
   const pending = useLeavingWatch<PendingLanding>();
   const [, requestLanding] = useState(0);
+  const onPane = (node: EventTarget, { scroller }: PendingLanding): boolean =>
+    node === scroller ||
+    (!columns && node instanceof Element && node.matches(PANE_SCROLLER_SELECTOR));
   useLayoutEffect(() => {
     const want = pending.held();
     const view = viewRef.current;
@@ -183,7 +186,6 @@ export function useReadingViewLanding({
       if (stop === null || active === stop) return;
       const onRow = active !== null && closestMatching(active, ROW_SELECTOR) !== null;
       if (!onRow && !focusLost()) return;
-      want.scroller = stop;
       focusNoScroll(stop);
     };
     const land = (): boolean => {
@@ -193,7 +195,7 @@ export function useReadingViewLanding({
       if (
         active !== null &&
         active !== document.body &&
-        active !== want.scroller &&
+        !onPane(active, want) &&
         closestMatching(active, ROW_SELECTOR) === null
       ) {
         pending.take();
@@ -226,7 +228,7 @@ export function useReadingViewLanding({
           : undefined;
       const want: PendingLanding = { id, target, scroller };
       pending.start(want, (node) => {
-        if (node === want.scroller) return true;
+        if (onPane(node, want)) return true;
         const row = node instanceof Element ? closestMatching(node, ROW_SELECTOR) : null;
         return row !== null && (!columns || row.getAttribute("data-inbox-row") === id);
       });
