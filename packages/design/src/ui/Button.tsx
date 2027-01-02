@@ -248,14 +248,7 @@ export type ButtonProps = PressProps &
     | {
         readonly children: string;
         readonly count?: ButtonCount;
-        readonly variant?: StandardButtonVariant;
-        readonly icon?: IconName;
-        readonly wrap?: boolean;
-      }
-    | {
-        readonly children: string;
-        readonly count?: ButtonCount;
-        readonly variant: "plain";
+        readonly variant?: SharedLook;
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
@@ -282,7 +275,7 @@ export function Button(props: ButtonProps | InlineButtonProps) {
   return (
     <PressButton {...press} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
-      {count === undefined || children === undefined ? (
+      {count === undefined ? (
         children
       ) : (
         <CountWords count={count} label={children} />

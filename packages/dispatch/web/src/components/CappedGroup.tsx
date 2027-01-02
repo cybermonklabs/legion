@@ -73,6 +73,7 @@ export function CappedGroup({
         data-layout-more={list === undefined ? "" : undefined}
         onClick={() => setOpen(!open)}
         title={title}
+        wrap
       >
         {open ? "Show fewer" : `+${hidden}`}
       </Button>

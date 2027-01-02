@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, PaletteScope } from "@legion/design/ui";
+import { Button, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
@@ -451,7 +451,7 @@ function DecisionActs({
   };
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap gap-2">
+      <div className={CONTROL_WRAP}>
         {keep === undefined ? null : (
           <CardButton
             look="secondary"

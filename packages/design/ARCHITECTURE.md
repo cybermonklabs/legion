@@ -118,7 +118,7 @@ This package has no `AGENTS.md`.
   `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
 
 - A button has one size: 14 px words, 36 px high on a phone and 28 px from 768 px.
-  `secondary-small` has 12 px words and a height of its own for the pages that draw it today.
+  Two looks of `Button` have their own: `secondary-small` has 12 px words and a lower height, and `inline` takes the size of the text around it.
 
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.

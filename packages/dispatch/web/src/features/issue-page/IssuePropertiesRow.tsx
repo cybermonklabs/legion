@@ -79,7 +79,6 @@ export function IssuePropertiesRow({
           layout="contents"
           primaryArtifactId={issue.primary_artifact_id}
           reasons={false}
-          size="compact"
         />
       )}
       {}
