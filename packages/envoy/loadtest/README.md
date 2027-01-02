@@ -857,6 +857,7 @@ You give these inputs:
 | The saved mix, its hour, and the multiples that bring it to the rate to prove | `--mix`, `--mix-hour`, `--rate-multiple`, `--session-multiple` |
 | Optional: the minute factors of that hour, from `loadgen mix-fetch -schedule-hours`, and the minute at which the load starts | `--schedule`, `--schedule-start-minute` |
 | Production's database flags as `loadgen production-flags` read them, to which the instance is held before the load, and each difference to admit with its reason (both optional) | `--production-flags`, `--flag-differs` |
+| Optional, with `--production-flags`: each database flag that the run sets on the instance before its clone and its servers start, such as `max_worker_processes=24`. Cloud SQL restarts the instance for some flags. The run reads every flag back before the load and stops at another value. A flag in which the instance then differs from production also needs `--flag-differs` | `--flag` |
 | The rest of `up`'s and `replay-mix`'s flags, as in [step 2 of the ten-times run](#ten-times-run) | `up_flags`, `replay_flags` |
 | This harness's commit | `--harness-commit` |
 | The requirement that no GitHub event of the delivery intake is lost in a failover, as the result is to name it, and the merge that gives it to the build, or `none` | `--intake-requirement`, `--intake-merge` |

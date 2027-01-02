@@ -1922,11 +1922,11 @@ SCRATCH_LOG_WHY="no statement, parameter or row of the copy may be in Cloud SQL'
 SCRATCH_LOG_SAMPLES=(log_min_duration_sample=-1 log_transaction_sample_rate=0)
 mapfile -t SCRATCH_LOG_CREATE < <(printf -- '--flag\n%s\n' "${SCRATCH_LOG_FLAGS[@]}")
 
-# scratch_workers_named: the max_worker_processes that a run or a move names with --flag for its own clone. No other
-# command may name one, since each clone of a copy would have the copy's.
+# scratch_workers_named: the max_worker_processes that a run or a move names with --flag for its own clone, or a
+# failover for its instance. No other command may name one, since each clone of a copy would have the copy's.
 scratch_workers_named() {
   local arg
-  [ "$CMD" = shape ] || [ "$CMD" = derive ] || return 0
+  [ "$CMD" = shape ] || [ "$CMD" = derive ] || [ "$CMD" = failover ] || return 0
   for arg in ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"}; do
     [[ $arg != max_worker_processes=* ]] || printf '%s\n' "${arg#*=}"
   done

@@ -1859,7 +1859,7 @@
 #                  --sql-proxy-image REF:<version>@sha256:DIGEST --sql-proxy-service-account SA --sql-proxy-admin-address IP
 #                  [--make-regional] [--drop-neighbours] [--keep-earlier]
 #                  [--failover-lead 3m] [--failover-wait 15m] [--failover-tail 2m]
-#                  [--production-flags FILE [--flag-differs NAME=REASON]...]
+#                  [--production-flags FILE [--flag NAME=VALUE]... [--flag-differs NAME=REASON]...]
 #                  <up's flags but the database's> <replay-mix's flags>
 #       A failover of the scratch Cloud SQL instance NAME, which holds the finished copy of copy.json,
 #       under the replay of a saved mix; the README's "Failover run" gives the steps. It starts NAME, which
@@ -1878,7 +1878,9 @@
 #       the database dispatch and the system's alone; --drop-neighbours drops the neighbour databases of a
 #       shape first. The layout is --layout split --api-replicas 3 --worker-replicas 2. Given
 #       --production-flags, NAME is held to production's flags before the load, as prepare's instance
-#       is, and the run's output names each admitted difference.
+#       is, and the run's output names each admitted difference. --flag sets a database flag on NAME before
+#       the clone and the servers, which restarts NAME where the flag needs it; the run reads each flag back
+#       before the load and stops at another value.
 #       steps/failover/failover holds the result (failover.md), its record (failover.json), what
 #       the failover's command printed (failover.log), the tool's line of the operation
 #       (operation.txt), both journals, the digests of the people that they name person-N (people.jsonl)
