@@ -143,13 +143,8 @@ func requireOwnDismissalClears(t *testing.T) {
 	apitest.MarkDismissedScaleThreads(t, shape, otherThreads)
 	readOtherDismissals := func() []string {
 		return apitest.DismissedScaleStrings(t, shape, `
-			select concat(login, ':', id, ':', dismissed_at, ':', written_by) from (
-				select login, thread_id as id, dismissed_at, xmin::text as written_by from user_threads
-				where dismissed_at is not null and thread_id <> $1
-				union all
-				select login, comment_id, dismissed_at, xmin::text from user_agent_comment_thread_dismissed
-				where comment_id <> $2
-			) marks order by login, id
+			select concat(login, ':', thread_id, ':', dismissed_at, ':', xmin) from user_threads
+			where dismissed_at is not null and thread_id not in ($1, $2) order by login, thread_id
 		`, ask.ID, root.ID)
 	}
 	otherBefore := readOtherDismissals()

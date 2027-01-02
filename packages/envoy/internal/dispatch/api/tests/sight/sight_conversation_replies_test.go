@@ -462,8 +462,8 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 	}
 	reset := func(owner *conversationOwner) {
 		t.Helper()
-		for _, table := range []string{"user_agent_reply_read", "user_agent_comment_thread_dismissed", "user_agent_read"} {
-			apitest.SeedExec(t, f.Rig.Database, "forget the marks of "+owner.login, `delete from `+table+` where login = $1`, model.CanonicalLogin(owner.login))
+		for _, rows := range []string{"user_agent_reply_read where", "user_threads where agent_session_id is not null and", "user_agent_read where"} {
+			apitest.SeedExec(t, f.Rig.Database, "forget the marks of "+owner.login, `delete from `+rows+` login = $1`, model.CanonicalLogin(owner.login))
 		}
 	}
 	all := []string{hiddenWroteLast, hiddenWroteAlone, hiddenWroteBetween, anotherWroteLast, nobodyWrote}
@@ -588,7 +588,8 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 			conversation := owner.named(t, name)
 			dismissed[name] = base.Add(time.Duration(30+minute) * time.Minute)
 			apitest.SeedExec(t, f.Rig.Database, "a dismissal of a time when "+owner.login+" read every reply",
-				`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ($1, $2, $3)`,
+				`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+				select $1, id, 'comment', direct_session_id, created_at, $3 from comments where id = $2`,
 				model.CanonicalLogin(owner.login), conversation.root, dismissed[name])
 			if len(owner.read(conversation)) > 0 {
 				want = append(want, conversation.root)
@@ -619,7 +620,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 			}
 		}
 		apitest.SeedExec(t, f.Rig.Database, "leave the dismissal of the conversation where "+hiddenWroteAlone+" as the newest",
-			`delete from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2`,
+			`update user_threads set dismissed_at = null where login = $1 and thread_id = $2`,
 			model.CanonicalLogin(owner.login), owner.named(t, hiddenWroteBetween).root)
 		for name, taken := range map[string]bool{anotherWroteLast: true, hiddenWroteAlone: owner.readsHidden, hiddenWroteBetween: false} {
 			after := dismissed[name].Format(time.RFC3339Nano) + "," + uuid.Nil.String()

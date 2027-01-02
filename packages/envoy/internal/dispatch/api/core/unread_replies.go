@@ -54,17 +54,15 @@ func UnreadDirectRepliesCTE(viewer string) string {
 			where login = $2 and ($3::text is null or session_id = $3::text)
 		) cleared on cleared.session_id = marked.session_id
 	),
+	` + inboxsql.ConversationMarks + `
 	` + unread + ` as (
 		select direct_thread.session_id, direct_thread.root_id,
 		       direct_thread.id as reply_id, direct_thread.created_at` + author + `
 		from direct_thread
 		left join direct_marks on direct_marks.session_id = direct_thread.session_id
+		left join conversation_marks on conversation_marks.thread_id = direct_thread.root_id
 		where direct_thread.author->>'kind' = 'session'
-		  and direct_thread.created_at > coalesce(direct_marks.at, '-infinity'::timestamptz)
-		  and not exists (
-			select 1 from user_agent_reply_read
-			where user_agent_reply_read.login = $1 and user_agent_reply_read.reply_id = direct_thread.id
-		  )
+		  and ` + inboxsql.UnreadReply("direct_thread", "direct_marks.at", "conversation_marks.read_through") + `
 	)` + found
 }
 

@@ -256,16 +256,10 @@ func TestARestoreThatWaitsBehindAnotherWriteKeepsANewerDismissal(t *testing.T) {
 			through := testserver.DatabaseNow(t, database.Pool)
 			newer := through.Add(time.Minute)
 			response := pressBehindAnotherWrite(t, seed, aheadAtTheIssue(t, seed), func(held pgx.Tx) {
-				for _, dismissal := range []string{
-					`update user_threads set dismissed_at = $1 where login = 'alice' and thread_id = $2`,
-					`update user_agent_comment_thread_dismissed set dismissed_at = $1 where login = 'alice' and comment_id = $2`,
-				} {
-					thread := seed.First
-					if strings.Contains(dismissal, "agent") {
-						thread = seed.Agent
-					}
-					if _, err := held.Exec(context.Background(), dismissal, newer, thread); err != nil {
-						t.Fatalf("dismiss the thread %s again: %v", thread, err)
+				for _, thread := range []string{seed.First, seed.Agent} {
+					if changed, err := held.Exec(context.Background(), `update user_threads set dismissed_at = $1 where login = 'alice' and thread_id = $2`,
+						newer, thread); err != nil || changed.RowsAffected() != 1 {
+						t.Fatalf("dismiss the thread %s again: %v %v", thread, changed, err)
 					}
 				}
 			}, func() *httptest.ResponseRecorder {

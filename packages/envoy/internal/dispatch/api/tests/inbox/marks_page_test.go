@@ -117,7 +117,8 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		`insert into user_threads (login, thread_id, kind, project_key, read_through, dismissed_at, version) values
 			('alice', '`+laterAsk+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', null, 1), ('alice', '`+ask+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', '2026-01-05T00:00:00.5Z', 4),
 			('bob', '`+ask+`', 'ask', 'MARK', now(), null, 1)`,
-		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('alice', '`+message+`', '2026-01-06T00:00:00Z')`,
+		`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at) values
+			('alice', '`+message+`', 'comment', 'ses-a', '2026-01-05T00:00:00Z', '2026-01-06T00:00:00Z')`,
 		`insert into user_ask_snooze (login, ask_id, snoozed_until) values
 			('alice', '`+laterAsk+`', '2026-01-07T00:00:00Z'), ('alice', '`+ask+`', '2126-01-07T00:00:00Z'), ('bob', '`+ask+`', now())`)
 	issueMarks := []string{

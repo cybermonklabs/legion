@@ -54,12 +54,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		t.Fatalf("write a direct post: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into user_threads (login, thread_id, kind, project_key, read_through) values ($1, $2::uuid, 'message', 'WAIT', now())
-	`, login, post); err != nil {
-		t.Fatalf("write the caller's Inbox row of the post's conversation: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($2::uuid, $1, now())
+		insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at) values ($1, $2::uuid, 'comment', 'ses_lock_waits', now(), now())
 	`, login, post); err != nil {
 		t.Fatalf("write the caller's dismissal of the post's conversation: %v", err)
 	}

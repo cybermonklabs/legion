@@ -12,7 +12,8 @@ var OwnMessageMarkAtStart = `update user_threads set read_through = greatest($3:
 func OwnAgentReplyMarks(viewer string) string {
 	return inboxsql.MyAgentMarks + `
 	roots as (
-		select c.id as root_id from comments c
+		select c.id as root_id, held.read_through from comments c
+		left join user_threads held on held.login = $1 and held.thread_id = c.id and held.agent_session_id is not null
 		where c.id = $4 and ` + inboxsql.MyAgentRootFilter("c") + `
 	), eligible as materialized (
 		select r.root_id, agent.session_id, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts(viewer) + `

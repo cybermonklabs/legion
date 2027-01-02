@@ -71,8 +71,9 @@ func lockInboxAgentRoots(ctx context.Context, tx pgx.Tx, roots []string) error {
 
 var inboxDismissCheckAgentRoots = inboxsql.MyAgentMarks + `
 	roots as (
-		select drawn.root as root_id, drawn.newest
+		select drawn.root as root_id, drawn.newest, held.read_through
 		from unnest($3::uuid[], $4::uuid[]) as drawn(root, newest)
+		left join user_threads held on held.login = $1 and held.thread_id = drawn.root and held.agent_session_id is not null
 	)` + agentVisibilityOf("$6") + `
 	select r.root_id::text` + inboxsql.MyAgentRootsWithFacts(agentVisibility) + `
 	where agent.reply_id = r.newest
