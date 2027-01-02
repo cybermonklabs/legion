@@ -295,6 +295,8 @@
           "^packages/dispatch/web/src/features/issue-page/statement-rules\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/target-naming\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/timeline/Timeline\\.tsx$",
+          "^packages/dispatch/web/src/features/issue-page/timeline/own-documents\\.ts$",
+          "^packages/dispatch/web/src/features/issue-page/tree-focus\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/tree-reply-reach\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/waiting\\.ts$",
           "^packages/dispatch/web/src/features/issue-threads/ThreadsTab\\.tsx$",
