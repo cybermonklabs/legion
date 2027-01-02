@@ -1,0 +1,14 @@
+# nats-catchup-list-over-the-limit: a list of more than 64,000 bytes goes into the log.
+# package: ./internal/catchup/
+# must fail: TestAListAboveTheLimit
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -274,7 +274,7 @@
+ 	next.Topics = slices.DeleteFunc(next.Topics, func(topic string) bool { return stopped[topic] })
+ 	next.TakenOff = slices.DeleteFunc(next.TakenOff, func(v TopicRefusal) bool { return requested[v.Topic] })
+ 	next.Waiting = slices.DeleteFunc(next.Waiting, func(w WaitingTopic) bool { return judged[w.Topic] })
+-	if topicBytes(next.TopicList) > topicListMaxBytes {
++	if topicBytes(next.TopicList) > 2*topicListMaxBytes {
+ 		return ListDecision{Status: "list_too_large"}
+ 	}
+ 	said := make(map[string]bool)

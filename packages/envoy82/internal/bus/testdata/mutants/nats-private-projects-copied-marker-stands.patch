@@ -1,0 +1,13 @@
+# nats-private-projects-copied-marker-stands: a completion marker that only another copy gives counts as readable at the leader.
+# package: ./envoybus/
+# must fail: TestASyncMarksAgainWhereTheLeaderCannotReadTheMarker
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -466,6 +466,7 @@
+ 					continue
+ 				}
+ 				if slices.Contains(listed.FromCopy, PrivateProjectsSyncedKey) {
++					standing.marked = true
+ 					continue
+ 				}
+ 				block, err := p.headerBlock(ctx, listed, entry.Revision())

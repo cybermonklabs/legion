@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch no longer starts at the newest GitHub event when its NATS consumer is gone and it has a
+  recorded position to start from. When the delete that an earlier server had sent for the consumer
+  arrived late, and the server after it had stopped too, the next one skipped the events published
+  in between. Dispatch now records its position as it acknowledges events, keeps it when a server
+  stops, and starts a missing consumer there, so it handles the later events that the stream still
+  holds. It can handle some events again, and in one case all that the stream holds: when a read of
+  the stream ends before the recorded position. When the stream no longer holds the events at that
+  position, Dispatch reads each merge window repository from GitHub again, because it cannot replay
+  them.
+time: 2026-12-28T18:51:00Z
+custom:
+  Issue: INFRA-7369

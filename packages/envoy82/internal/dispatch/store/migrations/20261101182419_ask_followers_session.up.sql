@@ -1,0 +1,5 @@
+-- replaces: 20261101182419_ask_followers_session.up.sql sha256:ac9f6eb860ddc29ade47e07f9318b8d4d0908d1372c873eaa318e4bc099d88f4
+-- replaces: 20261101182419_ask_followers_session.up.sql sha256:a627c56ffb2e108c22485d004348bf379ab5364e03a7341859fb9b0ff1a8ec3b
+-- replaces: 20261101182419_ask_followers_session.up.sql sha256:ba1022d4dcd4bddfdf769f44947c65bc4876234813ecd6c4f2133456144a3cdb
+-- replaces: 20261101182419_ask_followers_session.up.sql sha256:bac55b14f1b98ce570807c46127218d499a0cb4d8c96c65bffcc6f82ef4b4681
+create index ask_followers_session_id on ask_followers (session_id);

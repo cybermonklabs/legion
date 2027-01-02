@@ -1,0 +1,4 @@
+-- replaces: 0119_drop_embeddings_backfill_progress.up.sql sha256:fb8a4a938dfcf25e1a73d9b8c6c148b242b688ec911e690b923cb2b43d1314a4
+-- replaces: 0119_drop_embeddings_backfill_progress.up.sql sha256:baa9dc14ca0b3a5d96beca771b78ccdf1a0208de09f2e60e7b2841b22c92d4d9
+-- replaces: 0119_drop_embeddings_backfill_progress.up.sql sha256:0fd04318044b7f4083d1621fdb6158e9ed4d6470af1294c1212681c9dafee8ac
+drop table embeddings_backfill_progress;

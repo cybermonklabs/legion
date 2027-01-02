@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch config check` reports independent merge-window, broker-reader, endpoint, projected-identity and mixed-App refusals together without treating a refused repository list as an accepted or absent window. It retains read-only and membership refusals when the reader target or disabled NATS makes them unavoidable. A configured reader names a missing or broken token file beside a refused or absent `DISPATCH_AGENT_SECRETS_URL`, and its conflict with an App key beside a refused `DISPATCH_APP_ID`. Where every reader setting that is set is refused, the check names none that only a reader needs. Serving boot keeps its first refusal, and a refused reader, merge-window, broker-address, token-file or API-base setting constructs no broker-backed reader.
+time: 2026-12-29T17:48:00Z
+custom:
+  Issue: INFRA-7368

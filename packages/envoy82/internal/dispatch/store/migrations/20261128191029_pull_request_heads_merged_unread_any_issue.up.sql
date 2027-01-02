@@ -1,0 +1,8 @@
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:278bf008137d87518e6169665555fa14f58ce7ee93210b3064cec5389e031c4c
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:f7434d5fce11b09845898f76de1413d9295524be75a384a21cb6a964d1e7d06b
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:f32e8cb4941c61846e2f60f1d23ffbcd8fa2b691f7cb5f162bb4002c0e52b3c4
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:150d8de698117ade67781809da7d62f06262cfaf480c7eb3bdd2f2557f8ce1e7
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:e9bdb245bd9c76ecec45bd04e84f9a7e6642e97dd7786e8389fd69aa3ac8a661
+drop index pull_request_heads_merged_unread;
+create index pull_request_heads_merged_unread on pull_request_heads (repo, number)
+  where state = 'merged' and checked_at is null;

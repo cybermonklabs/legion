@@ -1,0 +1,15 @@
+# nats-accounts-stops-at-a-malformed-answer: the answers about an account after a malformed one are not looked at.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_gives_another_start_after_a_malformed_answer_about_an_account
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -445,8 +445,7 @@
+ 	for _, raw := range raws {
+ 		a, malformed := decodeAnswer(raw)
+ 		if malformed != nil {
+-			err = cmp.Or(err, malformed)
+-			continue
++			return answers, cmp.Or(err, malformed)
+ 		}
+ 		answers = append(answers, a)
+ 	}

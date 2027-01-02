@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  With the header `Dispatch-Trees: 1`, `GET /api/v1/reference-targets` and
+  `GET /api/v2/reference-targets` give `name_tree` on a member that names an ask, a comment, a
+  message or a check result, as they do on one that names a reasoning node.
+  The `name_tree` of a reference target that is a generated status comment, or a block of one, hides
+  the key and the status of an issue in a project that its reader may not see, as the target's name
+  already does.
+time: 2026-12-31T16:34:00Z
+custom:
+  Issue: INFRA-7366

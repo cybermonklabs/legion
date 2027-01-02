@@ -1,0 +1,15 @@
+# nats-session-path-any-outside-a-restore: a request from any path is taken on a stack that is in no restore.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestWhatRefusesARestoresRequest/offered
+# must fail: TestWhatRefusesARestoresRequest/not-offered
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -85,7 +85,7 @@
+ 		path, err := s.pathNow(ctx, tx, r.Session)
+ 		return verdict{changed: answer(path, made)}, err
+ 	}
+-	if r.restores() && rules.Offer != Restoring {
++	if false && r.restores() && rules.Offer != Restoring {
+ 		return verdict{refused: invalid(`"from": "any" without an "after" is taken only while the stack's setting says that a restore is not finished`)}, nil
+ 	}
+ 	if r.From == FromNone {

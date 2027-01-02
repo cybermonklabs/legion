@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A role message that no longer fits the server's max payload once Envoy copies it no longer holds
+  back the messages behind it. Envoy adds a longer key, the time it kept the message and, on a
+  forward to a holder, the holder epoch, so a message within about 120 bytes of the limit could be
+  kept and never be sent on. The kept lane's walk, a takeover and a hand-over stopped at such a
+  message and tried it again. They now end it at once: a session that sent it gets a dead letter with
+  the reason that it is too large, which on a takeover or a hand-over also says that a session may have
+  received it. Dispatch gets its expiry notice for a kept message, and a kept message with neither
+  counts on `envoy_role_kept_expired_unaccounted_total`. A message that no session sent and that a
+  takeover or a hand-over ends, one from Dispatch included, is told to nobody. Each counts on
+  `envoy_origin_copies_too_large_total{path}`, which used to count only a copy that would fit without
+  its `Envoy-Origin-Subject` header, and still counts only that for `lane` and `relay`. The log line
+  reads `listener ended a message whose copy is too large for the server's max payload`, with the
+  sizes in `error`. A session's relay still gives such a message back and goes on, so a session that
+  takes its role back gets it.
+time: 2026-12-28T09:17:04Z
+custom:
+    Issue: INFRA-7348
