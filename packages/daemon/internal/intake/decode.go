@@ -616,6 +616,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ArtifactID     string          `json:"artifact_id"`
 			Version        int             `json:"version"`
 			Reason         string          `json:"reason"`
+			Ask            string          `json:"ask_id"`
 			Kind           json.RawMessage `json:"kind"`
 			CarriesVersion json.RawMessage `json:"carries_version"`
 		}
@@ -640,8 +641,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			kind = DispatchArtifactChangesRequested
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: kind, Version: artifact.Version, Reason: artifact.Reason,
-			Actor: event.Actor.Actor, Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
-			CarryKnown: carryKnown}, nil
+			Actor: event.Actor.Actor, Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind),
+			CarriesVersion: carries, CarryKnown: carryKnown}, nil
 	case "artifact.version":
 		var artifact struct {
 			ArtifactID string `json:"artifact_id"`

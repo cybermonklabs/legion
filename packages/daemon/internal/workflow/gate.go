@@ -540,6 +540,11 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		e.logOnCommit(ctx, intake.NotAPersonsApprovalLine, fact.NotAPersonsAttrs()...)
 		return intake.Result{}, nil
 	}
+	if fact.Kind == intake.DispatchArtifactApproved {
+		if err := record.RecordApprovalAnswer(ctx, tx, fact.Key, fact.ArtifactID, fact.Version, fact.Mark, fact.Ask); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if err := e.basisArtifact(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}

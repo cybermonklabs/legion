@@ -371,12 +371,15 @@ const (
 	DispatchArtifactDigest DispatchArtifactKind = "digest"
 )
 
+// DispatchArtifact is a review or a version of a Dispatch document. Ask names the approval request that a
+// review answered, where Dispatch names one.
 type DispatchArtifact struct {
 	Key                 string
 	ArtifactID          string
 	Kind                DispatchArtifactKind
 	Version             int
 	Reason              string
+	Ask                 string
 	Mark                record.EventMark
 	RequestWaitsOnAgent bool
 
