@@ -106,6 +106,7 @@ _SEARCH_POOL_CASES = [
     "TestSearchPoolsCountTheItemsWhereTheKeptCountsAreNotComplete",
     "TestSearchPoolsPreparationGrowth",
     "TestSearchPoolsWeighEachIssueAndHoldNoProbeOrLongWord",
+    "TestSearchPhrasesOfTheCopyHoldTheirClassesAndAreFound",
 ]
 
 _SEED_CASES = [
@@ -736,9 +737,11 @@ go_library(
         "scrape_processes.go",
         "search_availability.go",
         "search_extract.go",
+        "search_kinds.go",
         "search_pool_file.go",
         "search_pools.go",
         "search_profile.go",
+        "search_quotes.go",
         "search_record.go",
         "search_recounts.go",
         "search_sampler.go",
@@ -3702,6 +3705,7 @@ go_test(
         "search_kind_test.go",
         "search_pool_file_test.go",
         "search_prepare_test.go",
+        "search_quotes_test.go",
         "search_replacement_test.go",
         "search_replica_test.go",
         "search_words_test.go",

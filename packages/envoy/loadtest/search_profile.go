@@ -61,6 +61,8 @@ type searchProfile struct {
 	Joint       []searchProfileRow         `json:"mix_joint_with_words"`
 	Other       []searchProfileRow         `json:"other_word_classes,omitempty"`
 	Projects    []searchProjectWeight      `json:"one_project_searches_by_project_size"`
+	Quotes      *searchQuotes              `json:"quotes,omitempty"`
+	Repeats     *searchRepeats             `json:"repeats,omitempty"`
 }
 
 type searchProfileInput struct {
@@ -86,6 +88,18 @@ func readSearchProfile(path string) (*searchProfileInput, error) {
 	return &searchProfileInput{Name: filepath.Base(path), SHA256: sha256Hex(b), Profile: p}, nil
 }
 
+func checkClassLimits(limits []float64) error {
+	if len(limits) != searchWordClasses-1 {
+		return fmt.Errorf("four class limits are required")
+	}
+	for i, v := range limits {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v >= 1 || (i > 0 && v <= limits[i-1]) {
+			return fmt.Errorf("invalid class limit %g", v)
+		}
+	}
+	return nil
+}
+
 func (p searchProfile) check() error {
 	for _, rows := range [][]searchProfileRow{p.Mix, p.Words, p.Joint, p.Other} {
 		for _, row := range rows {
@@ -103,16 +117,19 @@ func (p searchProfile) check() error {
 			}
 		}
 	}
-	if p.Version != 2 && p.Version != 3 {
-		return fmt.Errorf("version %d is not 2 or 3", p.Version)
+	if p.Version < 2 || p.Version > 4 {
+		return fmt.Errorf("version %d is not 2, 3 or 4", p.Version)
 	}
-	if len(p.Limits) != 4 {
-		return fmt.Errorf("four class limits are required")
+	if (p.Version == 4) != (p.Quotes != nil) {
+		return fmt.Errorf("version %d has quotes %t, and version 4 alone has them", p.Version, p.Quotes != nil)
 	}
-	for i, v := range p.Limits {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v >= 1 || (i > 0 && v <= p.Limits[i-1]) {
-			return fmt.Errorf("invalid class limit %g", v)
+	if p.Repeats != nil {
+		if err := p.Repeats.check(); err != nil {
+			return err
 		}
+	}
+	if err := checkClassLimits(p.Limits); err != nil {
+		return err
 	}
 	if p.Sample <= 0 || len(p.Mix) == 0 || len(p.Words) == 0 || len(p.Joint) == 0 || len(p.Projects) == 0 {
 		return fmt.Errorf("sample, mix, words_by_form, mix_joint_with_words and project sizes are required")
@@ -129,8 +146,13 @@ func (p searchProfile) check() error {
 		}
 		sum += row.Searches
 	}
-	if sum != p.Sample {
-		return fmt.Errorf("mix holds %d searches, sample is %d", sum, p.Sample)
+	if p.Quotes != nil {
+		if err := p.Quotes.check(); err != nil {
+			return err
+		}
+	}
+	if sum += p.Quotes.searches(); sum != p.Sample {
+		return fmt.Errorf("mix and quotes hold %d searches, sample is %d", sum, p.Sample)
 	}
 	for _, row := range p.Joint {
 		if row.Class == 0 || row.Words == 0 || row.Scope == "" {
@@ -220,4 +242,20 @@ func (p searchProfile) otherWeights(cell searchCell) (weights [5]float64) {
 		}
 	}
 	return weights
+}
+
+func (p searchProfile) scopeSearches(scope string) (quoted, plain float64) {
+	for _, row := range p.Mix {
+		if row.Scope == scope {
+			plain += float64(row.Searches)
+		}
+	}
+	if p.Quotes != nil {
+		for _, row := range p.Quotes.Searches {
+			if row.Scope == scope {
+				quoted += float64(row.Searches)
+			}
+		}
+	}
+	return quoted, plain
 }

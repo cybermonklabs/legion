@@ -713,6 +713,13 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Each capped key pool retains its full issue count, so larger projects keep their weight.
      A generated query past the server's 1,000-character bound stays unsent and is named as unavailable.
      Complete `search_word_projects` totals avoid recounting `search_items` when no project remains listed and any existing `search_items_fill` marker is done.
+     A version 4 profile also holds `quotes`: the searches with words in double quotes or an `OR`, by scope, kinds, number of quoted parts, `OR`, words outside the quotes and their heaviest class, and the quoted parts by words, class of all their words together and class of the phrase.
+     Those searches are not in `mix`; the two counts add up to `sample`.
+     `quotes` has class limits of its own for the quoted parts; the words outside follow the profile's.
+     Each quoted part of two or more words is a run of words of the copy's own items, in the same pair of classes as in production, counted on a sample of `search_items`; a pair of classes that the copy has no phrase for stays unsent and is named.
+     The profile gives neither which parts stand together nor where an `OR` stands, so parts are drawn independently and an `OR` stands between all pieces; the report says so.
+     Optional `repeats` (`within_minutes`, `share`) sends that share of the searches again with the text, scope, kinds and arm of a search of those minutes before.
+     *summary.json* (`search.times`) and *REPORT.md* give the p50, p95 and p99 of the answered searches by kind (an issue key alone, one word, several words, quotes or `OR`) and arm (keywords only, by meaning).
      Preparation records elapsed time, retained pool payload and whether counts came from kept tables or a bounded vector count.
      Pool payload is not process peak memory, and synthetic all-issue scaling bounds are not forecasts for a production-shaped copy.
 

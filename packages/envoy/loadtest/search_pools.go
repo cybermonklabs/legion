@@ -32,6 +32,9 @@ type searchProjectPool struct {
 
 type searchPools struct {
 	Terms        [searchWordClasses][]string
+	QuotedTerms  [searchWordClasses][]string
+	Phrases      []searchPhrase
+	PhraseItems  int64
 	Projects     []searchProjectPool
 	Items        int64
 	Source       string
@@ -91,12 +94,20 @@ func loadSearchPools(ctx context.Context, conn *pgx.Conn, profile searchProfile,
 		return nil, err
 	}
 	begin("pick words of each class")
-	if err := p.pickTerms(ctx, tx, profile); err != nil {
+	if err := p.pickTerms(ctx, tx, profile.Limits, &p.Terms); err != nil {
 		return nil, err
 	}
 	for i := range p.Projects {
 		begin(fmt.Sprintf("pick issue keys of project %d of %d", i+1, len(p.Projects)))
 		if err := p.pickKeys(ctx, tx, profile, &p.Projects[i]); err != nil {
+			return nil, err
+		}
+	}
+	if profile.Quotes != nil {
+		if err := p.pickTerms(ctx, tx, profile.Quotes.Limits, &p.QuotedTerms); err != nil {
+			return nil, err
+		}
+		if err := p.pickPhrases(ctx, tx, profile, begin); err != nil {
 			return nil, err
 		}
 	}
@@ -145,21 +156,21 @@ func (p *searchPools) countProjects(ctx context.Context, tx pgx.Tx, query string
 	return nil
 }
 
-func (p *searchPools) pickTerms(ctx context.Context, tx pgx.Tx, profile searchProfile) error {
+func (p *searchPools) pickTerms(ctx context.Context, tx pgx.Tx, limits []float64, terms *[searchWordClasses][]string) error {
 	rows, err := tx.Query(ctx, `with classed as (
 		select word, width_bucket(items::float8 / $1::float8, $2::float8[]) + 1 as class from loadtest_search_words
 		where word ~ '^[a-z]+$' and tsvector_to_array(to_tsvector('pg_catalog.english', word)) = array[word]
 	), ranked as (
 		select word, class, row_number() over (partition by class order by md5(word), word) as at from classed
 	)
-	select word, class from ranked where at <= $3 order by class, at`, p.Items, profile.Limits, searchPoolLimit)
+	select word, class from ranked where at <= $3 order by class, at`, p.Items, limits, searchPoolLimit)
 	if err != nil {
 		return err
 	}
 	var word string
 	var class int
 	_, err = pgx.ForEachRow(rows, []any{&word, &class}, func() error {
-		p.Terms[class-1] = append(p.Terms[class-1], word)
+		terms[class-1] = append(terms[class-1], word)
 		p.Bytes += int64(16 + len(word))
 		return nil
 	})
@@ -224,7 +235,10 @@ func (p *searchPools) key(r *rand.Rand, lightest, heaviest int) *searchKey {
 }
 
 func (p *searchPools) word(r *rand.Rand, class int, used []string) string {
-	words := p.Terms[class-1]
+	return unusedWord(r, p.Terms[class-1], used)
+}
+
+func unusedWord(r *rand.Rand, words, used []string) string {
 	if len(words) == 0 {
 		return ""
 	}

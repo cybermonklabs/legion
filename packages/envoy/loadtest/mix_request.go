@@ -543,9 +543,16 @@ func (d *mixDrawer) searchQuery(r *rand.Rand, e *mixEntry) string {
 			scope = "one"
 		}
 		if shape != "none" {
-			drawn := (&searchSampler{input: s.opt.searchProfile, pools: s.pools.search, replaceMissing: s.opt.searchReplaceMissing}).draw(r, scope)
-			d.search = &drawn
-			return drawn.query(shape == "keyword")
+			repeats, arm := s.opt.searchProfile.Profile.Repeats, shape
+			drawn := s.searches.repeat(r, repeats, scope, arm)
+			if drawn == nil {
+				fresh := (&searchSampler{input: s.opt.searchProfile, pools: s.pools.search, replaceMissing: s.opt.searchReplaceMissing}).draw(r, scope)
+				fresh.KeywordsOnly = shape == "keyword"
+				s.searches.keep(repeats, fresh, arm)
+				drawn = &fresh
+			}
+			d.search = drawn
+			return drawn.query(drawn.KeywordsOnly)
 		}
 	}
 	out := "q=" + url.QueryEscape(q)

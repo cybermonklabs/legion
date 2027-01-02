@@ -20,6 +20,10 @@ type searchDraw struct {
 	Text         string
 	Project      string
 	Key          string
+	Quotes       *searchQuoteRow
+	Phrases      []searchPhrase
+	Repeat       bool
+	KeywordsOnly bool
 }
 
 type searchSampler struct {
@@ -31,6 +35,11 @@ type searchSampler struct {
 func (s *searchSampler) draw(r *rand.Rand, scope string) searchDraw {
 	p := s.input.Profile
 	out := searchDraw{searchCell: searchCell{Scope: scope}}
+	if p.Quotes != nil {
+		if quoted, plain := p.scopeSearches(scope); pickSearchWeight(r, []float64{quoted, plain}) == 0 {
+			return s.drawQuotes(r, scope)
+		}
+	}
 	var forms [8]float64
 	for _, row := range p.Mix {
 		if row.Scope != scope {
@@ -84,25 +93,8 @@ func (s *searchSampler) fill(r *rand.Rand, out searchDraw, cellSearches float64)
 	if s.pools == nil {
 		return out
 	}
-	if out.Scope == "one" {
-		sizes := s.input.Profile.Projects
-		weights := make([]float64, 0, 16)
-		for _, row := range sizes {
-			weights = append(weights, row.Share)
-		}
-		size := sizes[pickSearchWeight(r, weights)]
-		out.ProjectSize = string(size.Size)
-		choices := s.pools.projectMatch(size)
-		if len(choices) == 0 && s.replaceMissing {
-			choices = s.pools.nearestProject(size)
-			out.Replaced = "the copy holds no project of this size group"
-		}
-		if len(choices) == 0 {
-			out.Missing = "the copy holds no project of this size group"
-			return out
-		}
-		project := s.pools.Projects[choices[r.IntN(len(choices))]]
-		out.Project, out.ProjectShare = project.Key, s.pools.itemShare(project)
+	if !s.drawProject(r, &out) {
+		return out
 	}
 	actual := s.materialize(r, out, out.Class, cellSearches)
 	reason := actual.Missing
@@ -118,6 +110,30 @@ func (s *searchSampler) fill(r *rand.Rand, out searchDraw, cellSearches float64)
 		}
 	}
 	return actual
+}
+
+func (s *searchSampler) drawProject(r *rand.Rand, out *searchDraw) bool {
+	if out.Scope == "one" {
+		sizes := s.input.Profile.Projects
+		weights := make([]float64, 0, 16)
+		for _, row := range sizes {
+			weights = append(weights, row.Share)
+		}
+		size := sizes[pickSearchWeight(r, weights)]
+		out.ProjectSize = string(size.Size)
+		choices := s.pools.projectMatch(size)
+		if len(choices) == 0 && s.replaceMissing {
+			choices = s.pools.nearestProject(size)
+			out.Replaced = "the copy holds no project of this size group"
+		}
+		if len(choices) == 0 {
+			out.Missing = "the copy holds no project of this size group"
+			return false
+		}
+		project := s.pools.Projects[choices[r.IntN(len(choices))]]
+		out.Project, out.ProjectShare = project.Key, s.pools.itemShare(project)
+	}
+	return true
 }
 
 func (s *searchSampler) materialize(r *rand.Rand, out searchDraw, class int, cellSearches float64) searchDraw {
@@ -199,10 +215,14 @@ func (s *searchSampler) materialize(r *rand.Rand, out searchDraw, class int, cel
 		text.WriteString(word)
 	}
 	out.Text = text.String()
-	if len(out.Text) > contracts.SearchQueryMax {
-		out.Missing = fmt.Sprintf("the drawn text is longer than the server's %d characters", contracts.SearchQueryMax)
-	}
+	out.boundText()
 	return out
+}
+
+func (d *searchDraw) boundText() {
+	if len(d.Text) > contracts.SearchQueryMax {
+		d.Missing = fmt.Sprintf("the drawn text is longer than the server's %d characters", contracts.SearchQueryMax)
+	}
 }
 
 func (s *searchSampler) otherWord(r *rand.Rand, wanted, heaviest int, used []string) (word string, replaced bool) {
