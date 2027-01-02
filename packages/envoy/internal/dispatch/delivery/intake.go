@@ -9,8 +9,7 @@
 // the reconcile replays it (eventApply.push).
 //
 // An access grant, as a push does, records the architecture sources it reaches with the claim of
-// its delivery. A failed grant mark retries within the delivery bound. An authority end that could
-// not commit keeps retrying because no later repair ends the authority it names.
+// its delivery. Failed access writes are saved and retried outside the live intake's delivery slots.
 package delivery
 
 import (
@@ -45,18 +44,21 @@ import (
 const IntakeCaller = "webhook_intake"
 
 type Intake struct {
-	pool        *store.Pool
-	github      *githubapp.Client
-	events      *events.Broker
-	windowRepos []string
-	windowCI    CIRecords
-	cancels     []cancel.Entry
-	pushes      ArchitectureImports
-	attributor  *Attributor
-	records     heldRecordWatch
-	openHeads   openHeadMarks
-	projections *ProjectionTimer
-	outcomes    *EventOutcomes
+	pool             *store.Pool
+	github           *githubapp.Client
+	events           *events.Broker
+	windowRepos      []string
+	windowCI         CIRecords
+	cancels          []cancel.Entry
+	pushes           ArchitectureImports
+	attributor       *Attributor
+	records          heldRecordWatch
+	openHeads        openHeadMarks
+	projections      *ProjectionTimer
+	outcomes         *EventOutcomes
+	authoritySaved   chan struct{}
+	authorityWake    <-chan struct{}
+	authorityRetries sync.WaitGroup
 	heldDurable
 }
 
@@ -67,7 +69,7 @@ func (in *Intake) readTime() time.Time {
 	return in.clock.Now()
 }
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Intake {
-	in := &Intake{pool: pool, github: github, events: broker, attributor: attributor}
+	in := &Intake{pool: pool, github: github, events: broker, attributor: attributor, authoritySaved: make(chan struct{}, 1)}
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		if tuning.repository != "" {
 			tokens := strings.SplitN(msg.Subject, ".", 5)
@@ -181,18 +183,18 @@ const pushSourceTimeout = 5 * time.Second
 // intakeHoldRenew that the durable still delivers to it, and stops delivering the moment its hold
 // is lost.
 //
-// While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
-// take-over starts and which stops with the hold or with ctx, and the marking each take-over starts
-// (openHeadMarks); Run returns once both have stopped, so the caller's stop closes neither the
-// client nor the pool under them.
+// The CI record watch, open-head marking and saved access retries run under the bound intake's
+// hold. Run waits for all three before the caller can close their database pool or client.
 func (in *Intake) Run(ctx context.Context) {
 	in.bound = func() {
 		in.openHeads.start(ctx, in.hold)
 		in.records.start(ctx, in.hold)
+		in.startAuthorityRetries(ctx)
 	}
 	in.run(ctx)
 	in.openHeads.running.Wait()
 	in.records.running.Wait()
+	in.authorityRetries.Wait()
 }
 
 // routeWithinHold routes envelope under ctx, which ends at the message's deadline. handling is the
@@ -339,6 +341,8 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		switch end {
 		case deliverHandBack:
 			d.handBackOwn(msg, in.tuning.headWriteRedeliverAfter)
+		case deliverHandBackNow:
+			d.handBackOwn(msg, 0)
 		case deliverGiveUp:
 			d.acknowledge(msg, eventline.AckGiveUp)
 		default:
@@ -384,6 +388,7 @@ type deliverEnd int
 const (
 	deliverAcknowledge deliverEnd = iota
 	deliverHandBack
+	deliverHandBackNow
 	deliverGiveUp
 )
 

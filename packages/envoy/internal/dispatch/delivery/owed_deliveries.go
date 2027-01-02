@@ -62,9 +62,9 @@ func (r *Reconcile) expireOwedDeliveries(ctx context.Context, cutoff time.Time) 
 	expired, err := duty.CollectFenced(ctx, r.pool, pgx.RowToStructByPos[expiredDelivery], `
 		delete from delivery_owed_envelopes where delivery_guid in (
 			select delivery_guid from delivery_owed_envelopes
-			where owed_since < $1 and (not $3 or kind = 'pr')
+			where owed_since < $1 and (not $3 or kind = 'pr') and not (kind = any($4))
 			order by owed_since, delivery_guid limit $2
-		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch, r.pullReplayOnly())
+		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch, r.pullReplayOnly(), authorityRetryKinds)
 	for _, delivery := range expired {
 		part := cmp.Or(keptKinds[delivery.Kind].part, partEnvelope)
 		r.logger().Error(eventTooOldLine, "delivery_guid", delivery.GUID, "subject", delivery.Subject, "part", part,
