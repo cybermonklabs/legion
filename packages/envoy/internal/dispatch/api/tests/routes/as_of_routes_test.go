@@ -138,12 +138,13 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "TEST")
 	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "TEST", "title": "The issue of the daemon's probes"}, "alice").Key
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
-		if route.Caller.Kind != core.CallerNoticeDaemonForTest && route.Caller.Kind != core.CallerIssuePlanForTest {
-			return testserver.AsOfProbe(route, query, reader)
-		}
 		body := testserver.RouteProbeBodyValue(route)
-		if route.Caller.Kind == core.CallerIssuePlanForTest {
+		switch route.Caller.Kind {
+		case core.CallerNoticeDaemonForTest:
+		case core.CallerIssuePlanForTest, core.CallerLegionDaemonForTest, core.CallerReportDaemonForTest:
 			body = json.RawMessage(testserver.RouteProbeBodyAs(route, "legion-daemon:TEST"))
+		default:
+			return testserver.AsOfProbe(route, query, reader)
 		}
 		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, body)
 		request.URL.RawQuery = query

@@ -109,6 +109,7 @@ func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
 func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 	t.Parallel()
 	daemon := apitest.DaemonSessionOf("LEG")
+	unstorable := map[string]apicode.Code{"/api/v1": apicode.NULCharacter, "/api/v2": apicode.InvalidInput}
 	for _, version := range apitest.CommitSetVersions {
 		t.Run(version, func(t *testing.T) {
 			handler := testserver.NewTestHandler(t)
@@ -135,7 +136,7 @@ func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 				{"a fix_check of a record held as a retro", apitest.CommitSetPath(version, issue, retro),
 					map[string]any{"actor": daemon, "fix_check": "k-ci"}, apicode.StepInput},
 				{"a fix_check holding U+0000", apitest.CommitSetPath(version, issue, uuid.NewString()),
-					apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"fix_check": "k\x00ci"}), apicode.NULCharacter},
+					apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"fix_check": "k\x00ci"}), unstorable[version]},
 				{"an undeclared query key", apitest.CommitSetPath(version, issue, retro) + "?zz_undeclared=1",
 					map[string]any{"actor": daemon, "start_commit": apitest.HeadX}, apicode.QueryKeyUnknown},
 				{"an issue that does not exist", apitest.CommitSetPath(version, "LEG-99999", uuid.NewString()),

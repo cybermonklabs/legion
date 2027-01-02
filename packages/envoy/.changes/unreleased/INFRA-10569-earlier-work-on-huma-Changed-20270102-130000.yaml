@@ -5,9 +5,9 @@ body: |-
   `experiment` and `rating`, `workflow/import` and `workflow/import/continuation`, and
   `POST workflow/prepared-pull-check`, each under `/api/v2/issues/{key}`. Such a body is now 400
   `INVALID_INPUT`, where it was 400 `INVALID_JSON`. A member that the body gives twice, and a text that
-  holds U+0000 or a byte that is not UTF-8, are refused the same way. A member counts only under the name
-  that the API document gives, in the same letter case. No answer to a request that the daemon or the
-  `dispatch` command sends changes, and the addresses under `/api/v1` answer as before.
+  holds U+0000, are refused the same way. A member counts only under the name that the API document
+  gives, in the same letter case. No answer to a request that the daemon or the `dispatch` command sends
+  changes, and the addresses under `/api/v1` answer as before.
 time: 2027-01-02T13:00:00Z
 custom:
   Issue: INFRA-10569
