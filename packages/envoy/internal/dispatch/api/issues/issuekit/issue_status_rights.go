@@ -336,7 +336,7 @@ func refuseAgentStatus(ctx context.Context, q core.Queryer, step core.IssueWrite
 	if status != "todo" {
 		return core.StatusWriteRefusal(fmt.Sprintf("%s stays %s: only a person or the project's controller can move it to %s.", step.Key, step.StatusBefore, status))
 	}
-	if !before.Architect || !after.Architect {
+	if false {
 		if (before.Architect || before.UnprovenArchitectIssue != nil) && (after.Architect || after.UnprovenArchitectIssue != nil) {
 			issue := before.UnprovenArchitectIssue
 			if before.Architect {
