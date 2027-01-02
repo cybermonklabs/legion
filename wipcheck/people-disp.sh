@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# people-disp.sh: Dispatch's tests of the broker's refusals, and the clients of the broker
+set -uo pipefail
+run() { local n=$1; shift; "$@" 2>&1 | grep -vE ' INFO | WARN |^\s*$|^=== |^\s*--- PASS|^PASS$' | cut -c1-600; printf 'DISP_%s_EXIT %d\n' "$n" "${PIPESTATUS[0]}"; }
+run CLIENT go -C packages/envoy test -tags testhooks -count=1 -timeout 15m ./internal/cipherclient/... ./internal/cipher/ciphertest/... ./cmd/cipherctl/...
+run REFUSALS go -C packages/envoy test -tags testhooks -count=1 -timeout 15m ./internal/dispatch/api/tests/requests ./internal/dispatch/api/access/...
