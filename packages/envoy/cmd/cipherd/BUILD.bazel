@@ -211,6 +211,7 @@ _CONNECTION_CUT_LIVE_TESTS = [
     "TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds",
     "TestASignInThatWasJudgedBeforeTheEndIsCut",
     "TestNothingFromAfterTheEndReachesASessionOnAServerThatIsCutOff",
+    "TestAServiceWhoseEntryIsTakenOutIsKeptOutAndItsConnectionsEnd",
 ]
 
 _ENDED_RIGHTS_LIVE_TESTS = [

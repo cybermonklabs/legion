@@ -378,14 +378,19 @@ func (s *cutStand) withoutTheCut() {
 	s.env = slices.DeleteFunc(s.env, func(setting string) bool {
 		return strings.HasPrefix(setting, "BROKER_NATS_SERVER_NAMES=") || strings.HasPrefix(setting, natscred.ServiceTokenFileEnvVar+"=")
 	})
+	s.takeOut("connection-cut")
+	s.uncut = true
+}
+
+// takeOut leaves the entries of kind out of BROKER_NATS_SERVICES, for the copies that start from now on.
+func (s *cutStand) takeOut(kind string) {
 	for i, setting := range s.env {
 		if entries, ok := strings.CutPrefix(setting, "BROKER_NATS_SERVICES="); ok {
 			s.env[i] = "BROKER_NATS_SERVICES=" + strings.Join(slices.DeleteFunc(strings.Fields(entries), func(entry string) bool {
-				return strings.HasPrefix(entry, "connection-cut/")
+				return strings.HasPrefix(entry, kind+"/")
 			}), " ")
 		}
 	}
-	s.uncut = true
 }
 
 // startCutting starts the copies and waits until each signs in at each server to cut connections, or, at a
@@ -661,8 +666,13 @@ func (s *cutStand) endMeanwhile(t *testing.T, body map[string]any) <-chan endAns
 
 func (s *pathStand) podToken(t *testing.T, pod string) string {
 	t.Helper()
+	return s.podTokenFor(t, pod, 10*time.Minute)
+}
+
+func (s *pathStand) podTokenFor(t *testing.T, pod string, left time.Duration) string {
+	t.Helper()
 	claims := s.cluster.Claims(cutReader, pathHubAudience)
-	claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(10*time.Minute).Unix()
+	claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(left).Unix()
 	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
 	return s.cluster.Mint(t, s.key, claims)
 }

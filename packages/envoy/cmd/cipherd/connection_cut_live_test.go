@@ -158,6 +158,23 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 	})
 }
 
+func TestAServiceWhoseEntryIsTakenOutIsKeptOutAndItsConnectionsEnd(t *testing.T) {
+	t.Parallel()
+	s := newCutStand(t)
+	const login = 30 * time.Second
+	url, ended := s.hubs[0].URL(), uuid.NewString()
+	signedIn := time.Now()
+	left := requireServiceIn(t, url, s.podTokenFor(t, uuid.NewString(), login), "the service whose login ends soon")
+	cut := requireServiceIn(t, url, s.podToken(t, ended), "the service whose pod is ended")
+	s.takeOut("jsread")
+	s.startCutting(t, []string{offersNative}, []string{offersNative})
+	s.requireServiceOut(t, s.podToken(t, uuid.NewString()), "the service with a new token")
+	endedAt := time.Now()
+	s.end(t, map[string]any{"pod_uid": ended})
+	requireCutInTime(t, cut, endedAt, "the service whose pod is ended")
+	testwait.WithinPolling(t, time.Until(signedIn.Add(login+5*time.Second)), 50*time.Millisecond, "the connection of the service to end with its login", left.IsClosed)
+}
+
 func (s *cutStand) newerMachineToken(t *testing.T, name string, ended time.Time) string {
 	t.Helper()
 	issued := ended.Truncate(time.Second).Add(time.Second)
