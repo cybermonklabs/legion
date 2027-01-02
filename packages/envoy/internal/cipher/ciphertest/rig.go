@@ -210,6 +210,9 @@ type providerConfig struct {
 	jobAccounts    string
 	googlePanes    bool
 	roleFront      identity.RoleFront
+	// exchangeFromRoles holds delegation and LegionOwner to the exchange family's rule
+	// (oauth.ExchangeConfig.ExchangeFromRoles) on a provider whose registry still reads the lists.
+	exchangeFromRoles bool
 
 	dispatchReadLimit time.Duration
 }
@@ -219,6 +222,13 @@ type providerConfig struct {
 // registration read the role front's headers the API puts on the request, and no exchange entry.
 func WithRoleFront(front identity.RoleFront) ProviderOption {
 	return func(c *providerConfig) { c.roleFront = front }
+}
+
+// WithExchangeFromRoles holds the provider's delegation and LegionOwner to the rule of a broker
+// whose role front decides the exchange family (oauth.ExchangeConfig.ExchangeFromRoles), whatever
+// its registry reads.
+func WithExchangeFromRoles() ProviderOption {
+	return func(c *providerConfig) { c.exchangeFromRoles = true }
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -797,6 +807,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		KeysWaitArm: config.keysWaitArm,
 
 		DispatchReadLimit: config.dispatchReadLimit,
+		ExchangeFromRoles: config.exchangeFromRoles || config.roleFront.Decides(identity.RoleExchange),
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},

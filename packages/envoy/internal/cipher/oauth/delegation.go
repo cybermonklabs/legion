@@ -114,14 +114,15 @@ func (h *accessTokenExchangeHandler) PopulateTokenEndpointResponse(ctx context.C
 
 type registeredSessionHandler struct {
 	*rfc8693.ActorTokenValidationHandler
-	registry *identity.Registry
-	store    *oauthstore.Store
+	registry          *identity.Registry
+	store             *oauthstore.Store
+	exchangeFromRoles bool
 
 	introspectorsOf func(principal string) []string
 }
 
 func (c ExchangeConfig) registeredSessionTypeFactory(_ oauth2.Configurator, storage, _ any) any {
-	return &registeredSessionHandler{ActorTokenValidationHandler: &rfc8693.ActorTokenValidationHandler{}, registry: c.Registry, store: storage.(*oauthstore.Store), introspectorsOf: c.introspectorsOf}
+	return &registeredSessionHandler{ActorTokenValidationHandler: &rfc8693.ActorTokenValidationHandler{}, registry: c.Registry, store: storage.(*oauthstore.Store), introspectorsOf: c.introspectorsOf, exchangeFromRoles: c.ExchangeFromRoles}
 }
 
 func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Context, request oauth2.AccessRequester) error {
@@ -162,6 +163,9 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	_, projects, _ := h.registry.Policy().MappedProjects(principal)
 	if len(projects) != 1 || projects[0] != entry.Project || subject.Job.Listed() && subject.Job.Scope() != exchange.ProjectScopeNamed {
 		return delegationRefusal(oauthwire.DelegationSubjectProjectMismatch, "The verified subject account's current project differs from the daemon's project.")
+	}
+	if h.exchangeFromRoles && subject.Person != token.claims.Person {
+		return delegationRefusal(oauthwire.DelegationSubjectProjectMismatch, "The verified subject account's current entry acts for another person than the daemon's token, which acts for the owner Dispatch names of the daemon's project.")
 	}
 	if _, err := subject.Session.Resolve(name, principal); err != nil {
 		return delegationRefusal(oauthwire.DelegationSubjectSessionMismatch, fmt.Sprintf("The subject session was refused: %s.", err))
@@ -303,6 +307,21 @@ func legionOwner(registry *identity.Registry, daemon string) string {
 		return ""
 	}
 	return "legion-" + legionclaim.ProjectToken(entry.Project)
+}
+
+// legionOwnerOf is legionOwner of daemon for a session over projects, and "" under a role front
+// that decides the exchange family (ExchangeConfig.ExchangeFromRoles) where the daemon's entry is
+// of another project than the session's one project, so that entry never names another project's
+// daemon as the session's owner.
+func legionOwnerOf(config ExchangeConfig, daemon string, projects []string) string {
+	owner := legionOwner(config.Registry, daemon)
+	if !config.ExchangeFromRoles || owner == "" {
+		return owner
+	}
+	if entry, _ := legionDaemonEntry(config.Registry, daemon); !slices.Equal(projects, []string{entry.Project}) {
+		return ""
+	}
+	return owner
 }
 
 func (p *Provider) delegationActor(ctx context.Context, token string) (oauth2.AccessRequester, error) {
