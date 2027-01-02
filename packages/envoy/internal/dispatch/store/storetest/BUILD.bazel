@@ -193,9 +193,3 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
-
-# keep
-exports_files(
-    ["outside_turn.txt"],
-    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
-)

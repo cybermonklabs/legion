@@ -482,7 +482,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The pull-request text reader and Dispatch's text and SQL readers compose their existing matching boundaries from that leaf without importing contracts normalization.
 
 - Dispatch's Go and web code writes no issue-key pattern and no UTF-16 arithmetic of its own, so a key or an offset means the same on every surface.
-  The shared forms are `internal/contracts/keyshape`, `internal/dispatch/text` and `@legion/contracts`, and `internal/textcheck` refuses a copy outside them in each written form that its test lists.
+  The shared forms are `internal/contracts/keyshape`, `internal/dispatch/text` and `@legion/contracts`.
 
 - `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
@@ -1353,14 +1353,13 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
   A kind that a migration writes in SQL is outside these declarations.
-  The links that triggers and the copy job bring from the tables of the priorities and the workflow records are declared all the same: `TestEachLinkOfTheWorkRecordsIsADeclaredLink` (`checks/graph-kinds`) reads their names from `prioritystore` and `workflowstore`.
+  The links that triggers and the copy job bring from the tables of the priorities and the workflow records are declared all the same: `TestEachLinkOfTheWorkRecordsIsADeclaredLink` (`checks/graph-kinds`) names the constant of each one in `prioritystore` and `workflowstore`.
   Code of another package can name a declaration but cannot make one: a Go string is no `LinkKind` and no `NodeType`, and a write that asserts a link of an empty kind, or a node of an empty type, is refused.
   A withdrawal states nothing, so its kind is not checked.
   `DeclaredLink` and `DeclaredType` find the declaration of a text that a request or a row holds, and give every other text the empty value.
   Another package gives a write text that no declaration names in two cases alone.
   `WithdrawnLink` names a stored link that the write withdraws, because a newer build can have stored a link whose kind this build does not declare.
   `SchemaLink` names a link of a field of the installed block schema, because the store can hold a newer block schema than the build that serves it, and a save of a document that uses such a field must pass.
-  `TestEachCallerThatNamesAnUndeclaredKindIsListed` (`checks/graph-kinds`) lists each call of these two, with its function and the source of its text, and each place in `graphstore` that makes a kind or a type outside `kinds.go`.
   Where `graphstore` reads a stored node, it takes the node's type from the row with no lookup, and a write gives the row that type again, so that a newer build's type stays.
   The attribute of a tuple that states a value stays text.
 

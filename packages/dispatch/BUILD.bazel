@@ -109,10 +109,7 @@ filegroup(
         ["web/src/**"],
         exclude = _GENERATED,
     ),
-    visibility = [
-        "//packages/envoy/internal/textcheck:__pkg__",
-        "//scripts:__pkg__",
-    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
