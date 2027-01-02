@@ -961,7 +961,7 @@ for (const paused of [false, true]) {
     const reply = `/api/v1/references/questions?id=${document}&kind=artifact`;
     await waitFor(() => {
       const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
-      expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+      expect(paths).toEqual([[reply, "/api/v2/comments/margin"]]);
     });
   });
 }

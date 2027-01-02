@@ -363,7 +363,6 @@ async function readIssueMarginComments(
       api.listCommentThreads(
         key,
         { artifact, before: cursor, limit: MAX_THREAD_PAGE_LIMIT },
-        undefined,
         signal
       )
     );
@@ -432,8 +431,12 @@ export function useMarginItems(
     enabled: readsComments,
     queryKey: commentsQueryKey,
     queryFn: (context) => {
-      if (owner?.kind === "document") return api.listArtifactComments(owner.artifactId);
-      if (readsOutlineComments && issueKey !== undefined) return api.listComments(issueKey);
+      if (owner?.kind === "document") {
+        return api.listArtifactComments(owner.artifactId, context.signal);
+      }
+      if (readsOutlineComments && issueKey !== undefined) {
+        return api.listComments(issueKey, undefined, context.signal);
+      }
       if (issueKey !== undefined && artifactId !== undefined) {
         return readIssueMarginComments(issueKey, artifactId, context.signal);
       }

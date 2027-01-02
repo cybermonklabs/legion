@@ -134,11 +134,11 @@ async function withTree(
     http.get("/api/v1/issues/:key/asks", () =>
       Response.json(store.asks ?? sampleAsks(store.nodes))
     ),
-    http.get("/api/v1/comments/:id", ({ params }) => {
+    http.get("/api/v2/comments/:id", ({ params }) => {
       const comment = store.comments?.[String(params.id)];
       return comment === undefined
         ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
-        : Response.json({ comment, replaced_session: null, replies: [] });
+        : Response.json({ ...comment, replies: [] });
     }),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
     http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),

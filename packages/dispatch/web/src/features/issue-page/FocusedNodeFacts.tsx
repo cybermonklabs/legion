@@ -294,7 +294,7 @@ function ItemControls({
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const comments = useQuery({
     enabled: item.kind === "comment",
-    queryFn: () => api.listComments(issueKey),
+    queryFn: ({ signal }) => api.listComments(issueKey, undefined, signal),
     queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });

@@ -7,6 +7,7 @@ import type {
 import type {
   AgentCommentRow,
   Comment,
+  CommentRead,
   CommentWithTrees,
   MessageRead,
   MessageWithTrees,
@@ -158,4 +159,14 @@ export function agentRow(read: AgentConversationRead): AgentCommentRow {
     ...(root.send_request_key === undefined ? {} : { send_request_key: root.send_request_key }),
     unread: read.unread ?? false,
   };
+}
+
+export const commentAnswer = ({ comment, replies }: CommentRead) => ({ ...comment, replies });
+
+export function commentThreadsAnswer({ remaining, threads }: CommentThreadPage) {
+  const items = (threads ?? []).map(({ last_activity_at, ...thread }) => ({
+    ...commentAnswer(thread),
+    last_activity_at,
+  }));
+  return { items, limit: items.length, offset: 0, total: items.length + remaining };
 }

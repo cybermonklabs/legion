@@ -647,7 +647,7 @@ test("a handoff's address opens it from the list, or from its own record when th
   const own = handoff("handoff-own", "2026-11-26T11:00:00Z");
   const other = handoff("handoff-other", "2026-11-26T10:00:00Z", "CORE-2");
   const absent = () => HttpResponse.json({ error: "not found" }, { status: 404 });
-  answerRequests(http.get("/api/v1/asks/:id", absent), http.get("/api/v1/comments/:id", absent));
+  answerRequests(http.get("/api/v1/asks/:id", absent), http.get("/api/v2/comments/:id", absent));
   const client = seededClient({});
   for (const one of [own, other]) {
     const read: Handoff = { ...one, body: "{}", field_trees: {} };
@@ -2766,7 +2766,7 @@ function drawOpenHandoff(client: QueryClient, width: number): () => void {
     },
   });
   const absent = () => HttpResponse.json({ error: "not found" }, { status: 404 });
-  answerRequests(http.get("/api/v1/asks/:id", absent), http.get("/api/v1/comments/:id", absent));
+  answerRequests(http.get("/api/v1/asks/:id", absent), http.get("/api/v2/comments/:id", absent));
   readSeeds(client);
   client.setQueryData(handoffQuery(OPEN_HANDOFF.id).queryKey, handoffRead("Written before"));
   render(
@@ -4256,7 +4256,7 @@ for (const lost of ["read again", "not read again"] as const) {
       answerRequests(
         http.get("/api/v1/handoffs/:id", () => HttpResponse.json(read)),
         http.get("/api/v1/asks/:id", notFound),
-        http.get("/api/v1/comments/:id", notFound),
+        http.get("/api/v2/comments/:id", notFound),
         http.get("/api/v1/issues/:key/messages/:id", notFound)
       );
       const client = seededClient({ handoffs: [newest] });
