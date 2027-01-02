@@ -425,6 +425,22 @@ test("board cards carry the unread dot the project list shows", async ({ browser
     expect(await unreadCard.getByRole("img", mark).evaluate(paintedColour)).toBe(accent);
     await expect(readCard).toBeVisible();
     await expect(readCard.getByRole("img", mark)).toHaveCount(0);
+    await page.emulateMedia({ forcedColors: "active" });
+    const system = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement("i"));
+      const painted = (colour: string) => {
+        probe.style.color = colour;
+        return getComputedStyle(probe).color;
+      };
+      const colours = { ground: painted("Canvas"), text: painted("CanvasText") };
+      probe.remove();
+      return colours;
+    });
+    expect(system.text, "the system's text has the colour of its ground").not.toBe(system.ground);
+    expect(
+      await unreadCard.getByRole("img", mark).evaluate(paintedColour),
+      "the unread dot under forced colours"
+    ).toBe(system.text);
   } finally {
     await context.close();
   }
