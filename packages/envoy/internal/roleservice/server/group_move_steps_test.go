@@ -3,7 +3,6 @@ package server_test
 import (
 	"bytes"
 	"fmt"
-	"net/http"
 	"testing"
 	"time"
 
@@ -201,10 +200,4 @@ func (b *moveBench) dies(t *testing.T, goal rolelease.Side, killed map[string]bo
 		b.finishes(t, next)
 	}
 	return true
-}
-
-func (b *moveBench) heardBy(t *testing.T, asks *session, role string) int {
-	t.Helper()
-	status, _ := b.p.call(t, asks, http.MethodGet, "/v1/roles/"+role, nil)
-	return status
 }

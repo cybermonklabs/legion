@@ -455,7 +455,8 @@ func (p *programs) record(t *testing.T, bucket, key string) (*nats.RawStreamMsg,
 
 type readMessage struct {
 	*nats.Msg
-	at uint64
+	at   uint64
+	time time.Time
 }
 
 // read reads a stream from a sequence on, up to the message that is the last one by its sequence or by how many lie behind it.
@@ -474,7 +475,7 @@ func (p *programs) read(t *testing.T, stream, subjects string, from uint64, last
 		require.NoError(t, err)
 		place, err := message.Metadata()
 		require.NoError(t, err)
-		read = append(read, readMessage{message, place.Sequence.Stream})
+		read = append(read, readMessage{message, place.Sequence.Stream, place.Timestamp})
 		if last(message, place.Sequence.Stream, place.NumPending) {
 			slices.SortFunc(read, func(a, b readMessage) int { return cmp.Compare(a.at, b.at) })
 			return read

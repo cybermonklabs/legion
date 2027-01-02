@@ -349,8 +349,12 @@ func wrongSide() rolemove.WriteResult {
 	return rolemove.WriteResult{State: rolemove.WriteRefused, Failure: rolemove.FailureWrongSide}
 }
 
-func (listenerSide) Delete(context.Context, rolemove.MailDelete) rolemove.WriteResult    { return wrongSide() }
-func (listenerSide) EndUnread(context.Context, rolemove.Unreadable) rolemove.WriteResult { return wrongSide() }
+func (listenerSide) Delete(context.Context, rolemove.MailDelete) rolemove.WriteResult {
+	return wrongSide()
+}
+func (listenerSide) EndUnread(context.Context, rolemove.Unreadable) rolemove.WriteResult {
+	return wrongSide()
+}
 
 func (s serviceSide) Read(_ context.Context, request rolemove.ReadRequest) rolemove.SideRead {
 	read := rolemove.SideRead{State: rolemove.ReadFound}
@@ -453,8 +457,12 @@ func (s serviceSide) Delete(ctx context.Context, w rolemove.MailDelete) rolemove
 	return rolemove.WriteResult{State: rolemove.WriteDone}
 }
 
-func (serviceSide) WriteNotice(context.Context, rolemove.NoticeWrite) rolemove.WriteResult { return wrongSide() }
-func (serviceSide) MarkLane(context.Context, rolemove.LaneWrite) rolemove.WriteResult      { return wrongSide() }
+func (serviceSide) WriteNotice(context.Context, rolemove.NoticeWrite) rolemove.WriteResult {
+	return wrongSide()
+}
+func (serviceSide) MarkLane(context.Context, rolemove.LaneWrite) rolemove.WriteResult {
+	return wrongSide()
+}
 
 func (s serviceSide) EndUnread(_ context.Context, unread rolemove.Unreadable) rolemove.WriteResult {
 	s.t.Errorf("the mover ends a copy as unread: %s", fmt.Sprint(unread))
