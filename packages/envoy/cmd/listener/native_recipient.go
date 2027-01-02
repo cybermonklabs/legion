@@ -127,12 +127,8 @@ func (n *nativeRecipients) listedEntry(ctx context.Context, sessionID string) (e
 	if n == nil {
 		return session.SessionEntry{}, false, nil
 	}
-	side := n.delivery.askSide(ctx, sessionID, nil)
-	if side.Unanswered {
+	if side := n.delivery.askSide(ctx, sessionID, nil); side.Unanswered {
 		return session.SessionEntry{}, false, &sideNotKnownError{lack: side.Lack}
-	}
-	if side.Lack != sessionpath.LacksNothing || side.Moved && side.Side == sessionpath.Old {
-		return session.SessionEntry{}, false, nil
 	}
 	found := n.look(ctx, sessionID, session.SessionEntry{}, false)
 	if found.last == nil || found.last.Kind() == listentry.MoveEnd {
