@@ -243,6 +243,14 @@ func (rig *lateRig) writes(t *testing.T) []lateWrite {
 		}
 		add("an administrator who becomes limited revokes another's token", false, rig.as(lateAdmin, http.MethodDelete, "/tokens/"+token, map[string]any{}), limiting(lateAdmin),
 			count(`select count(*) from agent_tokens where id = $1 and revoked_at is not null`, token))
+
+		mint := func(what string, goes bool, login string, change func()) {
+			add(what+" mints a token for it", goes, rig.as(login, http.MethodPost, "/me/agent-tokens", map[string]any{"name": "Minted late", "projects": []string{lateProject}}), change,
+				count(`select count(*) from agent_tokens where owner = $1`, login))
+		}
+		keeps, loses = rig.member(t, "restricted", lateProject), rig.member(t, "restricted", lateProject)
+		mint("a limited member who keeps the project", true, keeps, unchanged)
+		mint("a limited member who loses the project", false, loses, losing(loses))
 	}
 
 	const shared, free = "c7000001", "c7000009"
