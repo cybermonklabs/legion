@@ -45,10 +45,7 @@ const INVERSE_KINDS_OF_ISSUES: ReadonlyMap<GraphEdgeKind, string> = new Map([
   ["part_of", "parent of"],
 ]);
 
-export function inboundWords(
-  kinds: readonly GraphEdgeKind[],
-  source?: GraphNode["kind"]
-): string {
+export function inboundWords(kinds: readonly GraphEdgeKind[], source?: GraphNode["kind"]): string {
   const inverses = kinds.map(
     (kind) =>
       INVERSE_KINDS.get(kind) ??

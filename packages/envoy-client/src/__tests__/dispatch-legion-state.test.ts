@@ -15,7 +15,6 @@ const STATE: State = {
   slot: null,
   waiting_line: null,
   blocked_by: null,
-  needs: null,
   waiting_on: null,
 };
 
