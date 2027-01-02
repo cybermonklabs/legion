@@ -271,10 +271,17 @@ func TestMergeBotLandsDirectCountingNoStackRunThatSkipsTheLowestLayer(t *testing
 	delete(g.failPostAt, "head-3")
 	g.mu.Unlock()
 	g.mergeOutside(3)
-	r.step(t)
-	if landed(t, r) || landingFailure(t, r) == "" || slices.Contains(g.merges(), "merge-async #3 head-3") || g.check("head-2") == "success" {
-		t.Fatalf("an upper layer merged alone counted: staging=%+v failure=%q merges=%v head-2 merge-bot=%q", r.first(t), landingFailure(t, r), g.merges(), g.check("head-2"))
+	counted := func(what string, failed bool) {
+		t.Helper()
+		if landed(t, r) || failed && landingFailure(t, r) == "" || slices.Contains(g.merges(), "merge-async #3 head-3") || g.check("head-2") == "success" {
+			t.Fatalf("%s: an upper layer merged alone counted: staging=%+v failure=%q merges=%v head-2 merge-bot=%q", what, r.first(t), landingFailure(t, r), g.merges(), g.check("head-2"))
+		}
 	}
+	r.step(t)
+	counted("while the success of unknown outcome on head-3 can still arrive", false)
+	r.b.Now = afterTheLastSend
+	r.step(t)
+	counted("once GitHub can no longer make that success", true)
 }
 
 func TestMergeBotLandsDirectStartsAndCancelsNoRunThroughGitHub(t *testing.T) {

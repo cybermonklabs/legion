@@ -135,7 +135,7 @@ func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(co
 	began := attempted
 	mu.Unlock()
 	var refused *sendgate.Refused
-	if !began || errors.As(err, &refused) || bounded.Err() == nil && !errors.Is(err, context.Canceled) &&
+	if !began || err == nil || errors.As(err, &refused) || bounded.Err() == nil && !errors.Is(err, context.Canceled) &&
 		!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, mergebot.ErrSendUnanswered) {
 		settle = deleteOperatorStopSend
 	}
@@ -166,6 +166,9 @@ func failedSave(err error) bool {
 	}
 	var database *pgconn.PgError
 	if errors.As(err, &database) {
+		if len(database.Code) != 5 {
+			return false
+		}
 		switch database.Code[:2] {
 		case "08", "40", "53", "57", "58":
 			return true

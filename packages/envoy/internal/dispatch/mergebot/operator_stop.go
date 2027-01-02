@@ -40,7 +40,7 @@ type OperatorStopRemoval struct {
 
 const (
 	operatorStopReason       = "an operator stopped the merge bot's landings in the repository"
-	operatorStopUnreadReason = "the merge bot could not read the operator's stop before it sent"
+	operatorStopUnreadReason = "the merge bot could not record its send or read the operator's stop before it sent"
 	readinessChangedReason   = "readiness changed before the merge"
 )
 

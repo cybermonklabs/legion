@@ -468,7 +468,7 @@ func (s *failsItsReadBeforeASend) failed() bool { return s.calls >= s.at }
 // Fails where a failed read of the stop lets the send go, or is told as a failed post or a failed
 // write of the journal.
 func TestMergeBotThatCannotReadTheStopRightBeforeASendSendsNothing(t *testing.T) {
-	const unread = "not merged: the merge bot could not read the operator's stop before it sent\n"
+	const unread = "not merged: the merge bot could not record its send or read the operator's stop before it sent\n"
 	for _, row := range []struct {
 		name   string
 		stack  bool
@@ -652,7 +652,7 @@ func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 			}
 			want := "an operator stopped"
 			if row.ends {
-				want = "could not read the operator's stop"
+				want = "could not record its send or read the operator's stop"
 			}
 			if text := g.text("head-2"); !strings.Contains(text, want) || takenBackAt.IsZero() {
 				t.Fatalf("the post on head-2 does not say %q: %q, posted at %v", want, text, takenBackAt)

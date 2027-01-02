@@ -572,6 +572,64 @@ func TestASendThatEndsBeforeItsCheckKeepsNoRecord(t *testing.T) {
 	}
 }
 
+// TestASendThatReturnsAnAnswerAfterItsBoundKeepsNoRecord lets a send that the stop's check allowed
+// return GitHub's answer after its time ran out. The control send returns the deadline instead.
+//
+// Fails where the store keeps the record of a send that returned an answer as unanswered, which a
+// later stop reports as a send that may have reached GitHub.
+func TestASendThatReturnsAnAnswerAfterItsBoundKeepsNoRecord(t *testing.T) {
+	t.Parallel()
+	for _, answered := range []bool{true, false} {
+		name := "returns_an_answer"
+		if !answered {
+			name = "control_returns_the_deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, pool := openStore(t)
+			const repo = "acme/widgets"
+			fake := clocktest.New(time.Time{})
+			sender := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: fake})
+			entered, sent := make(chan struct{}), make(chan error, 1)
+			go func() {
+				_, err := sender.SendUnlessStopped(t.Context(), repo, func(ctx context.Context) error {
+					if err := sendgate.Check(ctx); err != nil {
+						close(entered)
+						return err
+					}
+					close(entered)
+					<-ctx.Done()
+					if answered {
+						return nil
+					}
+					return ctx.Err()
+				})
+				sent <- err
+			}()
+			testwait.Receive(t, "the send to begin", entered)
+			fake.Advance(time.Minute)
+			err := testwait.Receive(t, "the send to return after its deadline", sent)
+			want := 0
+			if answered && err != nil {
+				t.Fatalf("the send returned %v, want the answer", err)
+			}
+			if !answered {
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("the send returned %v, want deadline exceeded", err)
+				}
+				want = 1
+			}
+			var unanswered int
+			if err := pool.QueryRow(t.Context(), `select count(*) from merge_bot_operator_stop_sends where repo = $1 and unanswered`, repo).Scan(&unanswered); err != nil {
+				t.Fatal(err)
+			}
+			if left := sendRecords(t, pool, repo); left != want || unanswered != want {
+				t.Fatalf("%d records remain, %d of them unanswered; want %d of each", left, unanswered, want)
+			}
+		})
+	}
+}
+
 // TestAnotherStopsCleanupIsNotProof fails if one stop takes the removal of a record reported
 // unanswered by a concurrent stop as proof that the sender returned in time.
 func TestAnotherStopsCleanupIsNotProof(t *testing.T) {

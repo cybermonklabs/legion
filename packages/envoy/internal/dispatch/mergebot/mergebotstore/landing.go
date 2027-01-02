@@ -156,7 +156,7 @@ func (s *Store) RecordDirectMerge(ctx context.Context, id int64, commit string) 
 // with call false, as a call that never reached GitHub. A marked row with no recorded request is a
 // call that GitHub may have taken. Only the pass that made the call knows that it was never sent,
 // so clearing the mark takes no fence, and a clear that fails is tried again, with growing waits,
-// until ctx ends.
+// until it succeeds, fails in a way another try would repeat, or ctx ends.
 func (s *Store) MarkStackCall(ctx context.Context, id int64, call bool) error {
 	const mark = `update merge_bot_merges set stack_call=$2
 		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`

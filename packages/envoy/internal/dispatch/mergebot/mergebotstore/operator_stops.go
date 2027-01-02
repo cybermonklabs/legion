@@ -26,19 +26,18 @@ const (
 	holdOperatorStopFence  = `select from merge_bot_operator_stop_fences where repo = $1 for update`
 	readOperatorStopFence  = `select changes from merge_bot_operator_stop_fences where repo = $1`
 	countOperatorStopFence = `update merge_bot_operator_stop_fences set changes = $2 where repo = $1`
-	dueStagingStep         = `update merge_bot_marks set claimed_at = '-infinity' where lower(repo) = $1 and kind = 'staging'`
+	dueStagingStep         = `update merge_bot_marks set claimed_at = '-infinity' where repo = $1 and kind = 'staging'`
 )
 
 // OperatorStopsChannel is notified when a transaction stops or resumes the merge bot.
 const OperatorStopsChannel = "dispatch_merge_bot_operator_stops"
 
 // OperatorStopsUnconfirmed reports a saved change whose stop could not be confirmed.
-// Stops and Changed are the results as the change left them. Repos names the repositories
+// Changed tells, for each change, whether it changed its stop. Repos names the repositories
 // that had a stop after the change. Removed is true where another stop removed send records of
 // those repositories after this change committed, so this stop cannot tell whether those sends
 // returned.
 type OperatorStopsUnconfirmed struct {
-	Stops                                    []mergebot.OperatorStop
 	Changed                                  []bool
 	Repos                                    []string
 	Pending, Unanswered, Gone, EarlierBuilds int
@@ -92,8 +91,8 @@ func (s *Store) SetOperatorStop(ctx context.Context, repo string, by model.Actor
 // change, so a change whose reply was lost is not made twice. Where a stop stands after the changes,
 // it checks the sends recorded at the time of its first read after the commit and the protocol of
 // each registered server process, and it takes any removal of send records by another stop after
-// its commit as no proof. If it cannot confirm the stop, it returns an *OperatorStopsUnconfirmed with
-// the committed changes and the evidence it found.
+// its commit as no proof. If it cannot confirm the stop, it returns an *OperatorStopsUnconfirmed that
+// tells which changes changed a stop and gives the evidence it found.
 func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []OperatorStopChange) ([]mergebot.OperatorStop, []bool, error) {
 	actor, err := json.Marshal(by.Recorded())
 	if err != nil {
@@ -115,7 +114,7 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 	}
 	committedAt := s.clock.Now()
 	if len(result.stopped) != 0 {
-		outcome := &OperatorStopsUnconfirmed{Stops: result.stops, Changed: result.changed, Repos: result.stopped}
+		outcome := &OperatorStopsUnconfirmed{Changed: result.changed, Repos: result.stopped}
 		s.confirmOperatorStops(ctx, committedAt, result.discarded, outcome)
 		if outcome.Pending != 0 || outcome.Unanswered != 0 || outcome.Gone != 0 || outcome.EarlierBuilds != 0 ||
 			outcome.Unread || outcome.Removed || outcome.Ended || outcome.Err != nil {

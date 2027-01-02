@@ -290,7 +290,7 @@ func (s *Server) getMergeBotStops(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
 			return
 		}
-		repo = strings.ToLower(owner + "/" + name)
+		repo = owner + "/" + name
 	}
 	limit := query.Limit
 	var after *mergebotstore.OperatorStopPlace

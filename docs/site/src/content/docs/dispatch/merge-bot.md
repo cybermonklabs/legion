@@ -227,9 +227,11 @@ answer names each reason that applies, with a count for the sends and for the pr
   the server's own clock. The stop keeps the record, because its sender still runs and can still
   send. The answer also counts the unanswered sends and the gone senders that the stop found by
   then.
-- An unanswered send: the sender marked its record, because its call was cut off. The request may
-  still reach GitHub. This is also true where the journal shows the `merge-bot` failure that the bot
-  posted after the call was cut off: check that pull request on GitHub.
+- An unanswered send: the sender marked its record, because its call was cut off before GitHub
+  answered it. A call that GitHub answered leaves no record, even when the answer came after the
+  send's minute. The request may still reach GitHub. This is also true where the journal shows the
+  `merge-bot` failure that the bot posted after the call was cut off: check that pull request on
+  GitHub.
 - A gone sender: the process that recorded the send is no longer registered. It exited, or its
   heartbeat stopped for long enough that Dispatch removed it.
 - An earlier build: a registered Dispatch process runs a release that does not obey the stop.

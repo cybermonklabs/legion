@@ -116,7 +116,8 @@ func requireStopSettings(t *testing.T, response *httptest.ResponseRecorder, what
 
 func holdASend(t *testing.T, bot *mergebotstore.Store, pool *store.Pool) (release func()) {
 	t.Helper()
-	bot = bot.WithProcess(processestest.RegisterProcess(t, pool, processes.MergeBotStopProtocol))
+	bot = bot.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: clocktest.New(time.Now())}).
+		WithProcess(processestest.RegisterProcess(t, pool, processes.MergeBotStopProtocol))
 	entered, held, returned := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	var once sync.Once
 	let := func() { once.Do(func() { close(held) }) }
@@ -241,6 +242,7 @@ func TestAStopAnswersTheStopThatItWaitedFor(t *testing.T) {
 	bot := mergebotstore.New(database.Pool)
 	rechecked := make(chan int, 16)
 	api.ServerDepsForTest(served).MergeBotStops = bot.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{
+		Clock:     clocktest.New(time.Now()),
 		Rechecked: func(pending int) { rechecked <- pending },
 	})
 	release := holdASend(t, bot, database.Pool)
@@ -331,6 +333,7 @@ func TestStopSettingsReplaysTheUnconfirmedAnswer(t *testing.T) {
 	bot := mergebotstore.New(database.Pool)
 	waits := make(chan int, 1)
 	api.ServerDepsForTest(served).MergeBotStops = bot.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{
+		Clock: clocktest.New(time.Now()),
 		Waits: func(_ []string, sends int) { waits <- sends },
 	})
 	release := holdASend(t, bot, database.Pool)
