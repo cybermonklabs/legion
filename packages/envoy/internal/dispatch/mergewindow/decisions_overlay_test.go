@@ -1493,6 +1493,10 @@ func TestAnUpperLayersQueuePlaceAtAnOlderCommitNamesTheLowerPlacesBesideIt(t *te
 			if row.unanswered {
 				a = mergewindow.Answers{}
 			}
+			if row.backlog && !row.unanswered {
+				mergewindow.SetReplayTrace(func(s string) { t.Log(s) })
+				defer mergewindow.SetReplayTrace(nil)
+			}
 			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
 			t.Logf("%s: title=%q unread=%q asked=%v line=%q", row.name, h.Title, v.Unread, v.Asked, v.Line)
 			if row.kind == mergewindow.Held {

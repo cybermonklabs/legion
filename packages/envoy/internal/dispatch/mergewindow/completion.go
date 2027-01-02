@@ -1545,6 +1545,15 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			differ := func(m, n int) bool {
 				return classes[m] != classes[n] || classes[m] == NotJudged && !sameNames(unreadIn[m], unreadIn[n])
 			}
+			if replayTrace != nil {
+				replayTrace(fmt.Sprintf("pr=%d agree=%v original kind=%d unread=%v asked=%v", n, agree, h.judged[m].kind, h.judged[m].unread.names, h.judged[m].asked))
+				for k, f := range inputs {
+					replayTrace(fmt.Sprintf("input %d kind=%d %q members=%v pull=%d", k, f.key.kind, f.key.name, f.members, f.pull))
+				}
+				for k, world := range worlds {
+					replayTrace(fmt.Sprintf("world %d choices=%v class=%d unread=%v asks=%v", k, world.choices[:min(len(inputs), maxCompletionFacts)], classes[k], unreadIn[k], asks[k]))
+				}
+			}
 			if !agree {
 				unread := w.differingReplayFacts(inputs, worlds, differ)
 				original := h.judged[m]
@@ -1645,6 +1654,8 @@ func sameCompletionWait(a, b judgement, exact bool) bool {
 		return true
 	}
 }
+
+var replayTrace func(string)
 
 func (w *window) keepUntried(from []judgement, inputs []replayFact, named func(string) bool, unread *facts, asked map[string]int) map[string]int {
 	for _, j := range from {

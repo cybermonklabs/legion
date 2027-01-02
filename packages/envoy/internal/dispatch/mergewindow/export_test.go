@@ -294,3 +294,5 @@ func ReplayWalk(s Snapshot, a Answers, number int) (facts []string, read []int) 
 	}
 	return facts, read
 }
+
+func SetReplayTrace(f func(string)) { replayTrace = f }
