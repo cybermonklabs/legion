@@ -80,6 +80,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	answer.TaskWorkflow.ProjectGoalTasks()
 	if !reader.ProvesProjectDaemon(answer.TaskWorkflow.Project) {
 		answer.People.Waits = slices.DeleteFunc(answer.People.Waits, func(wait workflowstore.WorkflowWait) bool {
 			if wait.TaskWait == nil {
@@ -627,6 +628,9 @@ func (s *Server) closeTask(w http.ResponseWriter, r *http.Request) {
 func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 	s.mutateTask(w, r, true, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		input := core.V2Body[report.TaskOpenInput](r)
+		if input.HandBack != nil {
+			return handBackTask(ctx, tx, writer, workflow, task, input)
+		}
 		team := ""
 		if input.TeamRun != "" {
 			var err error
@@ -671,4 +675,63 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 		}
 		return taskAnswerWithEvents{answer: opened, Events: events}, true, nil
 	})
+}
+
+var taskHandbackMismatchRefusal = apicode.Refusal{Condition: apicode.TaskHandbackCensusDiffers, Code: apicode.TaskHandbackMismatch}
+
+// taskHandback is one hand-back act: the team run, the attempt it holds, the one launch it reserved
+// with that launch's binding ID, and the release ID a retry names.
+type taskHandback struct {
+	team, release string
+	launch        workflowstore.LaunchEnd
+}
+
+// parseTaskHandback reads the five fields of a hand-back act for workflowstore.HandBackTask. The
+// open's hand_back member is read here, and so is any other request that asks for the act.
+func parseTaskHandback(teamRun, attempt string, launch int64, bindingID, releaseID string) (taskHandback, error) {
+	var act taskHandback
+	var err error
+	if act.team, err = core.RunReportUUID("team_run", teamRun); err != nil {
+		return act, err
+	}
+	if act.launch.Attempt, err = core.RunReportUUID("attempt", attempt); err != nil {
+		return act, err
+	}
+	if act.launch.BindingID, err = core.RunReportUUID("binding_id", bindingID); err != nil {
+		return act, err
+	}
+	if act.release, err = core.RunReportUUID("release_id", releaseID); err != nil {
+		return act, err
+	}
+	if launch < 1 {
+		return act, core.Errorf(apicode.RunReportInput, "launch must be positive")
+	}
+	act.launch.Number = launch
+	return act, nil
+}
+
+// handBackTask is the open's hand-back act: it gives a held task back open, in one write, after its
+// team stopped before the one launch it reserved started. Only the executing team's proven daemon
+// may; a signed-in person, who may open the task, is refused the act. A held state that differs
+// refuses with TASK_HANDBACK_MISMATCH and writes nothing; the team then closes the task. A task its
+// plan cancelled is no longer a task of the plan, so heldTaskRelease answers RUN_REPORT_NOT_FOUND.
+// So while the team holds the task, the act never answers RUN_REPORT_CONFLICT, which a Dispatch
+// that ignores hand_back answers to the plain open it reads.
+func handBackTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string, input report.TaskOpenInput) (any, bool, error) {
+	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
+		return nil, false, legionkit.ErrReportDaemon
+	}
+	if input.VerifiedTeamStop || len(input.Ended) != 0 {
+		return nil, false, core.Errorf(apicode.RunReportInput, "hand_back takes an empty ended list and no verified_team_stop")
+	}
+	act, err := parseTaskHandback(input.TeamRun, input.HandBack.Attempt, input.HandBack.Launch, input.HandBack.BindingID, input.ReleaseID)
+	if err != nil {
+		return nil, false, err
+	}
+	slot, err := heldTaskRelease(writer, workflow, task, act.team)
+	if err != nil {
+		return nil, false, err
+	}
+	// HandBackTask refuses a cancelled slot as stale, but heldTaskRelease finds no plan task for one.
+	return workflow.HandBackTask(ctx, tx, slot, act.release, act.launch)
 }

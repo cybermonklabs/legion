@@ -1,4 +1,6 @@
 import type {
+  IssueTimeline,
+  TimelineChildIssue,
   TimelineEstimateRatio,
   TimelineOutput,
   TimelineRun,
@@ -153,6 +155,81 @@ export function timelineTasks(read: {
       ? { done: true, done_at: task.issue_closed_at }
       : {}),
   }));
+}
+
+/** An issue under it's runs: its own run list, else the runs of its tasks. */
+export function childRuns(
+  child: TimelineChildIssue,
+  tasks: readonly TimelineTask[]
+): readonly TimelineRun[] {
+  return (
+    child.runs ??
+    tasks
+      .filter((task) => task.issue_key === child.key)
+      .flatMap((task) => task.runs)
+      .sort((one, other) => (one.started_at ?? "").localeCompare(other.started_at ?? ""))
+  );
+}
+
+export interface CountedRuns {
+  /** The tasks, those of the issues under it without runs or outputs (their rows draw those), then a task of its own for each run of an issue under it and for each folded span. */
+  readonly tasks: readonly TimelineTask[];
+  /** The read left runs out: past a child's newest, past the folded spans' limit, a folded run with no end, or every child's runs. */
+  readonly leftOut: boolean;
+}
+
+/** Every run the read holds, in the one list that the tasks at once, the places held and the finish read. */
+export function countedRuns(read: IssueTimeline, tasks = timelineTasks(read)): CountedRuns {
+  const alone = (issue: string, key: string, run: TimelineRun, done: boolean): TimelineTask => ({
+    done,
+    done_at: null,
+    estimate_minutes: null,
+    in_plan: false,
+    issue_key: issue,
+    key,
+    label: "",
+    needs: [],
+    outputs: [],
+    runs: [run],
+  });
+  const children = read.child_issues;
+  return {
+    leftOut:
+      read.omitted_folded_agent_spans > 0 ||
+      children.some((child) => (child.omitted_runs ?? 0) > 0) ||
+      (children.length > 0 && read.folded_agent_spans === null),
+    tasks: [
+      ...tasks.map((task) => (isChild(task) ? { ...task, outputs: [], runs: [] } : task)),
+      ...children.flatMap((child) =>
+        childRuns(child, tasks).map((run, index) =>
+          alone(
+            child.key,
+            `#${child.key} ${index}`,
+            run,
+            child.closed_at !== null || child.status === "done"
+          )
+        )
+      ),
+      // The server folds the runs of children that are done, closed or not started, and a span
+      // does not say which: an open one holds no place, as no run of a done task does.
+      ...(read.folded_agent_spans ?? []).map((span, index) =>
+        alone(
+          "+folded",
+          `+folded ${index}`,
+          {
+            agent: "",
+            attempt: 1,
+            ended_at: span.to,
+            result: span.to === null ? null : "passed",
+            role: span.role,
+            session_id: `+folded ${index}`,
+            started_at: span.from,
+          },
+          true
+        )
+      ),
+    ],
+  };
 }
 
 export function openNeeds(tasks: readonly TimelineTask[]): ReadonlyMap<string, readonly string[]> {
@@ -604,7 +681,7 @@ export interface Finish {
   readonly early: number;
   readonly last: number;
   readonly lateness: Lateness | undefined;
-  /** A run the forecast counts has a result and no end, so the finish may come sooner and is never "late". */
+  /** A counted run has a result and no end, or the read left runs out: the finish may come sooner and is never "late". */
   readonly sooner: boolean;
   /** The latest expected time the owners gave the milestones that are not done. */
   readonly milestones?: true;
@@ -649,6 +726,7 @@ export function finishOf(
   due: number | undefined,
   now: number,
   ratio?: TimelineEstimateRatio | null,
+  leftOut = false,
   of: readonly TimelineTask[] = tasks
 ): Finish | undefined {
   const at = lastEnd(of, planned);
@@ -657,9 +735,8 @@ export function finishOf(
     ratio === null || ratio === undefined
       ? at
       : (lastEnd(of, forecasts(tasks, now, { ...ratio, median: times })) ?? at);
-  const sooner = of.some((task) =>
-    task.runs.some((run) => run.role !== "plan" && endNotKnown(run))
-  );
+  const sooner =
+    leftOut || of.some((task) => task.runs.some((run) => run.role !== "plan" && endNotKnown(run)));
   const early = sooner ? at : Math.min(at, endWith(ratio?.q25 ?? 1));
   const last = sooner ? at : Math.max(at, endWith(ratio?.q75 ?? 1));
   const unestimated = of.filter(
@@ -676,7 +753,7 @@ export function finishOf(
 /** The issue's finish, the reason it has none, or undefined where it has nothing to date. */
 export function issueFinish(
   read: { readonly omitted_child_issues: number; readonly omitted_tasks: number },
-  tasks: readonly TimelineTask[],
+  counted: CountedRuns,
   planned: ReadonlyMap<string, Span>,
   due: number | undefined,
   now: number,
@@ -702,7 +779,8 @@ export function issueFinish(
   if (read.omitted_tasks > 0 || read.omitted_child_issues > 0) {
     return { children: read.omitted_child_issues, reason: "left_out", tasks: read.omitted_tasks };
   }
-  const finish = finishOf(tasks, planned, due, now, ratio);
+  const { leftOut, tasks } = counted;
+  const finish = finishOf(tasks, planned, due, now, ratio, leftOut);
   if (finish !== undefined) return finish;
   const holders = slotHolders(tasks, now).length;
   return holders > 0 && unplannedCount(tasks, planned) > 0

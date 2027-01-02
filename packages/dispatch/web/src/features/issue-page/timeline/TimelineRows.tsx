@@ -18,6 +18,7 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { safeExternalHref } from "../../../lib/external-href";
+import { statusText } from "../../../lib/issue-status";
 import {
   pageTimelineClosed,
   pageTimelineDocument,
@@ -31,7 +32,6 @@ import {
   pageTimelineUsed,
 } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
-import { statusText } from "../../project/board-model";
 import { parseDispatchReference, referenceHref } from "../../refs/routes";
 import { authorText, pageChrome } from "../page-marks";
 import type { GanttPart } from "../plan-filter/GanttChart";

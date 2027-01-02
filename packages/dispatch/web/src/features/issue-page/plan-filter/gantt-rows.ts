@@ -6,6 +6,7 @@ import { roleDocument } from "../../../api/issue-cache";
 import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { nodeWords, type TreeNode } from "../issue-tree";
+import { childRuns } from "../timeline/timeline-arithmetic";
 import type { GanttAxis } from "./gantt-time";
 import { type GanttRow, neededIds } from "./plan-order";
 
@@ -83,11 +84,7 @@ export function childTask(child: TimelineChildIssue, tasks: readonly TimelineTas
   // With tasks left out of the read, their sum is not the child's estimate.
   const estimates =
     own.length < child.tasks ? [] : own.flatMap((task) => task.estimate_minutes ?? []);
-  const runs =
-    child.runs ??
-    own
-      .flatMap((task) => task.runs)
-      .sort((one, other) => (one.started_at ?? "").localeCompare(other.started_at ?? ""));
+  const runs = childRuns(child, own);
   return {
     done: child.status === "done" || child.closed_at !== null,
     done_at: child.closed_at,

@@ -1,10 +1,9 @@
 import { issueRing } from "@legion/design/forms";
 import { DisclosureButton } from "@legion/design/ui";
 import { Link } from "react-router-dom";
-
+import { statusText } from "../../../lib/issue-status";
 import { pageMarkBg, pageTimelineLate } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
-import { statusText } from "../../project/board-model";
 import { actorLabelText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { authorText, pageChrome } from "../page-marks";

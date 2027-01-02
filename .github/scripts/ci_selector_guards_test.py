@@ -341,6 +341,18 @@ class BiomeSelectionTest(RequiredFixture):
             with self.subTest(touched=topic == touched_topic):
                 self.assert_changed_scope(self.merge_topic(topic), expected)
 
+    def test_biome_scope_rejects_a_tree_as_its_comparison_base(self):
+        head = self.base
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            rejected = subprocess.run(
+                [sys.executable, '-I', SCRIPT, 'biome-scope', tree, head, output],
+                env=self.env, cwd=self.root, capture_output=True, text=True)
+            self.assertNotEqual(0, rejected.returncode, rejected.stdout)
+            self.assertFalse((output / 'mode').exists())
+        self.assert_changed_scope(head, [])
+
     def test_biome_scope_has_no_path_for_a_deleted_file(self):
         path = 'scripts/deleted.json'
         self.write(path, '{}\n')
@@ -1241,8 +1253,8 @@ class ReachedGraphTestsTest(unittest.TestCase):
         base = self.base if base is None else base
         old_tree = {package: '100644' for package in (self.packages if base_packages is None else base_packages)}
         new_tree = {package: '100644' for package in head_packages}
-        inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False, False, (),
-                  {('x',)}, set())
+        inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False, False, set(),
+                  (), {('x',)}, set())
         queries = []
 
         def rows(query, cwd=None, **_):

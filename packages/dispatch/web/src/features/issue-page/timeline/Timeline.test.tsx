@@ -8,7 +8,12 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { IssueTimeline, TimelineRun, TimelineTask } from "@legion/contracts/dispatch-api-v2";
+import type {
+  IssueTimeline,
+  TimelineChildIssue,
+  TimelineRun,
+  TimelineTask,
+} from "@legion/contracts/dispatch-api-v2";
 import { contrastRatio } from "@legion/design/checks/contrast";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
@@ -3586,7 +3591,7 @@ test("when the children's runs were not read too, the page cannot tell a failed 
     }
   };
   expect(await words({ folded_agent_spans: null })).toEqual([
-    `${TIMELINE_WORDS.finish_estimates_only} ${TIMELINE_WORDS.finish_one_at_once}`,
+    `${TIMELINE_WORDS.finish_estimates_only} ${TIMELINE_WORDS.finish_at_once(1, true)} ${TIMELINE_WORDS.finish_sooner}`,
     "The agent's estimate of the work: 1h.",
   ]);
   expect(
@@ -4253,4 +4258,111 @@ test("while a run the forecast counts has a result and no end, the finish's only
     `${sooner(6)} ${late}${uncounted}`,
     late,
   ]);
+});
+
+test("the forecast counts the runs of the issues under it as the read sends them: a started child's run list, the folded spans of the others, and the runs the read leaves out", () => {
+  const today = new Date(TIMELINE_NOW).toLocaleDateString("en-CA");
+  const seen = (extra: Partial<IssueTimeline>) => {
+    const tasks = [
+      timelineTask("y", { done_at: hoursFromNow(-2), runs: [timelineRun("implement", -4, -2)] }),
+      timelineTask("a", { estimate_minutes: 180 }),
+      timelineTask("b", { estimate_minutes: 180 }),
+    ];
+    const view = renderTimeline(timelineRead(tasks, { due_date: today, ...extra }));
+    try {
+      const line = view.container.querySelector("[data-timeline-finish]");
+      return [line?.textContent ?? null, line?.querySelector(".text-page-failed")?.textContent];
+    } finally {
+      view.unmount();
+    }
+  };
+  const started = (runs: TimelineRun[], extra: Partial<TimelineChildIssue> = {}) => ({
+    child_issues: [
+      childIssue("A-1", "in_progress", {
+        runs,
+        spans: [statusSpan("in_progress", -6, null)],
+        ...extra,
+      }),
+    ],
+  });
+  const done = { closed_at: hoursFromNow(-1), status: "done" as const };
+  const finished = (extra: Partial<IssueTimeline>) => ({
+    child_issues: [childIssue("A-1", "done", { closed_at: hoursFromNow(-1), omitted_runs: 0 })],
+    ...extra,
+  });
+  const fits = [`${TIMELINE_WORDS.finish(day(TIMELINE_NOW + 3 * HOUR))}.`, undefined];
+  const sooner = [
+    `${TIMELINE_WORDS.finish(day(TIMELINE_NOW + 6 * HOUR), true)}. ${TIMELINE_WORDS.finish_may_be_late(day(TIMELINE_NOW))}`,
+    undefined,
+  ];
+  expect(seen(started([timelineRun("test", -3, null, { result: "passed" })]))).toEqual(sooner);
+  expect(seen(started([timelineRun("test", -3, -2)]))).toEqual(fits);
+  expect(seen(started([timelineRun("test", -8, -7)], { omitted_runs: 1 }))).toEqual(sooner);
+  expect(
+    seen(
+      finished({
+        folded_agent_spans: [{ from: hoursFromNow(-3), role: "test", to: hoursFromNow(-2) }],
+      })
+    )
+  ).toEqual(fits);
+  expect(seen(finished({ omitted_folded_agent_spans: 1 }))).toEqual(sooner);
+  expect(seen(finished({ folded_agent_spans: null }))).toEqual(sooner);
+  expect(seen({ child_issues: [childIssue("A-1", "done", done)] })).toEqual([
+    `${TIMELINE_WORDS.finish(day(TIMELINE_NOW + 6 * HOUR))}. ${TIMELINE_WORDS.finish_late(day(TIMELINE_NOW))}`,
+    TIMELINE_WORDS.finish_late(day(TIMELINE_NOW)),
+  ]);
+});
+
+test("the key names the outputs of the rows it draws: a started child's, not those of a finished child in its shut fold", () => {
+  const keyOf = (child: TimelineChildIssue) => {
+    const view = renderTimeline(
+      timelineRead(
+        [
+          timelineTask("a", { runs: [timelineRun("implement", -3, -2)] }),
+          timelineTask("a1", { issue_key: child.key, outputs: [timelineDocument("a.md", -2)] }),
+        ],
+        { child_issues: [child] }
+      )
+    );
+    try {
+      return [...view.container.querySelectorAll("[data-timeline-key] li")].map(
+        (entry) => entry.textContent
+      );
+    } finally {
+      view.unmount();
+    }
+  };
+  expect(
+    keyOf(childIssue("A-1", "in_progress", { spans: [statusSpan("in_progress", -6, null)] }))
+  ).toContain(TIMELINE_WORDS.document_key);
+  expect(
+    keyOf(childIssue("A-1", "done", { closed_at: hoursFromNow(-1), omitted_runs: 0 }))
+  ).not.toContain(TIMELINE_WORDS.document_key);
+});
+
+test("an open issue past its due day with no task, output or issue under it says the red Late and draws no chart", () => {
+  const yesterday = TIMELINE_NOW - 24 * HOUR;
+  const seen = (tasks: readonly TimelineTask[], extra: Partial<IssueTimeline> = {}) => {
+    const view = renderTimeline(
+      timelineRead(tasks, { due_date: new Date(yesterday).toLocaleDateString("en-CA"), ...extra })
+    );
+    try {
+      return [
+        view.container.textContent,
+        view.container.querySelector("[data-timeline-finish] .text-page-failed")?.textContent,
+        view.container.querySelector("[data-plan-head], [data-timeline-task]") !== null,
+      ];
+    } finally {
+      view.unmount();
+    }
+  };
+  const late = TIMELINE_WORDS.finish_late(day(yesterday));
+  expect(seen([])).toEqual([late, late, false]);
+  expect(seen([timelineTask("x", { estimate_minutes: null })]).slice(1)).toEqual([late, true]);
+  expect(seen([], { due_date: new Date(TIMELINE_NOW).toLocaleDateString("en-CA") })).toEqual([
+    "",
+    undefined,
+    false,
+  ]);
+  expect(seen([], { closed_at: hoursFromNow(-1) })).toEqual(["", undefined, false]);
 });

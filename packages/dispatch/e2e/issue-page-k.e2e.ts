@@ -38,6 +38,7 @@ import {
 } from "./issue-page-g";
 import { focusedNodeId, idsOf, onScreen } from "./issue-page-i";
 import { chromeTexts, planBody, planView, seedPlanMarks } from "./issue-page-k";
+import { pressChord } from "./keyboard";
 import { expect, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -188,8 +189,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
       })
       .toBe(question);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${planPath(seeded.key)}$`));
     const line = issuePage(page).locator('[data-plan-unreadable="plan"]');
     await expect(
@@ -215,8 +215,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
       presetToggle(page, "spec"),
       "Enter on the Spec control leaves the focus off it"
     ).toBeFocused();
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${planPath(seeded.key)}$`));
     await expect(
       retry,

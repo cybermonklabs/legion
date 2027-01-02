@@ -36,7 +36,7 @@ test("an open milestone takes its finish from the forecast of all the tasks, wit
   expect(due).toBe(Date.parse("2026-11-26T00:00:00Z"));
   expect(standing.due).toBe(due);
   expect(standing.state).toEqual({
-    finish: finishOf(tasks, planned, due, NOW, RATIO, [b]),
+    finish: finishOf(tasks, planned, due, NOW, RATIO, false, [b]),
     kind: "open",
   });
   expect(standing.state).toMatchObject({

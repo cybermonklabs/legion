@@ -156,7 +156,7 @@ export const TIMELINE_WORDS = {
   milestone_outside: "Tasks in no milestone",
   finish_may_be_late: (due: string) => `It may be late: due ${due}.`,
   finish_sooner:
-    "A run with a result and no end time counts only its known time, so the work may finish sooner.",
+    "Some runs have no end time or were left out of the read, so the work may finish sooner.",
   finish_estimates_only: "Hours as the agents wrote them.",
   finish_no_history: "Hours as the agents wrote them, no history yet.",
   finish_history_failed: "Hours as the agents wrote them; the history could not be read.",

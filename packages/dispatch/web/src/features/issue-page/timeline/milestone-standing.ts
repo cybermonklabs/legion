@@ -76,7 +76,7 @@ export function milestoneStanding(
     if (found.length === 0 && unseen === 0) return { kind: "empty" };
     if (unseen === 0 && done === found.length) return { kind: "finished" };
     return {
-      finish: unseen > 0 ? undefined : finishOf(tasks, planned, due, now, ratio, found),
+      finish: unseen > 0 ? undefined : finishOf(tasks, planned, due, now, ratio, false, found),
       kind: "open",
     };
   })();
