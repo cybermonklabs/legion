@@ -322,7 +322,7 @@ function Diamond({ frame, item }: { frame: Frame; item: MilestoneItem }) {
         />
       </span>
       <span
-        className="relative z-[1] hidden pt-6 text-xs text-page-ink max-[761px]:grid"
+        className="relative z-(--layer-rail-overlap) hidden pt-6 text-xs text-page-ink max-[761px]:grid"
         style={{ gridTemplateColumns: `${place}% minmax(0, 1fr)` }}
       >
         <span
@@ -356,7 +356,7 @@ export function milestoneParts({
     facts: <Facts frame={frame} item={item} />,
     label: (
       <span
-        className="min-w-0 text-base font-semibold"
+        className="min-w-0 text-sm font-semibold"
         data-timeline-milestone-name=""
         {...pageChrome}
       >
