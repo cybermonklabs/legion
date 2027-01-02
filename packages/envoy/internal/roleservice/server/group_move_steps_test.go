@@ -195,7 +195,17 @@ func (b *moveBench) requireNothingLost(t *testing.T) {
 	b.helper.agents = append(b.helper.agents, late)
 	b.helper.note = b.p.group(t, bus.RoleGroupRest)
 	b.traffic.requireEachOnce(t, b.helper)
+	b.requireNoSenderTold(t)
 	require.Zero(t, b.traffic.again.Load(), "the calls that were refused because of a move")
+}
+
+func (b *moveBench) requireNoSenderTold(t *testing.T) {
+	t.Helper()
+	var told []string
+	for _, notice := range b.p.read(t, bus.Stream, "notifications.envoy.notice.*."+b.p.open.identity, 1, func(_ *nats.Msg, _, behind uint64) bool { return behind == 0 }) {
+		told = append(told, fmt.Sprintf("%s at %d: %s", notice.Subject, notice.at, notice.Data))
+	}
+	require.Empty(t, told, "the notices to the sender, whose messages were all read")
 }
 
 func (b *moveBench) newMover(t *testing.T, goal rolelease.Side) *rolemove.Mover {
