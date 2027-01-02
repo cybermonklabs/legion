@@ -11,6 +11,7 @@ import (
 )
 
 func ReaderConfig() string {
+	// arch: sends id=copier-ch-events in="Event copier (Redpanda Connect)" to="ClickHouse" via="ClickHouse native protocol" crosses="NATS stream names, subjects and raw event bodies inserted into events.bus_in" direction="two-way"
 	return string(eventstoreaccess.ReaderNkeyConfig)
 }
 

@@ -30,6 +30,7 @@ import (
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -49,8 +50,11 @@ var schemaNames = map[reflect.Type]string{
 
 	reflect.TypeOf(apiissues.IssueSummary{}):                 "IssueReferenceSummary",
 	reflect.TypeOf(askroutes.OpenAskOwner{}):                 "OpenAskItemOwner",
-	reflect.TypeOf(displaymodel.MyAnswerV2{}):                "MyAnswerRow",
-	reflect.TypeOf(core.Page[displaymodel.MyAnswerV2]{}):     "PageOfMyAnswerRow",
+	reflect.TypeOf(askroutes.MyAnswerItemV2{}):               "MyAnswerRow",
+	reflect.TypeOf(core.Page[askroutes.MyAnswerItemV2]{}):    "PageOfMyAnswerRow",
+	reflect.TypeOf(askroutes.MyAnswerV2{}):                   "MyAnswerRowAnswer",
+	reflect.TypeOf(askroutes.MyReplyV2{}):                    "MyAnswerRowReply",
+	reflect.TypeOf(askroutes.MyAgreementV2{}):                "MyAnswerAgreement",
 	reflect.TypeOf(issues.Actor{}):                           "IssueStateActor",
 	reflect.TypeOf(issues.ActorAct{}):                        "IssueStateActorAct",
 	reflect.TypeOf(issues.ActorOrigin{}):                     "IssueStateActorOrigin",
@@ -62,6 +66,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(apilegion.FinishedIssueRead{}):            "FinishedIssue",
 	reflect.TypeOf(core.Page[apilegion.FinishedIssueRead]{}): "PageOfFinishedIssue",
 	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
+	reflect.TypeOf(checkinreport.Report{}):                   "CheckInReportFields",
+	reflect.TypeOf(checkinreport.Blocked{}):                  "CheckInReportBlocked",
+	reflect.TypeOf(checkinreport.TaskLine{}):                 "CheckInReportTaskLine",
 
 	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
 	reflect.TypeOf(core.AcceptedDelivery{}):              "AcceptedMessageDelivery",
@@ -183,6 +190,8 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "milestones"}:            rawField{GoType: apiissues.MilestoneInput{}, Nullable: true, MapValues: true},
 	{reflect.TypeOf(apiissues.MilestoneInput{}), "due_date"}:                 rawField{Fragment: openAPIDay, Nullable: true},
 	{reflect.TypeOf(apiissues.MilestoneInput{}), "expected_at"}:              rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "status"}:                   rawField{Fragment: openAPIMilestoneStatus, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "status_note"}:              rawField{Fragment: openAPIMilestoneStatusNote},
 	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},
@@ -223,7 +232,8 @@ type itemUnion struct {
 }
 
 var itemUnions = map[reflect.Type]itemUnion{
-	reflect.TypeOf(apiinbox.MarkItemV2{}): {Key: "kind", Arms: apiinbox.MarkArms},
+	reflect.TypeOf(apiinbox.MarkItemV2{}):      {Key: "kind", Arms: apiinbox.MarkArms},
+	reflect.TypeOf(askroutes.MyAnswerItemV2{}): {Key: "kind", Arms: askroutes.MyAnswerArms()},
 }
 
 var (
@@ -262,6 +272,16 @@ var (
 		"format":      "date",
 		"pattern":     "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
 		"description": `a calendar day as "YYYY-MM-DD" (0001-01-01 to 9999-12-31)`,
+	}
+	openAPIMilestoneStatus = map[string]any{
+		"type":        "string",
+		"enum":        []string{"not_started", "under_way", "blocked"},
+		"description": "The explicit milestone status. Give null to clear it.",
+	}
+	openAPIMilestoneStatusNote = map[string]any{
+		"type":        "string",
+		"maxLength":   200,
+		"description": "The reason required for blocked. Omit when clearing the status, marking the milestone done, or setting any other status.",
 	}
 	openAPIExpectedValues = map[string]any{
 		"anyOf": []any{

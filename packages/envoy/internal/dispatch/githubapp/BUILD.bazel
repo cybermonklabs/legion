@@ -10,6 +10,7 @@ go_library(
         "check_run.go",
         "client.go",
         "commits.go",
+        "comparison.go",
         "conditional.go",
         "contents_token.go",
         "deliveries.go",
@@ -35,7 +36,10 @@ go_library(
         "ttl_cache.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
@@ -75,6 +79,7 @@ go_test(
         "commit_status_list_test.go",
         "commit_tree_test.go",
         "commits_test.go",
+        "comparison_test.go",
         "conditional_bound_test.go",
         "conditional_link_test.go",
         "conditional_lookup_test.go",

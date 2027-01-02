@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -60,7 +60,7 @@ func testMergeBotReaderCancellation(t *testing.T, warm bool) {
 	})
 	_, records := ciRecordReaders(publisher)
 	if warm {
-		_, records = ciRecordReaders(publisher, cistore.WithReaderClock(readerClock))
+		_, records = ciRecordReaders(publisher, cirecord.WithReaderClock(readerClock))
 	}
 
 	const issue, repo = "COLD-1", "acme/widgets"

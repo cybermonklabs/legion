@@ -26,6 +26,10 @@ type BuildJob struct {
 	FailedReason     string
 }
 
+func (j BuildJob) holdsSlot() bool {
+	return !j.Complete && !j.Failed && j.DeletionAt.IsZero()
+}
+
 // BuildWorkload is the Kueue Workload of a manager Job.
 type BuildWorkload struct {
 	Admitted   bool

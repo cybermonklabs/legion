@@ -20,9 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	fields := core.RecoverableWrite[core.IssueAdmissionRecovery]{Write: (&Server{Server: s}).patchIssueFieldsV2, Replay: (&Server{Server: s}).replayIssueAdmission}.On(s)
 	write, keyedFor := (&Server{Server: s}).patchIssueV2(statusChange, fields)
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:      routing.SightPath,
-		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesChecks, store.OwnerJudgesSpecForm, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRefreshesLinkedPullRequests, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		Method:     http.MethodPatch, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
@@ -157,6 +157,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		KeyedFor: keyedFor,
 		Refusals: core.DocumentRefusals(append(core.SelectedPlanRefusals(issueFieldRefusals(
 			documentkit.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, core.IssueClosedRefusal,
+			documentkit.TransactionPastBoundRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},

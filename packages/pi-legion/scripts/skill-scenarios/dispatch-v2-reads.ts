@@ -66,7 +66,7 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/known-sessions": { v1: "/agents/known", under: "sessions" },
   "/limit-set": { v1: "/limits" },
   "/machine-logins": { under: "credentials" },
-  "/me/answers": { under: "rows", query: PERSON_HISTORY, row: noLabelsOfNoIssue },
+  "/me/answers": { under: "rows", query: PERSON_HISTORY, row: answerOrReply },
   "/me/reviews": { under: "rows", query: PERSON_HISTORY },
   "/me/signins": { v1: "/signins", under: "signins" },
   "/me/threads": { v1: "/me/replies", under: "rows", row: noLabelsOfNoIssue },
@@ -725,9 +725,11 @@ function me(read: Read): Json {
     kind: who.kind,
     person: who.login ?? who.owner ?? null,
     ...Object.fromEntries(nullable.map((member) => [member, who[member] ?? null])),
-    scopes: who.scopes,
+    scopes: who.scopes ?? null,
     sign_in_required: who.sign_in_required ?? false,
     admin: STAND_INS.adminOfRun,
+    ...(who.project_lost === undefined ? {} : { project_lost: who.project_lost }),
+    ...(who.origins === undefined ? {} : { origins: who.origins }),
   };
 }
 
@@ -865,6 +867,15 @@ function noLabelsOfNoIssue(row: Json): Json {
   const ofOwner = isJson(row.owner) ? row.owner.issue : undefined;
   const ofNoIssue = [row.issue, ofOwner, row.root].every((held) => held === undefined);
   return ofNoIssue ? { labels: [], ...row } : row;
+}
+
+function answerOrReply(row: Json): Json {
+  const ofAnswer = { agreement: STAND_INS.agreementOfAnswer, through_token: null };
+  return {
+    waiting_on_person: null,
+    ...(row.kind === "answer" ? ofAnswer : {}),
+    ...noLabelsOfNoIssue(row),
+  };
 }
 
 function checkList(read: Read, template: string): Json {

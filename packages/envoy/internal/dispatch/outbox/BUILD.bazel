@@ -23,12 +23,6 @@ ALONE = [
     "TestTheRowsOfAnEventWithManyRecipientsDoNotHoldUpItsBatch",
 ]
 
-# The one test of outbox_test that reads source files outside this package:
-# TestNoDispatchServerPathWritesExpectsReplyFalse (expects_reply_never_false_test.go) reads the API
-# modules of packages/contracts/src. outbox_test skips it, and outbox_expects_reply_test runs it
-# with those files, so an edit there runs this test again, not outbox_test.
-EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
-
 # keep
 PUBLISH_ORDER_MODEL = ["TestTheOutboxKeepsTheModelsPublishOrder"]
 
@@ -212,23 +206,31 @@ ROLE_ONCE = {
     "outbox_role_once_looked_up_test": "TestALookedUpRoleMessageArrivesOnce",
 }
 
+# Each half of a part of role_orders_test.go.
 # keep
 ROLE_ORDERS = {
-    "outbox_role_orders_messages_test": "TestNoOrderLosesOrRepeatsARolesMessage",
-    "outbox_role_orders_carried_messages_test": "TestNoOrderLosesOrRepeatsARolesCarriedMessage",
-    "outbox_role_orders_beside_follower_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
-    "outbox_role_orders_beside_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
-    "outbox_role_orders_beside_route_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
-    "outbox_role_orders_beside_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARouteAfterALostAnswer",
-    "outbox_role_orders_before_follower_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollower",
-    "outbox_role_orders_before_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
-    "outbox_role_orders_before_route_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
-    "outbox_role_orders_before_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
-    "outbox_role_orders_before_looked_up_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer",
-    "outbox_role_orders_ended_follower_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
-    "outbox_role_orders_ended_follower_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
-    "outbox_role_orders_ended_route_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
-    "outbox_role_orders_ended_route_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_%s_%s_test" % (part, half): test + where
+    for part, test in {
+        "messages": "TestNoOrderLosesOrRepeatsARolesMessage",
+        "carried_messages": "TestNoOrderLosesOrRepeatsARolesCarriedMessage",
+        "beside_follower": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
+        "beside_follower_lost": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
+        "beside_route": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
+        "beside_route_lost": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARouteAfterALostAnswer",
+        "before_follower": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollower",
+        "before_follower_lost": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+        "before_route": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
+        "before_route_lost": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
+        "before_looked_up_route_lost": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer",
+        "ended_follower": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
+        "ended_follower_lost": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+        "ended_route": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
+        "ended_route_lost": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    }.items()
+    for half, where in {
+        "holder_read": "WhereTheHolderIsRead",
+        "no_holder_read": "WhereNoHolderIsRead",
+    }.items()
 }
 
 go_library(
@@ -258,8 +260,10 @@ go_library(
         "oldest_unsent.go",
         "owed.go",
         "owed_plans.go",
+        "own_subject.go",
         "plan_chains.go",
         "prior_sends.go",
+        "private_copies.go",
         "publisher.go",
         "recipients.go",
         "replaced_sessions.go",
@@ -280,7 +284,10 @@ go_library(
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire/report",
@@ -325,6 +332,7 @@ go_test(
         "answer_parties_test.go",
         "ask_answer_cases_test.go",
         "ask_opened_test.go",
+        "attempt_locks_hooks_test.go",
         "attempt_test.go",
         "background_pass_test.go",
         "backlog_claims_test.go",
@@ -415,12 +423,14 @@ go_test(
         "owed_projection_test.go",
         "owed_state_test.go",
         "owed_test.go",
+        "own_subject_test.go",
         "owner_group_record_test.go",
         "owner_lane_test.go",
         "payload_decode_hooks_test.go",
         "payload_decode_test.go",
         "prior_sends_hooks_test.go",
         "prior_sends_test.go",
+        "private_copies_test.go",
         "protected_projects_test.go",
         "publish_order_delivery_model_test.go",
         "publish_order_model_test.go",
@@ -498,7 +508,7 @@ go_test(
     # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + [
+        anchored(ALONE + DELIVERY_COST + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + [
             test
             for tests in SMALL_PARTS.values()
             for test in tests
@@ -519,7 +529,7 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
     # The two shards can run in different CI legs. Time-sensitive cases still run serially in
-    # outbox_alone_test, and outbox_expects_reply_test reuses the shards' compiled binary.
+    # outbox_alone_test.
     shards = 2,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
@@ -672,23 +682,6 @@ go_test_part(
     )
     for name, tests in SMALL_PARTS.items()
 ]
-
-# The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only
-# this test reads: the API modules of packages/contracts/src. The test opens no database, so the
-# part starts no Postgres.
-# keep
-go_test_part(
-    name = "outbox_expects_reply_test",
-    of = "outbox_test",
-    args = [
-        "-test.run",
-        anchored(EXPECTS_REPLY),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_expects_reply_test.tsv",
-    data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
-    services = [],
-    shared = True,
-)
 
 # keep
 go_tagged_test(
@@ -847,6 +840,7 @@ filegroup(
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             model,
         ],
+        command_case = True,
         data = [
             "//tests/models:publish_order_model_reads",
             "//tools/models/cmd/models",
@@ -888,6 +882,7 @@ filegroup(
             "typecheck",
             "packages/envoy/internal/dispatch/outbox/publishorder/" + source,
         ],
+        command_case = True,
         data = [
             ":publish_order_model",
             "//:bazel_pins",
@@ -981,7 +976,6 @@ filegroup(
             anchored([test]),
         ],
         deadline = 60,
-        services = ["postgres"],
         shared = True,
         tags = ["cpu:4"],
     )

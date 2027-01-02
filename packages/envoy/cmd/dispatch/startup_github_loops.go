@@ -167,16 +167,18 @@ func (startup *startupState) startGitHubLoops() func() {
 		}
 		writeOptions := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls),
 			githubapp.WithConditionalReads(startup.gitHubConditional)}
-		writer, err := openMergeBotWriter(ctx, clock.Real(), boot, appCfg, mergeWindow, broker, slog.Default(), writeOptions...)
+		probes := newMergeBrokerProbes(broker, boot.GitHubAPIBase, clock.Real(), slog.Default())
+		writer, err := openMergeBotWriterWith(ctx, probes, boot, appCfg, mergeWindow, writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge bot's writer", "error", err)
 			startup.exitBoot()
 		}
-		labels, err := newMergeWindowLabels(ctx, broker, appCfg, boot.GitHubAPIBase, boot.MergeWindowCIGate, writeOptions...)
+		labels, err := newMergeWindowLabelsWith(ctx, probes, appCfg, boot.MergeWindowCIGate, writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge window's label writer", "error", err)
 			startup.exitBoot()
 		}
+		probes.startRecovery(ctx)
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer, judgeRules)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), primaryApp, mergeWindow, bot, attributor, worker, judgeRules)
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}

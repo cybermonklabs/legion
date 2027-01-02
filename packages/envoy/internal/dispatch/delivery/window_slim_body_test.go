@@ -17,7 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/webhooktest"
 )
@@ -40,27 +40,27 @@ func (s *slimBodySink) PublishEachWithin(_ context.Context, e contracts.Envelope
 
 func (*slimBodySink) MaxPayload(context.Context) (int64, bool) { return 0, false }
 
-func (*slimBodySink) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
+func (*slimBodySink) Record(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, nil
 }
 
-func (*slimBodySink) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
+func (*slimBodySink) RecordSuite(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, nil
 }
 
-func (*slimBodySink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
+func (*slimBodySink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, nil
 }
 
-func (*slimBodySink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+func (*slimBodySink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cirecord.HeldRecord, error) {
 	return nil, nil
 }
 
-func (*slimBodySink) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+func (*slimBodySink) RecordHeld(context.Context, contracts.CIObservation) ([]cirecord.HeldRecord, error) {
 	return nil, nil
 }
 
-func (*slimBodySink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+func (*slimBodySink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cirecord.HeldRecord, error) {
 	return nil, nil
 }
 

@@ -19,19 +19,22 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // direct message's root is the comment with its id. Each read is one pass over its own roots with
 // index probes per root: the person's roots (comments_direct_roots), the replies of one root's
 // thread, every one stored against the root (comments_reply_to), the person's marks on their
-// conversations (user_threads_conversations), the session's marks and the replies read by id.
+// conversations (user_threads_conversations, and user_threads_uncovered for the few dismissals that
+// leave a reply out), the session's marks and the replies read by id.
 //
-// The definition of "a reply this login has not read in this session" is unread_replies.go's
-// (UnreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
+// The definition of "a reply this login has not read in this session" is the one that the Agents
+// page's New replies badge (agentStatesQuery, api/inbox/agent_states.go) and the conversation window
 // read: a session's own reply under a root this person wrote to that session, newer than the
 // latest of their read mark and their Clear (user_agents) and the time up to which they read the
 // conversation (user_threads), and not one they have read by its id (user_agent_reply_read). The
-// reads here ask that question of one root at a time rather than of every root at once. UnreadReply
-// spells it for both, so the two can differ in what they cost and not in what they mean.
+// reads here ask that question of one root at a time, and the badge asks it of every agent at once,
+// so the two can differ in what they cost and not in what they mean. UnreadReply spells it for the
+// reads here and for the window.
 //
-// Parameters are UnreadDirectRepliesCTE's own (UnreadDirectRepliesArgs): $1 and $2 both hold the
-// person's canonical login. The first free one is $4, the number of rows a page read takes (null for
-// every row), and a Dismissed page resumes from $5 and $6; a count read binds neither.
+// Parameters are unreadDirectRepliesArgs (api/inbox/replies.go): $1 and $2 both hold the person's
+// canonical login. The first free one is
+// $4, the number of rows a page read takes (null for every row), and a Dismissed page resumes from
+// $5 and $6; a count read binds neither.
 
 // agentThreadCTE reads one root's thread: every post stored against it, which is every reply of
 // its conversation. root is the expression naming that root, so the read is per root and a read
@@ -47,10 +50,10 @@ func agentThreadCTE(root string) string {
 		)`
 }
 
-// MyAgentMarks is every session this person has read or cleared, which is UnreadDirectRepliesCTE's
-// own direct_marks. It is materialized and read once per statement rather than per root - a person
-// has a row here per session they have ever read or cleared, a handful, where the roots are every
-// direct post they ever sent. It is walked once per root, so an agent they only pinned stays out.
+// MyAgentMarks is every session this person has read or cleared. It is materialized and read once per
+// statement rather than per root - a person has a row here per session they have ever read or cleared,
+// a handful, where the roots are every direct post they ever sent. It is walked once per root, so an
+// agent they only pinned stays out.
 const MyAgentMarks = `
 	with marks as materialized (
 		select session_id, greatest(read_through, cleared_before) as at
@@ -84,7 +87,9 @@ func ReplyFound(root, reply, viewer string) string {
 // of theirs that starts a direct conversation, excluding a command the session took as a turn,
 // whose receipt the live conversation already shows. Its first line is comments_direct_roots'
 // predicate, whose key the author test reads, so the Inbox's own states read the person's roots
-// through that index. row names the relation it reads the comment from, since the Dismissed view
+// through that index. agentRoot (api/inbox/agent_states.go) and agentCommentRootsCTE
+// (api/conversations/direct_posts.go) hold the same predicate for their own reads, and each has to match the
+// index. row names the relation it reads the comment from, since the Dismissed view
 // reads that comment by its primary key and the write recipients read the root of a session's
 // write.
 func MyAgentRootFilter(row string) string {
@@ -95,6 +100,91 @@ func MyAgentRootFilter(row string) string {
 			select 1 from comment_deliveries delivered
 			where delivered.comment_id = ` + row + `.id and delivered.accepted_as = 'user_turn'
 		  ))`
+}
+
+// AgentDismissals is the relation of the dismissals of the person $1 that stand for viewer: thread_id, dismissed_at and
+// read_through. One with no list in uncovered covers every reply that the conversation has. One with a list leaves those
+// replies out, and stands while ReplyRead passes none of them for viewer. Whether viewer may read the conversation at all is
+// access.ConversationClause, which a statement asks too. The list is compared by id and by no time: the trigger
+// user_agent_comment_thread_dismissed_clear writes it, or ends the dismissal, in the transaction that writes a session's
+// reply.
+//
+// It names the few dismissals that do not stand, by the index on those with a list, so that a read of all the others is a
+// read of their index alone.
+func AgentDismissals(viewer string) string {
+	return `(
+			select thread_id, dismissed_at, read_through from user_threads
+			where login = $1 and agent_session_id is not null and dismissed_at is not null
+			  and thread_id not in (` + endedAgentDismissals(viewer) + `)
+		)`
+}
+
+func endedAgentDismissals(viewer string) string {
+	if viewer == EveryRow {
+		return `
+				select partial.thread_id from user_threads partial
+				join comments answer on answer.id = any(partial.uncovered)
+				where partial.login = $1 and partial.uncovered is not null`
+	}
+	return `
+				with left_out as materialized (
+					select partial.thread_id, answer.id, answer.author->>'id' as author, root.direct_session_id as addressed,
+					       'session:' || ` + access.WritingSession("answer.author") + ` as writer
+					from user_threads partial
+					join comments root on root.id = partial.thread_id
+					join comments answer on answer.id = any(partial.uncovered)
+					where partial.login = $1 and partial.uncovered is not null
+				), writers as materialized (
+					-- Few agents wrote the answers that are left out, so each is judged once before its answers are.
+					select w.writer from (select distinct writer from left_out) w
+					where ` + access.EveryRowSeen(viewer) + ` or ` + access.PartyClause("array['person:' || $1, w.writer]", viewer) + `
+				), candidates as materialized (
+					-- The asked agent's own answers come first: of them, ReplyRead asks the rule about no agent.
+					select thread_id, addressed, array_agg(id order by author is distinct from addressed) as answers
+					from left_out
+					where addressed in (author, ` + viewer + `::jsonb->>'session') or writer in (select writers.writer from writers)
+					group by thread_id, addressed
+				)
+				select thread_id from candidates
+				-- One answer that viewer may read ends a dismissal. offset 0 makes this a question of each dismissal, which stops
+				-- at that answer, since ReplyRead reads several tables for each answer it is asked about.
+				where exists (
+					select from unnest(candidates.answers) as left_out(id) join comments answer on answer.id = left_out.id
+					where ` + ReplyRead("answer", "candidates.addressed", viewer) + `
+					offset 0)`
+}
+
+// UncoveredReplies is the ids of the unread replies under the root r that viewer may not read, which a dismissal by viewer
+// leaves out. The statement has the marks of MyAgentMarks, and r gives the time up to which the person read the conversation
+// as read_through, and that of their dismissal as dismissal.
+func UncoveredReplies(viewer string) string {
+	return `case when ` + access.EveryRowSeen(viewer) + ` then '{}'::text[] else array(` + agentThreadCTE("r.root_id") + `
+			select t.id::text from thread t join comments root on root.id = r.root_id
+			where t.author->>'kind' = 'session'
+			  and ` + UnreadReply("t", agentMarkOf("root.direct_session_id"), "r.read_through", "r.dismissal") + `
+			  and (` + ReplyRead("t", "root.direct_session_id", viewer) + `) is not true
+		) end`
+}
+
+// MyAgentDismissedRootSet is the person's own dismissals that stand for viewer, read once per statement as the set
+// the Inbox's own two states test their roots against, and MyAgentDismissedRoot is that test.
+//
+// The set is read once and hashed rather than probed per root, which is the difference between
+// reading the person's marks and reading one index entry for every thread they have ever
+// dismissed: the probe was 66 ms of the Inbox read's 69 at 10,000 of them, and the set is one
+// pass over the same marks (ConversationMarks) and one read of the few that leave a reply out.
+// `not in` over a materialized set is what asks the planner for the hash; a correlated `not exists`
+// leaves it free to loop, and with the roots estimated at one row it does.
+func MyAgentDismissedRootSet(viewer string) string {
+	return `
+	dismissed_roots as materialized (
+		select thread_id from conversation_marks
+		where dismissed_at is not null and thread_id not in (` + endedAgentDismissals(viewer) + `)
+	)`
+}
+
+func MyAgentDismissedRoot(root string) string {
+	return root + ` in (select thread_id from dismissed_roots)`
 }
 
 // MyAgentRootAnswered passes the root of the row root where viewer may read a reply under it
@@ -112,7 +202,8 @@ func MyAgentRootAnswered(root, viewer string) string {
 // the row's reply, and the time the Inbox's order reads - and the replies the person has not
 // read, how many and their ids, which a dismissal and a mark-all write by id. It is an inner
 // lateral, so a root no session ever answered is no Agent row. Each set roots gives the time up to
-// which the person read the conversation as read_through, null where they did not mark it.
+// which the person read the conversation as read_through, and the time of their dismissal, also of one
+// that has ended for viewer, as dismissal. Both are null where they did not mark it.
 //
 // `newest` - `order by created_at desc, id desc limit 1` - and unread_reply_ids are what the
 // page draws of an Agent row and what a dismissal of that row carries back
@@ -134,7 +225,7 @@ func MyAgentRowFacts(viewer string) string {
 		),
 		replies as (
 			select t.id, t.author, t.created_at, t.body,
-			       ` + UnreadReply("t", "(select at from mark)", "r.read_through") + ` as unread
+			       ` + UnreadReply("t", "(select at from mark)", "r.read_through", "r.dismissal") + ` as unread
 			from thread t where t.author->>'kind' = 'session'` + AndReplyRead("t", "(select session_id from root)", viewer) + `
 		)
 		select (select session_id from root) as session_id, (select body from root) as subject,
@@ -148,10 +239,12 @@ func MyAgentRowFacts(viewer string) string {
 	) agent on true`
 }
 
-// AndReplyRead is ReplyRead as one more condition of a where clause. A statement of a person who sees
-// every row names no viewer, and is the statement without the condition.
+// EveryRow is the viewer of a statement for a reader who sees every row. Such a statement asks no access rule.
+const EveryRow = ""
+
+// AndReplyRead is ReplyRead as one more condition of a where clause, and nothing for EveryRow.
 func AndReplyRead(reply, addressed, viewer string) string {
-	if viewer == "" {
+	if viewer == EveryRow {
 		return ""
 	}
 	return `
@@ -166,41 +259,50 @@ func MyAgentRootsWithFacts(viewer string) string {
 }
 
 // MyAgentUnreadRoots and MyAgentInboxRoots are the roots the Inbox's own two states read, one `roots`
-// set per state, each carrying the root, the time up to which the person read it and the dismissal
-// mark, which only the Dismissed view's rows have. They leave a dismissed root out before they read
-// anything of its thread: the mark alone says it is dismissed, because the agent's next reply ends it,
-// so the test is one join with the person's own marks (ConversationMarks) rather than a walk of every
-// thread they ever dismissed. The unread state leaves them out too, and may: a dismissal marks every
-// reply in the thread read that the person may read then, and a reply written since ended the
-// dismissal in its own transaction, so a root that is still dismissed holds nothing unread but a reply
-// that they could not read when they dismissed it. Of an unread
-// root, one reply that viewer may read is unread (ReplyRead). A statement that takes nothing of a root
-// but its unread replies names no viewer: they are the facts' (MyAgentRowFacts), which leave the rest out.
+// set per state, each carrying the root, the time up to which the person read it, the time of their
+// dismissal and the dismissal mark, which only the Dismissed view's rows have. They leave a dismissed
+// root out before they read anything of its thread: whether a dismissal stands is asked once of the
+// person's own (MyAgentDismissedRootSet), so the test is one anti-join rather than a walk of every
+// thread they ever dismissed. The unread state leaves them out too, and may: a dismissal covers each
+// reply but those that it leaves out (UnreadReply), and it ends for each viewer who may read one of
+// those (AgentDismissals), so a root whose dismissal stands holds nothing unread that they may read. Of
+// an unread root, one reply that viewer may read is unread (ReplyRead).
 func MyAgentUnreadRoots(viewer string) string {
-	return MyAgentMarks + ConversationMarks + `
+	return MyAgentMarks + ConversationMarks + MyAgentDismissedRootSet(viewer) + `,` + MyAgentUnreadRootSet(viewer)
+}
+
+// MyAgentUnreadRootSet and MyAgentInboxRootSet are the same sets for a statement that has the marks of
+// MyAgentMarks and, once for all of its states, those of ConversationMarks and MyAgentDismissedRootSet.
+func MyAgentUnreadRootSet(viewer string) string {
+	return `
 	roots as (
-		select c.id as root_id, null::timestamptz as dismissed_at, held.read_through
+		select c.id as root_id, null::timestamptz as dismissed_at, held.read_through, held.dismissed_at as dismissal
 		from comments c
 		left join conversation_marks held on held.thread_id = c.id
 		cross join lateral (select ` + agentMarkOf("c.direct_session_id") + ` as at) mark
 		where ` + MyAgentRootFilter("c") + `
-		  and held.dismissed_at is null
+		  and not ` + MyAgentDismissedRoot("c.id") + `
 		  and exists (` + agentThreadCTE("c.id") + `
 			select 1 from thread t
 			where t.author->>'kind' = 'session'
-			  and ` + UnreadReply("t", "mark.at", "held.read_through") + AndReplyRead("t", "c.direct_session_id", viewer) + `
+			  and ` + UnreadReply("t", "mark.at", "held.read_through", "held.dismissed_at") + AndReplyRead("t", "c.direct_session_id", viewer) + `
 		  )
 	)`
 }
 
 // MyAgentInboxRoots is the Inbox state's set (MyAgentUnreadRoots).
-var MyAgentInboxRoots = MyAgentMarks + ConversationMarks + `
+func MyAgentInboxRoots(viewer string) string {
+	return MyAgentMarks + ConversationMarks + MyAgentDismissedRootSet(viewer) + `,` + MyAgentInboxRootSet
+}
+
+// MyAgentInboxRootSet is the Inbox state's set for a statement of several (MyAgentUnreadRootSet).
+var MyAgentInboxRootSet = `
 	roots as (
-		select c.id as root_id, null::timestamptz as dismissed_at, held.read_through
+		select c.id as root_id, null::timestamptz as dismissed_at, held.read_through, held.dismissed_at as dismissal
 		from comments c
 		left join conversation_marks held on held.thread_id = c.id
 		where ` + MyAgentRootFilter("c") + `
-		  and held.dismissed_at is null
+		  and not ` + MyAgentDismissedRoot("c.id") + `
 	)`
 
 // MyAgentRowColumns is what a list read answers for one row. The Dismissed view needs no order of

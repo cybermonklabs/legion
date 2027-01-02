@@ -445,12 +445,14 @@ test("the reads the skills name are answered from the addresses a recording hold
     root: "DEMO-1",
   };
   const answered = {
+    answer: { user: "alice", selected: [], text: "Yes.", at },
     ask_id: "ask-1",
     ask_kind: "decision",
     ask_state: "answered",
     at,
     current: true,
     edited_at: null,
+    event_id: 7,
     kind: "answer",
     labels: ["dispatch"],
     owner: { issue: { key: "DEMO-1", title: "Issue DEMO-1" } },
@@ -479,7 +481,8 @@ test("the reads the skills name are answered from the addresses a recording hold
   expect(await body("/api/v2/artifacts/art-1/reviews?limit=200")).toEqual(
     page([review, { ...review, id: "rev-1" }], 200)
   );
-  expect(await body("/api/v2/me/answers")).toEqual(page([answered]));
+  const unstated = { agreement: null, through_token: null, waiting_on_person: null };
+  expect(await body("/api/v2/me/answers")).toEqual(page([{ ...answered, ...unstated }]));
   for (const [name, row] of [
     ["answers", answered],
     ["reviews", listedReview],
@@ -492,12 +495,14 @@ test("the reads the skills name are answered from the addresses a recording hold
 
 test("a recorded row without labels is refused, unless it stands in no issue", async () => {
   const answer = {
+    answer: { user: "alice", selected: [], text: "Yes.", at },
     ask_id: "ask-1",
     ask_kind: "decision",
     ask_state: "answered",
     at,
     current: true,
     edited_at: null,
+    event_id: 7,
     kind: "answer",
     question: "Ship it?",
     ref: "dispatch://DEMO-1/ask/ask-1",
@@ -1191,6 +1196,82 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
       errors: [],
     });
   }
+});
+
+test.each([
+  [
+    "a session whose token lost its project",
+    {
+      cut: "2026-11-19T08:30:00.123456Z",
+      kind: "agent",
+      owner: "ada@example.com",
+      project: null,
+      scopes: ["person", "read"],
+      service: null,
+      session: "ses-run",
+      member_kind: "full",
+      project_scope: "named",
+      project_lost: true,
+      sign_in_required: false,
+      origins: ["https://dispatch.example.com", "https://old.example.com"],
+    },
+    {
+      kind: "agent",
+      person: "ada@example.com",
+      session: "ses-run",
+      service: null,
+      project: null,
+      project_scope: "named",
+      project_lost: true,
+      scopes: ["person", "read"],
+      cut: "2026-11-19T08:30:00.123456Z",
+      member_kind: "full",
+      sign_in_required: false,
+      admin: false,
+      origins: ["https://dispatch.example.com", "https://old.example.com"],
+    },
+  ],
+  [
+    "a person's sign-in",
+    { kind: "user", login: "ada@example.com", scopes: [], member_kind: "full" },
+    {
+      kind: "user",
+      person: "ada@example.com",
+      session: null,
+      service: null,
+      project: null,
+      project_scope: null,
+      scopes: [],
+      cut: null,
+      member_kind: "full",
+      sign_in_required: false,
+      admin: false,
+    },
+  ],
+  [
+    "an answer that names no scopes",
+    { kind: "agent", owner: null },
+    {
+      kind: "agent",
+      person: null,
+      session: null,
+      service: null,
+      project: null,
+      project_scope: null,
+      scopes: null,
+      cut: null,
+      member_kind: null,
+      sign_in_required: false,
+      admin: false,
+    },
+  ],
+])("GET /api/v2/me holds every member of the recorded whoami answer: %s", async (_, who, me) => {
+  await using server = await standIn([capturedAnswer("/api/v1/whoami", who)]);
+
+  const { status, body } = await server.get("/api/v2/me");
+
+  expect({ status, body }).toEqual({ status: 200, body: me });
+  expect(answerErrors("GET /api/v2/me", 200, body)).toEqual([]);
 });
 
 test("a read /api/v2 refuses is refused in its form, and one the recording lacks is not captured", async () => {

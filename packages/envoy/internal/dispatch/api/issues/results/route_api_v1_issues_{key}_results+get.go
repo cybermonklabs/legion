@@ -21,11 +21,11 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = core.RouteDescriptionNumbers.Sprintf("%d", checkkit.CiObservedOutputRunes)
 
 var _ = core.DeclareRoute(core.RouteDecl{
+	OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
 	Method:     http.MethodGet,
 	Pattern:    "/api/v1/issues/{key}/results",
 	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:      routing.SightPath,
-	OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
@@ -399,23 +399,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).listCheckResults(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/checks"),
-	Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ". " + core.AsOfTypelessVersionAtACut,
+	Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route reads the checks of the version of the Verification document that was approved by the cut, or of its newest version at the cut where none was, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ". " + core.AsOfTypelessVersionAtACut,
 		WriteNote: checkkit.IssueResultsWriteNote},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: checkkit.IssueCheckResults{}, Params: issueResultsQuery{},
 	},
-	AbsentFields: []asof.AbsentField{
-		{Pointer: "/checks/*/compared_with", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/compared_nothing", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/pass_stands", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/ci", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/ci_unread", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/results/*/commit_stands", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/results/*/currency", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/results/*/not_counted", Reason: asof.ReasonResultQualification},
-		{Pointer: "/checks/*/version", Reason: asof.ReasonUndatedBlockIndex},
-		{Pointer: "/checks/*/sha256", Reason: asof.ReasonUndatedBlockIndex},
-		{Pointer: "/checks/*/results/*/check_words_moved", Reason: asof.ReasonUndatedBlockIndex},
-		{Pointer: "/checks/*/repo", Reason: asof.ReasonCheckRepository},
-	},
+	AbsentFields: asof.CheckFields("/checks/*"),
 })

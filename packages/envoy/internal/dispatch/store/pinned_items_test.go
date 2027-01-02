@@ -39,7 +39,7 @@ func TestPinsMoveIntoTheirOwnColumn(t *testing.T) {
 	seedPinnedIssues(t, database)
 	snoozeExec(t, database, `insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq) values
 		('bob', 'CORE-1', true, 7, '["pinned_items:message:x", "pinned_items:comment:y"]', 3), ('bob', 'CORE-2', false, 2, '[]', 1)`)
-	if err := database.Migrate(t.Context()); err != nil {
+	if err := storetest.MigrateThrough(t.Context(), database, pinsStandAloneVersion); err != nil {
 		t.Fatal(err)
 	}
 	row := func(issue string, pinned bool, read, seq int, pins string) string {

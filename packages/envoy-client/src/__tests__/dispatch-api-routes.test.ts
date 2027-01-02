@@ -75,6 +75,8 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/agents/{session}/messages": "POST /api/v2/agents/{session}/messages",
   "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
   "DELETE /api/v1/messages/{id}": "DELETE /api/v2/messages/{id}",
+  "POST /api/v1/delivery-rank": "POST /api/v2/delivery-rank",
+  "POST /api/v1/projects/{key}/delivery-rank": "POST /api/v2/projects/{key}/delivery-rank",
   "POST /api/v1/projects/{key}/results": "POST /api/v2/projects/{key}/spec-check-results",
 };
 
@@ -203,7 +205,7 @@ test("settings write routes name dispatch config", () => {
   expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
   expect(writeRoute("DELETE", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
   expect(writeRoute("PATCH", "/api/v2/projects/CORE")?.commands).toContain("config");
-  expect(writeRoute("PUT", "/api/v1/projects/CORE/spec-sources/acme/repo")?.commands).toContain(
+  expect(writeRoute("PUT", "/api/v2/projects/CORE/spec-sources/acme/repo")?.commands).toContain(
     "config"
   );
 });
@@ -251,6 +253,16 @@ test("config writes are rows in the shared route table", () => {
       "DELETE",
       "/api/v1/projects/CORE/spec-sources/acme/repo",
       "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+    ],
+    [
+      "PUT",
+      "/api/v2/projects/CORE/spec-sources/acme/repo",
+      "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
+    ],
+    [
+      "DELETE",
+      "/api/v2/projects/CORE/spec-sources/acme/repo",
+      "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
     ],
     ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],

@@ -67,14 +67,14 @@ var inboxReadReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesUnread, "repl
 
 const agentVisibility = `(select arg from agent_visibility)`
 
-func agentVisibilityOf(credential string) string {
-	return `,
-	agent_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
+func withAgentVisibility(credential string) string {
+	return `
+	with agent_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
 }
 
 func inboxAgentRootsQuery(roots, replies, match string) string {
-	return roots + agentVisibilityOf("$5") + `,
-	matched as materialized (
+	return withAgentVisibility("$5") + `,
+	matched as materialized (` + roots + `
 		select r.root_id, agent.session_id, ` + replies + ` as replies, ` + inboxAgentNewestReply + ` as newest` +
 		inboxsql.MyAgentRootsWithFacts(agentVisibility) + `
 		where ` + match + `
@@ -99,7 +99,7 @@ const (
 )
 
 var inboxReadAgentThreads = inboxSeenAgentRootsQuery(
-	inboxsql.MyAgentUnreadRoots(""), inboxAgentUnreadReplies, inboxAgentRepliedThrough)
+	inboxsql.MyAgentUnreadRoots(agentVisibility), inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
 func lockInboxThreads(ctx context.Context, tx pgx.Tx, login string, read inboxReadThreads) error {
 	return marks.LockThreads(ctx, tx, login, read.found())
@@ -132,7 +132,7 @@ func readConversations(ctx context.Context, tx pgx.Tx, actor model.Actor, replie
 const inboxReadStatementTimeout = 10 * time.Second
 
 func (s *Server) boundInboxStatements() string {
-	return fmt.Sprintf("set local statement_timeout = '%dms'", cmp.Or(s.InboxStatementBound, inboxReadStatementTimeout).Milliseconds())
+	return store.StatementTimeoutSetting(cmp.Or(s.InboxStatementBound, inboxReadStatementTimeout))
 }
 
 type inboxReadRequest struct {
@@ -161,6 +161,8 @@ type inboxReadThreads struct {
 	replyVersions map[string]int64
 	rootVersions  map[string]string
 	drawnUnread   []string
+
+	uncoveredRoots, uncoveredAnswers []string
 }
 
 func newInboxReadThreads() inboxReadThreads {
@@ -177,6 +179,14 @@ func (read inboxReadThreads) found() []marks.Thread {
 		found = append(found, marks.Thread{ID: thread, Project: read.projects[thread]})
 	}
 	return found
+}
+
+func (read inboxReadThreads) foundAsSeen() []marks.SeenThread {
+	seen := make([]marks.SeenThread, 0, len(read.threads))
+	for _, thread := range read.found() {
+		seen = append(seen, marks.SeenThread{Thread: thread, Version: read.replyVersions[thread.ID]})
+	}
+	return seen
 }
 
 func (read inboxReadThreads) threadProjects() []string {
@@ -265,8 +275,9 @@ func (s *Server) markInboxReadUnder(
 // The order is the person's marks lock, then the owners of the threads, documents before issues,
 // then the threads' projects, then the root of every Agent thread it writes a mark on, then the
 // caller's rows.
-// An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// moves the time up to which the person read the thread and writes no dismissal (conversationkit's
+// An own Agent reply takes the person's marks lock, then the post that it answers and the root of its
+// thread, each `for no key update` (core.LockDirectPost), then in its write phase the root again, `for update`.
+// It moves the time up to which the person read the thread and writes no dismissal (conversationkit's
 // WriteComment, api/core/sightkit/own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
@@ -299,12 +310,12 @@ func (s *Server) markInboxReadUnder(
 //
 // Step 3 comes before the caller's rows because that is the order a session's reply takes those
 // two in. Postgres fires a table's row triggers in name order, so on comments
-// user_agent_comment_thread_dismissed_clear (migration 20261230200007) runs before
+// user_agent_comment_thread_dismissed_clear runs before
 // user_threads_comment (0095) on a comment, and on an Agent thread's reply it is the only one of
 // the two that does anything at all: that other trigger records no row for a comment with no
 // issue and no document, and an Agent thread's posts carry neither. So a session's reply takes the
-// thread's root - the row the clear trigger locks before its delete - before any row of this
-// caller's it reaches. A dismiss that took the caller's rows first and the root second would be
+// thread's root - the row the clear trigger locks before it writes or deletes a mark - before any row of
+// this caller's it reaches. A dismiss that took the caller's rows first and the root second would be
 // the opposite order, and the two would meet each holding what the other waits for.
 //
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively
@@ -355,14 +366,13 @@ func (s *Server) markInboxReadUnder(
 //     names a row the log already holds;
 //  4. a graph_nodes write touching several nodes takes them in ascending (kind, id)
 //     (graphstore's queueNodes), so two such writes cannot each hold what the other waits for;
-//  5. a writer under the revision fence (R23 of this change: the version write, the
-//     block index reconciliation tick and the backfill) takes the document's owner lock, through
+//  5. a writer under the revision fence (R23 of this change: the version write and the
+//     block index reconciliation tick) takes the document's owner lock, through
 //     lockArtifactOwner or events.LockOwnerRows, then the document's document_block_versions row
-//     `for no key update` (refs' queueStand, graphcensus's lockBlockDocuments, and
-//     lockSettlementFence in the block index's pass and in a document settlement, which takes it
-//     before the asks the settlement opens are followed), before it writes a node, a tuple or a
-//     projection row, so two passes over one document queue at the fence and the one that loses
-//     it has written nothing.
+//     `for no key update` (refs' queueStand, and lockSettlementFence in the block index's pass and
+//     in a document settlement, which takes it before the asks the settlement opens are followed),
+//     before it writes a node, a tuple or a projection row, so two passes over one document queue
+//     at the fence and the one that loses it has written nothing.
 //
 // Appending a tuple locks no row of another table: graph_tuples has no foreign key and nothing
 // updates or deletes a tuple, so where the append falls in a writer's sequence moves no lock,
@@ -555,7 +565,7 @@ func readInboxReadThreads(
 		}
 	}
 	if scope.wantsAgentThreads() {
-		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), mark, scope.credential)
+		args := append(unreadDirectRepliesArgs(actor.ID), mark, scope.credential)
 		if err := readInboxAgentRows(ctx, tx, &read, agentThreads, args); err != nil {
 			return read, err
 		}

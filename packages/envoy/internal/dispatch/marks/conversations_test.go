@@ -28,16 +28,13 @@ func stamp(at *time.Time) *string {
 	return new(at.Format(time.RFC3339Nano))
 }
 
-func dismissConversation(t *testing.T, through *time.Time) conversationWrite {
+func dismissConversation(t *testing.T, through *time.Time, uncovered ...string) conversationWrite {
 	return func(tx pgx.Tx, root string) (string, error) {
-		dismissed, err := DismissConversations(t.Context(), tx, "bob", stamp(through), []string{root})
-		switch {
-		case err != nil || len(dismissed) == 0:
+		dismissed, err := DismissConversations(t.Context(), tx, "bob", stamp(through), []string{root}, slices.Repeat([]string{root}, len(uncovered)), uncovered)
+		if err != nil || len(dismissed) == 0 {
 			return "nothing", err
-		case len(dismissed) == 1 && dismissed[0] == DismissedConversation{Root: root, Newly: true}:
-			return "dismissed newly", nil
 		}
-		return strings.ReplaceAll(fmt.Sprintf("%+v", dismissed), root, "root"), nil
+		return strings.ReplaceAll(fmt.Sprintf("dismissed %s", dismissed), root, "root"), nil
 	}
 }
 
@@ -72,8 +69,13 @@ func readConversation(t *testing.T, at time.Time) conversationWrite {
 func TestMarksOnAConversation(t *testing.T) {
 	database := storetest.Open(t)
 	future := time.Now().AddDate(1, 0, 0)
+	const (
+		first  = "00000000-0000-4000-8000-000000000001"
+		second = "00000000-0000-4000-8000-000000000002"
+		third  = "00000000-0000-4000-8000-000000000003"
+	)
 	const held = `select format('%s %s %s, project %s, issue %s, document %s, reply %s, last %s, unread %s', kind, login, agent_session_id,
-		project_key, issue_key, artifact_id, replied_at, last_reply_id, unread), read_through, dismissed_at from user_threads where thread_id = $1 order by login`
+		project_key, issue_key, artifact_id, replied_at, last_reply_id, unread), read_through, dismissed_at, array_to_string(uncovered, ' ') from user_threads where thread_id = $1 order by login`
 	const conversationOf = `comment %[1]s s1, project , issue , document , reply , last , unread f`
 
 	for _, marked := range []struct {
@@ -82,23 +84,35 @@ func TestMarksOnAConversation(t *testing.T) {
 		answers []string
 		want    string
 	}{
-		{"a dismissal", []conversationWrite{dismissConversation(t, &sooner)}, []string{"dismissed newly"}, "read at the post, dismissed sooner"},
+		{"a dismissal", []conversationWrite{dismissConversation(t, &sooner)}, []string{"dismissed [root]"}, "read at the post, dismissed sooner"},
 		{"the same dismissal again", []conversationWrite{dismissConversation(t, &sooner), dismissConversation(t, &sooner)},
-			[]string{"dismissed newly", "nothing"}, "read at the post, dismissed sooner"},
+			[]string{"dismissed [root]", "dismissed [root]"}, "read at the post, dismissed sooner"},
 		{"a later dismissal", []conversationWrite{dismissConversation(t, &sooner), dismissConversation(t, &later)},
-			[]string{"dismissed newly", "[{Root:root Newly:false}]"}, "read at the post, dismissed later"},
+			[]string{"dismissed [root]", "dismissed [root]"}, "read at the post, dismissed later"},
 		{"an earlier dismissal", []conversationWrite{dismissConversation(t, &later), dismissConversation(t, &sooner)},
-			[]string{"dismissed newly", "nothing"}, "read at the post, dismissed later"},
-		{"a dismissal in the future", []conversationWrite{dismissConversation(t, &future)}, []string{"dismissed newly"}, "read at the post, dismissed at write 1"},
-		{"a dismissal without a time", []conversationWrite{dismissConversation(t, nil)}, []string{"dismissed newly"}, "read at the post, dismissed at write 1"},
+			[]string{"dismissed [root]", "dismissed [root]"}, "read at the post, dismissed later"},
+		{"a dismissal that leaves replies out", []conversationWrite{dismissConversation(t, &sooner, first, second)},
+			[]string{"dismissed [root]"}, "read at the post, dismissed sooner, without first second"},
+		{"a later dismissal that leaves another reply out", []conversationWrite{dismissConversation(t, &sooner, first, second), dismissConversation(t, &later, second, third)},
+			[]string{"dismissed [root]", "dismissed [root]"}, "read at the post, dismissed later, without second"},
+		{"a later dismissal that leaves out what the one before covers", []conversationWrite{dismissConversation(t, &sooner, first), dismissConversation(t, &later, second)},
+			[]string{"dismissed [root]", "dismissed [root]"}, "read at the post, dismissed later"},
+		{"a dismissal beside one of every reply", []conversationWrite{dismissConversation(t, &sooner), dismissConversation(t, &later, second)},
+			[]string{"dismissed [root]", "dismissed [root]"}, "read at the post, dismissed later"},
+		{"a restore of one that leaves a reply out", []conversationWrite{dismissConversation(t, &sooner, first), restoreConversation(t, nil)},
+			[]string{"dismissed [root]", "restored [root]"}, "read at the post, dismissed never"},
+		{"a dismissal after that restore", []conversationWrite{dismissConversation(t, &sooner, first), restoreConversation(t, nil), dismissConversation(t, &later, second)},
+			[]string{"dismissed [root]", "restored [root]", "dismissed [root]"}, "read at the post, dismissed later, without second"},
+		{"a dismissal in the future", []conversationWrite{dismissConversation(t, &future)}, []string{"dismissed [root]"}, "read at the post, dismissed at write 1"},
+		{"a dismissal without a time", []conversationWrite{dismissConversation(t, nil)}, []string{"dismissed [root]"}, "read at the post, dismissed at write 1"},
 		{"a restore", []conversationWrite{dismissConversation(t, &sooner), restoreConversation(t, nil)},
-			[]string{"dismissed newly", "restored [root]"}, "read at the post, dismissed never"},
+			[]string{"dismissed [root]", "restored [root]"}, "read at the post, dismissed never"},
 		{"a restore up to the dismissal", []conversationWrite{dismissConversation(t, &sooner), restoreConversation(t, &sooner)},
-			[]string{"dismissed newly", "restored [root]"}, "read at the post, dismissed never"},
+			[]string{"dismissed [root]", "restored [root]"}, "read at the post, dismissed never"},
 		{"a restore up to a time before the dismissal", []conversationWrite{dismissConversation(t, &later), restoreConversation(t, &sooner)},
-			[]string{"dismissed newly", "nothing"}, "read at the post, dismissed later"},
+			[]string{"dismissed [root]", "nothing"}, "read at the post, dismissed later"},
 		{"a dismissal after a restore", []conversationWrite{dismissConversation(t, &sooner), restoreConversation(t, nil), dismissConversation(t, &later)},
-			[]string{"dismissed newly", "restored [root]", "dismissed newly"}, "read at the post, dismissed later"},
+			[]string{"dismissed [root]", "restored [root]", "dismissed [root]"}, "read at the post, dismissed later"},
 		{"a restore of a conversation without a mark", []conversationWrite{restoreConversation(t, nil)}, []string{"nothing"}, ""},
 		{"a restore of one that is not dismissed", []conversationWrite{readConversation(t, sooner), restoreConversation(t, nil)},
 			[]string{"read root of s1", "nothing"}, "read sooner, dismissed never"},
@@ -108,9 +122,9 @@ func TestMarksOnAConversation(t *testing.T) {
 		{"an earlier read", []conversationWrite{readConversation(t, later), readConversation(t, sooner)},
 			[]string{"read root of s1", "nothing"}, "read later, dismissed never"},
 		{"a dismissal, then a read", []conversationWrite{dismissConversation(t, &later), readConversation(t, sooner)},
-			[]string{"dismissed newly", "read root of s1"}, "read sooner, dismissed later"},
+			[]string{"dismissed [root]", "read root of s1"}, "read sooner, dismissed later"},
 		{"a read, then a dismissal", []conversationWrite{readConversation(t, sooner), dismissConversation(t, &later)},
-			[]string{"read root of s1", "dismissed newly"}, "read sooner, dismissed later"},
+			[]string{"read root of s1", "dismissed [root]"}, "read sooner, dismissed later"},
 	} {
 		t.Run(marked.name, func(t *testing.T) {
 			var root string
@@ -148,8 +162,13 @@ func TestMarksOnAConversation(t *testing.T) {
 			stands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
 				var said string
 				var read, dismissed *time.Time
-				if err := row.Scan(&said, &read, &dismissed); err != nil {
+				var uncovered *string
+				if err := row.Scan(&said, &read, &dismissed, &uncovered); err != nil {
 					return "", err
+				}
+				without := ""
+				if uncovered != nil {
+					without = ", without " + strings.NewReplacer(first, "first", second, "second", third, "third").Replace(*uncovered)
 				}
 				name := func(at *time.Time) string {
 					if at == nil {
@@ -157,7 +176,7 @@ func TestMarksOnAConversation(t *testing.T) {
 					}
 					return names[at.UTC()]
 				}
-				return said + ": read " + name(read) + ", dismissed " + name(dismissed), nil
+				return said + ": read " + name(read) + ", dismissed " + name(dismissed) + without, nil
 			})
 			if err != nil {
 				t.Fatal(err)

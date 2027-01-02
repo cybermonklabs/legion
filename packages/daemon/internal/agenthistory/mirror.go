@@ -38,8 +38,8 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 	if !keySafe.MatchString(row.Session) {
 		return Entry{}, "its session id is not one the registry can key"
 	}
-	if !agentTokenOfRole(row.Token, row.Project, row.Issue, row.Role) {
-		return Entry{}, fmt.Sprintf("its token %s names no agent of role %s on project %s and issue %s", row.Token, row.Role, row.Project, row.Issue)
+	if !agentTokenFor(row.Token, row.Project, row.Issue, row.Role) {
+		return Entry{}, fmt.Sprintf("its token %s names no agent of project %s and issue %s for role %s", row.Token, row.Project, row.Issue, row.Role)
 	}
 	switch row.Harness {
 	case runtime.BackendOmp, runtime.BackendClaude, runtime.BackendCodex:
@@ -52,18 +52,13 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 	}, ""
 }
 
-func agentTokenOfRole(token claim.Token, project, issue string, role claim.Role) bool {
+func agentTokenFor(token claim.Token, project, issue string, role claim.Role) bool {
 	if role == claim.RoleController {
 		return issue == "" && token == claim.ControllerToken(project)
 	}
 	_, agent, ok := token.Cut()
 	if !ok || !claim.IsRole(role) {
 		return false
-	}
-	if agent != claim.RoleAgentName(role) {
-		if numbered, ok := claim.NumberedAgentRole(string(agent), []claim.Role{role}); !ok || numbered != role {
-			return false
-		}
 	}
 	want, err := claim.AgentToken(project, issue, agent)
 	return err == nil && token == want

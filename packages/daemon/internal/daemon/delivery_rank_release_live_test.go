@@ -67,7 +67,7 @@ func rankBlockText(b rankStoredBlock) string {
 }
 
 func (r *rankProject) legionSetting(base string) {
-	dispatchCallAs(r.t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/legion/daemon", map[string]string{"state_url": base}, nil, asPerson)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPut, "/api/v2/projects/"+r.cfg.Project+"/legion/daemon", map[string]string{"state_url": base}, nil, asPerson)
 }
 
 func (r *rankProject) stateOnlyOnce() (*atomic.Bool, *atomic.Int64) {

@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	conversationsVersion     = 20270102062003
-	conversationsLastVersion = 20270102062005
+	conversationsVersion     = 20270102112002
+	conversationsLastVersion = 20270102112005
 )
 
 // TestTheFillOfTheReleaseBeforeEndsPastConversations: the key fill of the release before walks the tables of marks while the

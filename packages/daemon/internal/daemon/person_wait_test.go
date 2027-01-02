@@ -222,7 +222,7 @@ func TestArchitectPersonWait(t *testing.T) {
 	}
 	editAsk := func(ask dispatch.WorkflowAsk, question string) dispatch.WorkflowAsk {
 		t.Helper()
-		if status, raw := asOwner(http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{"question": question}); status != http.StatusOK {
+		if status, raw := asOwner(http.MethodPatch, "/api/v2/asks/"+ask.ID, map[string]any{"question": question}); status != http.StatusOK {
 			t.Fatalf("edit the open ask %s = %d %s", ask.ID, status, raw)
 		}
 		revision := r.newestEvent(issue, "ask.edited", nil).Seq
@@ -362,7 +362,7 @@ func TestArchitectPersonWait(t *testing.T) {
 	var foreign struct {
 		ID string `json:"id"`
 	}
-	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+other+"/asks", map[string]string{"question": "Who should release?"}, &foreign, asSession)
+	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v2/issues/"+other+"/asks", map[string]string{"question": "Who should release?"}, &foreign, asSession)
 	closed := openForOrdinaryWake()
 	r.resolveAsk(closed.ID, asPerson)
 	takeOrdinaryWake(closed, "resolution")

@@ -42,10 +42,12 @@ type Inputs struct {
 }
 
 // Part is the Huma part of one document: each operation by its path and its lower-case
-// method, and each component schema by its name.
+// method, and each component schema by its name. RefusalCodes are the codes with their statuses that
+// its operations add to a document that lists the codes of its own operations alone.
 type Part struct {
-	Paths   map[string]map[string]json.RawMessage
-	Schemas map[string]json.RawMessage
+	Paths        map[string]map[string]json.RawMessage
+	Schemas      map[string]json.RawMessage
+	RefusalCodes map[string]any
 }
 
 type silent struct{}

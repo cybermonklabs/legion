@@ -522,6 +522,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				insert into projects (key, name, default_assignee, default_repo) values ('APP', 'APP', 'alice', 'acme/web')`); err != nil {
 				t.Fatalf("seed the project whose default repository the check looks for: %v", err)
 			}
+			if err := delivery.RecordReconcileProgress(t.Context(), coverageDatabase.Pool, "repository-identities", "~", time.Now()); err != nil {
+				t.Fatalf("leave the pass no repository name to ask GitHub for: %v", err)
+			}
 			coverageCallers, err := coverageDatabase.Pool.Leases()
 			if err != nil {
 				t.Fatalf("open the lease pool of the row's database: %v", err)
@@ -620,8 +623,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.RunJobs(t.Context(), "acme/bot-run-jobs", 25)
 		}},
-		{"merge_bot_branch_head", "the landing's read of the default branch's head (Bot.StagingGitHub's BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.(mergebot.LandReads).BranchHead(t.Context(), "acme/bot-branch-head", "main")
+		{"merge_bot_branch_head", "the landing's and the staging access's read of the default branch's head, and the read of an unsent staging push's ref at the end of its send budget (Bot.StagingGitHub.BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.BranchHead(t.Context(), "acme/bot-branch-head", "main")
+		}},
+		{"merge_bot_workflows_tree", "the staging access's read of a commit's workflows directory (Bot.StagingGitHub.WorkflowsTree)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.WorkflowsTree(t.Context(), "acme/bot-workflows-tree", fmt.Sprintf("%040d", 27))
 		}},
 		{"merge_bot_commit", "the landing's read of a commit's tree and parents (Bot.StagingGitHub's Commit)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.(mergebot.LandReads).Commit(t.Context(), "acme/bot-commit", fmt.Sprintf("%040d", 28))
