@@ -76,13 +76,23 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	visibleTeam := func(teamProject string) bool {
 		return teamProject == answer.TaskWorkflow.Project || reader.ProvesProjectDaemon(teamProject) || seen(teamProject)
 	}
-	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, nil, visibleTeam); err != nil {
+	publishes := reader.ProvesProjectDaemon(answer.TaskWorkflow.Project)
+	var plans workflowstore.IssuePlans
+	if publishes && len(answer.TaskWorkflow.Attempts) != 0 {
+		held, err := workflowstore.IssuesPlans(r.Context(), s.Deps.Store.Pool, []string{key})
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		plans = held[key]
+	}
+	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, plans.Versions, visibleTeam); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer.TaskWorkflow.ProjectGoalTasks()
-	if reader.ProvesProjectDaemon(answer.TaskWorkflow.Project) {
-		answer.PullAttestations = answer.TaskWorkflow.PullAttestations()
+	if publishes {
+		answer.PullAttestations = answer.TaskWorkflow.PullAttestations(plans)
 	} else {
 		answer.People.Waits = slices.DeleteFunc(answer.People.Waits, func(wait workflowstore.WorkflowWait) bool {
 			if wait.TaskWait == nil {

@@ -7,9 +7,14 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
+type pullAttestationOrdinal struct {
+	generation int64
+	taskKey    string
+}
+
 // PullAttestations projects settled decisions as durable daemon writes.
-// Each attempt uses task order. AttestationRecords computes visible Step numbers for readers.
-func (w *TaskWorkflow) PullAttestations() []report.TaskPullAttestation {
+// Ordinals count attempts within their original generation and block so that a rename cannot reorder verdicts.
+func (w *TaskWorkflow) PullAttestations(plans IssuePlans) []report.TaskPullAttestation {
 	if w.Plan == nil || w.Plan.Generation < 1 {
 		return nil
 	}
@@ -17,15 +22,26 @@ func (w *TaskWorkflow) PullAttestations() []report.TaskPullAttestation {
 	for _, defect := range w.Defects {
 		defects[defect.Receipt] = append(defects[defect.Receipt], defect.Attempt)
 	}
-	ordinals := make(map[string]int)
+	generations := make(map[string]int64, len(plans.Versions))
+	for _, made := range plans.Versions {
+		generations[made.Plan.ID] = made.Plan.Generation
+	}
+	ordinals := make(map[pullAttestationOrdinal]int)
 	var decisions []report.TaskPullAttestation
 	for i := range w.Attempts {
 		check := &w.Attempts[i]
-		ordinals[check.TaskKey]++
-		if len(check.Inputs) == 0 || (check.Decision != report.TaskPass && check.Decision != report.TaskFail) {
+		generation := generations[check.PlanID]
+		if generation <= 0 {
 			continue
 		}
-		task := w.Plan.TaskByKey(check.TaskKey)
+		key := pullAttestationOrdinal{generation, check.TaskKey}
+		ordinals[key]++
+		if len(check.Inputs) == 0 || (check.Decision != report.TaskPass && check.Decision != report.TaskFail) ||
+			w.Plan.TaskByKey(check.TaskKey) == nil {
+			continue
+		}
+		historical := plans.latestByGeneration[generation]
+		task := historical.Plan.TaskByKey(check.TaskKey)
 		launch := w.acceptedReportLaunch(check)
 		if task == nil || launch == nil || launch.Placement == nil {
 			continue
@@ -58,7 +74,10 @@ func (w *TaskWorkflow) PullAttestations() []report.TaskPullAttestation {
 			if w.acceptedReportLaunch(producer) == nil || producer.Report.Commit == "" {
 				continue
 			}
-			source := w.Plan.TaskByKey(producer.TaskKey)
+			if w.Plan.TaskByKey(producer.TaskKey) == nil {
+				continue
+			}
+			source := historical.Plan.TaskByKey(producer.TaskKey)
 			if source == nil {
 				continue
 			}
@@ -76,9 +95,9 @@ func (w *TaskWorkflow) PullAttestations() []report.TaskPullAttestation {
 				continue
 			}
 			decisions = append(decisions, report.TaskPullAttestation{
-				Generation: uint64(w.Plan.Generation), Task: source.ID, Attester: task.ID,
+				Generation: uint64(generation), Task: source.ID, Attester: task.ID,
 				TaskBlockID: source.BlockID, AttesterBlockID: task.BlockID,
-				Step: check.ID, Attempt: ordinals[check.TaskKey], CheckSerial: check.CheckSerial,
+				Step: check.ID, Attempt: ordinals[key], CheckSerial: check.CheckSerial,
 				Receipt: receipt.ID, Producer: producer.ID, Handoff: receipt.HandoffID,
 				SourceHead: producer.Report.Commit, ReadHead: head, Verdict: verdict,
 				Repository: place.Repository, PullRequest: pull,

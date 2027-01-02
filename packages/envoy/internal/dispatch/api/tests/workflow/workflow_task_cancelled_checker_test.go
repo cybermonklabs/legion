@@ -62,10 +62,11 @@ func TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMer
 			}
 			join := f.Take(t, "join", f.Team)
 			f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+			var retained report.Receipt
 			if c.other {
 				other := f.Take(t, "other", f.Team)
 				reviewer := f.Worker(t, "session-other-reviewer")
-				f.ReportReview(t, other, f.ConfirmAt(t, other, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
+				retained = f.ReportReview(t, other, f.ConfirmAt(t, other, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
 			}
 			named := f.Take(t, "named", f.Team)
 			f.ConfirmAt(t, named, f.Worker(t, "session-named-reviewer"), apitest.TaskWorkflowHead)
@@ -82,6 +83,21 @@ func TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMer
 				}
 			}
 			require("before the cancellation", c.failingBefore)
+			readPublication := func() report.TaskPullAttestation {
+				t.Helper()
+				snapshot := apitest.DecodeBody[testerPublication](t, apitest.WantStatus(t, "read the retained review publication",
+					f.Call(t, http.MethodGet, "/workflow", f.Daemon, nil), http.StatusOK))
+				if rows := snapshot.PullAttestations; len(rows) == 1 && rows[0].Receipt == retained.ID &&
+					rows[0].Step == retained.Run && rows[0].Generation == 1 && rows[0].Attempt == 1 {
+					return rows[0]
+				}
+				t.Fatalf("the accepted review %s has no sole publication on its original step: %+v", retained.ID, snapshot.PullAttestations)
+				return report.TaskPullAttestation{}
+			}
+			var published report.TaskPullAttestation
+			if c.other && !c.proof {
+				published = readPublication()
+			}
 
 			remaining := []map[string]any{apitest.JoinedTask()}
 			if c.other {
@@ -96,6 +112,11 @@ func TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMer
 			}
 			settleRounds(t, f.Settler, f.Issue.Key)
 			require("after the cancellation", c.failed)
+			if c.other && !c.proof {
+				if after := readPublication(); after != published {
+					t.Fatalf("selecting generation 2 changed the retained publication: before %+v; after %+v", published, after)
+				}
+			}
 		})
 	}
 }

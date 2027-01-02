@@ -118,9 +118,10 @@ func (candidate MadePlan) compare(other MadePlan) int {
 // runs, oldest first.
 // The newest plan node can differ from the newest version because they use different write times.
 type IssuePlans struct {
-	Versions   []MadePlan
-	newest     *MadePlan
-	selectedAt time.Time
+	Versions           []MadePlan
+	newest             *MadePlan
+	latestByGeneration map[int64]*MadePlan
+	selectedAt         time.Time
 }
 
 // SelectedPlan returns the same plan node NewestPlan would read for the issue. Made dates
@@ -207,7 +208,15 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 	for _, node := range nodes {
 		held := plans[node.issue]
 		held.Versions = node.pairedVersions(held.Versions)
-		if candidate := (MadePlan{Plan: node.plan, Made: node.made}); candidate.newerThan(held.newest) {
+		if held.latestByGeneration == nil {
+			held.latestByGeneration = make(map[int64]*MadePlan)
+		}
+		candidate := MadePlan{Plan: node.plan, Made: node.made}
+		generation := candidate.Plan.Generation
+		if candidate.newerThan(held.latestByGeneration[generation]) {
+			held.latestByGeneration[generation] = &candidate
+		}
+		if candidate.newerThan(held.newest) {
 			held.newest = &candidate
 			held.selectedAt = node.selectionAt()
 		}

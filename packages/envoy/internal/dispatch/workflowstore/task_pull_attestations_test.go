@@ -18,6 +18,7 @@ func TestPullAttestationsKeepTheSettledDecisionForEachInput(t *testing.T) {
 		id, session := name+"-attempt", name+"-session"
 		return TaskAttempt{
 			ID: id, Task: name, TaskKey: "b-" + name,
+			PlanID:     "plan-7",
 			Definition: report.AttemptPlanTask{ID: name, Role: role, BlockID: "b-" + name},
 			Launches: []AttemptLaunch{{Number: 1, Session: session,
 				Placement: &report.Placement{Repository: repository, PullRequest: 2, Revision: checked}}},
@@ -71,6 +72,27 @@ func TestPullAttestationsKeepTheSettledDecisionForEachInput(t *testing.T) {
 				Placement: &report.Placement{Repository: "example-org/renamed", PullRequest: 2, Revision: checked}})
 			w.Repository = new("example-org/renamed")
 		}, []string{"a/pass/0", "b/pass/0"}},
+		{"a retained review keeps the generation of its own plan", func(w *TaskWorkflow, _ *TaskAttempt) {
+			w.Plan = &Plan{ID: "plan-8", Generation: 8, Tasks: w.Plan.Tasks}
+		}, []string{"a/pass/0", "b/pass/0"}},
+		{"a later generation can rename tasks without renaming the retained publication", func(w *TaskWorkflow, _ *TaskAttempt) {
+			w.Plan = &Plan{ID: "plan-8", Generation: 8, Tasks: slices.Clone(w.Plan.Tasks)}
+			w.Plan.Tasks[0].ID, w.Plan.Tasks[2].ID = "renamed-work", "renamed-check"
+		}, []string{"a/pass/0", "b/pass/0"}},
+		{"an earlier generation does not advance the ordinal of a new review", func(w *TaskWorkflow, check *TaskAttempt) {
+			older := *check
+			older.ID, older.PlanID, older.Report, older.Inputs = "older-attempt", "plan-6", nil, nil
+			w.Attempts = slices.Insert(w.Attempts, 2, older)
+			w.byAttempt["check-attempt"] = taskAttemptState{index: 3}
+		}, []string{"a/pass/0", "b/pass/0"}},
+		{"renaming an attester does not restart its sequence within the generation", func(w *TaskWorkflow, check *TaskAttempt) {
+			older := TaskAttempt{ID: "older-attempt", Task: "pre-rename-check", TaskKey: check.TaskKey, PlanID: check.PlanID}
+			w.Attempts = slices.Insert(w.Attempts, 2, older)
+			w.byAttempt["check-attempt"] = taskAttemptState{index: 3}
+		}, []string{"a/pass/0", "b/pass/0"}},
+		{"an outside review is published even when its Step is hidden", func(_ *TaskWorkflow, check *TaskAttempt) {
+			check.TeamProject = "EXT"
+		}, []string{"a/pass/0", "b/pass/0"}},
 		{"a receipt from another attempt authorizes no write", func(_ *TaskWorkflow, check *TaskAttempt) {
 			check.Report.Run = "prior-check-attempt"
 		}, nil},
@@ -91,20 +113,34 @@ func TestPullAttestationsKeepTheSettledDecisionForEachInput(t *testing.T) {
 			a, b, check := makeAttempt("a", "implementer"), makeAttempt("b", "implementer"), makeAttempt("check", "tester")
 			check.Inputs = []AttemptInput{{Attempt: a.ID, Attests: true}, {Attempt: b.ID, Attests: true}}
 			check.Independent = []string{a.TaskKey, b.TaskKey}
+			origin := Plan{ID: "plan-7", Generation: 7, Tasks: []PlanTask{PlanTask(a.Definition), PlanTask(b.Definition), PlanTask(check.Definition)}}
 			workflow := TaskWorkflow{
 				TaskWorkflow: report.TaskWorkflow{Issue: issue, Attempts: []TaskAttempt{a, b, check}},
-				Plan:         &Plan{Generation: 7, Tasks: []PlanTask{PlanTask(a.Definition), PlanTask(b.Definition), PlanTask(check.Definition)}},
+				Plan:         &origin,
 				byAttempt:    map[string]taskAttemptState{a.ID: {index: 0}, b.ID: {index: 1}, check.ID: {index: 2}},
 			}
 			tc.change(&workflow, &workflow.Attempts[2])
+			plans := IssuePlans{
+				Versions:           []MadePlan{{Plan: Plan{ID: "plan-6", Generation: 6}}, {Plan: origin}},
+				latestByGeneration: map[int64]*MadePlan{7: {Plan: origin}},
+			}
+			workflow.projectNativeSteps(plans.Versions, nil, workflow.nativeStepExposed(func(string) bool { return false }))
+			if tc.name == "an outside review is published even when its Step is hidden" && workflow.Attempt(check.ID).Step != nil {
+				t.Fatal("the outside review's Step leaked into the reader's workflow")
+			}
 			wantReadHead := checked
 			if tc.name == "tester that omitted the commit settled at the completion head" {
 				wantReadHead = completed
 			}
+			wantOrdinal := 1
+			if tc.name == "renaming an attester does not restart its sequence within the generation" {
+				wantOrdinal = 2
+			}
 			var got []string
-			for _, item := range workflow.PullAttestations() {
+			for _, item := range workflow.PullAttestations(plans) {
 				got = append(got, fmt.Sprintf("%s/%s/%d", item.Task, item.Verdict, item.CheckSerial))
-				if item.Generation != 7 || item.AttesterBlockID != "b-check" || item.ReadHead != wantReadHead || item.Handoff != "check-handoff" ||
+				if item.Generation != 7 || item.Attempt != wantOrdinal || item.Attester != "check" || item.AttesterBlockID != "b-check" ||
+					item.ReadHead != wantReadHead || item.Handoff != "check-handoff" ||
 					item.Receipt != "check-receipt" || item.Step != "check-attempt" || item.Repository != repository || item.PullRequest != 2 {
 					t.Errorf("the projection lost its report, plan identity or confirmed pull: %+v", item)
 				}
