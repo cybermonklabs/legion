@@ -212,7 +212,7 @@ func (e *taskEnds) boundOpen(c supervise.Claim) bool {
 }
 
 func (e *taskEnds) boundWaiting(c supervise.Claim) bool {
-	return e.boundWhere(c, func(end taskEnd) bool { return end.waiting })
+	return e.boundWhere(c, func(end taskEnd) bool { return end.waiting && !end.ownJob })
 }
 
 func (e *taskEnds) boundWhere(c supervise.Claim, counts func(taskEnd) bool) bool {
