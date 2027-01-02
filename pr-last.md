@@ -44,25 +44,29 @@ Outside the Go files, `packages/daemon` names `/api/v1` only in text that calls 
 
 `scripts/e2e/goal-context-reader.ts`, which `goal_context_reader_live_test.go` runs, still names three addresses under `/api/v1`. They are the ones that `packages/pi-shared/src/goal-context.ts` reads in production, and the proof compares them with those reads. INFRA-10464 moves that code and deletes those routes, so the three lines move there.
 
-**Proven by:** every Bazel target that runs a changed test, and the live proofs that can run on a build machine. 182 of 183 targets pass. The table below names each run and its commit. The commits after that run change one live test, one script and one guide, and the later rows cover them.
+**Proven by:** every Bazel target that runs a changed test, and the live proofs that can run on a build machine. At the head of this pull request, 180 of 183 targets pass. The table below names each run and its commit, and the list below names what fails.
 
 **Not proven:** `project-release-kind` and `goal-check-live` with a model did not run. The first needs a kind cluster, and the second a model. I compared their calls with the `/api/v2` document and with the calls of the tests that ran. `TestQualifiedReferencesAcrossTwoDispatchBuilds` does not reach the lines that this change moved, as the list below says.
 
-These fail for a cause that is not this change:
+These fail:
 
 - The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, in the same place, also when it runs alone: a planner's step still counts as running after 30 seconds. With this change on the older `main` `d61a40279a` it passed. It fails since #22009. `main` has the revert since `f31eeba27c`, which this branch does not hold yet.
+- `daemon_test_shard_19`: `TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost` fails on `main` `05d81a8b1c` too, in two of two runs (`20270102T061454Z-05d81a8b1ce1-0b3d` and `20270102T061454Z-05d81a8b1ce1-4504`).
+@@LAST28@@
 - `role-holders-real-sessions.sh` fails on `main` too, at the same line: the daemon does not start a task claim within 3 minutes (`role_holders_real_sessions_live_test.go:1389`). Its steps before that one pass.
 - `TestComposedWorkflowReturnLifecycleLive` fails on `main` too, in the same five cases with the same messages. Four wait for `issue.pull_request_attribution_changed`, which does not come. In the fifth, Dispatch refuses a plan in which no task checks work.
 - `TestQualifiedReferencesAcrossTwoDispatchBuilds` runs today's Dispatch beside an older build, `c53f728e1e`. All three of its cases stop because the older build cannot start: it reads the table `search_builtin_ranking`, which #19958 deleted on `main`. I did not run it on `main` without the change. On a scratch commit that puts the table back, the older build starts and one case passes. The other two stop when the older build answers `500` to its own write, because its SQL names a column that `main` has deleted. This change moved no call to the older build. On the same scratch commit, a control reads the map of one issue at `/api/v2` and at `/api/internal`, and the two answers are the same.
 
 ## Verification
 
-Each command ran on the remote test runner at a pushed commit. The commits of this pull request start at `a26e820c3b`.
+Each command ran on the remote test runner at a pushed commit. The commits of this pull request start at `5c1a12f0d4`.
 
 | What | Commit | Result |
 |---|---|---|
-| Every target of a changed test, the `//scripts` proofs and `//:gazelle_test` | `2aaf30800f` | 182 of 183 pass. The other one is `daemon_step_models_chain_test`. |
-| `go vet` of `internal/daemon`, with and without `-tags e2e`, and `gofmt -l` | the same | clean |
+| Every target of a changed test, the `//scripts` proofs and `//:gazelle_test` | `2945402b0f`, the head of this pull request | 180 of 183 pass, in run `20270102T061941Z-2945402b0fb9-cd3e`. The list above names the other three. |
+@@LASTROWS@@
+| The same targets | `2aaf30800f`, before the review | 182 of 183 pass. The other one is `daemon_step_models_chain_test`. |
+| `go vet` of `internal/daemon`, with and without `-tags e2e`, and `gofmt -l` | `2945402b0f` | clean |
 | `goal-context-reader.sh` | `6f445f7fea` | passes |
 | `goal-context-recovery.sh` | `38d2c414aa`, an earlier state of both pull requests, merged into `main` `a779e9f5e1` | passes |
 | `goal-check-live.sh --stage-only`, with `gh` 2.106.0 | `6f445f7fea` | passes |
@@ -72,8 +76,8 @@ Each command ran on the remote test runner at a pushed commit. The commits of th
 | `role-holders-real-sessions.sh` | `38d2c414aa`, merged into `main` `a779e9f5e1`, and `main` `454c76d704` | fails on both, at the same line |
 | `TestComposedWorkflowReturnLifecycleLive` | `38d2c414aa`, merged into `main` `e610be0517`, and `main` `454c76d704` | fails on both, in the same five cases |
 
-Chain: this pull request starts from `INFRA-10568/first` (#22551) at `a26e820c3bf24d8b2d87bcd2b190f3a7d10b87fe`. Its base becomes `main` when #22551 is on `main`.
+Chain: this pull request starts from `INFRA-10568/first` (#22551) at `5c1a12f0d4c07b6d27e141a072ca2916c12da006`. Its base becomes `main` when #22551 is on `main`.
 
 INFRA-10463's open work changes `issueOfDispatchPath` in `dispatch_board_test.go` too. The two give one small conflict there.
 
-Checks: `dispatch results --issue INFRA-10568` at `a9259afe8a700945b769b04cc0c0f5f9f1b679d6`. The issue has no Verification document, so that command lists no check.
+Checks: `dispatch results --issue INFRA-10568` at `2945402b0fb9ba9d3664a39f41a0534b71a39228`. The issue has no Verification document, so that command lists no check.
