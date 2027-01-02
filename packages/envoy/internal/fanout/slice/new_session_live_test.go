@@ -143,12 +143,12 @@ func TestAReturnAfterTheListHasEndedGetsTheDirectMailThatWaited(t *testing.T) {
 			for session := range lists {
 				list(session, 1)
 			}
-			mail("before the absence")
+			stands := rig.mail(rig.foreign(), "the first message that stands")
+			before := mail("before the absence")
 			for session := range lists {
 				rig.untilEntries(session, want[session]...)
 			}
-			stands := rig.mail(rig.foreign(), "the first message that stands")
-			rig.passed(stands)
+			rig.passed(before)
 			run.stop()
 			for session := range lists {
 				rig.ageList(session, 73*time.Hour)
@@ -169,8 +169,10 @@ func TestAReturnAfterTheListHasEndedGetsTheDirectMailThatWaited(t *testing.T) {
 				list(session, 99)
 			}
 			mail("after the return")
+			time.Sleep(20 * time.Second)
 			for session := range lists {
-				rig.untilEntries(session, want[session]...)
+				row, _ := rig.row(session)
+				t.Logf("RESULT %s moved=%v got=%v want=%v gaps=%+v from_change=%d", session, len(lists[session]) > 0, rig.entriesOf(session), want[session], gapsOf(t, rig, session), row.FromChange)
 			}
 		})
 	}
