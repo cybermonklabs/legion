@@ -1,11 +1,10 @@
 kind: Fixed
 body: |-
-  A meaning search that runs on the request pool for a restricted member keeps working once the row policies close
+  A meaning search keeps working when it runs on the request pool under the row policies that close
   `meaning_vectors`, `embedding_queue` and `search_items` to requests: the meaning queue's statements run as the tables'
-  owner under the owner rule `OwnerWalksMeaningVectors`, inside the projects that the caller's role reads at the start of
-  the search. An item is a hit only where both its project and each of its second projects are in that list; an item
-  whose second projects are not filled in yet is left out. The caller's role reads each hit before the page shows it.
-  On the owner's pool, and for a full member while nobody is restricted, the statements are as before.
+  owner under the owner rule `OwnerWalksMeaningVectors`, inside the projects that the caller's role reads once at the start
+  of the search, by the project of each item's vector. The caller's role reads each hit before the page shows it. On the
+  owner's pool the statements are as before.
 time: 2027-01-02T09:49:32Z
 custom:
   Issue: INFRA-8556

@@ -274,20 +274,19 @@ type meaningFilteredFormKey struct {
 	window   searchWindow
 	projects searchProjectScope
 	filters  meaningFilters
-	limited  bool
 }
 
 var meaningFilteredForms sync.Map
 
-func meaningFilteredSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window searchWindow, projects searchProjectScope, filters meaningFilters, limited bool) meaningItemStatement {
+func meaningFilteredSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window searchWindow, projects searchProjectScope, filters meaningFilters) meaningItemStatement {
 	if kind == meaningCodeItem {
 		filters = 0
 	}
-	key := meaningFilteredFormKey{arm: arm, kind: kind, window: window, projects: projects, filters: filters, limited: limited}
+	key := meaningFilteredFormKey{arm: arm, kind: kind, window: window, projects: projects, filters: filters}
 	if built, ok := meaningFilteredForms.Load(key); ok {
 		return built.(meaningItemStatement)
 	}
-	a := meaningItemArmOf(arm, window, projects, limited)
+	a := meaningItemArmOf(arm, window, projects)
 	statement := a.codeStatement()
 	switch kind {
 	case meaningPassItem:
@@ -327,10 +326,6 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 	if filters&meaningFilterAuthor != 0 {
 		author = "\n     and " + meaningVectorTestNeutral(MeaningItemsAuthorTest)
 	}
-	seen := ""
-	if a.limited {
-		seen = "\n     and " + searchWithinSeenProjects("s", param(3), param(4), param(5))
-	}
 
 	body := name + `_gate as materialized (
   select ` + store.FilteredPassIndexesCurrentSQL + ` as current
@@ -355,7 +350,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
     cross join lateral (
       select s.project_key, s.id
         from search_items s` + k.itemLive + `, q
-       where s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + author + written() + seen + `
+       where s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + author + written() + `
       offset 0
     ) s
    limit ` + rows + ` + 1 - (select count(*) from ` + name + `_issues)
@@ -373,7 +368,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
     cross join lateral (
       select s.project_key, s.id
         from search_items s` + k.itemLive + `, q
-       where ` + gate + seen + ` and ` + tests + `
+       where ` + gate + ` and ` + tests + `
        limit ` + rows + ` + 1
     ) s
    limit ` + rows + ` + 1
@@ -407,7 +402,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 	answer := "select " + gate + ", jsonb_build_object('bounded', (select n from " + name + "_counted) > " + rows +
 		", 'projects', coalesce((select jsonb_agg(to_jsonb(x) order by x.project) from " + name + "_counts x), '[]'::jsonb))::text"
 	text := "/* meaning " + meaningItemMarker[meaningPassItem] + " " + k.graph.Key + " */" + a.opener + body
-	unread := searchParamsUnread(text+answer, first+2+a.seenParams(meaningPassItem))
+	unread := searchParamsUnread(text+answer, first+2)
 	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}
 }
 
@@ -419,13 +414,13 @@ func (a meaningItemArm) codeStatement() meaningItemStatement {
 	body := k.name + `_code as materialized (
   select v.id as meaning_id, v.owner_id as meaning_owner, (` + order + `)::float8 as meaning_distance
     from meaning_vectors v
-   where v.project_key = ` + param(0) + ` and v.kind = '` + k.kind + `' and v.id = any(` + param(2) + `::text[])` + a.seenTest(first+4, "v.owner_id") + `
+   where v.project_key = ` + param(0) + ` and v.kind = '` + k.kind + `' and v.id = any(` + param(2) + `::text[])
    order by (` + order + `) + 0, v.id
    limit ` + param(3) + `
 ),
 `
 	answer := "select true, " + meaningItemRows(k.name+"_code")
 	text := "/* meaning " + meaningItemMarker[meaningCodeItem] + " " + k.graph.Key + " */" + a.opener + body
-	unread := searchParamsUnread(text+answer, first+3+a.seenParams(meaningCodeItem))
+	unread := searchParamsUnread(text+answer, first+3)
 	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}
 }

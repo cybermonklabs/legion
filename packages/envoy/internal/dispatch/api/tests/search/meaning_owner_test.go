@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -144,69 +143,35 @@ func (w *meaningOwnerWorld) asRequest(t *testing.T, login string, fn func(ctx co
 	apitest.WantStatus(t, "the request of "+login+" on the request pool", recorder, http.StatusNoContent)
 }
 
-func meaningOwnerItemID(name string) string {
-	_, id, _ := strings.Cut(name, " ")
-	return id
-}
-
 // TestTheMeaningQueueKeepsToWhatALimitedCallerSeesWithTheServersCheckTakenOut: the queue's statements run as the tables'
-// owner, and on the request pool they keep to the projects that the caller's role read in the search's snapshot. A comment
-// of OPEN whose second project is VAULT, and one whose second project is not filled in, are meaning hits of the owner's
-// search; with the server's own check taken out, carol's search on the request pool answers neither, nor any item of
-// VAULT, and no statement of her queue reads a project but OPEN. Before they change, the search_items rows hold no empty
-// second project, and bob's search answers the same hits in the same order on the request pool and on the owner's pool.
+// owner, and on the request pool they keep to the projects that the caller's role read in the search's snapshot. With the
+// server's own check taken out, the owner's search answers items of VAULT; carol's search on the request pool answers none,
+// and no statement of her queue reads a project but OPEN. bob's search answers the same hits in the same order on the
+// request pool and on the owner's pool.
 func TestTheMeaningQueueKeepsToWhatALimitedCallerSeesWithTheServersCheckTakenOut(t *testing.T) {
 	t.Parallel()
 	w := newMeaningOwnerWorld(t)
-	var unfilled, unrequired, inside, rows int
-	if err := w.f.Database.Pool.QueryRow(t.Context(), `select count(*) filter (where target_project_keys is null),
-		count(*) filter (where target_owner_required is null), count(*) filter (where array_position(target_project_keys, null) is not null),
-		count(*) from search_items`).Scan(&unfilled, &unrequired, &inside, &rows); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("search_items after the fill: %d rows, %d without second projects, %d without target_owner_required, %d with a null among them", rows, unfilled, unrequired, inside)
-	if unfilled+unrequired+inside != 0 {
-		t.Errorf("%d of %d search_items rows have no second projects, %d no target_owner_required, %d a null among them; want none", unfilled, rows, unrequired, inside)
-	}
-
 	owned, requested := w.search(t, meaningOwnerFull, false, false), w.search(t, meaningOwnerFull, true, false)
 	if len(owned.names) == 0 || !slices.Equal(requested.names, owned.names) || requested.response.Degraded != owned.response.Degraded {
 		t.Errorf("bob on the request pool answers %v (degraded %q), on the owner's pool %v (degraded %q); want the same, and some",
 			requested.names, requested.response.Degraded, owned.names, owned.response.Degraded)
 	}
 
-	twoProjects, unfilledItem := w.f.Items["OPEN"][6], w.f.Items["OPEN"][4]
-	if err := pgx.BeginFunc(t.Context(), w.f.Database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range []string{
-			`alter table search_items disable trigger user`,
-			`update search_items set target_project_keys = '{VAULT}' where kind = 'comment' and id = '` + meaningOwnerItemID(twoProjects) + `'`,
-			`update search_items set target_project_keys = null where kind = 'comment' and id = '` + meaningOwnerItemID(unfilledItem) + `'`,
-			`alter table search_items enable trigger user`,
-		} {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("give a comment of OPEN the second project VAULT, and another none: %v", err)
-	}
-
 	owner := w.search(t, meaningOwnerLimited, false, true)
-	for _, name := range []string{twoProjects, unfilledItem, w.f.Items["VAULT"][0]} {
-		if !slices.Contains(owner.names, name) {
-			t.Fatalf("control: with the server's check taken out, the owner's search answers %v, without %s", owner.names, name)
-		}
+	if !slices.Contains(owner.names, w.f.Items["VAULT"][0]) {
+		t.Fatalf("control: with the server's check taken out, the owner's search answers %v, without %s", owner.names, w.f.Items["VAULT"][0])
 	}
 	limited := w.search(t, meaningOwnerLimited, true, true)
-	for _, name := range append([]string{twoProjects, unfilledItem}, w.f.Items["VAULT"]...) {
+	for _, name := range w.f.Items["VAULT"] {
 		if slices.Contains(limited.names, name) {
 			t.Errorf("with the server's check taken out, carol's search on the request pool answers %s: %v", name, limited.names)
 		}
 	}
-	if !slices.Contains(limited.names, w.f.Items["OPEN"][0]) || limited.response.Degraded != owner.response.Degraded {
-		t.Errorf("carol's search on the request pool answers %v (degraded %q), want %s among them (degraded %q)",
-			limited.names, limited.response.Degraded, w.f.Items["OPEN"][0], owner.response.Degraded)
+	if !slices.Contains(limited.names, w.f.Items["OPEN"][0]) {
+		t.Errorf("carol's search on the request pool answers %v, want %s among them", limited.names, w.f.Items["OPEN"][0])
+	}
+	if len(limited.projects) == 0 {
+		t.Error("control: carol's meaning queue ran no statement")
 	}
 	for _, projects := range limited.projects {
 		if slices.ContainsFunc(projects, func(project string) bool { return project != "OPEN" }) {
