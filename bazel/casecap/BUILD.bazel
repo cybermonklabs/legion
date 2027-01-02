@@ -83,29 +83,37 @@ tool_harness_test(
     tools = ["bun"],
 )
 
-# The reader that the Bun checks and the capture driver read revisions through, compared with git's own
-# commands. It runs in its own target because each of its git processes can take a second to start on a loaded
-# machine.
-tool_harness_test(
-    name = "git_revisions_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "bazel",
-        "casecap.git_revisions_test",
-    ],
-    data = [
-        "bun_timeouts.py",
-        "capture_bun_registrations.py",
-        "git_fixture_test_helper.py",
-        "git_revisions_test.py",
-        "graph.py",
-        "registrations.py",
-        "//bazel:bazel_patterns.py",
-        "//bazel:ratchet_moves.py",
-    ],
-    tools = ["git"],
-)
+# The reader that the Bun checks and the capture driver read revisions through: how it talks to its git process
+# and the working tree reads (git_revisions_test), and its answers and the driver's against git's own commands
+# (git_revisions_parity_test). Each git process can take a second to start on a loaded machine, and one target
+# for both modules took more than half of the small timeout there.
+[
+    tool_harness_test(
+        name = module,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            "bazel",
+            "casecap." + module,
+        ],
+        data = [
+            "bun_timeouts.py",
+            "capture_bun_registrations.py",
+            "git_fixture_test_helper.py",
+            "git_revisions_parity_test.py",
+            "git_revisions_test.py",
+            "graph.py",
+            "registrations.py",
+            "//bazel:bazel_patterns.py",
+            "//bazel:ratchet_moves.py",
+        ],
+        tools = ["git"],
+    )
+    for module in [
+        "git_revisions_test",
+        "git_revisions_parity_test",
+    ]
+]
 
 # Graph controls using the pinned TypeScript syntax tree reader. The registration tests import a
 # helper from capture_bun_registrations_test.py. The source controls send their syntax-tree batches to
