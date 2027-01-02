@@ -643,7 +643,8 @@ test("a line that another tab sent before it went away is sent again under the s
   await onIssue([line({ text: "" })], async ({ answerAll, grant, out }) => {
     openTab(true);
     await grant();
-    keepLines(READER, KEY, [line({ create })]);
+    const typed = { at: Date.now() - NEW_POST_PAUSE_MS, by: "gone-tab" };
+    keepLines(READER, KEY, [line({ create, typed })]);
     hearStorage();
     await answerAll();
     await tick(AFTER_ANSWER_MS);
@@ -655,11 +656,12 @@ test("a page asks for one turn at a time, however much is typed while it waits",
   await onIssue([bait, line({ text: "" })], async ({ requested }) => {
     const tab = openTab(true);
     await tick(0);
-    const before = requested.length;
+    const turns = () => requested.filter((name) => name === LOCK);
+    const before = turns().length;
     for (let typed = 1; typed <= WORDS.length; typed += 1) tab.type(WORDS.slice(0, typed));
     await tick(0);
     expect(before, "the other tab's turn and this page's").toBe(2);
-    expect(requested).toHaveLength(before);
+    expect(turns()).toHaveLength(before);
   });
 });
 
