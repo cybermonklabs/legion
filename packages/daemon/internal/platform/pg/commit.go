@@ -138,6 +138,7 @@ type commitScope struct {
 	unknown           []func()
 	beforeRelease     []func()
 	releasing         bool
+	guards            map[any]func()
 	tx                pgx.Tx
 	pool              BeginPool
 	options           pgx.TxOptions
@@ -153,6 +154,31 @@ func scopeOf(ctx context.Context) *commitScope {
 func OnCommit(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommit")
 	scope.hooks = append(scope.hooks, fn)
+}
+
+// HoldForCommit acquires a write guard once for this transaction. The guard
+// leaves after commit or rollback, before any commit callback runs.
+func HoldForCommit(ctx context.Context, key any, acquire func() (func(), bool)) bool {
+	scope := writingScope(ctx, "pg.HoldForCommit")
+	if _, held := scope.guards[key]; held {
+		return true
+	}
+	release, ok := acquire()
+	if !ok {
+		return false
+	}
+	if scope.guards == nil {
+		scope.guards = make(map[any]func())
+	}
+	scope.guards[key] = release
+	return true
+}
+
+func (s *commitScope) releaseGuards() {
+	for key, release := range s.guards {
+		delete(s.guards, key)
+		release()
+	}
 }
 
 func OnCommitFirst(ctx context.Context, fn func()) {
@@ -241,9 +267,9 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	defer stopBound()
 	committing, stop := commitContext(ctx)
 	defer stop()
-	defer func() { _ = tx.Rollback(committing) }()
-
 	scope := &commitScope{tx: tx, pool: pool, options: options}
+	defer scope.releaseGuards()
+	defer func() { _ = tx.Rollback(committing) }()
 	own, _ := tx.(*storeTx)
 	var opened []CommandTag
 	if own != nil {
@@ -281,6 +307,7 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	}
 
 	err = tx.Commit(committing)
+	scope.releaseGuards()
 	stop()
 	switch {
 	case err == nil:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64,
@@ -109,6 +111,7 @@ type source struct {
 	deployment      func([]sandbox.CacheStatus) capabilities.Deployment
 	reports         func() map[claim.Token]capabilities.Report
 	wakes           func() []supervise.WaitingWake
+	capacityHold    func() *wakepace.CapacityHold
 	catchUps        *catchUpPacing
 	registrations   func() []supervise.RegistrationWatch
 	repositories    *repositories
@@ -123,6 +126,34 @@ type source struct {
 	childWaits      blockers.ChildWaits
 	stateRun        string
 	standalone      bool
+}
+
+func providerCapacityState(hold wakepace.CapacityHold, state api.State) *api.CapacityHoldView {
+	view := &api.CapacityHoldView{Until: hold.Until, HeldWakes: hold.HeldWakes,
+		Cause: make([]api.CapacityRefusalView, 0, len(hold.Cause))}
+	for _, refusal := range hold.Cause {
+		view.Cause = append(view.Cause, api.CapacityRefusalView(refusal))
+	}
+	if state.Paused != nil {
+		return view
+	}
+	admission := state.Admission
+	inUse := len(admission.Active)
+	if admission.P0Holders != nil {
+		inUse -= *admission.P0Holders
+	}
+	free := max(admission.Cap-inUse, 0)
+	for _, key := range admission.Waiting {
+		if view.HeldAdmissions == free {
+			break
+		}
+		issue := state.Issues[key]
+		if issue.WaitingLine != nil && issue.Slot == nil && issue.WaitingLine.WaitingOn == "" &&
+			!slices.ContainsFunc(admission.Blocked, func(block api.BlockedIssue) bool { return block.Issue == key }) {
+			view.HeldAdmissions++
+		}
+	}
+	return view
 }
 
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
@@ -238,6 +269,11 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
 	state.Paused, state.LastPause = paused, lastPause
+	if s.capacityHold != nil {
+		if hold := s.capacityHold(); hold != nil {
+			state.CapacityHold = providerCapacityState(*hold, state)
+		}
+	}
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings
 	if state.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {

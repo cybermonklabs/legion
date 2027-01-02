@@ -27,6 +27,37 @@ func taskwayStore(t *testing.T) *Store {
 	return s
 }
 
+func TestCapacityReceiptsKeepTheirOriginalScopeAndTime(t *testing.T) {
+	t.Parallel()
+	ctx, kept := t.Context(), taskwayStore(t)
+	project := tmuxClaim(taskwayToken).Project
+	first := shimwire.LauncherTurnEnded{ID: "send-1", Generation: 3, Session: "ses-1", End: shimwire.LauncherTurnEnd{
+		Turn: "turn-1", Number: 1, Reason: "failed", At: at(2), Error: &shimwire.LauncherTurnError{Code: "529"},
+	}}
+	if saved, err := kept.SaveCapacityTurnEnd(ctx, taskwayToken, first, at(3)); err != nil || !saved {
+		t.Fatalf("first qualified receipt = %t, %v, want one new receipt", saved, err)
+	}
+	first.ID = "send-2"
+	if saved, err := kept.SaveCapacityTurnEnd(ctx, taskwayToken, first, at(5)); err != nil || saved {
+		t.Fatalf("replay = %t, %v, want no new receipt", saved, err)
+	}
+	other := first
+	other.End.Turn, other.End.Number = "turn-2", 2
+	if saved, err := kept.SaveTurnEnd(ctx, taskwayToken, other, at(5)); err != nil || !saved {
+		t.Fatalf("ordinary end = %t, %v, want receipt saved without capacity authority", saved, err)
+	}
+	got, err := kept.CapacityTurnEnds(ctx, project, at(3))
+	if err != nil || len(got) != 1 || got[0].Claim != string(taskwayToken) || got[0].Code != "529" || !got[0].At.Equal(at(3)) {
+		t.Fatalf("recovered capacity receipts = %+v, %v, want the original receipt only", got, err)
+	}
+	if got, err := kept.CapacityTurnEnds(ctx, project, at(4)); err != nil || len(got) != 0 {
+		t.Fatalf("recovery after the first receipt = %+v, %v, want none", got, err)
+	}
+	if got, err := kept.CapacityTurnEnds(ctx, "unrelated-project", at(2)); err != nil || len(got) != 0 {
+		t.Fatalf("unrelated project's recovery = %+v, %v, want none", got, err)
+	}
+}
+
 func TestAClaimKeepsItsNewestRunWithAnAgentProgram(t *testing.T) {
 	t.Parallel()
 	ctx, s := context.Background(), taskwayStore(t)

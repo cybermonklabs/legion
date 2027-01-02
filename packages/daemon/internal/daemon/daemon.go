@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/callerrecord"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -311,6 +313,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			wakeClock = plan.clock
 		}
 		wakePacer = supervise.NewPacer(limiter, wakeClock)
+		since := wakeClock.Now().Add(-wakepace.CapacityReceiptHistory)
+		receipts, err := st.CapacityTurnEnds(boot, plan.project, since)
+		if err != nil {
+			return stopOrFail("legion daemon stopped while it read recent capacity refusals", err)
+		}
+		for _, receipt := range receipts {
+			wakePacer.ReportReceivedCapacityRefusal(wakepace.CapacityRefusal{
+				Claim: receipt.Claim, Status: capacityStatus(receipt.Code), At: receipt.At,
+			})
+		}
 	}
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
@@ -322,6 +334,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return nil
 		}
 		return err
+	}
+	if wakePacer != nil {
+		wakePacer.UseCapacityHoldEvents(func(hold wakepace.CapacityHold) {
+			log.Info("provider capacity hold began", "project", cfg.Project, "until", hold.Until, "refusals", hold.Cause)
+		}, func() {
+			log.Info("provider capacity hold ended", "project", cfg.Project)
+			if workflow != nil && workflow.life.Err() == nil {
+				workflow.admission.RetryCapacityAdmissions()
+			}
+		})
 	}
 	if workflow != nil {
 		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
@@ -470,6 +492,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if err := prepareAgentRuns(boot, cfg, plan, st, claims, log); err != nil {
 		abandonStart()
 		return err
+	}
+	if wakePacer != nil && plan.agentRuns != nil {
+		plan.agentRuns.useCapacityTurnEnds(func(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, received time.Time) (bool, error) {
+			saved, err := st.SaveCapacityTurnEnd(ctx, token, ended, received)
+			if saved {
+				wakePacer.ReportReceivedCapacityRefusal(wakepace.CapacityRefusal{
+					Claim: string(token), Status: capacityStatus(ended.End.Error.Code), At: received,
+				})
+			}
+			return saved, err
+		})
 	}
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses

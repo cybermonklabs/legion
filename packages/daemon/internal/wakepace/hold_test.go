@@ -1,0 +1,130 @@
+package wakepace
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func TestProviderCapacityHoldDrainsAtPaceEvenWithBurst(t *testing.T) {
+	p, clock := newPacer(8, 4)
+	report := func(claim string, status int) {
+		p.ReportReceivedCapacityRefusal(CapacityRefusal{Claim: claim, Status: status, At: clock.Now()})
+	}
+
+	report("a", 429)
+	report("a", 529)
+	report("a", 429)
+	var got []time.Time
+	join := func() {
+		if let, ready := p.Join(Second).Bind(func(let Let) { got = append(got, let.At) }); ready {
+			got = append(got, let.At)
+		}
+	}
+	join()
+	if len(got) != 1 {
+		t.Fatal("refusals from one claim must not hold a wake")
+	}
+	clock.advance(time.Minute)
+	report("b", 529)
+	trip := clock.Now()
+	join()
+	join()
+	join()
+	if len(got) != 1 {
+		t.Fatalf("a refusal on the inclusive one-minute boundary did not hold wakes: %v", got)
+	}
+	clock.advance(30 * time.Second)
+	report("b", 429)
+	report("a", 529)
+	expires := trip.Add(150 * time.Second)
+	clock.advance(2*time.Minute - time.Nanosecond)
+	if len(got) != 1 {
+		t.Fatalf("wakes escaped before the extended hold ended: %v", got)
+	}
+	clock.advance(time.Nanosecond)
+	if len(got) != 2 || !got[1].Equal(expires) {
+		t.Fatalf("hold released %v, want one wake at %s", got, expires)
+	}
+	clock.advance(15 * time.Second)
+	if len(got) != 4 || !got[2].Equal(expires.Add(7500*time.Millisecond)) || !got[3].Equal(expires.Add(15*time.Second)) {
+		t.Fatalf("held wakes released at %v, want 7.5 seconds between releases", got)
+	}
+}
+
+func TestCapacityTripCountsOnlyRefusalsWithinOneMinute(t *testing.T) {
+	p, clock := newPacer(8, 1)
+	report := func(claim string, status int) {
+		p.ReportReceivedCapacityRefusal(CapacityRefusal{Claim: claim, Status: status, At: clock.Now()})
+	}
+	report("a", 429)
+	clock.advance(time.Minute + time.Nanosecond)
+	report("b", 529)
+	report("b", 429)
+	report("a", 503)
+	if hold := p.CapacityHold(); hold != nil {
+		t.Fatalf("an expired receipt or unrelated 503 opened a capacity hold: %+v", hold)
+	}
+	report("a", 529)
+	if hold := p.CapacityHold(); hold == nil || len(hold.Cause) != 3 {
+		t.Fatalf("three recent capacity refusals from two claims did not open the hold: %+v", hold)
+	}
+}
+
+func TestDisabledPacingDoesNotOpenCapacityHold(t *testing.T) {
+	p, clock := newPacer(0, 1)
+	for _, claim := range []string{"a", "b", "a"} {
+		p.ReportReceivedCapacityRefusal(CapacityRefusal{Claim: claim, Status: 429, At: clock.Now()})
+	}
+	if _, ready := p.Join(Second).Bind(nil); !ready {
+		t.Fatal("capacity refused a wake for a project that disabled pacing")
+	}
+	release, open := p.BeginAdmission()
+	if !open {
+		t.Fatal("capacity refused admission for a project that disabled pacing")
+	}
+	release()
+}
+
+func TestCapacityTripHoldsTheNextWakeWhileAnEarlierAdmissionFinishes(t *testing.T) {
+	p, clock := newPacer(8, 1)
+	report := func(claim string) {
+		p.ReportReceivedCapacityRefusal(CapacityRefusal{Claim: claim, Status: 429, At: clock.Now()})
+	}
+	release, open := p.BeginAdmission()
+	if !open {
+		t.Fatal("admission was unexpectedly held before the refusals")
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	report("a")
+	report("a")
+	received := make(chan struct{})
+	go func() {
+		report("b")
+		close(received)
+	}()
+	testwait.Eventually(t, "the capacity trip closes new admissions", func() bool {
+		release, open := p.BeginAdmission()
+		if open {
+			release()
+		}
+		return !open
+	})
+	if _, ready := p.Join(Second).Bind(nil); ready {
+		t.Fatal("a new paced wake escaped while the hold waited for an earlier admission")
+	}
+	if p.CapacityHold() != nil {
+		t.Fatal("the hold was shown as active before the earlier admission finished")
+	}
+	release()
+	release = nil
+	testwait.Receive(t, "the earlier admission finishes and the hold takes effect", received)
+	if hold := p.CapacityHold(); hold == nil || hold.HeldWakes != 1 {
+		t.Fatalf("hold after the earlier admission finished = %+v; want one held wake", hold)
+	}
+}

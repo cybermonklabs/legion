@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Repeated model provider refusals hold new issue admissions and paced worker starts without interrupting running turns.
+  Queued wakes resume at the configured pace, and `legion state` shows why a hold is in effect and what it holds.
+time: 2027-01-02T01:55:28Z
+custom:
+  Issue: INFRA-3570

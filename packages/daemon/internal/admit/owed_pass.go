@@ -35,6 +35,11 @@ func (a *Admission) UseOwedPassTimer(timer OwedPassTimer) {
 	a.owedTimer = timer
 }
 
+// RetryCapacityAdmissions requests the ordinary admission pass after the hold.
+func (a *Admission) RetryCapacityAdmissions() {
+	a.oweDebt(true, true)
+}
+
 func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

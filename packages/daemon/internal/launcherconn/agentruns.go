@@ -20,6 +20,15 @@ const (
 
 var errTurnEndsNotSaved = errors.New("this daemon saves no turn ends")
 
+type currentTurnEndKey struct{}
+
+// CurrentLauncherTurnEnd reports whether this receipt came from the launcher's
+// current authenticated connection, rather than a replaced connection.
+func CurrentLauncherTurnEnd(ctx context.Context) bool {
+	session, _ := ctx.Value(currentTurnEndKey{}).(*Session)
+	return session != nil && session.owner.forPod(session.Token, session.PodUID) == session
+}
+
 // AgentRuns takes what the launcher of an agent program says. TurnEnded returns nil only after the
 // end is saved, because the launcher then forgets it. AgentStateTold and ReportsLate run in the reader of the
 // launcher's connection, so they must not wait for anything. The child of AgentStateTold has the generation 0
@@ -65,7 +74,7 @@ func (s *Session) saveTurnEnd(ctx context.Context, ended shimwire.LauncherTurnEn
 	}
 	saving, cancel := context.WithTimeout(ctx, turnEndedSaveBound)
 	defer cancel()
-	return s.owner.AgentRuns.TurnEnded(saving, s.Token, s.PodUID, ended)
+	return s.owner.AgentRuns.TurnEnded(context.WithValue(saving, currentTurnEndKey{}, s), s.Token, s.PodUID, ended)
 }
 
 // refuseSavedReport answers a launcher from v41.31.0 to v49.2.0 that gives the daemon a report: with an error, the

@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -60,6 +62,7 @@ type taskwayRuns struct {
 	post          func(claim.Token, supervise.Event) bool
 	log           *slog.Logger
 	recorder      taskwayRunRecorder
+	saveCapacity  func(context.Context, claim.Token, shimwire.LauncherTurnEnded, time.Time) (bool, error)
 	now           func() time.Time
 	launches      claimLaunchReader
 	registered    func(claim.Token)
@@ -273,6 +276,23 @@ func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post
 	t.agents, t.runs, t.post, t.recorder, t.now, t.log = agents, runs, post, recorder, now, log
 }
 
+func (t *taskwayRuns) useCapacityTurnEnds(save func(context.Context, claim.Token, shimwire.LauncherTurnEnded, time.Time) (bool, error)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.saveCapacity = save
+}
+
+func capacityStatus(code string) int {
+	switch code {
+	case "429":
+		return http.StatusTooManyRequests
+	case "529":
+		return 529
+	default:
+		return 0
+	}
+}
+
 func (t *taskwayRuns) held() (*taskway.Agents, *taskway.Registry, func(claim.Token, supervise.Event) bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -442,7 +462,7 @@ func (t *taskwayRuns) logger() *slog.Logger {
 
 func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
-	runs, recorder, now, log := t.runs, t.recorder, t.now, t.log
+	runs, recorder, now, log, agents, saveCapacity := t.runs, t.recorder, t.now, t.log, t.agents, t.saveCapacity
 	t.mu.RUnlock()
 	if runs == nil || recorder == nil || now == nil {
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
@@ -451,7 +471,15 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	if ordered && run.PodUID != podUID {
 		return fmt.Errorf("the launcher in pod %s no longer holds the agent run of %s", podUID, token)
 	}
-	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
+	save := recorder.SaveTurnEnd
+	if saveCapacity != nil && ordered && run.Generation == ended.Generation &&
+		ended.End.Reason == launcherwire.EndReasonFailed && ended.End.Error != nil && capacityStatus(ended.End.Error.Code) != 0 &&
+		launcherconn.CurrentLauncherTurnEnd(ctx) {
+		if state, ok := agents.State(token); ok && state.Generation == ended.Generation && state.Session == ended.Session {
+			save = saveCapacity
+		}
+	}
+	saved, err := save(ctx, token, ended, now())
 	if err != nil {
 		return err
 	}

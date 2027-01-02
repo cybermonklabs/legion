@@ -51,6 +51,7 @@ type Admission struct {
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
+	capacityBegin     func() (func(), bool)
 	judgedTaskReads   atomic.Pointer[map[string]taskAdmissionRead]
 
 	mu                             sync.Mutex
@@ -131,6 +132,34 @@ func (a *Admission) UseTaskWaitOwnership(read func(context.Context, dispatch.Wor
 
 func (a *Admission) UseTaskGrantFence(check func(context.Context, record.SlotReservation) (int64, error)) {
 	a.taskGrantCurrent = check
+}
+
+// UseCapacityAdmission installs the project's gate for new admissions.
+func (a *Admission) UseCapacityAdmission(begin func() (func(), bool)) {
+	a.capacityBegin = begin
+}
+
+// BeginCapacityAdmission orders an external admission effect against the shared hold.
+func (a *Admission) BeginCapacityAdmission() (release func(), ok bool) {
+	if a.capacityBegin == nil {
+		return func() {}, true
+	}
+	return a.capacityBegin()
+}
+
+func (a *Admission) beginLocalAdmission(ctx context.Context) bool {
+	return a.capacityBegin == nil || pg.HoldForCommit(ctx, a, a.capacityBegin)
+}
+
+func (a *Admission) capacityBlocksAdmission() bool {
+	if a.capacityBegin == nil {
+		return false
+	}
+	release, open := a.capacityBegin()
+	if open {
+		release()
+	}
+	return !open
 }
 
 func (a *Admission) readsTaskAdmission(candidate record.LineEntry) bool {
@@ -2387,6 +2416,9 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 		}
 		_, running := live[issue.Tree]
 		if !held[issue.Key] && facts.NeedsSlot(issue, byKey[issue.Tree], running) {
+			if !a.beginLocalAdmission(ctx) {
+				return restored, nil
+			}
 			slot, err := a.grantSlot(ctx, tx, issue, slots, now)
 			if err != nil {
 				return false, err
@@ -2696,6 +2728,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, nil
 	}
 	defer func() {
+		if len(pending) == 0 || a.capacityBlocksAdmission() {
+			return
+		}
 		for _, reservation := range pending {
 			if reservation.Project == a.project {
 				a.fact.owes = true
@@ -2810,6 +2845,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if read.parent == "" || read.parent != intake.ParentKey(issue.Parent) {
 					continue
 				}
+			}
+			if (candidate.Kind != record.LineAnswered || !candidate.Holds) && !a.beginLocalAdmission(ctx) {
+				moves.pass(candidate, place, record.PassedHeldKey)
+				waits.stop(line[at : at+1])
+				continue
 			}
 			if reserved {
 				read, known := knownTaskAdmission(ctx, issue)

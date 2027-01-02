@@ -446,6 +446,11 @@
       "effect": "adds"
     },
     {
+      "name": "capacity_turn_ends",
+      "sha256": "7df9f4c95485c8c62b1860f580b08da2ebb03440e2b4f36c95f0f3a635f8ab26",
+      "effect": "adds"
+    },
+    {
       "name": "claims_boot_relaunch_owed",
       "sha256": "dbd243eca5aaeff998ec795aed29ab9cb6cc77b416acb71553fc69cd13548510",
       "effect": "adds"

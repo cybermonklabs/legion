@@ -116,6 +116,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun, workflow == nil)
+	if pacer := s.supervisor.deps.WakePace.Pacer; pacer != nil {
+		state.capacityHold = pacer.CapacityHold
+	}
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion

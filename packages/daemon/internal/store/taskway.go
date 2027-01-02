@@ -71,14 +71,24 @@ func (s *Store) TaskwayRuns(ctx context.Context, tokens []claim.Token) (map[clai
 // SaveTurnEnd keeps the first record of a turn's end, and reports whether this call saved it. Each task
 // that the turn worked on gets the model.
 func (s *Store) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (saved bool, err error) {
+	return s.saveTurnEnd(ctx, token, ended, at, false)
+}
+
+// SaveCapacityTurnEnd keeps the already authenticated capacity report in the same
+// record as the turn. A replay never changes the original receipt.
+func (s *Store) SaveCapacityTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (bool, error) {
+	return s.saveTurnEnd(ctx, token, ended, at, true)
+}
+
+func (s *Store) saveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time, capacity bool) (saved bool, err error) {
 	record, err := json.Marshal(ended.End)
 	if err != nil {
 		return false, fmt.Errorf("save the end of turn %s: %w", ended.End.Turn, err)
 	}
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into taskway_turn_ends (session, turn, claim_token, generation, number, record, recorded_at)
-			values ($1, $2, $3, $4, $5, $6, $7) on conflict (session, turn) do nothing`,
-			ended.Session, ended.End.Turn, string(token), int64(ended.Generation), int64(ended.End.Number), storetext.JSON(record), at)
+		tag, err := tx.Exec(ctx, `insert into taskway_turn_ends (session, turn, claim_token, generation, number, record, recorded_at, capacity_refusal)
+			values ($1, $2, $3, $4, $5, $6, $7, nullif($8, false)) on conflict (session, turn) do nothing`,
+			ended.Session, ended.End.Turn, string(token), int64(ended.Generation), int64(ended.End.Number), storetext.JSON(record), at, capacity)
 		if err != nil || tag.RowsAffected() != 1 {
 			return err
 		}
@@ -94,6 +104,30 @@ func (s *Store) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwi
 		return false, fmt.Errorf("save the end of turn %s of session %s: %w", ended.End.Turn, ended.Session, err)
 	}
 	return saved, nil
+}
+
+// CapacityTurnEnd is the capacity evidence kept with a turn's first receipt.
+type CapacityTurnEnd struct {
+	Claim string
+	Code  string
+	At    time.Time
+}
+
+// CapacityTurnEnds reads the reports still usable when a project's pacer starts.
+func (s *Store) CapacityTurnEnds(ctx context.Context, project string, since time.Time) ([]CapacityTurnEnd, error) {
+	return ReadOnly(ctx, s.pool, "recover the provider capacity reports", func(ctx context.Context, tx pgx.Tx) ([]CapacityTurnEnd, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
+		rows, err := tx.Query(ctx, `select e.claim_token, e.record->'error'->>'code', e.recorded_at
+			from taskway_turn_ends e join claims c on c.token = e.claim_token
+			where c.project = $1 and e.capacity_refusal and e.recorded_at >= $2
+			order by e.recorded_at, e.session, e.number`, project, since)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[CapacityTurnEnd])
+	})
 }
 
 // recordTurnModel writes the model of a turn to a launch that the turn worked on, when that launch has

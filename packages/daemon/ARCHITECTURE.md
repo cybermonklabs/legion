@@ -106,6 +106,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
+- Provider refusals are recorded with the authenticated turn end before they affect scheduling.
+  The wake pacer recovers the recent receipts when the daemon restarts.
+  The same hold orders both paced wakes and admission writes, without stopping work that already runs.
+
 - A report counts only until Dispatch has the end of its launch, so the daemon tells that end only when the launcher of the agent names no report without an answer (`unansweredReports` in its state).
   This matters when the launcher started again, or when the daemon ordered the end of the run: an agent that ends by itself has its answer before the launcher tells its end.
   An answer that can still change holds no launch open, because the next agent has to repair what it names.
