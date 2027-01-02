@@ -16,6 +16,7 @@ import type {
   Placed,
   SessionMailHarness,
 } from "@legion/envoy-client/host/session-mail-host"
+import { isCommandBody } from "@legion/envoy-client/shell-host"
 import type { UserTurnRefusal } from "@legion/pi-shared/accept-user-turn"
 import { acceptUnlessStopped, findAnswer } from "@legion/pi-shared/stop-told"
 import { type ClaudeRecordRuntime, markableCard } from "./claude-record-delivery"
@@ -54,7 +55,7 @@ export interface MailHarnessWays
   ) => Placed<DurableEffect>
 }
 
-export const isCommand = (text: string): boolean => text.startsWith("/")
+export { isCommandBody as isCommand }
 
 export function createMailHarness(
   host: MailHarnessHost,
@@ -99,7 +100,7 @@ export function createMailHarness(
     },
     note: ({ identity, text }) =>
       line(identity, async () => `${envoyNoticeText({ notice: "Envoy" })}\n${text}`),
-    isCommand,
+    isCommand: isCommandBody,
     stopWords,
     async accept(delivery, signal, rendered) {
       const answer = await acceptUnlessStopped({
