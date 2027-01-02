@@ -20,9 +20,17 @@ go_binary(
 go_test(
     name = "dispatch-grant_test",
     size = "small",
-    srcs = ["main_test.go"],
+    srcs = [
+        "renderg_staged_test.go",
+        "main_test.go",
+        "renderG_test.go",
+    ],
     embed = [":dispatch-grant_lib"],
     deps = [
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/testnatscallout",
