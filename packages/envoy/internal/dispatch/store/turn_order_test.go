@@ -257,29 +257,51 @@ func (turn *playTurn) meets(other *playTurn) bool {
 }
 
 func (p *queuePlay) heldUpElsewhere() map[*playTurn]bool {
-	held := map[*playTurn]bool{}
+	held := make(map[*playTurn]bool, len(p.turns))
 	for _, turn := range p.turns {
+		var busy bool
 		for lock := range p.kept {
-			held[turn] = held[turn] || turn.needs(lock)
+			if turn.needs(lock) {
+				busy = true
+				break
+			}
 		}
-		for _, other := range p.turns {
-			held[turn] = held[turn] || other != turn && slices.ContainsFunc(other.order, turn.needs) &&
-				(other.state == turnWorking && other.works > 2 || other.state == turnInLine && (!other.step || len(other.known) == 1) ||
-					other.waiting() && !other.step && other.number < turn.number && held[other])
-		}
+		held[turn] = busy || slices.ContainsFunc(p.turns, func(other *playTurn) bool {
+			if other == turn {
+				return false
+			}
+			holds := other.state == turnWorking && other.works > 2 ||
+				other.state == turnInLine && (!other.step || len(other.known) == 1) ||
+				other.waiting() && !other.step && other.number < turn.number && held[other]
+			return holds && slices.ContainsFunc(other.order, turn.needs)
+		})
 	}
 	return held
 }
 
 func (p *queuePlay) writesBehind(step *playTurn) []*playTurn {
-	held := p.heldUpElsewhere()
-	return slices.DeleteFunc(slices.Clone(p.turns), func(write *playTurn) bool {
-		return !step.step || write.step || write.state != turnWaiting || held[write] ||
-			!slices.ContainsFunc(write.order, func(lock turnLock) bool { return write.known[lock].conflicts(step.known[lock]) }) ||
-			slices.ContainsFunc(p.turns, func(other *playTurn) bool {
-				return other != write && other != step && (other.state != turnWaiting || !other.step && other.number < write.number) && write.meets(other)
-			})
-	})
+	if !step.step {
+		return nil
+	}
+	var behind []*playTurn
+	var held map[*playTurn]bool
+	for _, write := range p.turns {
+		if write.step || write.state != turnWaiting || !slices.ContainsFunc(write.order, func(lock turnLock) bool {
+			return write.known[lock].conflicts(step.known[lock])
+		}) {
+			continue
+		}
+		if held == nil {
+			held = p.heldUpElsewhere()
+		}
+		if held[write] || slices.ContainsFunc(p.turns, func(other *playTurn) bool {
+			return other != write && other != step && (other.state != turnWaiting || !other.step && other.number < write.number) && write.meets(other)
+		}) {
+			continue
+		}
+		behind = append(behind, write)
+	}
+	return behind
 }
 
 func (p *queuePlay) runClocks() {
