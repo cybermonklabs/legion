@@ -1897,9 +1897,7 @@ type turnOpening = func(ctx context.Context, tx pgx.Tx) error
 func (s *Server) fencedInTurn(
 	ctx context.Context, opening turnOpening, begin func(ctx context.Context, opening turnOpening) (pgx.Tx, error),
 ) (pgx.Tx, error) {
-	if _, read := ViewerFrom(ctx); read {
-		ctx = store.WithTurnCaller(ctx, s.CallerAfterWait)
-	}
+	ctx = store.WithTurnCaller(ctx, s.CallerAfterWait)
 	var fenced pgx.Tx
 	if _, err := begin(ctx, func(turn context.Context, tx pgx.Tx) error {
 		fenced = docs.FenceTransactionSchema(ctx, tx)
