@@ -273,7 +273,7 @@ func TestAKeptEventReplayedAfterANewerOneChangesNothing(t *testing.T) {
 	}
 	var head string
 	var former []string
-	if err := rig.pool.QueryRow(t.Context(), `select head_sha, array(select head_sha from pull_request_former_heads where number = $1 order by head_sha)
+	if err := rig.pool.QueryRow(t.Context(), `select head_sha, array(select distinct head_sha from pull_request_item_heads where number = $1 and left_at is not null order by head_sha)
 		from pull_request_heads where number = $1`, number).Scan(&head, &former); err != nil || head != third {
 		t.Errorf("the head is %q, %v; want the newer event's %q", head, err, third)
 	}

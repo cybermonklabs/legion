@@ -42,23 +42,20 @@ func TestACarryUsesTheWritersStoredPullRequestAttribution(t *testing.T) {
 				apitest.SeedExec(t, rig.Database, "the fork's current head", `insert into pull_request_heads
 					(repo, number, head_sha, state, issue_key, event_at)
 					values ($1, 80, $2, 'open', $3, now())`, ownRepo, apitest.FormerD, issue)
-				apitest.SeedExec(t, rig.Database, "the fork's former head", `insert into pull_request_former_heads
-					(repo, number, head_sha, event_at) values ($1, 80, $2, now())`, ownRepo, apitest.FormerA)
+				apitest.SeedExec(t, rig.Database, "the fork's former head", `select pull_request_commit_left($1, 80, $2, now(), now())`, ownRepo, apitest.FormerA)
 			}
 			apitest.SeedExec(t, rig.Database, "the attributed pull request", `insert into pull_request_heads
 				(repo, number, head_sha, state, issue_key, read_via, event_at)
 				values ($1, 80, $2, $3, nullif($4, ''), nullif($5, ''), now())`,
 				row.repo, head, row.state, credited, row.readVia)
-			apitest.SeedExec(t, rig.Database, "the attributed pull request's former heads", `insert into pull_request_former_heads
-				(repo, number, head_sha, event_at) select $1, 80, unnest($2::text[]), now()`,
+			apitest.SeedExec(t, rig.Database, "the attributed pull request's former heads", `select pull_request_commit_left($1, 80, head, now(), now()) from unnest($2::text[]) head`,
 				row.repo, []string{previous, apitest.FormerB})
 			if row.readVia == "" {
 				apitest.SeedExec(t, rig.Database, "the issue's linked pull request", `insert into issue_external_links
 					(issue_key, url, kind) values ($1, $2, 'url')`, issue, "https://github.com/"+row.repo+"/pull/80")
 			}
 			if row.ownHeldBoth {
-				apitest.SeedExec(t, rig.Database, "the issue repository's competing former head", `insert into pull_request_former_heads
-					(repo, number, head_sha, event_at) values ($1, 700, $2, now())`, ownRepo, apitest.FormerB)
+				apitest.SeedExec(t, rig.Database, "the issue repository's competing former head", `select pull_request_commit_left($1, 700, $2, now(), now())`, ownRepo, apitest.FormerB)
 			}
 			want, wantRows := apitest.CallAnswers(http.StatusCreated, ""), int64(1)
 			if row.denied {

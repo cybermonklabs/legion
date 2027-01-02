@@ -43,7 +43,7 @@ func (w *sightWalk) verify() {
 	}
 	testserver.AwaitSettled(w.t, w.tour.Database, document)
 	apitest.WriteHead(w.t, w.tour.Database, "acme/visible", 70, apitest.FormerB, "open", visible)
-	if _, err := w.tour.Database.Pool.Exec(w.t.Context(), `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ('acme/visible', 70, $1, now())`, apitest.HeadCommit); err != nil {
+	if _, err := w.tour.Database.Pool.Exec(w.t.Context(), `select pull_request_commit_left('acme/visible', 70, $1, now(), now())`, apitest.HeadCommit); err != nil {
 		w.t.Errorf("seed the former head of the visible issue's pull request: %v", err)
 	}
 	recorded := w.send(w.hiddenAgent, sightWrite{step: "a result of the visible check on the hidden child",

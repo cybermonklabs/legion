@@ -222,7 +222,7 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	formerHead := map[int]string{801: "beef" + strings.Repeat("1", 36), 802: "beef" + strings.Repeat("2", 36)}
 	for number, commit := range formerHead {
 		proxyExec(t, database, fmt.Sprintf("store a former head of acme/web#%d", number),
-			`insert into pull_request_former_heads (repo, number, head_sha) values ('acme/web', $1, $2)`, number, commit)
+			`select pull_request_commit_left('acme/web', $1, $2, null, now())`, number, commit)
 	}
 
 	hidden := []proxyRead{

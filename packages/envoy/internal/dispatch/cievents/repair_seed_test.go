@@ -50,7 +50,7 @@ func (w *world) mergedHead(repo string, number int, sha string, mergedAt time.Ti
 
 func (w *world) formerHead(repo string, number int, sha string) {
 	w.t.Helper()
-	w.exec(`insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`, repo, number, sha)
+	w.exec(`select pull_request_commit_left($1, $2, $3, null, now())`, repo, number, sha)
 }
 
 func (w *world) run(r runRow) {
