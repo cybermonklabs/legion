@@ -351,6 +351,8 @@ spec:
         - mountPath: /etc/nats-config
           name: config
       enableServiceLinks: false
+      nodeSelector:
+        cloud.google.com/compute-class: __DISPATCH_COMPUTE_CLASS__
       shareProcessNamespace: true
       terminationGracePeriodSeconds: 60
       topologySpreadConstraints:
