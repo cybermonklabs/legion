@@ -4,9 +4,10 @@ import type { GoingPlan } from "@legion/contracts/dispatch-api-v2";
 import { createAsk, createIssue, createProject } from "./api";
 import { asTester } from "./ask-card";
 import { setDecisions } from "./fake-decider-helpers";
+import { nextFrames } from "./frames";
 import { panel } from "./going-agent-helpers";
 import { bar, box, openBar, storedRun } from "./going-plan-helpers";
-import { inboxList, readingView } from "./inbox-pane";
+import { inboxList, inboxPane, readingView } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
 import { modKey } from "./keyboard-palette";
 import { expect, type Page, test } from "./test";
@@ -286,6 +287,111 @@ for (const width of [1440, 1280]) {
     const issue = await underThePanel(page);
     expect(issue.measured, "the issue page's elements measured").toBeGreaterThan(20);
     expect(issue.over, "the issue page's elements under the panel").toEqual([]);
+  });
+}
+
+async function sampleLayout(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const frames: { at: string; scroll: boolean }[] = [];
+    Reflect.set(window, "layoutFrames", frames);
+    const tick = () => {
+      if (Reflect.get(window, "layoutFrames") !== frames) return;
+      frames.push({
+        at: location.pathname,
+        scroll:
+          document.getElementById("main-content")?.hasAttribute("data-document-scroll") ?? false,
+      });
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function sampledLayout(page: Page, at: string): Promise<boolean[]> {
+  for (let frame = 0; frame < 5; frame += 1) await nextFrames(page);
+  return page.evaluate((path) => {
+    const frames = (Reflect.get(window, "layoutFrames") ?? []) as { at: string; scroll: boolean }[];
+    Reflect.set(window, "layoutFrames", undefined);
+    return frames.filter((frame) => frame.at === path).map((frame) => frame.scroll);
+  }, at);
+}
+
+for (const width of [390, 1024, 1440]) {
+  test(`at ${width} px the Inbox reached from the wide issue page and back draws each frame in the layout it keeps`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width });
+    await createProject({ default_assignee: "alice", key: "CORE", name: "Core" });
+    const quasar = await createIssue({
+      assignee: "alice",
+      force: true,
+      project: "CORE",
+      spec: "# Quasar log\n",
+      title: "Quasar log",
+    });
+    await createAsk(
+      quasar.key,
+      {
+        options: [{ label: "Keep" }, { label: "Dim" }],
+        question: "Should the ferry keep its lamps lit through the night watch?",
+        urgency: "high",
+      },
+      asTester
+    );
+    await withIssuePage(page.context(), "alice");
+    await fixedRun(page, `${quasar.key} is open.`, [quasar.key]);
+    const main = page.getByTestId("main-content");
+    const issuePath = `/issues/${quasar.key}`;
+
+    await page.goto("/");
+    await expect(page.locator("[data-inbox-row]").first(), "the Inbox's row").toBeVisible();
+    await openBar(page);
+    await box(page).fill(quasar.key);
+    await bar(page).locator('[id^="search-option-issue-"]').first().click();
+    await expect(main, "the wide issue page").toHaveAttribute("data-shell-layout", "full-width");
+    expect(new URL(page.url()).pathname, "the issue page's address").toBe(issuePath);
+    if (width >= 1280) {
+      await askInTheBar(page, "what is open in Core");
+      await expect(panel(page), "the docked conversation").toHaveAttribute("data-width", "side");
+      expect(new URL(page.url()).pathname, "the issue page's address beside it").toBe(issuePath);
+    }
+
+    const toInbox = async (what: string, move: () => Promise<unknown>) => {
+      await sampleLayout(page);
+      await move();
+      await expect
+        .poll(() => new URL(page.url()).pathname, { message: `${what}: the address` })
+        .toBe("/");
+      await expect(
+        page.locator("[data-inbox-row]").first(),
+        `${what}: the Inbox's row`
+      ).toBeVisible();
+      const panes = await inboxPane(page).isVisible();
+      const seen = await sampledLayout(page, "/");
+      expect(seen.length, `${what}: the frames drawn`).toBeGreaterThan(0);
+      expect(
+        seen.filter((scroll) => scroll === panes),
+        `${what}: frames whose page scroll disagrees with the Inbox's ${panes ? "two panes" : "one pane"}, of ${seen.length}`
+      ).toEqual([]);
+    };
+    const toIssue = async (what: string, move: () => Promise<unknown>) => {
+      await sampleLayout(page);
+      await move();
+      await expect(main, `${what}: the wide issue page`).toHaveAttribute(
+        "data-shell-layout",
+        "full-width"
+      );
+      const seen = await sampledLayout(page, issuePath);
+      expect(seen.length, `${what}: the frames drawn`).toBeGreaterThan(0);
+      expect(
+        seen.filter((scroll) => scroll !== seen.at(-1)),
+        `${what}: frames whose page scroll differs from the one it keeps, of ${seen.length}`
+      ).toEqual([]);
+    };
+
+    await toInbox("back to the Inbox", () => page.goBack());
+    await toIssue("forward to the issue page", () => page.goForward());
+    await toInbox("back to the Inbox again", () => page.goBack());
   });
 }
 
