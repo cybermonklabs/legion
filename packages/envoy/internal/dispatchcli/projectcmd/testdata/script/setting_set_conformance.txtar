@@ -45,6 +45,15 @@ stdout '"action": "set"'
 stdout '"setting": "new-issue"'
 fake-idle dispatch
 
+# a dry run resolves the acting session: an unknown host fails before any request
+env DISPATCH_HOST=bogus
+fake-mark dispatch
+dispatch-exit 1 setting set new-issue '{"label":"triage","session":"ses-7"}' --dry-run
+! stdout .
+stderr 'UNKNOWN_DISPATCH_HOST'
+fake-idle dispatch
+env DISPATCH_HOST=
+
 # leaf: setting set output
 fake-mark dispatch
 dispatch-exit 0 setting set new-issue '{"label":"triage","session":"ses-7"}'

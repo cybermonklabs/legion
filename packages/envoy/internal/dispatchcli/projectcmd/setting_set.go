@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
@@ -44,7 +45,7 @@ func runSettingSet(ctx context.Context, x dispatchcli.Exec, args []string) error
 	if target.spec.source && strings.TrimSpace(value) == "" {
 		return clikit.Usage("A source branch must not be blank.")
 	}
-	var newIssue settingNewIssue
+	var newIssue projects.SettingNewIssue
 	if target.spec.name == "new-issue" {
 		if newIssue, err = settingNewIssueOf(value); err != nil {
 			return err
@@ -53,21 +54,25 @@ func runSettingSet(ctx context.Context, x dispatchcli.Exec, args []string) error
 	if err := settingValueText(value); err != nil {
 		return err
 	}
-	if x.DryRun() {
-		return settingDryRun(x, "set", target.name, &value, project)
-	}
 	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}
+	if x.DryRun() {
+		return settingDryRun(x, "set", target.name, &value, project)
+	}
 	in := dispatchcli.StepInput{Path: target.path()}
 	switch {
 	case target.spec.source:
-		in.Body = settingSourceBody{Actor: actor, Branch: value}
+		in.Body = projects.SettingSourcePut{Actor: actor, Branch: value}
 	case target.spec.name == "new-issue":
-		in.Body = settingNewIssueBody{Actor: actor, Label: newIssue.Label, Session: newIssue.Session}
+		in.Body = projects.SettingNewIssuePut{Actor: actor, Label: newIssue.Label, Session: newIssue.Session}
 	default:
-		in.Body = settingDaemonBody{Actor: actor, StateURL: value}
+		in.Body = projects.SettingLegionDaemonPut{Actor: actor, StateURL: value}
 	}
-	return settingWrite(ctx, x, target.spec.setStep, in, target.name, false)
+	answer, err := x.Step(ctx, target.spec.setStep, in, nil)
+	if err != nil {
+		return err
+	}
+	return settingWriteAnswer(x, answer, target.name, false)
 }

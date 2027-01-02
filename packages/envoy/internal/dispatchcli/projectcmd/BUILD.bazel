@@ -54,6 +54,7 @@ go_library(
         "//packages/envoy/dispatchclient",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/docref",
