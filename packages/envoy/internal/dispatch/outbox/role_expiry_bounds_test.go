@@ -110,11 +110,11 @@ func incompressibleRole(t *testing.T, length int) string {
 // refusal passes the notice over and does not fail the transaction that moves the notices' cursor,
 // which would stop every role's notices behind it. A name whose rows PostgreSQL takes has each of
 // its keeps handled, the last with its comment: names of 2,600 and 2,601 bytes of random text,
-// whose key a probe first finds taken. The longest name whose subject published_destinations takes
-// is handled the same way where the probe finds its key taken, and passed over where the probe
-// finds it refused: nothing recorded and nothing kept again. A kept delivery's record holds the
-// whole role or its digest, so the notice of a delivery to a name of 2,640 bytes settles its
-// attempt failed. Either way the next role's notice is handled.
+// whose key a probe first finds taken. A name of 3,000 bytes is handled the same way where the
+// probe finds its key taken, and passed over where the probe finds it refused: nothing recorded
+// and nothing kept again. A kept delivery's record holds the whole role or its digest, so the
+// notice of a delivery to a name of 2,640 bytes settles its attempt failed. Either way the next
+// role's notice is handled.
 func TestANoticeOfALongRoleIsHandledWhereItsRowsFitAndHoldsNoOtherBack(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -164,7 +164,7 @@ func TestANoticeOfALongRoleIsHandledWhereItsRowsFitAndHoldsNoOtherBack(t *testin
 			post := seedRolePost(t, rig.database, kind.post, role)
 			kept := keepDelivery(t, rig, role, post)
 			queued := roleAttempt{
-				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+				attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
 				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, post, role, queued)
@@ -216,7 +216,7 @@ func requireNextNoticeHandled(t *testing.T, rig *roleRig, outbox *Outbox) {
 		ID: seedComment(t, rig.database, issue, model.Actor{Kind: "user", ID: "alice"}, "For the next role.", nil)}
 	kept := keepDelivery(t, rig, role, post)
 	seedRoleAttempts(t, rig.database, post, role, roleAttempt{
-		attempt: 1, delivery: "aside", session: keptDeliveryKinds[0].unpinned, envelope: envelopeOf(t, kept).EventID,
+		attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
 		state: model.DeliveryStateQueued, failure: sqlNull,
 	})
 	expire(t, rig.client, role, kept)

@@ -18,16 +18,10 @@ type keptAttemptRow struct{ state, session, envelope, failure string }
 
 func readKeptAttempt(t *testing.T, database *store.Store, post listenerwire.DispatchPost, role string) keptAttemptRow {
 	t.Helper()
-	table, column := deliveryTable(post)
-	where := column + ` = $1 and attempt = 1`
-	args := []any{post.ID}
-	if post.Kind == listenerwire.DispatchPostComment {
-		where += ` and target = $2`
-		args = append(args, "role:"+role)
-	}
 	var state string
 	var session, envelope, failure *string
-	if err := database.Pool.QueryRow(context.Background(), `select state, session_id, envelope_id, error from `+table+` where `+where, args...).
+	if err := database.Pool.QueryRow(context.Background(), `select state, session_id, envelope_id, error from comment_deliveries
+		where comment_id = $1 and target = $2 and attempt = 1`, post.ID, "role:"+role).
 		Scan(&state, &session, &envelope, &failure); err != nil {
 		t.Fatalf("read %s %s's attempt: %v", post.Kind, post.ID, err)
 	}
@@ -37,20 +31,13 @@ func readKeptAttempt(t *testing.T, database *store.Store, post listenerwire.Disp
 func seedQueuedKeptAttempt(t *testing.T, database *store.Store, post listenerwire.DispatchPost, role, envelope string) {
 	t.Helper()
 	ctx := context.Background()
-	if post.Kind == listenerwire.DispatchPostComment {
-		if _, err := database.Pool.Exec(ctx, `insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'aside')`,
-			post.ID, "role:"+role); err != nil {
-			t.Fatalf("seed comment %s's mention of role:%s: %v", post.ID, role, err)
-		}
-		if _, err := database.Pool.Exec(ctx, `insert into comment_deliveries (comment_id, target, attempt, delivery, envelope_id, state)
-			values ($1, $2, 1, 'aside', $3, 'queued')`, post.ID, "role:"+role, envelope); err != nil {
-			t.Fatalf("seed comment %s's attempt: %v", post.ID, err)
-		}
-		return
+	if _, err := database.Pool.Exec(ctx, `insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'aside')`,
+		post.ID, "role:"+role); err != nil {
+		t.Fatalf("seed %s %s's mention of role:%s: %v", post.Kind, post.ID, role, err)
 	}
-	if _, err := database.Pool.Exec(ctx, `insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
-		values ($1, 1, 'aside', '', $2, 'queued', '{"kind":"user","id":"alice"}')`, post.ID, envelope); err != nil {
-		t.Fatalf("seed message %s's attempt: %v", post.ID, err)
+	if _, err := database.Pool.Exec(ctx, `insert into comment_deliveries (comment_id, target, attempt, delivery, envelope_id, state, queues_unknown_session)
+		values ($1, $2, 1, 'aside', $3, 'queued', $4)`, post.ID, "role:"+role, envelope, post.Kind == listenerwire.DispatchPostMessage); err != nil {
+		t.Fatalf("seed %s %s's attempt: %v", post.Kind, post.ID, err)
 	}
 }
 
@@ -87,7 +74,7 @@ func TestAForwardNoticeReadAfterTheExpirySettlesTheAttemptSentToTheHolder(t *tes
 			expired := readKeptAttempt(t, rig.database, post, role)
 			otherExpired := readKeptAttempt(t, rig.database, other, role)
 			for name, row := range map[string]keptAttemptRow{"the forwarded copy's": expired, "the other copy's": otherExpired} {
-				if row.state != model.DeliveryStateFailed || row.session != kind.unpinned || row.envelope != sqlNull || row.failure == sqlNull {
+				if row.state != model.DeliveryStateFailed || row.session != sqlNull || row.envelope != sqlNull || row.failure == sqlNull {
 					t.Fatalf("after the expiry %s attempt is %+v, want it failed with an error, no session and no envelope", name, row)
 				}
 			}

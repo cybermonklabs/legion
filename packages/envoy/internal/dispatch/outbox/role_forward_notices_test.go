@@ -80,12 +80,6 @@ func deliveredAttempt(attempt roleAttempt, session string) roleAttempt {
 }
 
 func deliveredReceipt(post listenerwire.DispatchPost, role string, attempt roleAttempt, session string) any {
-	if post.Kind == listenerwire.DispatchPostMessage {
-		return model.MessageDeliveryEventPayload{
-			MessageID: post.ID, Attempt: attempt.attempt, Delivery: attempt.delivery, Target: "role:" + role,
-			SessionID: session, State: model.DeliveryStateSent,
-		}
-	}
 	return model.CommentDeliveryEventPayload{
 		CommentID: post.ID, Target: "role:" + role, Attempt: attempt.attempt, Delivery: attempt.delivery,
 		SessionID: &session, State: model.DeliveryStateSent,
@@ -186,8 +180,8 @@ func TestTheForwardReadDoesNotGoOnFromTheExpiryReadsSearch(t *testing.T) {
 //     (unreadForwardNotices): the pass reports the failure, leaves the forward cursor where it
 //     stood and settles the attempt failed by the expiry, and the next pass settles it sent.
 //
-// Each settle appends the comment.delivery or message.delivery receipt the API writes for that
-// state, on the post's owner, by the outbox's own actor, published once its record has committed,
+// Each settle appends the comment.delivery receipt the API writes for that state, on the post's
+// owner, by the outbox's own actor, published once its record has committed,
 // and the sent one states the session's node in the graph store. The forward is recorded in
 // kept_delivery_forwards and the forward notices' cursor moves past it. Beside the carried
 // attempt, seven are left as they are in every order: one failed for another reason under the
@@ -244,18 +238,17 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 				kept := keepDelivery(t, rig, role, post)
 				otherExpiredCopy := keepDelivery(t, rig, role, post)
 				envelope := envelopeOf(t, kept).EventID
-				carried := roleAttempt{attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
-				failed := roleAttempt{attempt: 2, delivery: "aside", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateFailed, failure: "an unrelated failure", expiryEnvelope: sqlNull}
+				carried := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+				failed := roleAttempt{attempt: 2, delivery: "aside", session: sqlNull, envelope: envelope, state: model.DeliveryStateFailed, failure: "an unrelated failure", expiryEnvelope: sqlNull}
 				answered := roleAttempt{attempt: 3, delivery: "aside", session: "ses_answered", envelope: envelope, state: model.DeliveryStateSent, failure: sqlNull, expiryEnvelope: sqlNull}
 				pinned := roleAttempt{attempt: 4, delivery: "aside", session: "ses_pinned", envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
-				another := roleAttempt{attempt: 5, delivery: "aside", session: kind.unpinned, envelope: "kept-another-copy", state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
-				expiryWords := roleAttempt{attempt: 6, delivery: "aside", session: kind.unpinned, envelope: sqlNull, state: model.DeliveryStateFailed, failure: hourEndedFailure(role), expiryEnvelope: sqlNull}
-				otherFailed := roleAttempt{attempt: 7, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, otherExpiredCopy).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
-				replied := roleAttempt{attempt: 8, delivery: "aside", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+				another := roleAttempt{attempt: 5, delivery: "aside", session: sqlNull, envelope: "kept-another-copy", state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+				expiryWords := roleAttempt{attempt: 6, delivery: "aside", session: sqlNull, envelope: sqlNull, state: model.DeliveryStateFailed, failure: hourEndedFailure(role), expiryEnvelope: sqlNull}
+				otherFailed := roleAttempt{attempt: 7, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, otherExpiredCopy).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+				replied := roleAttempt{attempt: 8, delivery: "aside", session: sqlNull, envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
 				seedRoleAttempts(t, rig.database, post, role, carried, failed, answered, pinned, another, expiryWords, otherFailed, replied)
-				table, column := deliveryTable(post)
 				reply := seedRolePost(t, rig.database, kind.post, role)
-				if _, err := rig.database.Pool.Exec(ctx, `update `+table+` set reply_id = $2 where `+column+` = $1 and attempt = 8`, post.ID, reply.ID); err != nil {
+				if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set reply_id = $2 where comment_id = $1 and attempt = 8`, post.ID, reply.ID); err != nil {
 					t.Fatalf("record the reply: %v", err)
 				}
 				const untouchedRole = "kept-delivery-untouched-role"
@@ -263,7 +256,7 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 				if kind.post == listenerwire.DispatchPostMessage {
 					untouchedPost = seedRolePost(t, rig.database, kind.post, untouchedRole)
 				}
-				untouched := roleAttempt{attempt: 9, delivery: "aside", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+				untouched := roleAttempt{attempt: 9, delivery: "aside", session: sqlNull, envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
 				seedRoleAttempts(t, rig.database, untouchedPost, untouchedRole, untouched)
 				deps := rig.withIssueMessages(t, rig.deps())
 				reader := &unreadForwardNotices{KeptLaneReader: rig.client}
@@ -384,7 +377,7 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 			seedIssue(t, rig.database, "T-1", nil)
 			post := seedRolePost(t, rig.database, kind.post, role)
 			kept := keepDelivery(t, rig, role, post)
-			carried := roleAttempt{attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+			carried := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
 			seedRoleAttempts(t, rig.database, post, role, carried)
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			want := []roleAttempt{carried}
@@ -423,12 +416,59 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 	}
 }
 
+func TestTheForwardPruneLeavesTheRecordOfAnAttemptStillQueued(t *testing.T) {
+	for _, kind := range keptDeliveryKinds {
+		t.Run(kind.post, func(t *testing.T) {
+			ctx := context.Background()
+			role := "kept-forward-prune-" + kind.post
+			const holder = "ses_kept_forward_prune_holder"
+			rig := newRoleRig(t)
+			seedIssue(t, rig.database, "T-1", nil)
+			waiting, forwarded := seedRolePost(t, rig.database, kind.post, role), seedRolePost(t, rig.database, kind.post, role)
+			waitingCopy, forwardedCopy := keepDelivery(t, rig, role, waiting), keepDelivery(t, rig, role, forwarded)
+			queued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, waitingCopy).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+			carried := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, forwardedCopy).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+			seedRoleAttempts(t, rig.database, waiting, role, queued)
+			seedRoleAttempts(t, rig.database, forwarded, role, carried)
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+			forward(t, rig.client, role, holder, forwardedCopy)
+			passExpiries(t, outbox)
+			if got, want := roleAttempts(t, rig.database, forwarded), []roleAttempt{deliveredAttempt(carried, holder)}; !slices.Equal(got, want) {
+				t.Fatalf("after its forward notice %s %s's attempts are %+v, want %+v", forwarded.Kind, forwarded.ID, got, want)
+			}
+			copied := store.KeptDeliveryCopy{EnvelopeID: queued.envelope, Role: role, PostKind: waiting.Kind, PostID: waiting.ID}
+			if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
+				return store.RecordKeptDeliveryForward(ctx, tx, copied, holder)
+			}); err != nil {
+				t.Fatalf("record the forward of the copy whose attempt stays queued: %v", err)
+			}
+			both := map[string]string{queued.envelope: holder, carried.envelope: holder}
+			if pruned, err := deleteKeptDeliveryForwards(ctx, rig.database.Pool, outbox.instance); err != nil || pruned != 0 {
+				t.Fatalf("the prune within the retention deleted %d forward records, %v; want none", pruned, err)
+			}
+			if got := forwardRecords(t, rig.database); !reflect.DeepEqual(got, both) {
+				t.Fatalf("the forward records within the retention are %v, want %v", got, both)
+			}
+
+			if _, err := rig.database.Pool.Exec(ctx, `update kept_delivery_forwards set recorded_at = recorded_at - interval '74 hours'`); err != nil {
+				t.Fatalf("move the forward records past their retention: %v", err)
+			}
+			if pruned, err := deleteKeptDeliveryForwards(ctx, rig.database.Pool, outbox.instance); err != nil || pruned != 1 {
+				t.Fatalf("the prune past the retention deleted %d forward records, %v; want the one whose attempt was settled", pruned, err)
+			}
+			if got, want := forwardRecords(t, rig.database), map[string]string{queued.envelope: holder}; !reflect.DeepEqual(got, want) {
+				t.Errorf("the forward records past their retention are %v, want the one whose attempt is still queued, %v", got, want)
+			}
+		})
+	}
+}
+
 // TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder holds the settle of a forward notice
 // (settleKeptForward) to the lock order written on api/inbox/inbox_read.go's markInboxReadThreads. It is
 // a store write call site graphstoretest's StoreWriteCallSites lists: in the batch that appends
 // each attempt's receipt it records the session the
 // attempt reached, under that receipt (graphstore.QueueReached over graphstore.LatestEvent), as the
-// API's settle of a sent attempt does (completeCommentDelivery, completeMessageDelivery). Its steps
+// API's settle of a sent attempt does (settleRelayIntentAttempt). Its steps
 // are that settle's: the receipt's owner lock (events.Broker.LockOwners), then, in the batch, the
 // owner's row, which the receipt's append takes before it inserts the receipt, and then the
 // session's node row, whose base attributes name the receipt. The receipt is an issue's event, so
@@ -462,12 +502,6 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 // so a transaction whose order that lock decides was read, and some statement must start holding
 // both the owner lock and a lock on kept_delivery_forwards, so the reading sees the forward's
 // record.
-//
-// On a comment the settle reads events before the owner lock, so that table is left out of the
-// comment's list: the attempts query reads there whether a later release wrote the post
-// (model.LaterReleasePostSQL, through keptCommentAttempts), which this settle and the expiry
-// settle both read before they ask for any lock. The read takes ACCESS SHARE alone, which no row
-// write conflicts with. A message's attempts carry no such flag, so its settle reads no events.
 func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	for _, kind := range keptDeliveryKinds {
@@ -480,7 +514,7 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 			seedIssue(t, rig.database, "T-1", nil)
 			post := seedRolePost(t, rig.database, kind.post, role)
 			kept := keepDelivery(t, rig, role, post)
-			carried := roleAttempt{attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+			carried := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
 			seedRoleAttempts(t, rig.database, post, role, carried)
 			forward(t, rig.client, role, holder, kept)
 			notice, err := rig.client.LastStoredMessage(ctx, envoybustest.KeptForwardedSubject(role))
@@ -493,7 +527,7 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 			}
 			instance := uuid.New()
 			holdRow(t, rig.database, instance)
-			unlocked := append([]string{"kept_delivery_forwards", "issues", "graph_nodes", "graph_tuples", "outbox_kept_expiry_cursor"}, kind.unlockedBeforeOwner...)
+			unlocked := []string{"kept_delivery_forwards", "issues", "graph_nodes", "graph_tuples", "outbox_kept_expiry_cursor", "events"}
 			watch := &ownerLockWatch{database: rig.database, owner: store.IssueOwner("T-1"), tables: unlocked}
 			single := storetest.Reopened(t, rig.database, func(config *pgxpool.Config) {
 				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0

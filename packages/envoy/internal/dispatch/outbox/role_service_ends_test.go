@@ -1145,10 +1145,9 @@ func TestAKeptPostThatItsHolderRefusedSaysSo(t *testing.T) {
 				if len(copies) == 0 {
 					t.Fatalf("the role's kept lane holds no copy of the %s", post.kind)
 				}
-				attempts := map[string]string{"comment": "comment_deliveries", "message": "message_deliveries"}[post.kind]
 				var forgot int64
-				if err := rig.database.Pool.QueryRow(t.Context(), `with forgot as (update `+attempts+` set deferred_by = null
-					where `+post.kind+`_id = $1::uuid and deferred_by = $2 returning 1) select count(*) from forgot`,
+				if err := rig.database.Pool.QueryRow(t.Context(), `with forgot as (update comment_deliveries set deferred_by = null
+					where comment_id = $1::uuid and deferred_by = $2 returning 1) select count(*) from forgot`,
 					post.id, model.DeferredByRoleService).Scan(&forgot); err != nil || forgot != 1 {
 					t.Fatalf("control: take the keeper off the %s's attempt as an earlier build wrote it: %d rows, %v; want its one attempt that the role service deferred", post.kind, forgot, err)
 				}
@@ -1188,7 +1187,7 @@ func TestAKeptPostThatItsHolderRefusedSaysSo(t *testing.T) {
 			post := seedRolePost(t, rig.database, kind.post, role)
 			kept := keepDelivery(t, rig, role, post)
 			carried := roleAttempt{
-				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+				attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
 				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, post, role, carried)
@@ -1231,9 +1230,6 @@ func requireKeptAttemptEnded(t *testing.T, rig *servedRig, post sentPost, want s
 func lastAttemptEnd(t *testing.T, database *store.Store, post sentPost) (state, failure string) {
 	t.Helper()
 	read := `select state, coalesce(error, '') from comment_deliveries where comment_id = $1 order by attempt desc limit 1`
-	if post.kind == "message" {
-		read = `select state, coalesce(error, '') from message_deliveries where message_id = $1 order by attempt desc limit 1`
-	}
 	if err := database.Pool.QueryRow(t.Context(), read, post.id).Scan(&state, &failure); err != nil {
 		t.Fatalf("read the last attempt of the %s %s: %v", post.kind, post.id, err)
 	}

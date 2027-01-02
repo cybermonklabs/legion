@@ -395,10 +395,11 @@ func TestARecoveredKeptAttemptAtItsExpiryCutStillOffersRetry(t *testing.T) {
 					}
 				}
 			} else {
-				w.exec(`insert into message_deliveries
-					(message_id, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id, created_at)
-					values ($1, $2, 'steer', $3, nullif($4, ''), $5, nullif($6, ''), nullif($7, ''), $8)`,
-					messageID, tc.attempt, tc.present.session, tc.present.envelope, tc.present.state,
+				w.exec(`insert into comment_deliveries
+					(comment_id, target, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id, created_at,
+					 queues_unknown_session)
+					values ($1, $2, $3, 'steer', nullif($4, ''), nullif($5, ''), $6, nullif($7, ''), nullif($8, ''), $9, true)`,
+					messageID, target, tc.attempt, tc.present.session, tc.present.envelope, tc.present.state,
 					tc.present.failure, tc.expiryEnvelope, made)
 				payload := model.MessageDeliveryEventPayload{
 					MessageID: messageID, Target: target, Attempt: tc.attempt, Delivery: "steer",
@@ -424,8 +425,7 @@ func TestARecoveredKeptAttemptAtItsExpiryCutStillOffersRetry(t *testing.T) {
 				query, id := `select state, coalesce(session_id, ''), coalesce(envelope_id, ''), coalesce(error, ''), kept_expiry_envelope_id
 					from comment_deliveries where comment_id = $1 and attempt = $2`, commentID
 				if kind == "message" {
-					query, id = `select state, session_id, coalesce(envelope_id, ''), coalesce(error, ''), kept_expiry_envelope_id
-						from message_deliveries where message_id = $1 and attempt = $2`, messageID
+					id = messageID
 				}
 				var got reading
 				var privateCopy *string

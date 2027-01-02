@@ -18,15 +18,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-type keptDeliveryKind struct {
-	post                string
-	unpinned            string
-	unlockedBeforeOwner []string
-}
+type keptDeliveryKind struct{ post string }
 
 var keptDeliveryKinds = []keptDeliveryKind{
-	{post: listenerwire.DispatchPostComment, unpinned: sqlNull},
-	{post: listenerwire.DispatchPostMessage, unpinned: "", unlockedBeforeOwner: []string{"events"}},
+	{post: listenerwire.DispatchPostComment},
+	{post: listenerwire.DispatchPostMessage},
 }
 
 const sqlNull = "<null>"
@@ -106,13 +102,6 @@ func seedRolePost(t *testing.T, database *store.Store, kind, role string) listen
 	return listenerwire.DispatchPost{Kind: kind, ID: id}
 }
 
-func deliveryTable(post listenerwire.DispatchPost) (table, column string) {
-	if post.Kind == listenerwire.DispatchPostMessage {
-		return "message_deliveries", "message_id"
-	}
-	return "comment_deliveries", "comment_id"
-}
-
 const receiptType = "comment.delivery"
 
 func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.DispatchPost, role string, attempts ...roleAttempt) {
@@ -120,27 +109,18 @@ func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.Dis
 	ctx := context.Background()
 	target := "role:" + role
 	for _, attempt := range attempts {
-		var err error
-		if post.Kind == listenerwire.DispatchPostComment {
-			if _, mentionErr := database.Pool.Exec(ctx, `
-				insert into comment_mentions (comment_id, target, delivery) values ($1, $2, $3)
-				on conflict (comment_id, target) do nothing
-			`, post.ID, target, attempt.delivery); mentionErr != nil {
-				t.Fatalf("seed comment %s's mention of %s: %v", post.ID, target, mentionErr)
-			}
-			_, err = database.Pool.Exec(ctx, `
-				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			`, post.ID, target, attempt.attempt, attempt.delivery, columnValue(attempt.session), columnValue(attempt.envelope),
-				attempt.state, columnValue(attempt.failure), columnValue(attempt.expiryEnvelope))
-		} else {
-			_, err = database.Pool.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id, requested_by)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, '{"kind":"user","id":"alice"}')
-			`, post.ID, attempt.attempt, attempt.delivery, columnValue(attempt.session), columnValue(attempt.envelope),
-				attempt.state, columnValue(attempt.failure), columnValue(attempt.expiryEnvelope))
+		if _, err := database.Pool.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, $3)
+			on conflict (comment_id, target) do nothing
+		`, post.ID, target, attempt.delivery); err != nil {
+			t.Fatalf("seed %s %s's mention of %s: %v", post.Kind, post.ID, target, err)
 		}
-		if err != nil {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id,
+			                                queues_unknown_session)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`, post.ID, target, attempt.attempt, attempt.delivery, columnValue(attempt.session), columnValue(attempt.envelope),
+			attempt.state, columnValue(attempt.failure), columnValue(attempt.expiryEnvelope), post.Kind == listenerwire.DispatchPostMessage); err != nil {
 			t.Fatalf("seed %s %s's attempt %+v: %v", post.Kind, post.ID, attempt, err)
 		}
 	}
@@ -157,10 +137,9 @@ func replyToAttempt(t *testing.T, database *store.Store, post listenerwire.Dispa
 
 func roleAttempts(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []roleAttempt {
 	t.Helper()
-	table, column := deliveryTable(post)
 	rows, err := database.Pool.Query(context.Background(), `
 		select attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id
-		from `+table+` where `+column+` = $1 order by attempt
+		from comment_deliveries where comment_id = $1 order by attempt
 	`, post.ID)
 	if err != nil {
 		t.Fatalf("read %s %s's attempts: %v", post.Kind, post.ID, err)
@@ -255,13 +234,9 @@ func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.Dis
 }
 
 func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAttempt, failure string) any {
-	var session *string
-	if attempt.session != "" {
-		session = columnValue(attempt.session)
-	}
 	return model.CommentDeliveryEventPayload{
 		CommentID: post.ID, Target: "role:" + role, Attempt: attempt.attempt, Delivery: attempt.delivery,
-		SessionID: session, State: model.DeliveryStateFailed, Error: failure,
+		SessionID: columnValue(attempt.session), State: model.DeliveryStateFailed, Error: failure,
 	}
 }
 
