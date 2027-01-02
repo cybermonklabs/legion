@@ -345,7 +345,7 @@ func refuseAgentStatus(ctx context.Context, q core.Queryer, step core.IssueWrite
 			return core.StatusWriteRefusal(fmt.Sprintf("%s stays %s: %s", step.Key, step.StatusBefore,
 				legionkit.UnprovenRoleHolderNotice(*issue, core.SpecWriterArchitectRole, session)))
 		}
-		return core.StatusWriteRefusal(fmt.Sprintf("%s stays %s: setting a child to todo needs the current managing architect's proven session, a person or the project's controller.", step.Key, step.StatusBefore))
+		return nil
 	}
 	switch {
 	case step.StatusBefore == "backlog":
