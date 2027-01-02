@@ -56,6 +56,7 @@ type tasksRig struct {
 	merged                    map[int]string
 	unserved                  []string
 	attestationCompareControl string
+	answerCommitPulls         bool
 
 	queue           []takenPrompt
 	prompts         []string

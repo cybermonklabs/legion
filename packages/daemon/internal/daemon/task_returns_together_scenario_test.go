@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -395,7 +396,15 @@ Review the work on the reviewed base.
 	recheck := s.take("old", claim.RoleReviewer, h2, 0, s.pull)
 	s.requirePinned(readTypedPlan(t, client, r.key), recheck.start.Run, h2, a2.Run)
 	s.requireStanding(s.pass(recheck, h2), h2, a2.Run)
-	s.deliver("work", workBranch, h2)
+	delivered := h2
+	if oneHead {
+		delivered = mergeAttestationInput(r, workBranch, baseBranch)
+		moveAttestationPull(r, s.provider, s.pull, h2, delivered)
+		s.ci(delivered, workBranch, "success")
+		s.manual(delivered, "pass")
+		s.requireBuildPasses(delivered, "yes")
+	}
+	s.deliver("work", workBranch, delivered)
 }
 
 func returnsTogetherOverlap(t *testing.T) {
@@ -681,6 +690,9 @@ func newReturnsScenario(t *testing.T) *returnsScenario {
 		r.githubApp.mu.Lock()
 		r.githubApp.exactMints = true
 		r.githubApp.mu.Unlock()
+		r.githubMu.Lock()
+		r.answerCommitPulls = true
+		r.githubMu.Unlock()
 	})
 	s := &returnsScenario{r: r, client: client, provider: attestationProvider(r), listener: listener, base: r.repo.Head(t, "main")}
 	if _, err := s.provider.Exec(t.Context(), `insert into ci_lane_controls
@@ -1206,4 +1218,41 @@ func returnsJSON(v any) string {
 		return err.Error()
 	}
 	return string(out[:min(len(out), 6000)])
+}
+
+func (r *tasksRig) answersCommitPulls() bool {
+	r.githubMu.Lock()
+	defer r.githubMu.Unlock()
+	return r.answerCommitPulls
+}
+
+func (r *tasksRig) commitPullsAnswer(w http.ResponseWriter, req *http.Request, sha string) {
+	listing, err := http.NewRequestWithContext(req.Context(), http.MethodGet, "/repos/"+liveRepo+"/pulls?state=all", nil)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	listed := httptest.NewRecorder()
+	r.pullAnswers(listed, listing)
+	var pulls []map[string]any
+	if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &pulls) != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	contains := func(ancestor, commit string) bool {
+		_, err := r.git.Try(r.repo.Dir(), "git", "merge-base", "--is-ancestor", "--end-of-options", ancestor, commit)
+		return commit != "" && err == nil
+	}
+	held := []map[string]any{}
+	for _, pull := range pulls {
+		head, _ := pull["head"].(map[string]any)
+		base, _ := pull["base"].(map[string]any)
+		tip, _ := head["sha"].(string)
+		from, _ := base["sha"].(string)
+		if merge, _ := pull["merge_commit_sha"].(string); merge == sha || contains(sha, tip) && !contains(sha, from) {
+			held = append(held, pull)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(held)
 }
