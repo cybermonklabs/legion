@@ -1,6 +1,6 @@
 // The question at the end: did a gesture do to the newest text what it did on its writer's page, and nothing else? It is asked from four texts, by the names of letters and blocks, and knows no kind of edit.
-import type { Node as PmNode } from "@milkdown/kit/prose/model";
-import type { Op, Text } from "./carry";
+import { Fragment, type Node as PmNode } from "@milkdown/kit/prose/model";
+import { type Op, Text } from "./carry";
 
 interface Block { type: string; attrs: Record<string, unknown>; up: number; end: number; depth: number; /** Its letters in the order of the text: the first one, and the one behind the last. */ from: number; to: number }
 export interface View { blocks: Map<number, Block>; rows: Map<number, number[]>; letters: Map<number, { line: number; marks: Set<string>; at: number; /** The letter itself, or a leaf with its settings. */ what: string }>; order: number[]; /** Lines and blocks without content, in the order of the text. */ lines: number[]; words: Map<number, number[]> }
@@ -39,15 +39,21 @@ const signAt = ({ doc }: Text, at: number): string => { const node = at < 0 || a
 function alike(from: Text, to: Text, before: Text, now: Text): boolean {
   const cut = (x: Text, y: Text) => {
     const [n, m] = [x.ids.length, y.ids.length], least = Math.min(n, m); let i = 0, j = 0; while (i < least && x.ids[i] === y.ids[i]) i++; while (j < least - i && x.ids[n - 1 - j] === y.ids[m - 1 - j]) j++;
-    const start = x.doc.content.findDiffStart(y.doc.content), end = x.doc.content.findDiffEnd(y.doc.content); return start === null || !end || start < i || end.a > n - j ? null : { took: x.ids.slice(i, n - j), put: y.ids.slice(i, m - j), left: x.ids[i - 1], right: x.ids[n - j], signs: [signAt(x, i - 1), signAt(x, n - j), x.doc.textBetween(i, n - j, "|", "|")].join("/"), slice: y.doc.slice(i, m - j) };
+    const start = x.doc.content.findDiffStart(y.doc.content), end = x.doc.content.findDiffEnd(y.doc.content); return start === null || !end || start < i || end.a > n - j ? null : { took: x.ids.slice(i, n - j), put: y.ids.slice(i, m - j), left: x.ids[i - 1], right: x.ids[n - j], signs: [signAt(x, i - 1), signAt(x, n - j), x.doc.textBetween(i, n - j, "|", "|")].join("/"), old: x.doc.slice(i, n - j), slice: y.doc.slice(i, m - j) };
   }, a = cut(from, to), b = a && cut(before, now), equal = (x: readonly number[], y: readonly number[]) => x.length === y.length && x.every((id, i) => id === y[i]);
-  return !!a && !!b && a.left === b.left && a.right === b.right && a.signs === b.signs && equal(a.took, b.took) && equal(a.put, b.put) && a.slice.eq(b.slice);
+  return !!a && !!b && a.left === b.left && a.right === b.right && a.signs === b.signs && equal(a.took, b.took) && equal(a.put, b.put) && a.old.eq(b.old) && a.slice.eq(b.slice);
 }
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 /** The settings of a block that its writer can have given it. */
 export const kept = ({ type, attrs }: Pick<Block, "type" | "attrs">): string => JSON.stringify(Object.entries(attrs).filter(([key]) => !DERIVED.has(key) || (key === "alignment" && type === "table_header")));
 /** What differs in the settings of two blocks. A column has the alignment of its header cell, and the cells below get it from there. */
 const settings = (a: Block, b: Block): string[] => Object.keys(b.attrs).filter((key) => (!DERIVED.has(key) || (key === "alignment" && b.type === "table_header")) && key in a.attrs && !same(a.attrs[key], b.attrs[key]));
+/** The line or the block that a letter or a block stands in, or 0. */
+export const holder = (v: View, id: number): number => v.letters.get(id)?.line ?? v.blocks.get(id)?.up ?? 0;
+/** A letter or a block in a new block that stood in one of the same type and settings before, or 0: a half of a line, or the list around an item that was moved. */
+export const witness = (a: View, b: View, id: number): number => {
+  const is = b.blocks.get(id)!; return [...(b.words.get(id) ?? []), ...(b.rows.get(id) ?? [])].find((one) => { const old = a.blocks.get(holder(a, one)); return old !== undefined && old.type === is.type && kept(old) === kept(is); }) ?? 0;
+};
 /** The blocks that somebody split off from one that the writer knew, each with that one: what stands between its start and its old end. */
 function partsOf(v: View, ends: Iterable<readonly [number, number]>, known: (id: number) => boolean): Map<number, number> {
   const holder = new Map([...v.blocks].map(([id, { end }]) => [end, id])), out = new Map<number, number>();
@@ -69,7 +75,7 @@ const sameOrder = (from: readonly number[], to: readonly number[], left: (id: nu
 
 const LETTER = "the place of a letter";
 /** What the writer did, and does not stand in the text after the landing (`now`). `before` is the text just before it. */
-function lacks(a: View, b: View, before: View, now: View, moved: ReadonlySet<number>): string | null {
+function lacks(a: View, b: View, before: View, now: View, moved: ReadonlySet<number>, undone: boolean, sawBreaks: boolean): string | null {
   let held = 0, gone = 0; const bad: string[] = [], say = (ok: boolean, what: string) => { if (ok) held++; else bad.push(what); };
   const common = b.order.filter((id) => a.letters.has(id)), nearest = (list: readonly number[]) => list.find((id) => a.letters.has(id) && now.letters.has(id));
   for (const id of a.order) if (!b.letters.has(id)) { if (now.letters.has(id)) bad.push("a letter that was deleted stands"); else if (before.letters.has(id)) held++; }
@@ -77,7 +83,7 @@ function lacks(a: View, b: View, before: View, now: View, moved: ReadonlySet<num
   for (const id of common) { const was = a.letters.get(id)!.marks, is = b.letters.get(id)!.marks; if (was === is) continue; for (const mark of new Set([...was, ...is])) if (was.has(mark) !== is.has(mark)) { const there = now.letters.get(id); if (there) say(there.marks.has(mark) === is.has(mark), "a mark"); else gone++; } }
   for (let i = 0; i + 1 < common.length; i++) {
     const x = common[i]!, y = common[i + 1]!, lx = b.letters.get(x)!, ly = b.letters.get(y)!, is = lx.line === ly.line; if ((a.letters.get(x)!.line === a.letters.get(y)!.line) === is) continue;
-    const left = b.words.get(lx.line)!, right = b.words.get(ly.line)!, l = nearest(left.slice(0, left.indexOf(x) + 1).reverse()), r = nearest(right.slice(right.indexOf(y))); if (l !== undefined && r !== undefined) say((now.letters.get(l)!.line === now.letters.get(r)!.line) === is, is ? "two lines that were joined" : "a line that was broken");
+    const left = b.words.get(lx.line)!, right = b.words.get(ly.line)!, l = nearest(left.slice(0, left.indexOf(x) + 1).reverse()), r = nearest(right.slice(right.indexOf(y))); if (l !== undefined && r !== undefined) say((now.letters.get(l)!.line === now.letters.get(r)!.line) === is || (is && sawBreaks && before.letters.has(l) && before.letters.has(r) && breaks(now, l, r) === breaks(before, l, r) - breaks(a, l, r)), is ? "two lines that were joined" : "a line that was broken");
   }
   /** Whether a block stands beside the neighbour that its writer saw on one side at least, with nothing in between that the writer knew. */
   const placed = (id: number): boolean => {
@@ -110,8 +116,8 @@ function lacks(a: View, b: View, before: View, now: View, moved: ReadonlySet<num
   for (const [id, is] of b.blocks) {
     const was = a.blocks.get(id), there = now.blocks.get(id);
     if (!was) { if (is.type === "table_cell" || is.type === "table_header") continue; if (!there) { bad.push("a new block"); continue; }
-      // A half of a line that was there has the type that the line has now. All else is as its writer made it.
-      const c = (b.words.get(id) ?? []).find((one) => a.letters.has(one) && before.letters.has(one)), old = c === undefined ? undefined : a.blocks.get(a.letters.get(c)!.line)!, half = old !== undefined && old.type === is.type ? before.blocks.get(before.letters.get(c!)!.line)! : is; if (!before.blocks.has(id)) say(there.type === half.type && !settings(half, there).length, "the type of a new block");
+      // A half of a line or of a list that was there has the type that this one has now. All else, and what an undo makes again, is as on its writer's page.
+      const half = undone ? is : before.blocks.get(holder(before, witness(a, b, id))) ?? is; if (!before.blocks.has(id)) say(there.type === half.type && !settings(half, there).length, "the type of a new block");
       if (!holdsOld(id) && (a.blocks.has(is.up) || is.up === 0)) say(placed(id) && between(id), "the place of a new block"); else if (holdsOld(id) && !before.blocks.has(id) && (is.up === 0 || now.blocks.has(is.up)) && atHome(id)) say(there.up === is.up, "the place of a new block"); continue; }
     if (moved.has(id)) { if (there) say(placed(id) && passed(id) && between(id), "the place of a moved block"); else gone++;
       // Others can have taken its words out of it and put others in: then it is not what its writer moved.
@@ -140,17 +146,44 @@ function lacks(a: View, b: View, before: View, now: View, moved: ReadonlySet<num
 }
 
 /** What the landing did to the text and the writer did not do. What others did inside a block goes along with that block. */
-function spoils(a: View, b: View, before: View, now: View, moved: ReadonlySet<number>, rescued: boolean): string | null {
+/** How many line breaks stand between two letters. */
+const breaks = (v: View, x: number, y: number): number => Math.abs(v.lines.indexOf(v.letters.get(y)!.line) - v.lines.indexOf(v.letters.get(x)!.line));
+/** Whether somebody had broken a line inside the words that the gesture took out, and that line break went with them. */
+function innerBreak(a: View, b: View, before: View, now: View): boolean {
+  const { order } = before, kept = (id: number) => [a, b, now].every(({ letters }) => letters.has(id)), went = (id: number) => a.letters.has(id) && !b.letters.has(id);
+  return order.slice(1).some((y, i) => {
+    const x = order[i]!; if (!went(x) || !went(y) || a.letters.get(x)!.line !== a.letters.get(y)!.line || before.letters.get(x)!.line === before.letters.get(y)!.line) return false;
+    const l = order.slice(0, i + 1).reverse().find(kept), r = order.slice(i + 1).find(kept);
+    return l === undefined || r === undefined || breaks(now, l, r) < breaks(before, l, r) - breaks(a, l, r) + breaks(b, l, r);
+  });
+}
+/** Whether two lines ran together that stood apart on the writer's page after the gesture, or one came apart that was one there. The letters say it and not the names of the lines, because others can have put the letters into the line that went. An undo may join what its own gesture had parted. No gesture takes away a line break that its writer never saw. */
+function linesRun(a: View, b: View, before: View, now: View, undone: ReadonlySet<number> | null): string | null {
+  const one = (v: View, x: number, y: number) => v.letters.get(x)!.line === v.letters.get(y)!.line, pairs = (v: View) => { const known = v.order.filter((id) => [b, before, now].every(({ letters }) => letters.has(id))); return known.slice(1).map((id, i) => [known[i]!, id] as const); };
+  if (!undone && pairs(now).some(([x, y]) => one(now, x, y) && !one(before, x, y) && !one(b, x, y))) return "two lines that stood apart";
+  if (pairs(now).some(([x, y]) => one(now, x, y) && !one(before, x, y) && a.letters.has(x) && a.letters.has(y) && breaks(before, x, y) > breaks(a, x, y))) return "a line break of others";
+  return pairs(before).some(([x, y]) => one(before, x, y) && !one(now, x, y) && one(b, x, y)) ? "a line that was one" : null;
+}
+/** Whether the newest text already has the lines that a gesture without letters left on its page, as where two people take the same empty line out from its two sides. */
+export function stands(from: Text, to: Text, before: Text): boolean {
+  const near = nearOf([from, to], [before, before]), a = view(from, near), b = view(to, near), s = view(before, near); if (a.order.join() !== b.order.join()) return false;
+  const shape = (v: View, other: View) => { const all = v.lines.map((id) => { const words = v.words.get(id)!; return words.length ? `${v.blocks.get(id)!.type} ${words.filter((c) => other.letters.has(c)).join()}` : ""; }), i = all.map(Boolean).indexOf(true), j = all.map(Boolean).lastIndexOf(true); return all.slice(i, j + 1).join("|"); };
+  return shape(b, s) === shape(s, b) && shape(a, s) !== shape(b, s);
+}
+function spoils(a: View, b: View, before: View, now: View, moved: ReadonlySet<number>, rescued: boolean, undone: ReadonlySet<number> | null): string | null {
+  // A block that its writer never saw, or that the landing of the undone gesture brought back, and that held nothing but words which the gesture takes, goes with them: the landing, or somebody's undo, had made it for these words.
+  const only = (id: number): boolean => { const { from, to } = before.blocks.get(id)!, held = before.order.slice(from, to); return (!a.blocks.has(id) || undone?.has(id) === true) && held.length > 0 && held.every((one) => a.letters.has(one) && !b.letters.has(one)); };
   const parts = partsOf(before, [...a.blocks].map(([id, { end }]) => [id, end] as const), (id) => a.blocks.has(id)), took = (id: number) => a.blocks.has(id) && !b.blocks.has(id), went = (id: number) => { const was = a.blocks.get(id), is = b.blocks.get(id); return !!was && !!is && was.up !== is.up; };
   const beside = (id: number): { l?: number; r?: number } => { const row = before.rows.get(before.blocks.get(id)!.up)!, i = row.indexOf(id), knew = (one: number) => a.blocks.has(one) && a.blocks.get(one)!.up === before.blocks.get(one)!.up; return { l: row.slice(0, i).reverse().find(knew), r: row.slice(i + 1).find(knew) }; };
   for (const id of before.order) if (!now.letters.has(id) && (!a.letters.has(id) || b.letters.has(id))) return "a letter of others is gone";
-  for (const id of before.blocks.keys()) if (!now.blocks.has(id) && !took(id) && (a.blocks.has(id) || !under(before, id, (one) => took(one) || took(parts.get(one) ?? 0)))) return "a block of others is gone";
-  for (const id of now.blocks.keys()) if (!before.blocks.has(id) && !b.blocks.has(id) && !rescued) return "a block that nobody made";
+  for (const id of before.blocks.keys()) if (!now.blocks.has(id) && !took(id) && !only(id) && (a.blocks.has(id) || !under(before, id, (one) => took(one) || took(parts.get(one) ?? 0)))) return "a block of others is gone";
+  for (const id of now.blocks.keys()) if (!before.blocks.has(id) && !rescued) { if (!b.blocks.has(id)) return "a block that nobody made"; if (a.blocks.has(id)) return "a block that somebody had taken out"; }
+  const run = linesRun(a, b, before, now, undone); if (run) return run;
   // What others write to a block goes by its id, so nothing but the gesture itself may change that.
   for (const [id, is] of now.blocks) { const was = before.blocks.get(id), old = a.blocks.get(id), then = b.blocks.get(id); if (was && was.attrs.blockId !== is.attrs.blockId && !(then && old?.attrs.blockId !== then.attrs.blockId)) return "the id of a block"; }
   if (now.letters.size !== now.order.length) return "a letter stands twice";
   for (const [id, { what }] of now.letters) {
-    const was = before.letters.get(id)?.what, old = a.letters.get(id)?.what, then = b.letters.get(id)?.what; if (was === undefined && then === undefined) return "a letter that nobody made";
+    const was = before.letters.get(id)?.what, old = a.letters.get(id)?.what, then = b.letters.get(id)?.what; if (was === undefined && then === undefined) return "a letter that nobody made"; if (was === undefined && old !== undefined) return "a letter that somebody had taken out";
     if (what !== (then !== undefined && (was === undefined || old !== then) ? then : was)) return "another letter under the same name";
   }
   for (const [id, was] of before.letters) {
@@ -159,7 +192,7 @@ function spoils(a: View, b: View, before: View, now: View, moved: ReadonlySet<nu
     if (was.marks !== is.marks) for (const mark of new Set([...was.marks, ...is.marks])) if (was.marks.has(mark) !== is.marks.has(mark)) { const did = (one: number) => a.letters.get(one)!.marks.has(mark) !== b.letters.get(one)!.marks.has(mark); if (a.letters.has(id) && b.letters.has(id) ? !did(id) : !mates().some(did)) return "a mark on letters of others"; }
   }
   for (const [id, was] of before.blocks) {
-    const is = now.blocks.get(id); if (!is) continue; const whole = a.blocks.has(id) && b.blocks.has(id) ? id : parts.get(id), old = whole === undefined ? undefined : a.blocks.get(whole), then = whole === undefined ? undefined : b.blocks.get(whole);
+    const is = now.blocks.get(id); if (!is) continue; const whole = a.blocks.has(id) && b.blocks.has(id) ? id : (parts.get(id) ?? (a.blocks.has(id) ? undefined : holder(a, witness(a, before, id)) || undefined)), old = whole === undefined ? undefined : a.blocks.get(whole), then = whole === undefined ? undefined : b.blocks.get(whole);
     if (was.type !== is.type && !(old && then && old.type !== then.type)) return "the type of a block of others"; if (was.type === is.type && settings(was, is).some((key) => !old || !then || same(old.attrs[key], then.attrs[key]))) return "a setting of a block of others";
     if (was.up === is.up || took(was.up) || (whole !== undefined && went(whole) && (whole === id || now.blocks.get(whole)?.up === is.up))) continue;
     // What stands between two blocks that both went goes along. Where a block that holds others is parted, all behind the place goes into the second half.
@@ -178,12 +211,24 @@ function spoils(a: View, b: View, before: View, now: View, moved: ReadonlySet<nu
 /** The blocks that a gesture moved as a whole. */
 export function movedBy(ops: readonly Op[]): Set<number> { return new Set(ops.flatMap((op) => (op.do === "move" ? op.blocks : op.do === "replace" && op.again ? op.again : []))); }
 /** In which way a gesture stands otherwise in the newest text than its writer made it, or null. `from` and `to` are the page before and after it, `before` and `now` the server's text. */
-export function differs(from: Text, to: Text, before: Text, now: Text, moved: ReadonlySet<number>, /** Its words stand in a paragraph of their own, and that was said. */ rescued = false): string | null {
+export function differs(from: Text, to: Text, before: Text, now: Text, moved: ReadonlySet<number>, /** Its words stand in a paragraph of their own, and that was said. */ rescued = false, /** For an undo or a redo: the blocks that the landing of the gesture made. */ undone: ReadonlySet<number> | null = null, /** An undo on the page itself: its writer saw each line break that stood there, so one of somebody else that stays is no surprise. */ sawBreaks = false): string | null {
   const equal = (x: Text, y: Text) => x.ids.length === y.ids.length && x.ids.every((id, i) => id === y.ids[i]) && x.doc.eq(y.doc); if ((equal(from, to) && equal(before, now)) || alike(from, to, before, now) || (equal(from, before) && equal(to, now))) return null;
   if (new Set(now.ids).size !== now.ids.length) return "a name stands twice";
   const near = nearOf([from, to], [before, now]), a = view(from, near), b = view(to, near), s = view(before, near), n = view(now, near), tops = new Set([...moved].filter((id) => b.blocks.has(id) && !moved.has(b.blocks.get(id)!.up))), signs = new Map<number, string>();
   for (const v of [a, b, s, n]) { for (const [id, { what }] of v.letters) { const sign = what.length === 1 ? what : "leaf", old = signs.get(id); if (old !== undefined && old !== sign) return "a name stands for another letter"; signs.set(id, sign); } for (const id of v.blocks.keys()) { const old = signs.get(id); if (old !== undefined && old !== "block") return "a name stands for another letter"; signs.set(id, "block"); } }
-  const lack = lacks(a, b, s, n, tops); return (rescued && lack === LETTER ? null : lack) ?? spoils(a, b, s, n, tops, rescued);
+  const lack = lacks(a, b, s, n, tops, undone !== null, sawBreaks); return (rescued && lack === LETTER ? null : lack) ?? spoils(a, b, s, n, tops, rescued, undone) ?? (!sawBreaks && innerBreak(a, b, s, n) ? "a line break of others" : null);
+}
+
+/** What the landing did to others and the writer did not do on the page, whatever became of the gesture itself. */
+export function harms(from: Text, to: Text, before: Text, now: Text, moved: ReadonlySet<number>, rescued = false, undone: ReadonlySet<number> | null = null): string | null {
+  const near = nearOf([from, to], [before, now]), b = view(to, near); return spoils(view(from, near), b, view(before, near), view(now, near), new Set([...moved].filter((id) => b.blocks.has(id) && !moved.has(b.blocks.get(id)!.up))), rescued, undone);
+}
+/** The blocks at the top that differ between two texts, whole, and the ones between and around them as empty shells: enough to ask what a gesture did, and no whole document. */
+export function clipped(from: Text, to: Text): [Text, Text] {
+  const near = nearOf([from, to]); return [from, to].map((t) => {
+    const all: { node: PmNode; at: number }[] = []; t.doc.forEach((node, at) => all.push({ node, at })); const hit = all.flatMap(({ at }, i) => (near.has(t.ids[at]!) ? [i] : [])), some = hit.length ? all.slice(Math.max(0, hit[0]! - 2), hit.at(-1)! + 3) : [];
+    return new Text(t.doc.copy(Fragment.fromArray(some.map(({ node, at }) => (near.has(t.ids[at]!) || node.isLeaf ? node : node.copy(Fragment.empty))))), some.flatMap(({ node, at }) => (near.has(t.ids[at]!) ? t.ids.slice(at, at + node.nodeSize) : node.isLeaf ? [t.ids[at]!] : [t.ids[at]!, t.ids[at + node.nodeSize - 1]!])));
+  }) as [Text, Text];
 }
 
 /** Whether a gesture that holds no letters did something to blocks or lines that are not its own: then a smaller form of it, which is nothing, is the better one. What others did inside its blocks is its own. */

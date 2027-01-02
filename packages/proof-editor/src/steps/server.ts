@@ -5,7 +5,7 @@ import { differs, movedBy } from "./question";
 import { carryAll, type Commit, type Edit, editOf, FORM, readEdits, Side, type Waiting, type Way, type Wire, wordsIn } from "./side";
 
 /** What a server says of an edit that it put on a newer text itself. */
-export interface Verdict { key: string; way?: Way; why?: Why; words?: string; rescued?: Rescued }
+export interface Verdict { key: string; way?: Way; why?: Why; words?: string; rescued?: Rescued; aside?: number }
 
 /**
  * Puts waiting edits on the newest text `doc`. Each one is made again from what its writer did, as its own page would do it. `since` are the steps after the version of `waiting`; their position maps are enough.
@@ -15,7 +15,7 @@ export function mergeLate({ form, side: saved, edits: sent }: Waiting, since: re
   if (form !== FORM) return { wire: [], verdicts: sent.map(({ key, op }) => known(key) ?? { key, why: "no place", ...(wordsIn(op) ? { words: wordsIn(op) } : {}) }) };
   const all = readEdits(doc.type.schema, sent), own = new Map(all.map((edit) => [edit.key, edit])), there = new Set(since.map(({ key }) => editOf(key)));
   const { side } = Side.restore(saved, since, doc, (key) => own.get(key)), edits = all.filter(({ key }) => !known(key) && !there.has(key)), { outs, text } = carryAll(edits, side.text, side, side.tools({ blockId })), said = new Map<string, Verdict>();
-  outs.forEach(({ done, why, words, rescued, way }, i) => { const edit = edits[i]!; edit.done = done; said.set(edit.key, { key: edit.key, ...(way ? { way } : {}), ...(why ? { why } : {}), ...(words ? { words } : {}), ...(rescued ? { rescued } : {}) }); });
+  outs.forEach(({ done, why, words, rescued, aside, way }, i) => { const edit = edits[i]!; edit.done = done; said.set(edit.key, { key: edit.key, ...(way ? { way } : {}), ...(why ? { why } : {}), ...(words ? { words } : {}), ...(rescued ? { rescued } : {}), ...(aside ? { aside } : {}) }); });
   const mended = mend(edits, text, side.tools({ blockId })); if (mended.done.length) edits.push({ ...edits[0]!, key: `${edits[0]!.key}.ids`, done: mended.done });
   return { wire: side.wire(edits), verdicts: all.map(({ key }) => said.get(key) ?? known(key) ?? { key }) };
 }

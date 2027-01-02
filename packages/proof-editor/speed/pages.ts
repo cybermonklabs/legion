@@ -23,10 +23,13 @@ const late = (run: () => void) => (AWAY ? setTimeout(run, AWAY) : run());
 const shown: number[] = [];
 const saved: number[] = [];
 let lag = 0;
+let enters = 0;
+const LETTER = new Slice(Fragment.from(schema.text("x")), 0, 0);
 
 interface Letter {
   readonly key: string;
   readonly typed: number;
+  readonly enter: boolean;
 }
 interface Commit {
   readonly key: string;
@@ -44,7 +47,7 @@ class Doc {
   ) {
     this.texts = [doc];
   }
-  take(from: number, steps: readonly Commit[]): void {
+  take(from: number, steps: readonly Commit[], of: number): void {
     steps.forEach((commit, i) => {
       const at = from + i;
       if (at + 1 !== this.texts.length) throw new Error(`step ${at} came after ${this.texts.length - 1}`);
@@ -52,7 +55,9 @@ class Doc {
       if (!next) throw new Error("a step of the server does not fit");
       this.texts.push(next);
     });
-    for (const page of this.pages) late(() => page.take(from, steps));
+    this.pages.forEach((page, i) => {
+      late(() => page.take(from, steps, i === of));
+    });
   }
 }
 
@@ -74,30 +79,33 @@ class Page {
   get rests(): boolean {
     return !this.waiting.length && this.version === this.doc.texts.length - 1;
   }
-  type(): void {
+  type(enter: boolean): void {
     const key = `${this.name}:${++this.typed}/0`;
     const now = performance.now();
-    this.doc.typed.set(key, now);
-    this.waiting.push({ key, typed: now });
+    if (enter) enters++;
+    else this.doc.typed.set(key, now);
+    this.waiting.push({ key, typed: now, enter });
     this.flush();
   }
-  take(from: number, steps: readonly Commit[]): void {
+  take(from: number, steps: readonly Commit[], own: boolean): void {
     const now = performance.now();
     steps.forEach((commit, i) => {
       if (from + i !== this.version) throw new Error("a page lost a step");
       this.version++;
-      if (this.waiting[0]?.key === commit.key) {
-        const letter = this.waiting.shift() as Letter;
-        saved.push(now - letter.typed);
-        this.at = commit.step.from + 1;
-        this.out--;
-      } else {
-        this.at = mapOf(commit.map).map(this.at, -1);
-        const typed = this.doc.typed.get(commit.key);
-        if (typed !== undefined) shown.push(now - typed);
-      }
+      this.at = mapOf(commit.map).map(this.at, own ? 1 : -1);
+      const typed = this.doc.typed.get(commit.key);
+      if (typed !== undefined && !own) shown.push(now - typed);
     });
+    if (own) {
+      for (const letter of this.waiting.splice(0, this.out)) saved.push(now - letter.typed);
+      this.out = 0;
+    }
     this.flush();
+  }
+  private line(): Slice {
+    const { paragraph } = schema.nodes as { paragraph: NonNullable<typeof schema.nodes.paragraph> };
+    const lines = [paragraph.create(), paragraph.create({ blockId: this.writer.id() })];
+    return new Slice(Fragment.from(lines), 1, 1);
   }
   private flush(): void {
     if (this.out || !this.waiting.length) return;
@@ -105,12 +113,16 @@ class Page {
     const letters = this.waiting.slice();
     this.out = letters.length;
     const first = this.typed - letters.length;
-    const steps = letters.map(
-      (_, i) => new ReplaceStep(at + i, at + i, new Slice(Fragment.from(schema.text("x")), 0, 0))
-    );
+    let end = at;
+    const steps = letters.map(({ enter }) => {
+      const step = new ReplaceStep(end, end, enter ? this.line() : LETTER);
+      end += enter ? 2 : 1;
+      return [step];
+    });
     const batch = batchOf(this.name, "type", steps, this.doc.texts[version] as PmNode, version, first);
     const line = JSON.stringify({
       doc: this.doc.number,
+      page: this.doc.pages.indexOf(this),
       version,
       batch,
       at: [[at, at]],
@@ -149,8 +161,13 @@ const q = (all: number[], p: number) => {
 const input = createInterface({ input: process.stdin });
 input.on("line", (line) => {
   if (line === "go") return void start();
-  const { doc, from, steps } = JSON.parse(line) as { doc: number; from: number; steps: Commit[] };
-  (docs[doc] as Doc).take(from, steps);
+  const { doc, page, from, steps } = JSON.parse(line) as {
+    doc: number;
+    page: number;
+    from: number;
+    steps: Commit[];
+  };
+  (docs[doc] as Doc).take(from, steps, page);
 });
 say("ready");
 
@@ -163,7 +180,7 @@ async function start(): Promise<void> {
       while (next < end) {
         await Bun.sleep(Math.max(0, next - performance.now()));
         lag = Math.max(lag, performance.now() - next);
-        page.type();
+        page.type(r() < 1 / 60);
         next += EVERY * (0.5 + r());
       }
     })
@@ -181,7 +198,7 @@ async function start(): Promise<void> {
   );
   const line = (all: number[]) => `median ${q(all, 0.5)} p95 ${q(all, 0.95)} p99 ${q(all, 0.99)} most ${q(all, 1)} ms`;
   say(
-    `#${typed} letters typed, ${more} in the texts, ${rested ? "all pages came to rest" : "the pages did not come to rest"} ${Math.round(performance.now() - stopped)} ms after the last one; the writers' own clock was late by ${Math.round(lag)} ms at most; letter to saved ${line(saved)}; letter to another page ${line(shown)}`
+    `#${typed} letters and ${enters} times Enter typed, ${more} places more in the texts (${typed + 2 * enters} expected), ${rested ? "all pages came to rest" : "the pages did not come to rest"} ${Math.round(performance.now() - stopped)} ms after the last one; the writers' own clock was late by ${Math.round(lag)} ms at most; letter to saved ${line(saved)}; letter to another page ${line(shown)}`
   );
   input.close();
   process.stdin.destroy();

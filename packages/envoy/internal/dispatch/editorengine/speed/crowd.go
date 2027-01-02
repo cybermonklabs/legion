@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 type write struct {
 	Doc     int             `json:"doc"`
+	Page    int             `json:"page"`
 	Version int             `json:"version"`
 	Batch   json.RawMessage `json:"batch"`
 	At      [][2]int        `json:"at"`
@@ -27,6 +29,7 @@ type write struct {
 
 type news struct {
 	Doc   int      `json:"doc"`
+	Page  int      `json:"page"`
 	From  int      `json:"from"`
 	Steps []commit `json:"steps"`
 }
@@ -144,7 +147,7 @@ func (r *crowdRun) write(w write) {
 	doc.blocks = made.blocks
 	doc.log = append(doc.log, made.steps...)
 	r.mu.Lock()
-	line, err := json.Marshal(news{w.Doc, from, made.steps})
+	line, err := json.Marshal(news{w.Doc, w.Page, from, made.steps})
 	if err == nil {
 		_, err = r.toPages.Write(append(line, '\n'))
 	}
@@ -256,8 +259,8 @@ func crowd(args []string) error {
 				for {
 					began := time.Now()
 					text, took, err := engine.CallTimed(context.Background(), sent)
-					if err == nil {
-						_, err = readAnswer(text)
+					if err == nil && strings.HasPrefix(text, `{"error"`) {
+						err = errors.New(text[:min(len(text), 300)])
 					}
 					if err != nil {
 						run.fail(fmt.Errorf("upload: %w", err))

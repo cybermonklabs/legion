@@ -110,11 +110,14 @@ for stage in "$@"; do
     printf '#!/bin/sh\nexec taskset -c %s bun %s/pages.ts "$@"\n' "$page_cpus" "$speed" >"$work/pages.sh"
     chmod +x "$work/pages.sh"
     for form in whole window; do
-      crowd "$form" --form $form
       crowd "$form-away" --form $form --away 40ms --db 10ms
-      crowd "$form-away-db25" --form $form --away 40ms --db 25ms
-      crowd "$form-uploads" --form $form --uploads 3 --upload "$work/upload.json"
       crowd "$form-away-uploads" --form $form --away 40ms --db 10ms --uploads 3 --upload "$work/upload.json"
+    done
+    [ "$stage" = crowd-large ] && continue
+    for form in whole window; do
+      crowd "$form" --form $form
+      crowd "$form-uploads" --form $form --uploads 3 --upload "$work/upload.json"
+      crowd "$form-away-db25" --form $form --away 40ms --db 25ms
       crowd "$form-before-away" --form $form --before --away 40ms --db 10ms
     done
     ;;

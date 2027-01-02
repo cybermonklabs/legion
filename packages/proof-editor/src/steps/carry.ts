@@ -13,6 +13,7 @@ import {
   StepResult,
   Transform,
 } from "@milkdown/kit/prose/transform";
+import { kept } from "./question";
 
 interface Mapped { pos: number; deleted: boolean; deletedBefore: boolean; deletedAfter: boolean; deletedAcross: boolean; recover: null }
 
@@ -166,9 +167,12 @@ function spotAt(t: Text, from: number, to = from, without: ReadonlySet<number> =
   const keep = (id: number) => !without.has(id);
   return { inline, before: before.filter(keep), tails, lasts, after: after.filter(keep), heads, in: $from.depth ? t.ids[$from.before()]! : 0, end: $from.depth ? t.ids[$from.after() - 1]! : 0, look: $from.depth ? looks($from.parent) : null, up };
 }
+/** Whether this puts in words in more than one line. Letters that others typed at the very place of the caret, and that its writer never saw, stay in their line then, and it goes behind them: else they would go along to another line, in a table even out of their cell. Letters that its writer knew stand behind the caret, also where somebody has moved them up to it. */
+export const manyLines = ({ content }: Slice): boolean => content.childCount > 1 && content.textBetween(0, content.size).length > 0;
+const pastTyped = (t: Text, at: number, next: number): number => { let to = at; while (to < t.ids.length && isInline(t.doc, to) && t.ids[to]! >= next) to++; return to; };
 /** Between which letters: beside the nearest one that is left, first the one before. */
-function amongLetters(spot: Spot, t: Text): number | null {
-  for (const id of spot.before) if (t.has(id)) return t.find(id) + 1;
+function amongLetters(spot: Spot, t: Text, next = Number.POSITIVE_INFINITY): number | null {
+  for (const id of spot.before) if (t.has(id)) return pastTyped(t, t.find(id) + 1, next);
   for (const id of spot.after) if (t.has(id)) return t.find(id);
   return t.has(spot.in) && t.doc.nodeAt(t.find(spot.in))!.isTextblock ? t.find(spot.in) + 1 : t.has(spot.end) && t.doc.resolve(t.find(spot.end)).parent.isTextblock ? t.find(spot.end) : null;
 }
@@ -243,14 +247,14 @@ export interface Tools {
   /** A rule threw. The edit is told to its writer, and the text stays as it was. */
   broke?(error: unknown): void;
 }
-export type Rule = "own" | "move" | "seen" | "neighbours" | "nearest" | "back" | "block" | "tell" | "twice" | "repair" | "small" | "ask";
+export type Rule = "own" | "move" | "seen" | "neighbours" | "nearest" | "back" | "block" | "tell" | "twice" | "repair" | "small" | "grid" | "ask";
 export const RULES: Rule[] = ["own", "move", "seen", "neighbours", "nearest", "back", "block", "tell", "twice", "repair", "small", "ask"];
 /** Words whose paragraph is gone stand in a paragraph of their own: its id, and the words. */
 export interface Rescued { block: string | null; words: string; /** The paragraph that was gone stands again. */ again: boolean }
 /** `why` is set where the edit, or a part of it, has no effect. `words` are the letters that found no place. */
-export interface Carried { done: Done[]; text: Text; why?: Why; words?: string; rescued?: Rescued }
+export interface Carried { done: Done[]; text: Text; why?: Why; words?: string; rescued?: Rescued; /** So many steps at the start of `done` only put letters of others below a table. Nobody is asked about them as the work of this edit. */ aside?: number }
 /** `others`: it would have changed what its writer did not mean, so nothing of it was done. `otherwise`: it stands, and not as its writer made it. */
-export type Why = "gone" | "between" | "changed" | "no place" | "others" | "otherwise";
+export type Why = "gone" | "between" | "changed" | "no place" | "others" | "grid" | "otherwise";
 
 const looks = (node: PmNode): Look => ({ type: node.type.name, attrs: node.attrs, marks: node.marks.map((mark) => mark.toJSON()) });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -450,7 +454,7 @@ function stands(op: Op, t: Text): boolean {
 function unchanged(op: Op & { do: "replace" | "around" }, now: Text, tools: Tools): Carried | null {
   const [before, after] = op.edge, [lead, tail, made] = op.do === "replace" ? [op.took, [], op.made] : [op.tookBefore, op.tookAfter, [...op.madeBefore, ...op.madeAfter]];
   if ((before && !now.has(before)) || (after && !now.has(after))) return null;
-  const from = before ? now.find(before) + 1 : 0, to = after ? now.find(after) : now.ids.length, gapFrom = from + lead.length, gapTo = to - tail.length, stand = (ids: readonly number[], at: number) => ids.every((id, i) => now.ids[at + i] === id);
+  const start = before ? now.find(before) + 1 : 0, from = op.do === "around" && !lead.length && op.spot.inline && manyLines(op.slice) ? pastTyped(now, start, op.next) : start, to = after ? now.find(after) : now.ids.length, gapFrom = from + lead.length, gapTo = to - tail.length, stand = (ids: readonly number[], at: number) => ids.every((id, i) => now.ids[at + i] === id);
   if (gapFrom > gapTo || !stand(lead, from) || !stand(tail, gapTo) || made.some((id) => now.has(id) && !lead.includes(id) && !tail.includes(id))) return null;
   if (op.do === "replace" ? gapFrom !== gapTo : op.gap.some((id) => now.has(id) && (now.find(id) < gapFrom || now.find(id) >= gapTo))) return null;
   // What stood outside of these blocks and is between them now stays outside.
@@ -476,8 +480,9 @@ function mark(op: Op & { do: "mark" }, now: Text, tools: Tools): Carried {
 function newLook(op: { was: Look; is: Look; careful: boolean }, node: PmNode, other = false): { node: PmNode; missed: boolean } {
   const is = looks(node), typed = op.was.type !== op.is.type, free = (now: unknown, was: unknown) => !op.careful || same(now, was);
   const attrs: Record<string, unknown> = { ...is.attrs }; let { type } = node, missed = false;
+  // An undo gives back the old type only where the block is what the gesture made of it. A type or a setting that somebody gave it since stays.
+  if (typed && op.careful && (is.type !== op.was.type || kept(is) !== kept(op.was))) return { node, missed: is.type !== op.is.type || kept(is) !== kept(op.is) };
   if (typed && is.type !== op.is.type) {
-    if (!free(is.type, op.was.type)) return { node, missed: true };
     type = node.type.schema.nodes[op.is.type]!; for (const key in attrs) if (!(key in op.is.attrs)) delete attrs[key]; for (const key in op.is.attrs) if (!(key in is.attrs)) attrs[key] = op.is.attrs[key];
   }
   for (const key in op.is.attrs) {
@@ -564,14 +569,24 @@ function move(op: Op & { do: "move" }, now: Text, tools: Tools): Carried {
 /** After a deletion over several blocks, its two ends stand in one block. Where one end has no letter left, no block that it took may begin there. */
 function joined(t: Text, left: readonly number[], right: readonly number[], blocks: readonly number[]): boolean {
   const inText = (id: number) => t.has(id) && isInline(t.doc, t.find(id)), l = left.find(inText), r = right.find(inText);
-  return l !== undefined && r !== undefined ? blockHolding(t, l) === blockHolding(t, r) : !blocks.some((id) => { const at = t.find(id); return at >= 0 && !isInline(t.doc, at) && t.doc.resolve(at).nodeAfter !== null; });
+  return l !== undefined && r !== undefined ? blockHolding(t, l) === blockHolding(t, r) : !begins(t, blocks);
+}
+/** Whether one of these blocks still begins somewhere in the text. */
+const begins = (t: Text, blocks: readonly number[]): boolean => blocks.some((id) => { const at = t.find(id); return at >= 0 && !isInline(t.doc, at) && t.doc.resolve(at).nodeAfter !== null; });
+/** Enter at the start of a line puts an empty line before it, and so between the end and the beginning that one line break takes out. The text cannot lose these two alone. So the break behind the empty line goes, and the one before it stays. */
+function pastEmpty(at: readonly number[], now: Text): number[] {
+  const own = new Set(at), block = (i: number) => i >= 0 && i < now.ids.length && !isInline(now.doc, i), closes = (i: number) => block(i) && now.doc.resolve(i).nodeAfter === null;
+  for (const start of at.filter((i) => block(i) && !closes(i) && !own.has(i - 1))) {
+    let end = start, n = 0; while (block(end - 1) && !own.has(end - 1)) end--;
+    while (own.has(end - 1 - n) && closes(end - 1 - n)) n++;
+    if (end < start - n && Array.from({ length: n }, (_, i) => start - 1 - i).every(closes)) for (let i = 1; i <= n; i++) { own.delete(end - i); own.add(start - i); }
+  }
+  return [...own].sort((a, b) => a - b);
 }
 function replace(op: Op & { do: "replace" }, now: Text, tools: Tools): Carried {
   if (tools.auto && fills(op, now)) return { done: [], text: now };
   if (op.stays && tools.shed) for (const [from, to] of runsOf(places(op.took, now))) tokensOf(now.doc.slice(from, to)).forEach(({ node }, i) => { tools.shed!.set(now.ids[from + i]!, node); });
-  const as = (token: Token, id: number): Token => { const is = op.again?.includes(id) ? tools.shed?.get(id) : undefined; return is && (isLetter(token) || token.node.isTextblock) && !is.eq(token.node) ? { ...token, node: is } : token; }, was = tokensOf(op.slice), all = was.map((token, i) => as(token, op.made[i]!)), { look } = op.spot, line = look && now.has(op.spot.in) ? now.doc.nodeAt(now.find(op.spot.in))! : null;
-  // Enter or a paste in a line gives the words behind it a new line of the same type. Where others changed that type since, it is the new one.
-  const last = was.map(({ kind }) => kind).lastIndexOf("open"); if (op.spot.inline && op.slice.openEnd && line?.isTextblock && last >= 0 && line.type.name !== look!.type && was[last]!.node.type.name === look!.type && op.spot.after.some((id) => now.has(id))) all[last] = { ...was[last]!, node: line.type.create({ ...line.attrs, ...("blockId" in line.attrs ? { blockId: was[last]!.node.attrs.blockId ?? null } : {}) }) };
+  const as = (token: Token, id: number): Token => { const is = op.again?.includes(id) ? tools.shed?.get(id) : undefined; return is && (isLetter(token) || token.node.isTextblock) && !is.eq(token.node) ? { ...token, node: is } : token; }, was = tokensOf(op.slice), all = was.map((token, i) => as(token, op.made[i]!));
   const fresh = was.some((token, i) => token.node !== all[i]!.node && !token.node.eq(all[i]!.node));
   const same = fresh || op.again?.some((id) => now.has(id) || !tools.taken?.has(id)) ? null : unchanged(op, now, tools); if (same) return same;
   const tokens: Named[] = all.map((token, i) => ({ ...token, id: op.made[i]! })).filter(({ id }) => !op.again?.includes(id) || now.has(id) || tools.taken?.has(id)), letters = new Set(op.letters), took = new Set(op.took), blocks = op.took.filter((id) => !letters.has(id) && !op.made.includes(id));
@@ -590,16 +605,13 @@ function replace(op: Op & { do: "replace" }, now: Text, tools: Tools): Carried {
     const first = op.spot.inline || op.slice.openStart ? undefined : tokens[0]; if (first && !isLetter(first) && typesAround(text, text.find(first.id)).join() !== typesAt(op.spot, text).join()) return "between";
     if (!blocks.length) return undefined;
     if (tokens.some((token) => !isLetter(token)) || !op.spot.inline) return blocks.some((id) => text.has(id)) ? "between" : undefined;
-    return joined(text, op.spot.before, op.spot.after, blocks) ? undefined : "between";
+    return !begins(text, blocks) || joined(text, op.spot.before, op.spot.after, blocks) ? undefined : "between";
   };
   const ends = places(op.took, now).sort((a, b) => a - b);
   if (ends.length) {
-    let from = ends[0]!, to = ends.at(-1)! + 1;
-    if (blocks.length) {
-      const empty = (at: number) => now.ids[at]! >= op.next && !isInline(now.doc, at) && now.doc.resolve(at).depth > 0;
-      if (op.spot.inline) { while (from > 0 && empty(from - 1)) from--; while (to < now.ids.length && empty(to)) to++; }
-    }
-    const whole = new Work(now, tools, op.next), unseen = now.ids.slice(from, to).some((id, i) => !took.has(id) && (!blocks.length || op.stays || isInline(now.doc, from + i))), put = tokens.filter(({ id }) => !now.has(id) || took.has(id)),
+    const from = ends[0]!, to = ends.at(-1)! + 1;
+    // A line break that the writer never saw is like a letter that he never saw: what joins or deletes lines around it leaves it there. Whole blocks go with the breaks inside them.
+    const whole = new Work(now, tools, op.next), unseen = now.ids.slice(from, to).some((id, i) => !took.has(id) && (!blocks.length || op.stays || op.spot.inline || isInline(now.doc, from + i))), put = tokens.filter(({ id }) => !now.has(id) || took.has(id)),
       // Where others took a part out of a block that moves, the block goes as it stands now, and not as its writer saw it.
       parted = op.stays && now.ids.slice(from, to).some((id, i, all) => i > 0 && op.took.indexOf(id) <= op.took.indexOf(all[i - 1]!));
     if ((!unseen && !parted) || tools.off?.has("seen")) whole.step(new ReplaceStep(from, to, sliceOf(put)), put.map((token) => token.id));
@@ -607,7 +619,8 @@ function replace(op: Op & { do: "replace" }, now: Text, tools: Tools): Carried {
   }
   if (op.stays) return { done: [], text: now };
   const parts = new Work(now, tools, op.next);
-  for (const [from, to] of runsOf(places(op.took.filter((id) => !op.made.includes(id)), now)).reverse()) cutRun(parts, from, to);
+  const gone = places(op.took.filter((id) => !op.made.includes(id)), now).sort((a, b) => a - b);
+  for (const [from, to] of runsOf(op.spot.inline ? pastEmpty(gone, now) : gone).reverse()) cutRun(parts, from, to);
   const put = putIn(op, tokens, parts, tools), why = effect(parts);
   return { done: parts.done, text: parts.text, ...(why ? { why } : {}), ...put };
 }
@@ -644,6 +657,8 @@ function bringAll(op: Op & { do: "replace" }, blocks: readonly number[], outer: 
   const at = amongBlocks(op.spot, trial.text, op.next); if (!trial.step(new ReplaceStep(at, at, sliceOf(all)), all.map(({ id }) => id))) return false;
   work.done.push(...trial.done); work.text = trial.text; return true;
 }
+/** The places right below a table: behind the table itself, or behind what holds it, where that takes no paragraph. */
+export function belowTable(text: Text, table: number): number[] { const pos = text.find(table), $pos = text.doc.resolve(pos); return [pos + text.doc.nodeAt(pos)!.nodeSize, ...Array.from({ length: $pos.depth }, (_, i) => $pos.after($pos.depth - i))]; }
 /** Puts what an edit adds at its place, or its letters at the nearest place that is left. */
 function putIn(op: Op & { do: "replace" }, tokens: readonly Named[], work: Work, tools: Tools): { why?: Why; words?: string; rescued?: Rescued } {
   const put = (at: number, tokens: readonly Named[]) => work.step(new ReplaceStep(at, at, sliceOf(tokens)), tokens.map((token) => token.id));
@@ -671,10 +686,10 @@ function putIn(op: Op & { do: "replace" }, tokens: readonly Named[], work: Work,
   }
   const letters = fresh.filter(isLetter), { spot } = op;
   if (spot.inline) {
-    const at = amongLetters(spot, work.text);
+    const at = amongLetters(spot, work.text, manyLines(op.slice) ? op.next : undefined);
     if (at !== null) {
+      const { parent } = work.text.doc.resolve(at);
       if (put(at, fresh)) return {};
-      const parent = work.text.doc.resolve(at).parent;
       if (!letters.length) {
         const open = [...fresh].reverse().find((token) => token.kind === "open"), close = fresh.find((token) => token.kind === "close");
         if (open && close) put(at, [{ ...close, node: parent.copy(Fragment.empty) }, { ...open, node: parent.type.create({ ...parent.attrs, ...("blockId" in parent.attrs ? { blockId: open.node.attrs.blockId ?? null } : {}) }) }]);
@@ -691,7 +706,9 @@ function putIn(op: Op & { do: "replace" }, tokens: readonly Named[], work: Work,
   const { schema } = work.text.doc.type, paragraph = schema.nodes.paragraph!, item = schema.nodes.list_item;
   // The paragraph was deleted, and its writer had not seen these letters. It stands again, and holds only them.
   let inside: Named[] = fresh; const used = new Set<string>(); work.text.doc.descendants((node) => { const id = idOf(node); if (id) used.add(id); return !node.isTextblock; });
-  for (let level: Spot | null = spot.inline ? spot : null; level?.up && !work.text.has(level.in) && !work.text.has(level.end); level = level.up) {
+  // Not a cell: in a row that is gone or beside other cells it would stand under another heading, and its words with it.
+  let cell: Spot | null = spot; while (cell && !/^table_(cell|header)$/.test(cell.look?.type ?? "")) cell = cell.up; const homeless = cell !== null && !work.text.has(cell.in);
+  for (let level: Spot | null = spot.inline && !homeless ? spot : null; level?.up && !work.text.has(level.in) && !work.text.has(level.end); level = level.up) {
     const look = level.look!, node = schema.nodes[look.type]!.create({ ...look.attrs, ...(used.has(look.attrs.blockId as string) ? { blockId: tools.blockId?.() ?? null } : {}) }, null, look.marks.map((mark) => schema.markFromJSON(mark as never)));
     inside = [{ kind: "open", node, id: level.in }, ...inside, { kind: "close", node, id: level.end }];
     if (put(amongBlocks(level.up, work.text, op.next), inside)) return { rescued: { block: idOf(node), words, again: true } };
@@ -700,6 +717,7 @@ function putIn(op: Op & { do: "replace" }, tokens: readonly Named[], work: Work,
   const block = (type: typeof paragraph, inner: Named[]): Named[] => { const node = shell(type); return [{ kind: "open", node, id: tools.name() }, ...inner, { kind: "close", node, id: tools.name() }]; };
   const lines: Named[][] = [[]]; for (const token of fresh) { if (token.kind === "open" && token.node.isTextblock && lines.at(-1)!.length) lines.push([]); if (isLetter(token)) lines.at(-1)!.push({ ...token, node: plain(token.node, shell(paragraph)) }); }
   const paragraphs = lines.filter((line) => line.length).flatMap((line) => block(paragraph, line));
+  const table = homeless ? (cell?.up?.up?.in ?? 0) : 0; if (work.text.has(table)) for (const at of belowTable(work.text, table)) if (put(at, paragraphs)) return { rescued: { block: idOf(paragraphs[0]!.node), words, again: false } };
   for (let level: Spot | null = spot.inline ? spot.up : spot; level; level = level.up) {
     const at = amongBlocks(level, work.text, op.next); if (put(at, paragraphs) || (item && put(at, block(item, paragraphs)))) return { rescued: { block: idOf(paragraphs[0]!.node), words, again: false } };
   }
@@ -824,6 +842,12 @@ export function mendIds(edits: readonly { done: readonly Done[] }[], now: Text, 
 }
 
 /** The tokens that an edit itself puts in, in order. */
+/** The same edit, with the type and the settings of these nodes for the blocks of these names that it makes. */
+export function withLooks(op: Op, looks: ReadonlyMap<number, PmNode>): Op {
+  if (op.do !== "replace" && op.do !== "around") return op; const made = madeBy(op);
+  const tokens = tokensOf(op.slice).map((token, i) => { const is = looks.get(made[i]!); return !is || !is.type.compatibleContent(token.node.type) ? token : { ...token, node: is.type.create({ ...is.attrs, ...("blockId" in is.attrs ? { blockId: token.node.attrs.blockId ?? null } : {}) }) }; });
+  return { ...op, slice: sliceOf(tokens) };
+}
 export const madeBy = (op: Op): readonly number[] => (op.do === "replace" ? op.made : op.do === "around" ? [...op.madeBefore, ...op.madeAfter] : []);
 /** The names that say where an edit belongs. */
 export function namesIn(op: Op): number[] {

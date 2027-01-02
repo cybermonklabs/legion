@@ -48,7 +48,7 @@ const find = (doc: PmNode, id: string): { pos: number; node: PmNode } => {
 export function batchOf(
   key: string,
   kind: string,
-  steps: readonly Step[],
+  gestures: readonly (readonly Step[])[],
   base: PmNode,
   version: number,
   first = 0
@@ -57,7 +57,9 @@ export function batchOf(
   const edits: Edit[] = [];
   let text = side.text;
   let n = first;
-  for (const step of steps.flatMap((one) => finer(one, base))) {
+  for (const [group, step] of gestures.flatMap((steps, i) =>
+    steps.flatMap((one) => (gestures.length === 1 ? finer(one, base) : [one])).map((one) => [first + i + 1, one] as const)
+  )) {
     const put = namesFor(step, text, side.tools());
     const op = opOf(step, text, put, side.next, false);
     const out = doStep(step, text, put, side.next);
@@ -65,7 +67,7 @@ export function batchOf(
     edits.push({
       key: `${key}:${++n}`,
       kind,
-      group: 1,
+      group,
       op,
       done: [out.done],
       auto: false,
@@ -164,7 +166,7 @@ function caseOf(doc: PmNode, version: number, between: number, n: number, r: Rng
     between,
     edit,
     near,
-    batch: batchOf(`w${n}`, edit, steps, base, version - between),
+    batch: batchOf(`w${n}`, edit, [steps], base, version - between),
     at,
     since,
     ids: Array.from({ length: 4 }, () => writer.id()),
