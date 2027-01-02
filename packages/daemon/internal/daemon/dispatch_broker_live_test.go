@@ -1898,7 +1898,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ProjectWork", true, func() error { _, err := client.ProjectWork(ctx, rigP); return err })
 	call("NamesDaemon", true, func() error { _, err := client.NamesDaemon(ctx, rigP); return err })
 	call("ProjectKeys", true, func() error { _, err := client.ProjectKeys(ctx); return err })
-	call("AdmissionBlock", true, func() error { _, err := client.AdmissionBlock(ctx, rigP); return err })
 	call("IssueRow", true, readIssue)
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
@@ -2635,9 +2634,10 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			daemonRows[write.write] = true
 		}
 	}
+	const releaseCheckRead = "AdmissionBlock"
 	methods := reflect.TypeOf(daemonClient)
 	for i := range methods.NumMethod() {
-		if name := methods.Method(i).Name; !daemonRows[name] {
+		if name := methods.Method(i).Name; name != releaseCheckRead && !daemonRows[name] {
 			t.Errorf("K4: the daemon's script makes no call of (*dispatch.HTTPClient).%s, so the table proves no %s under the broker; add it to daemonScript", name, name)
 		}
 	}
@@ -2667,7 +2667,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("The role %s writes on %s and on %s of project %s. The daemon's client exercises every exported method on project %s's objects, including task custody, launch execution, waits, run reports, import and verified close. The control repeats the calls with the token of %s, which proves the non-daemon session %s. The tables record each request, its active DPoP token and its result.", role.session, r.pIssue, r.qIssue, rigQ, rigP, rigQ, other.session)
+	report.say("The role %s writes on %s and on %s of project %s. The daemon's client exercises every exported method but AdmissionBlock, which the release's check alone calls, on project %s's objects, including task custody, launch execution, waits, run reports, import and verified close. The control repeats the calls with the token of %s, which proves the non-daemon session %s. The tables record each request, its active DPoP token and its result.", role.session, r.pIssue, r.qIssue, rigQ, rigP, rigQ, other.session)
 	report.say("The control's OutageJoin, OutageEnd and PostRoleFailure are refused 403 PROJECT_SCOPE: each project's outage endpoint, and the role-failures route of each issue, takes that project's token.")
 	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 NOTICE_DAEMON_REQUIRED because its token proves %s, which is no daemon's session.", other.session)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)

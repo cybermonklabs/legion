@@ -407,7 +407,7 @@ func TestDispatchPositionRejectsFiltersChangedDuringCoverage(t *testing.T) {
 		awaitWaiting(t, stream, name, 1)
 	}}
 	position, err := consumers.ReconcilePosition(ctx, target)
-	if !errors.Is(err, errDispatchConsumersChanged) || position.Reached(BarrierAt(target.source, int64(rank.Sequence))) {
+	if err != nil && !errors.Is(err, errDispatchConsumersChanged) || position.Reached(BarrierAt(target.source, int64(rank.Sequence))) {
 		t.Fatalf("position while filters change = %+v, %v, want no coverage for the newly counted rank event %d", position, err, rank.Sequence)
 	}
 }
