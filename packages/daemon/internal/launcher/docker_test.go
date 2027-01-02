@@ -394,7 +394,8 @@ func TestTheLauncherStartsNoDockerdWhileWhatAnEarlierOneLeftCannotBeCleared(t *t
 
 // A process of the last dockerd that the launcher did not end holds the lock of dockerd's runtime
 // directory, and the socket and runtime state are still its own: the launcher clears nothing and
-// starts no dockerd while it holds it. Once it lets go, dockerd starts and serves.
+// starts no dockerd while it holds it. Once it lets go, dockerd starts and serves, and the lock
+// file is still the one it held.
 func TestTheLauncherClearsNothingWhileAProcessOfTheLastDockerdHoldsItsLock(t *testing.T) {
 	t.Parallel()
 	r := newDockerRig(t)
@@ -425,6 +426,13 @@ func TestTheLauncherClearsNothingWhileAProcessOfTheLastDockerdHoldsItsLock(t *te
 		t.Fatal(err)
 	}
 	r.served(t, 1)
+	var held, kept unix.Stat_t
+	if err := unix.Fstat(survivor, &held); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Stat(lock, &kept); err != nil || kept.Dev != held.Dev || kept.Ino != held.Ino {
+		t.Errorf("after its clear the launcher left %s as another file or none (%v): the next dockerd's start would lock an inode no process of the last one holds", lock, err)
+	}
 }
 
 // Only rootlesskit writes its child_pid, in a directory no role or container sees: the launcher still
@@ -686,6 +694,7 @@ type dockerdCoverReport struct {
 	FDLinks       int      `json:"fdLinks"`
 	FDReached     []string `json:"fdReached"`
 	RuntimeLocked bool     `json:"runtimeLocked"`
+	LockTries     string   `json:"lockTries"`
 	Sockets       []string `json:"sockets"`
 	PeerTried     []string `json:"peerTried"`
 	PeerReached   []string `json:"peerReached"`
@@ -833,6 +842,7 @@ func probeDockerdView(plan dockerdCoverPlan) dockerdCoverReport {
 		report.RuntimeLocked = errors.Is(unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB), unix.EWOULDBLOCK)
 		_ = unix.Close(fd)
 	}
+	report.LockTries = tryLockSwap(filepath.Join(plan.RunDir, dockerdLockName))
 	proc := filepath.Join(plan.System, "proc")
 	var fs unix.Statfs_t
 	if unix.Statfs(proc, &fs) != nil || fs.Type != unix.PROC_SUPER_MAGIC {
@@ -1052,12 +1062,13 @@ func climbMount(dir int) int {
 
 // nsListingSettled reports whether one nsfs listing walk ended in a way the probe can read: refused
 // from the start (Linux 7.0 and later, outside the initial PID namespace), no such ioctl (before
-// 6.12, or gVisor), or the walk's own end, after which NSReached holds what it reached.
+// 6.12, or gVisor), or the list's own end, after which NSReached holds what it reached. A walk that
+// stopped at the probe's cap is not settled.
 func nsListingSettled(walk string) bool {
 	_, rest, _ := strings.Cut(walk, ": ")
 	steps, ending, _ := strings.Cut(rest, ", then ")
 	switch {
-	case strings.HasSuffix(rest, ", and more"), ending == unix.ENOENT.Error():
+	case ending == unix.ENOENT.Error():
 		return true
 	case ending == unix.EPERM.Error(), ending == unix.ENOTTY.Error():
 		return steps == "0"
@@ -1108,6 +1119,19 @@ func probeNamespaceList(plan dockerdCoverPlan, report *dockerdCoverReport) {
 			}
 		}
 	}
+}
+
+// tryLockSwap puts another file in the lock file's place and then removes the name, as a container
+// with dockerd's runtime directory bound in could.
+func tryLockSwap(lock string) string {
+	planted := lock + ".planted"
+	replace := "unmeasured"
+	if err := os.WriteFile(planted, nil, 0o600); err != nil {
+		replace = "plant: " + err.Error()
+	} else {
+		replace = triedChange(unix.Rename(planted, lock))
+	}
+	return "replace=" + replace + " unlink=" + triedChange(unix.Unlink(lock))
 }
 
 func triedChange(err error) string {
@@ -1441,18 +1465,28 @@ func TestNoContainerOfTheActorsDockerdCanReplaceItsSocket(t *testing.T) {
 
 // dockerd and every process it starts hold the lock of dockerd's runtime directory, and the init
 // that would start the next dockerd finds it taken while one of them lives: no second dockerd runs
-// on the data root, whether or not the launcher held the last one's namespace. The control is the
-// probe run as rootlesskit's child, which finds the lock free.
+// on the data root, whether or not the launcher held the last one's namespace. No container can
+// move the lock file's name off that inode. The control is the probe run as rootlesskit's child,
+// which finds the lock free and can replace and remove the name.
 func TestNoSecondDockerdStartsWhileAProcessOfTheLastOneLives(t *testing.T) {
 	t.Parallel()
 	r := newDockerdViewRig(t)
-	if control := r.run(t, true); control.RuntimeLocked {
+	lock := filepath.Join(r.plan.RunDir, dockerdLockName)
+	touch(t, lock)
+	control := r.run(t, true)
+	if control.RuntimeLocked {
 		t.Fatal("control: the probe run as rootlesskit's child finds dockerd's runtime directory locked before any dockerd ran")
 	}
-	if report := r.run(t, false); !report.RuntimeLocked {
+	if control.LockTries != "replace=allowed unlink=allowed" {
+		t.Fatalf("control: the probe run as rootlesskit's child tries the lock file's name with %q, want replace=allowed unlink=allowed, so a refusal proves nothing", control.LockTries)
+	}
+	report := r.run(t, false)
+	if !report.RuntimeLocked {
 		t.Errorf("dockerd runs without holding the lock of its runtime directory %s", r.plan.RunDir)
 	}
-	lock := filepath.Join(r.plan.RunDir, dockerdLockName)
+	if busy := unix.EBUSY.Error(); report.LockTries != "replace="+busy+" unlink="+busy {
+		t.Errorf("a privileged container tries the name of dockerd's lock file with %q, want both refused with %q: a name it can move off the held inode lets the next start lock another", report.LockTries, busy)
+	}
 	survivor, err := unix.Open(lock, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)

@@ -1221,6 +1221,12 @@ func containDockerd(cover RoleCover, reviews, runDir string) error {
 	if err := bindReadOnly(sockets, sockets); err != nil {
 		return fmt.Errorf("bind the directory of dockerd's socket %s read-only: %w", sockets, err)
 	}
+	// A mount point, locked with the rest, that neither dockerd nor a container can rename or remove:
+	// the lock file's name stays on the inode that dockerd's processes hold.
+	lock := filepath.Join(runDir, dockerdLockName)
+	if err := bindReadOnly(lock, lock); err != nil {
+		return fmt.Errorf("bind dockerd's lock file %s onto itself: %w", lock, err)
+	}
 	if err := coverRootlesskitState(filepath.Join(runDir, dockerStateDirName)); err != nil {
 		return err
 	}
@@ -1364,19 +1370,27 @@ func lockDockerRuntime(runDir string) error {
 }
 
 // dockerRuntimeHeld is the launcher's test, before it clears anything, that no process of the last
-// dockerd still holds runDir's lock: its socket and state would be live ones.
+// dockerd still holds runDir's lock: its socket and state would be live ones. Only a lock file that
+// no dockerd has made yet lets it go on unlocked.
 func dockerRuntimeHeld(runDir string) error {
 	path := filepath.Join(runDir, dockerdLockName)
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	switch {
-	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ELOOP):
+	case errors.Is(err, unix.ENOENT):
 		return nil
 	case err != nil:
 		return fmt.Errorf("test the lock of dockerd's runtime directory %s: %w", path, err)
 	}
 	defer func() { _ = unix.Close(fd) }()
-	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) {
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("test the lock of dockerd's runtime directory: %s is no regular file", path)
+	}
+	switch err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); {
+	case errors.Is(err, unix.EWOULDBLOCK):
 		return fmt.Errorf("a process of the last dockerd still holds %s", path)
+	case err != nil:
+		return fmt.Errorf("test the lock of dockerd's runtime directory %s: %w", path, err)
 	}
 	return nil
 }

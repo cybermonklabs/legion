@@ -215,6 +215,8 @@ func awaitIssueVolume(ctx context.Context, cfg Config, log *roleLog) bool {
 	}
 }
 
+// clearDockerDir removes what an earlier dockerd left in dir, all but the runtime directory's lock
+// file, so that the next dockerd's start locks the inode that the last one's processes hold.
 func clearDockerDir(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -223,6 +225,9 @@ func clearDockerDir(dir string) ([]string, error) {
 	var cleared []string
 	var failed error
 	for _, entry := range entries {
+		if entry.Name() == dockerdLockName {
+			continue
+		}
 		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
 			failed = errors.Join(failed, err)
 			continue
