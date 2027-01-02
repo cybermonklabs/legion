@@ -83,12 +83,6 @@ func TestAFillReadThatItsFirstRequestCannotAwaitAnswersTheOthers(t *testing.T) {
 		free := make(chan struct{})
 		read := func(ctx context.Context) (bool, error) {
 			shared := connwait.SharedOf(ctx)
-			if shared == nil {
-				wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds)
-				defer wait.End(false)
-				<-wait.Done()
-				return false, wait.Err()
-			}
 			shared.Begin(bounds)
 			<-free
 			shared.End(true)

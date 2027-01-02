@@ -3449,7 +3449,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Outside the API's routes, each place that answers a client passes the refusal up.
   `connwait.Apart` marks the exceptions: the near-copy check of a create, whose answer says that it was not made, each member of `reference-reads`, which has an answer of its own, the second connection of an Inbox read, which only makes it faster, and the read of the stored display trees, which the request builds itself where it has none.
   `apirefusal.WaitRefusalOf` chooses the answer as it is written: `429 OVERLOADED` says that nothing ran, and `503 DATABASE_BUSY` every other case.
-  Whatever still needs a connection after a refusal, such as the release of the request's key, runs once the answer is out.
   A request that the server sends itself for another one, such as an undo's own calls, has a state of its own, and its commit ends the limit of the outer request too, which would otherwise answer that nothing was stored.
 
 - A read that several requests share runs under no request's limit (`connwait.Shared`, `connwait.Group`).
