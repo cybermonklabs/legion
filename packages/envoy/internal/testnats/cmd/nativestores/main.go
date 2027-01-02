@@ -90,9 +90,9 @@ func run(args []string) error {
 	case "open":
 		return open(ctx, js, strings.Split(*servers, ","), *seedFile, *private)
 	case "roles-to-listener":
-		return giveRoles(js, roles.Group{Side: roles.GroupListener, Number: 2})
+		return giveRoles(js, roles.GroupListener)
 	case "roles-to-service":
-		return giveRoles(js, roles.Group{Side: roles.GroupService, Number: 3})
+		return giveRoles(js, roles.GroupService)
 	case "places":
 		return places(ctx, conn, js)
 	case "placed":
@@ -317,33 +317,42 @@ func awaitCopies(ctx context.Context, js nats.JetStreamContext) error {
 
 // giveRoles names who serves both groups of roles. A session on the relay reads no mailbox of a role, so the listener has to serve its roles.
 // Each write names the revision that it replaces, since a reader takes no other.
-func giveRoles(js nats.JetStreamContext, group roles.Group) error {
+func giveRoles(js nats.JetStreamContext, side roles.GroupSide) error {
 	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
+		buckets := []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}
+		group, replaces := roles.Group{Side: side, Number: 1}, map[string]uint64{}
+		for _, bucket := range buckets {
+			stored, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("read who serves the role group %s in %s: %w", key, bucket, err)
+			}
+			before, err := roles.DecodeGroup(key, stored.Data)
+			if err != nil {
+				return fmt.Errorf("read who serves the role group %s in %s: %w", key, bucket, err)
+			}
+			group.Number, replaces[bucket] = max(group.Number, before.Number+1), stored.Sequence
+		}
 		value, err := roles.EncodeGroup(key, group)
 		if err != nil {
 			return err
 		}
-		for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
-			subject, replaces := "$KV."+bucket+"."+key, uint64(0)
-			switch stored, err := js.GetLastMsg("KV_"+bucket, subject); {
-			case err == nil:
-				replaces = stored.Sequence
-			case !errors.Is(err, nats.ErrMsgNotFound):
-				return fmt.Errorf("read who serves the role group %s in %s: %w", key, bucket, err)
-			}
-			if _, err := js.PublishMsg(&nats.Msg{Subject: subject, Data: value, Header: nats.Header{
-				nats.ExpectedLastSubjSeqHdr: {strconv.FormatUint(replaces, 10)},
+		for _, bucket := range buckets {
+			if _, err := js.PublishMsg(&nats.Msg{Subject: "$KV." + bucket + "." + key, Data: value, Header: nats.Header{
+				nats.ExpectedLastSubjSeqHdr: {strconv.FormatUint(replaces[bucket], 10)},
 			}}); err != nil {
-				return fmt.Errorf("give the role group %s to %s in %s: %w", key, group.Side, bucket, err)
+				return fmt.Errorf("give the role group %s to %s in %s: %w", key, side, bucket, err)
 			}
 		}
+		fmt.Printf("the role group %s is with %s, as number %d\n", key, side, group.Number)
 	}
-	fmt.Printf("both role groups are with %s, as number %d\n", group.Side, group.Number)
 	return nil
 }
 
 func open(ctx context.Context, js nats.JetStreamContext, servers []string, seedFile, private string) error {
-	if err := giveRoles(js, roles.Group{Side: roles.GroupService, Number: 1}); err != nil {
+	if err := giveRoles(js, roles.GroupService); err != nil {
 		return err
 	}
 	return listPrivate(ctx, servers, seedFile, private)
