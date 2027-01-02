@@ -17,13 +17,13 @@
 The picture shows the page of this branch with the answers of the repository's test server (`bun run ui --scenario absence-unknown`), since no stack gives this answer yet.
 
 **Proven by:**
-- **The whole web app's unit tests, the types, lint and the checks, with the replay of three of the recorded rows:** WEB
+- **The whole web app's unit tests, the types, lint and the checks, with the replay of three of the recorded rows:** 155 of 155 pass (`20270102T092652Z-caf45d3f3b00-5bc3`).
 - **The Agents page, the issue page, the composer and the lists of agents in the browser:** 20 of 20 parts pass (`20270102T073100Z-4ef2423d4a99-7a2d`).
 - **The recordings and the rows that replay them:** 9 of 9 pass, with lint and format (`20270102T080824Z-92f60707e9b0-c2e7`).
 - **The reads that each page makes, counted in the browser:** 12 of 12 parts pass (the same run).
-- **The page itself:** the picture command of the repository finds both texts at 1440 and 390 wide, and each answer keeps to the API contract (SHOT).
+- **The page itself:** the picture command of the repository finds both texts at 1440 and 390 wide, and each answer keeps to the API contract (`20270102T093513Z-caf45d3f3b00-80a6`).
 
-The first run and the picture are at this head. The browser runs are at `4ef2423d4a99` and `92f60707e9b0`, before the last join with `main`. Since then this change gained the five recordings and one line in a test, and no file of the web app.
+The first run and the picture are at this head. The browser runs are at `4ef2423d4a99` and `92f60707e9b0`, before the last join with `main`. Since `4ef2423d4a99` this change itself gained only the five recordings and one line of a test.
 
 **Not proven:**
 - A running stack: none sets `DISPATCH_NATIVE_FOLLOWERS`, and none runs the read service yet.
