@@ -4,6 +4,7 @@ package executor
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -40,15 +41,18 @@ import (
 // empty. That case is the control for the refusals: the fixture does reach the kill, so the
 // refusals come from the evidence rather than from a path the fixture never took.
 //
-// In the adopted delegated case the earlier incarnation handed its call's right off to its tool
-// when it released it, so what the stop owes for that right is a drain of its generation. The
-// adopted reaper's reading of its own instance under the challenge answers that drain, and the
-// stop completes. In the recovered case the log refused that handoff, so the call's right is
-// still consumed, and the earlier incarnation's reaper is gone. Evidence read for an instance
-// whose reaper no longer answers discharges no consumed right, so the stop keeps owing on that
-// right until an adoption or a fence closes it. The recovered leaf stays where it was, empty: an
-// overlapping request may still be working from an older reading of the log, and a leaf removed
-// under it could never be pinned again.
+// In each delegated case the stop owes the earlier incarnation before the replacement acts. When
+// that incarnation released its call it handed the call's right off to the tool, so what the stop
+// owes for the right is evidence that the tool's processes are gone. In the adopted case the
+// adopted reaper's reading of its own instance, under the drain challenge, is that evidence, and
+// the stop completes. In the recovered case the replacement's reading of the retired instance is
+// that evidence: the stop completes, and the session then launches in a new cgroup. In the third
+// delegated case the log refused the handoff, so the call's right is still consumed, and the
+// earlier incarnation's reaper is gone. A reading of an instance whose reaper no longer answers
+// discharges no consumed right, so that stop keeps owing on the right until an adoption or a
+// fence closes it. The recovered leaf stays where it was, empty: an overlapping request may still
+// be working from an older reading of the log, and a leaf removed under it could never be pinned
+// again.
 //
 // Lost recovery acts only on an incarnation that registered from this host and this boot: a
 // kernel identity names nothing on another machine, and a reboot reuses identities. A prior that
@@ -145,6 +149,85 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		}
 		if err := f.r.completeStop(t, f.request); err != nil {
 			t.Fatalf("the stop did not complete on the adopted reaper's evidence: %v", err)
+		}
+		if gone(f.outside) {
+			t.Fatalf("the process %d outside every cgroup of the session was ended", f.outside)
+		}
+	})
+	t.Run("a_delegated_prior_is_recovered_and_the_session_launches_in_a_new_cgroup", func(t *testing.T) {
+		f := newLostFixture(t, root, EvidenceReaper, true)
+		ctx := testwait.Context(t)
+		// The hold: the earlier incarnation handed its call's right off to its tool, so the stop
+		// owes that incarnation evidence that the tool's processes are gone, and the log refuses
+		// to complete it.
+		if rights := f.r.log.LaunchTicketsForTest(t, ctx, f.r.sid, "one"); len(rights) != 1 || rights[0] != "closed/handoff" {
+			t.Fatalf("call one's rights are %v; this case needs its one right handed off", rights)
+		}
+		f.requireOwed(t)
+		outcomes, err := f.r.e.EndProcesses(ctx, command.EndProcesses{Session: f.r.sid, RequestSeq: f.request})
+		if err != nil {
+			t.Fatalf("EndProcesses: %v", err)
+		}
+		if len(outcomes) != 1 || outcomes[0].Incarnation != f.prior || outcomes[0].Status != command.OutcomeEnded {
+			t.Fatalf("EndProcesses answered %+v; want the earlier incarnation %s ended", outcomes, f.prior)
+		}
+		testwait.Eventually(t, "the sentinel in the recovered cgroup to be gone", func() bool { return gone(f.sentinel) })
+		if gone(f.outside) {
+			t.Fatalf("the process %d outside the recovered cgroup was ended", f.outside)
+		}
+		if retired := f.kinds(t)[event.KindCgroupRetired]; retired != 1 {
+			t.Fatalf("the log holds %d cgroup retirements; want the recovered cgroup's one", retired)
+		}
+		procs, err := os.ReadFile(filepath.Join(f.cgroup, "cgroup.procs"))
+		if err != nil {
+			t.Fatalf("the recovered leaf %s is gone after its evidence (%v); it must stay for an overlapping request to pin", f.cgroup, err)
+		}
+		if len(strings.TrimSpace(string(procs))) != 0 {
+			t.Fatalf("the recovered leaf %s still holds %q after the stop", f.cgroup, procs)
+		}
+		if err := f.r.completeStop(t, f.request); err != nil {
+			t.Fatalf("the stop did not complete on the recovery's evidence: %v", err)
+		}
+
+		// The retired instance can never be launched into again: a generation that names it is
+		// refused. This is the launch the replacement made before each generation had a leaf of
+		// its own, when it pinned the session's one leaf again and found the recorded cgroup.
+		reporter, err := f.r.e.credential()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.r.log.ReserveToolAttempt(ctx, f.r.sid, reporter, f.r.epoch, sessionlog.LaunchRequest{
+			AttemptID: uuid.New(), LaunchKind: "reaper", Generation: 1, CgroupID: f.instance, LauncherID: uuid.New(),
+		})
+		if !errors.Is(err, sessionlog.ErrCgroupRetired) {
+			t.Fatalf("a generation naming the retired instance %d answered %v; want ErrCgroupRetired", f.instance, err)
+		}
+
+		f.r.run("two", `cat /proc/self/cgroup`)
+		res := f.r.result("two")
+		if res.Status != event.StatusOK {
+			t.Fatalf("the session could not launch after the recovery: %+v", res)
+		}
+		gen := f.r.e.openGenerationOf(f.r.sid)
+		started, ok := f.r.log.started(t, f.r.sid, "two")
+		switch {
+		case gen == nil || gen.scope != scopeDelegated:
+			t.Fatalf("the replacement's generation is %+v; want a delegated one", gen)
+		case gen.cgroupID == f.instance:
+			t.Fatalf("the replacement launched into the retired instance %d", f.instance)
+		case !ok || started.CgroupID != gen.cgroupID || started.ExecutorIncarnation != f.r.e.incarnation || started.AttemptID == nil:
+			t.Fatalf("the log started call two as %+v; want it in the replacement's instance %d under an attempt", started, gen.cgroupID)
+		}
+		// The kernel's own answer, read by the tool: it ran in its call's leaf, which the reaper
+		// makes under the replacement's leaf for this generation and names by the attempt the log
+		// recorded, and not under the retired leaf, whose directory is still there to be found.
+		leaf := fmt.Sprintf("/legion-%s-%s-%d/call-%s", f.r.sid, f.r.e.incarnation, gen.number, *started.AttemptID)
+		placed := strings.TrimSpace(text(res))
+		if !strings.HasPrefix(placed, "0::/") || !strings.HasSuffix(placed, leaf) {
+			t.Fatalf("call two ran in cgroup %q; want its call leaf %s under the replacement's leaf", placed, leaf)
+		}
+		if strings.Contains(placed, f.prior.String()) {
+			t.Fatalf("call two ran in cgroup %q, a leaf of the recovered incarnation %s", placed, f.prior)
 		}
 		if gone(f.outside) {
 			t.Fatalf("the process %d outside every cgroup of the session was ended", f.outside)
@@ -551,18 +634,21 @@ func (f *lostFixture) requireOwing(t *testing.T, outcomes []command.IncarnationO
 	}
 }
 
-// requireOwingOnOpenRight says the stop cannot complete yet, and why: call one's right, consumed
-// under the earlier incarnation, is still open, and an open right keeps its incarnation owing
-// whatever evidence was read. A stop completion is refused for that.
+// requireOwingOnOpenRight says the stop cannot complete yet, and why: call one's right is still
+// consumed, because the log refused its handoff and the reaper that could account for it is gone.
+// A consumed right keeps its incarnation owing whatever evidence was read
+// (agentsession_settle_reaper counts every right that is not closed), and only an adoption or a
+// fence closes this one, so the stop completion is refused. The right must read exactly
+// "consumed": a right that closed some other way would not show that hold.
 func (f *lostFixture) requireOwingOnOpenRight(t *testing.T) {
 	t.Helper()
 	rights := f.r.log.LaunchTicketsForTest(t, testwait.Context(t), f.r.sid, "one")
-	if len(rights) != 1 || strings.HasPrefix(rights[0], "closed") {
-		t.Fatalf("call one's rights are %v; this case needs its one consumed right still open", rights)
+	if len(rights) != 1 || rights[0] != "consumed" {
+		t.Fatalf("call one's rights are %v; want exactly one, consumed: the log refused its handoff and nothing else here may close it", rights)
 	}
 	err := f.r.completeStop(t, f.request)
 	if err == nil || !strings.Contains(err.Error(), "stop completion still needs evidence") {
-		t.Fatalf("the stop completion answered %v; want it refused while call one's right is open", err)
+		t.Fatalf("the stop completion answered %v; want it refused while call one's right is consumed", err)
 	}
 }
 
