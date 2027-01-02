@@ -76,7 +76,6 @@ func run(ctx context.Context, settings Settings, log *slog.Logger, failed func(e
 	return nil
 }
 
-// loginOptions is what the program's login is opened with.
 func loginOptions(settings Settings, registry *metrics.Registry, log *slog.Logger) natslogin.Options {
 	return natslogin.Options{NATS: settings.Login.NATS, Registry: registry, Log: log, Program: programName}
 }

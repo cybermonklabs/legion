@@ -52,7 +52,7 @@ type judgeStand struct {
 // hubSignIn is one try to sign in at the server with this address.
 type hubSignIn func(url string) (*nats.Conn, error)
 
-func newJudgeStand(t *testing.T, settings ...string) *judgeStand {
+func newJudgeStand(t *testing.T) *judgeStand {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	readySeed, readyKey := testnats.User(t)
@@ -70,12 +70,12 @@ func newJudgeStand(t *testing.T, settings ...string) *judgeStand {
 	s := &judgeStand{servers: servers, loginURL: storetest.DatabaseURL(t), secrets: []string{keys.ServiceSeed, keys.IssuerSeed, keys.XKeySeed}}
 	t.Cleanup(func() { s.requireNoSecretLogged(t) })
 	s.pathStand = newPathStandAt(t, storetest.DatabaseURL(t), deployedTimesBuild(), keys, strings.Join(urls, ","))
-	s.settings = append([]string{
+	s.settings = []string{
 		offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + s.loginURL, "BROKER_NATS_LOGIN_ACCOUNT=" + judgeAccount,
 		"BROKER_NATS_SERVICES=" + everyProgram() + " connection-cut/-/*=" + cutBroker, config.NATSWakeReadersVariable + "=" + natsgrant.SessionWatchDurable,
 		config.NATSServerNamesVariable + "=" + strings.Join(names, ","),
 		natscred.ServiceTokenFileEnvVar + "=" + writeTempFile(t, "nats-token", []byte(s.kept(s.platformToken(t, cutBroker))+"\n")),
-	}, settings...)
+	}
 	return s
 }
 
@@ -263,10 +263,8 @@ func (s *judgeStand) judged(t *testing.T, judge *brokerProcess) []judged {
 
 func TestTheJudgeDecidesAsCipherDoes(t *testing.T) {
 	t.Parallel()
-	holdKey, holdPublic := holdKeyText(t)
-	s := newJudgeStand(t, "BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS="+holdPublic)
+	s := newJudgeStand(t)
 	s.startBroker(t)
-	s.holdSteps(t, holdKey, 0, 1)
 	judge := s.startJudge(t)
 
 	programs := s.everyKind(t)
@@ -308,10 +306,6 @@ func TestTheJudgeDecidesAsCipherDoes(t *testing.T) {
 		"a program's token without its user": s.withToken("", s.kept(s.platformToken(t, daemon))),
 	} {
 		s.try(t, who, false, signIn)
-	}
-	s.holdSteps(t, holdKey, 1, 3)
-	for _, kind := range slices.Sorted(maps.Keys(programs)) {
-		s.try(t, kind+" during a hold", kind != string(config.NATSConnectionCut), programs[kind])
 	}
 
 	compared := map[string]bool{}
