@@ -33,6 +33,7 @@ go_test(
         "timeline_fakes_test.go",
         "timeline_marks_test.go",
         "timeline_rows_test.go",
+        "timeline_source_test.go",
     ],
     embed = [":activitytimeline"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
