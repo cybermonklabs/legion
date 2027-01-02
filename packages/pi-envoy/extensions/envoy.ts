@@ -5052,6 +5052,13 @@ function installDelivery(
     checkControllerRequest,
   } = scope;
   const heldMessagesOf = heldMessagesOfSessions();
+  const heldBy = (sessionID: string): HeldMessages =>
+    heldMessagesOf({
+      sessionID,
+      dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => sessionID),
+      log: (message, detail) => logger.warn(message, detail),
+      startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
+    });
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
@@ -6906,12 +6913,7 @@ function installDelivery(
       waitingHandoffs: new Map(),
       pendingInputs: new Map(),
       heldInputs: new Map(),
-      held: heldMessagesOf({
-        sessionID: id,
-        dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
-        log: (message, detail) => logger.warn(message, detail),
-        startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
-      }),
+      held: vars.way?.sessionID === id ? vars.way.held : heldBy(id),
       works: new WeakSet(),
       subscription: undefined,
       subagentDirect: undefined,
@@ -6993,7 +6995,7 @@ function installDelivery(
     const owner = vars.relay;
     if (owner === undefined) return;
     vars.relay = undefined;
-    void owner.held.end();
+    if (owner.held !== vars.way?.held) void owner.held.end();
     if (vars.shuttingDown) vars.stoppedRelay = owner;
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
@@ -7130,6 +7132,7 @@ function installDelivery(
     tellUntold,
     subscribeRelay,
     closeRelay,
+    heldBy,
     takeDeliveryAnswer,
   };
 }
@@ -9620,6 +9623,7 @@ function installSessionWays(
     tellUntold,
     keepTypedCommands,
     closeRelay,
+    heldBy,
     enterAgentStream,
     takeNativeOrders,
     nativeRemovals,
@@ -9836,6 +9840,7 @@ function installSessionWays(
       sessionId: sessionID,
       process: registrationState.clientInstanceID,
       records,
+      held: heldBy(sessionID),
       openedView: view,
       capabilities: {
         durableRecords: true,
@@ -9937,6 +9942,7 @@ function installSessionWays(
     const { way, nativeMail } = vars;
     if (way === undefined) return;
     if (way.relay !== undefined) endRelay();
+    void way.held.end();
     vars.way = undefined;
     vars.nativeMail = undefined;
     const isLeft = way.sessionID !== host;
@@ -12526,7 +12532,7 @@ function installSessionLifecycle(
           error: messageFor(error),
         })
       );
-      const heldEnded = vars.stoppedRelay?.held.end();
+      const heldEnded = (vars.way ?? vars.stoppedRelay)?.held.end();
       await Promise.all([
         deregistered,
         Promise.race([Promise.all([replies, closed, heldEnded]), deadline.promise]),
