@@ -18,7 +18,7 @@ export interface TreeCounts {
 
 export function treeCounts(nodes: readonly ConversationNode[]): TreeCounts {
   const tree = assembleTree(nodes);
-  const checks = new Set(verificationEntries(tree).flatMap((entry) => entry.checks));
+  const checks = verificationEntries(tree, []).checks;
   return {
     spec: specGroups(tree).reduce((sum, group) => sum + group.requirements.length, 0),
     verification: checks.size,
