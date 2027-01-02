@@ -9,6 +9,7 @@ type Parent = NonNullable<Parameters<Handle>[1]>;
 type InlineCode = Parameters<typeof defaultHandlers.inlineCode>[0];
 
 const UNSETTLED = "\uDC00";
+const UNSETTLED_BREAK = /\uDC00(?=[\n\r])/u;
 
 function inlineCodeHandler(node: InlineCode, parent: Parent | undefined, state: State): string {
   if (state.stack.includes("tableCell")) {
@@ -32,7 +33,7 @@ function endsParagraph(line: string, above: string, quoted: boolean): boolean {
 }
 
 function withCodeBreaksSettled(written: string, state: State): string {
-  const [first = "", ...later] = written.split(UNSETTLED);
+  const [first = "", ...later] = written.split(UNSETTLED_BREAK);
   const quoted = state.stack.includes("blockquote");
   let settled = first;
   for (const part of later) {

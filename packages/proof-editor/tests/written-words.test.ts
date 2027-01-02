@@ -109,6 +109,14 @@ for (const [cause, texts] of Object.entries(TEXTS)) {
   });
 }
 
+test("code-span-break: a paragraph keeps each character, beside code over two lines too", async () => {
+  const halves = Array.from({ length: 1024 }, (_, low) => String.fromCodePoint(0x1f400 + low));
+  for (const words of ["🐀", "𝐀", halves.join("")]) {
+    await expectReadsBack(engine.parseMarkdown(words));
+    await expectReadsBack(engine.parseMarkdown(`a ${words} \`${words}\n--c ${words}\` ${words}`));
+  }
+});
+
 test("code-span-break: a line that the readers refuse as a directive joins the line above it", async () => {
   const { schema } = engine;
   const code = (words: string) =>
