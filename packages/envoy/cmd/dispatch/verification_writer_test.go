@@ -120,6 +120,7 @@ func TestTheVerificationWriterStartsOnlyWithItsEntries(t *testing.T) {
 		if state.wakes.verificationOwed == nil {
 			t.Fatalf("the boot listens on no %s", verification.OwedChannel)
 		}
+		buildVerificationWriterApp(t, state, "https://dispatch.example.test", nil)
 		writer, off := state.verificationWriter(gitHub)
 		if writer == nil {
 			t.Fatalf("the boot built no writer: %s", off)

@@ -838,6 +838,36 @@ func TestTheVerificationRouteRedactsAStoredDecisionOfAPrivateProject(t *testing.
 	}
 }
 
+func TestTheVerificationRouteRedactsAStoredRevisionAfterItsIssueIsDeleted(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	issue := testserver.IssueInRepository(t, r.handler, "DELETED", r.repo, "The issue is removed after the decision").Key
+	revision := storeVerification(t, r, storedVerification{
+		repo: r.repo, number: 70, head: apitest.HeadCommit, issue: issue,
+		counted: []verificationCounted{{Kind: "check", ID: "k-private", Commit: apitest.HeadCommit, Source: "session private", Detail: "pass"}},
+		missing: []verificationMissing{{Kind: "acceptance", Detail: "no acceptance in the private plan"}},
+	})
+	byRevision := url.Values{"revision": {strconv.FormatInt(revision, 10)}}
+	before := readVerificationWith(t, r.handler, "bob", r.repo, 70, byRevision)
+	if before.Issue == nil || *before.Issue != issue || len(before.Counted) != 1 || before.Counted[0].Source != "session private" {
+		t.Fatalf("before deleting %s, bob read %+v; want the issue and the stored check's source", issue, before)
+	}
+	pool := api.ServerDepsForTest(r.served).Store.Pool
+	if _, err := pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'DELETED'`); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := pool.Exec(t.Context(), `delete from issues where key = $1`, issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("delete %s: %d rows, %v; want 1", issue, tag.RowsAffected(), err)
+	}
+	after := readVerificationWith(t, r.handler, "bob", r.repo, 70, byRevision)
+	if after.Repo != r.repo || after.Number != 70 || after.Head != apitest.HeadCommit || after.Revision != revision || after.Issue != nil ||
+		after.Pass || after.LegionPR || !sameItems(t, after.Counted, []verificationCounted{{Kind: "check", Commit: apitest.HeadCommit}}) ||
+		!slices.Equal(after.Missing, []verificationMissing{{Kind: "acceptance"}}) {
+		t.Fatalf("after deleting %s, bob read %+v; want revision %d with the issue and evidence details redacted", issue, after, revision)
+	}
+}
+
 // TestTheVerificationRouteAnswersAStoredRevisionAfterThePullRequestClosesUnmerged stores a decision
 // of #70 and one of #71, reads #70's by revision= while #70 is open, then closes #70 unmerged. A read
 // with no revision now answers 404 NOT_FOUND, so the route sees #70 closed, but the revision= read,

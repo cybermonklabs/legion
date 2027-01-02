@@ -343,6 +343,49 @@ func TestThePublishedDecisionAtAMergeOfMainCountsNoManualPassWithoutARecord(t *t
 	}
 }
 
+func TestTheWriterRequiresAManualResultAtARealMergeOfMain(t *testing.T) {
+	// Not parallel: it turns off DISPATCH_FORWARD_MERGE_MANUAL_RESULTS.
+	t.Setenv("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS", "off")
+	r := newVerificationRig(t, gateCheck)
+	w := newAPIWriter(t, r.served, "GATE")
+	origin := mergewindowtest.NewOrigin(t)
+	work := origin.Clone(t)
+	parent := origin.SHA("p11")
+	base := origin.Commit(t, work, origin.SHA("main"), "advance main", map[string]string{"base.txt": "a main-branch change\n"})
+	origin.Git(t, work, "push", "--quiet", "origin", base+":refs/heads/main")
+	origin.Git(t, work, "checkout", "--quiet", "--detach", parent)
+	origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", "origin/main")
+	merge := origin.Git(t, work, "rev-parse", "HEAD")
+	origin.Push(t, work, merge)
+	if parents := origin.Git(t, work, "rev-list", "--parents", "-n", "1", merge); parents != merge+" "+parent+" "+base {
+		t.Fatalf("merge ancestry = %s; want the pull request head %s merged with main at %s", parents, parent, base)
+	}
+	r.push(t, 70, "feature", apitest.HeadCommit, parent)
+	r.Pass(t, "k1", parent)
+	recordAssigneeGateAcceptanceOf(t, r, 70, parent)
+	w.pass()
+	if run, _ := w.run(parent); run.Conclusion != "success" {
+		t.Fatalf("at the first parent, #70's run is %+v; want success", run)
+	}
+	r.push(t, 70, "feature", parent, merge)
+	recordAssigneeGateAcceptanceOf(t, r, 70, merge)
+	w.pass()
+	if run, _ := w.run(merge); run.Conclusion != "failure" || !strings.Contains(run.Summary, "missing check: k1 ") {
+		t.Fatalf("at the merge, with k1 recorded at %s alone, #70's run is %+v; want a failure that names k1", parent, run)
+	}
+	r.Pass(t, "k1", merge)
+	w.pass()
+	if run, _ := w.run(merge); run.Conclusion != "success" {
+		t.Fatalf("at the merge, after recording k1 at %s, #70's run is %+v; want success", merge, run)
+	}
+	answer := readVerification(t, r.handler, "alice", r.repo, 70)
+	if answer.Revision <= 0 || answer.Head != merge || !answer.Pass || answer.LegionPR || len(answer.Missing) != 0 ||
+		len(answer.Counted) != 2 || answer.Counted[0].Kind != "check" ||
+		answer.Counted[0].ID != "k1" || answer.Counted[0].Commit != merge || answer.Counted[0].Carried != nil {
+		t.Fatalf("stored decision at the merge = %+v; want success with the manual result counted at %s", answer, merge)
+	}
+}
+
 // postedRunLine is the writer's log line of one post.
 type postedRunLine struct {
 	Msg        string `json:"msg"`
