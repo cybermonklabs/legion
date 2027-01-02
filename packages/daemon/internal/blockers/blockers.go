@@ -358,44 +358,19 @@ func judgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	if err != nil {
 		return rows, facts, nil, nil, err
 	}
-	facts.RankCurrent, facts.RankFallback, facts.RankRefresh, facts.RankRanked, facts.RankReason = false, false, false, 0, ""
+	facts.RankCurrent, facts.RankFallback, facts.RankReason = false, false, ""
 	decision, unread := facts.RankState.Decision, facts.RankState.Unread
-	switch {
-	case decision != nil && decision.Project == project && decision.Committed != nil && unread == nil:
-		waiting := SlotWaiters(line, ShownBlocked(rows, issues, slots, line, facts))
-		line = decision.OrderLine(line, waiting, slots)
-		facts.RankCurrent, facts.RankRanked = true, len(line)
-		return rows, facts, line, held, nil
-	case unread != nil && unread.Reason == record.RankReasonNoRoute:
-		facts.RankReason = unread.Reason
-		line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true
-		return rows, facts, line, held, nil
-	case decision == nil:
-		facts.RankReason = record.RankReasonNoDecision
-	case decision.Project != project:
-		facts.RankReason = record.RankReasonLineChanged
-	}
-	if facts.RankReason != "" {
-		if unread != nil {
-			facts.RankReason = unread.Reason
-		}
-		return rows, facts, line, held, nil
-	}
-	ordered, ranked, ok := record.RankLine(line, *decision)
 	switch {
 	case unread != nil:
 		facts.RankReason = unread.Reason
-	case !ok || ranked < len(line):
-		facts.RankReason = record.RankReasonLineChanged
-	case decision.Expired(facts.Now):
-		facts.RankReason = record.RankReasonExpired
+		if unread.Reason == record.RankReasonNoRoute {
+			line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true
+		}
+	case decision.Keys() == nil:
+		facts.RankReason = record.RankReasonNoDecision
 	default:
 		facts.RankCurrent = true
-		facts.RankRefresh = !decision.CoversHolders(slots) || !decision.CoversReturned(ordered) ||
-			!decision.CoversWaiting(SlotWaiters(line, Blocked(rows, issues, line, facts)))
-	}
-	if ok {
-		line, facts.RankRanked = ordered, ranked
+		line = decision.OrderLine(line, SlotWaiters(line, ShownBlocked(rows, issues, slots, line, facts)), slots)
 	}
 	return rows, facts, line, held, nil
 }

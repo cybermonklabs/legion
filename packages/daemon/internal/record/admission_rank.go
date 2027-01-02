@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 )
 
 type RankSetting string
@@ -19,90 +21,98 @@ const (
 	BoardRankAlone RankSetting = "board_rank_alone"
 )
 
-type CommittedOrder struct {
+// KeyOrder is the issues of a project in the order in which they start, at a revision of Dispatch's committed order.
+type KeyOrder struct {
 	Revision int64    `json:"revision"`
 	Keys     []string `json:"keys"`
 }
 
+// RankDecision is the order in which the issues of a project start. Committed is the order that Dispatch committed. Ranks is
+// the one that the ranks of the issues give, and NoOrder says why Dispatch could read no committed order beside them.
+// NoNewer says why the daemon has read nothing newer, and since when: the order counts all the same.
 type RankDecision struct {
-	Project      string          `json:"project"`
-	Setting      RankSetting     `json:"rank_order"`
-	Committed    *CommittedOrder `json:"committed,omitempty"`
-	Bands        []RankBand      `json:"bands"`
-	First        string          `json:"first"`
-	Holders      []RankHolder    `json:"holders"`
-	ReadSet      RankReadSet     `json:"read_set"`
-	Revisions    *RankReadSet    `json:"rank_revisions,omitempty"`
-	HiddenInputs bool            `json:"hidden_inputs"`
-	NoOrder      string          `json:"no_order,omitempty"`
-	ReadAt       time.Time       `json:"read_at"`
-	RequestedAt  time.Time       `json:"requested_at"`
-	Waiting      []string        `json:"waiting"`
+	Project   string       `json:"project"`
+	Setting   RankSetting  `json:"rank_order"`
+	Committed *KeyOrder    `json:"committed,omitempty"`
+	Ranks     *KeyOrder    `json:"ranks,omitempty"`
+	NoOrder   string       `json:"no_order,omitempty"`
+	NoNewer   *RankUnread  `json:"no_newer,omitempty"`
+	Bands     []RankBand   `json:"bands,omitempty"`
+	First     string       `json:"first"`
+	Holders   []RankHolder `json:"holders"`
+	ReadAt    time.Time    `json:"read_at"`
 }
 
-func (d RankDecision) CoversHolders(slots []Slot) bool {
-	if len(d.Holders) != len(slots) {
-		return false
-	}
-	remaining := make(map[string]struct{}, len(slots))
-	for _, slot := range slots {
-		remaining[slot.Issue] = struct{}{}
-	}
-	for _, holder := range d.Holders {
-		if _, found := remaining[holder.Issue]; !found {
-			return false
-		}
-		delete(remaining, holder.Issue)
-	}
-	return true
-}
-
-func (d RankDecision) CoversWaiting(waiting []string) bool {
-	return slices.Equal(d.Waiting, waiting)
-}
-
-func (d RankDecision) CoversReturned(line []LineEntry) bool {
-	band, next := 0, 0
-	for _, entry := range line {
-		if entry.Part != PartReturned {
-			continue
-		}
-		for band < len(d.Bands) && next == len(d.Bands[band].Returned) {
-			band, next = band+1, 0
-		}
-		if band == len(d.Bands) || d.Bands[band].Returned[next] != entry.Issue.Key {
-			return false
-		}
-		next++
-	}
-	for ; band < len(d.Bands); band, next = band+1, 0 {
-		if next < len(d.Bands[band].Returned) {
-			return false
-		}
-	}
-	return true
-}
-
-func (d RankDecision) Deadline() time.Time {
-	if !d.HiddenInputs {
-		return time.Time{}
-	}
-	return d.RequestedAt.Add(HiddenRankTTL)
-}
-
-func (d RankDecision) Expired(at time.Time) bool {
-	return d.HiddenInputs && !at.Before(d.Deadline())
-}
-
-const (
-	BandAll  = "all"
-	BandNone = "none"
-)
-
+// RankBand is a part of the order that a daemon stored before it read the project's own order.
 type RankBand struct {
-	Band     string   `json:"band"`
 	Returned []string `json:"returned"`
 	Starting []string `json:"starting"`
+}
+
+// Keys lists the issues in the order that d gives them, nil where it gives none.
+func (d *RankDecision) Keys() []string {
+	switch {
+	case d == nil:
+		return nil
+	case d.Committed != nil:
+		return d.Committed.Keys
+	case d.Ranks != nil:
+		return d.Ranks.Keys
+	}
+	var keys []string
+	for _, band := range d.Bands {
+		keys = append(append(keys, band.Returned...), band.Starting...)
+	}
+	return keys
+}
+
+// Revision is the revision of Dispatch's committed order at which d was read, 0 where it names none.
+func (d *RankDecision) Revision() int64 {
+	switch {
+	case d == nil:
+		return 0
+	case d.Committed != nil:
+		return d.Committed.Revision
+	case d.Ranks != nil:
+		return d.Ranks.Revision
+	}
+	return 0
+}
+
+// StartOrder is the order that an answer of Dispatch gives the issues of a project, nil where the answer gives none: the
+// committed order, or else the order of their ranks. An issue whose rank Dispatch did not read stands behind the nearest
+// issue before it in the order in force that the new one has too, and first where there is none. Without a place in the
+// order in force it has none in the new one.
+func StartOrder(work issues.ProjectWork, inForce []string) []string {
+	switch {
+	case work.Unread == nil:
+		return work.Keys
+	case work.Ranks == nil:
+		return nil
+	}
+	const unread, placed = 1, 2
+	rank := make(map[string]int, len(work.Ranks.Order)+len(work.Ranks.Unread))
+	for _, issue := range work.Ranks.Unread {
+		rank[issue.Issue] = unread
+	}
+	for _, issue := range work.Ranks.Order {
+		rank[issue.Issue] = placed
+	}
+	behind := make(map[string][]string)
+	before := ""
+	for _, key := range inForce {
+		switch rank[key] {
+		case unread:
+			behind[before] = append(behind[before], key)
+		case placed:
+			before = key
+		}
+	}
+	keys := append(make([]string, 0, len(rank)), behind[""]...)
+	for _, issue := range work.Ranks.Order {
+		keys = append(append(keys, issue.Issue), behind[issue.Issue]...)
+	}
+	return keys
 }
 
 type RankHolder struct {
@@ -110,11 +120,7 @@ type RankHolder struct {
 	BelowFirst bool   `json:"below_first"`
 }
 
-type RankReadSet struct {
-	Issues   map[string]int64 `json:"issues"`
-	Projects map[string]int64 `json:"projects"`
-}
-
+// RankState is what the daemon knows of the order of its project. Unread says why Decision orders no line, and since when.
 type RankState struct {
 	Decision *RankDecision `json:"decision"`
 	Unread   *RankUnread   `json:"unread"`
@@ -125,14 +131,10 @@ type RankUnread struct {
 	Since  time.Time `json:"since"`
 }
 
-const HiddenRankTTL = 60 * time.Second
-
 const (
-	RankReasonBoot        = "The daemon started and has read no decision since."
-	RankReasonExpired     = "The delivery rank decision expired because it depends on hidden inputs."
-	RankReasonLineChanged = "The line changed since Dispatch read its delivery rank decision."
-	RankReasonNoDecision  = "No delivery rank decision has been read since the daemon started."
-	RankReasonNoRoute     = "Dispatch has no delivery-rank route: it runs a release before the reader release"
+	RankReasonBoot       = "The daemon started and has read no order of its project since."
+	RankReasonNoDecision = "The daemon has read no order of its project since it started."
+	RankReasonNoRoute    = "Dispatch has no route for the order that the daemon reads: it runs an older release."
 )
 
 func (s *Postgres) RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error) {
@@ -177,8 +179,9 @@ func (r AdmissionRank) MarshalJSON() ([]byte, error) {
 }
 
 func (d *RankDecision) OrderLine(line []LineEntry, waiting []string, slots []Slot) []LineEntry {
-	places := make(map[string]int, len(d.Committed.Keys))
-	for i, key := range d.Committed.Keys {
+	keys := d.Keys()
+	places := make(map[string]int, len(keys))
+	for i, key := range keys {
 		places[key] = i + 1
 	}
 	compare := func(a, b string) int {
@@ -213,7 +216,7 @@ func (d *RankDecision) OrderLine(line []LineEntry, waiting []string, slots []Slo
 	for i := range ordered {
 		entry := &ordered[i]
 		counts[entry.Part]++
-		entry.Band, entry.Priority, entry.PartPlace = BandAll, NoPriority, counts[entry.Part]
+		entry.PartPlace = counts[entry.Part]
 		if d.First == "" {
 			if _, ok := slices.BinarySearch(waiting, entry.Issue.Key); ok {
 				d.First = entry.Issue.Key
@@ -225,86 +228,4 @@ func (d *RankDecision) OrderLine(line []LineEntry, waiting []string, slots []Slo
 		d.Holders[i] = RankHolder{Issue: slot.Issue, BelowFirst: d.First != "" && compare(d.First, slot.Issue) < 0}
 	}
 	return ordered
-}
-
-func RankLine(line []LineEntry, decision RankDecision) (ordered []LineEntry, ranked int, ok bool) {
-	labels := [...]string{P0.String(), P1.String(), P2.String(), P3.String(), BandNone}
-	switch decision.Setting {
-	case PriorityFirst:
-	case BoardRankAlone:
-		if len(decision.Bands) > 1 || len(decision.Bands) == 1 && decision.Bands[0].Band != BandAll {
-			return nil, 0, false
-		}
-	default:
-		return nil, 0, false
-	}
-	at := make(map[string]int, len(line))
-	for i, entry := range line {
-		if _, twice := at[entry.Issue.Key]; twice {
-			return nil, 0, false
-		}
-		at[entry.Issue.Key] = i
-	}
-	band := make([]int, len(line))
-	for i := range band {
-		band[i] = -1
-	}
-	starting := make([][]int, len(decision.Bands))
-	priorities := make([]Priority, len(decision.Bands))
-	named := make(map[string]struct{}, len(line))
-	nextLabel := 0
-	for b, rankBand := range decision.Bands {
-		if decision.Setting == PriorityFirst {
-			for nextLabel < len(labels) && labels[nextLabel] != rankBand.Band {
-				nextLabel++
-			}
-			if nextLabel == len(labels) {
-				return nil, 0, false
-			}
-			if rankBand.Band != BandNone {
-				priorities[b] = P0 + Priority(nextLabel)
-			}
-			nextLabel++
-		}
-		for _, part := range [...]struct {
-			keys []string
-			part LinePart
-		}{{rankBand.Returned, PartReturned}, {rankBand.Starting, PartStarting}} {
-			for _, key := range part.keys {
-				if _, twice := named[key]; twice {
-					return nil, 0, false
-				}
-				named[key] = struct{}{}
-				if i, held := at[key]; held && line[i].Part == part.part {
-					band[i] = b
-					if part.part == PartStarting {
-						starting[b] = append(starting[b], i)
-					}
-				}
-			}
-		}
-	}
-	ordered = make([]LineEntry, 0, len(line))
-	for b, rankBand := range decision.Bands {
-		place := 0
-		for i, entry := range line {
-			if band[i] == b && entry.Part == PartReturned {
-				place++
-				entry.Band, entry.Priority, entry.PartPlace = rankBand.Band, priorities[b], place
-				ordered = append(ordered, entry)
-			}
-		}
-		for place, i := range starting[b] {
-			entry := line[i]
-			entry.Band, entry.Priority, entry.PartPlace = rankBand.Band, priorities[b], place+1
-			ordered = append(ordered, entry)
-		}
-	}
-	ranked = len(ordered)
-	for i, entry := range line {
-		if band[i] < 0 {
-			ordered = append(ordered, entry)
-		}
-	}
-	return ordered, ranked, true
 }

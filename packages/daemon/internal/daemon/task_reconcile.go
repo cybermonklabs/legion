@@ -153,7 +153,7 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 				}
 			}
 			if refreshRank && q.work.admission != nil {
-				if err := q.work.readRankOrder(ctx); err != nil {
+				if err := q.work.readRankOrder(ctx, 0); err != nil {
 					return err
 				}
 			}
@@ -3382,7 +3382,7 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 	}
 	var orderErr error
 	if q.work.admission != nil {
-		orderErr = q.work.readRankOrder(ctx)
+		orderErr = q.work.readRankOrder(ctx, 0)
 	}
 	kept := make(map[string]int64, len(listed))
 	for _, issue := range listed {

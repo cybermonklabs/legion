@@ -284,7 +284,7 @@ func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
 			return decodedMessage{}, fmt.Errorf("read the headers stored with the message on %s: %w", given.Subject, err)
 		}
 	}
-	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project, g.spec.RankWatch)
+	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project)
 }
 
 func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {
@@ -427,7 +427,7 @@ func settleGivenUpBefore(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 		if key, _, _ := subjectforms.IssueEventKey(given.Subject); key != issue.Key {
 			continue
 		}
-		decoded, err := decodeMessage(given.Subject, spec.Project, given.Payload, nil)
+		decoded, err := decodeMessage(given.Subject, spec.Project, given.Payload)
 		earlier, ok := decoded.Fact.(DispatchIssue)
 		if err != nil || !ok || earlier.Seq >= issue.Seq {
 			continue

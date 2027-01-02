@@ -25,7 +25,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, judged *pas
 		return nil
 	}
 	facts := judged.judgedFacts
-	if !facts.RankCurrent && !facts.RankFallback && facts.RankRanked == 0 && len(judged.line) > 0 {
+	if !facts.RankCurrent && !facts.RankFallback && len(judged.line) > 0 {
 		unread := facts.RankState.Unread
 		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
 			return nil
@@ -264,7 +264,7 @@ func (a *Admission) stalledLineCanMove(judged *passJudgement, holds stalledLine,
 	}
 	for _, entry := range judged.line {
 		facts := judged.judgedFacts
-		if !facts.RankCurrent && !facts.RankFallback && entry.Band == "" {
+		if !facts.RankCurrent && !facts.RankFallback {
 			continue
 		}
 		if len(blockers.LineWaitsOn(judged.rows, entry)) == 0 && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {

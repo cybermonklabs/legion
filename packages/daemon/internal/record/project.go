@@ -322,8 +322,6 @@ func (p LinePart) String() string {
 type LineEntry struct {
 	Issue         Issue
 	Kind          LineKind
-	Band          string
-	Priority      Priority
 	Part          LinePart
 	PartPlace     int
 	Since         time.Time
@@ -343,8 +341,6 @@ type LineFacts struct {
 	Now          time.Time
 	RankState    RankState
 	RankCurrent  bool
-	RankRanked   int
-	RankRefresh  bool
 	RankReason   string
 	RankFallback bool
 	Held         map[string][]string

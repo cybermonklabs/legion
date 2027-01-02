@@ -21,7 +21,7 @@ import (
 type Client interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
 	ListChildren(ctx context.Context, parent string) ([]IssueSummary, error)
-	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
+	ProjectWork(ctx context.Context, project string) (issues.ProjectWork, error)
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	IssueRow(ctx context.Context, key string) (Issue, error)
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
@@ -111,7 +111,6 @@ type IssueSummary struct {
 	PrimaryArtifactID string
 	LastSeq           int64
 	CancelledCloseSeq int64
-	RankRevision      *int64
 	ResolvedRepo      string
 	BlockedBy         []string
 	ClaimedBy         string
@@ -124,7 +123,7 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread, CancelledCloseSeq: s.CancelledCloseSeq}
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread, CancelledCloseSeq: s.CancelledCloseSeq}
 }
 
 type Issue struct {
@@ -141,7 +140,6 @@ type Issue struct {
 	VerificationArtifactID string
 	LastSeq                int64
 	CancelledCloseSeq      int64
-	RankRevision           *int64
 	Priority               *int
 	Resolved               *ResolvedPriority
 	ResolvedRepo           string
@@ -518,26 +516,6 @@ func WithoutBlocks(err error) (string, bool) {
 	}
 	return "", false
 }
-
-type RankOrderClient interface {
-	RankOrder(ctx context.Context, project string) (RankOrder, error)
-}
-
-type RankOrder struct {
-	Project  string   `json:"project"`
-	Revision int64    `json:"revision"`
-	Keys     []string `json:"keys"`
-}
-
-// DeliveryRankAnswer holds the project's order, or the order of the daemon's line by the ranks of the issues beside the
-// reason why Dispatch can read no order of the project. Unread alone says why neither could be read.
-type DeliveryRankAnswer struct {
-	Order    *RankOrder
-	Decision *issues.DeliveryRankDecision
-	Unread   *issues.RankUnread
-}
-
-var ErrNoDeliveryRankRoute = errors.New("dispatch has no delivery-rank route")
 
 var ErrEventBeyondHorizon = errors.New("Dispatch's event log answered no event at or above the requested id within its safe horizon")
 

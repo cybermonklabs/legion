@@ -191,7 +191,7 @@ func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool
 }
 
 func (c *HTTPClient) ProjectDefaultRepo(ctx context.Context, project string) (string, error) {
-	projects, err := wholeList(ctx, c, "/api/v2/projects", func(listed projectResponse) string { return listed.Key })
+	projects, err := wholeList(ctx, c, c.httpClient, "/api/v2/projects", func(listed projectResponse) string { return listed.Key })
 	if err != nil {
 		return "", err
 	}
@@ -443,7 +443,7 @@ func IssueArtifactsPath(key string) string {
 }
 
 func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, error) {
-	return wholeList(ctx, c, IssueArtifactsPath(key), func(artifact Artifact) string { return artifact.ID })
+	return wholeList(ctx, c, c.httpClient, IssueArtifactsPath(key), func(artifact Artifact) string { return artifact.ID })
 }
 
 func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (string, error) {
@@ -860,7 +860,7 @@ func (c *HTTPClient) Ask(ctx context.Context, id string) (Ask, error) {
 
 func (c *HTTPClient) Reviews(ctx context.Context, artifactID string) ([]Review, error) {
 	path := ArtifactPath(artifactID) + "/reviews"
-	response, err := wholeList(ctx, c, path, func(review reviewResponse) string { return review.ID })
+	response, err := wholeList(ctx, c, c.httpClient, path, func(review reviewResponse) string { return review.ID })
 	if err != nil {
 		return nil, err
 	}

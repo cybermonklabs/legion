@@ -11,12 +11,11 @@ import (
 )
 
 // DispatchSource names what a Dispatch target or position was read through: every Dispatch
-// consumer by its name, creation and filters, and the daemon's selection of rank projects. Two of
-// them are equal or not comparable, since NATS takes a creation from the clock of the server that
-// led at that moment.
+// consumer by its name, creation and filters. Two of them are equal or not comparable, since NATS
+// takes a creation from the clock of the server that led at that moment.
 type DispatchSource string
 
-func dispatchSource(selection uint64, consumers ...*jetstream.ConsumerInfo) DispatchSource {
+func dispatchSource(consumers ...*jetstream.ConsumerInfo) DispatchSource {
 	if len(consumers) == 0 {
 		return ""
 	}
@@ -25,20 +24,7 @@ func dispatchSource(selection uint64, consumers ...*jetstream.ConsumerInfo) Disp
 		parts[i] = fmt.Sprintf("%s@%d%q", info.Name, info.Created.UnixNano(), slices.Sorted(slices.Values(consumerFilters(info.Config))))
 	}
 	slices.Sort(parts)
-	return DispatchSource(strconv.FormatUint(selection, 10) + " " + strings.Join(parts, " "))
-}
-
-type dispatchFence struct {
-	attempt, selection uint64
-}
-
-func (c *Consumers) fenceDispatch() dispatchFence {
-	attempt := c.dispatchGen.Load()
-	return dispatchFence{attempt: attempt, selection: c.selections.Load()}
-}
-
-func (c *Consumers) dispatchFenceHolds(fence dispatchFence) bool {
-	return fence.attempt%2 == 0 && fence.attempt == c.dispatchGen.Load()
+	return DispatchSource(strings.Join(parts, " "))
 }
 
 type barrierState uint8

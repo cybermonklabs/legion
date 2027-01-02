@@ -5,11 +5,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,163 +20,92 @@ import (
 type Issue struct {
 	Key, Rank string
 	Priority  record.Priority
-	Seq       int64
 }
 
-func PriorityDecision(ask intake.RankAsk, issue func(string) Issue) *record.RankDecision {
-	d := Decision(ask, record.PriorityFirst, time.Now(), issue)
-	if d.Bands == nil {
-		d.Bands = []record.RankBand{}
+// Keys orders issues as the fixtures' Dispatch does: by priority, then by rank, then by key.
+func Keys(listed []Issue) []string {
+	ordered := slices.Clone(listed)
+	slices.SortFunc(ordered, func(a, b Issue) int { return cmp.Or(Compare(a, b), cmp.Compare(a.Key, b.Key)) })
+	keys := make([]string, 0, len(ordered))
+	for _, issue := range ordered {
+		keys = append(keys, issue.Key)
 	}
-	for i := range d.Bands {
-		if d.Bands[i].Returned == nil {
-			d.Bands[i].Returned = []string{}
-		}
-		if d.Bands[i].Starting == nil {
-			d.Bands[i].Starting = []string{}
-		}
-	}
-	return d
+	return keys
 }
 
-func Decision(ask intake.RankAsk, setting record.RankSetting, readAt time.Time, issue func(string) Issue) *record.RankDecision {
-	d := &record.RankDecision{Project: ask.Project, Setting: setting, ReadAt: readAt,
-		Waiting: slices.Clone(ask.Waiting),
-		ReadSet: record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{ask.Project: 1}}}
-	d.Holders = make([]record.RankHolder, 0, len(ask.Holding))
-	byKey := make(map[string]Issue, len(ask.Returned)+len(ask.Starting)+len(ask.Holding))
-	input := func(key string) Issue {
-		if i, ok := byKey[key]; ok {
-			return i
+// Compare compares the ranks of two issues of the fixtures' Dispatch, 0 where they stand at one rank.
+func Compare(a, b Issue) int {
+	level := func(issue Issue) int {
+		if level := issue.Priority.Level(); level != nil {
+			return *level
 		}
-		i := Issue{}
-		if issue != nil {
-			i = issue(key)
-		}
-		i.Key = key
-		d.ReadSet.Issues[key] = i.Seq
-		byKey[key] = i
-		return i
+		return int(record.P3) + 1
 	}
-	bands := [...]record.RankBand{
-		{Band: record.P0.String()}, {Band: record.P1.String()}, {Band: record.P2.String()},
-		{Band: record.P3.String()}, {Band: record.BandNone},
-	}
-	if setting == record.BoardRankAlone {
-		bands[0].Band = record.BandAll
-	}
-	for part, keys := range [][]string{ask.Returned, ask.Starting} {
-		issues := make([]Issue, 0, len(keys))
-		for _, key := range keys {
-			issues = append(issues, input(key))
-		}
-		if part == 1 {
-			slices.SortFunc(issues, func(a, b Issue) int {
-				return cmp.Or(cmp.Compare(a.Rank, b.Rank), cmp.Compare(a.Key, b.Key))
-			})
-		}
-		for _, i := range issues {
-			band := 0
-			if setting == record.PriorityFirst {
-				band = len(bands) - 1
-				if level := i.Priority.Level(); level != nil {
-					band = *level
-				}
-			}
-			if part == 0 {
-				bands[band].Returned = append(bands[band].Returned, i.Key)
-			} else {
-				bands[band].Starting = append(bands[band].Starting, i.Key)
-			}
-		}
-	}
-	for _, band := range bands {
-		if len(band.Returned)+len(band.Starting) != 0 {
-			d.Bands = append(d.Bands, band)
-		}
-	}
-	for _, band := range d.Bands {
-		for _, key := range slices.Concat(band.Returned, band.Starting) {
-			if d.First == "" && slices.Contains(ask.Waiting, key) {
-				d.First = key
-			}
-		}
-	}
-	for _, key := range ask.Holding {
-		below := d.First != "" && fixtureRanksAbove(input(d.First), input(key), setting)
-		d.Holders = append(d.Holders, record.RankHolder{Issue: key, BelowFirst: below})
-	}
-	return d
+	return cmp.Or(cmp.Compare(level(a), level(b)), cmp.Compare(a.Rank, b.Rank))
 }
 
-func fixtureRanksAbove(a, b Issue, setting record.RankSetting) bool {
-	if setting == record.PriorityFirst && a.Priority != b.Priority {
-		return b.Priority == record.NoPriority || a.Priority != record.NoPriority && a.Priority < b.Priority
+// Work is what the fixtures' Dispatch answers for project: the order that a test gave the daemon at a revision above 0,
+// or else an order at revision 0 of the issues that the daemon records.
+func Work(ctx context.Context, tx pgx.Tx, records record.Store, project string) (issues.ProjectWork, error) {
+	state, err := records.RankState(ctx, tx, project)
+	if err != nil {
+		return issues.ProjectWork{}, err
 	}
-	return a.Rank < b.Rank
-}
-
-func Read(ctx context.Context, pool store.TxPool, ask intake.RankAsk) (*record.RankDecision, error) {
-	return store.ReadOnly(ctx, pool, "read fixture delivery rank", func(ctx context.Context, tx pgx.Tx) (*record.RankDecision, error) {
-		keys := slices.Concat(ask.Returned, ask.Starting, ask.Holding)
-		issues, err := record.NewStore().IssuesByKey(ctx, tx, keys)
-		if err != nil {
-			return nil, err
-		}
-		byKey := make(map[string]Issue, len(issues))
-		for _, i := range issues {
-			byKey[i.Key] = Issue{Rank: i.Rank, Priority: i.AdmissionPriority(), Seq: i.LastDispatchSeq}
-		}
-		for _, key := range keys {
-			if _, ok := byKey[key]; !ok {
-				return nil, fmt.Errorf("fixture has no rank input for %s", key)
-			}
-		}
-		return PriorityDecision(ask, func(key string) Issue { return byKey[key] }), nil
-	})
-}
-
-type RankAdmission interface {
-	TakeRankAsk() (intake.RankAsk, bool)
-	RankDecision() (uint64, *record.RankDecision)
-}
-
-func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
-	t.Helper()
-	for _, handler := range handlers {
-		a, ok := handler.(RankAdmission)
-		if !ok {
-			continue
-		}
-		if err := DrainAdmission(pg.Worker(t.Context(), pg.ClassSupervise), pool, a, handlers...); err != nil {
-			t.Fatal(err)
-		}
+	if stored := state.Decision; stored.Revision() > 0 {
+		return issues.ProjectWork{Project: project, Revision: stored.Revision(), Keys: stored.Keys()}, nil
 	}
+	live, err := records.LiveIssues(ctx, tx, project)
+	if err != nil {
+		return issues.ProjectWork{}, err
+	}
+	listed := make([]Issue, 0, len(live))
+	for _, issue := range live {
+		listed = append(listed, Issue{Key: issue.Key, Rank: issue.Rank, Priority: issue.AdmissionPriority()})
+	}
+	return issues.ProjectWork{Project: project, Keys: Keys(listed)}, nil
 }
 
-func DrainAdmission(ctx context.Context, pool store.TxPool, a RankAdmission, handlers ...intake.Handler) error {
-	return Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
-		return Read(ctx, pool, ask)
+var reads atomic.Uint64
+
+// Order gives handlers the order that Work answers for project, until the daemon has it.
+func Order(ctx context.Context, pool store.TxPool, project string, handlers ...intake.Handler) error {
+	return Answer(ctx, pool, project, func(ctx context.Context) (issues.ProjectWork, error) {
+		return store.ReadOnly(ctx, pool, "order the fixture's issues", func(ctx context.Context, tx pgx.Tx) (issues.ProjectWork, error) {
+			return Work(ctx, tx, record.NewStore(), project)
+		})
 	}, handlers...)
 }
 
-func Answer(ctx context.Context, pool store.TxPool, a RankAdmission, read func(context.Context, intake.RankAsk) (*record.RankDecision, error), handlers ...intake.Handler) error {
-	for {
-		ask, ok := a.TakeRankAsk()
-		if !ok {
+// Answer gives handlers what read answers for project, until the daemon has that order.
+func Answer(ctx context.Context, pool store.TxPool, project string, read func(context.Context) (issues.ProjectWork, error), handlers ...intake.Handler) error {
+	for range 10 {
+		work, err := read(ctx)
+		if err != nil {
+			return fmt.Errorf("read the fixture's order of %s: %w", project, err)
+		}
+		state, err := store.ReadOnly(ctx, pool, "read the daemon's order", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
+			return record.NewStore().RankState(ctx, tx, project)
+		})
+		if err != nil {
+			return err
+		}
+		stored := state.Decision
+		if state.Unread == nil && stored.Keys() != nil && stored.NoNewer == nil && slices.Equal(stored.Keys(), record.StartOrder(work, stored.Keys())) {
 			return nil
 		}
-		decision, err := read(ctx, ask)
-		if err != nil {
-			return fmt.Errorf("read fixture delivery rank: %w", err)
-		}
-		id := fmt.Sprintf("rank-fixture:%s:%p:%d", ask.Project, a, ask.ID)
-		result, err := intake.ApplyFact(ctx, pool, "fixture", id, intake.RankDecisionRead{Ask: ask, Answer: decision}, handlers...)
+		id := fmt.Sprintf("fixture-order:%s:%d", project, reads.Add(1))
+		result, err := intake.ApplyFact(ctx, pool, "fixture", id, intake.OrderRead{Work: work}, handlers...)
 		if err != nil || result.Refusal != nil {
-			return fmt.Errorf("apply fixture delivery rank: %+v, %v", result, err)
+			return fmt.Errorf("apply the fixture's order of %s: %+v, %v", project, result, err)
 		}
-		if got, _ := a.RankDecision(); got != ask.ID {
-			return fmt.Errorf("fixture delivery rank for %+v was discarded", ask)
-		}
+	}
+	return fmt.Errorf("the daemon did not take the fixture's order of %s in 10 reads", project)
+}
+
+// Drain is Order for a test.
+func Drain(t testing.TB, pool store.TxPool, project string, handlers ...intake.Handler) {
+	t.Helper()
+	if err := Order(pg.Worker(t.Context(), pg.ClassSupervise), pool, project, handlers...); err != nil {
+		t.Fatal(err)
 	}
 }

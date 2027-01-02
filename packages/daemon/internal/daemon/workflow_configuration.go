@@ -66,16 +66,6 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	return nil
 }
 
-func (w *workflowRuntime) useRankWake() {
-	w.rankWake = make(chan struct{}, 1)
-	w.admission.UseRankReads(func() {
-		select {
-		case w.rankWake <- struct{}{}:
-		default:
-		}
-	})
-}
-
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{

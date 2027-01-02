@@ -138,18 +138,11 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 	return pending, refused, nil
 }
 
-func (r slotReservations) rankedPrefix(line []record.LineEntry, ranked int) []record.LineEntry {
-	prefix := rankedAdmissionPrefix(line, ranked)
-	if len(r) == 0 || len(prefix) == len(line) {
-		return prefix
-	}
-	kept := slices.Clone(prefix)
-	for _, entry := range line[len(prefix):] {
-		if _, reserved := r[entry.Issue.Key]; reserved {
-			kept = append(kept, entry)
-		}
-	}
-	return kept
+func (r slotReservations) entriesOf(line []record.LineEntry) []record.LineEntry {
+	return slices.DeleteFunc(slices.Clone(line), func(entry record.LineEntry) bool {
+		_, reserved := r[entry.Issue.Key]
+		return !reserved
+	})
 }
 
 func (a *Admission) reserveTreeHold(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SlotPassedReason, error) {

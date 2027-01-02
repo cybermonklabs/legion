@@ -42,7 +42,6 @@ type Admission struct {
 	log               *slog.Logger
 	now               func() time.Time
 	stalledTreeNotice time.Duration
-	rank              rankReads
 	experiments       []config.Experiment
 	taskReader        func(string)
 	taskWaitFacts     sync.Map
@@ -93,12 +92,9 @@ type Admission struct {
 
 type operation struct {
 	*Admission
-	fact              factRun
-	last              *passJudgement
-	pendingRank       intake.Fact
-	rankedStarting    []string
-	rankNeedsTaskRead bool
-	unadopted         []string
+	fact      factRun
+	last      *passJudgement
+	unadopted []string
 }
 
 func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
@@ -331,43 +327,24 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	op := &operation{Admission: a, fact: startFact(fact, a.now())}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	switch read := fact.(type) {
-	case intake.RankOrder:
-		if read.Project != a.project {
-			op.pendingRank = intake.ProjectUpdated{Project: read.Project, Seq: read.Seq, RankRevision: &read.Revision}
-			break
-		}
-		matched, err := op.applyRankOrder(ctx, tx, read)
-		if err != nil || !matched {
+	case intake.RankOrder, intake.OrderRead:
+		ordered, err := op.applyOrder(ctx, tx, read)
+		if err != nil || !ordered {
 			return intake.Result{}, err
 		}
-		op.rankNeedsTaskRead = a.taskAdmission != nil && read.Unread == ""
+		if a.taskAdmission != nil {
+			op.fact.owes = true
+			op.endFact(ctx)
+			return intake.Result{}, nil
+		}
 	case intake.ProjectUpdated:
-		op.pendingRank = fact
 		if read.AsksReread && read.Project == a.project {
 			op.fact.owes = true
 			a.askReread()
 		}
-	case intake.RankDecisionRead:
-		if err := store.LockAdmission(ctx, tx); err != nil {
-			return intake.Result{}, err
-		}
-		matched, err := op.applyRankRead(ctx, tx, read)
-		if err != nil || !matched {
-			return intake.Result{}, err
-		}
-	default:
-		op.pendingRank = fact
-	}
-	if op.rankNeedsTaskRead {
-		op.fact.owes = true
-		op.endFact(ctx)
-		return intake.Result{}, nil
 	}
 	refusal, err := op.applyFact(ctx, tx, fact)
 	if err != nil {
-		return intake.Result{}, err
-	}
-	if err := op.observePendingRank(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
 	block := op.last != nil
@@ -412,9 +389,6 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, tick, block bool) er
 		if err := a.logTickSlots(ctx, tx, final); err != nil {
 			return err
 		}
-	}
-	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && (!judged.judgedFacts.RankCurrent || judged.judgedFacts.RankRefresh) {
-		a.askRank(ctx, rankAskOf(a.project, judged))
 	}
 	return nil
 }
@@ -691,7 +665,7 @@ func (a *Admission) passCatchUpReleases(ctx context.Context) {
 func passFact(fact intake.Fact) bool {
 	switch fact.(type) {
 	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted,
-		intake.ProjectUpdated, intake.RankOrder, intake.RankDecisionRead, intake.RankExpired:
+		intake.ProjectUpdated, intake.RankOrder, intake.OrderRead:
 		return true
 	}
 	return false
@@ -881,15 +855,11 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	op.fact = factRun{name: name, repairs: true, began: a.now()}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
-	var rankInputs []rankInput
 	if boot {
-		rankInputs = []rankInput{bootRankInput}
-	} else {
-		for _, s := range summaries {
-			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, s.RankRevision, s.Status, s.Blockers))
+		if err := op.markBoot(ctx, tx); err != nil {
+			return nil, err
 		}
-	}
-	if err := op.observeRank(ctx, tx, rankInputs...); err != nil {
+	} else if err := store.LockAdmission(ctx, tx); err != nil {
 		return nil, err
 	}
 	summaries = storetext.Strings(summaries)
@@ -1165,13 +1135,13 @@ func listingMovesTodoChild(stored record.Issue, summary intake.DispatchIssue) bo
 	return stored.StrandedTodo() && stored.TodoMoveSeq == 0 || summary.HandedOver && !(stored.Status == "todo" && stored.HandedOver)
 }
 
-func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, listings map[string]heldSummary) ([]rankInput, map[string]error, error) {
+func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, listings map[string]heldSummary) (map[string]error, error) {
 	if len(listings) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	read, err := a.readPass(ctx, tx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	live := record.LiveRoots(read.issues, read.facts)
 	summaries := make([]intake.DispatchIssue, 0, len(listings))
@@ -1179,30 +1149,23 @@ func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, li
 		summaries = append(summaries, listing.summary)
 	}
 	slices.SortFunc(summaries, func(left, right intake.DispatchIssue) int { return cmp.Compare(left.Key, right.Key) })
-	inputs := make([]rankInput, 0, len(summaries))
 	failed := map[string]error{}
 	for _, summary := range parentsFirst(summaries) {
-		var outcome summaryOutcome
 		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
 			ctx, settle := intake.OpenSettlers(ctx, a)
-			var err error
-			if outcome, err = a.applySummary(ctx, tx, summary, live, false); err != nil {
+			if _, err := a.applySummary(ctx, tx, summary, live, false); err != nil {
 				return err
 			}
 			return settle(ctx, tx)
 		}); err != nil {
 			var changed *treelock.IssueChangedError
 			if ctx.Err() != nil || errors.As(err, &changed) {
-				return nil, nil, err
+				return nil, err
 			}
 			failed[summary.Key] = err
-			continue
-		}
-		if outcome != summaryAwaitingReopen {
-			inputs = append(inputs, issueRankInput(summary.Key, summary.Seq, summary.RankRevision, summary.Status, summary.Blockers))
 		}
 	}
-	return inputs, failed, nil
+	return failed, nil
 }
 
 func summaryLevel(stored record.Issue, summary intake.DispatchIssue) bool {
@@ -2472,7 +2435,7 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 	a.mu.Lock()
 	listings := maps.Clone(a.retainedListings)
 	a.mu.Unlock()
-	inputs, failed, err := a.reconcileRetainedListings(ctx, tx, listings)
+	failed, err := a.reconcileRetainedListings(ctx, tx, listings)
 	if err != nil {
 		return err
 	}
@@ -2486,9 +2449,6 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 		a.keepUnadopted(ctx, nil)
 	}
 	if len(listings) != 0 {
-		if err := op.observeRank(ctx, tx, inputs...); err != nil {
-			return err
-		}
 		afterCommitBeforeNextFact(ctx, func() { a.clearRetainedListings(listings, failed) })
 	}
 	return settle(ctx, tx)
@@ -2526,15 +2486,6 @@ func (a *Admission) RetainedWork(ctx context.Context, tx pgx.Tx) (RetainedAdmiss
 			queuedRoot && issue.Parent != nil || a.unslotted(issue, live, facts.ChildWaits)
 	}
 	return RetainedAdmissionWork{Settle: settle}, nil
-}
-
-func (a *operation) observePendingRank(ctx context.Context, tx pgx.Tx) error {
-	if a.pendingRank == nil {
-		return nil
-	}
-	fact := a.pendingRank
-	a.pendingRank = nil
-	return a.observeRankFact(ctx, tx, fact)
 }
 
 func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
@@ -2614,9 +2565,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, nil, err
 	}
 	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]int64)
-	if err := a.observePendingRank(ctx, tx); err != nil {
-		return 0, nil, err
-	}
 	if err := a.keepVisibleBlockers(ctx, tx); err != nil {
 		return 0, nil, err
 	}
@@ -2701,15 +2649,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, judgement, gate); err != nil {
 		return 0, released, err
 	}
-	if !facts.RankCurrent {
-		if err := a.needRank(ctx, tx, judgement); err != nil {
-			return 0, released, err
-		}
-		if !facts.RankFallback {
-			line = pending.rankedPrefix(line, facts.RankRanked)
-		}
-	} else if facts.RankRefresh {
-		a.askRank(ctx, rankAskOf(a.project, judgement))
+	if !facts.RankCurrent && !facts.RankFallback {
+		line = pending.entriesOf(line)
 	}
 	if a.cap <= 0 {
 		return 0, released, nil
@@ -2724,7 +2665,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}()
 	waits := a.readWaits()
 	if !facts.RankCurrent && !facts.RankFallback {
-		waits.stop(judgement.line[len(rankedAdmissionPrefix(judgement.line, facts.RankRanked)):])
+		waits.stop(judgement.line)
 	}
 	for {
 		stopped := false
@@ -3082,14 +3023,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			return admitted, released, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
-		if !facts.RankCurrent {
-			if err := a.needRank(ctx, tx, judgement); err != nil {
-				return admitted, released, err
-			}
-			if !facts.RankFallback {
-				line = pending.rankedPrefix(line, facts.RankRanked)
-				waits.stop(judgement.line[len(rankedAdmissionPrefix(judgement.line, facts.RankRanked)):])
-			}
+		if !facts.RankCurrent && !facts.RankFallback {
+			line = pending.entriesOf(line)
+			waits.stop(judgement.line)
 		}
 	}
 	a.logWaits(ctx, waits)
@@ -3140,16 +3076,6 @@ func (a *Admission) openQueuedRoot(ctx context.Context, tx pgx.Tx, root record.I
 		}
 		return a.drawExperiments(ctx, tx, root.Tree, config.ExperimentTree, time.Time{})
 	})
-}
-
-func rankedAdmissionPrefix(line []record.LineEntry, ranked int) []record.LineEntry {
-	prefix := line[:ranked]
-	if slices.ContainsFunc(line[ranked:], func(entry record.LineEntry) bool { return entry.ReadyTaskWork }) {
-		if at := slices.IndexFunc(prefix, func(entry record.LineEntry) bool { return entry.Part == record.PartStarting }); at >= 0 {
-			prefix = prefix[:at]
-		}
-	}
-	return prefix
 }
 
 func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {

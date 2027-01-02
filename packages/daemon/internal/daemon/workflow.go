@@ -98,7 +98,6 @@ type workflowRuntime struct {
 	acts                                                    paneActs
 	conn                                                    atomic.Pointer[nats.Conn]
 	consumers                                               *intake.Consumers
-	setRankProjects                                         func(context.Context, []string) error
 	outbox                                                  *outbox
 	outboxWake                                              atomic.Pointer[outbox]
 	overSupervisor                                          atomic.Pointer[supervisor]
@@ -347,7 +346,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.retainedRelist = newRetainedRelist()
 	w.admission.UseRetainedListingDrop(w.retainedRelist.dropped)
-	w.useRankWake()
+	w.rankWake = make(chan struct{}, 1)
 	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}, noticeEvents{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
@@ -435,7 +434,7 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 		return err
 	}
 	w.oweListedWrites(leftOut)
-	if err := w.readRankOrder(ctx); err != nil {
+	if err := w.readRankOrder(ctx, 0); err != nil {
 		return err
 	}
 	if len(refused) != 0 {
@@ -443,42 +442,6 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 			"issues", refused)
 	}
 	return nil
-}
-
-const (
-	owedPassOrderLimit = 4 * time.Second
-	listingOrderLimit  = time.Second
-)
-
-func (w *workflowRuntime) readOrderForPass(ctx context.Context, limit time.Duration) {
-	limit = cmp.Or(w.orderReadLimit, limit)
-	read, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	if err := w.readRankOrder(read); err != nil && ctx.Err() == nil {
-		w.log.Warn("could not read Dispatch's committed order before an admission pass, so the pass goes by the order the daemon has", "limit", limit, "error", err)
-	}
-}
-
-func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
-	reader, ok := w.dispatch.(dispatch.RankOrderClient)
-	if !ok {
-		return nil
-	}
-	order, err := reader.RankOrder(ctx, w.dispatchProject)
-	fact := intake.RankOrder{Project: order.Project, Revision: order.Revision, Keys: order.Keys}
-	var unread *dispatch.RankOrderUnread
-	switch {
-	case dispatch.NoRouteAtV2(err):
-		return nil
-	case errors.As(err, &unread):
-		fact = intake.RankOrder{Project: unread.Project, Revision: unread.Revision, Unread: unread.Error()}
-	case err != nil:
-		return fmt.Errorf("read Dispatch's committed order of %s: %w", w.dispatchProject, err)
-	}
-	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := w.admission.Apply(ctx, tx, fact)
-		return err
-	})
 }
 
 func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {

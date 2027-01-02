@@ -40,14 +40,13 @@ type DispatchReport struct {
 func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
 
 type DispatchIssue struct {
-	Key          string
-	CreatedAt    time.Time
-	Seq          int64
-	RankRevision *int64
-	Type         string
-	Status       string
-	Title        string
-	Parent       string
+	Key       string
+	CreatedAt time.Time
+	Seq       int64
+	Type      string
+	Status    string
+	Title     string
+	Parent    string
 	// ParentKnown says Parent is Dispatch's own answer: a parent key, or a null on the event whose changed
 	// list names the parent. Dispatch writes a parent in a project the reader cannot see as null, so a null on
 	// any other event, or a payload without the parent key, says nothing about where the issue is.
@@ -259,7 +258,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 		parent = *issue.Parent
 	}
 	links, linksKnown := DetailLinks(issue)
-	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
+	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
 		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true, CancelledCloseSeq: issue.CancelledCloseSeq}
@@ -291,7 +290,7 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	if issue.Parent != nil {
 		parent = *issue.Parent
 	}
-	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
+	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread, CancelledCloseSeq: issue.CancelledCloseSeq,
 		Listed: true}
@@ -749,7 +748,6 @@ type IssueStatus struct {
 	Blockers          []string
 	Seq               int64
 	CancelledCloseSeq int64
-	RankRevision      *int64
 	ClaimedBy         string
 	ClaimKnown        bool
 

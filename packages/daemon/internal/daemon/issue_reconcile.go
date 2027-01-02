@@ -195,8 +195,8 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 	return dispatch.IssueSummary{Key: issue.Key, CreatedAt: issue.CreatedAt, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
 		HandedOver: issue.HandedOver, Priority: issue.Priority, Resolved: issue.Resolved, Labels: issue.Labels,
 		PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq, CancelledCloseSeq: issue.CancelledCloseSeq,
-		RankRevision: issue.RankRevision, ResolvedRepo: issue.ResolvedRepo,
-		BlockedBy: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo,
+		BlockedBy:    issue.BlockedBy, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread}
 }
 
 func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {

@@ -25,7 +25,6 @@ type issueSummaryResponse struct {
 	Labels            []string          `json:"labels"`
 	LastSeq           int64             `json:"last_seq"`
 	CancelledCloseSeq int64             `json:"cancelled_close_seq"`
-	RankRevision      *int64            `json:"rank_revision"`
 	CreatedAt         IssueCreationTime `json:"created_at"`
 	ResolvedRepo      *string           `json:"resolved_repo"`
 	Needs             []string          `json:"needs"`
@@ -49,7 +48,6 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		PrimaryArtifactID: r.PrimaryArtifactID,
 		LastSeq:           r.LastSeq,
 		CancelledCloseSeq: r.CancelledCloseSeq,
-		RankRevision:      r.RankRevision,
 		ResolvedRepo:      deref(r.ResolvedRepo),
 		BlockedBy:         neededIssues(r.Needs, r.BlockedBy),
 		ClaimedBy:         r.Claim.holder(),
@@ -73,7 +71,6 @@ type issueResponse struct {
 	VerificationArtifactID string            `json:"verification_artifact_id"`
 	LastSeq                int64             `json:"last_seq"`
 	CancelledCloseSeq      int64             `json:"cancelled_close_seq"`
-	RankRevision           *int64            `json:"rank_revision"`
 	ResolvedRepo           *string           `json:"resolved_repo"`
 	Needs                  []string          `json:"needs"`
 	BlockedBy              []string          `json:"blocked_by"`
@@ -98,7 +95,6 @@ func (r issueResponse) issue() Issue {
 		VerificationArtifactID: r.VerificationArtifactID,
 		LastSeq:                r.LastSeq,
 		CancelledCloseSeq:      r.CancelledCloseSeq,
-		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
 		BlockedBy:              neededIssues(r.Needs, r.BlockedBy),
 		Claim:                  r.Claim.claim(),

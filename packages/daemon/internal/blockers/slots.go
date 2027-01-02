@@ -80,7 +80,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 		}
 	}
 	var decision *record.RankDecision
-	if in.Facts.RankCurrent && !in.Facts.RankRefresh {
+	if in.Facts.RankCurrent {
 		decision = shownDecision(in, waiters)
 	}
 	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, decision), byHolder

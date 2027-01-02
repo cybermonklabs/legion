@@ -23,9 +23,9 @@ const PositionInvalid = "POSITION_INVALID"
 
 const pageTokenExpired = "PAGE_TOKEN_EXPIRED"
 
-func wholeList[T any](ctx context.Context, c *HTTPClient, path string, id func(T) string) ([]T, error) {
+func wholeList[T any](ctx context.Context, c *HTTPClient, client *http.Client, path string, id func(T) string) ([]T, error) {
 	for range listWalks {
-		rows, joined, err := walkList(ctx, c, path, id)
+		rows, joined, err := walkList(ctx, c, client, path, id)
 		if err != nil || joined {
 			return rows, err
 		}
@@ -34,11 +34,12 @@ func wholeList[T any](ctx context.Context, c *HTTPClient, path string, id func(T
 		fmt.Errorf("read the Dispatch list %s: it changed between two of its pages in each of %d reads", path, listWalks))
 }
 
-func walkList[T any](ctx context.Context, c *HTTPClient, path string, id func(T) string) (rows []T, joined bool, err error) {
+func walkList[T any](ctx context.Context, c *HTTPClient, client *http.Client, path string, id func(T) string) (rows []T, joined bool, err error) {
 	for {
 		offset := max(len(rows)-1, 0)
 		var page dispatchwire.Page[T]
-		if err := c.request(ctx, http.MethodGet, fmt.Sprintf("%s?limit=%d&offset=%d", path, listPageLimit, offset), nil, &page); err != nil {
+		pagePath := fmt.Sprintf("%s?limit=%d&offset=%d", path, listPageLimit, offset)
+		if _, err := c.exchange(ctx, client, http.MethodGet, pagePath, "", nil, &page); err != nil {
 			return nil, false, err
 		}
 		if page.Items == nil {

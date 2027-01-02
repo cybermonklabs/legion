@@ -127,32 +127,23 @@ func AdmissionOf(issues []record.Issue, slots []record.Slot, rows map[string]Row
 }
 
 func admissionRank(facts record.LineFacts, waiting []string) record.AdmissionRank {
-	rank := record.AdmissionRank{Order: []string{}, Unread: facts.RankState.Unread}
-	decision := facts.RankState.Decision
-	if decision != nil {
-		rank.Setting = decision.Setting
-		if decision.Committed != nil && facts.RankCurrent {
-			rank.Revision, rank.Order = decision.Committed.Revision, waiting
-			return rank
-		}
-		if !decision.ReadAt.IsZero() {
-			rank.ReadAt = &decision.ReadAt
-		}
-		rank.NoOrder = decision.NoOrder
-		for _, band := range decision.Bands {
-			rank.Order = append(rank.Order, band.Returned...)
-			rank.Order = append(rank.Order, band.Starting...)
-		}
-	}
-	if !facts.RankCurrent && rank.Unread == nil {
-		var since time.Time
+	decision, unread := facts.RankState.Decision, facts.RankState.Unread
+	if !facts.RankCurrent {
+		rank := record.AdmissionRank{Order: []string{}, Unread: unread}
 		if decision != nil {
-			since = decision.ReadAt
-			if decision.Expired(facts.Now) {
-				since = decision.Deadline()
-			}
+			rank.Setting = decision.Setting
 		}
-		rank.Unread = &record.RankUnread{Reason: facts.RankReason, Since: since}
+		if unread == nil {
+			rank.Unread = &record.RankUnread{Reason: facts.RankReason}
+		}
+		return rank
+	}
+	rank := record.AdmissionRank{Setting: decision.Setting, Order: waiting, NoOrder: decision.NoOrder, Unread: decision.NoNewer}
+	if decision.Committed != nil {
+		rank.Revision = decision.Committed.Revision
+	}
+	if !decision.ReadAt.IsZero() {
+		rank.ReadAt = &decision.ReadAt
 	}
 	return rank
 }

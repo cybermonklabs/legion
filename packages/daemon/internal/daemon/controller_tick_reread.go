@@ -218,6 +218,6 @@ func (w *workflowRuntime) observedIssue(key string, issue dispatch.Issue) (intak
 		return intake.IssueStatus{}, false
 	}
 	return intake.IssueStatus{Key: key, Project: issue.Project, Status: issue.Status, Blockers: issue.BlockedBy,
-		Seq: issue.LastSeq, RankRevision: issue.RankRevision, ClaimedBy: issue.Claim.Holder(), ClaimKnown: !issue.ClaimUnread, Parent: parent,
+		Seq: issue.LastSeq, ClaimedBy: issue.Claim.Holder(), ClaimKnown: !issue.ClaimUnread, Parent: parent,
 		Labels: issue.Labels, Rank: issue.Rank, CancelledCloseSeq: issue.CancelledCloseSeq}, true
 }

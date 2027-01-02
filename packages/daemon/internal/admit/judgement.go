@@ -100,11 +100,8 @@ func (a *operation) taskAdmissionLine(ctx context.Context) func(record.Issue) bo
 		if issue.Phase != phase.Admitted {
 			return false
 		}
-		if read, known := knownTaskAdmission(ctx, issue); known {
-			return read.err == nil && read.facts.Eligible
-		}
-		// A rank answer orders the issue. Promotion still owes a current eligibility read.
-		return slices.Contains(a.rankedStarting, issue.Key)
+		read, known := knownTaskAdmission(ctx, issue)
+		return known && read.err == nil && read.facts.Eligible
 	}
 }
 

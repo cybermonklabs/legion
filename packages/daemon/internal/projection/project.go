@@ -349,17 +349,13 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 	}
 	projected.Admission = api.AdmissionOf(judged.Block)
 	facts, line, trees := judged.Facts, judged.Line, judged.Live
-	type bandPart struct {
-		band string
-		part record.LinePart
-	}
-	parts := make(map[bandPart]int)
-	returnsAhead := make(map[string]int)
+	parts := make(map[record.LinePart]int)
+	returnsAhead := 0
 	for _, entry := range line {
-		if entry.Band != "" {
-			parts[bandPart{entry.Band, entry.Part}]++
-			if entry.Part == record.PartReturned && parts[bandPart{entry.Band, record.PartStarting}] == 0 {
-				returnsAhead[entry.Band]++
+		if entry.PartPlace > 0 {
+			parts[entry.Part]++
+			if entry.Part == record.PartReturned && parts[record.PartStarting] == 0 {
+				returnsAhead++
 			}
 		}
 	}
@@ -370,7 +366,6 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 			continue
 		}
 		holds := entry.Holds
-		standsIn := bandPart{entry.Band, entry.Part}
 		view.WaitingLine = &api.WaitingLineView{
 			Place: i + 1, Length: len(line),
 			Part: entry.Part.String(), Kind: entry.Kind.String(),
@@ -378,12 +373,8 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 			HoldsSlot: &holds,
 			WaitingOn: entry.WaitingOn,
 		}
-		if entry.Band != "" {
-			view.WaitingLine.PartLength = parts[standsIn]
-			if judged.Block.Rank.Setting == record.PriorityFirst {
-				placed := api.PriorityView(entry.Priority)
-				view.WaitingLine.Priority = &placed
-			}
+		if entry.PartPlace > 0 {
+			view.WaitingLine.PartLength = parts[entry.Part]
 		}
 		if entry.Part == record.PartStarting {
 			view.WaitingLine.OwnRank, view.WaitingLine.RootKey = entry.Issue.Rank, entry.Issue.Tree
@@ -396,12 +387,10 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 		switch {
 		case facts.RankFallback:
 			view.WaitingLine.Reason = fallbackLineReason(entry)
-		case entry.Band == "" && facts.RankRanked > 0:
-			view.WaitingLine.Reason = unrankedLineReason(facts.RankRanked)
-		case entry.ReadyTaskWork && entry.Band != "":
+		case entry.ReadyTaskWork && entry.PartPlace > 0:
 			view.WaitingLine.Reason = readyTaskLineReason(view.WaitingLine.Place, view.WaitingLine.Length)
 		default:
-			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, returnsAhead[entry.Band])
+			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, returnsAhead)
 		}
 		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
 		projected.Issues[key] = view

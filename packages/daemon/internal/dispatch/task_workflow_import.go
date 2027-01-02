@@ -19,7 +19,7 @@ type TaskImportStepReader interface {
 }
 
 func (c *HTTPClient) ReadTaskImportSteps(ctx context.Context, issue string) ([]report.StepRecord, error) {
-	return wholeList(ctx, c, workflowIssuePath(issue)+"/steps", func(step report.StepRecord) string { return step.ID })
+	return wholeList(ctx, c, c.httpClient, workflowIssuePath(issue)+"/steps", func(step report.StepRecord) string { return step.ID })
 }
 
 type TaskWorkflowImport struct {
