@@ -380,6 +380,120 @@ func TestStarts(t *testing.T) {
 	h.expect("a file that only the children read", "m TestStarts")
 }
 
+// TestANameThatIsTooLongHolds has a test that looks for a file by a name longer than a directory can hold. The system says so each time, and
+// the test holds.
+func TestANameThatIsTooLongHolds(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestLong(t *testing.T) {
+	if _, err := os.Stat(strings.Repeat("x", 300)); !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Fatal(err)
+	}
+}
+`,
+	})
+	h.expect("nothing was there", "program m", "m TestLong")
+	h.expect("no edit")
+}
+
+// madeIn is a module whose test makes a directory of a random name below a base, writes a file into it, reads that and removes it all, as a
+// temporary directory of its own.
+func madeIn(base string) map[string]string {
+	return map[string]string{
+		"go.mod":          "module example.com/m\n\ngo 1.26\n",
+		".cache/made/one": "one",
+		"m_test.go": strings.ReplaceAll(`package m
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestMade(t *testing.T) {
+	base, err := filepath.Abs("BASE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(base, "lg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "in"), []byte("in"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(filepath.Join(dir, "in")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+`, "BASE", base),
+	}
+}
+
+// TestADirectoryThatAProcessMadeAndRemovedHolds has a test that makes a directory of a random name below the project and removes it again.
+// Nothing was there when it first looked, so the test holds.
+func TestADirectoryThatAProcessMadeAndRemovedHolds(t *testing.T) {
+	h := newHost(t, madeIn(".cache/made"))
+	h.expect("nothing was there", "program m", "m TestMade")
+	h.expect("no edit")
+}
+
+// TestADirectoryThatAProcessMadeAndRemovedInTmpHolds is the same below /tmp.
+func TestADirectoryThatAProcessMadeAndRemovedInTmpHolds(t *testing.T) {
+	h := newHost(t, madeIn("/tmp"))
+	h.expect("nothing was there", "program m", "m TestMade")
+	h.expect("no edit")
+}
+
+// TestAFileThatAProcessRemovedAndLookedForAgainRuns has a test that reads a file, removes it and looks for it again. What it got first was the
+// file, so once that is gone it runs again. There it finds nothing at its first look, and then it holds.
+func TestAFileThatAProcessRemovedAndLookedForAgainRuns(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod":         "module example.com/m\n\ngo 1.26\n",
+		"testdata/again": "again",
+		"m_test.go": `package m
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestAgain(t *testing.T) {
+	name, err := filepath.Abs("testdata/again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(name); err != nil {
+		return
+	}
+	if err := os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(name); err == nil {
+		t.Fatal("it is still there")
+	}
+}
+`,
+	})
+	h.expect("nothing was there", "program m", "m TestAgain")
+	h.expect("the file that it read is gone", "m TestAgain")
+	h.expect("no edit")
+}
+
 func TestAProgramThatEndsBeforeItsFirstTest(t *testing.T) {
 	h := newHost(t, project)
 	h.run()
