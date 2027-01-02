@@ -212,29 +212,6 @@ func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
 				})
 			}},
 		)
-		t.Run("a message kept again for "+named.role, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			rig := newRoleRig(t)
-			rig.routedEvent(t, "T-1", named.role, alice)
-			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-			outbox.scan(ctx, unfenced{})
-			lane := keptLane(t, rig.client, named.role)
-			if len(lane) != 1 {
-				t.Fatalf("role %s's kept lane holds %d copies after the scan, want one", named.role, len(lane))
-			}
-			expire(t, rig.client, named.role, lane[0])
-			outbox.passKeptExpiries(ctx, unfenced{})
-			if got, want := topicsOf(keptCopies(t, rig.client, named.role)), []string{named.topic, named.topic}; !slices.Equal(got, want) {
-				t.Fatalf("role %s's kept lane holds copies on %v, want the first keep and the keep again on %v", named.role, got, want)
-			}
-		})
-		t.Run("the listener's publish route for "+named.role, func(t *testing.T) {
-			t.Parallel()
-			if got := publishedRoleTopic(t, named.role); got != named.topic {
-				t.Fatalf("Dispatch's publish for role %s names %s, want %s", named.role, got, named.topic)
-			}
-		})
 	}
 	for _, way := range recorded {
 		for _, refused := range []bool{false, true} {

@@ -286,8 +286,7 @@ func routedIn(ctx context.Context, database *store.Store, eventID int64, role st
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, routed, err := routedEventToRole(ctx, tx, eventID, role)
-	return routed, err
+	return routedEventToRole(ctx, tx, eventID, role)
 }
 
 type storedCopyRig struct {
@@ -400,7 +399,7 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 						mentions <- intent.DedupeID
 						return model.IntentOutcome{Settled: true}, nil
 					}
-					sendChains(testwait.Context(t), Deps{Intents: relay, RoleSender: sender}, unfenced{}, uuid.Nil, publishOnly{}, chains, func([]string) {})
+					sendChains(testwait.Context(t), Deps{Intents: relay, RoleSender: sender}, unfenced{}, uuid.Nil, &recordingPublisher{}, chains, func([]string) {})
 					close(mentions)
 					var got []string
 					for _, request := range sender.requests() {

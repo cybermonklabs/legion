@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/sessiontiming"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (

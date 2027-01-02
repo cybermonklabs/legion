@@ -52,14 +52,6 @@ func keptCopies(t *testing.T, client *envoybustest.Client, role string) []contra
 	}
 }
 
-// keptPublish is one stored publish a test publisher took, with the subject and the Nats-Msg-Id it
-// was made under.
-type keptPublish struct {
-	subject string
-	msgID   string
-	item    contracts.Envelope
-}
-
 // roleClaimStub is a role-claim store and session reader with one claim and no session at all,
 // for a test that resolves a role without a NATS server: holder is the session the claim names,
 // empty for a role no session claims. Every session read answers "no record", which this build

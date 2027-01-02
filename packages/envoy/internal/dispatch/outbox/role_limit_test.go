@@ -146,7 +146,7 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newTriedRig(t, row.service)
+			rig := newTriedRig(t)
 			ends := func(what string, asked func() int) (first time.Time) {
 				t.Helper()
 				rig.age(t, 2*time.Hour)

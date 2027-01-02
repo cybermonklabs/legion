@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -36,7 +37,7 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 		item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
 		forwarded = append(forwarded, item)
 		stored := rig.client.WindowUntil(nil).PublishStoredAsync(contracts.LegacyAgentSubject(holder), item, item.DedupeKey, nil)
-		if err := awaitAnswer(t.Context(), stored); err != nil {
+		if err := testwait.Receive(t, "the role's forward to be stored", stored); err != nil {
 			t.Errorf("store the role's forward: %v", err)
 			return rolesend.Answer{Outcome: rolesend.Unavailable}
 		}
@@ -55,7 +56,7 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 	if state, err := decideIntentCopy(t.Context(), deps, send); err != nil || state != unsent {
 		t.Fatalf("decide the copy after the Retry reached the holder but its answer was lost: %v (%v), want a send carrying its key", state, err)
 	}
-	if err := awaitAnswer(t.Context(), send.dest.forward.send(t.Context(), deps, item)); err != nil {
+	if err := testwait.Receive(t, "the role service's answer", send.dest.forward.send(t.Context(), deps, item)); err != nil {
 		t.Fatalf("send the event's copy through the role service: %v", err)
 	}
 	want := "envoy.role.forward.publish." + retryKey
