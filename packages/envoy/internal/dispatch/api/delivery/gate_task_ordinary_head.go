@@ -37,9 +37,10 @@ import (
 // names the repository in waits, and the caller's mark then waits for the next write of that base
 // (check_states_base_waits), for a change of the base branch of an open pull request of the issue,
 // or for a push to another branch that such a pull request is on, with an hourly backstop. While
-// such a wait of the issue holds, the return makes no read for that repository's pull requests on
-// the default branch, and names the repository in waits again, so that the caller stores one more
-// mark that waits with it from this settle, as main's backoff starts again at each settle.
+// such a wait of the issue holds, the return makes no read of GitHub for that repository's pull
+// requests on the default branch. For one whose head no carry names, it names the repository in
+// waits again, so that the mark the caller leaves from this settle waits with it, as main's backoff
+// starts again at each settle with a due mark.
 //
 // A pull request on another base, whose base_ref is not the default branch, uses that base's own
 // classification: Dispatch records no tip for that branch, so the read is against GitHub's head of
@@ -57,18 +58,19 @@ import (
 // from. retry is true when a stored row moved between the reads and the lock, and the caller then
 // leaves a retry mark. waits holds each repository whose head of the default branch GitHub
 // answered other than the recorded base, and each whose wait holds the return's read back
-// (waiting), with the branch and the base that were read, and the issue's count of moves
-// (check_states_issue_moves) read with the pull requests, before any read of GitHub.
+// (waiting), with the branch, the base and the version of its row (xmin) that were read, and the
+// issue's count of moves (check_states_issue_moves) read with the pull requests, before any read
+// of GitHub.
 func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (retry bool, waits []checkStateBaseWait, err error) {
 	ctx = g.S.Deps.WorkflowContext(ctx)
 	type candidate struct {
-		repo, window, head, base, branch string
-		number                           int
-		waiting                          bool
-		moves                            int64
+		repo, window, head, base, branch, version string
+		number                                    int
+		waiting                                   bool
+		moves                                     int64
 	}
 	rows, err := g.S.Deps.Store.Pool.Query(ctx, `
-		select h.repo, b.repo, h.head_sha, case when b.default_branch = h.base_ref then b.base_sha else '' end, h.base_ref, h.number,
+		select h.repo, b.repo, h.head_sha, case when b.default_branch = h.base_ref then b.base_sha else '' end, h.base_ref, b.xmin::text, h.number,
 		       b.default_branch = h.base_ref and exists (select from check_states_base_waits w join check_states_owed o on o.id = w.mark
 		               where w.repo = b.repo and o.issue_key = h.issue_key and w.held_until > now()),
 		       coalesce((select m.moves from check_states_issue_moves m where m.issue_key = h.issue_key), 0)
@@ -81,7 +83,7 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		err := row.Scan(&c.repo, &c.window, &c.head, &c.base, &c.branch, &c.number, &c.waiting, &c.moves)
+		err := row.Scan(&c.repo, &c.window, &c.head, &c.base, &c.branch, &c.version, &c.number, &c.waiting, &c.moves)
 		return c, err
 	})
 	if err != nil || len(candidates) == 0 {
@@ -100,16 +102,12 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 		if producer == nil {
 			continue
 		}
-		if c.waiting {
-			waits = addBaseWait(waits, checkStateBaseWait{repo: c.window, branch: c.branch, base: c.base, moves: c.moves, waiting: true})
-			continue
-		}
-		ordinary, unknown, err := g.ordinaryTaskHead(ctx, issue, c.repo, c.base, c.branch, producer.Report.Commit, c.head)
+		ordinary, unknown, err := g.ordinaryTaskHead(ctx, issue, c.repo, c.base, c.branch, producer.Report.Commit, c.head, c.waiting)
 		if err != nil {
 			return retry, waits, err
 		}
 		if unknown {
-			waits = addBaseWait(waits, checkStateBaseWait{repo: c.window, branch: c.branch, base: c.base, moves: c.moves})
+			waits = addBaseWait(waits, checkStateBaseWait{repo: c.window, branch: c.branch, base: c.base, version: c.version, moves: c.moves, waiting: c.waiting})
 		}
 		if !ordinary {
 			continue
@@ -124,9 +122,9 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 }
 
 type checkStateBaseWait struct {
-	repo, branch, base string
-	moves              int64
-	waiting            bool
+	repo, branch, base, version string
+	moves                       int64
+	waiting                     bool
 }
 
 func addBaseWait(waits []checkStateBaseWait, wait checkStateBaseWait) []checkStateBaseWait {
@@ -155,12 +153,15 @@ func uncarriedTaskProducer(w *workflowstore.TaskWorkflow, repo string, number in
 // names it, and the conflict worker answers that from does not carry to it across merges of the
 // base. base is the recorded base when branch is the default branch, and "" when branch is another
 // base, which then is GitHub's head of branch. unknown is true when GitHub's head of the default
-// branch is not the recorded base.
-func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, branch, from, head string) (ordinary, unknown bool, err error) {
+// branch is not the recorded base, and when waiting holds the read of that head back.
+func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, branch, from, head string, waiting bool) (ordinary, unknown bool, err error) {
 	var carried bool
 	if err := g.S.Deps.Store.Pool.QueryRow(ctx, `select exists (select from workflow_task_carried_heads
 		where issue_key = $1 and head_sha = $2)`, issue, head).Scan(&carried); err != nil || carried {
 		return false, false, err
+	}
+	if waiting {
+		return false, true, nil
 	}
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {

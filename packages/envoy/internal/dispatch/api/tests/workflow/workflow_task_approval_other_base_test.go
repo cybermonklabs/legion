@@ -109,7 +109,7 @@ func TestAReturnOnAnotherBaseComparesItsBaseBranchUnderTheIssueLock(t *testing.T
 			if producer == nil || producer.ID != r.join || producer.Report == nil || producer.Report.ID != r.receipt {
 				t.Fatalf("the producer read before the lock is %+v; want join's attempt %s with receipt %s", producer, r.join, r.receipt)
 			}
-			ordinary, unknown, err := delivery.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, "", "release", producer.Report.Commit, moved)
+			ordinary, unknown, err := delivery.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, "", "release", producer.Report.Commit, moved, false)
 			if err != nil || !ordinary || unknown {
 				t.Fatalf("the reads before the lock answered ordinary=%t unknown=%t, %v; want an ordinary head", ordinary, unknown, err)
 			}

@@ -5,26 +5,29 @@
 --
 -- check_states_base_waits holds one row for each repository that such a mark waits on. While a row
 -- of the issue for a repository has held_until ahead, no settle of the issue reads that
--- repository's branch head; held_until is an hour after the read that stored the first wait
+-- repository's branch head; held_until is an hour after the last read of that head that held
 -- (CheckStatesSchedule.HeldBackstop). chain is the times at which the backoff would have read
 -- again, up to the first one at or after the mark's earliest held_until; the mark is due at the
 -- last of them, a backstop for a base move whose event was lost.
 --
--- Main's backoff starts again at each settle of the issue. So a settle that passes over a waiting
--- repository, for an owe or for another mark that comes due, stores one more mark that waits on it
--- with the same held_until, and its chain starts at that settle with the settle's failures; a wake
--- then makes the issue due at the first time at which any of main's retries would have read. It
--- stores none when its due mark with the most failures is a time of the chain of a mark that
--- already waits on that repository, with the failures counted there: that is a retry or recheck
--- mark left beside the wait, one chain on main. If no row of the issue for that repository is left
--- when the settle stores its mark, its held_until is the settle's time.
+-- Main's backoff starts again at each settle of the issue with a due mark, and main leaves one mark
+-- for each such settle. So does the settler: a settle that holds the return, or that passes over a
+-- waiting repository (for an owe or for another mark that comes due), leaves one mark that waits on
+-- it. If the settle also leaves a mark to retry or recheck its other reads, that mark holds the
+-- rows, with an empty chain, and is due when main's retry is; else the settle stores a mark with a
+-- chain that starts at that settle with the settle's failures. A wake then makes the issue due at
+-- the first time at which any of main's retries would have read. A repository that the settle
+-- passed over keeps the latest held_until still ahead among the issue's rows for it, or the
+-- settle's time if none is left.
 --
 -- Each insert or update of a repository's default_branch or base_sha, one that changes nothing
 -- included, wakes the marks that wait on it (check_states_base_moved): the wake drops their rows and
 -- makes each mark due at the first time of its chain still ahead, with the failures the backoff
 -- would have counted there, so a wake never makes the mark due sooner than the backoff would have.
--- The settler calls check_states_wake_base_wait itself after it commits a wait, if the base it read
--- moved before the wait was stored, or if the issue's count of changes below moved.
+-- A mark with an empty chain keeps its due time and failures.
+-- The settler calls check_states_wake_base_wait itself after it commits a wait, if the row of the
+-- base it read was written before the wait was stored (a write of the same commit included: the
+-- row's xmin), or if the issue's count of changes below moved.
 --
 -- Two changes write no base and still wake each mark of the issue the same way
 -- (check_states_wake_issue), because the return judges a pull request on another base against
@@ -38,9 +41,9 @@
 -- The wake passes over a mark that another transaction holds, so a write of the base never waits
 -- for a settle. A settle that holds the mark is deleting it, and if it waits again, it compares
 -- after its commit what it read in the same statement as the pull requests with what is stored:
--- the base, and the issue's count of changes, which it reads for share so that it waits for a
--- transaction that raised the count and has not committed. Another wake that holds the mark drops
--- its rows.
+-- the row of the base, and the issue's count of changes, which it reads for share so that it
+-- waits for a transaction that raised the count and has not committed. Another wake that holds
+-- the mark drops its rows.
 create table check_states_base_waits (
   mark bigint not null references check_states_owed (id) on delete cascade,
   repo text not null,

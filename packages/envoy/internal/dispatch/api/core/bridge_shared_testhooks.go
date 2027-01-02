@@ -90,6 +90,10 @@ func CheckStatesHooksAfterJoinedForTest(v *CheckStatesHooks) *func(issue string,
 	return &v.AfterJoined
 }
 
+func CheckStatesHooksAfterWaitForTest(v *CheckStatesHooks) *func(issue string) {
+	return &v.AfterWait
+}
+
 type CheckStatesHooksForTest = CheckStatesHooks
 
 type CheckStatesScheduleFieldsForTest struct {

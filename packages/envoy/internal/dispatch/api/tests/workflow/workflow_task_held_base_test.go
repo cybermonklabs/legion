@@ -39,6 +39,7 @@ var heldMainRequests = map[string]heldCount{
 	"unrelated_owe_while_held":     {charged: 3, total: 17, worker: 3, decision: "pass"},
 	"own_commit_then_base_push":    {charged: 3, total: 7, worker: 1, decision: "stale"},
 	"recheck_then_base_push":       {charged: 3, total: 6, worker: 2, decision: "pass"},
+	"recheck_twice_then_base_push": {charged: 3, total: 7, worker: 2, decision: "pass"},
 }
 
 // TestAHeldReturnReadsGitHubNoMoreThanMain runs case 9b of
@@ -103,6 +104,13 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     before it stored its wait (CheckStatesHooks.AfterCompute), so the trigger finds no wait to
 //     wake. The settler's own check after its commit makes it read again by main's first backoff
 //     step and send join's delivery back.
+//   - same_base_written_while_passed_over: while the return waits, the issue is owed again at two
+//     minutes, and the settle of that owe passes over the waiting repository. After it stored its
+//     mark and before it commits (CheckStatesHooks.AfterWait), GitHub's head of main goes back to
+//     the recorded base and the window reconcile writes that same base, so the trigger wakes only
+//     the marks already committed. Main reads at the owe and then at its first backoff step after
+//     it, 2m30s; the settler's own check after its commit finds the row of the base written, and
+//     the settler reads by 2m35s after its first read and sends join's delivery back.
 //   - other_owed_states_publish: while the return waits and nothing moves, the issue's check sets
 //     lose their verification stamp at five minutes, so they are still to tell again (the mark a
 //     settle in parts leaves on heads it has not told), an owe that is not the held mark. They are
@@ -303,14 +311,21 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 			20 * time.Minute, 16 * time.Minute, 17*time.Minute + 35*time.Second},
 		{heldPath{name: "base_write_before_the_wait_is_stored", ownCommit: true, whileHeld: heldBasePush(1)},
 			2 * time.Minute, 0, 35 * time.Second},
+		{heldPath{name: "same_base_written_while_passed_over", events: []heldEvent{{2 * time.Minute, heldOwe}},
+			whilePassedOver: func(t *testing.T, run *heldRun) {
+				heldTip(0)(t, run)
+				heldReconcile(t, run)
+			}},
+			5 * time.Minute, 2 * time.Minute, 2*time.Minute + 35*time.Second},
 	} {
 		t.Run(held.path.name, func(t *testing.T) {
 			t.Parallel()
 			run := newHeldRun(t, held.path)
 			run.until(t, held.horizon)
-			if run.rechecks != held.path.rechecks || held.path.whileHeld != nil && !run.wroteWhileHeld {
-				t.Fatalf("the joined settle was answered stale %d times (want %d), and the base write while held made: %t",
-					run.rechecks, held.path.rechecks, run.wroteWhileHeld)
+			if run.rechecks != held.path.rechecks || held.path.whileHeld != nil && !run.wroteWhileHeld ||
+				held.path.whilePassedOver != nil && !run.wrotePassedOver {
+				t.Fatalf("the joined settle was answered stale %d times (want %d), the base write while held made: %t, and the base write while passed over made: %t",
+					run.rechecks, held.path.rechecks, run.wroteWhileHeld, run.wrotePassedOver)
 			}
 			reads := run.github.branchReads()
 			if len(reads) < 2 || reads[1] < held.after || reads[1]-reads[0] > held.by {
@@ -471,12 +486,13 @@ func measureChangeWhileSettling(t *testing.T, change string) settlingCount {
 }
 
 type heldPath struct {
-	name      string
-	ownCommit bool
-	failFor   time.Duration
-	events    []heldEvent
-	rechecks  int
-	whileHeld func(t *testing.T, run *heldRun)
+	name            string
+	ownCommit       bool
+	failFor         time.Duration
+	events          []heldEvent
+	rechecks        int
+	whileHeld       func(t *testing.T, run *heldRun)
+	whilePassedOver func(t *testing.T, run *heldRun)
 }
 
 type heldEvent struct {
@@ -499,6 +515,7 @@ func heldPaths() []heldPath {
 		{name: "unrelated_owe_while_held", events: []heldEvent{{2 * time.Minute, heldOwe}, {20 * time.Minute, heldBasePush(1)}}},
 		{name: "own_commit_then_base_push", ownCommit: true, events: []heldEvent{{5 * time.Minute, heldBasePush(1)}}},
 		{name: "recheck_then_base_push", rechecks: 1, events: []heldEvent{{time.Minute, heldBasePush(1)}}},
+		{name: "recheck_twice_then_base_push", rechecks: 2, events: []heldEvent{{2 * time.Minute, heldBasePush(1)}}},
 	}
 }
 
@@ -561,10 +578,11 @@ type heldRun struct {
 	shifted atomic.Int64
 	next    int
 
-	rechecks       int
-	staleAt        time.Duration
-	joinedAt       []time.Duration
-	wroteWhileHeld bool
+	rechecks        int
+	staleAt         time.Duration
+	joinedAt        []time.Duration
+	wroteWhileHeld  bool
+	wrotePassedOver bool
 }
 
 func newHeldRun(t *testing.T, path heldPath) *heldRun {
@@ -605,6 +623,12 @@ func newHeldRun(t *testing.T, path heldPath) *heldRun {
 		if path.whileHeld != nil && !run.wroteWhileHeld && len(run.github.branchReads()) > 0 {
 			run.wroteWhileHeld = true
 			path.whileHeld(t, run)
+		}
+	}
+	(*core.CheckStatesHooksAfterWaitForTest(&hooks)) = func(string) {
+		if path.whilePassedOver != nil && !run.wrotePassedOver && run.next == len(path.events) {
+			run.wrotePassedOver = true
+			path.whilePassedOver(t, run)
 		}
 	}
 	run.settler = delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, hooks)
