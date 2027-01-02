@@ -29986,7 +29986,7 @@ describe("the send and publish answers", () => {
 
   for (const tool of ["envoy_send", "envoy_publish"] as const) {
     // If this test fails because it is brittle, delete it.
-    test(`${tool} reports a key another sender's message holds as not delivered`, async () => {
+    test(`${tool} reports a key another message holds as not delivered`, async () => {
       const taken = {
         event_id: "evt_alice",
         source: "",
@@ -30013,7 +30013,7 @@ describe("the send and publish answers", () => {
           );
 
         expect(result?.content[0]?.text).toBe(
-          `not delivered: another sender's message (evt_alice) already holds this idempotency_key, so Envoy stored nothing for you; ${tool === "envoy_send" ? "send it again without an idempotency_key; Envoy gives it a new one" : "publish it again; Envoy gives every publish a new idempotency_key"}`
+          `not delivered: another message (evt_alice) already holds this idempotency_key, so Envoy stored nothing for you; ${tool === "envoy_send" ? "send it again without an idempotency_key; Envoy gives it a new one" : "publish it again; Envoy gives every publish a new idempotency_key"}`
         );
         expect(result?.details).toStrictEqual({
           event_id: "evt_alice",
