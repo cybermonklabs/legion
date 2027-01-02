@@ -110,11 +110,14 @@ func runScopedReadDocumentsInventory(t *testing.T, groups ...scopedReadGroup) {
 
 func reservedReadOfEachKind(t *testing.T, f *scopedReadFixture, reads []scopedRead) map[string]bool {
 	t.Helper()
-	chosen := map[string]bool{}
-	for _, kind := range scopedTextKinds {
+	chosen, kinds := map[string]bool{}, scopedEveryKind()
+	if slices.ContainsFunc(reads, func(read scopedRead) bool { return slices.Contains(read.kinds, "message") }) {
+		kinds = scopedTextKinds
+	}
+	for _, kind := range kinds {
 		index := slices.IndexFunc(reads, func(read scopedRead) bool {
-			return !read.authorOnly && slices.ContainsFunc(read.expect, func(name string) bool {
-				return f.kinds[name] == kind && slices.Contains(scopedReadReserved, name)
+			return !read.authorOnly && slices.Contains(read.kinds, kind) && slices.ContainsFunc(read.expect, func(name string) bool {
+				return f.tells(kind, name) && slices.Contains(scopedReadReserved, name)
 			})
 		})
 		if index < 0 {
@@ -243,7 +246,7 @@ func requireReservedShortIDCandidates(t *testing.T, rig *testserver.LiveSocketRi
 		from asks source where candidate.id = $1::uuid and source.id = $2::uuid
 	`, f.id("pa2"), f.id("aD3"))
 	apitest.SeedExec(t, rig.Database, "short-id messages on the issue whose spec is reserved",
-		`update messages set issue_key = $1 where id = any($2::uuid[])`, f.reservedIssue, []string{f.id("pm1"), f.id("pm2")})
+		`update comments set issue_key = $1 where id = any($2::uuid[])`, f.reservedIssue, []string{f.id("pm1"), f.id("pm2")})
 	documents := map[string]map[string]string{
 		"comment": {"pc2": f.private},
 		"ask":     {"pa2": f.private},
@@ -260,8 +263,8 @@ func requireReservedShortIDCandidates(t *testing.T, rig *testserver.LiveSocketRi
 		}
 		kind := read.kinds[0]
 		variant := *f
-		if kind == "message" {
-			variant.issue = f.reservedIssue
+		if slices.Contains(read.expect, "pm1") {
+			kind, variant.issue = "message", f.reservedIssue
 		}
 		readScopes := *scopes
 		readScopes.f = &variant
@@ -547,9 +550,9 @@ func requireReservedSpecThreads(t *testing.T, rig *testserver.LiveSocketRig, f *
 	comment("bob", map[string]any{"body": "Bob joins the question.", "ask_id": f.id("kA")})
 	answerScopedAsk(t, rig.Handler, f.id("kA"), "carol")
 
-	f.Add("kM", "message", message("alice", map[string]any{"body": "A message on the kept threads."}))
+	f.Add("kM", "comment", message("alice", map[string]any{"body": "A message on the kept threads."}))
 	message("bob", map[string]any{"body": "Bob joins the message.", "in_reply_to": f.id("kM")})
-	f.Add("kMn", "message", message("carol", map[string]any{"body": "The message's newest reply.", "in_reply_to": f.id("kM")}))
+	f.Add("kMn", "comment", message("carol", map[string]any{"body": "The message's newest reply.", "in_reply_to": f.id("kM")}))
 	testserver.AwaitSettled(t, rig.Database, spec)
 	reserveScopedDocument(t, rig.Database, specKey)
 
@@ -671,7 +674,7 @@ func requireReaderPlaces(t *testing.T, rig *testserver.LiveSocketRig, scopes *sc
 									if len(placed.expect) == 0 {
 										t.Fatalf("%s at %s has no expected text for %s", read.Name(), at.Place(), reader.login)
 									}
-									for _, kind := range scopedTextKinds {
+									for _, kind := range scopedEveryKind() {
 										scopes.require(t, placed, reader, kind, answers[fmt.Sprintf("%s %t", reader.login, trees)])
 									}
 								})
@@ -734,8 +737,8 @@ func requireReservedQuotedMessage(t *testing.T, rig *testserver.LiveSocketRig, f
 	spec, specKey := scopedIssueSpec(t, rig.Database, key)
 	scopedBlockAsk(t, rig.Handler, spec, "km1")
 	root := apitest.CreateIssueMessage(t, rig.Handler, key, map[string]any{"body": "A message on #km1."}, "alice").ID
-	f.Add("kMq", "message", root)
-	f.Add("kMqb", "message", apitest.CreateIssueMessage(t, rig.Handler, key,
+	f.Add("kMq", "comment", root)
+	f.Add("kMqb", "comment", apitest.CreateIssueMessage(t, rig.Handler, key,
 		map[string]any{"body": "Quoting #km1.", "in_reply_to": root, "in_reply_to_block": "b1"}, "bob").ID)
 	testserver.AwaitSettled(t, rig.Database, spec)
 	reserveScopedDocument(t, rig.Database, specKey)
@@ -794,7 +797,10 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 	post("alice", issue+"/messages", map[string]any{"body": "On no message.", "in_reply_to_block": "b1"}, http.StatusBadRequest)
 	post("alice", issue+"/comments", map[string]any{"body": "On no comment.", "reply_to_block": "b1"}, http.StatusBadRequest)
 
-	post("bob", issue+"/comments", map[string]any{"body": "On that question, per #q1.", "ask_id": f.id("aS"), "reply_to_block": "b1"}, http.StatusCreated)
+	post("bob", issue+"/comments", map[string]any{
+		"body": "On that question, per #q1.", "ask_id": f.id("aS"), "reply_to_block": "b1",
+		"mentions": []map[string]any{{"target": "session:" + scopedReadSession}},
+	}, http.StatusCreated)
 	post("bob", issue+"/comments", map[string]any{"body": "On that open question, per #q1.", "ask_id": f.id("bq1")}, http.StatusCreated)
 	post("bob", "/api/v2/artifacts/"+f.project+"/comments",
 		map[string]any{"body": "On that question, per #p1.", "ask_id": f.id("aP"), "reply_to_block": "b1"}, http.StatusCreated)
@@ -805,14 +811,16 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 		return []string{root, apitest.CreateIssueMessage(t, rig.Handler, f.issue,
 			map[string]any{"body": "On that block, per #q1.", "in_reply_to": root, "in_reply_to_block": "b1"}, "bob").ID}
 	}
-	apitest.SeedExec(t, rig.Database, "a conversation with the agent whose reply quotes a block",
-		`update messages set target = $1 where id = any($2::uuid[])`, "session:"+scopedReadSession, conversation())
+	apitest.SeedExec(t, rig.Database, "a conversation with the agent whose reply quotes a block", `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1::uuid, 'session:' || $2::text, 'steer', $2::text)
+	`, conversation()[0], scopedReadSession)
 	apitest.SeedExec(t, rig.Database, "a broadcast's copy whose reply quotes a block", `
-		update messages set target = $1, issue_key = null, broadcast_id = case when in_reply_to is null then $2::uuid end
+		update comments set direct_session_id = $1, issue_key = null, broadcast_id = case when reply_to is null then $2::uuid end
 		where id = any($3::uuid[])
-	`, "session:"+scopedReadSession, f.broadcast, conversation())
+	`, scopedReadSession, f.broadcast, conversation())
 	apitest.SeedExec(t, rig.Database, "the short-id messages on the issue whose spec is reserved",
-		`update messages set issue_key = $1 where id = any($2::uuid[])`, f.reservedIssue, []string{f.id("pm1"), f.id("pm2")})
+		`update comments set issue_key = $1 where id = any($2::uuid[])`, f.reservedIssue, []string{f.id("pm1"), f.id("pm2")})
 
 	var late []scopedRead
 	for _, read := range [][2]string{
@@ -931,12 +939,12 @@ func requireScopedReadKinds(t *testing.T, f *scopedReadFixture, reads []scopedRe
 				t.Errorf("%s expects %s, which the seed does not write", read.Name(), name)
 				continue
 			}
-			if !slices.Contains(read.kinds, kind) {
+			if !slices.ContainsFunc(read.kinds, func(told string) bool { return f.tells(told, name) }) {
 				t.Errorf("%s expects %s, a %s, but names the kinds %v", read.Name(), name, kind, read.kinds)
 			}
 		}
 		for _, kind := range read.kinds {
-			if !slices.ContainsFunc(read.expect, func(name string) bool { return f.kinds[name] == kind }) {
+			if !slices.ContainsFunc(read.expect, func(name string) bool { return f.tells(kind, name) }) {
 				t.Errorf("%s names the kind %s but expects no %s among %v, so its %s subtest would judge no text it proved present",
 					read.Name(), kind, kind, read.expect, kind)
 			}
@@ -989,7 +997,7 @@ func (s *scopedExpectations) scope(t *testing.T, who model.Actor, kind, id strin
 	if atCut {
 		ctx = asof.WithCut(ctx, s.f.cut)
 	}
-	scope, err := refs.ScopeOf(ctx, s.database.Pool, who, kind, id)
+	scope, err := refs.ScopeOf(ctx, s.database.Pool, who, scopedStoredKind(kind), id)
 	if err != nil {
 		t.Fatalf("read the scope of %s %s as %s (at the cut: %t): %v", kind, id, who.ID, atCut, err)
 	}
@@ -1002,7 +1010,7 @@ func (s *scopedExpectations) require(t *testing.T, read scopedRead, reader scope
 	found := scopedTextsOf(answer, read)
 	if !read.authorOnly || reader.login == scopedReaders[0].login {
 		for _, name := range read.expect {
-			if s.f.kinds[name] != kind {
+			if !s.f.tells(kind, name) {
 				continue
 			}
 			id := s.f.id(name)

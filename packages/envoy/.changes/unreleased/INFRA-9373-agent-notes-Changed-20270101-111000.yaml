@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `person=in` on an issue's comment threads (`GET /api/v1/issues/{key}/comments?order=activity` and
+  `GET /api/v2/issues/{key}/comment-threads`) also keeps each thread whose first comment was a
+  message (`moved`) that a session wrote to nobody, whatever mention an edit added, and `person=none`
+  on the first of them leaves it out. The Threads view of the web app lists such a note under All.
+time: 2027-01-01T11:10:00Z
+custom:
+    Issue: INFRA-9373
