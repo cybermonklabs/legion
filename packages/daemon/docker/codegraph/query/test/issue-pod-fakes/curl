@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# curl for issue-pod-check.sh's /healthz row in a test.
+printf '200 127.0.0.1 0.001000s'

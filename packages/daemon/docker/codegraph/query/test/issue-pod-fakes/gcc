@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# gcc for issue-pod-check.sh's pod row in a test.
+echo "gcc (fake) 14.0.0"

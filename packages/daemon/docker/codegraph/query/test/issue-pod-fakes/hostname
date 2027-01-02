@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# hostname for issue-pod-check.sh in a test: not a Legion issue pod's name, so no Dispatch issue is attached.
+echo cgq-issue-pod-test

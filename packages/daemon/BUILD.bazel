@@ -170,6 +170,57 @@ harness_test(
     tags = ["block-network"],
 )
 
+# The codegraph-query test files whose cases each wait on several checkouts and build starts, or on trees of tens of
+# thousands of files written and removed: alone on a loaded pod (load average 40-55) they took 53-71 s, over the short
+# timeout's 60 s. They stay small, so the required `ci` still runs them, with the moderate timeout.
+_CODEGRAPH_QUERY_MODERATE = [
+    "pump-checkout",
+    "pump-default-ancestor",
+    "pump-default-cap",
+    "pump-default-first",
+    "pump-default-share",
+    "pump-expired-slot",
+    "pump-explicit-order",
+    "pump-stalled-bound",
+    "pump-stalled-default",
+    "pump-status-clock",
+    "pump-status-order",
+    "queue",
+    "restart-adopt",
+    "restart-unlisted",
+    "service-default-head",
+    "trash-discard",
+]
+
+# keep
+# One target per codegraph-query test file, each within the small size's 60 s but those above. The tests compare the
+# service's answers with the stock CodeGraph CLI that the worker image pins (its linux-x64 bundle, hence x86_64).
+[
+    tool_harness_test(
+        name = "codegraph_query_%s_test" % test.removeprefix("docker/codegraph/query/test/").removesuffix(".test.mjs").replace("-", "_"),
+        size = "small",
+        timeout = "moderate" if test.removeprefix("docker/codegraph/query/test/").removesuffix(".test.mjs") in _CODEGRAPH_QUERY_MODERATE else "short",
+        src = "docker/codegraph/query/test/run.sh",
+        args = [test.removeprefix("docker/codegraph/query/test/")],
+        data = glob(["docker/codegraph/query/**"]) + [
+            "@codegraph_cli_checkout//:members.txt",
+            "@codegraph_cli_checkout//:store",
+        ],
+        env = {"CODEGRAPH_CLI_MEMBERS": "$(rlocationpath @codegraph_cli_checkout//:members.txt)"},
+        tags = [
+            "block-network",
+            "x86_64",
+        ],
+        tools = [
+            "git",
+            "node",
+            "tar",
+            "zstd",
+        ],
+    )
+    for test in glob(["docker/codegraph/query/test/*.test.mjs"])
+]
+
 harness_test(
     name = "worker_notice_sources_test",
     size = "small",

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# git for deploy/dispatch/issue-pod-check.sh in test/issue-pod-check-verdict.test.mjs: --version; ls-remote from
+# $FAKE_HEADS (lines "<owner>/<name> <ref> <commit>"); clone (the fake tool $FAKE_TOOL as src/index.ts); checkout;
+# rev-parse HEAD ($FAKE_TOOL_COMMIT); credential fill ($FAKE_TOKEN, unless the global git config is /dev/null, as in
+# the check's no-credential arm). Anything else exits 97.
+set -uo pipefail
+[ "${1:-}" = --version ] && { echo "git version 2.99.0 (fake)"; exit 0; }
+while [ $# -gt 0 ]; do
+  case $1 in
+    -c | -C) shift 2 ;;
+    *) break ;;
+  esac
+done
+case ${1:-} in
+  ls-remote)
+    repo=${2#https://github.com/}
+    repo=${repo%.git}
+    while read -r r ref commit; do
+      if [ "$r" = "$repo" ] && [ "$ref" = "$3" ]; then printf '%s\t%s\n' "$commit" "$ref"; exit 0; fi
+    done < "$FAKE_HEADS"
+    exit 2
+    ;;
+  clone)
+    dest=${!#}
+    mkdir -p "$dest/src" && cp "$FAKE_TOOL" "$dest/src/index.ts"
+    ;;
+  checkout) ;;
+  rev-parse) echo "$FAKE_TOOL_COMMIT" ;;
+  credential)
+    cat > /dev/null
+    [ "${GIT_CONFIG_GLOBAL:-}" = /dev/null ] && exit 128
+    printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=%s\n' "$FAKE_TOKEN"
+    ;;
+  *) echo "fake git: $*" >&2; exit 97 ;;
+esac

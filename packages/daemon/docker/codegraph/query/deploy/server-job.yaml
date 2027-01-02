@@ -1,0 +1,161 @@
+# The query server, as a Job. Admission policies in namespace engineering decide this shape:
+# - engineering-admin-pod-accounts: engineering-pods@ may run a pod as ServiceAccount agent-session
+#   only through a Job or a CronJob (no StatefulSet, Deployment or Sandbox);
+# - engineering-owner-credentials: only the Job or Agent Sandbox controller creates that pod;
+# - engineering-person-create: no pod mounts a PersistentVolumeClaim by name, so /data is a generic
+#   ephemeral volume. It lives as long as the pod: a container restart keeps it, a new pod starts
+#   empty. restartPolicy OnFailure restarts a crashed server in the same pod, and deploy.sh changes
+#   the code in place (ConfigMap update plus container restart) so that only an image or entry
+#   change replaces the pod.
+# agent-session carries the Google account engineering-pods@, which the server needs to create
+# build Jobs and read buckets.
+#
+# deploy.sh fills in the @...@ fields.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: codegraph-query
+  namespace: engineering
+  labels:
+    app.kubernetes.io/name: codegraph-query
+    app.kubernetes.io/component: server
+  annotations:
+    codegraph-query/image: "@IMAGE@"
+    codegraph-query/entry: "@ENTRY@"
+    # The SHA-256 of this file with the image and entry filled (deploy.sh): a deploy with another replaces the Job.
+    codegraph-query/template-sha256: "@TEMPLATE_SHA256@"
+spec:
+  parallelism: 1
+  completions: 1
+  # With restartPolicy OnFailure every container restart counts here, code updates included.
+  backoffLimit: 1000
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: codegraph-query
+        app.kubernetes.io/component: server
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      serviceAccountName: agent-session
+      # The server calls the API server with the Google access token of engineering-pods@ from the
+      # metadata server: the Kubernetes token of agent-session has no right to create Jobs.
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        cloud.google.com/compute-class: general
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: "@IMAGE@"
+          # Each container start unpacks the code that ConfigMap codegraph-query-code holds now
+          # (git archive of legion's packages/daemon/docker/codegraph/query at one commit) after
+          # checking it against the SHA-256 beside it. The shell never exits 0, so the Job never
+          # completes: SIGTERM (pod deletion, or deploy.sh's code update) and a server exit both
+          # end in a non-zero status, and the kubelet restarts the container in the same pod.
+          command:
+            - sh
+            - -ec
+            - |
+              child=''
+              trap 'if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; fi; exit 143' TERM INT
+              # ..data names the directory of one ConfigMap version, so all three files match.
+              v="/code-archive/$(readlink /code-archive/..data)"
+              (cd "$v" && printf '%s  code.tar.gz\n' "$(cat code.sha256)" | sha256sum -c -)
+              find /opt/codegraph-query -mindepth 1 -delete
+              tar -xzf "$v/code.tar.gz" -C /opt/codegraph-query --no-same-owner
+              cp "$v/code.sha256" /opt/codegraph-query/.code.sha256
+              cp "$v/code.commit" /opt/codegraph-query/.code.commit
+              test -f "$CODEGRAPH_QUERY_ENTRY"
+              CODEGRAPH_QUERY_CODE_SHA256="$(cat "$v/code.sha256")"
+              CODEGRAPH_QUERY_CODE_COMMIT="$(cat "$v/code.commit")"
+              export CODEGRAPH_QUERY_CODE_SHA256 CODEGRAPH_QUERY_CODE_COMMIT
+              echo "codegraph-query: starting code $CODEGRAPH_QUERY_CODE_COMMIT sha256 $CODEGRAPH_QUERY_CODE_SHA256"
+              /opt/codegraph/node "$CODEGRAPH_QUERY_ENTRY" serve &
+              child=$!
+              status=0
+              wait "$child" || status=$?
+              echo "codegraph-query: server exited with status $status"
+              exit 75
+          env:
+            - {name: HOME, value: /tmp/home}
+            - {name: TMPDIR, value: /tmp}
+            - {name: CODEGRAPH_QUERY_ENTRY, value: "@ENTRY@"}
+            - {name: CODEGRAPH_QUERY_LISTEN, value: "0.0.0.0:8080"}
+            - {name: CODEGRAPH_QUERY_DATA, value: /data}
+            - name: CODEGRAPH_QUERY_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: CODEGRAPH_QUERY_POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            # This instance's name, the server Job's name: its build Jobs carry it in their name and in a
+            # label, so a second instance in this namespace (a check copy under another Job name) neither
+            # shares nor deletes this one's build Jobs.
+            - name: CODEGRAPH_QUERY_INSTANCE
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"}}
+            # Where build Jobs download trees from and upload indexes to.
+            - {name: CODEGRAPH_QUERY_SERVICE_URL, value: "http://codegraph-query.engineering.svc.cluster.local:8080"}
+            # Build Jobs run this image with the code of ConfigMap codegraph-query-code.
+            - {name: CODEGRAPH_QUERY_IMAGE, value: "@IMAGE@"}
+            - {name: CODEGRAPH_QUERY_CODE_CONFIGMAP, value: codegraph-query-code}
+            # Build Jobs keep their workspace on a generic ephemeral volume of this class: this
+            # cluster refuses more than 10Gi of ephemeral-storage per pod.
+            - {name: CODEGRAPH_QUERY_BUILD_STORAGE_CLASS, value: legion-dynamic}
+            - {name: CODEGRAPH_QUERY_KUBE_API, value: "https://kubernetes.default.svc"}
+            - {name: CODEGRAPH_QUERY_KUBE_CA, value: /var/run/codegraph-query/kube-ca/ca.crt}
+          ports:
+            - {name: http, containerPort: 8080, protocol: TCP}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests: {cpu: "4", memory: 16Gi, ephemeral-storage: 4Gi}
+            limits: {memory: 16Gi, ephemeral-storage: 4Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: code, mountPath: /opt/codegraph-query}
+            - {name: code-archive, mountPath: /code-archive, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: kube-ca, mountPath: /var/run/codegraph-query/kube-ca, readOnly: true}
+      volumes:
+        # The store: mirrors, trees and indexes. legion-dynamic makes a pd-balanced disk (or
+        # hyperdisk-balanced on a machine without PD); policy engineering-claim-class rewrites a
+        # claim of class standard-rwo or none in this namespace to legion-dynamic anyway.
+        - name: data
+          ephemeral:
+            volumeClaimTemplate:
+              metadata:
+                labels:
+                  app.kubernetes.io/name: codegraph-query
+                  app.kubernetes.io/component: data
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: legion-dynamic
+                resources:
+                  requests:
+                    storage: 1Ti
+        # Not a subPath mount, so the kubelet swaps in a new version of the ConfigMap.
+        - name: code-archive
+          configMap: {name: codegraph-query-code}
+        - name: code
+          emptyDir: {sizeLimit: 256Mi}
+        - name: tmp
+          emptyDir: {sizeLimit: 3Gi}
+        - name: kube-ca
+          configMap:
+            name: kube-root-ca.crt
+            items:
+              - {key: ca.crt, path: ca.crt}
