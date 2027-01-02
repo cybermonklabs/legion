@@ -282,12 +282,13 @@ func refDocumentToken(ctx context.Context, a *api, artifactID string) (string, e
 	return doc.Token, nil
 }
 
+type refDocumentRow struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 func refReadBack(ctx context.Context, a *api, issue, name string) (string, error) {
-	type document struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	rows, err := readList[document](ctx, a, "/api/v2/issues/"+issue+"/artifacts", who{})
+	rows, err := readList[refDocumentRow](ctx, a, "/api/v2/issues/"+issue+"/artifacts", who{})
 	if err != nil {
 		return "", fmt.Errorf("read back %s on %s: %w", name, issue, err)
 	}

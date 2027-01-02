@@ -558,6 +558,7 @@ held_step_run() {
 
 held_bus_wants() {
   BUS_SIZES=$(listener_sizes tenfold) || exit 1
+  [ -n "${OPT[listener-compute-class]:-}" ] || BUS_SIZES=$(jq -c 'del(.listener_compute_class)' <<<"$BUS_SIZES") || exit 1
   BUS_IMAGE=${OPT[nats-image]:-$(state .images.nats)}
   BUS_GI=${OPT[nats-volume]:-$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI")}
   BUS_GI=${BUS_GI%Gi} BUS_LISTENER=$(state .images.listener) BUS_NEW=false
@@ -570,7 +571,7 @@ held_bus_differs() {
   held_bus_wants
   # shellcheck disable=SC2016 # $sizes is jq's variable
   [ "$BUS_NEW $BUS_LISTENER $LISTENERS_JSON" != "false $(state .images.listener) $(state '.listeners | tojson')" ] ||
-    ! jq -e --argjson sizes "$BUS_SIZES" '. + $sizes == .' "$STATE" >/dev/null
+    ! jq -e --argjson sizes "$BUS_SIZES" '. + {listener_compute_class} | . + $sizes == .' "$STATE" >/dev/null
 }
 
 held_bus_up() {

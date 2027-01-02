@@ -1775,7 +1775,7 @@ END { flush(); exit bad }'
 run_requests() {
   local servers=$1 dir fake=${OPT[github-fake]:-} n i m values=() text listeners=()
   # shellcheck disable=SC2016 # jq's variables
-  text=$(listener_sizes "$CMD") && text=$(jq -r 'to_entries[] | "\(.key | ascii_upcase)=\(.value)"' <<<"$text") || exit 1
+  text=$(listener_sizes "$CMD") && text=$(jq -r 'to_entries[] | "\(.key | ascii_upcase)=\(.value // "")"' <<<"$text") || exit 1
   mapfile -t listeners <<<"$text"
   layout_opts "${OPT[dispatch-memory]:-$DISPATCH_MEMORY_DEFAULT}"
   dir=$(mktemp -d "${TMPDIR:-/tmp}/run-requests.XXXXXX") || die "$CMD: making a directory for the run's requests failed"

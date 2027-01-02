@@ -15,7 +15,8 @@
 #                 [--listener-image REF] [--nats-image REF] [--nats-volume 37Gi]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi] [--attribute-spend]
-#                 [--listener-cpu 2] [--listener-memory 3Gi] [--dispatch-listener-cpu 500m] [--dispatch-listener-memory 1Gi]
+#                 [--listener-cpu 2] [--listener-memory 3Gi] [--listener-compute-class none]
+#                 [--dispatch-listener-cpu 500m] [--dispatch-listener-memory 1Gi]
 #                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--migrate-deadline 4500] [--bus-allow-batched]
 #                 [--unindexed-documents N]
 #                 [--outbox-lane-window N] [--dispatch-env NAME=VALUE]... [--production-env NAME=VALUE]...
@@ -39,7 +40,8 @@
 #       --pg-volume or --pg-log-volume that is not a whole number of Gi, a --nats-volume that is not one or is below
 #       20Gi (The hub's data volumes, below), a --nats-image with no sha256 digest,
 #       a --pg-cpu, --pg-memory or --pg-compute-class, or one of the runner's, that is no CPU count, Gi
-#       or ComputeClass name, a --dispatch-cpu, --listener-cpu or --dispatch-listener-cpu that is not
+#       or ComputeClass name, a --listener-compute-class that is no ComputeClass name, a
+#       --dispatch-cpu, --listener-cpu or --dispatch-listener-cpu that is not
 #       whole cores from 1 to 99 or millicores, a --dispatch-memory, --listener-memory or
 #       --dispatch-listener-memory that is not a whole number of Gi from 1 to 96, and a session id
 #       that is no Kubernetes label value (The session label, below).
@@ -66,7 +68,9 @@
 #       dispatch-listener --dispatch-listener-cpu, default 500m, / --dispatch-listener-memory, default
 #       1Gi, production's sizes (run-job, below, holds them to the live ones), which state.json keeps
 #       as listener_cpu, listener_memory, dispatch_listener_cpu and dispatch_listener_memory for every
-#       later render (listener's GOMEMLIMIT stays production's 2560MiB at any memory), the token issuer
+#       later render (listener's GOMEMLIMIT stays production's 2560MiB at any memory), listener on a
+#       node of --listener-compute-class where one is given, with no other pod of the namespace beside
+#       it, which state.json keeps as listener_compute_class for every later render, the token issuer
 #       50m / 64Mi, NATS 3 × 5 / 32Gi, runner
 #       --runner-cpu, default 8, / --runner-memory, default 16Gi, which state.json keeps as
 #       runner for every later render, on a node of --runner-compute-class where one is given), checks that the
@@ -75,7 +79,7 @@
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and
 #       the sampler, whose store watch reads each hub pod's data volume from then on (The hub's
 #       data volumes, below), and prints each copy container's requests and limits, the two
-#       listeners' sizes and the size of the Postgres data volume.
+#       listeners' sizes, listener's ComputeClass and the size of the Postgres data volume.
 #       The Postgres claim is --pg-volume (default 100Gi), or, for a run at a multiple, the copy
 #       at multiple M with 30% free: ceil(G × M / 0.7) Gi, G the source's size on disk in GiB
 #       (production's dispatch database, 642.6 GiB on 2026-12-18, until a restored dump's size is
@@ -1109,7 +1113,8 @@
 #       failure is reported, the rest still runs, and collect exits 1. It reads the run's
 #       directory on this pod and touches nothing of the copy, so --run may name a run the lock
 #       does not.
-#   cluster.sh status --namespace NS          the lock, the run, its hold, its daemons and its pods.
+#   cluster.sh status --namespace NS          the lock, the run, listener's size and ComputeClass, the
+#       run's hold, its daemons and its pods.
 #   cluster.sh down --namespace NS [--run ID] deletes everything labelled with the run id and the
 #       lock, removes the run's hold, and waits until nothing of the run is left. Before it deletes
 #       anything it records each pod of the run the cluster disturbed (disturbed-pods.json, below)
@@ -1275,8 +1280,10 @@
 #       or stops; a refused take-over ends with exit 1 and leaves the copy and the lock.
 #       It refuses another --dispatch-commit; its image's loadgen and its --github-fake-image take the
 #       place of the first Job's. If --nats-image, --nats-volume, --listener-image or a size of the
-#       listeners (up's --listener-* and --dispatch-listener-* flags, or their defaults) differs from
-#       state.json, or the run has one listener, a bus step follows copy and precedes the hold.
+#       listeners (up's --listener-cpu, --listener-memory and --dispatch-listener-* flags, or their
+#       defaults) differs from state.json, or a given --listener-compute-class does, or the run has one
+#       listener, a bus step follows copy and precedes the hold. Without --listener-compute-class the
+#       run keeps its class, and none takes it away.
 #       Before any removal it checks quota with the old hub claims freed, then stops Dispatch,
 #       listeners and the unfinished window's clients. A changed hub image or size replaces the
 #       StatefulSet and claims through up's apply; matching values keep the hub.
@@ -2515,7 +2522,8 @@
 # envoy-dispatch migrate), settings_table (the names its envoy-dispatch settings lists, null
 # for a build with no settings subcommand), migrate_job (false under --no-migrate-job), outbox_lane_window
 # (up --outbox-lane-window's N, else null), unindexed_documents (--unindexed-documents' N, else null), listener_cpu, listener_memory, dispatch_listener_cpu and
-# dispatch_listener_memory (the listeners' sizes), access_accounts (true once a mix needs
+# dispatch_listener_memory (the listeners' sizes), listener_compute_class (--listener-compute-class, null
+# for none), access_accounts (true once a mix needs
 # DISPATCH_ACCESS_ACCOUNTS, up's help), seed_image (tenfold
 # --seed-image's build, else null), stub_chat (the answerer's stand-in's answer time, as loadgen
 # stub-chat -describe gives it for --chat-sample or --chat-no-record), stub_model_gateway (Rewrite
@@ -3075,8 +3083,8 @@ DISPATCH_MEMORY_DEFAULT=32Gi
 ROLL_SECONDS=$POD_WAIT_SECONDS
 ROLL_HOLD_SECONDS=60
 ROLL_REMOVAL_SECONDS=120
-LISTENER_SIZE_FLAGS=(listener-cpu listener-memory dispatch-listener-cpu dispatch-listener-memory)
-LISTENER_SIZES_DEFAULT='{"listener_cpu": "2", "listener_memory": "3Gi", "dispatch_listener_cpu": "500m", "dispatch_listener_memory": "1Gi"}'
+LISTENER_SIZE_FLAGS=(listener-cpu listener-memory listener-compute-class dispatch-listener-cpu dispatch-listener-memory)
+LISTENER_SIZES_DEFAULT='{"listener_cpu": "2", "listener_memory": "3Gi", "listener_compute_class": null, "dispatch_listener_cpu": "500m", "dispatch_listener_memory": "1Gi"}'
 DISPATCH_CPU_DEFAULT=16
 DISPATCH_WORKER=${P}dispatch-worker
 POOL_SETTINGS=(DISPATCH_POOL_SIZE_SHARED DISPATCH_POOL_SIZE_ROOMS DISPATCH_POOL_SIZE_ROOM_APPENDS DISPATCH_POOL_SIZE_COMPACTION
@@ -3692,7 +3700,7 @@ declare -A PLACEHOLDER_KIND=(
   [RECALL_CONTENT_VERSION]=sha256 [RECALL_FILE_VERSION]=sha256 [RECALL_BINARY_SHA]=sha256 [RECALL_HEAD]=commit [RECALL_MAIN]=commit
   [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
-  [LISTENER_CPU]=dispatch_cpu [LISTENER_MEMORY]=dispatch_memory [DISPATCH_LISTENER_CPU]=dispatch_cpu [DISPATCH_LISTENER_MEMORY]=dispatch_memory
+  [LISTENER_CPU]=dispatch_cpu [LISTENER_MEMORY]=dispatch_memory [LISTENER_COMPUTE_CLASS]=label_value [DISPATCH_LISTENER_CPU]=dispatch_cpu [DISPATCH_LISTENER_MEMORY]=dispatch_memory
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
@@ -3713,14 +3721,14 @@ declare -A PLACEHOLDER_KIND=(
 for setting in "${POOL_SETTINGS[@]}"; do PLACEHOLDER_KIND[$setting]=pool_size; done
 unset setting
 
-LABEL_PLACEHOLDERS=" DISPATCH_BUILD PG_COMPUTE_CLASS RUNNER_COMPUTE_CLASS SCRATCH_SQL_RUN "
+LABEL_PLACEHOLDERS=" DISPATCH_BUILD PG_COMPUTE_CLASS RUNNER_COMPUTE_CLASS LISTENER_COMPUTE_CLASS SCRATCH_SQL_RUN "
 OPTIONAL_PLACEHOLDERS=" PG_DATA_SNAPSHOT DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_OUTBOX_LANE_WINDOW DISPATCH_ACCESS_ACCOUNTS DISPATCH_VERSION_PASS ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
 OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS RECALL_STORAGE_CLASS "
 NATS_IMAGE_LINE='^\([[:blank:]]*image: \)[^ ]*/library/nats@sha256:[0-9a-f]\{64\}$'
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|dumpclaim|sealed|graphqlcosts|nographqlcosts|sqlproxy|pglarge|pgalone)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|dumpclaim|sealed|graphqlcosts|nographqlcosts|sqlproxy|pglarge|pgalone|listenerclass)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
@@ -3739,7 +3747,7 @@ render_manifest() {
     mapfile -t v <<<"$values"
     mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @dumpclaim/# @sealed/# @graphqlcosts/# @nographqlcosts/# @sqlproxy/# @pglarge/# @pgalone marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @dumpclaim/# @sealed/# @graphqlcosts/# @nographqlcosts/# @sqlproxy/# @pglarge/# @pgalone/# @listenerclass marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
@@ -3750,6 +3758,7 @@ render_manifest() {
   [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @sqlproxy$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" PG_MAX_LOCKS_PER_TRANSACTION="* ]] || script+='/^[[:space:]]*# @pglarge$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " =~ \ PG_COMPUTE_CLASS=[^\ ]+-large\  ]] || script+='/^[[:space:]]*# @pgalone$/,/^[[:space:]]*# @end$/d'$'\n'
+  [[ " $* " =~ \ LISTENER_COMPUTE_CLASS=[^\ ] ]] || script+='/^[[:space:]]*# @listenerclass$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_BUCKET="* ]] || script+='/^[[:space:]]*# @dump$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_CLAIM="* ]] || script+='/^[[:space:]]*# @dumpclaim$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" GOOGLE_API_ADDRESS="* ]] || script+='/^[[:space:]]*# @sealed$/,/^[[:space:]]*# @end$/d'$'\n'
@@ -3758,7 +3767,7 @@ render_manifest() {
   else
     script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|dumpclaim\|sealed\|graphqlcosts\|nographqlcosts\|sqlproxy\|pglarge\|pgalone\|end\)$/d'$'\n'
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|dumpclaim\|sealed\|graphqlcosts\|nographqlcosts\|sqlproxy\|pglarge\|pgalone\|listenerclass\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     case $key in
@@ -3860,7 +3869,7 @@ manifest_values() {
     "ENVOY_IMAGE=\(.images.dispatch)", "LOADGEN_IMAGE=\(.images.loadgen)", "LOG_RUN=\(.log_run)", "LISTENER_IMAGE=\(.images.listener)", "NATS_IMAGE=\(.images.nats)", "DISPATCH_LISTENER_REPLICAS=0",
     "PG_IMAGE=\(.images.postgres)", "PG_EXTENSIONS_IMAGE=\(.images.postgres_extensions // $pg_extensions)",
     "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
-    ($listener_sizes + . | "LISTENER_CPU=\(.listener_cpu)", "LISTENER_MEMORY=\(.listener_memory)",
+    ($listener_sizes + . | "LISTENER_CPU=\(.listener_cpu)", "LISTENER_MEMORY=\(.listener_memory)", "LISTENER_COMPUTE_CLASS=\(.listener_compute_class // "")",
       "DISPATCH_LISTENER_CPU=\(.dispatch_listener_cpu)", "DISPATCH_LISTENER_MEMORY=\(.dispatch_listener_memory)"),
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
     "PG_VOLUME=\(.postgres.volume)", "PG_LOG_VOLUME=\(.postgres.log_volume // $pg_log_volume)", "PG_DATA_SNAPSHOT=\(.from_snapshot // "")", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
@@ -5142,7 +5151,11 @@ listener_sizes() {
   for flag in "${LISTENER_SIZE_FLAGS[@]}"; do
     value=${OPT[$flag]:-} key=${flag//-/_}
     [ -n "$value" ] || continue
-    if [[ $flag == *-cpu ]]; then
+    if [[ $flag == *-compute-class ]]; then
+      valid label_value "$value" ||
+        die "$cmd: --$flag '$value' is not a ComputeClass name, or none (default none): the class of the machine that ${flag%-compute-class} runs on, with no other pod of the namespace"
+      [ "$value" != none ] || continue
+    elif [[ $flag == *-cpu ]]; then
       valid dispatch_cpu "$value" ||
         die "$cmd: --$flag '$value' is not whole cores from 1 to 99 or millicores (for example 4 or 500m; default $(jq -r ".$key" <<<"$LISTENER_SIZES_DEFAULT"), production's): the CPU request and limit of ${flag%-cpu}"
     else
@@ -10170,7 +10183,7 @@ print_resources() {
   local jp='{range .items[*]}{.metadata.name}{range .spec.containers[*]}{"\t"}{.name}{": requests "}{.resources.requests}{", limits "}{.resources.limits}{end}{"\n"}{end}'
   [ "$(state '.database // "incluster"')" = cloudsql ] ||
     printf '%s\tdata volume (claim %s on %s): %s\n' "${P}postgres-0" "${P}data-${P}postgres-0" "$(state .storage_class)" "$(state .postgres.volume)"
-  state '"listener\trequests and limits: cpu \(.listener_cpu), memory \(.listener_memory); dispatch-listener: cpu \(.dispatch_listener_cpu), memory \(.dispatch_listener_memory)"'
+  state '"listener\trequests and limits: cpu \(.listener_cpu), memory \(.listener_memory); dispatch-listener: cpu \(.dispatch_listener_cpu), memory \(.dispatch_listener_memory); ComputeClass of listener: \(.listener_compute_class // "none")"'
   printf '$ kubectl -n %s get pod -l %s=%s -o jsonpath='"'"'%s'"'"'\n' "$NS" "$RUN_LABEL" "$RUN" "$jp"
   kube get pod -l "$RUN_LABEL=$RUN" -o jsonpath="$jp" || die "kubectl could not read the copy's pods"
 }
@@ -13029,7 +13042,9 @@ cmd_status() {
   valid run "$run" || die "run id '$run' is not one cluster.sh makes"
   set_run "$run"
   if [ -f "$STATE" ]; then
-    jq -r '"run \(.run): commit \(.dispatch_commit), Postgres \(.postgres.tier), created \(.created)"' "$STATE"
+    # shellcheck disable=SC2016 # $sizes is jq's variable
+    jq -r --argjson sizes "$LISTENER_SIZES_DEFAULT" '"run \(.run): commit \(.dispatch_commit), Postgres \(.postgres.tier), created \(.created)",
+      ($sizes + . | "listener: cpu \(.listener_cpu), memory \(.listener_memory), ComputeClass \(.listener_compute_class // "none")")' "$STATE"
     printf 'run directory: %s\n' "$RUN_DIR"
     if pid_ns_foreign; then
       printf 'PID namespace: %s, not this one (%s): only the role that ran up can drive this run; status and down work from here\n' "$PID_NS_RECORDED" "$PID_NS_HERE"
@@ -13324,7 +13339,7 @@ runjob_listeners_check() {
     [[ ${args[i]} == --* && " ${LISTENER_SIZE_FLAGS[*]} " == *" $flag "* ]] || continue
     [ -z "${OPT[$flag]+set}" ] ||
       die "run-job: --$flag appears twice in the cluster.sh args, so run-job cannot tell which to check; give it once; no manifest was printed"
-    ((i + 1 < ${#args[@]})) || die "run-job: --$flag at the end of the cluster.sh args names no size"
+    ((i + 1 < ${#args[@]})) || die "run-job: --$flag at the end of the cluster.sh args names no value"
     OPT[$flag]=${args[i + 1]}
   done
   sizes=$(listener_sizes run-job) || exit 1

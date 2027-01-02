@@ -6652,7 +6652,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest" "NATS_IMAGE=registry.example.com/hub/nats@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | del(.max_wal_size) | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
-  values+=(PG_VOLUME=100Gi PG_LOG_VOLUME=64Gi PG_DATA_SNAPSHOT= NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi RUNNER_COMPUTE_CLASS= LISTENER_CPU=2 LISTENER_MEMORY=3Gi DISPATCH_LISTENER_CPU=500m DISPATCH_LISTENER_MEMORY=1Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
+  values+=(PG_VOLUME=100Gi PG_LOG_VOLUME=64Gi PG_DATA_SNAPSHOT= NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi RUNNER_COMPUTE_CLASS= LISTENER_CPU=2 LISTENER_MEMORY=3Gi LISTENER_COMPUTE_CLASS= DISPATCH_LISTENER_CPU=500m DISPATCH_LISTENER_MEMORY=1Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "PUSH_VAPID_KEY=$(printf 'v%.0s' {1..43})"
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 FILE_STORE_IP=10.96.0.78 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
@@ -8872,7 +8872,13 @@ pass "from 64 CPUs on, up and db-size start Postgres with the settings of the ma
 
 part_runner_memory() {
 
-local run_dir runner bad old size sizes_re='^(DISPATCH_)?LISTENER_(CPU|MEMORY)='
+local run_dir runner bad old size sizes_re='^(DISPATCH_)?LISTENER_(CPU|MEMORY|COMPUTE_CLASS)=' today=$tmp/listener-today.yaml taken=$tmp/take-over-applied.yaml
+local own_machine=$'      nodeSelector:\n        cloud.google.com/compute-class: "example-class"\n      affinity:\n        podAntiAffinity:\n          requiredDuringSchedulingIgnoredDuringExecution:\n            - topologyKey: kubernetes.io/hostname\n              labelSelector: {}\n'
+listener_has_own_machine() {
+  { [[ $2 == *"$own_machine"* ]] && ! grep -qE '^ *namespace(s|Selector):|@listenerclass' <<<"$2"; } ||
+    fail "$1 did not put listener on a machine of example-class that no other pod of its namespace, and of no other, shares: $(grep -A10 -E 'nodeSelector:|ffinity:' <<<"$2")"
+}
+listener_shares() { ! grep -qE 'nodeSelector:|compute-class|ffinity:|@listenerclass' <<<"$2" || fail "$1: $(grep -nE 'nodeSelector:|compute-class|ffinity:|@listenerclass' <<<"$2")"; }
 listener_is() {
   local doc
   doc=$(awk '/^        - name: / { ours = $3 == "envoy-listener" } ours' <<<"$(doc_of Deployment "$1")")
@@ -8896,18 +8902,32 @@ runner=$(doc_of Job runner "$fake/created.yaml")
   fail "state.json does not keep the runner's default CPUs, 8: $(jq -c .runner.cpu "$run_dir/state.json")"
 listener_is listener 2 3Gi
 listener_is dispatch-listener 500m 1Gi
-grep -qF $'listener\trequests and limits: cpu 2, memory 3Gi; dispatch-listener: cpu 500m, memory 1Gi' "$tmp/out" ||
-  fail "up does not print the listeners' sizes with the others: $(grep -F 'requests' "$tmp/out")"
+grep -qxF $'listener\trequests and limits: cpu 2, memory 3Gi; dispatch-listener: cpu 500m, memory 1Gi; ComputeClass of listener: none' "$tmp/out" ||
+  fail "up does not print the listeners' sizes and listener's ComputeClass with the others: $(grep -F 'requests' "$tmp/out")"
+listener_shares "up with no --listener-compute-class gave listener a class or a machine of its own" "$(doc_of Deployment listener)"
 old=$tmp/runner-memory-old-state.json
-jq 'del(.runner, .listener_cpu, .listener_memory, .dispatch_listener_cpu, .dispatch_listener_memory)' "$run_dir/state.json" >"$old"
+jq 'del(.runner, .listener_cpu, .listener_memory, .listener_compute_class, .dispatch_listener_cpu, .dispatch_listener_memory)' "$run_dir/state.json" >"$old"
+sed '/^ *# @listenerclass$/,/^ *# @end$/d' "$here/manifests/listener.yaml" >"$today"
+# shellcheck disable=SC2030,SC2031,SC2034 # cluster.sh's, set in this subshell alone
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  NS=$ns
+  for STATE in "$run_dir/state.json" "$old"; do
+    mapfile -t values < <(manifest_values)
+    render_manifest "$today" "${values[@]}" >"$today.rendered"
+    render_manifest "$MANIFESTS/listener.yaml" "${values[@]}" | diff "$today.rendered" - >"$tmp/listener-differs" ||
+      fail "listener.yaml for $STATE, which names no ComputeClass, renders other lines than a listener.yaml without the class's block: $(cat "$tmp/listener-differs")"
+  done
+)
 # shellcheck disable=SC2030,SC2031 # STATE is cluster.sh's, set in this subshell alone
 [ "$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
   STATE=$old
   manifest_values | grep -E "$sizes_re" | sort | paste -sd' '
-)" = "DISPATCH_LISTENER_CPU=500m DISPATCH_LISTENER_MEMORY=1Gi LISTENER_CPU=2 LISTENER_MEMORY=3Gi" ] ||
-  fail "a state.json that records no size of the listeners does not render them at production's"
+)" = "DISPATCH_LISTENER_CPU=500m DISPATCH_LISTENER_MEMORY=1Gi LISTENER_COMPUTE_CLASS= LISTENER_CPU=2 LISTENER_MEMORY=3Gi" ] ||
+  fail "a state.json that records no size of the listeners and no ComputeClass does not render them at production's and with none"
 # shellcheck disable=SC2030,SC2031 # STATE is cluster.sh's, set in this subshell alone
 [ "$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
@@ -8921,8 +8941,9 @@ run_cluster down --namespace "$ns"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-memory-given
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-memory 40Gi --runner-cpu 16 \
-  --listener-cpu 4 --listener-memory 6Gi --dispatch-listener-cpu 1500m --dispatch-listener-memory 2Gi
+  --listener-cpu 4 --listener-memory 6Gi --listener-compute-class example-class --dispatch-listener-cpu 1500m --dispatch-listener-memory 2Gi
 ((RC == 0)) || fail "up --runner-memory 40Gi --runner-cpu 16 exited $RC: $(cat "$tmp/out")"
+grep -qF '; ComputeClass of listener: example-class' "$tmp/out" || fail "up does not print the ComputeClass of listener: $(grep -F 'requests' "$tmp/out")"
 run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
 runner=$(doc_of Job runner "$fake/created.yaml")
 { [ "$(grep -cE '^ +memory: ' <<<"$runner")" = 2 ] && [ "$(grep -cxF '              memory: 40Gi' <<<"$runner")" = 2 ]; } ||
@@ -8942,25 +8963,51 @@ runner=$(doc_of Job runner "$fake/created.yaml")
 )" = "RUNNER_CPU=16 RUNNER_MEMORY=40Gi" ] || fail "a later render of the run does not take the runner's CPUs and memory from state.json"
 listener_is listener 4 6Gi
 listener_is dispatch-listener 1500m 2Gi
+listener_has_own_machine "up --listener-compute-class example-class" "$(doc_of Deployment listener)"
+listener_shares "up --listener-compute-class gave dispatch-listener a class or a machine of its own" "$(doc_of Deployment dispatch-listener)"
+run_cluster status --namespace "$ns"
+{ ((RC == 0)) && grep -qxF 'listener: cpu 4, memory 6Gi, ComputeClass example-class' "$tmp/out"; } || fail "status does not say listener's size and ComputeClass: exit $RC: $(cat "$tmp/out")"
 # shellcheck disable=SC2030,SC2031 # STATE is cluster.sh's, set in this subshell alone
 [ "$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
   STATE=$run_dir/state.json
   manifest_values | grep -E "$sizes_re" | sort | paste -sd' '
-)" = "DISPATCH_LISTENER_CPU=1500m DISPATCH_LISTENER_MEMORY=2Gi LISTENER_CPU=4 LISTENER_MEMORY=6Gi" ] ||
-  fail "a later render of the run does not take the listeners' sizes from state.json"
+)" = "DISPATCH_LISTENER_CPU=1500m DISPATCH_LISTENER_MEMORY=2Gi LISTENER_COMPUTE_CLASS=example-class LISTENER_CPU=4 LISTENER_MEMORY=6Gi" ] ||
+  fail "a later render of the run does not take the listeners' sizes and listener's ComputeClass from state.json"
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
   # shellcheck disable=SC2030,SC2031,SC2034 # cluster.sh's, set in this subshell alone
   STATE=$run_dir/state.json OPT=([listener-cpu]=4 [listener-memory]=6Gi [dispatch-listener-cpu]=1500m [dispatch-listener-memory]=2Gi)
-  ! held_bus_differs || fail "a take-over with the sizes its copy's listeners have would start them again"
+  ! held_bus_differs || fail "a take-over with the sizes its copy's listeners have and no --listener-compute-class would start them again"
+  for class in other-class none; do
+    OPT[listener-compute-class]=$class
+    held_bus_differs || fail "a take-over with --listener-compute-class $class would keep the listener its first Job started on example-class"
+  done
+  unset 'OPT[listener-compute-class]'
   OPT[dispatch-listener-memory]=3Gi
   held_bus_differs || fail "a take-over with another --dispatch-listener-memory would keep the listeners its first Job started"
   OPT=()
   held_bus_differs || fail "a take-over at production's sizes would keep listeners of other sizes"
+  # shellcheck disable=SC2329 # held_bus_up and apply_manifest call these by name
+  {
+    stop_copy() { :; }
+    held_window_clear() { :; }
+    apply_dispatch() { :; }
+    kube() { { echo ---; cat; } >>"$taken"; }
+  }
+  # shellcheck disable=SC2030,SC2031,SC2034 # cluster.sh's, set in this subshell alone
+  NS=$ns STATE=$tmp/take-over-state.json RUN_DIR=$run_dir
+  jq 'del(.listener_compute_class)' "$run_dir/state.json" >"$STATE"
+  OPT=([listener-cpu]=4 [listener-memory]=6Gi [listener-compute-class]=none [dispatch-listener-cpu]=1500m [dispatch-listener-memory]=2Gi)
+  ! held_bus_differs || fail "a take-over with --listener-compute-class none of a run that an older cluster.sh made would start its listeners again"
+  cp -- "$run_dir/state.json" "$STATE"
+  OPT=([listener-cpu]=16 [listener-memory]=8Gi)
+  (held_bus_up) >"$tmp/out" 2>&1 || fail "the bus step of a take-over with another size of listener failed"
 )
+[ "$(grep -cxF '              cpu: "16"' <<<"$(doc_of Deployment listener "$taken")")" = 2 ] || fail "a take-over with --listener-cpu 16 did not apply it"
+listener_has_own_machine "a take-over with --listener-cpu 16 and no --listener-compute-class" "$(doc_of Deployment listener "$taken")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
 
@@ -8981,7 +9028,8 @@ for bad in 0 100 7500m 1.5 08; do
   no_create || fail "up created something before refusing --runner-cpu $bad"
 done
 for bad in "listener-cpu 0|whole cores from 1 to 99 or millicores" "dispatch-listener-cpu 1.5|whole cores from 1 to 99 or millicores" \
-  "listener-memory 3072Mi|a whole number of Gi from 1 to 96" "dispatch-listener-memory 0Gi|a whole number of Gi from 1 to 96"; do
+  "listener-memory 3072Mi|a whole number of Gi from 1 to 96" "dispatch-listener-memory 0Gi|a whole number of Gi from 1 to 96" \
+  "listener-compute-class a/b|a ComputeClass name, or none"; do
   size=${bad%%|*}
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$tmp/root-listener-size-${size% *}
@@ -8991,6 +9039,7 @@ for bad in "listener-cpu 0|whole cores from 1 to 99 or millicores" "dispatch-lis
   no_create || fail "up created something before refusing --$size"
 done
 pass "up requests and limits listener at --listener-cpu and --listener-memory, 2 and 3Gi by default, and dispatch-listener at --dispatch-listener-cpu and --dispatch-listener-memory, 500m and 1Gi by default, prints them, keeps them in state.json for every later render (production's where a state.json records none), starts them again in a take-over that names others, and refuses a size of another form by name before anything is created"
+pass "up runs listener, and not dispatch-listener, on a machine of --listener-compute-class that no other pod of its namespace shares, says the class as status does, and keeps it in state.json for every later render, in a take-over that names none too; with no class, or a state.json that records none, listener.yaml renders as it does without the class's block; a class of another form is refused by name before anything is created"
 pass "up requests and limits the runner's CPUs at --runner-cpu, 8 by default, and its memory at --runner-memory, 16Gi by default, keeps both in state.json for every later render (8 and 16Gi where a state.json records none), and refuses a CPU count that is no whole number from 1 to 99 and a memory that is no whole number of Gi from 1 to 96 by name before anything is created"
 }
 

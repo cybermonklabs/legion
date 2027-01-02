@@ -44,10 +44,6 @@ type servedIssueClaim struct {
 	At    time.Time   `json:"at"`
 }
 
-type servedIssueSummary struct {
-	Key string `json:"key"`
-}
-
 type servedArtifact struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`

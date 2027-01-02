@@ -43,6 +43,18 @@ spec:
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
+      # @listenerclass
+      # A shared machine gives the listener too little time under a large hour's load, so no pod of the
+      # namespace shares its machine. A selector of other namespaces would reach the system's own pods,
+      # which run on every machine, and the listener would never start.
+      nodeSelector:
+        cloud.google.com/compute-class: __LISTENER_COMPUTE_CLASS__
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector: {}
+      # @end
       automountServiceAccountToken: false
       enableServiceLinks: false
       initContainers:

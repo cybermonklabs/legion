@@ -254,6 +254,7 @@ When fewer sessions register than the run plans, Dispatch calls `session-list` i
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`; `db-size` changes all three on a standing run), and Dispatch to one server of 16 CPUs and 32Gi (`--dispatch-replicas`, `--dispatch-cpu`, `--dispatch-memory`).
 From 64 CPUs on Postgres gets the settings of the machine production moves to, and on a ComputeClass whose name ends in `-large` no other pod of the namespace shares its machine: `--pg-cpu 96 --pg-memory 624Gi --pg-compute-class dispatch-scratch-db-large`.
 The listeners default to production's sizes (`--listener-cpu`, `--listener-memory`, `--dispatch-listener-cpu`, `--dispatch-listener-memory`): `dispatch-listener` requests and limits 500m CPU and 1Gi memory.
+With `up --listener-compute-class CLASS`, `listener` runs on a machine of that ComputeClass that no other pod of the namespace shares, for an hour whose load a shared machine does not carry; the default is `none`, and a take-over without the flag keeps the run's class.
 The runner takes 8 CPU and 16 Gi, or `up --runner-cpu`, `--runner-memory` and `--runner-compute-class`: a neighbour load at ten times receives some 80 GB a minute, more than a shared node gives one pod with room to spare.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 Postgres's own log has a claim of its own that goes with the pod, 64Gi or `--pg-log-volume`: a window at ten times writes about 100 MB of log a minute.

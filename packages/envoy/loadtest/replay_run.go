@@ -516,15 +516,10 @@ type observedAnswer struct {
 	LastSeq  *int64          `json:"last_seq"`
 	EditedAt json.RawMessage `json:"edited_at"`
 	Token    string          `json:"token"`
-	Ask      *servedAsk      `json:"ask"`
 }
 
 func (s *replayActionState) observe(body []byte) {
-	var r struct {
-		LastSeq  *int64          `json:"last_seq"`
-		EditedAt json.RawMessage `json:"edited_at"`
-		Token    string          `json:"token"`
-	}
+	var r observedAnswer
 	if json.Unmarshal(body, &r) != nil {
 		return
 	}
