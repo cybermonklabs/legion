@@ -511,16 +511,20 @@ func mergedIn(pull delivery.MergedPullRequest, at mergeRepository) bool {
 // project recorded. crossed is whether the read that takes them crosses names (mergeTargetOf): such a
 // read takes a work's placement and a pull request by GitHub's ids alone, so a merge stored under a
 // renamed repository's new name still counts and one without an id does not.
-func ChildContainingMerges(ctx context.Context, q core.Queryer, issue, repository string, crossed bool) ([]workflowstore.ContainingMerge, error) {
+func ChildContainingMerges(ctx context.Context, q core.Queryer, issue, repository string, crossed bool) (merges []workflowstore.ContainingMerge, err error) {
 	project, _, err := core.IssueProject(ctx, q, issue)
 	if err != nil || project == "" {
 		return nil, err
 	}
-	id, err := delivery.IssueRepositoryID(ctx, q, issue)
-	if err != nil {
-		return nil, err
-	}
-	return workflowstore.ChildContainingMerges(legionkit.TaskDependencyContext(ctx, core.TiedTo(project)), q, issue, repository, id, crossed)
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		id, err := delivery.IssueRepositoryID(ctx, q, issue)
+		if err != nil {
+			return err
+		}
+		merges, err = workflowstore.ChildContainingMerges(legionkit.TaskDependencyContext(ctx, core.TiedTo(project)), q, issue, repository, id, crossed)
+		return err
+	})
+	return merges, err
 }
 
 // childContainingPulls is the merges of ChildContainingMerges that carry issue's work, read as at's
@@ -530,7 +534,7 @@ func ChildContainingMerges(ctx context.Context, q core.Queryer, issue, repositor
 // it crosses names (readMergeTarget), and the merges are every candidate's, asked nothing, which only
 // decide whether it does.
 func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo string, at mergeRepository) ([]delivery.MergedPullRequest, string) {
-	candidates, err := ChildContainingMerges(ctx, c.server.Deps.Store.Pool, issue, repo, at.crossed)
+	candidates, err := ChildContainingMerges(ctx, c.server.StoreOf(ctx).Pool, issue, repo, at.crossed)
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: read protected containing merges", append([]any{"issue", issue}, apirefusal.LogFields(err)...)...)
 		return nil, model.ReasonReadFailed

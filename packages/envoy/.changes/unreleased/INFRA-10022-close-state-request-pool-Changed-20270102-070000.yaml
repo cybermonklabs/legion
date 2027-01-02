@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The read of what holds an issue's close (`GET /api/v2/issues/{key}/close`) runs on the server's request pool, where the row policies hold it while row security is on or a member is limited. An open child, a pull request, a defect or a question that the reader may not see is still said to hold the close, and isn't named. While every project is public, no answer changes.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-10022

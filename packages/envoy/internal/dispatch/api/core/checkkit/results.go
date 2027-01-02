@@ -112,7 +112,7 @@ func (s *Server) DiscoverIssueChecks(
 	var repo core.RepositoryAnswer
 	var err error
 	if atCut {
-		artifact, held, err = s.VerificationDocument(ctx, s.Deps.Store.Pool, issueKey, "")
+		artifact, held, err = s.VerificationDocument(ctx, s.StoreOf(ctx).Pool, issueKey, "")
 	} else {
 		artifact, held, repo, err = s.VerificationDocumentOfRead(ctx, issueKey)
 	}
@@ -127,7 +127,7 @@ func (s *Server) DiscoverIssueChecks(
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
+		checks, err = preparedCheckBlocks(ctx, s.StoreOf(ctx).Pool, s.Deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return IssueCheckResults{}, nil, err
@@ -136,11 +136,11 @@ func (s *Server) DiscoverIssueChecks(
 	if narrowed {
 		selected = core.CheckResultSelectWithoutObserved
 	}
-	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
+	recorded, err := loadCheckResults(ctx, s.StoreOf(ctx).Pool, artifact.ID, selected)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	retracted, err := LoadCheckResultRetractions(ctx, s.Deps.Store.Pool, artifact.ID)
+	retracted, err := LoadCheckResultRetractions(ctx, s.StoreOf(ctx).Pool, artifact.ID)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
@@ -245,7 +245,7 @@ func (s *Server) DiscoverIssueChecks(
 		}
 	}
 	if narrowed {
-		if err := loadObserved(ctx, s.Deps.Store.Pool, checks); err != nil {
+		if err := loadObserved(ctx, s.StoreOf(ctx).Pool, checks); err != nil {
 			return IssueCheckResults{}, reader, err
 		}
 	}
@@ -395,7 +395,7 @@ var verificationDocumentQueryAtCut = `
 		limit 1
 	`
 
-func (s *Server) VerificationDocument(ctx context.Context, q core.Queryer, issueKey, slug string) (model.Artifact, bool, error) {
+func (s *Server) VerificationDocument(ctx context.Context, q store.Queryer, issueKey, slug string) (model.Artifact, bool, error) {
 	var row pgx.Row
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		row = q.QueryRow(ctx, verificationDocumentQueryAtCut, issueKey, slug)
@@ -422,7 +422,11 @@ var verificationDocumentOfReadQuery = `
 
 func (s *Server) VerificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, core.RepositoryAnswer, error) {
 	var repo core.RepoScan
-	artifact, err := docs.ScanArtifact(s.Deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.Targets()...)
+	var artifact model.Artifact
+	err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		artifact, err = docs.ScanArtifact(q.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.Targets()...)
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, core.RepositoryAnswer{}, nil
 	}

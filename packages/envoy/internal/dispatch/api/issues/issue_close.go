@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type issueCloseRefusalBody struct {
@@ -66,8 +67,12 @@ func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record
 }
 
 func readNewestCloseRecord(ctx context.Context, q core.Queryer, issue string) (*core.IssueCloseRecord, error) {
-	record, err := core.ScanCloseRecord(q.QueryRow(ctx, `select `+core.CloseRecordColumns+` from issue_close_requests
+	var record core.IssueCloseRecord
+	err := store.AsOwnerIn(ctx, q, store.OwnerJudgesClose, func(q store.Queryer) (err error) {
+		record, err = core.ScanCloseRecord(q.QueryRow(ctx, `select `+core.CloseRecordColumns+` from issue_close_requests
 		where issue_key = $1 order by answered_at desc, request_id desc limit 1`, issue))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

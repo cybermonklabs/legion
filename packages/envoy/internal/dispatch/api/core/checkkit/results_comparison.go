@@ -223,7 +223,7 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	compared := c.comparisonOf(ctx, check)
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
-	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
+	if err := c.words.Annotate(ctx, c.server.StoreOf(ctx).Pool, check); err != nil {
 		return comparison{}, err
 	}
 	for index := range check.Results {
@@ -364,7 +364,7 @@ func (c *ComparisonReader) RepositoryOf(ctx context.Context, issueKey string) (*
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.Repo, memoized.Answered
 	}
-	answer := core.CheckIssueRepository(ctx, c.server.Deps.Store.Pool, issueKey)
+	answer := core.CheckIssueRepository(ctx, c.server.StoreOf(ctx).Pool, issueKey)
 	c.repos[issueKey] = answer
 	return answer.Repo, answer.Answered
 }

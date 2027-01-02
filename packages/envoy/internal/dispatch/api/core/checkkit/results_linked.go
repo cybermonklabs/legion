@@ -31,8 +31,11 @@ type LinkedRepository struct {
 }
 
 func (s *Server) LinkedRepositories(ctx context.Context, q store.Queryer, issueKey string) ([]LinkedRepository, error) {
-	pulls, err := s.Deps.Attributor.LinkedPullRequests(ctx, q, issueKey)
-	if err != nil {
+	var pulls []delivery.LinkedPullRequest
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		pulls, err = s.Deps.Attributor.LinkedPullRequests(ctx, q, issueKey)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	var linked []LinkedRepository
@@ -200,7 +203,7 @@ func (c *ComparisonReader) linkedMergeCandidates(ctx context.Context, issueKey s
 	if answer, held := c.linkedMerges[issueKey]; held {
 		return answer
 	}
-	links, err := Of(c.server).LinkedRepositories(ctx, c.server.Deps.Store.Pool, issueKey)
+	links, err := Of(c.server).LinkedRepositories(ctx, c.server.StoreOf(ctx).Pool, issueKey)
 	answer := linkedMergesAnswer{read: err == nil}
 	if err != nil {
 		slog.Warn("dispatch: read linked repositories for merged work", append([]any{"issue", issueKey}, apirefusal.LogFields(err)...)...)

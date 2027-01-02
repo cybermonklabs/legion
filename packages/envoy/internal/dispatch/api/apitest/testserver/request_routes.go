@@ -93,6 +93,35 @@ func (routes watchedRoutes) HandleFunc(pattern string, handler func(http.Respons
 	routes.Handle(pattern, http.HandlerFunc(handler))
 }
 
+// OnTheServersPool mounts the named routes of served behind their own layers, with handlers that work on the server's own pool, so
+// a test can compare what a route answers on the two pools.
+func OnTheServersPool(t *testing.T, served *api.ServerForTest, names ...string) http.Handler {
+	t.Helper()
+	return onPool(t, served, false, names)
+}
+
+// OnTheRequestPool is OnTheServersPool with handlers that work on the request pool, also of a route that has not moved there.
+func OnTheRequestPool(t *testing.T, served *api.ServerForTest, names ...string) http.Handler {
+	t.Helper()
+	return onPool(t, served, true, names)
+}
+
+func onPool(t *testing.T, served *api.ServerForTest, onRequests bool, names []string) http.Handler {
+	t.Helper()
+	mux, mounted := http.NewServeMux(), 0
+	for _, route := range api.ServerRoutesForTest(served) {
+		if name := route.Method + " " + route.Pattern; slices.Contains(names, name) {
+			route.OnRequestPool = onRequests
+			mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
+			mounted++
+		}
+	}
+	if mounted != len(names) {
+		t.Fatalf("mounted %d of the routes %v", mounted, names)
+	}
+	return mux
+}
+
 // RoutesOnRequests mounts the named routes of served with handlers that work on a request store of database. The layers in
 // front of them, which decide who calls, stay on the store of served.
 func RoutesOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, names ...string) http.Handler {

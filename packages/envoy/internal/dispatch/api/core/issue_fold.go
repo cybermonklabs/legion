@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // IssueFold is carried from the PATCH input to the existing status decision and issue.closed.
@@ -47,7 +48,7 @@ func ProvenFoldActor(writer IssueWriter) bool {
 		writer.Credential.Session != "" && writer.Actor.ID == writer.Credential.Session
 }
 
-func ReadCommittedCloseMark(ctx context.Context, q Queryer, key string) (model.IssueCloseMark, int64, error) {
+func ReadCommittedCloseMark(ctx context.Context, q store.Queryer, key string) (model.IssueCloseMark, int64, error) {
 	mark := model.IssueCloseMark{Disposition: model.IssueCloseOrdinary}
 	var raw []byte
 	var seq int64

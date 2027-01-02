@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks, store.OwnerJudgesClose, store.OwnerStoresPullRequestHeads},
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
 			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
 			"A reason asks to cancel unfinished work. It takes a person, or the proven architect session of the current managing parent or, when the issue " +
@@ -101,7 +101,7 @@ func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if pool, poolErr := s.ReadyPool(); poolErr == nil {
+		if pool, poolErr := s.PoolOf(ctx); poolErr == nil {
 			if stored, found := request.StoredAnswer(ctx, pool, key); found {
 				s.writeCloseRecord(w, r, stored)
 				return
