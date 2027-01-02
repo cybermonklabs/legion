@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_library")
+
+all_files()
+
+go_library(
+    name = "legion-cli-release_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/legion-cli-release/cmd/legion-cli-release",
+    visibility = ["//visibility:private"],
+    deps = ["//tools/legion-cli-release/internal/release"],
+)
+
+go_binary(
+    name = "legion-cli-release",
+    embed = [":legion-cli-release_lib"],
+    visibility = ["//visibility:public"],
+)

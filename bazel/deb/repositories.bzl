@@ -6,10 +6,14 @@ _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm6
 _RUNNER = """#!/usr/bin/env bash
 wrapper=$(readlink -f -- "$0") || exit
 here=$(CDPATH= cd -- "$(dirname -- "$wrapper")/.." && pwd) || exit
-LD_LIBRARY_PATH="$here/root/usr/lib/{triplet}"
+LD_LIBRARY_PATH="{library_path}"
 export LD_LIBRARY_PATH
 exec -a "$(basename -- "$0")" "$here/root/{path}" "$@"
 """
+
+def _library_path(root, machine, library_roots):
+    """The LD_LIBRARY_PATH of the package's own libraries: each library root's triplet directory."""
+    return ":".join(["%s/%s/%s" % (root, library_root, _TRIPLET[machine]) for library_root in library_roots])
 
 def _host_runtime(rctx, machine, runtime_files, output):
     """The exact system-library closure of the declared programs and libraries, as a keyed file."""
@@ -20,7 +24,7 @@ def _host_runtime(rctx, machine, runtime_files, output):
             ["ldd", root + "/" + runtime_file],
             environment = {
                 "LC_ALL": "C",
-                "LD_LIBRARY_PATH": root + "/usr/lib/" + _TRIPLET[machine],
+                "LD_LIBRARY_PATH": _library_path(root, machine, rctx.attr.library_roots),
             },
         )
         if result.return_code != 0:
@@ -61,7 +65,14 @@ def _deb_package_impl(rctx):
     machine = _ARCH.get(rctx.os.arch)
     if rctx.os.name != "linux" or machine == None:
         fail("deb_package supports Linux x86_64 and arm64, not %s/%s" % (rctx.os.name, rctx.os.arch))
-    entry = json.decode(rctx.read(rctx.attr.lock))[machine]
+    lock = json.decode(rctx.read(rctx.attr.lock))
+    if machine not in lock:
+        rctx.file("BUILD.bazel", "\n".join(["package(default_visibility = [\"//visibility:public\"])"] + [
+            "filegroup(name = %s, target_compatible_with = [\"@platforms//:incompatible\"])" % json.encode(name)
+            for name in rctx.attr.executables
+        ]) + "\n")
+        return
+    entry = lock[machine]
     for deb in entry:
         archive = "deb/%s.deb" % deb["name"]
         rctx.download(url = deb["urls"], output = archive, sha256 = deb["sha256"])
@@ -83,7 +94,7 @@ def _deb_package_impl(rctx):
     for name, path in rctx.attr.executables.items():
         if not rctx.path("root/" + path).exists:
             fail("deb_package: no %s in %s" % (path, rctx.attr.lock))
-        rctx.file("bin/" + name, _RUNNER.format(triplet = _TRIPLET[machine], path = path), executable = True)
+        rctx.file("bin/" + name, _RUNNER.format(library_path = _library_path("$here/root", machine, rctx.attr.library_roots), path = path), executable = True)
         build.append("filegroup(name = %s, srcs = [%s], data = [\":files\"])" % (json.encode(name), json.encode("bin/" + name)))
     if "libpq5" in [deb["name"] for deb in entry]:
         libdir = "usr/lib/%s" % _TRIPLET[machine]
@@ -99,6 +110,10 @@ deb_package = repository_rule(
     implementation = _deb_package_impl,
     attrs = {
         "executables": attr.string_dict(mandatory = True),
+        "library_roots": attr.string_list(
+            default = ["usr/lib"],
+            doc = "Directories of the package tree whose <triplet> directory holds its libraries, in search order.",
+        ),
         "lock": attr.label(mandatory = True, allow_single_file = True),
         "static_executables": attr.string_list(),
     },
