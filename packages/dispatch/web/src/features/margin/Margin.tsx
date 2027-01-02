@@ -151,7 +151,7 @@ export function Margin({
       {railShown ? (
         <aside
           aria-label="Collapsed margin"
-          className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
+          className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex [&>button]:static [&>button]:before:absolute [&>button]:before:inset-0 [&>button]:before:translate-none ${railBorder} ${railBg} ${railText}`}
           data-testid="margin-rail"
         >
           <PaletteScope name="rail">
