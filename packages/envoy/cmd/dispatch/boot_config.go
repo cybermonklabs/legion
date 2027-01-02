@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -24,6 +25,8 @@ type bootConfig struct {
 	DatabaseURL              string
 	Roles                    dispatchroles.Set
 	PoolSizes                store.PoolSizes
+	ConnectionWaits          connwait.Bounds
+	RequestShare             float64
 	ConnectionBudget         connectionBudget
 	MigrateStep              bool
 	EnvoyURL                 string

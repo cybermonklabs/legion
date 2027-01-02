@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,6 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAKeptBrokerDeleteReplaysNoContent(t *testing.T) {
@@ -63,20 +69,24 @@ func TestAKeptBrokerDeleteReplaysNoContent(t *testing.T) {
 	}
 }
 
+type brokerWrite struct {
+	name, method, path, call string
+	body                     any
+}
+
+var brokerWrites = []brokerWrite{
+	{"grant", http.MethodDelete, "/api/v2/credential-grants/%s", "/v1/grants/%s/revoke-by-approver", nil},
+	{"machine login", http.MethodDelete, "/api/v2/machine-logins/%s", "/v1/launcher-credentials/%s/revoke-by-approver", nil},
+	{"sign-in", http.MethodDelete, "/api/v2/me/signins/%s", "/v1/person-signins/%s/revoke", nil},
+	{"approval", http.MethodPut, "/api/v2/credential-requests/%s/state", "/v1/credential-requests/%s/approve", map[string]any{"state": "approved"}},
+	{"dismissal", http.MethodPut, "/api/v2/credential-requests/%s/state", "/v1/credential-requests/%s/dismiss", map[string]any{"state": "dismissed"}},
+}
+
 func TestAWriteToTheBrokerDoesNotRunAgain(t *testing.T) {
 	t.Parallel()
 	broker := apitest.NewTourSecretsBroker(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, AgentSecretsURL: broker.Server.URL})
-	for _, write := range []struct {
-		name, method, path, call string
-		body                     any
-	}{
-		{"grant", http.MethodDelete, "/api/v2/credential-grants/%s", "/v1/grants/%s/revoke-by-approver", nil},
-		{"machine login", http.MethodDelete, "/api/v2/machine-logins/%s", "/v1/launcher-credentials/%s/revoke-by-approver", nil},
-		{"sign-in", http.MethodDelete, "/api/v2/me/signins/%s", "/v1/person-signins/%s/revoke", nil},
-		{"approval", http.MethodPut, "/api/v2/credential-requests/%s/state", "/v1/credential-requests/%s/approve", map[string]any{"state": "approved"}},
-		{"dismissal", http.MethodPut, "/api/v2/credential-requests/%s/state", "/v1/credential-requests/%s/dismiss", map[string]any{"state": "dismissed"}},
-	} {
+	for _, write := range brokerWrites {
 		for form, key := range map[string]string{"without a key": "", "with a key": "broker-write-" + uuid.NewString()} {
 			id := uuid.NewString()
 			path := fmt.Sprintf(write.path, id)
@@ -220,5 +230,51 @@ func testKeptBrokerRefusal(t *testing.T, path string, status int, stored, code, 
 	}
 	if calls := broker.Calls(); len(calls) != 1 {
 		t.Fatalf("first refusal and replay made %d broker calls, want one", len(calls))
+	}
+}
+
+func TestAWriteThatTheBrokerHasDoneIsNotRefusedForAConnection(t *testing.T) {
+	t.Parallel()
+	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
+	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds)
+	broker := apitest.NewTourSecretsBroker(t)
+	done, proceed := make(chan struct{}), make(chan struct{})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		broker.Server.Config.Handler.ServeHTTP(w, r)
+		if r.Method == http.MethodPost {
+			done <- struct{}{}
+			<-proceed
+		}
+	}))
+	testcleanup.Add(t, front.Close)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, AgentSecretsURL: front.URL})
+	for _, write := range append(slices.Clone(brokerWrites),
+		brokerWrite{"grant by the v1 route", http.MethodPost, "/api/v1/credential-grants/%s/revoke", "/v1/grants/%s/revoke-by-approver", nil},
+		brokerWrite{"approval by the v1 route", http.MethodPost, "/api/v1/credential-requests/%s/approve", "/v1/credential-requests/%s/approve", nil},
+		brokerWrite{"denial by the v1 route", http.MethodPost, "/api/v1/credential-requests/%s/deny", "/v1/credential-requests/%s/deny", nil},
+		brokerWrite{"dismissal by the v1 route", http.MethodPost, "/api/v1/credential-requests/%s/dismiss", "/v1/credential-requests/%s/dismiss", nil},
+	) {
+		id, key := uuid.NewString(), "broker-write-"+uuid.NewString()
+		send := func() *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, handler, write.method, fmt.Sprintf(write.path, id), write.body, "alice", key)
+		}
+		answers := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answers <- send() }()
+		testwait.Receive(t, "the broker to do the write of a "+write.name, done)
+		release := storetest.HoldConnections(t, database.Pool, 0)
+		proceed <- struct{}{}
+		time.Sleep(2 * bounds.Later)
+		release()
+		first := testwait.Receive(t, "the answer of the write of a "+write.name, answers)
+		if first.Code/100 != 2 {
+			t.Errorf("%s: %d %s, want the answer of the write that the broker has done", write.name, first.Code, first.Body)
+			continue
+		}
+		if repeat := send(); repeat.Code != first.Code || !apitest.Replayed(repeat) {
+			t.Errorf("%s: the repeat under its key: %d %s, want the first answer", write.name, repeat.Code, repeat.Body)
+		}
+		if calls := broker.CallsTo(http.MethodPost, fmt.Sprintf(write.call, id)); calls != 1 {
+			t.Errorf("%s: the broker was called %d times, want one", write.name, calls)
+		}
 	}
 }

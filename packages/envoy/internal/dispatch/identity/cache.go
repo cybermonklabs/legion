@@ -12,10 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 )
 
 const (
@@ -79,11 +78,12 @@ type KeptToken struct {
 //
 // Concurrent misses on one credential share one read (join, JoinToken): the first runs it, and
 // every caller that misses on the same credential while it runs takes its answer, so a burst of
-// first requests runs each identity statement once. Only the callers that joined a read share its
-// answer: a refusal, which no entry keeps, reaches no request that comes after the read, and a
-// caller that comes after a drop joins no read that began before it. A joined answer stands no
-// longer than a kept one: a read that ends IdentityCacheTTL or more after it began hands its
-// answer to no caller, who reads once more (join).
+// first requests runs each identity statement once. A request that waits for the read is refused by
+// its own bound for the read's wait for a connection (connwait.Group), whichever caller began it.
+// Only the callers that joined a read share its answer: a refusal, which no entry keeps, reaches no
+// request that comes after the read, and a caller that comes after a drop joins no read that began
+// before it. A joined answer stands no longer than a kept one: a read that ends IdentityCacheTTL or
+// more after it began hands its answer to no caller, who reads once more (join).
 //
 // Beside its entries, the cache holds when the process last took each personal token's use
 // (TakeTokenUse), which no drop clears, so the process sends a token's use at most once in
@@ -107,7 +107,7 @@ type Cache struct {
 	entries     map[cacheKey]*list.Element
 	tokenHashes map[string][sha256.Size]byte
 	drops       uint64
-	flights     singleflight.Group
+	flights     connwait.Group
 	uses        list.List
 	usedAt      map[[sha256.Size]byte]*list.Element
 }
@@ -367,7 +367,7 @@ var ErrStaleAnswer = fmt.Errorf("identity: an answer admitting the caller came %
 
 func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error), admits func(any) bool) (any, error) {
 	start := c.startRead()
-	answers := c.flights.DoChan(flightKey(key, generation, start.drops), func() (joined any, err error) {
+	answers, joining, leave := c.flights.DoChan(ctx, flightKey(key, generation, start.drops), func(ctx context.Context) (joined any, err error) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				stack := debug.Stack()
@@ -376,16 +376,20 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 				err = fmt.Errorf("identity read panicked: %v\n%s", recovered, stack)
 			}
 		}()
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), identityReadTimeout)
+		readCtx, cancel := context.WithTimeout(ctx, identityReadTimeout)
 		defer cancel()
 		answer, err := read(readCtx, start)
 		if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
 			c.logger().Error("identity: a joined identity read ran past its bound",
 				append([]any{"bound", identityReadTimeout}, apirefusal.LogFields(err)...)...)
+			if errors.Is(err, context.DeadlineExceeded) {
+				err = fmt.Errorf("%w: %w", apirefusal.ErrDatabaseSlow, err)
+			}
 			err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
 		}
 		return flight{answer: answer, read: start}, err
 	})
+	defer leave()
 	select {
 	case joined := <-answers:
 		answered, _ := joined.Val.(flight)
@@ -393,8 +397,8 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 			return nil, ErrStaleAnswer
 		}
 		return answered.answer, joined.Err
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-joining.Done():
+		return nil, joining.Err()
 	}
 }
 

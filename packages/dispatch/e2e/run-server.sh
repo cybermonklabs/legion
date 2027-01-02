@@ -465,6 +465,8 @@ exec "${listen[@]}" env \
   "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
+  DISPATCH_CONNECTION_WAIT_FIRST=10s \
+  DISPATCH_CONNECTION_WAIT_LATER=10s \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \
   "${github_link_env[@]}" \
   "${iap_env[@]}" \

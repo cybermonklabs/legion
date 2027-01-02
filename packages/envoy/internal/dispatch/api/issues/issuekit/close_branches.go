@@ -29,7 +29,7 @@ func (s *Server) openWhileBranchesAreFresh(
 	fresh, stop := s.Clock().WithTimeout(ctx, left)
 	defer stop()
 	connected := false
-	tx, err := s.BeginInTurnAt(store.WithAcquireBound(ctx, fresh), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+	tx, err := s.BeginInTurnAt(store.WithAcquireUntil(ctx, fresh), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		connected = true
 		if err := open(ctx, tx); err != nil {
 			return err

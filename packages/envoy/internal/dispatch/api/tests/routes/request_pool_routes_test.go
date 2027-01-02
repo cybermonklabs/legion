@@ -46,6 +46,8 @@ func requestPoolFaults(routes []core.ApiRoute, listed []string) []string {
 		switch answersLimited := slices.Contains([]routing.SightClass{routing.SightPath, routing.SightFiltered, routing.SightOwn, routing.SightProjectSettings}, route.Sight); {
 		case route.OnRequestPool && route.FullMembersOnly:
 			fault(name, "sets OnRequestPool and FullMembersOnly: a route that refuses every limited member stays where it is until it loses the mark")
+		case route.RunsNoStatement && !route.OnRequestPool:
+			fault(name, "sets RunsNoStatement without OnRequestPool: the field says that a route on the request pool needs no connection of it")
 		case route.OnRequestPool && file:
 			fault(name, "sets OnRequestPool and has a file: delete "+ownerPoolFile(name))
 		case file && (route.FullMembersOnly || !answersLimited):
@@ -99,6 +101,7 @@ func TestTheRequestPoolListRefusesEachFault(t *testing.T) {
 		{"moved and for full members alone", route(http.MethodGet, routing.SightPath, both), false, "sets OnRequestPool and FullMembersOnly"},
 		{"for full members alone, with a file", route(http.MethodGet, routing.SightPath, marked), true, "needs no file"},
 		{"a class that refuses, with a file", route(http.MethodGet, routing.SightOpenOnly, nil), true, "needs no file"},
+		{"without a statement, off the request pool", route(http.MethodGet, routing.SightOpenOnly, func(route *core.ApiRoute) { route.RunsNoStatement = true }), false, "sets RunsNoStatement without OnRequestPool"},
 		{"a file and no route", nil, true, "is no route"},
 	} {
 		var listed []string

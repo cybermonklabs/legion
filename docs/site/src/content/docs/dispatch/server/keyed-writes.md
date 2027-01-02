@@ -190,8 +190,9 @@ Before a step changes something outside Dispatch's database, such as a revoke in
 The route asks for that point with `core.BeforeOutsideWrite`, before the outside change.
 A stored success removes the point.
 A stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside, because the refusal of a repeat tells nothing of what an earlier attempt did.
-So a refusal that says that the outcome is unknown keeps the point, and so does one that follows a decision or a stop that succeeded.
-The route calls `core.OutsideWriteMayStand` before each such refusal.
+So a refusal that says that the outcome is unknown keeps the point, and so does one that follows a decision that succeeded or a stop that the session answered.
+The route calls `core.OutsideWriteMayStand` once, as soon as the other service has done the write or may have done it.
+From then on, each wait of the request for a database connection has no limit: a refused wait would free the key, and the same request sent again would ask for the write a second time.
 A step whose process died, or that the broker did not answer, keeps its point: it may have landed.
 While nothing of it is committed in Dispatch's database, it reads as `recovered`, and the same step sent again under its key asks again and gets its answer.
 Where that answer is a refusal, the step reads as `answered` with the refusal's status, and a later refusal still names it.

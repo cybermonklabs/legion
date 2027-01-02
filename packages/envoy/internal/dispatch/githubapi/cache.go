@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -50,12 +52,7 @@ type cachedResponse struct {
 	stale     bool
 }
 
-type pendingResponse struct {
-	done   chan struct{}
-	answer proxyRead
-	err    error
-	stale  bool
-}
+type pendingResponse struct{ stale bool }
 
 type absentInstallation struct {
 	until     time.Time
@@ -67,6 +64,7 @@ type responseCache struct {
 	entries     map[responseKey]*list.Element
 	lru         list.List
 	bytes       int
+	reads       connwait.Group
 	pending     map[responseKey]*pendingResponse
 	absent      map[responseKey]absentInstallation
 	clock       func() time.Time
@@ -85,38 +83,46 @@ func newResponseCache() *responseCache {
 
 func (c *responseCache) read(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
 	c.mu.Lock()
-	if element := c.entries[key]; element != nil {
-		entry := element.Value.(*cachedResponse)
-		c.lru.MoveToFront(element)
-		if !entry.stale && c.clock().Sub(entry.validated) < proxyFreshWindow {
-			answer := entry.answer
-			c.mu.Unlock()
-			return proxyRead{proxyResponse: answer}, nil
-		}
+	answer, fresh := c.freshLocked(key)
+	c.mu.Unlock()
+	if fresh {
+		return answer, nil
 	}
 	if err := ctx.Err(); err != nil {
-		c.mu.Unlock()
 		return proxyRead{}, err
 	}
-	pending := c.pending[key]
-	if pending == nil {
-		pending = &pendingResponse{done: make(chan struct{})}
-		c.pending[key] = pending
-		go c.fetchResponse(context.WithoutCancel(ctx), key, pending, stales, fetch)
-	}
-	c.mu.Unlock()
+	answers, joined, leave := c.reads.DoChan(ctx, fmt.Sprintf("%p %s", key.client, key.path), func(shared context.Context) (any, error) {
+		return c.fetchResponse(shared, key, stales, fetch)
+	})
+	defer leave()
 	select {
-	case <-ctx.Done():
-		return proxyRead{}, ctx.Err()
-	case <-pending.done:
-		return pending.answer, pending.err
+	case <-joined.Done():
+		return proxyRead{}, joined.Err()
+	case result := <-answers:
+		return result.Val.(proxyRead), result.Err
 	}
 }
 
-func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pending *pendingResponse, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) {
+func (c *responseCache) freshLocked(key responseKey) (proxyRead, bool) {
+	element := c.entries[key]
+	if element == nil {
+		return proxyRead{}, false
+	}
+	entry := element.Value.(*cachedResponse)
+	c.lru.MoveToFront(element)
+	return proxyRead{proxyResponse: entry.answer}, !entry.stale && c.clock().Sub(entry.validated) < proxyFreshWindow
+}
+
+func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.readTimeout)
 	defer cancel()
 	c.mu.Lock()
+	if answer, fresh := c.freshLocked(key); fresh {
+		c.mu.Unlock()
+		return answer, nil
+	}
+	pending := &pendingResponse{}
+	c.pending[key] = pending
 	var held *proxyResponse
 	if element := c.entries[key]; element != nil {
 		answer := element.Value.(*cachedResponse).answer
@@ -138,6 +144,12 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.pending[key] == pending {
+		delete(c.pending, key)
+	}
+	if refused := connwait.EndedOnRefusal(ctx); err != nil && refused != nil {
+		return proxyRead{}, refused
+	}
 	if err == nil && answer.status == http.StatusOK && stales != nil && (held == nil || !bytes.Equal(held.body, answer.body)) {
 		for _, element := range c.entries {
 			if entry := element.Value.(*cachedResponse); entry.key.client == key.client && stales(entry.key.path) {
@@ -182,9 +194,7 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 			}
 		}
 	}
-	pending.answer, pending.err = result, err
-	delete(c.pending, key)
-	close(pending.done)
+	return result, err
 }
 
 func (c *responseCache) remove(element *list.Element) {

@@ -40,7 +40,7 @@ func (q *meaningQueue) startHelpers(marks []context.Context, snapshot string, em
 	q.opening = len(marks)
 	q.mu.Unlock()
 	for _, mark := range marks {
-		ctx, cancel := context.WithCancel(mark)
+		ctx, cancel := context.WithCancelCause(mark)
 		q.cancels = append(q.cancels, cancel)
 		q.wait.Go(func() { q.helper(ctx, snapshot, embedding) })
 	}

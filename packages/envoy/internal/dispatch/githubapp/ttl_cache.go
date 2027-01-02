@@ -7,9 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,7 +18,7 @@ type ttlCache[K comparable, V any] struct {
 	bound func(ctx context.Context, calls int) (context.Context, context.CancelFunc)
 	mu    sync.Mutex
 	items map[K]ttlCacheEntry[V]
-	group singleflight.Group
+	group connwait.Group
 }
 
 type ttlCacheEntry[V any] struct {
@@ -60,13 +59,13 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 		led := false
 		attempt := store.RoomAttemptFrom(ctx)
 		source := githubrate.WithCallerSource(ctx)
-		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
+		results, joined, leave := c.group.DoChan(source, fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func(source context.Context) (any, error) {
 			led = true
 			defer attempt.StartRead()()
 			if value, ok := c.fresh(key); ok {
 				return value, nil
 			}
-			shared, cancel := c.bound(context.WithoutCancel(source), calls)
+			shared, cancel := c.bound(source, calls)
 			defer cancel()
 			fetched, err := fetch(shared)
 			if err != nil {
@@ -79,9 +78,11 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			return fetched, nil
 		})
 		select {
-		case <-ctx.Done():
-			return zero, ctx.Err()
+		case <-joined.Done():
+			leave()
+			return zero, joined.Err()
 		case result := <-results:
+			leave()
 			var refused *restPermitRefusal
 			if !led && errors.As(result.Err, &refused) {
 				continue

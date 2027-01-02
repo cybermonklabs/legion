@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strconv"
@@ -93,9 +92,9 @@ func (s *Server) participantsSeen(ctx context.Context, viewer model.Viewer, lost
 func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	code, _, _, _ := apirefusal.RenderCode(RequestRefusalForm(r), apicode.EditQueueFull, 0)
 	if r != nil {
-		accesslog.NoteOverloadRefusal(r.Context(), code)
+		accesslog.NoteOverloadRefusal(r.Context(), code, accesslog.TurnWait)
 	}
-	w.Header().Set("Retry-After", strconv.Itoa(1+rand.IntN(3)))
+	apirefusal.RetrySoon(w)
 	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
@@ -162,6 +161,9 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	if apirefusal.WriteWaitRefusal(w, r, RequestRefusalForm(r), err) {
+		return
+	}
 	var credentialRefusal *WriteCredentialRefusal
 	if errors.As(err, &credentialRefusal) {
 		docs.EndWrite(r.Context())

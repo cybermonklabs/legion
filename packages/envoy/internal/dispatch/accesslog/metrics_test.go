@@ -577,27 +577,32 @@ func TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses(t *testing.T) {
 func TestEachAnswerThatRefusesWorkIsCountedOnceByItsCode(t *testing.T) {
 	t.Parallel()
 	rig := newObservedRig()
-	refuse := func(codes ...string) {
+	refuse := func(wait RefusedWait, codes ...string) {
 		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/edits", nil), "/edits", func(w http.ResponseWriter, r *http.Request) {
 			for _, code := range codes {
-				NoteOverloadRefusal(r.Context(), code)
+				NoteOverloadRefusal(r.Context(), code, wait)
 			}
 			w.WriteHeader(http.StatusTooManyRequests)
 		})
 	}
-	refuse()
-	refuse("EDIT_QUEUE_FULL")
-	refuse("EDIT_QUEUE_FULL", "EDIT_QUEUE_FULL")
-	refuse("OVERLOADED")
+	refuse(TurnWait)
+	refuse(TurnWait, "EDIT_QUEUE_FULL")
+	refuse(TurnWait, "EDIT_QUEUE_FULL", "EDIT_QUEUE_FULL")
+	refuse(FirstWait, "DATABASE_BUSY")
+	refuse(LaterWait, "DATABASE_BUSY")
 	text := string(rig.registry.Text(OverloadRefusalsMetric))
-	for code, want := range map[string]string{"EDIT_QUEUE_FULL": "2", "OVERLOADED": "1"} {
-		line := OverloadRefusalsMetric + `{method="POST",route="/edits",code="4xx",error="` + code + `"} ` + want + "\n"
+	for refusal, want := range map[string]string{
+		`EDIT_QUEUE_FULL",wait="turn`: "2",
+		`DATABASE_BUSY",wait="first`:  "1",
+		`DATABASE_BUSY",wait="later`:  "1",
+	} {
+		line := OverloadRefusalsMetric + `{method="POST",route="/edits",code="4xx",error="` + refusal + `"} ` + want + "\n"
 		if !strings.Contains(text, line) {
 			t.Errorf("the refusals read\n%s\nwant the line %s", text, line)
 		}
 	}
-	if got := strings.Count(text, OverloadRefusalsMetric+"{"); got != 2 {
-		t.Errorf("the refusals hold %d series, want one for each code", got)
+	if got := strings.Count(text, OverloadRefusalsMetric+"{"); got != 3 {
+		t.Errorf("the refusals hold %d series, want one for each code and wait", got)
 	}
 }
 

@@ -375,7 +375,7 @@ func ReadStoredHold(ctx context.Context, pool *store.Pool, reads *StoreReads, re
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		read.storeErr = err
-		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge)
 	}
 	read.holds, read.known = reads.Holds(ctx, repoFull, merge, commit)
 	return read
@@ -404,7 +404,7 @@ func (r *HoldRead) Answer(ctx context.Context, pool *store.Pool, client *githuba
 	r.AskGitHub(ctx, client)
 	if r.err != nil {
 		if !cannotSeeRepository(r.err) {
-			slog.Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", r.repo, "commit", r.commit, "merge", r.merge}, apirefusal.LogFields(r.err)...)...)
+			apirefusal.WarnUnread(ctx, r.err, "dispatch: ask whether a commit holds a merge", "repo", r.repo, "commit", r.commit, "merge", r.merge)
 		}
 		if r.storeErr != nil && errors.Is(r.err, githubapp.ErrNoAppKey) {
 			return HoldUnknown, r.storeErr
@@ -427,7 +427,7 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, commit_sha, merge_sha) do nothing
 	`, repoFull, commit, merge, holds, now); err != nil {
-		slog.Warn("dispatch: record whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge, "holds", holds}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: record whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "holds", holds)
 	}
 }
 

@@ -72,7 +72,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}))
 	})
 	if err != nil {
-		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's head before rebuild: %v", ErrServiceUnavailable, err)
+		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's head before rebuild: %w", ErrServiceUnavailable, err)
 	}
 	var validationErr error
 	loaded, err := s.loadForWrite(ctx, artifactID)
@@ -80,7 +80,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	case errors.Is(err, ErrDocumentUnloadable):
 		validationErr = err
 	case err != nil:
-		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: load document before rebuild: %v", ErrServiceUnavailable, err)
+		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: load document before rebuild: %w", ErrServiceUnavailable, err)
 	default:
 		validationErr = validateUpdate(loaded.Update, s.maxPendingItems)
 		judged = historyHead{head: int64(loaded.Version), generation: loaded.Generation}
@@ -294,7 +294,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	}
 	standing, err := roomowner.Read(ctx, tx, artifactID)
 	if err != nil {
-		return roomowner.Claim{}, "", fmt.Errorf("%w: read the document's owner: %v", ErrServiceUnavailable, err)
+		return roomowner.Claim{}, "", fmt.Errorf("%w: read the document's owner: %w", ErrServiceUnavailable, err)
 	}
 	if s.awarenessRelay.hearsRemote(artifactID) {
 		return roomowner.Claim{}, roomOpenElsewhere, nil
@@ -409,7 +409,7 @@ func (s *Service) rejudgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID
 func (s *Service) refuseLiveRebuild(ctx context.Context, tx pgx.Tx, artifactID, cause string) error {
 	oneBuild, err := processes.EveryLiveServes(ctx, tx, s.buildCommit)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
 	next := askAfterTwoMinutes
 	if !oneBuild {

@@ -8,7 +8,7 @@ import (
 )
 
 var operationOnlyFields = []string{
-	"Caller", "Sight", "OwnerRules", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "FullMembersOnly", "OnRequestPool", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"Caller", "Sight", "OwnerRules", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "FullMembersOnly", "OnRequestPool", "RunsNoStatement", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
 	"ApproveOnly", "ApproveStates", "ApproveApprovalAsks", "NoRequestKey", "SessionOwnsKey", "RequiresRequestKey", "NoWriteRecipients", "KeptAnswer",
 	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "OutsideTeam", "ProjectScopedCallers", "HidesRow",

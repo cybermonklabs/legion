@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,6 +52,7 @@ type keyFlights struct {
 }
 
 type backgroundRead struct {
+	shared connwait.Shared
 	done   chan struct{}
 	result *syncFlight
 }
@@ -163,7 +165,13 @@ func (i *Importer) flight(ctx context.Context, project, repo string, claim *read
 	var mark *personMark
 	if claim == nil {
 		defer i.Wake()
-		if mark, claim, err = i.claimForPerson(syncCtx, project, repo); err != nil {
+		wanted, done := connwait.WhileWanted(syncCtx)
+		mark, claim, err = i.claimForPerson(wanted, project, repo)
+		if refused := connwait.EndedOnRefusal(wanted); err != nil && refused != nil {
+			err = refused
+		}
+		done()
+		if err != nil {
 			return flight, err
 		}
 	}

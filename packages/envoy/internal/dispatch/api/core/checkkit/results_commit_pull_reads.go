@@ -116,7 +116,7 @@ func (c *ComparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string,
 	if c.eventsArrive == nil {
 		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.Deps.Store.Pool)
 		if err != nil {
-			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", apirefusal.LogFields(err)...)
+			apirefusal.WarnUnread(ctx, err, "dispatch: read whether GitHub's pull request deliveries arrive")
 			if ctx.Err() != nil {
 				return false
 			}

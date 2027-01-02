@@ -28,7 +28,7 @@ func (s *Service) refuseEarlierPage(w http.ResponseWriter, r *http.Request, room
 	case errors.Is(err, pgx.ErrNoRows):
 		return 0, false
 	case err != nil:
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		refuseFailedRead(w, r, err, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return 0, true
 	case deletes > 0 && s.safeDeleteHooks.CapabilityCheckOn():
 		s.log().Info("dispatch: refuse an earlier page's document socket to a document deleted since; the page stays offline with its editor",
@@ -70,7 +70,7 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, query
 			http.Error(w, "document not found", http.StatusNotFound)
 			return 0, true
 		case err != nil:
-			http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+			refuseFailedRead(w, r, err, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 			return 0, true
 		}
 	}

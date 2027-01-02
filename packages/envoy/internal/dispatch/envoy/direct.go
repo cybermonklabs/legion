@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
@@ -65,6 +66,11 @@ func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClien
 
 var _ Directory = (*Direct)(nil)
 
+func (d *Direct) asks(ctx context.Context) SessionsClient {
+	accesslog.NoteOutsideCall(ctx)
+	return d.sessions
+}
+
 func (d *Direct) failure(asked string, err error) error {
 	var unavailable *envoybus.ErrUnavailable
 	outage := errors.As(err, &unavailable)
@@ -98,13 +104,13 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 	var held listenerwire.SessionsRolesAnswer
 	var reads errgroup.Group
 	reads.Go(func() (err error) {
-		if listed, err = d.sessions.EverySession(ctx); err != nil {
+		if listed, err = d.asks(ctx).EverySession(ctx); err != nil {
 			return fmt.Errorf("the presence of every session: %w", err)
 		}
 		return nil
 	})
 	reads.Go(func() (err error) {
-		if held, err = d.sessions.Roles(ctx); err != nil {
+		if held, err = d.asks(ctx).Roles(ctx); err != nil {
 			return fmt.Errorf("the roles of every session: %w", err)
 		}
 		return nil
@@ -172,7 +178,7 @@ func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session,
 // SessionsByID leaves out a session that runs with no presence record, which Session and Sessions
 // answer.
 func (d *Direct) SessionsByID(ctx context.Context, ids []string) ([]Session, error) {
-	held, err := d.sessions.Present(ctx, ids)
+	held, err := d.asks(ctx).Present(ctx, ids)
 	if err != nil {
 		return nil, d.listFailure(fmt.Sprintf("the presence of %d sessions", len(ids)), err)
 	}
@@ -208,7 +214,7 @@ func (d *Direct) sessionFailure(sessionID string, err error) error {
 func (d *Direct) running(ctx context.Context, sessionID string) (Session, native.Presence, error) {
 	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
 	defer cancel()
-	held, err := d.sessions.Present(ctx, []string{sessionID})
+	held, err := d.asks(ctx).Present(ctx, []string{sessionID})
 	if err != nil {
 		return Session{}, native.Presence{}, fmt.Errorf("the presence of session %s: %w", sessionID, err)
 	}
@@ -272,7 +278,7 @@ func (d *Direct) SessionIncludingStopped(ctx context.Context, sessionID string) 
 }
 
 func (d *Direct) readSend(ctx context.Context, sessionID string) (listenerwire.ResolvedSession, error) {
-	answer, err := d.sessions.Read(ctx, listenerwire.SendsResolveReadRequest{ReadOnly: listenerwire.ResolveReadSend, SessionID: sessionID})
+	answer, err := d.asks(ctx).Read(ctx, listenerwire.SendsResolveReadRequest{ReadOnly: listenerwire.ResolveReadSend, SessionID: sessionID})
 	switch {
 	case err != nil:
 		return listenerwire.ResolvedSession{}, err
@@ -332,7 +338,7 @@ func (d *Direct) StoppedMoveRegistration(ctx context.Context, sessionID string) 
 func readMoveOf[T any](ctx context.Context, d *Direct, word, sessionID string, check func(T, string) error, held func(listenerwire.SendsResolveAnswer) *T) (T, error) {
 	var none T
 	asked := fmt.Sprintf("the %s of session %s", word, sessionID)
-	answer, err := d.sessions.Read(ctx, listenerwire.SendsResolveReadRequest{ReadOnly: word, SessionID: sessionID})
+	answer, err := d.asks(ctx).Read(ctx, listenerwire.SendsResolveReadRequest{ReadOnly: word, SessionID: sessionID})
 	found := held(answer)
 	switch {
 	case err != nil:
@@ -348,7 +354,7 @@ func readMoveOf[T any](ctx context.Context, d *Direct, word, sessionID string, c
 }
 
 func (d *Direct) Successors(ctx context.Context, sessionID string) (listenerwire.SessionSuccessors, error) {
-	successors, err := d.sessions.Successors(ctx, sessionID)
+	successors, err := d.asks(ctx).Successors(ctx, sessionID)
 	if err != nil {
 		return listenerwire.SessionSuccessors{}, d.failure("the successors of session "+sessionID, err)
 	}
@@ -356,7 +362,7 @@ func (d *Direct) Successors(ctx context.Context, sessionID string) (listenerwire
 }
 
 func (d *Direct) ListInterests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
-	rows, err := d.sessions.Follows(ctx, subject)
+	rows, err := d.asks(ctx).Follows(ctx, subject)
 	if err != nil {
 		return nil, d.listFailure("the follows of "+subject, err)
 	}
@@ -366,7 +372,7 @@ func (d *Direct) ListInterests(ctx context.Context, subject string) ([]listenerw
 // Interest answers no topics, and no error, for a session with no row that delivers subject: the
 // endpoint lists the subject's rows alone, so it does not say whether the session has another.
 func (d *Direct) Interest(ctx context.Context, sessionID, subject string) (listenerwire.InterestRow, error) {
-	rows, err := d.sessions.Follows(ctx, subject)
+	rows, err := d.asks(ctx).Follows(ctx, subject)
 	if err != nil {
 		return listenerwire.InterestRow{}, d.failure("the follows of "+subject, err)
 	}
@@ -387,7 +393,7 @@ func (d *Direct) Unsubscribe(ctx context.Context, sessionID string, topics []str
 	}
 	removed := []string{}
 	for group := range slices.Chunk(topics, listenerwire.UnfollowTopicsMax) {
-		ended, err := d.sessions.Unfollow(ctx, sessionID, group, by)
+		ended, err := d.asks(ctx).Unfollow(ctx, sessionID, group, by)
 		if err != nil {
 			return nil, d.failure("the removal of follows of session "+sessionID, err)
 		}

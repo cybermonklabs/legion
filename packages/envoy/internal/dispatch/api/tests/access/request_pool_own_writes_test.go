@@ -5,6 +5,7 @@ package access_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -149,7 +150,7 @@ func tokenOf(t *testing.T, handler http.Handler, person string) string {
 // TestARevokeAtTheBrokerKeepsItsKeyOnTheServersOwnPool ends a sign-in and a machine login as steps of a named command, beside a
 // request pool. Before the secrets broker hears of a step, the row of its key says that a write outside the database began,
 // so a server that ends there doesn't let the repeat run as if nothing had happened. That row is written on the server's own
-// pool, and neither handler asks the request pool anything.
+// pool, and neither handler asks the request pool anything. These are all the writes that set RunsNoStatement, and no other.
 func TestARevokeAtTheBrokerKeepsItsKeyOnTheServersOwnPool(t *testing.T) {
 	t.Parallel()
 	const full, limited = "alice", "carol@example.com"
@@ -192,6 +193,7 @@ func TestARevokeAtTheBrokerKeepsItsKeyOnTheServersOwnPool(t *testing.T) {
 		"DELETE /api/v2/me/signins/{id}":     {"/api/v2/me/signins/signin1", http.StatusOK},
 		"DELETE /api/v2/machine-logins/{id}": {"/api/v2/machine-logins/cred1", http.StatusNoContent},
 	}
+	requireEachRouteWithoutStatement(t, false, slices.Collect(maps.Keys(routes)))
 	limit := func() { testserver.SeedMember(t, database, deps, limited, "restricted", "") }
 	commands := 0
 	testserver.InEachRowSecurityState(t, database, &roles, limit, func(state testserver.RowSecurityState) {

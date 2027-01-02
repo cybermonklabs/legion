@@ -10,12 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -159,6 +162,176 @@ func TestARefreshOutcomeEndsReleasesOrNeverAsks(t *testing.T) {
 		if claimed || tokens != (row.wantState == "connected" && row.prepare == "") {
 			t.Errorf("%s: tokens kept %t, claim held %t", name, tokens, claimed)
 		}
+	}
+}
+
+func TestARefreshIsRefusedAConnectionOnlyBeforeItAsksGitHub(t *testing.T) {
+	t.Parallel()
+	bounds := connwait.Bounds{First: 100 * time.Millisecond, Later: 400 * time.Millisecond}
+	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds)
+	connections, c := expiredConnection(t, database)
+	provider := &heldProvider{arrived: make(chan struct{}, 2), release: make(chan struct{}), answer: rotatedPair}
+	type outcome struct {
+		next Connection
+		err  error
+	}
+	refresh := func() <-chan outcome {
+		done := make(chan outcome, 1)
+		go aborttest.Handle(t.Context(), func(ctx context.Context) {
+			next, err := connections.Refresh(ctx, c, provider)
+			done <- outcome{next, err}
+		})
+		return done
+	}
+	release := storetest.HoldConnections(t, database.Pool, 0)
+	before := testwait.Receive(t, "the refresh that gets no connection for its claim", refresh())
+	release()
+	if _, refused := connwait.Refused(before.err); !refused {
+		t.Errorf("a refresh with no connection for its claim ended with %v, want a refused wait", before.err)
+	}
+	if refreshes, _ := provider.seen(); len(refreshes) != 0 {
+		t.Fatalf("GitHub was asked %d times by a refresh that claimed nothing", len(refreshes))
+	}
+
+	done := refresh()
+	testwait.Receive(t, "GitHub to be asked", provider.arrived)
+	release = storetest.HoldConnections(t, database.Pool, 0)
+	close(provider.release)
+	select {
+	case early := <-done:
+		t.Fatalf("the refresh that GitHub answered ended with no connection to store the token: %+v, %v", early.next, early.err)
+	case <-time.After(4 * bounds.Later):
+	}
+	release()
+	after := testwait.Receive(t, "the refresh that waited to store its token", done)
+	if after.err != nil || after.next.State != "connected" || after.next.TokenGeneration != c.TokenGeneration+1 {
+		t.Errorf("the refresh that waited to store its token: %+v, %v, want connected at token generation %d", after.next, after.err, c.TokenGeneration+1)
+	}
+}
+
+type acquireLimits struct {
+	answered       atomic.Bool
+	waits, limited atomic.Int64
+}
+
+func (a *acquireLimits) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	if a.answered.Load() {
+		a.waits.Add(1)
+		if _, limited := ctx.Deadline(); limited {
+			a.limited.Add(1)
+		}
+	}
+	return ctx
+}
+
+func (*acquireLimits) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {}
+
+func (*acquireLimits) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*acquireLimits) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestTheStoreOfARefreshedTokenWaitsForAConnectionUnderNoTimeLimit(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	linked, c := expiredConnection(t, database)
+	acquires := &acquireLimits{}
+	connections := &Connections{seal: linked.seal, pool: storetest.Traced(t, database.Pool, acquires, nil)}
+	next, err := connections.Refresh(t.Context(), c, &heldProvider{answer: func(n int) (githuboauth.Tokens, error) {
+		acquires.answered.Store(true)
+		return rotatedPair(n)
+	}})
+	if err != nil || next.TokenGeneration != c.TokenGeneration+1 {
+		t.Fatalf("the refresh: %+v, %v, want token generation %d", next, err, c.TokenGeneration+1)
+	}
+	if waits, limited := acquires.waits.Load(), acquires.limited.Load(); waits == 0 || limited != 0 {
+		t.Errorf("%d of the %d waits for a connection after GitHub's answer had a time limit, want none of at least one", limited, waits)
+	}
+}
+
+func TestARefreshWhoseLeaseEndsWhileItWaitsStillStoresItsToken(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	connections, c := expiredConnection(t, database)
+	provider := &heldProvider{arrived: make(chan struct{}, 1), release: make(chan struct{}), answer: rotatedPair}
+	done := make(chan error, 1)
+	go func() {
+		_, err := connections.Refresh(t.Context(), c, provider)
+		done <- err
+	}()
+	testwait.Receive(t, "GitHub to be asked", provider.arrived)
+	exec(t, database, `update github_connections set refresh_claim_until = now() - interval '1 second' where subject = 'alice'`)
+	spent := &heldProvider{answer: func(int) (githuboauth.Tokens, error) {
+		return githuboauth.Tokens{}, fmt.Errorf("%w: bad_refresh_token", githuboauth.ErrRefused)
+	}}
+	if next, err := connections.Refresh(t.Context(), c, spent); err == nil || next.State != reconnectRequired {
+		t.Fatalf("the second process, whose refresh token GitHub had spent: %+v, %v, want %s and an error", next, err, reconnectRequired)
+	}
+	close(provider.release)
+	if err := testwait.Receive(t, "the first refresh to end", done); err != nil {
+		t.Errorf("the first refresh: %v", err)
+	}
+	stored, err := connections.Account(t.Context(), auth.Principal{Issuer: c.Issuer, Subject: c.Subject})
+	if err != nil || stored.State != Connected || stored.TokenGeneration != c.TokenGeneration+1 {
+		t.Fatalf("the connection: %+v, %v, want it connected at token generation %d", stored, err, c.TokenGeneration+1)
+	}
+	if token, err := connections.AccessToken(t.Context(), stored); err != nil || token != "rotated_access_not_a_secret" {
+		t.Errorf("the connection opens to %q, %v, want the token that GitHub gave the first refresh", token, err)
+	}
+	if _, revoked := provider.seen(); len(revoked) != 0 {
+		t.Errorf("revoked %q at GitHub, want nothing", revoked)
+	}
+}
+
+func TestALateStoreOfARefreshedTokenKeepsWhatTheLinkBecameMeanwhile(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		meanwhile func(t *testing.T, database *store.Store, connections *Connections, c Connection)
+		state     string
+		renewals  int64
+	}{
+		"GitHub revoked the authorization": {func(t *testing.T, database *store.Store, _ *Connections, c Connection) {
+			if ended, err := endConnections(t.Context(), database.Pool, revokedAtGitHub, c.GitHubUserID); err != nil || ended.RowsAffected() != 1 {
+				t.Fatalf("the revocation at GitHub ended %d links, %v, want one", ended.RowsAffected(), err)
+			}
+		}, reconnectRequired, 0},
+		"another process renewed the link once the lease ended": {func(t *testing.T, database *store.Store, connections *Connections, c Connection) {
+			exec(t, database, `update github_connections set refresh_claim_until = now() - interval '1 second' where subject = 'alice'`)
+			newer := &heldProvider{answer: func(n int) (githuboauth.Tokens, error) {
+				tokens, err := rotatedPair(n)
+				tokens.AccessToken = "newer_access_not_a_secret"
+				return tokens, err
+			}}
+			if next, err := connections.Refresh(t.Context(), c, newer); err != nil || next.TokenGeneration != c.TokenGeneration+1 {
+				t.Fatalf("the renewal of the other process: %+v, %v, want token generation %d", next, err, c.TokenGeneration+1)
+			}
+		}, Connected, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			connections, c := expiredConnection(t, database)
+			provider := &heldProvider{arrived: make(chan struct{}, 1), release: make(chan struct{}), answer: rotatedPair}
+			done := make(chan error, 1)
+			go func() {
+				_, err := connections.Refresh(t.Context(), c, provider)
+				done <- err
+			}()
+			testwait.Receive(t, "GitHub to be asked", provider.arrived)
+			row.meanwhile(t, database, connections, c)
+			close(provider.release)
+			if err := testwait.Receive(t, "the late refresh to end", done); err != nil {
+				t.Errorf("the late refresh: %v", err)
+			}
+			stored, err := connections.Account(t.Context(), auth.Principal{Issuer: c.Issuer, Subject: c.Subject})
+			if err != nil || stored.State != row.state || stored.TokenGeneration != c.TokenGeneration+row.renewals {
+				t.Errorf("the link after the late store: %+v, %v, want it %s at token generation %d", stored, err, row.state, c.TokenGeneration+row.renewals)
+			}
+			if _, revoked := provider.seen(); !slices.Equal(revoked, []string{"rotated_access_not_a_secret"}) {
+				t.Errorf("revoked %q at GitHub, want the late token that the link does not hold", revoked)
+			}
+		})
 	}
 }
 

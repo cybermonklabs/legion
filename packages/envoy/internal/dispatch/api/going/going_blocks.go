@@ -40,7 +40,7 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 	}
 	body, err := json.Marshal(drawn)
 	if err != nil {
-		return agentwire.CallAnswer{}, Of(a.S).GoingAgentFailed(agentwire.CallCall, err)
+		return agentwire.CallAnswer{}, Of(a.S).GoingAgentFailed(ctx, agentwire.CallCall, err)
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
@@ -57,7 +57,7 @@ func (s *Server) goingRunResults(ctx context.Context, run string, steps []int) (
 		order by s.step
 	`, run, agentwire.StepTool, steps, agentwire.CallBodyLimit)
 	if err != nil {
-		return nil, s.GoingAgentFailed(agentwire.CallCall, err)
+		return nil, s.GoingAgentFailed(ctx, agentwire.CallCall, err)
 	}
 	var size int64
 	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (going.Result, error) {
@@ -85,7 +85,7 @@ func (s *Server) goingRunResults(ctx context.Context, run string, steps []int) (
 		return result, nil
 	})
 	if err != nil {
-		return nil, s.GoingAgentFailed(agentwire.CallCall, err)
+		return nil, s.GoingAgentFailed(ctx, agentwire.CallCall, err)
 	}
 	if size > agentwire.CallBodyLimit {
 		return nil, GoingAgentRefusal(apicode.AgentBlockRefused,

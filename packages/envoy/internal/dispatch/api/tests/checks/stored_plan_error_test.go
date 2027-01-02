@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -54,5 +55,9 @@ func TestAStoredPlansErrorIsWholeForAWorkerAlone(t *testing.T) {
 	refused := fmt.Errorf("read the plan: %w", &pgconn.PgError{Code: pgerrcode.SerializationFailure})
 	if got := checkkit.StoredPlanErrorToldForTest(request, unansweredReads{}, "HIDE-1", 4, refused); got != refused {
 		t.Errorf("a statement that the database refused is told as %v, want the error as it is, so that the write is taken up again", got)
+	}
+	unconnected := fmt.Errorf("read the plan: %w", connwait.Refuse(request))
+	if got := checkkit.StoredPlanErrorToldForTest(request, unansweredReads{}, "HIDE-1", 4, unconnected); got != unconnected {
+		t.Errorf("a refused wait for a connection is told as %v, want the error as it is, so that the request is told to try again", got)
 	}
 }

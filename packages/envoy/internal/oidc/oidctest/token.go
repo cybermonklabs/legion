@@ -127,6 +127,11 @@ func (i *Issuer) tokenGrant(flow *codeFlow, r *http.Request) (map[string]any, in
 			return nil, http.StatusBadRequest, "invalid_grant"
 		}
 		claims = maps.Clone(grant.claims)
+		if flow.rotateRefresh {
+			delete(flow.grants, r.PostForm.Get("refresh_token"))
+			refresh = randomValue()
+			flow.grants[refresh] = grant
+		}
 	case deviceCodeGrantType:
 		code := r.PostForm.Get("device_code")
 		grant, waiting := flow.deviceCodes[code]

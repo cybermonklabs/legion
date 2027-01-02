@@ -23,7 +23,7 @@ const RequestDurationMetric = "envoy_dispatch_http_request_duration_seconds"
 const ServerErrorsMetric = "envoy_dispatch_http_server_errors_total"
 
 // OverloadRefusalsMetric counts the answers that refused work to stay within a limit, by the method,
-// route and status class of RequestDurationMetric and by the refusal's code.
+// route and status class of RequestDurationMetric, by the refusal's code and by the wait it ended.
 const OverloadRefusalsMetric = "envoy_dispatch_overload_refusals_total"
 
 // PrioritiesRequestDurationMetric records request duration by priorities form.
@@ -122,6 +122,7 @@ type Observer struct {
 	histogram           *metrics.Histogram
 	serverErrors        *metrics.Counter
 	refusals            *metrics.Counter
+	refusedWaits        refusedWaits
 	prioritiesHistogram *metrics.Histogram
 	priorities          atomic.Pointer[map[prioritiesSeriesKey]*metrics.HistogramSeries]
 	methods             atomic.Pointer[map[string]bool]
@@ -141,7 +142,7 @@ func NewObserver(registry *metrics.Registry, timed []TimedRoute) *Observer {
 		serverErrors: registry.NewCounter(ServerErrorsMetric,
 			"Answers of status class 5xx, by method and route pattern as in "+RequestDurationMetric+". Each route that a request can be counted under starts at 0."),
 		refusals: registry.NewCounter(OverloadRefusalsMetric,
-			"Answers in which the server refused work to stay within a limit, once for each answer, by method, route pattern and status class as in "+RequestDurationMetric+", and by the refusal's error code."),
+			"Answers in which the server refused work to stay within a limit, once for each answer, by method, route pattern and status class as in "+RequestDurationMetric+", by the refusal's error code, and by the wait it ended: first or later for a database connection, turn for the turn of a write, body for room for a large body or for the rest of it."),
 	}
 	observer.prioritiesHistogram = registry.NewHistogram(PrioritiesRequestDurationMetric,
 		"The server's time for each priorities read whose form the handler chose, from the route taking it to the end of its last write, by API version, read form and status class.",
@@ -208,9 +209,10 @@ func (o *Observer) observe(method, route string, status int, took time.Duration)
 	series.Observe(took.Seconds())
 }
 
-func (o *Observer) refused(method, route string, status int, code string) {
+func (o *Observer) refused(method, route string, status int, refusal overloadRefusal) {
 	o.refusals.Inc([2]string{"method", o.methodLabel(method)}, [2]string{"route", route},
-		[2]string{"code", statusClass(status)}, [2]string{"error", code})
+		[2]string{"code", statusClass(status)}, [2]string{"error", refusal.code}, [2]string{"wait", string(refusal.wait)})
+	o.refusedWaits.note(refusal.wait)
 }
 
 func (o *Observer) methodLabel(method string) string {

@@ -119,6 +119,10 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, shown fun
 	if observer := observerOf(r.Context()); observer != nil {
 		rec.observer, rec.method = observer, r.Method
 	}
+	rec.timing.outer = TimingOf(r.Context())
+	if r.Context().Value(backgroundKey{}) != nil {
+		rec.timing.Unbound()
+	}
 	completed := false
 	defer func() {
 		returned := clk.Now()

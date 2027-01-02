@@ -4,6 +4,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -37,12 +38,14 @@ var poolLabels = map[string]string{
 }
 
 type poolTracing struct {
-	base  pgx.QueryTracer
-	waits *metrics.Histogram
+	base   pgx.QueryTracer
+	waits  *metrics.Histogram
+	bounds connwait.Bounds
+	places *requestPlaces
 }
 
 func (t poolTracing) named(pool string) pgx.QueryTracer {
-	timer := requestTimer{}
+	timer := requestTimer{bounds: &t.bounds, places: t.places}
 	if t.waits != nil {
 		label, renamed := poolLabels[pool]
 		if !renamed {

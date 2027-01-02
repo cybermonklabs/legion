@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -191,6 +192,26 @@ func TestTheSpendGivesUpAtItsTimeout(t *testing.T) {
 	}
 	if got.took < proofSpendTimeout {
 		t.Fatalf("the spend of a held key gave up after %s, before its bound of %s", got.took, proofSpendTimeout)
+	}
+}
+
+func TestASpendThatGetsNoConnectionWithinItsBoundIsARefusedWait(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	bound := 200 * time.Millisecond
+	proofs := NewArmedDPoPProofs(database.Pool, func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithTimeout(ctx, bound)
+	})
+	release := storetest.HoldConnections(t, database.Pool, 0)
+	exp := time.Now().Add(time.Minute)
+	_, err := proofs.CheckAndSetDPoPProofUsed(t.Context(), "jti-waits", "jkt", "", "GET", "https://dispatch.test/a", exp)
+	if _, refused := connwait.Refused(err); !refused {
+		t.Errorf("the spend while the pool is held failed with %v, want a refused wait for a connection", err)
+	}
+	release()
+	bound = proofSpendTimeout
+	if used, err := proofs.CheckAndSetDPoPProofUsed(t.Context(), "jti-waits", "jkt", "", "GET", "https://dispatch.test/a", exp); used || err != nil {
+		t.Errorf("the spend once the pool is free: used = %t, %v, want the proof recorded", used, err)
 	}
 }
 

@@ -140,7 +140,7 @@ func (s *Service) readRebuildText(ctx context.Context, tx pgx.Tx, artifactID str
 		return rebuildText{}, rebuildOfNewerContent(err)
 	}
 	if err != nil {
-		return rebuildText{}, fmt.Errorf("%w: read the document's stored updates before rebuild: %v", ErrServiceUnavailable, err)
+		return rebuildText{}, fmt.Errorf("%w: read the document's stored updates before rebuild: %w", ErrServiceUnavailable, err)
 	}
 	text.clients = source.Clients
 	text.waiting = readRebuildWaiting(ctx, tx, artifactID, head, source.waiting)

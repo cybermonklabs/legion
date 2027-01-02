@@ -112,6 +112,7 @@ func (c *statementCounter) take(t *testing.T) counted {
 
 type cacheProcess struct {
 	raw      *store.Store
+	served   *store.Store
 	counter  *statementCounter
 	people   *peoplestore.PgPeopleStore
 	sessions *peoplestore.PgSessionStore
@@ -126,6 +127,7 @@ func newCacheStores(t *testing.T, off bool, raw *store.Store) (*cacheProcess, *s
 	recorded := storetest.SentStore(t, raw, sent)
 	process := &cacheProcess{
 		raw:      raw,
+		served:   recorded,
 		counter:  &statementCounter{sent: sent},
 		people:   peoplestore.NewPgPeopleStore(recorded.Pool, cacheSigningKey, nil),
 		sessions: peoplestore.NewPgSessionStore(recorded.Pool),
@@ -245,7 +247,7 @@ func (r refusedRefresh) Refresh(context.Context, string) (oidc.Session, error) {
 
 type cacheRow struct {
 	name    string
-	build   func(t *testing.T, off bool) (*cacheProcess, func() *http.Request)
+	build   func(t *testing.T, off bool, raw *store.Store) (*cacheProcess, func() *http.Request)
 	reads   []string
 	use     bool
 	expires bool
@@ -253,9 +255,9 @@ type cacheRow struct {
 
 func cacheRows() []cacheRow {
 	const cookiePerson = "cookie.person@d.example"
-	tokenRow := func(scopes []string) func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
-		return func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
-			process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
+	tokenRow := func(scopes []string) func(t *testing.T, off bool, raw *store.Store) (*cacheProcess, func() *http.Request) {
+		return func(t *testing.T, off bool, raw *store.Store) (*cacheProcess, func() *http.Request) {
+			process := newAPIProcess(t, off, raw, func(p *cacheProcess) identity.Identity {
 				return identity.HeaderIdentity{People: p.people, Cache: p.cache}
 			})
 			_, secret := process.mintToken(t, asHeaderPerson, "the cache's token", scopes)
@@ -265,8 +267,8 @@ func cacheRows() []cacheRow {
 	return []cacheRow{
 		{
 			name: "a sign-in cookie",
-			build: func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
-				process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
+			build: func(t *testing.T, off bool, raw *store.Store) (*cacheProcess, func() *http.Request) {
+				process := newAPIProcess(t, off, raw, func(p *cacheProcess) identity.Identity {
 					return identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: p.sessions, Cache: p.cache, Membership: &identity.Membership{
 						People: p.people, SignIn: refusedRefresh{t}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: p.cache,
 					}}
@@ -291,8 +293,8 @@ func cacheRows() []cacheRow {
 		{name: "a read-only personal token", build: tokenRow([]string{model.ScopeRead, model.ScopePerson}), reads: []string{"the personal token's lookup"}, use: true, expires: true},
 		{
 			name: "header identity",
-			build: func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
-				process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
+			build: func(t *testing.T, off bool, raw *store.Store) (*cacheProcess, func() *http.Request) {
+				process := newAPIProcess(t, off, raw, func(p *cacheProcess) identity.Identity {
 					return identity.HeaderIdentity{People: p.people, Cache: p.cache}
 				})
 				return process, func() *http.Request {
@@ -303,13 +305,13 @@ func cacheRows() []cacheRow {
 		},
 		{
 			name: "Identity-Aware Proxy's identity",
-			build: func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
+			build: func(t *testing.T, off bool, raw *store.Store) (*cacheProcess, func() *http.Request) {
 				const audience = "/projects/123456789012/global/backendServices/9876543210"
 				keys := oidctest.New(t)
 				signing := oidctest.NewES256Key(t, "iap-key")
 				keys.Publish(signing)
 				judged := clocktest.New(time.Now())
-				process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
+				process := newAPIProcess(t, off, raw, func(p *cacheProcess) identity.Identity {
 					return identity.IAPIdentity{
 						Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
 						Rule:     identity.DomainRule{Domain: "example.com"},
@@ -373,7 +375,7 @@ func TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement(t *testing.T) {
 	for _, row := range cacheRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			process, present := row.build(t, off)
+			process, present := row.build(t, off, storetest.Open(t))
 			process.counter.take(t)
 			want := row.oneRead()
 			start := process.clock.Now()
@@ -438,7 +440,7 @@ func TestConcurrentFirstRequestsOnOneCredentialShareOneRead(t *testing.T) {
 	for _, row := range cacheRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			process, present := row.build(t, off)
+			process, present := row.build(t, off, storetest.Open(t))
 			process.counter.take(t)
 			presented := make([]*http.Request, requests)
 			for n := range presented {
@@ -537,13 +539,17 @@ type revocationProcess struct {
 
 const revokedPerson = "a.person@example.com"
 
-func newRevocationProcess(t *testing.T) *revocationProcess {
+func newRevocationProcess(t *testing.T, raw *store.Store) *revocationProcess {
 	t.Helper()
-	process, recorded := newCacheStores(t, false, storetest.Open(t))
+	return newRevocationProcessUnder(t, raw, identity.DomainRule{Domain: "example.com"})
+}
+
+func newRevocationProcessUnder(t *testing.T, raw *store.Store, rule identity.SignInRule) *revocationProcess {
+	t.Helper()
+	process, recorded := newCacheStores(t, false, raw)
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "client-secret", "http://dispatch.test/auth/callback")
 	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "client-secret", "example.com", oidc.WithWaitArm(testwait.BoundArm(t)))
-	rule := identity.DomainRule{Domain: "example.com"}
 	membership := &identity.Membership{
 		People: process.people, SignIn: flow, Rule: rule, Cache: process.cache,
 		Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
@@ -566,6 +572,18 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 
 func (p *revocationProcess) signIn(t *testing.T, subject string) *http.Cookie {
 	t.Helper()
+	signedIn := p.serve(p.callback(t, subject))
+	for _, cookie := range signedIn.Result().Cookies() {
+		if cookie.Name == "dsession" && cookie.Value != "" {
+			return cookie
+		}
+	}
+	t.Fatalf("the sign-in callback set no session cookie: status=%d body=%s", signedIn.Code, signedIn.Body.String())
+	return nil
+}
+
+func (p *revocationProcess) callback(t *testing.T, subject string) *http.Request {
+	t.Helper()
 	p.issuer.SignInAs(map[string]any{"sub": subject, "email": revokedPerson, "email_verified": true, "hd": "example.com"})
 	started := p.serve(httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/start", nil))
 	if started.Code != http.StatusFound {
@@ -576,14 +594,7 @@ func (p *revocationProcess) signIn(t *testing.T, subject string) *http.Cookie {
 	for _, cookie := range started.Result().Cookies() {
 		callback.AddCookie(cookie)
 	}
-	signedIn := p.serve(callback)
-	for _, cookie := range signedIn.Result().Cookies() {
-		if cookie.Name == "dsession" && cookie.Value != "" {
-			return cookie
-		}
-	}
-	t.Fatalf("the sign-in callback set no session cookie: status=%d body=%s", signedIn.Code, signedIn.Body.String())
-	return nil
+	return callback
 }
 
 func write(cookie *http.Cookie, method, target string, body any) *http.Request {
@@ -806,7 +817,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			row.run(t, newRevocationProcess(t))
+			row.run(t, newRevocationProcess(t, storetest.Open(t)))
 		})
 	}
 }

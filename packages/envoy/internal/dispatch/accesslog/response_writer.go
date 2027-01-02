@@ -27,6 +27,9 @@ func (rec *recorder) WriteHeader(status int) {
 
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
+	if !rec.timing.RefusedWait() {
+		rec.timing.Unbound()
+	}
 	if rec.observer != nil {
 		rec.streaming = streams(status, rec.Header())
 	}
@@ -153,6 +156,7 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, buffered, err := hijacker.Hijack()
 	if err == nil {
 		rec.hijacked = true
+		rec.timing.Unbound()
 		if rec.status == 0 {
 			rec.status = http.StatusSwitchingProtocols
 		}

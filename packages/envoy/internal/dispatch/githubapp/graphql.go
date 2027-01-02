@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
@@ -112,7 +113,11 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if as.user != 0 {
 		scopes = []string{graphQL}
 	}
-	if held := c.heldGraphQL(ctx, scopes); held != nil {
+	held, err := c.heldGraphQL(ctx, scopes)
+	if err != nil {
+		return nil, 0, nil, times, err
+	}
+	if held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, held.Scope, "Bearer "+as.token, githubrate.GraphQL)
 		return nil, 0, nil, times, held
@@ -132,7 +137,11 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		if err := ctx.Err(); err != nil {
 			return nil, 0, nil, times, err
 		}
-		if held := c.heldGraphQL(ctx, scopes); held != nil {
+		held, err := c.heldGraphQL(ctx, scopes)
+		if err != nil {
+			return nil, 0, nil, times, err
+		}
+		if held != nil {
 			noteFailure(ctx, held)
 			c.countRefused(ctx, held.Scope, "Bearer "+as.token, githubrate.GraphQL)
 			return nil, 0, nil, times, held
@@ -193,20 +202,23 @@ func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte)
 	return evidence.pacingLimit(status, header, body, c.limitNow())
 }
 
-func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitError {
+func (c *Client) heldGraphQL(ctx context.Context, scopes []string) (*RateLimitError, error) {
 	if c.limits == nil {
-		return nil
+		return nil, nil
 	}
 	for _, scope := range slices.Compact(scopes) {
 		wait, recorded, err := c.limitWait(ctx, scope, Limits.Wait)
+		if refused := refusedWait(ctx, err); refused != nil {
+			return nil, refused
+		}
 		switch {
-		case err != nil:
+		case err != nil && !accesslog.ClientEnded(ctx):
 			slog.Warn("dispatch githubapp: the shared GitHub GraphQL rate limit was not read; the query is sent", "scope", scope, "error", err)
 		case wait > 0:
-			return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
+			return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, user bool, limited *RateLimitError, secondary bool) {
@@ -243,23 +255,29 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, us
 }
 
 func (c *Client) send(ctx context.Context, scope string, graphQLScopes []string, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
-	if held, _ := c.heldLimit(ctx, scope, true); held != nil {
+	heldTransport := func() error {
+		held, _, err := c.heldLimit(ctx, scope, true)
+		if held == nil {
+			return err
+		}
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
-		return nil, 0, nil, held
+		return held
+	}
+	if err := heldTransport(); err != nil {
+		return nil, 0, nil, err
 	}
 	held := func() error {
-		if held := c.heldGraphQL(ctx, graphQLScopes); held != nil {
+		held, err := c.heldGraphQL(ctx, graphQLScopes)
+		if err != nil {
+			return err
+		}
+		if held != nil {
 			noteFailure(ctx, held)
 			c.countRefused(ctx, held.Scope, "Bearer "+token, githubrate.GraphQL)
 			return held
 		}
-		if held, _ := c.heldLimit(ctx, scope, true); held != nil {
-			noteFailure(ctx, held)
-			c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
-			return held
-		}
-		return nil
+		return heldTransport()
 	}
 	const method = http.MethodPost
 	var admitted atomic.Bool

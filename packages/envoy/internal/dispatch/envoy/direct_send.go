@@ -64,7 +64,7 @@ func (d *Direct) send(ctx context.Context, input SendInput) (SendResult, error) 
 	if input.Private {
 		request.Project = &project
 	}
-	answer, err := d.sessions.Resolve(ctx, request, input.limitPassed)
+	answer, err := d.asks(ctx).Resolve(ctx, request, input.limitPassed)
 	if err != nil {
 		return SendResult{}, d.resolveFailure(asked, err)
 	}

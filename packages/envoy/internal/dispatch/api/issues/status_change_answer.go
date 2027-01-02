@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -70,6 +71,9 @@ const statusChangeConflict = "another write was in the way of this one; the chan
 // WriteStatusChangeRefusal answers a status change that err ended, and lists the changes that stand. The
 // handler and the request's key (RefuseStatusChangeKey) refuse through it.
 func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {
+	if _, waited := apirefusal.WaitRefusalOf(r, err); waited && core.ViewerHidesRows(r.Context()) {
+		changed = nil
+	}
 	changed = s.projectStatusChange(r.Context(), r.PathValue("key"), nil, changed)
 	if changed == nil {
 		changed = []core.StatusChangeEntry{}

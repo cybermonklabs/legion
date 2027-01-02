@@ -165,7 +165,7 @@ func TestHorizonLagLineCountsTheCallsOfObservationsThatFailed(t *testing.T) {
 			name:     "as their starter left before they had a connection",
 			script:   []scriptedObservation{seen},
 			acquires: []time.Duration{3 * time.Second},
-			connect:  func(ctx context.Context, leave func()) error { leave(); return ctx.Err() },
+			connect:  func(ctx context.Context, leave func()) error { leave(); <-ctx.Done(); return ctx.Err() },
 			acquire:  3 * time.Second,
 		},
 	} {

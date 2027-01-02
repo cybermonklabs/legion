@@ -14,7 +14,7 @@ import (
 )
 
 func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
-	codes := []apicode.Code{apicode.InternalError}
+	codes := []apicode.Code{apicode.InternalError, apicode.Overloaded, apicode.DatabaseBusy}
 	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}

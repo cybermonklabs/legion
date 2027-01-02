@@ -42,6 +42,32 @@ func registerPoolMetrics(registry *metrics.Registry, pool *store.Pool, registrat
 	)
 	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
 		{
+			Name: "dispatch_db_request_places_taken",
+			Help: "Connections of each pool that requests have or that requests which have started wait for, by pool.",
+		},
+		{
+			Name: "dispatch_db_request_places_waiting",
+			Help: "New requests that wait until they are let in to each pool, by pool.",
+		},
+		{
+			Name: "dispatch_db_request_places_limit",
+			Help: "Taken places of each pool below which a new request is let in, by pool.",
+		},
+	}, func() [][]metrics.GaugeSample {
+		taken, waiting, limit := []metrics.GaugeSample{}, []metrics.GaugeSample{}, []metrics.GaugeSample{}
+		for _, ps := range pool.Stats() {
+			if ps.Places == nil {
+				continue
+			}
+			labels := [][2]string{{"pool", ps.Name}}
+			taken = append(taken, metrics.GaugeSample{Labels: labels, Value: int64(ps.Places.Taken)})
+			waiting = append(waiting, metrics.GaugeSample{Labels: labels, Value: int64(ps.Places.Waiting)})
+			limit = append(limit, metrics.GaugeSample{Labels: labels, Value: int64(ps.Places.Size)})
+		}
+		return [][]metrics.GaugeSample{taken, waiting, limit}
+	})
+	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
+		{
 			Name:    "dispatch_db_dropped_statements_total",
 			Help:    "Statements whose client left while they ran, by pool and by what became of their connection: kept is the only outcome that keeps it.",
 			Counter: true,

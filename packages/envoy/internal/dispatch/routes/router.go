@@ -2,7 +2,6 @@ package routes
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -144,15 +143,6 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
 	}
 	return r, background
-}
-
-//carry:part signin.go
-
-func failMount(w http.ResponseWriter, req *http.Request, err error, message string, code apicode.Code, logged string, args ...any) {
-	if !core.AnswersConflict(req, err) && !accesslog.ClosedByClient(w, err) {
-		slog.Error(logged, append(args, apirefusal.LogFields(err)...)...)
-	}
-	apirefusal.Write(w, req, apirefusal.V1, code, message)
 }
 
 //carry:part signin.go

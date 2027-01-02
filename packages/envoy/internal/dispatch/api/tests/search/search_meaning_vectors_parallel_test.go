@@ -341,9 +341,9 @@ func TestMeaningQueueStopWaitsForItsHelpers(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			q := &searchkit.MeaningQueueForTest{}
 			(*searchkit.MeaningQueueChangedForTest(q)) = sync.NewCond(searchkit.MeaningQueueMuForTest(q))
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			(*searchkit.MeaningQueueCancelsForTest(q)) = []context.CancelFunc{cancel}
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			(*searchkit.MeaningQueueCancelsForTest(q)) = []context.CancelCauseFunc{cancel}
 			done, returned := make(chan struct{}), make(chan struct{})
 			searchkit.MeaningQueueWaitForTest(q).Go(func() {
 				<-ctx.Done()
@@ -376,7 +376,7 @@ func TestMeaningQueueStopWaitsForItsHelpers(t *testing.T) {
 	}
 	if waited, _ := waits(func(q *searchkit.MeaningQueueForTest) {
 		for _, cancel := range *searchkit.MeaningQueueCancelsForTest(q) {
-			cancel()
+			cancel(nil)
 		}
 	}); waited {
 		t.Error("control: a stop that only cancels waited for the helper, so this check cannot see a stop that does not wait")

@@ -1120,6 +1120,120 @@ func TestAStopRecordsWhatItWithdrewOnceABusyIssueIsFree(t *testing.T) {
 	}
 }
 
+func TestAStopThatTheSessionPerformedRecordsItsWithdrawalsHoweverLongItWaitsForAConnection(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	var turn string
+	var message model.Message
+	apitest.RefuseEachWait(t, handler, func(nth int) *http.Request {
+		turn = fmt.Sprintf("turn-%d", nth)
+		message = testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+		apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		return request
+	}, func(what string, refused int, response *httptest.ResponseRecorder) {
+		if !slices.Contains(stream.Interrupts(apitest.InterruptTestSession), turn) {
+			apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
+			return
+		}
+		testserver.ExpectInterrupt(t, response, turn, agentstream.Stopped, []string{message.ID}, "")
+		if got := readWithdrawnMessage(t, handler, message.ID).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
+			t.Errorf("%s: withdrawal marks = %+v, want one", what, got)
+		}
+	})
+}
+
+// TestAStopThatItsSessionMayHaveGotIsSentOnceWhicheverWaitIsRefused: the session may have done something for the Stop,
+// whatever it answers, such as the press of a key before it says that it cannot stop. So the caller gets the Stop's own
+// answer and no "try again", and the same key gives it again without a second Stop.
+func TestAStopThatItsSessionMayHaveGotIsSentOnceWhicheverWaitIsRefused(t *testing.T) {
+	t.Parallel()
+	noAnswer := apicode.AgentNoAnswer.Status()
+	for name, row := range map[string]struct {
+		answer string
+		err    error
+		status int
+		says   string
+	}{
+		"an answer that comes too late":  {``, agentstream.ErrNoAnswer, noAnswer, `"cause":"timeout"`},
+		"an answer that nobody can read": {`{}`, nil, noAnswer, `"cause":"unreadable"`},
+		"stopped":                        {`{"v":1,"outcome":"stopped","withdrawn":[]}`, nil, http.StatusOK, `"outcome":"stopped"`},
+		"nothing to stop":                {`{"v":1,"outcome":"nothing_to_stop"}`, nil, http.StatusOK, `"outcome":"nothing_to_stop"`},
+		"cannot stop":                    {`{"v":1,"outcome":"cannot_stop","reason":"The turn goes on."}`, nil, http.StatusOK, `"outcome":"cannot_stop"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var sent []string
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: apitest.InterruptSource{
+				Source: agentstream.NewMemory(), Answer: func(_, _ context.Context, _, turn string) (agentstream.Frame, error) {
+					sent = append(sent, turn)
+					return agentstream.Frame(row.answer), row.err
+				},
+			}})
+			var turn, key string
+			stop := func() *http.Request {
+				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return request
+			}
+			apitest.RefuseEachWait(t, handler, func(nth int) *http.Request {
+				turn, key = fmt.Sprintf("turn-%d", nth), uuid.NewString()
+				return stop()
+			}, func(what string, refused int, response *httptest.ResponseRecorder) {
+				if !slices.Contains(sent, turn) {
+					apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
+					return
+				}
+				if response.Code != row.status || !strings.Contains(response.Body.String(), row.says) {
+					t.Errorf("%s, after the session was asked: %d %s, want %d with %s", what, response.Code, response.Body, row.status, row.says)
+					return
+				}
+				repeat := httptest.NewRecorder()
+				handler.ServeHTTP(repeat, stop())
+				if repeat.Code != response.Code || repeat.Body.String() != response.Body.String() {
+					t.Errorf("%s, sent again with its key: %d %s, want %d %s", what, repeat.Code, repeat.Body, response.Code, response.Body)
+				}
+				if asked := len(slices.DeleteFunc(slices.Clone(sent), func(one string) bool { return one != turn })); asked != 1 {
+					t.Errorf("%s: the session was asked to stop %d times, want once", what, asked)
+				}
+			})
+		})
+	}
+}
+
+// TestAStopThatNoSessionListensForIsRefusedAtEachWait: nobody got the Stop, so the same request can be sent again.
+func TestAStopThatNoSessionListensForIsRefusedAtEachWait(t *testing.T) {
+	t.Parallel()
+	asked := ""
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: apitest.InterruptSource{
+		Source: agentstream.NewMemory(), Answer: func(_, _ context.Context, _, turn string) (agentstream.Frame, error) {
+			asked = turn
+			return nil, agentstream.ErrNoResponder
+		},
+	}})
+	turn, refusedAfterAsking := "", 0
+	apitest.RefuseEachWait(t, handler, func(nth int) *http.Request {
+		turn = fmt.Sprintf("turn-%d", nth)
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		return request
+	}, func(what string, refused int, response *httptest.ResponseRecorder) {
+		if refused == 0 {
+			apitest.WantStatus(t, what, response, apicode.AgentNoAnswer.Status())
+			return
+		}
+		apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
+		if asked == turn {
+			refusedAfterAsking++
+		}
+	})
+	if refusedAfterAsking == 0 {
+		t.Error("no wait after the question was refused, want the limit to go on")
+	}
+}
+
 // A Stop's press time is read from the database's clock, and here that read is held, as a slow
 // database would hold it. The session is still asked. An answer that withdraws nothing reaches the
 // caller while the read is held. An answer that withdraws a message waits for the read, which ends

@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,7 +25,8 @@ import (
 // TestAReadWithoutAStatementAsksTheRequestPoolNothing sends the reads that answer from the caller's credential, from the
 // secrets broker or from the process's memory, as a full member and as one who is limited in two of the three states. The
 // broker answers here, which it doesn't for the drives of TestAllPublicDeploymentUnchanged. No handler asks the request pool,
-// none asks any pool after the broker's answer, and each caller's answer changes with their member kind alone.
+// none asks any pool after the broker's answer, and each caller's answer changes with their member kind alone. These are all
+// the reads that set RunsNoStatement, and no other.
 func TestAReadWithoutAStatementAsksTheRequestPoolNothing(t *testing.T) {
 	t.Parallel()
 	const full, limited = "alice", "carol@example.com"
@@ -51,7 +53,7 @@ func TestAReadWithoutAStatementAsksTheRequestPoolNothing(t *testing.T) {
 		testserver.SeedMember(t, database, deps, person, "full", "")
 	}
 	reads := []struct {
-		path       string
+		pattern    string
 		status     int
 		fromBroker bool
 	}{
@@ -60,25 +62,31 @@ func TestAReadWithoutAStatementAsksTheRequestPoolNothing(t *testing.T) {
 		{"/api/v2/me/signins", http.StatusOK, true},
 		{"/api/v2/machine-logins", http.StatusOK, true},
 		{"/api/v2/credential-grants", http.StatusOK, true},
-		{"/api/v2/request-keys/no-upload/received", http.StatusNotFound, false},
+		{"/api/v2/request-keys/{key}/received", http.StatusNotFound, false},
 	}
+	var sent []string
+	for _, read := range reads {
+		sent = append(sent, http.MethodGet+" "+read.pattern)
+	}
+	requireEachRouteWithoutStatement(t, true, sent)
 	first := map[string]string{}
 	limit := func() { testserver.SeedMember(t, database, deps, limited, "restricted", "") }
 	testserver.InEachRowSecurityState(t, database, &roles, limit, func(state testserver.RowSecurityState) {
 		for _, read := range reads {
-			state.RequireNoStatement(t, read.path, func() {
+			path := strings.Replace(read.pattern, "{key}", "no-upload", 1)
+			state.RequireNoStatement(t, path, func() {
 				for _, person := range []string{full, limited} {
 					asked := broker.Calls
-					request := apitest.NewDispatchRequest(t, http.MethodGet, read.path, nil, person)
+					request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, person)
 					answer := httptest.NewRecorder()
 					handler.ServeHTTP(answer, request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
 					if answer.Code != read.status || (broker.Calls > asked) != read.fromBroker {
-						t.Errorf("while %s, %s at %s: %d %s after %d calls of the broker, want %d", state.Name, person, read.path, answer.Code, answer.Body, broker.Calls-asked, read.status)
+						t.Errorf("while %s, %s at %s: %d %s after %d calls of the broker, want %d", state.Name, person, path, answer.Code, answer.Body, broker.Calls-asked, read.status)
 					}
 					if read.fromBroker {
 						for _, statement := range trace.Since(int(beforeItsAnswer.Load())) {
 							if statement.Marked {
-								t.Errorf("while %s, %s at %s: after the broker was asked the server ran %.200s", state.Name, person, read.path, statement.Sql)
+								t.Errorf("while %s, %s at %s: after the broker was asked the server ran %.200s", state.Name, person, path, statement.Sql)
 							}
 						}
 					}
@@ -86,10 +94,10 @@ func TestAReadWithoutAStatementAsksTheRequestPoolNothing(t *testing.T) {
 					if person == limited && state.Policies {
 						body = strings.Replace(body, `"`+string(model.MemberRestricted)+`"`, `"`+string(model.MemberFull)+`"`, 1)
 					}
-					if want, seen := first[person+read.path]; seen && body != want {
-						t.Errorf("while %s, %s at %s: %s, want %s", state.Name, person, read.path, body, want)
+					if want, seen := first[person+path]; seen && body != want {
+						t.Errorf("while %s, %s at %s: %s, want %s", state.Name, person, path, body, want)
 					}
-					first[person+read.path] = body
+					first[person+path] = body
 				}
 			})
 		}
@@ -157,4 +165,19 @@ func TestAgentTokensAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 			}
 		})
 	})
+}
+
+func requireEachRouteWithoutStatement(t *testing.T, reads bool, sent []string) {
+	t.Helper()
+	var declared []string
+	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
+		if route.RunsNoStatement && (route.Method == http.MethodGet) == reads {
+			declared = append(declared, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(declared)
+	slices.Sort(sent)
+	if !slices.Equal(declared, sent) {
+		t.Errorf("the routes that set RunsNoStatement are %q, and this test sends %q", declared, sent)
+	}
 }

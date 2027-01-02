@@ -245,9 +245,11 @@ func GoingAgentRefusal(code apicode.Code, format string, args ...any) *apirefusa
 	return apirefusal.AgentError(code, fmt.Sprintf(format, args...), "")
 }
 
-func (s *Server) GoingAgentFailed(call string, err error) *apirefusal.AgentRefusal {
-	s.Log().Error("dispatch: agent request failed",
-		append([]any{"code", apicode.AgentCallFailed.FrameName(), "operation", call}, apirefusal.LogFields(err)...)...)
+func (s *Server) GoingAgentFailed(ctx context.Context, call string, err error) *apirefusal.AgentRefusal {
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		s.Log().Error("dispatch: agent request failed",
+			append([]any{"code", apicode.AgentCallFailed.FrameName(), "operation", call}, apirefusal.LogFields(err)...)...)
+	}
 	return GoingAgentRefusal(apicode.AgentCallFailed, "the server could not complete the agent request")
 }
 
@@ -280,7 +282,7 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 				if errors.As(err, &refusal) {
 					return agentwire.ClaimAnswer{}, refusal
 				}
-				return agentwire.ClaimAnswer{}, Of(a.S).GoingAgentFailed(agentwire.CallClaim, err)
+				return agentwire.ClaimAnswer{}, Of(a.S).GoingAgentFailed(ctx, agentwire.CallClaim, err)
 			}
 			return agentwire.ClaimAnswer{Run: run}, nil
 		}
@@ -358,7 +360,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, a.finishRefusedClaim(ctx, run, Of(a.S).GoingAgentFailed(agentwire.CallClaim, err))
+		return nil, a.finishRefusedClaim(ctx, run, Of(a.S).GoingAgentFailed(ctx, agentwire.CallClaim, err))
 	}
 	rows, err := a.pendingGoingRows(ctx, caller, run.ID)
 	if err != nil {
@@ -416,7 +418,7 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 		err = goingrun.ReleaseClaim(ctx, pool, run.ID, run.LeaseToken)
 	}
 	if err != nil {
-		return Of(a.S).GoingWorkerError(agentwire.CallClaim, run.ID, err)
+		return Of(a.S).GoingWorkerError(ctx, agentwire.CallClaim, run.ID, err)
 	}
 	return refusal
 }
@@ -458,7 +460,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		}
 		viewer, err := a.S.ViewerOf(ctx, caller.Actor)
 		if err != nil {
-			return agentwire.StepAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallStep, req.Run, err)
+			return agentwire.StepAnswer{}, Of(a.S).GoingWorkerError(ctx, agentwire.CallStep, req.Run, err)
 		}
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
 			linked, err := goingKeepLinkWords(ctx, tx, req.Run, caller.Actor, viewer, frames)
@@ -469,7 +471,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		}
 	}
 	seq, err := goingrun.Step(ctx, a.S.Deps.Store.Pool, req.Run, req.LeaseToken, step)
-	return agentwire.StepAnswer{Sequence: seq}, Of(a.S).GoingWorkerError(agentwire.CallStep, req.Run, err)
+	return agentwire.StepAnswer{Sequence: seq}, Of(a.S).GoingWorkerError(ctx, agentwire.CallStep, req.Run, err)
 }
 
 func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest) (agentwire.FramesAnswer, *apirefusal.AgentRefusal) {
@@ -480,7 +482,7 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 		return agentwire.FramesAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a frames call needs valid frames")
 	}
 	seq, err := goingrun.Append(ctx, a.S.Deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames))
-	return agentwire.FramesAnswer{Sequence: seq}, Of(a.S).GoingWorkerError(agentwire.CallFrames, req.Run, err)
+	return agentwire.FramesAnswer{Sequence: seq}, Of(a.S).GoingWorkerError(ctx, agentwire.CallFrames, req.Run, err)
 }
 
 func goingFramesValid(frames []agentwire.Frame) bool {
@@ -506,7 +508,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	}
 	if req.State == agentwire.StateWaiting {
 		err := goingrun.ParkPlan(ctx, a.S.Deps.Store.Pool, req.Run, req.LeaseToken)
-		return agentwire.EndAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallEnd, req.Run, err)
+		return agentwire.EndAnswer{}, Of(a.S).GoingWorkerError(ctx, agentwire.CallEnd, req.Run, err)
 	}
 	if !goingrun.Ended(req.State) {
 		return agentwire.EndAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "an end names a terminal run state")
@@ -521,16 +523,16 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
 	})
-	return agentwire.EndAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallEnd, req.Run, err)
+	return agentwire.EndAnswer{}, Of(a.S).GoingWorkerError(ctx, agentwire.CallEnd, req.Run, err)
 }
 
-func (s *Server) GoingWorkerError(call, run string, err error) *apirefusal.AgentRefusal {
+func (s *Server) GoingWorkerError(ctx context.Context, call, run string, err error) *apirefusal.AgentRefusal {
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, pgx.ErrNoRows):
 		return goingStaleLease(run)
 	default:
-		return s.GoingAgentFailed(call, err)
+		return s.GoingAgentFailed(ctx, call, err)
 	}
 }

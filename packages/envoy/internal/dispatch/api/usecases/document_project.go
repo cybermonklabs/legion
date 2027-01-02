@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -58,11 +59,14 @@ func (s *Server) seenDocumentSocket(socket documents.DocumentSocket) http.Handle
 			core.WriteError(w, r, apicode.DocSocketCredentialRefused, core.DocSocketCredentialRefusal)
 			return
 		}
-		if apiform.CanonicalUUID(r.PathValue("room")) && !requestkit.Of(s.Server).RoomReadBy(w, r, reader.Actor) {
-			if !(&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
-				socket.RefuseHiddenDocument(w)
+		if apiform.CanonicalUUID(r.PathValue("room")) {
+			if reads, err := requestkit.Of(s.Server).RoomReadBy(w, r, reader.Actor); !reads {
+				if !(&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) &&
+					!apirefusal.WriteWaitRefusal(w, r, core.RequestRefusalForm(r), err) {
+					socket.RefuseHiddenDocument(w)
+				}
+				return
 			}
-			return
 		}
 		ctx := r.Context()
 		actor := reader.Actor
@@ -71,7 +75,8 @@ func (s *Server) seenDocumentSocket(socket documents.DocumentSocket) http.Handle
 			if read.Epoch != s.SocketAccess.Epoch() {
 				viewer, err := s.ViewerOf(ctx, actor)
 				if err != nil {
-					if (&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
+					if (&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) ||
+						apirefusal.WriteWaitRefusal(w, r, core.RequestRefusalForm(r), err) {
 						return
 					}
 					if !accesslog.ClosedByClient(w, err) {

@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -172,5 +175,23 @@ func TestDirectSendActsOnEachAnswer(t *testing.T) {
 				t.Errorf("the recorded origins are %q, want %q", told, row.origin)
 			}
 		})
+	}
+}
+
+func TestASendToASessionIsNotedOnItsRequestBeforeEnvoyIsAsked(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	accesslog.HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		sessions := &standInSessions{resolve: func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
+			calls++
+			if !accesslog.TimingOf(r.Context()).CalledOutside() {
+				t.Error("Envoy is asked before the request is noted to call it, so a refusal could still say that nothing ran")
+			}
+			return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeHandedOff}, nil
+		}}
+		_, _ = NewDirect(New(""), sessions, &standInStream{}).Send(r.Context(), SendInput{TargetSession: "ses_target", Message: "hello", IdempotencyKey: "key-1"})
+	}), nil, slog.New(slog.DiscardHandler), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/r", nil))
+	if calls != 1 {
+		t.Errorf("Envoy was asked %d times, want once", calls)
 	}
 }

@@ -386,8 +386,8 @@ func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *v
 
 func (p *Pool) acquireToBegin(ctx context.Context, options BeginOptions) (*pgxpool.Conn, error) {
 	pool := p.pgxFor(ctx)
-	if acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context); acquireCtx != nil {
-		return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(ctx, acquireCtx, pool) })
+	if acquire, _ := ctx.Value(acquireRuleKey{}).(acquireRule); acquire != nil {
+		return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquire(ctx, pool) })
 	}
 	if options.AcquireWait == 0 {
 		return checkedConn(ctx, pool)
@@ -821,23 +821,41 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options})
 }
 
-// ErrAcquireWait reports that the pool waited for capacity or made a connection.
+// ErrAcquireWait reports that the pool waited for capacity or made a connection, or under
+// WithAcquireUntil that it had none in time.
 var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
 
-type acquireBoundKey struct{}
+type acquireRuleKey struct{}
+
+type acquireRule func(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error)
 
 // WithAcquireBound answers a context whose transactions wait for a connection with acquireCtx.
 // A pool wait releases the connection without beginning, and answers ErrAcquireWait, also where
 // acquireCtx ends during the wait. An acquireCtx that has ended before answers its own error.
 func WithAcquireBound(ctx, acquireCtx context.Context) context.Context {
-	return context.WithValue(ctx, acquireBoundKey{}, acquireCtx)
+	return withAcquireRule(ctx, func(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+		return acquireAtOnce(ctx, acquireCtx, pool)
+	})
 }
 
-func acquireAtOnce(ctx, acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+// WithAcquireUntil answers a context whose transactions wait for a connection until acquireCtx ends,
+// and begin on one that came before, however long they waited for it. ErrAcquireWait answers a wait
+// during which acquireCtx ended. An acquireCtx that has ended before, or as the connection came,
+// answers its own error.
+func WithAcquireUntil(ctx, acquireCtx context.Context) context.Context {
+	return withAcquireRule(ctx, func(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+		return acquireUntil(ctx, acquireCtx, pool)
+	})
+}
+
+func withAcquireRule(ctx context.Context, acquire acquireRule) context.Context {
+	return context.WithValue(ctx, acquireRuleKey{}, acquire)
+}
+
+func acquireUntil(ctx, acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
 	if err := acquireCtx.Err(); err != nil {
 		return nil, err
 	}
-	waited := pool.Stat().EmptyAcquireCount()
 	conn, err := pool.Acquire(acquireCtx)
 	if err != nil {
 		if ctx.Err() == nil && acquireCtx.Err() != nil {
@@ -849,7 +867,16 @@ func acquireAtOnce(ctx, acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpoo
 		conn.Release()
 		return nil, err
 	}
-	// The counter also includes other callers. Refresh when any wait overlaps
+	return conn, nil
+}
+
+func acquireAtOnce(ctx, acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+	waited := pool.Stat().EmptyAcquireCount()
+	conn, err := acquireUntil(ctx, acquireCtx, pool)
+	if err != nil {
+		return nil, err
+	}
+	// The counter also includes other callers. Give the connection back when any wait overlaps
 	// this acquisition. Health pings and scheduling delays do not increment it.
 	if pool.Stat().EmptyAcquireCount() != waited {
 		conn.Release()

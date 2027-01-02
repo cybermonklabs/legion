@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -70,16 +68,16 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if api.ServerRenewRequestKeyForTest(served, original) {
+	if api.ServerRenewRequestKeyForTest(served, t.Context(), original) {
 		t.Fatal("the expired claim renewed the replacement key")
 	}
 	api.ServerReleaseRequestKeyForTest(served, ctx, original)
-	if !api.ServerRenewRequestKeyForTest(served, replacement) {
+	if !api.ServerRenewRequestKeyForTest(served, t.Context(), replacement) {
 		t.Fatal("the current claim could not renew after the expired claim released")
 	}
 }
 
-func TestAKeyedRequestsEndWaitsForItsLeaseRenewal(t *testing.T) {
+func TestAKeyedRequestsEndEndsTheRenewalOfItsLease(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -106,30 +104,21 @@ func TestAKeyedRequestsEndWaitsForItsLeaseRenewal(t *testing.T) {
 	fake.AwaitArmed(t, "the renewal's ticker", 1)
 	fake.Advance(requestkit.KeyedLeaseRenewalForTest)
 	storetest.WaitForLockWaiters(t, holder, 1)
-	stopping, stopped := make(chan uint64, 1), make(chan struct{})
+	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		stopping <- goroutinetest.ID()
 		stop()
 	}()
-	id := testwait.Receive(t, "the request to end its renewals", stopping)
-	testwait.Until(t, "the request's end to wait for the renewal in flight", func() (string, bool) {
-		trace, live := goroutinetest.Trace(id)
-		if !live {
-			t.Fatal("the request ended while a renewal of its key's lease still waited to write")
-		}
-		return trace, strings.Contains(trace, "duty.(*Work).Wait")
-	})
+	testwait.Receive(t, "the request to end while its renewal waits for the key", stopped)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the key: %v", err)
 	}
-	testwait.Receive(t, "the request to end once its renewal had", stopped)
 	var renewed time.Time
 	if err := database.Pool.QueryRow(ctx, `select leased_at from request_keys where login = 'alice' and idempotency_key = $1`, keyedBookkeepingKey).Scan(&renewed); err != nil {
 		t.Fatalf("read the key's lease: %v", err)
 	}
-	if !renewed.After(leased) {
-		t.Fatalf("the key's lease is of %v once the request ended, want a renewal after %v", renewed, leased)
+	if !renewed.Equal(leased) {
+		t.Fatalf("the key's lease is of %v once the request ended, want it left at %v", renewed, leased)
 	}
 }
 

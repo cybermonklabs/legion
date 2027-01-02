@@ -2,6 +2,8 @@ package store
 
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 )
 
 // Stat reports the pool's current connection counts.
@@ -9,11 +11,13 @@ func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
 
 // PoolStats is one open pool's connection counts and the cancels of its statements. Cancels is nil
 // until the pool has opened a connection, and on a pool that keeps pgx's close
-// (AbortedStatementBound): health, room-appends, listen and leases.
+// (AbortedStatementBound): health, room-appends, listen and leases. Places is nil on a pool other than the
+// shared one at which no request has waited for a connection, and to which none goes on.
 type PoolStats struct {
 	Name    string
 	Stat    *pgxpool.Stat
 	Cancels *StatementCancels
+	Places  *connwait.PlaceCounts
 }
 
 // Stats reports the connection counts of p, of each request pool beside it and of every opened
@@ -54,7 +58,7 @@ func (p *Pool) Stats() []PoolStats {
 	stats := make([]PoolStats, 0, len(entries))
 	for _, entry := range entries {
 		if entry.pool != nil {
-			stats = append(stats, PoolStats{Name: entry.name, Stat: entry.pool.Stat(), Cancels: p.cancels.read(entry.configured)})
+			stats = append(stats, PoolStats{Name: entry.name, Stat: entry.pool.Stat(), Cancels: p.cancels.read(entry.configured), Places: p.tracing.places.counts(entry.pool)})
 		}
 	}
 	return stats

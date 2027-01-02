@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
@@ -112,6 +113,10 @@ func (s *Server) WithInvocationRefusalSteps(r *http.Request, member string, body
 	if _, exists := members[member]; exists {
 		return nil, false
 	}
+	var code string
+	if json.Unmarshal(members["code"], &code) == nil && apirefusal.IsWaitRefusal(code) {
+		return nil, false
+	}
 	input, err := ParseInvocation(r)
 	if err != nil || input == nil {
 		return nil, false
@@ -124,7 +129,9 @@ func (s *Server) WithInvocationRefusalSteps(r *http.Request, member string, body
 	defer cancel()
 	steps, err := s.durableInvocationSteps(ctx, core.RequestKeyLogin(noted.Caller.Actor, noted.Caller.Human), input, noted.Generation)
 	if err != nil {
-		slog.ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", apirefusal.LogFields(err)...)
+		if _, refused := connwait.Refused(err); !refused {
+			slog.ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", apirefusal.LogFields(err)...)
+		}
 		return nil, false
 	}
 	if excludeKey != "" {

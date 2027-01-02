@@ -5,14 +5,14 @@ import (
 	"errors"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 )
 
 const (
 	MaxRetainedAssetSize      int64 = 8 << 20
 	retainedAssetFetchTimeout       = 3 * time.Second
+	retainedAssetRoomTimeout        = 1400 * time.Millisecond
 	maxRetainedBytesHeld      int64 = 64 << 20
 	maxCachedAssetBytes       int64 = 64 << 20
 )
@@ -25,7 +25,7 @@ type AssetStore interface {
 
 type assetCache struct {
 	*bytelru.Cache[assetCacheKey, []byte]
-	reads singleflight.Group
+	reads connwait.Group
 }
 
 type assetCacheKey struct {

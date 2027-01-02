@@ -35,7 +35,20 @@ func ExpectsContinue(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Expect")), "100-continue")
 }
 
-var drainKeptHeaders = [...]string{"Deprecation", "Link", "Vary", "X-Content-Type-Options", core.TokenExpiresHeader}
+var replacedAnswerKeeps = [...]string{"Connection", "Deprecation", "Link", "Vary", "X-Content-Type-Options", core.TokenExpiresHeader}
+
+func clearReplacedAnswer(header http.Header) {
+	var kept [len(replacedAnswerKeeps)][]string
+	for index, name := range replacedAnswerKeeps {
+		kept[index] = header[name]
+	}
+	clear(header)
+	for index, name := range replacedAnswerKeeps {
+		if kept[index] != nil {
+			header[name] = kept[index]
+		}
+	}
+}
 
 // DrainBeforeAnswer reads the rest of a request's body before its answer begins, and answers for the
 // handler where the body was refused. The refusal ends the context that the handler has, which stops
@@ -76,7 +89,7 @@ func (s *Server) DrainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			refuse: func(refusal error) {
 				code, _, _, _ := apirefusal.RenderCode(form, apicode.RequestBodiesBusy, 0)
 				if busy, ok := errors.AsType[*apicode.Refused](refusal); ok && busy.Code == apicode.RequestBodiesBusy {
-					accesslog.NoteOverloadRefusal(r.Context(), code)
+					accesslog.NoteOverloadRefusal(r.Context(), code, accesslog.BodyWait)
 				}
 				core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
 				s.WriteAuthenticationError(w, r, refusal)
@@ -319,16 +332,7 @@ func (w *drainingWriter) begin(status int) {
 
 func (w *drainingWriter) replace(write func(), closes bool) {
 	header := w.ResponseWriter.Header()
-	var kept [len(drainKeptHeaders)][]string
-	for index, name := range drainKeptHeaders {
-		kept[index] = header[name]
-	}
-	clear(header)
-	for index, name := range drainKeptHeaders {
-		if kept[index] != nil {
-			header[name] = kept[index]
-		}
-	}
+	clearReplacedAnswer(header)
 	if closes {
 		header.Set("Connection", "close")
 	}
