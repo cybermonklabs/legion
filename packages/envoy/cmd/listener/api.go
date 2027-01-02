@@ -789,7 +789,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				arrived.Add(listenerSendRequestBudget-sendRequestBound(directSendPublishReserve)))
 		}
 		if target.hasEntry {
-			probed := target.judgeEntry(ctx, logger, probe)
+			probed := target.judgeEntry(ctx, logger.Warn, probe)
 			if !probed {
 				item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 			}
@@ -1809,7 +1809,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		case listenerwire.RecipientView:
 			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 			defer cancel()
-			writeRecipient(ctx, w, r, d, logger, sessionID)
+			writeRecipient(ctx, w, r, d, sessionID)
 			return
 		case "":
 		default:
