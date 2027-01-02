@@ -1328,6 +1328,10 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	inbox := conn.NewInbox()
+	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
+	if err := requestLineFits(request); err != nil {
+		return nil, err
+	}
 	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(inbox) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, msg.Subject)
@@ -1337,7 +1341,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
-	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
 	for wait := again; ; wait *= 2 {
 		var wentOut bool
 		wentOut, err = c.publishConfirmedNoting(ctx, requestCtx, watch, request)
@@ -1436,6 +1439,9 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *na
 	conn, life, subject := watch.conn, watch.life, request.Subject
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, subject)
+	}
+	if err := requestLineFits(request); err != nil {
+		return nil, err
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
