@@ -1165,6 +1165,7 @@ function TimelineChart({
           {TIMELINE_WORDS.time_shown}
           <SegmentedControl
             label={TIMELINE_WORDS.time_shown}
+            narrow={narrow}
             onChange={setZoom}
             parts={ZOOM_PARTS}
             size="page"
