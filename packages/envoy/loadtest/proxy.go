@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/sjawhar/envoy/loadtest/exactwait"
 )
 
 func runProxy(args []string) error {
@@ -43,7 +46,7 @@ func runProxy(args []string) error {
 		log.Printf("proxy stats on http://%s/stats", statsLn.Addr())
 	}
 	log.Printf("proxy listening %s -> %s rtt=%s", ln.Addr(), *target, *rtt)
-	delay := *rtt / 2
+	delay, clock := *rtt/2, exactwait.NewClock(context.Background())
 	for {
 		client, err := ln.Accept()
 		if err != nil {
@@ -60,12 +63,12 @@ func runProxy(args []string) error {
 			wc := newWireConn(counters)
 			toServer, fromServer = newWireTap(wc, wc.frontend), newWireTap(wc, wc.backend)
 		}
-		go relay(server, client, delay, nil, toServer)
-		go relay(client, server, delay, fromServer, nil)
+		go relay(clock, server, client, delay, nil, toServer)
+		go relay(clock, client, server, delay, fromServer, nil)
 	}
 }
 
-func relay(dst, src net.Conn, delay time.Duration, read, written *wireTap) {
+func relay(clock *exactwait.Clock, dst, src net.Conn, delay time.Duration, read, written *wireTap) {
 	type chunk struct {
 		data []byte
 		due  time.Time
@@ -90,9 +93,7 @@ func relay(dst, src net.Conn, delay time.Duration, read, written *wireTap) {
 	}()
 	defer written.close()
 	for c := range queue {
-		if d := time.Until(c.due); d > 0 {
-			time.Sleep(d)
-		}
+		clock.Until(c.due)
 		if _, err := dst.Write(c.data); err != nil {
 			break
 		}

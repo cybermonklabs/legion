@@ -55,7 +55,7 @@ func TestAReplayedCIMessageMarksTheIssueAtItsHeadOwed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results, err := cievents.ApplyBatch(ctx, tx, cievents.NewRegistry(), []cievents.Raw{raw})
+	results, _, err := cievents.ApplyBatch(ctx, pool, tx, cievents.NewRegistry(), []cievents.Raw{raw})
 	if err != nil || len(results) != 1 || results[0].Parked == "" {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("park the check_run with no handler: %+v, %v; want it parked", results, err)

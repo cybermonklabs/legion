@@ -198,7 +198,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 		}
 		if len(v.waitsFor) > 0 {
-			if !stale {
+			if !stale && (ok || unread[v.Head] || !v.waitedBound) {
 				waiting++
 				continue
 			}
