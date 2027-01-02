@@ -57,7 +57,8 @@ It refuses `--source` when the checkout has changes outside its current commit.
 
 [`legion-testpg`](../../../packages/daemon/docker/legion-testpg) starts a private PostgreSQL cluster containing the `legion` and `dispatch` databases.
 Its Unix socket lives in a directory accessible only to the account that started the run.
-Each `psql` call of the driver ends after 30 seconds (`rig_psql_wait`), since neither `psql` nor the cluster's `statement_timeout` bounds it; a call that reaches that limit fails with the database it read, and ends the wait that polled it with that reason.
+Neither `psql` nor the cluster's `statement_timeout` bounds a query, so the driver sends each of its `psql` calls `TERM` after 30 seconds (`rig_psql_wait`) and `KILL` 5 seconds after that (`rig_psql_grace`).
+A call that reaches that deadline fails with the database it read, and a call killed by a signal before it fails with that signal; either ends the wait that polled it with that reason.
 Dispatch, the daemon, the tmux server and the Oh My Pi profile run under the work directory, with each process carrying the run's mark (`LEGION_E2E_RUN`).
 The run asks once whether a Docker daemon answers ([`choose_rig_backend`](lib/rig-services.md)), only so that [`lib/leftovers.sh`](lib/leftovers.md) lists the containers an earlier run may have left; it starts no container.
 Nothing is shared with another run but the test repository, the secrets broker, and the operator's Rust toolchain and Cargo homes, which every pane gets as `RUSTUP_HOME` and `CARGO_HOME` (by default `~/.rustup` and `~/.cargo`, resolved before the daemon's `HOME` moves).

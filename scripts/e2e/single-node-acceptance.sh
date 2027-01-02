@@ -79,6 +79,7 @@ profile_agent="$omp_home/.omp/profiles/$profile/agent"
 repo=${SINGLE_NODE_REPOSITORY:-sjawhar/legion-smoke}
 testpg_dir=
 rig_psql_wait=30
+rig_psql_grace=5
 listener_pid=
 nats_pid=
 teardown_done=
@@ -295,19 +296,29 @@ require_postgres() {
 }
 
 rig_psql() {
-  local database=$1 status=0
+  local database=$1 status=0 dsn began
   shift
-  timeout --foreground --kill-after=5 "$rig_psql_wait" \
-    "${PGBIN:+$PGBIN/}psql" -X -w -v ON_ERROR_STOP=1 "$(pg_dsn "$database")" "$@" || status=$?
-  if ((status == 124 || status == 137)); then
-    printf 'psql on the %s database did not end within %s s\n' "$database" "$rig_psql_wait" >&2
+  dsn=$(pg_dsn "$database")
+  began=${EPOCHREALTIME//[.,]/}
+  { timeout --foreground --kill-after="$rig_psql_grace" "$rig_psql_wait" \
+    "${PGBIN:+$PGBIN/}psql" -X -w -v ON_ERROR_STOP=1 "$dsn" "$@" 2>&3 3>&- || status=$?; } 3>&2 2>/dev/null
+  if ((status == 124 || status == 137 && ${EPOCHREALTIME//[.,]/} - began >= rig_psql_wait * 1000000)); then
+    printf 'psql on the %s database did not end within %s s (TERM at %s s, KILL %s s later)\n' \
+      "$database" "$rig_psql_wait" "$rig_psql_wait" "$rig_psql_grace" >&2
     return 124
+  fi
+  if ((status > 128)); then
+    printf 'psql on the %s database was killed by signal %s\n' "$database" "$(kill -l "$status")" >&2
   fi
   return "$status"
 }
 
 psql_poll_stop() {
-  [ "$1" != 124 ] || until_true_stop="psql did not end within $rig_psql_wait s"
+  if [ "$1" = 124 ]; then
+    until_true_stop="psql did not end within $rig_psql_wait s"
+  elif (($1 > 128)); then
+    until_true_stop="psql was killed by signal $(kill -l "$1")"
+  fi
   return 1
 }
 

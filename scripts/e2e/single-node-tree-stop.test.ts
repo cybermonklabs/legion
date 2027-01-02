@@ -185,16 +185,16 @@ function stalledPsql(body: string): string {
   return work;
 }
 
-const psqlReads = `work=$1 evidence=$1 rig_backend= timeout_hook= rig_psql_wait=1 issue=SN-1
+const psqlReads = `work=$1 evidence=$1 rig_backend= timeout_hook= rig_psql_wait=1 rig_psql_grace=5 issue=SN-1
 fail() { printf 'FAIL %s\\n' "$*" >&2; exit 1; }
 note() { :; }
 pg_dsn() { printf 'postgresql:///%s\\n' "$1"; }
 ${functions("rig_psql")}
 ${functions("psql_poll_stop")}`;
 
-for (const [stall, body] of [
-  ["ends at TERM", "exec sleep 30"],
-  ["ignores TERM", "trap '' TERM; exec sleep 30"],
+for (const [stall, body, least] of [
+  ["ends at TERM", "exec sleep 30", 1_000],
+  ["ignores TERM", "trap '' TERM; exec sleep 30", 6_000],
 ] as const) {
   test(`a psql read that ${stall} fails at its deadline and names its database`, () => {
     const work = stalledPsql(body);
@@ -204,11 +204,26 @@ for (const [stall, body] of [
       `${psqlReads}\nrig_psql legion -tAc 'select 1' || echo "status $?"`,
       work
     );
-    expect(performance.now() - began).toBeLessThan(15_000);
-    expect(run.stderr).toBe("psql on the legion database did not end within 1 s\n");
+    const took = performance.now() - began;
+    expect(took).toBeGreaterThanOrEqual(least - 50);
+    expect(took).toBeLessThan(least + 9_000);
+    expect(run.stderr).toBe(
+      "psql on the legion database did not end within 1 s (TERM at 1 s, KILL 5 s later)\n"
+    );
     expect(run.stdout).toBe("status 124\n");
   }, 30_000);
 }
+
+test("a psql read killed before its deadline reports the kill, not the deadline", () => {
+  const work = stalledPsql("kill -KILL $$");
+  const run = bash(
+    work,
+    `${psqlReads}\nrig_psql dispatch -tAc 'select 1' || echo "status $?"`,
+    work
+  );
+  expect(run.stderr).toBe("psql on the dispatch database was killed by signal KILL\n");
+  expect(run.stdout).toBe("status 137\n");
+});
 
 test("a psql read that ends keeps its output and its status", () => {
   const work = stalledPsql(`printf 'answer %s\\n' "$*"; exit 3`);
@@ -219,24 +234,29 @@ test("a psql read that ends keeps its output and its status", () => {
   );
 });
 
-test("a counter poll stops its wait at a psql read's deadline", () => {
-  const work = stalledPsql("exec sleep 30");
-  const began = performance.now();
-  const run = bash(
-    work,
-    `${psqlReads}
+for (const [cause, body, reason] of [
+  ["a psql read's deadline", "exec sleep 30", "psql did not end within 1 s"],
+  ["a killed psql read", "kill -KILL $$", "psql was killed by signal KILL"],
+] as const) {
+  test(`a counter poll stops its wait at ${cause}`, () => {
+    const work = stalledPsql(body);
+    const began = performance.now();
+    const run = bash(
+      work,
+      `${psqlReads}
 ${functions("counter_db")}
 ${functions("counter_park_queued")}
 ${rigFunctions("until_true")}
 until_true 300 "the daemon to queue the park of the idle issue" counter_park_queued 2027-01-01T00:00:00Z`,
-    work
-  );
-  expect(performance.now() - began).toBeLessThan(15_000);
-  expect(run.status).toBe(1);
-  expect(run.stderr).toBe(
-    "FAIL stopped waiting for the daemon to queue the park of the idle issue after 1 polls: psql did not end within 1 s\n"
-  );
-}, 30_000);
+      work
+    );
+    expect(performance.now() - began).toBeLessThan(15_000);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toBe(
+      `FAIL stopped waiting for the daemon to queue the park of the idle issue after 1 polls: ${reason}\n`
+    );
+  }, 30_000);
+}
 
 test("the late-event wait stops at a psql read's deadline and keeps its reason", () => {
   const work = stalledPsql("exec sleep 30");
