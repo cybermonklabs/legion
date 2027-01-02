@@ -285,12 +285,17 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 		default:
 			t.Fatalf("%s: the deciding pass sent a statement that is no known read or write: %s", what, sql)
 		}
+		explainStart := time.Now()
 		plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
+		explainWall := time.Since(explainStart)
+		outlineStart := time.Now()
 		nodes := explaintest.Nodes(t, plan)
 		handled := explaintest.RowsHandled(nodes)
 		touched := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		reads, work.blocks, work.rows = reads+1, work.blocks+touched, work.rows+handled
 		plans = append(plans, fmt.Sprintf("%.0f blocks, %.0f rows: %s\n%s", touched, handled, sql, explaintest.Outline(t, plan)))
+		t.Logf("verdict replay timing: event=%q read=%d explain_ns=%d outline_ns=%d blocks=%.0f rows=%.0f sql=%q",
+			what, reads, explainWall.Nanoseconds(), time.Since(outlineStart).Nanoseconds(), touched, handled, sql[:min(len(sql), 180)])
 	}
 	t.Logf("%s: the deciding pass, judged pass %.0f since it, sent %d statements up to its decision; their %d reads touch %.0f blocks and handle %.0f rows",
 		what, work.passes, len(sent), reads, work.blocks, work.rows)
@@ -334,8 +339,19 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay time.Duration, most eventWork) {
 	const wantHolders = "50,100,150,200,250,300"
 	open := len(numbers)
+	started := time.Now()
+	var evaluatorStart, pushStart, resultStart, bodyEnd time.Time
+	var pushReplay, resultReplay time.Duration
+	t.Cleanup(func() {
+		t.Logf("verdict child wall: pulls=%d cold=%t setup_to_evaluator_ns=%d evaluator_to_push_ns=%d push_to_result_ns=%d result_to_return_ns=%d cleanup_ns=%d push_replay_ns=%d result_replay_ns=%d",
+			open, cold, evaluatorStart.Sub(started).Nanoseconds(), pushStart.Sub(evaluatorStart).Nanoseconds(),
+			resultStart.Sub(pushStart).Nanoseconds(), bodyEnd.Sub(resultStart).Nanoseconds(), time.Since(bodyEnd).Nanoseconds(),
+			pushReplay.Nanoseconds(), resultReplay.Nanoseconds())
+	})
+	defer func() { bodyEnd = time.Now() }()
 	beforePush := fmt.Sprintf("%040x", 350)
 	requireDatabaseInCI(t)
+	setupStart := time.Now()
 	statements := &windowStatements{}
 	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
 	view := r.h.Evaluator.Bot.(mergebot.View)
@@ -356,11 +372,16 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		from unnest($1::int[]) n`, numbers)
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
+	setupWall := time.Since(setupStart)
 	began := time.Now()
 	var seed *verdictSeed
+	var seedPrepare, intake, fill, parity, reconciled, analyze time.Duration
 	if open == verdictTimePRCount {
+		seedStart := time.Now()
 		seed = newVerdictSeed(t, r.h, verdictTimeIntakeNumbers(numbers))
+		seedPrepare = time.Since(seedStart)
 	}
+	loopStart := time.Now()
 	heads := make([]string, 0, open)
 	for _, n := range numbers {
 		head := fmt.Sprintf("%040x", n)
@@ -378,6 +399,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 			seed.bulk = append(seed.bulk, n)
 			continue
 		}
+		intakeStart := time.Now()
 		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
 		r.h.Settle(n, head)
 		submittedAt := time.Now().UTC()
@@ -385,20 +407,36 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		if seed != nil && n == seed.reference {
 			seed.approvedAt = submittedAt
 		}
+		intake += time.Since(intakeStart)
 	}
+	loopWall := time.Since(loopStart)
 	if seed != nil {
+		fillStart := time.Now()
 		seed.fill(t, numbers)
+		fill = time.Since(fillStart)
+		parityStart := time.Now()
 		seed.requireEqual(t, numbers)
+		parity = time.Since(parityStart)
 	}
+	reconcileStart := time.Now()
 	r.h.Reconcile()
+	reconcile := time.Since(reconcileStart)
 	if seed != nil {
+		checkedStart := time.Now()
 		seed.requireReconciled(t, numbers)
+		reconciled = time.Since(checkedStart)
 	}
 	if !cold {
+		analyzeStart := time.Now()
 		r.h.Exec("analyze")
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
+		analyze = time.Since(analyzeStart)
 	}
-	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
+	opened := time.Since(began)
+	t.Logf("opened, settled and read %d pull requests in %s", open, opened)
+	t.Logf("verdict fixture timing: pulls=%d cold=%t setup_ns=%d seed_baseline_ns=%d loop_ns=%d intake_ns=%d fill_ns=%d parity_ns=%d reconcile_ns=%d reconciled_parity_ns=%d analyze_ns=%d opened_ns=%d",
+		open, cold, setupWall.Nanoseconds(), seedPrepare.Nanoseconds(), loopWall.Nanoseconds(), intake.Nanoseconds(), fill.Nanoseconds(), parity.Nanoseconds(),
+		reconcile.Nanoseconds(), reconciled.Nanoseconds(), analyze.Nanoseconds(), opened.Nanoseconds())
 
 	r.h.Exec(`create function verdict_time_notify_decided() returns trigger language plpgsql as $$
 		begin
@@ -434,6 +472,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	testcleanup.Add(t, func() { cancel(); <-hubDone })
 	testwait.Receive(t, "the window's listener to connect", connected)
 	began = time.Now()
+	evaluatorStart = began
 	go func() {
 		defer close(runDone)
 		mergewindow.Run(context.WithValue(ctx, windowRun{}, true), r.h.Evaluator, leases, wake)
@@ -465,6 +504,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	worker.push(pushed, 350, pushDelay, open-1)
 	t.Logf("push worker delay: %v per conflict question", pushDelay)
 	statements.startEvent()
+	pushStart = time.Now()
 	pushedAt := windowClock.Now().UTC()
 	r.h.Push(350, pushed)
 	r.h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
@@ -473,7 +513,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	requireEventAt(t, "the push of #350", eventAt, pushedAt)
 	mostForPush := most
 	mostForPush.passes = max(most.passes, inputsOfAPush)
+	replayStart := time.Now()
 	requireDecidingWork(t, r, statements, "the push of #350", event, mostForPush)
+	pushReplay = time.Since(replayStart)
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
 	}
@@ -488,6 +530,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	since = journalLastID(t, r)
 	statements.startEvent()
+	resultStart = time.Now()
 	r.results.fail("ACME-1")
 	resultAt := windowClock.Now()
 	resultEvent := appendIssueEvent(t, r, "ACME-1", "result.recorded")
@@ -497,7 +540,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	event, eventAt = requireDecidedWithin(t, r, worker, windowClock, resultAt, journalChanged, "the failed result of #1's issue", "result", strconv.FormatInt(resultEvent, 10), since, bound)
 	requireEventAt(t, "the failed result of #1's issue", eventAt, resultRecorded)
+	replayStart = time.Now()
 	requireDecidingWork(t, r, statements, "the failed result of #1's issue", event, most)
+	resultReplay = time.Since(replayStart)
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "free" {
 		t.Fatalf("after #1's results failed, #51's decision is %s by %s; want free", verdict, holders)
 	}
