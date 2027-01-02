@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -557,5 +558,66 @@ func TestStoredHeadWritesSideBySideShareASmallRequestPool(t *testing.T) {
 				t.Errorf("%d heads, %d answered commits and %d branch answers are stored, want %d, %d and %d", heads, reads, branches, writes+1, writes, writes)
 			}
 		})
+	}
+}
+
+// TestACommitPullPermitWaitsOnNoConnectionOfTheRequestPool gives the request pool one connection. While another transaction holds
+// the budget of the installation, each use of a permit waits for it, and the request pool still answers a request.
+func TestACommitPullPermitWaitsOnNoConnectionOfTheRequestPool(t *testing.T) {
+	t.Parallel()
+	const installation = 7
+	pool, _ := deliveryTestPool(t)
+	requests, ctx := smallRequestPool(t, pool, 1)
+	started, err := startCommitPulls(ctx, requests, installation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, use := range []struct {
+		name string
+		run  func() error
+	}{
+		{"the take before a read", func() error {
+			_, err := startCommitPulls(ctx, requests, installation)
+			return err
+		}},
+		{"the count of a later request", func() error { return countCommitPullRead(ctx, requests, installation, time.Time{}) }},
+		{"the return of an unused permit", func() error { return returnCommitPullPermit(ctx, requests, installation, started.paidIn) }},
+	} {
+		holder, err := pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		if err := githubsend.Lock(t.Context(), holder, CommitPullShare(installation).Key); err != nil {
+			t.Fatal(err)
+		}
+		used := make(chan error, 1)
+		go func() { used <- use.run() }()
+		pid := int(storetest.ConnOf(holder).PgConn().PID())
+		testwait.Until(t, use.name+" to wait for the budget", func() (waits, done bool) {
+			if err := pool.QueryRow(t.Context(), `select exists (
+				select 1 from pg_locks l where l.locktype = 'advisory' and not l.granted
+					and $1::integer = any(pg_blocking_pids(l.pid)))`, pid).Scan(&waits); err != nil {
+				t.Fatal(err)
+			}
+			return waits, waits
+		})
+		answered := make(chan error, 1)
+		go func() {
+			_, err := requests.Exec(ctx, `select 1`)
+			answered <- err
+		}()
+		if err := testwait.Receive(t, "a request beside "+use.name, answered); err != nil {
+			t.Fatal(err)
+		}
+		if err := holder.Rollback(t.Context()); err != nil {
+			t.Fatalf("the holder of the budget ended before a request beside %s was answered: %v", use.name, err)
+		}
+		if err := testwait.Receive(t, use.name+" after the budget is free", used); err != nil {
+			t.Error(err)
+		}
+	}
+	if taken := commitPullPermitsByInstallation(t, t.Context(), pool)[installation]; taken != 2 {
+		t.Errorf("the installation holds %d permits, want the two that were taken and not returned", taken)
 	}
 }

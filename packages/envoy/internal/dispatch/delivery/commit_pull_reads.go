@@ -396,11 +396,14 @@ func countCommitPullRead(ctx context.Context, pool *store.Pool, installation int
 //
 // It commits outside the block schema's fence (outside_fence.txt): the take counts requests sent to
 // GitHub, which a schema install that repeats the read cannot undo.
+//
+// It runs on the system pool whatever pool it gets: every process shares the lock it waits for, and
+// waits for it on the request pool could leave requests no connection.
 func takeCommitPullPermit(
 	ctx context.Context, pool *store.Pool, installation int64, started bool, from time.Time,
 ) (time.Time, bool, error) {
 	share := CommitPullShare(installation)
-	tx, err := duty.BeginFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{})
+	tx, err := duty.BeginFenced(store.WithSystemWork(store.AsideFromRequest(ctx)), pool, pgx.TxOptions{})
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin a take from the commit-pulls budget of installation %d: %w", installation, err)
 	}
@@ -444,9 +447,9 @@ func chargeCommitPull(ctx context.Context, tx pgx.Tx, share githubsend.Share, mi
 }
 
 // returnCommitPullPermit gives back one permit installation's budget charged in minute. Like the
-// take, it commits outside the block schema's fence (outside_fence.txt).
+// take, it commits outside the block schema's fence (outside_fence.txt) and runs on the system pool.
 func returnCommitPullPermit(ctx context.Context, pool *store.Pool, installation int64, minute time.Time) error {
-	tx, err := duty.BeginFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{})
+	tx, err := duty.BeginFenced(store.WithSystemWork(store.AsideFromRequest(ctx)), pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin a return to the commit-pulls budget of installation %d: %w", installation, err)
 	}
