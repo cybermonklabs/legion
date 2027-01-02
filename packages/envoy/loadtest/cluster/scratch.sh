@@ -783,12 +783,23 @@ cmd_prepare() {
   prepare_run "$part" "$delete_after" "${OPT[private-projects]}"
 }
 
+# prepare_try_seconds END: how long a preparation goes on asking Google for what it refused, on an instance that is
+# deleted at END. The steps after it need most of that life.
+prepare_try_seconds() {
+  local end quarter
+  end=$(date -u -d "$1" +%s) || return 1
+  quarter=$(((end - $(now)) / 4))
+  printf '%s' $((quarter < PREPARE_TRY_SECONDS ? quarter : PREPARE_TRY_SECONDS))
+}
+
 prepare_run() {
   local part=$1 delete_after=$2 private=$3 name started snapshot multiple i tier left
   SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]' PREPARE_FILL_RULES="" PREPARE_MIGRATED=null PREPARE_MIGRATED_AGAIN=""
   started=$(utc_ms)
   scratch_sql_run create "$part" "$delete_after" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"} "${SCRATCH_LOG_CREATE[@]}"
   name=$SCRATCH_SQL_NAME SCRATCH_KEPT=$SCRATCH_SQL_NAME
+  SCRATCH_CLONE_TRIES=$PREPARE_TRIES SCRATCH_SET_TRIES=$PREPARE_TRIES
+  SCRATCH_TRY_SECONDS=$(prepare_try_seconds "$delete_after") || die "prepare: reading the delete time '$delete_after' failed"
   scratch_track_io "$name"
   scratch_log_flags "$name"
   scratch_insights "$name" off
@@ -1492,12 +1503,13 @@ prepare_search_build_wait() {
 }
 
 prepare_m1_clone() {
-  local started line end copy_end
+  local started line end copy_end try_seconds
   started=$(utc_ms) end=$(($(now) + $(duration_seconds "${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}")))
   copy_end=$(date -u -d "${OPT[delete-after]}" +%s) || die "prepare: reading --delete-after '${OPT[delete-after]}' failed"
   PREPARE_M1_DELETE_AFTER=$(hold_at $((end < copy_end ? end : copy_end)))
   note "prepare: the 1x clone's --m1-life ${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT} ends at $PREPARE_M1_DELETE_AFTER, no later than the copy's --delete-after"
-  scratch_clone "$1" "${2#"$SCRATCH_PREPARED_PART"}-m1" "$PREPARE_M1_DELETE_AFTER"
+  try_seconds=$(prepare_try_seconds "$PREPARE_M1_DELETE_AFTER") || die "prepare: reading the delete time '$PREPARE_M1_DELETE_AFTER' failed"
+  SCRATCH_TRY_SECONDS=$try_seconds scratch_clone "$1" "${2#"$SCRATCH_PREPARED_PART"}-m1" "$PREPARE_M1_DELETE_AFTER"
   PREPARE_M1=$SCRATCH_SQL_NAME line=$RUN_DIR/instance-$SCRATCH_SQL_NAME.json
   scratch_log_flags "$PREPARE_M1"
   scratch_insights "$PREPARE_M1" off
@@ -1924,7 +1936,7 @@ scratch_deadlock() {
   if [ "$1 $2" = "$COPY_DEADLOCK_INSTANCE 10s" ]; then
     change+=(--flag max_worker_processes=32) also=" -max-worker-processes 32"
   fi
-  scratch_sql_run set "$1" "${change[@]}"
+  scratch_set "$1" "${change[@]}"
   runner_check "$CMD: checking that $1 runs with deadlock_timeout $2 (loadgen copy -check-target -deadlock-timeout $2$also)" \
     "$CMD: the target guard of $1 with deadlock_timeout $2 refused it" "; its message is above" \
     "${3:+$3$'\n'}$(copy_script "" dispatch -check-target "-deadlock-timeout $2$also")"
@@ -1940,19 +1952,9 @@ scratch_workers_check() {
 # prepare_workers_back NAME: after the last index build and before a clone, which has its source's flags. The
 # change restarts the server.
 prepare_workers_back() {
-  local started try first=""
+  local started
   started=$(utc_ms)
-  # The tool refuses to take away a flag that is gone, so a set that failed may follow one that
-  # worked: what the server runs with decides.
-  for ((try = 1; try <= CALL_TRIES; try++)); do
-    SCRATCH_SQL_RETRY=1
-    ! scratch_sql_run set "$1" --no-flag max_worker_processes || break
-    ! (LOADTEST_DIE_FILE="" CALL_TRIES=1 && scratch_workers_check "$1") </dev/null || break
-    first=${first:-$(now)}
-    (($(now) - first < CALL_AGAIN_SECONDS)) || break
-    sleep "$CALL_PAUSE_SECONDS"
-  done
-  SCRATCH_SQL_RETRY=""
+  scratch_set "$1" --no-flag max_worker_processes
   scratch_workers_check "$1"
   scratch_step workers-back "$started"
 }

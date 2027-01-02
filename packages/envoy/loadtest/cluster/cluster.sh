@@ -2671,13 +2671,13 @@ SCRATCH_SQL_WAIT_SECONDS=7200 SCRATCH_SQL_LONG_WAIT_SECONDS=43200
 SCRATCH_SQL_MARGIN_SECONDS=$POD_WAIT_SECONDS
 SCRATCH_SQL_LIFE_MARGIN_SECONDS=300
 SCRATCH_SQL_POLL_SECONDS=10
-SCRATCH_CLONE_TRIES=3 SCRATCH_CLONE_PAUSE_SECONDS=300
+SCRATCH_CLONE_TRIES=3 SCRATCH_SET_TRIES=3 SCRATCH_TRY_SECONDS="" SCRATCH_TRY_PAUSE_SECONDS=300
 SCRATCH_DELETE_AFTER_MAX_HOURS=36
 # The tool's limit for a prepared copy, which it knows by the part that its name starts with.
 SCRATCH_PREPARED_PART=prepared- SCRATCH_PREPARED_MAX_HOURS=191
 SCRATCH_PART_MAX=39
 SCRATCH_CHECK_ADDRESS=192.0.2.1
-SCRATCH_SQL_IMAGE="" SCRATCH_TOOL_CONFIGMAP="" SCRATCH_TOOL_KEY="" SCRATCH_PREFIX="" SCRATCH_SQL_RECORD="" SCRATCH_SQL_NAME="" SCRATCH_SQL_RETRY="" SCRATCH_SQL_DIR=""
+SCRATCH_SQL_IMAGE="" SCRATCH_TOOL_CONFIGMAP="" SCRATCH_TOOL_KEY="" SCRATCH_PREFIX="" SCRATCH_SQL_RECORD="" SCRATCH_SQL_NAME="" SCRATCH_SQL_RETRY="" SCRATCH_SQL_WHY="" SCRATCH_SQL_DIR=""
 SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="" SCRATCH_DELETE_AFTER=""
 SCRATCH_DEFAULT_FLAGS=" shared_buffers effective_cache_size "
 CATALOG_SECONDS=900
@@ -5800,7 +5800,7 @@ scratch_sql_run() {
   if [ "$cond" != Complete ]; then
     why="the scratch-instance tool's $verb of $label $([ -n "$cond" ] && echo "ended $cond" || echo "did not end within $((seconds + SCRATCH_SQL_MARGIN_SECONDS)) s") (exit ${code:-unknown}); the last lines of $log: $(grep -vE '^[][{},[:space:]]*$' -- "$log" | tail -n 8 | tr -s '[:space:]' ' ')"
     [ -n "$SCRATCH_SQL_RETRY" ] && [ "$cond" = Failed ] || die "$CMD: $why$lost"
-    note "$CMD: $why"
+    SCRATCH_SQL_WHY=$why
     return 1
   fi
   case $verb in
@@ -5816,27 +5816,55 @@ scratch_sql_run() {
   esac
 }
 
-# scratch_clone SOURCE PART DELETE_AFTER is the tool's clone, asked for up to SCRATCH_CLONE_TRIES
-# times: Cloud SQL refuses a clone beside another operation of its source, and it can take one and
+# scratch_again WHAT TRY TRIES FIRST WHY waits for the next try of WHAT, which Google refused at TRY, and first at
+# FIRST. It fails where that try would be one of more than TRIES, or later than SCRATCH_TRY_SECONDS after FIRST.
+scratch_again() {
+  local next=$(($(now) + SCRATCH_TRY_PAUSE_SECONDS))
+  (($2 < $3)) || return 1
+  [ -z "$SCRATCH_TRY_SECONDS" ] || ((next <= $4 + SCRATCH_TRY_SECONDS)) || return 1
+  note "$CMD: GOOGLE REFUSED $1 at try $2 of at most $3; the next try is at $(hold_at "$next"): $5"
+  sleep "$SCRATCH_TRY_PAUSE_SECONDS"
+}
+
+# scratch_set NAME [SHAPE flags] is the tool's set, asked for again as scratch_again says.
+scratch_set() {
+  local try first="" why
+  for ((try = 1; ; try++)); do
+    SCRATCH_SQL_RETRY=1
+    if scratch_sql_run set "$@"; then
+      SCRATCH_SQL_RETRY=""
+      return 0
+    fi
+    SCRATCH_SQL_RETRY="" why=$SCRATCH_SQL_WHY first=${first:-$(now)}
+    # Google can finish a change that the tool gave up, and the tool refuses to take away a flag that is gone.
+    # What the server runs with decides, which the caller checks.
+    if [ "$#" = 3 ] && [ "$2" = --no-flag ] && grep -qF ' has no such flag' -- "$SCRATCH_SQL_DIR/scratch-sql-set-$1.log"; then
+      return 0
+    fi
+    scratch_again "a change of $1" "$try" "$SCRATCH_SET_TRIES" "$first" "$why" || die "$CMD: $why"
+  done
+}
+
+# scratch_clone SOURCE PART DELETE_AFTER is the tool's clone, asked for again as scratch_again says:
+# Cloud SQL refuses a clone beside another operation of its source, and it can take one and
 # leave the new instance FAILED, which is deleted before the next try. An instance that could not be
 # deleted, or a log that could not be read and may name one, ends the tries, so a run never pays for
 # two instances at a time.
 scratch_clone() {
-  local try left
-  for ((try = 1; try < SCRATCH_CLONE_TRIES; try++)); do
+  local try first="" left why
+  for ((try = 1; ; try++)); do
     SCRATCH_SQL_RETRY=1
     if scratch_sql_run clone "$@"; then
       SCRATCH_SQL_RETRY=""
       return 0
     fi
+    why=$SCRATCH_SQL_WHY first=${first:-$(now)}
     left=$(sed -nE "s/^($SCRATCH_PREFIX$2-[a-z0-9]{6}): operation .*/\\1/p" -- "$SCRATCH_SQL_DIR/scratch-sql-clone-$2.log" | tail -n1)
     [ -z "$left" ] || scratch_sql_run delete "$left" ||
       die "$CMD: Cloud SQL left the clone $left FAILED and it could not be deleted, so no other clone is asked for beside it: the instance $left stands until $3, when the deployment's sweeper deletes it; delete it sooner with a Job (cluster.sh run-job) of: $(scratch_delete_command "$left")"
     SCRATCH_SQL_RETRY=""
-    note "$CMD: Cloud SQL made no clone of $1 for $2 at try $try of $SCRATCH_CLONE_TRIES; the next is in $SCRATCH_CLONE_PAUSE_SECONDS s"
-    sleep "$SCRATCH_CLONE_PAUSE_SECONDS"
+    scratch_again "a clone of $1 for $2" "$try" "$SCRATCH_CLONE_TRIES" "$first" "$why" || die "$CMD: $why"
   done
-  scratch_sql_run clone "$@"
 }
 
 scratch_delete_command() {
@@ -6387,6 +6415,7 @@ copy_multiple_flags() {
 COPY_STEPS_AFTER_SECONDS=21600
 # A copy that is kept for another issue lives longer than a prepare may take, and not for the sake of a slow multiply on its large machine.
 PREPARE_MAX_SECONDS=302400 PREPARE_UNTIL=0
+PREPARE_TRIES=72 PREPARE_TRY_SECONDS=21600
 copy_step_bound() {
   local left
   [ "$CMD" = prepare ] || {
