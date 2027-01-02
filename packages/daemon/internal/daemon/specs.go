@@ -682,7 +682,9 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		owner = "the architect above you is"
 	}
 	fragment := fmt.Sprintf("Legion addressing: your role topic is `%s%s`; %s `%s%s`; "+
-		"the project's controller is `%s%s`; a sibling role on your issue is your topic with the trailing `-<role>` replaced.",
+		"the project's controller is `%s%s`; a sibling role on your issue is your topic with the trailing `-<role>` replaced. "+
+		"Where Envoy says that no live session holds that role, its agent can run under another name: "+
+		"`dispatch comment --mention-role` with the last part of that topic, after the last dot, reaches it.",
 		notify.RoleTopicPrefix, c.Token, owner, notify.RoleTopicPrefix, architect, notify.RoleTopicPrefix, claim.ControllerToken(project))
 	const readFirst = "Read your issue and the committed handoffs in your workspace before you continue. " +
 		"Then tell the architect named above what you found, unless you are your tree's root architect."
