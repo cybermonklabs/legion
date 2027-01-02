@@ -130,7 +130,7 @@ func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.T
 				return err
 			}
 			written.Ask = current.Ask
-			if err := RefuseAnswerer(current.Ask.Kind, who, approveOnly); err != nil {
+			if err := RefuseAnswerer(current.Ask.Kind, who, false); err != nil {
 				return err
 			}
 			if current.Ask.State == asks.StateOpen {
