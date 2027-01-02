@@ -7,7 +7,8 @@
 - The daemon publishes `notifications.legion.<token>.state` and `.worker` over its own NATS connection (`publish.Publisher.Stored`) and waits for the stream's answer.
 - A message that is sent again is stored once. The first claim of an outbox row writes a nonce into the new column `outbox.publish_nonce`, and the message's id ends in it. A state message's id also names its last event, because a later release can cut the same rows at another place.
 - Only where the daemon's NATS login may not publish to a lane does the message go by the listener's route, with one `lane-not-stored` alert for each lane. The daemon tries the stream again with its next login, and every 15 minutes.
-- A message that the stream refuses for its subject or its size stays queued, with one alert. Today the route's `413` ends such a row, and the message is lost.
+- A message that is too large ends its row with one alert, as the route's `413` does today, and the lane goes on with its next message. Dispatch repairs the loss of a state message by reading the whole state again.
+- A message whose subject the stream does not capture stays queued, with one alert.
 - Any other failure, a missing connection included, keeps the row and never uses the route, since the stream can hold the message already.
 
 **Proven by:** the tests below, against a real NATS server and PostgreSQL, at `@HEAD@`. The daemon's whole suite: @SUITE@ (`builds/@SUITEJOB@`). The tests of the packages `record`, `store`, `notify`, `intake` and `publish`, the store check, Gazelle and the changelog: @REST@ (`builds/@RESTJOB@`).
@@ -15,7 +16,8 @@
 - `TestAStateAndAWorkerRowAreStoredInTheStreamWithoutTheRoute`: both messages are in the stream, and the route got neither.
 - `TestALaneRowSentAgainAfterItsFinishWasLostIsStoredOnce`: a row sent twice is one message.
 - `TestALaneOutsideTheLoginsGrantGoesByTheRouteUntilTheServerTakesIt`: the fallback, its one alert, and the way back to the stream.
-- `TestALaneMessageThatTheStreamDoesNotTakeStaysQueued` and `TestALaneRowWaitsForTheConnectionAndEndsOnlyWhenNoAttemptCanStoreIt`: every other failure.
+- `TestALaneMessageThatIsTooLargeEndsItsRowAndTheLaneGoesOn`: a message that is too large holds back neither lane. Without the rule it fails.
+- `TestALaneMessageThatTheStreamDoesNotCaptureStaysQueued` and `TestALaneRowWaitsForTheConnectionAndEndsOnlyWhenNoAttemptCanStoreIt`: the other failures.
 - `TestAStateOrWorkerRowKeepsTheNonceOfItsFirstClaim`: the nonce. Without the `coalesce` in the claim it fails.
 - `TestABootedDaemonPublishesItsBootEventFirst`: a whole daemon, whose boot event is the first message on its state lane in the stream.
 - `TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect` and `TestNoDaemonHearsAReportOfAFailedRoleMessage`: a daemon with exactly the rights of its real login, which #22220 widened, and the NATS server refuses it nothing.

@@ -72,3 +72,9 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 - The real merge, also from a new pod: check out `legion/INFRA-8524-daemon`, merge `main`, take the four settled files from 58a657c7a (store.go, the two guides, auth_service_grant_test.go) unless `main` changed them since, compare `git diff <main> <merge>` with `git diff 49dbaab53 58a657c7a`, push once, run the whole suite with `run.sh`.
 - #22269 has no reviewer: INFRA-7350's reviewer is stopped since 04:04Z. I asked the controller at 08:40Z to assign INFRA-7344's reviewer. Once assigned, send that reviewer what stands above to read.
 - `body-final.md` is #22269's last description. Fill in @HEAD@, @SUITE@, @SUITEJOB@, @REST@ and @RESTJOB@. The caller census was repeated at 58a657c7a: no new sender, and one new recorder of the route, in the table.
+
+## Review of PR A (#22269), 09:10Z
+- INFRA-7344's reviewer (`01a2d1d8-92e9-789d-bc6a-daa8c4696f3f`) reads #22269, as the controller decided. The architect assigns the pull request only just before the submission: name the architect the final head then.
+- First finding, fixed in `edd7e1984188cc7c1d4e35e8aecf7a53798d36c7` (the head of #22269): a lane message that is too large ends its row, in both lanes. The boot test reads `state_published` in place of the listener. No path found on which a message is lost or counted twice. The two audits still run.
+- Trial merge with the fix: `9973397b8d10472b9598fd6728dd03ab67201f53` (`scratch/INFRA-8524-lanes-on-main-3`). For the real merge, take the four settled files from there.
+- Jobs: `job-large-red.log` (1f38036e4, the tests without the fix, has to fail) and `job-large-green.log` (9973397b8). Send the reviewer the result.
