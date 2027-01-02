@@ -261,3 +261,8 @@ E2EUNIT exit 0
  25228 pass
  0 fail
 WEB exit 0
+
+## whole-list, first comparison (not at the pull request's head)
+- 98b053e83fb4 (main 96c9a9aeadf3 + whole-list 4eacf19b3787 + list-page 6432d1debbcb) against 83341398e354 (main + reads + list-page), long outline, 6 loads each: 2,980 rows, the same; old median 3,452 ms, 15 of 20 by 3,532 ms, new 3,370 ms; first rows 411 and 410 ms; 4 page requests in place of 1. Control (first page only): 1,942 rows. Artifacts 20270102T094819Z-98b053e83fb4-24d2.
+- iPhone row ask-card-quote:2189 on ed7d8265753a: 600 of 600 pass, 7 first reads answered 404. Forced order: 20 of 20 with the repair, 6 of 20 without its last part (e2496c1e5aa2).
+- f918b91513b0: replay 176 pass, fake server and scripts 745 pass, lint clean, types 1 error in comment-fixture.ts, repaired in 546f3c28db28.
