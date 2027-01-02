@@ -21,16 +21,16 @@ func MessageAttempts(t *testing.T, database *store.Store, messageID string) []mo
 		t.Fatalf("read the attempts of %s: %v", messageID, err)
 	}
 	defer rows.Close()
-	attempts := []model.MessageDelivery{}
+	sent := []model.MessageDelivery{}
 	for rows.Next() {
 		attempt, err := attempts.Scan(rows)
 		if err != nil {
 			t.Fatalf("scan an attempt of %s: %v", messageID, err)
 		}
-		attempts = append(attempts, core.MessageDeliveryOfForTest(attempt))
+		sent = append(sent, core.MessageDeliveryOfForTest(attempt))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the attempts of %s: %v", messageID, err)
 	}
-	return attempts
+	return sent
 }
