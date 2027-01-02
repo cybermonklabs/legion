@@ -1,0 +1,5 @@
+kind: Fixed
+body: When two reads of files of one GitHub repository overlap and one learns that the repository is private, its lines no longer reach a reader without access. Before, the other read's answer that the repository was public could stand for both files. Now an answer that contradicts the stored one ends it for every Dispatch process, and each read asks GitHub again before it sends lines. When a repository's name passes to another repository, the stored files of the old one are deleted and their lines are no longer sent.
+time: 2027-01-01T13:35:00Z
+custom:
+  Issue: INFRA-10507-private-answer
