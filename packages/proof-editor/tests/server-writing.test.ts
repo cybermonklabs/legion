@@ -1,5 +1,9 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { engineReader } from "../src/engine-reader.js";
+import { everyEscapeHandlers } from "../src/markdown-writer.js";
 import { createServerText, type Place, type ServerText } from "../src/server-text.js";
+import { EVERY_ESCAPE_BYTES } from "../src/server-writing.js";
+import { utf8Length } from "../src/utf8-offsets.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
 let text: ServerText;
@@ -56,6 +60,7 @@ describe("a word keeps no backslash that it can do without", () => {
     ["a number sign that could open a heading", "\\# a_b"],
     ["a dot inside a word", "aww.x.y"],
     ["an address", "see https://x.test/a_b, or www.x.test."],
+    ["an address in front of a semicolon", "see https://x.test/c; then a_b"],
     ["an address in bold words", "**https://x.test/a_b** and *www.x.test*"],
     [
       "addresses inside a reference",
@@ -100,4 +105,48 @@ describe("a rule is written as hyphens", () => {
 test("a bracket that names a footnote keeps its backslash beside a reference to it", () => {
   const markdown = "a \\[^b] **c** [^b]\n\n[^b]: note\n";
   expect(written(markdown)).toMatchObject({ markdown, same: true });
+});
+
+describe("words with every backslash", () => {
+  test.each([
+    ["a paragraph", "", ""],
+    ["a heading", "", "## "],
+    ["a paragraph in a list", "- one\n- ", ""],
+    ["a table cell", "| a |\n| --- |\n| ", ""],
+  ])("stand in %s from 4 KiB on", (name, before, signs) => {
+    const words = (opening: string, bytes: number) => {
+      const room = bytes - utf8Length(`${signs}a\\_b \\[x] `);
+      const filler = "é".repeat(Math.floor(room / 2)) + "w".repeat(room % 2);
+      return `${before}${signs}${opening} ${filler}${name === "a table cell" ? " |" : ""}\n`;
+    };
+    const below = words("a_b [x]", EVERY_ESCAPE_BYTES - 1);
+    expect(written(below)).toMatchObject({ markdown: below, same: true });
+    const from = words("a_b [x]", EVERY_ESCAPE_BYTES);
+    const escaped = words("a\\_b \\[x]", EVERY_ESCAPE_BYTES);
+    expect(written(from)).toMatchObject({ markdown: escaped, same: true });
+  });
+});
+
+describe("a piece that is written back", () => {
+  const LONG = "w".repeat(EVERY_ESCAPE_BYTES);
+
+  test.each([
+    ["the same words", "See [x] and a_b.\n", "See [x] and a_b.\n", 1],
+    ["the same long words", `a\\_b ${LONG}\n`, `a\\_b ${LONG}\n`, 1],
+    ["words with a backslash to spare", "See \\[x] and a\\_b.\n", "See [x] and a_b.\n", 2],
+    ["long words without a backslash", `a_b ${LONG}\n`, `a\\_b ${LONG}\n`, 2],
+  ])("is written once and read no more than it needs: %s", async (_, given, markdown, readings) => {
+    const writing = spyOn(everyEscapeHandlers, "paragraph");
+    const counted = await createServerText(serverBlockSchema);
+    const reading = [spyOn(counted.editor, "parseMarkdown"), spyOn(engineReader, "parse")];
+    writing.mockClear();
+    try {
+      const piece = { markdown: given, place: "whole", source: "sent", writeBack: true } as const;
+      expect(counted.readPieces([piece])[0]).toMatchObject({ written: { markdown, same: true } });
+      expect(reading.flatMap(({ mock }) => mock.calls)).toHaveLength(readings);
+      expect(writing).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const spy of [writing, ...reading]) spy.mockRestore();
+    }
+  });
 });

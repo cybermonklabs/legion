@@ -14,7 +14,7 @@ import { blockIdOf } from "./editor/schema/block-ids.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
 import { labelKey, PieceReader, refusalReason, STAND_IN } from "./piece-reader.js";
 import { firstMisread, withoutUnwrittenMarks } from "./read-back.js";
-import { ServerWriting } from "./server-writing.js";
+import { type Escapes, ServerWriting } from "./server-writing.js";
 import { utf8Offsets } from "./utf8-offsets.js";
 import { withNamedBlocks } from "./written-blocks.js";
 
@@ -95,6 +95,21 @@ function lacksTypedId({ source }: Reading): boolean {
   return source.some(({ attributes, id }) => attributes !== undefined && id === null);
 }
 
+interface Source {
+  readonly markdown: string;
+  readonly counts: TextCounts;
+}
+
+type WrittenRun = Extract<Writing, { kind: "written" }>;
+type SpelledRun = Pick<WrittenRun, "kind" | "markdown" | "starts" | "offsets">;
+
+interface RunInPlace {
+  readonly blocks: readonly ProseMirrorNode[];
+  readonly place: Place;
+  readonly lead: number;
+  readonly nameOf: (block: ProseMirrorNode) => string | undefined;
+}
+
 class ServerTextEditor implements ServerText {
   readonly editor: HeadlessProofEditor;
   readonly #writing: ServerWriting;
@@ -111,9 +126,9 @@ class ServerTextEditor implements ServerText {
       checkContext(piece);
       const reading = this.#reader.read(this.editor, piece);
       if (!piece.writeBack || reading.kind !== "answered" || lacksTypedId(reading)) return reading;
-      const { blocks } = reading;
-      const { place, footnotes } = piece;
-      const written = this.#written({ blocks, place, footnotes }, pathsIn);
+      const { blocks, counts } = reading;
+      const { markdown, place, footnotes } = piece;
+      const written = this.#written({ blocks, place, footnotes }, pathsIn, { markdown, counts });
       return { ...reading, written };
     });
   }
@@ -129,16 +144,16 @@ class ServerTextEditor implements ServerText {
     });
   }
 
-  #written(run: Run, namesOf?: NamesOf): Writing {
+  #written(run: Run, namesOf?: NamesOf, source?: Source): Writing {
     try {
-      return this.#write(run, namesOf);
+      return this.#write(run, namesOf, source);
     } catch (error) {
       return { kind: "refused", reason: refusalReason(error) };
     }
   }
 
-  #write(run: Run, namesOf: NamesOf = () => NO_NAMES): Writing {
-    const { place, footnotes, before, readBack } = run;
+  #write(run: Run, namesOf: NamesOf = () => NO_NAMES, source?: Source): Writing {
+    const { place, footnotes, before, everyEscape, readBack } = run;
     const blocks = run.blocks.map(withoutUnwrittenMarks);
     const names = namesOf(blocks);
     const nameOf = (block: ProseMirrorNode) => blockIdOf(block) ?? names.get(block);
@@ -160,13 +175,27 @@ class ServerTextEditor implements ServerText {
       footnote_definition.create({ label }, paragraph.create(null, this.#standInText()))
     );
     const around = this.#documentOf([...lead, ...blocks, ...definitions]);
-    const write = () => this.editor.serializeMarkdown(around);
-    const written = run.everyEscape ? this.#writing.withEveryEscape(write) : write();
+    const spell = (escapes: Escapes) =>
+      this.#spelled(escapes, around, { blocks, place, nameOf, lead: lead.length });
+    const answer = (spelled: SpelledRun): WrittenRun =>
+      spelled.markdown === source?.markdown
+        ? { ...spelled, same: true, counts: source.counts }
+        : { ...spelled, ...this.#readBack(run, blocks, spelled.markdown) };
+    const first = answer(spell(everyEscape ? "every" : "fewest"));
+    if (first.same || everyEscape) return first;
+    const tried = spell("each tried");
+    return tried.markdown === first.markdown ? first : answer(tried);
+  }
+
+  #spelled(
+    escapes: Escapes,
+    around: ProseMirrorNode,
+    { blocks, place, nameOf, lead }: RunInPlace
+  ): SpelledRun {
+    const written = this.#writing.withEscapes(escapes, () => this.editor.serializeMarkdown(around));
     const text = couldOpenFrontMatter(blocks, place, written) ? `***${written.slice(3)}` : written;
     const traced = this.#writing.trace.blocksIn(text);
-    const tops = traced
-      .filter(({ atTop }) => atTop)
-      .slice(lead.length, lead.length + blocks.length);
+    const tops = traced.filter(({ atTop }) => atTop).slice(lead, lead + blocks.length);
     const from = tops[0].from;
     const to = tops[tops.length - 1].to;
     const markdown = text.slice(from, to + 1);
@@ -177,13 +206,8 @@ class ServerTextEditor implements ServerText {
       const type = written.block.type.name;
       return [{ id, type, from: bytes(written.from - from), to: bytes(written.to - from) }];
     });
-    return {
-      kind: "written",
-      markdown,
-      starts: tops.map((top) => bytes(top.from - from)),
-      offsets,
-      ...this.#readBack(run, blocks, markdown),
-    };
+    const starts = tops.map((top) => bytes(top.from - from));
+    return { kind: "written", markdown, starts, offsets };
   }
 
   #readBack(run: Run, blocks: readonly ProseMirrorNode[], markdown: string) {

@@ -575,9 +575,13 @@ export class PieceReader {
     const look = (node: MdastNode) => {
       if (node.type === "definition") links = true;
       if (node.type === "containerDirective") {
-        const children = (node.children ?? []).flatMap((child) => blockTypeOf(child) ?? []);
+        const own = (node.children ?? []).flatMap((child) => blockTypeOf(child) ?? []);
         const type = node.name ?? "";
-        const wrong = contentBreak(this.#schema, type, children);
+        const wrong = contentBreak(
+          this.#schema,
+          type,
+          own.length > 0 ? ["paragraph", ...own] : own
+        );
         const line = (node.position?.start?.line ?? 1) - linesBefore;
         if (wrong !== undefined) {
           broken.push({ type, id: node.attributes?.id ?? null, line, ...wrong });
