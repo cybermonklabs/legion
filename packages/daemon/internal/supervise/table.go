@@ -34,12 +34,15 @@ type StreamHello struct {
 
 // StreamTurnStart is the start of a turn of the claim's agent. Generation is the launch that began it, 0 from a stream
 // that does not say it. Again is true when that launch told the start before: only a claim that reads ready takes it,
-// because it was not ready at the first telling.
+// because it was not ready at the first telling. NoWork is true for a turn that is no work of the agent: a compaction, or a
+// turn whose program has not asked the model yet. Such a turn moves no issue, so its start leaves StepRecord.TurnStartedAt
+// as it is.
 type StreamTurnStart struct {
 	Claim      claim.Token
 	DeliveryID string
 	Generation uint64
 	Again      bool
+	NoWork     bool
 }
 
 // StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
@@ -1454,7 +1457,7 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	}
 	dateStart(task)
 	err := m.durableWrite(ctx, StateWorking, persist)
-	if err != nil {
+	if err != nil || start.NoWork {
 		return err
 	}
 	return m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()})
@@ -2037,6 +2040,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.claim.SessionRun.WorkerImage = image
 	}
+	m.sessionBegins(r.Session)
 	m.claim.Session, m.claim.SessionFile = r.Session, r.SessionFile
 	m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, m.claim.SessionRun.Profile, runtime.LegacyRoleProfile)
 	m.registeredPods.add(locatorPod(m.claim.Locator))

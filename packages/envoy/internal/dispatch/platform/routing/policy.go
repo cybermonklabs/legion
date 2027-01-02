@@ -40,13 +40,6 @@ const (
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
 type Freshness int
 
-// RefusalForm is the type of a row's word about the form of its refusals. Nothing reads the word:
-// the route's version and the rules that bind it decide the form (ApiRoute.RefusalFormForAPI).
-type RefusalForm int
-
-// RefusalProblem is the one word a row states.
-const RefusalProblem RefusalForm = 1
-
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
 // routes, and the limited-token gate answers it 401 on every other route. On a route whose query
@@ -58,12 +51,48 @@ type JudgeAdmission struct {
 	Queries []url.Values
 }
 
+// KeptAnswer says what the kept success of a keyed write names, where the write's path names no row of
+// a project and its sight class lets it answer one: a repeat of the request answers the kept success
+// only to a caller that may still see it.
+type KeptAnswer int
+
+const (
+	// KeptUnstated is a write that nobody has judged. The server does not start with one.
+	KeptUnstated KeptAnswer = iota
+	// KeptIssue names the issue of the answer's member key.
+	KeptIssue
+	// KeptProject names the project of the answer's member key.
+	KeptProject
+	// KeptQuestion names the project that a question was asked of, in the member project, or none.
+	KeptQuestion
+	// KeptNoProject holds the caller's own things, what the request sent, or rows that every full
+	// member reads.
+	KeptNoProject
+	// KeptBroadcast is KeptNoProject with a refusal that names sessions by their titles.
+	KeptBroadcast
+	// KeptCheck names a check of a result, which can stand on the parent of the issue in the path, in
+	// another project.
+	KeptCheck
+	// KeptDryRun is the dry run of a KeptCheck write, which does not say where its check stands.
+	KeptDryRun
+	// KeptMarks is a write whose request names targets that its caller can lose sight of, so each
+	// kept answer, a refusal too, goes only to a caller who still sees them.
+	KeptMarks
+	// KeptRun is the caller's own command run, which can be about a project they no longer see.
+	KeptRun
+	// KeptAgent holds what the agent of the path said.
+	KeptAgent
+	// KeptReminder holds a receipt or a refusal for its writer alone, also where the issue is public.
+	KeptReminder
+)
+
 // Policy is every fact of one route that the chain of layers around its handler reads and that is
 // no part of its request and answer types: who may call it, what its write belongs to, what a
 // limited credential may do there, how its body is bounded and keyed, its shape columns, its
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults).
+// (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
+// /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
@@ -73,6 +102,7 @@ type Policy struct {
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
 	FullMembersOnly         bool
+	OnRequestPool           bool
 	Read                    Read
 	Scope                   WriteScope
 	ProjectOf               ProjectPath
@@ -93,6 +123,7 @@ type Policy struct {
 	TargetsPathIssue        bool
 	SendsOnLaterPost        bool
 	OutsideTeam             OutsideTeam
+	ProjectScopedCallers    bool
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -101,6 +132,7 @@ type Policy struct {
 	NoRequestKey            bool
 	RequiresRequestKey      bool
 	NoWriteRecipients       bool
+	KeptAnswer              KeptAnswer
 	Resumes                 bool
 	AnswerHoldsSecret       bool
 	NoSession               bool
@@ -118,7 +150,6 @@ type Policy struct {
 	Orders                  []keyset.Order
 	OwnPage                 OwnPage
 	Refusals                []apicode.Refusal
-	RefusalForm             RefusalForm
 	CLI                     []CLIBinding
 	NoCommand               string
 	DataChecks              []DataCheck
@@ -128,6 +159,7 @@ type Policy struct {
 	RefusesCut              bool
 	RefusesClosedOwner      bool
 	AbsentFields            []absent.Field
+	TestHook                bool
 }
 
 // WithDefaults is p with each field it leaves at its zero value taken from defaults.
@@ -260,11 +292,9 @@ const (
 )
 
 const (
-	ScopeProject    WriteScope = "project"
-	ScopeSession    WriteScope = "session"
-	ScopeDeployment WriteScope = "deployment"
-	// ScopeProjectInBody is for a write whose body says which project it is of. The handler checks that
-	// project itself, also for a token that holds one project.
+	ScopeProject       WriteScope = "project"
+	ScopeSession       WriteScope = "session"
+	ScopeDeployment    WriteScope = "deployment"
 	ScopeProjectInBody WriteScope = "project-in-body"
 	ScopeNoWrite       WriteScope = "no-write"
 )
@@ -324,16 +354,20 @@ type PositionField struct {
 
 type PositionType string
 
+// ProjectPath is the object of a route's path whose project the project check resolves.
 type ProjectPath int
 
+// RequestBody is what a route reads of its request's body. WritesContent is an upload whose bytes
+// the server writes to a document.
 type RequestBody struct {
-	Kind        BodyKind
-	Type        any
-	Arms        map[string]reflect.Type
-	Optional    bool
-	Opaque      string
-	TextChecked bool
-	Sensitive   bool
+	Kind          BodyKind
+	Type          any
+	Arms          map[string]reflect.Type
+	Optional      bool
+	Opaque        string
+	TextChecked   bool
+	Sensitive     bool
+	WritesContent bool
 }
 
 type RequestPart string
@@ -412,21 +446,11 @@ type SightClass int
 
 const (
 	SightUnset SightClass = iota
-	// SightPath is for an address that names a thing. A caller who may not see the thing gets the answer for
-	// one that does not exist. The server checks it, once the row's ProjectOf says what the address names. A
-	// new kind of thing in a project first needs its ProjectPath here, and its row in SightRows and its
-	// statement in ReadSightRow, in api/core/sightkit/sight.go.
 	SightPath
-	// SightFiltered is for a list that leaves out what its caller may not see, and whose total does not count
-	// it. The handler does both, as the example at core.SnapshotViewerOf shows.
 	SightFiltered
 	SightUntilPrivate
-	// SightOpenOnly is for an answer to full members alone: a restricted member gets 403. The handler still
-	// leaves out the rows of a project that the caller does not see.
 	SightOpenOnly
-	// SightOwn is for the caller's own things alone, which the handler sees to.
 	SightOwn
-	// SightDeployment is for an answer about the deployment, which holds nothing of a project.
 	SightDeployment
 	SightProjectSettings
 )

@@ -13,10 +13,16 @@ var apiV1Deprecation = "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
-const apiV1EndedMessage = "Dispatch does not serve %s. " +
-	"If you typed this path or a script holds it, use its /api/v2 route: GET /api/v2 lists every route. " +
-	"If a dispatch command chose it, or if dispatch api refuses /api/v2, your dispatch command is old. " +
-	storedNothing + " " + getTheNewestCommand
+func apiV1EndedRefusal(call, successor string) string {
+	use := "its /api/v2 route: "
+	if successor != "" {
+		use = successor + " in its place. "
+	}
+	return "Dispatch does not serve " + call + ". " +
+		"If you typed this path or a script holds it, use " + use + "GET /api/v2 lists every route. " +
+		"If a dispatch command chose it, or if dispatch api refuses /api/v2, your dispatch command is old. " +
+		storedNothing + " " + getTheNewestCommand
+}
 
 const storedNothing = "This request stored nothing."
 

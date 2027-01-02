@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 var AppendActorJSONForTest = appendActorJSON
 
 const DefaultIssueStreamBlockCapForTest = defaultIssueStreamBlockCap
@@ -25,8 +22,15 @@ const DefaultIssueStreamRunForTest = defaultIssueStreamRun
 
 func EncodeIssuesForTest(ctx apicontext.Context, origins *core.StreamOrigins, issues []displaymodel.IssueSummary) ([]byte, error) {
 	stream := &IssueStream{origins: origins}
-	err := stream.encode(ctx, nil, issues, true)
-	return stream.encoder.out, err
+	if err := stream.hideOrigins(ctx, nil, issues); err != nil {
+		return nil, err
+	}
+	err := stream.encode(issues, true)
+	var text []byte
+	for place := range stream.parts {
+		text = append(text, stream.parts[place].text.out...)
+	}
+	return text, err
 }
 
 func EntryJSONErrForTest(v *entryJSON) error { return v.err }
@@ -45,7 +49,7 @@ const IssueFactResolvedForTest = issueFactResolved
 
 var IssueFactsQueryForTest = issueFactsQuery
 
-const IssueListFiltersForTest = issueListFilters
+var IssueListFiltersForTest = issueListFilters
 
 const IssueListFiltersParametersForTest = issueListFiltersParameters
 
@@ -181,9 +185,6 @@ var ServerTakeIssueListReadForTest = func(s *apiissues.Server, ctx apicontext.Co
 
 var WriteIssueSummaryJSONForTest = writeIssueSummaryJSON
 
-// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 var ChangedAfterCursorForTest = changedAfterCursor
 
 const ChangedAfterSinceWaitForTest = changedAfterSinceWait
@@ -221,10 +222,6 @@ func IssueSummaryRowIssueForTest(v *IssueSummaryRow) *displaymodel.IssueSummary 
 var IssueSummaryRowResolveWithForTest = (*IssueSummaryRow).ResolveWith
 
 var IssueSummaryRowTargetsForTest = (*IssueSummaryRow).Targets
-
-var LabelFilterLimitForTest = LabelFilterLimit
-
-var LabelFoldMapForTest = LabelFoldMap
 
 var ParseAdvancesFilterForTest = ParseAdvancesFilter
 
@@ -311,6 +308,3 @@ const IssueKeyStatementRandomPageCostForTest = issueKeyStatementRandomPageCost
 const IssueListFiltersV2WithAccessParametersForTest = issueListFiltersV2WithAccessParameters
 
 var V2OrdersForTest = v2Orders
-
-// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.

@@ -168,4 +168,6 @@ type MergeBotJournalEntryV2ForTest = mergeBotJournalEntryV2
 
 type MergeBotShadowDifferenceV2ForTest = mergeBotShadowDifferenceV2
 
+type MergeBotStagingPushCancelV2ForTest = mergeBotStagingPushCancelV2
+
 type MergeBotStagingV2ForTest = mergeBotStagingV2

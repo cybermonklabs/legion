@@ -85,7 +85,7 @@ func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 	}
 	times := s.times
 	list := newFollows(s.cfg.Session, followLimits{
-		putOff: times.PutOff, repeat: times.Repeat, repeatMost: times.RepeatMost, stalled: times.Still, spread: s.spread,
+		putOff: times.PutOff, repeat: times.Repeat, repeatList: times.RepeatList, repeatMost: times.RepeatMost, stalled: times.Still, spread: s.spread,
 	}, mail.IsNew, saved, m.numbered(mail.Changes, 0, m.now()))
 	box := newInbox(s.cfg.Session, boxLimits{open: mostOpen, putOff: times.PutOff, repeat: times.Repeat, repeatMost: times.RepeatMost, spread: s.spread, judge: m.judge})
 	lost := newCoverage(mail.ListConfirmedAt, mail.ProjectRecord)

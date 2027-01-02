@@ -230,6 +230,8 @@ type fakeBucket struct {
 	objects map[string]map[int64][]byte
 	gen     int64
 	reads   []string
+	refusal error
+	refused string
 }
 
 func newFakeBucket() *fakeBucket { return &fakeBucket{objects: map[string]map[int64][]byte{}} }
@@ -255,25 +257,34 @@ func (b *fakeBucket) writeGeneration(object string, generation int64, data []byt
 	b.gen = max(b.gen, generation)
 }
 
-func (b *fakeBucket) Read(_ context.Context, object string, generation, limit int64) (BuildObject, bool, error) {
+func (b *fakeBucket) refuse(err error, suffix string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refusal, b.refused = err, suffix
+}
+
+func (b *fakeBucket) Read(_ context.Context, object string, generation, limit int64) ([]byte, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reads = append(b.reads, object)
+	if b.refusal != nil && strings.HasSuffix(object, b.refused) {
+		return nil, false, b.refusal
+	}
 	gens := b.objects[object]
 	if len(gens) == 0 {
-		return BuildObject{}, false, nil
+		return nil, false, nil
 	}
 	if generation == 0 {
 		generation = slices.Max(slices.Collect(maps.Keys(gens)))
 	}
 	data, ok := gens[generation]
 	if !ok {
-		return BuildObject{}, false, nil
+		return nil, false, nil
 	}
 	if int64(len(data)) > limit {
-		return BuildObject{}, false, ErrBuildObjectTooLarge
+		return nil, false, ErrBuildObjectTooLarge
 	}
-	return BuildObject{Data: data, Generation: generation}, true, nil
+	return data, true, nil
 }
 
 type memJournal struct {
@@ -627,11 +638,8 @@ const rigLabel = "example.invalid/run-token"
 
 var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"legion-rt-template-run","labels":{"legion-remote-test/run":"legion-rt-template-run"},
 "annotations":{"theorem.dev/run":"legion-rt-template-run"}},
-"spec":{"template":{"metadata":{"labels":{"legion-remote-test/run":"legion-rt-template-run"}},"spec":{"initContainers":[{"name":"claim","env":[{"name":"RT_RUN","value":"legion-rt-template-run"},
-{"name":"RT_CLAIM","value":"out/legion/legion-rt-template-run/one-shot-claim"}]}],
-"containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"},{"name":"RT_ONE_SHOT","value":"1"}]}]}}}}`)
-
-var rigArmJob = json.RawMessage(strings.Replace(string(rigNativeJob), `,{"name":"RT_ONE_SHOT","value":"1"}`, "", 1))
+"spec":{"template":{"metadata":{"labels":{"legion-remote-test/run":"legion-rt-template-run"}},"spec":{"initContainers":[],
+"containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"}]}]}}}}`)
 
 const (
 	rigWorker       = "dispatch"
@@ -680,7 +688,7 @@ func newBuildRig(t *testing.T) *buildRig {
 	watchClock.MoveAtEachArm(t)
 	r.tester = &BuildTester{
 		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
-			NativeJob: rigNativeJob, ArmJob: rigArmJob, Parts: 2,
+			NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2,
 			RemoteCache: "grpcs://cache.example.invalid"}.WithDefaults(),
 		Manager: r.mgr, Workers: map[string]BuildWatchSource{rigWorker: r.workers, rigSecondWorker: r.second},
 		Bucket: r.bkt, Journal: r.jr, Clock: watchClock,
@@ -988,7 +996,7 @@ type jobRun struct {
 }
 
 type runPod struct {
-	endHidden, fails, publishes bool
+	fails, succeeds bool
 }
 
 func (r *buildRig) admit(name string) {
@@ -1043,7 +1051,7 @@ func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 	worker.send(BuildWatchJobs, BuildWatchObject{Token: token, Job: &BuildJob{Name: jobName, UID: workerUID, Labels: map[string]string{rigLabel: token}}}, false)
 	pods := run.pods
 	if len(pods) == 0 {
-		pods = []runPod{{publishes: true}}
+		pods = []runPod{{succeeds: true}}
 	}
 	observed := make([]BuildPod, len(pods))
 	for i := range pods {
@@ -1075,7 +1083,7 @@ func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 		run.afterPublish(r, name, m)
 	}
 	for i, pod := range pods {
-		if pod.endHidden || (!pod.publishes && !pod.fails) {
+		if !pod.fails && !pod.succeeds {
 			continue
 		}
 		p := observed[i]
@@ -1256,15 +1264,6 @@ func (r *buildRig) partsRun(runs map[int]jobRun) BuildRead {
 		}
 		r.run(name, run)
 	}
-	return r.read()
-}
-
-func (r *buildRig) atReadAgain(read BuildRead) BuildRead {
-	r.t.Helper()
-	if read.State != BuildPending || read.ReadAgainAt.IsZero() {
-		return read
-	}
-	r.now = read.ReadAgainAt
 	return r.read()
 }
 

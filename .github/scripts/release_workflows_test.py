@@ -371,6 +371,10 @@ if [ -n "${DEPLOY_KEY+x}" ]; then event exposed "$program"; exit 1; fi
 case $program in
   release-plan.sh)
     printf '%q ' "$@" >> "$EVENTS.plans"; printf '\n' >> "$EVENTS.plans"
+    source_root=${RELEASE_SOURCE_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
+    case " $* " in *' --pre-build '*)
+      [ -d "$source_root/$2" ] || { echo "release-plan.sh: $source_root holds no $2 to pack" >&2; exit 1; } ;;
+    esac
     if [ "${REAL_PLAN:-false}" = true ] && [ "$1" = pi-envoy-v ]; then
       cp "$REAL_SCRIPTS/release-plan.sh" "$(dirname "$0")/release-plan-real.sh"
       exec "$(dirname "$0")/release-plan-real.sh" "$@"
@@ -443,6 +447,9 @@ case $program in
   release-build-agent-secrets.sh)
     event consume agent-secrets "$TAG"
     mkdir -p agent-secrets-assets; echo agent-secrets > agent-secrets-assets/agent-secrets-amd64.tar.gz ;;
+  release-build-envoy-follow.sh)
+    event consume envoy-follow "$TAG"
+    mkdir -p envoy-follow-assets; echo envoy-follow > envoy-follow-assets/envoy-follow-amd64.tar.gz ;;
   release-build-envoy-infra.sh)
     event consume envoy-infra "$VERSION" "$1"
     mkdir -p assets out; echo "$1" > out/target; echo "plugin $1" > "assets/pulumi-resource-envoy-infra-v$VERSION-${1/\//-}.tar.gz"
@@ -489,7 +496,12 @@ case $program in
   release-publish-index.sh)
     image=$1; shift
     archives=()
-    for archive in "$@"; do archives+=("${archive##*/}"); done
+    for archive in "$@"; do
+      if [[ $FIXTURE_REQUIRE_RECEIVER_ARCHIVES == true && $image == *-intake-receiver ]]; then
+        tar -xOf "$archive" index.json > /dev/null
+      fi
+      archives+=("${archive##*/}")
+    done
     event index-archives "$image" "${archives[@]}"
     event index "$image"
     printf 'digest=%s\nsigned=false\n' "$FIXTURE_DIGEST" ;;
@@ -705,7 +717,7 @@ class ReleaseFixtures:
         for path in [scripts / f"release-{name}.sh" for name in (
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "codex-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
-            "build-agent-secrets", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pack-decision",
+            "build-agent-secrets", "build-envoy-follow", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pack-decision",
             "pi-dispatch-manifest", "cipher-manifest", "dispatch-host-manifest",
             "check-daemon-rollback", "rollback-target",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", scripts / "worker-image-check.sh", provider / "build.sh", dist_archive] + [
@@ -754,7 +766,9 @@ class ReleaseFixtures:
             "packages/envoy/go.sum", "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
             "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
             "packages/envoy/docker/merge-proofs.Dockerfile",
-            "packages/envoy/docker/intake-receiver.Dockerfile", "packages/envoy/docker/loadtest.Dockerfile",
+            "packages/envoy/docker/intake-receiver.Dockerfile",
+            "packages/envoy/docker/loadtest.Dockerfile",
+            "packages/claude-envoy/codex/package.json",
         ):
             target = repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -897,6 +911,8 @@ def expected_effects(sha):
 
 
 class WorkflowRun:
+    require_receiver_archives = False
+
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
@@ -937,6 +953,7 @@ class WorkflowRun:
             "FIXTURE_PROVIDER_NAME": f"aws-v{PROVIDER_VERSION}", "REAL_PLAN": string(real_plan), "REAL_SCRIPTS": str(SCRIPTS),
             "FIXTURE_ROLLBACK_REFUSED": string(rollback_refused),
             "FIXTURE_JUDGE_FAILURE": judge_failure, "FIXTURE_PACK_DECISION": pack_decision,
+            "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": string(self.require_receiver_archives),
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
             "GITHUB_WORKFLOW_REF": workflow_ref or f"example/project/.github/workflows/{workflow_name}@{ref}",
@@ -1036,13 +1053,19 @@ class WorkflowRun:
                         self.record("exposed", scoped, "writable cache")
                     kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source", "ref") else "build"
                     matrix = (job.get("strategy") or {}).get("matrix")
-                    targets = rendered(matrix["target"], ctx) if isinstance(matrix, dict) and "target" in matrix else [None]
+                    if isinstance(matrix, dict) and "target" in matrix:
+                        matrices = [{"target": target} for target in rendered(matrix["target"], ctx)]
+                    elif (self.require_receiver_archives and job_id == "intake_receiver_docker"
+                          and isinstance(matrix, dict) and "include" in matrix):
+                        matrices = matrix["include"]
+                    else:
+                        matrices = [None]
                     outcomes = []
-                    for index, target in enumerate(targets):
+                    for index, matrix_row in enumerate(matrices):
                         leg = f"{scoped}.{index}" if index else scoped
-                        if target:
+                        if matrix_row:
                             env, ctx = ctx["env"], self.context(leg, document, job, results, inputs, secrets)
-                            ctx |= {"env": env, "matrix": {"target": target}, "strategy": {"job-index": index},
+                            ctx |= {"env": env, "matrix": matrix_row, "strategy": {"job-index": index},
                                     "workflow_file": workflow}
                         outcomes.append(self.run_steps(leg, job_id, job, ctx, kind))
                     result = {"result": "failure" if "failure" in outcomes else "success",
@@ -1079,7 +1102,8 @@ class WorkflowRun:
         readers = {"FIXTURE_PLANS": ("release-plan", "release-rollback-target"), "FIXTURE_ANSWERS": ("--reserve",),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",), "FIXTURE_PACK_DECISION": ("release-pack-decision",),
-                   "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image")}
+                   "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image"),
+                   "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": ("release-publish-index.sh",)}
         fixture_values = {key: value for key, value in self.base.items() if key.startswith("FIXTURE_")
                           and (key not in readers or any(reader in job_text for reader in readers[key]))}
         visible = {key: value for key, value in ctx.items() if key not in ("needs", "inputs")}
@@ -1250,7 +1274,8 @@ class WorkflowRun:
             if job_id in ("worker_image", "worker_image_test"):
                 self.record("worker-input", revision, options.get("build-contexts", ""), *build_args, *labels)
             elif options.get("target") != "dist-input":
-                self.record("image-input", job_id, revision, self.revision(dockerfile), string(options.get("load", False)), *tags, *build_args)
+                self.record("image-input", job_id, revision, self.revision(dockerfile), string(options.get("load", False)),
+                            *tags, *build_args, options.get("platforms", ""), string(options.get("provenance", "")))
             if options.get("load"):
                 with (temp / "loaded-images").open("a") as stream:
                     stream.writelines(tag + "\n" for tag in tags)
@@ -1430,7 +1455,7 @@ def check_test_image_tags(workflows, work):
         dist_tree: [("BUILD.bazel", "blob", blob)],
         packages: [("envoy", "tree", envoy)],
         envoy: [("docker", "tree", docker)],
-        docker: [("loadtest.Dockerfile", "blob", loadtest)],
+        docker: [("loadtest.Dockerfile", "blob", loadtest), ("intake-backlog.Dockerfile", "blob", blob)],
         "c" * 40: [("envoy", "tree", "d" * 40)],
         "d" * 40: [("docker", "tree", old_docker)],
         old_docker: [("envoy.Dockerfile", "blob", "e" * 40)],
@@ -1559,6 +1584,7 @@ fi
         ("all", "request", "legion-v1.2.3", "legion-v1.2.3"), ("all", "", "legion-v1.2.3`", ""),
         ("all", f"Dispatch images · {old}", "", ""), ("dispatch", "", "", ""), ("dispatch", f"Test images · {old}", "", ""),
         ("dispatch", "", "legion-v1.2.3", ""),
+        ("all", f"Loadtest images · {old}", "", ""), ("loadtest", f"Test images · {old}", "", ""), ("loadtest", "", "legion-v1.2.3", ""),
     ):
         output.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
@@ -1590,11 +1616,18 @@ fi
     required = recipe_requirements(selected)
     current_required = recipe_requirements(current)
     old_required = recipe_requirements(old)
-    assert required == {"RELEASE_SHA": selected, "IMAGES": "all", "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "true"}
-    assert current_required == {"RELEASE_SHA": current, "IMAGES": "all", "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false"}
-    assert old_required == {"RELEASE_SHA": old, "IMAGES": "all", "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
+    assert required == {"RELEASE_SHA": selected, "IMAGES": "all", "POSTGRES_REQUIRED": "true",
+                        "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "true"}
+    assert current_required == {"RELEASE_SHA": current, "IMAGES": "all", "POSTGRES_REQUIRED": "true",
+                                "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false"}
+    assert old_required == {"RELEASE_SHA": old, "IMAGES": "all", "POSTGRES_REQUIRED": "false",
+                            "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
     dispatch_required = recipe_requirements(selected, "dispatch", UNAVAILABLE_TREE=selected)
-    assert dispatch_required == {"RELEASE_SHA": selected, "IMAGES": "dispatch", "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
+    assert dispatch_required == {"RELEASE_SHA": selected, "IMAGES": "dispatch", "POSTGRES_REQUIRED": "false",
+                                 "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
+    loadtest_required = recipe_requirements(selected, "loadtest", UNAVAILABLE_TREE=selected)
+    assert loadtest_required == {"RELEASE_SHA": selected, "IMAGES": "loadtest", "POSTGRES_REQUIRED": "false",
+                                 "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false"}
     assert recipe_requirements("f" * 40) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=docker) is None
@@ -1634,7 +1667,11 @@ fi
         log = calls.read_text().splitlines()
         verified_layouts = dict(line.split() for line in layouts.read_text().splitlines())
         expected_archives = {archive for name in images for archive, _ in archives[name]}
-        assert verified_layouts.keys() == {f"oci-archive:{downloaded / archive}" for archive in expected_archives}
+        expected_layouts = {f"oci-archive:{downloaded / archive}" for archive in expected_archives}
+        assert verified_layouts.keys() == expected_layouts, (
+            f"unexpected archives={sorted(verified_layouts.keys() - expected_layouts)}, "
+            f"missing archives={sorted(expected_layouts - verified_layouts.keys())}"
+        )
         remaining = {path.relative_to(downloaded).as_posix() for path in downloaded.rglob("*.oci.tar")}
         assert remaining == {path.relative_to(inputs).as_posix() for path in inputs.rglob("*.oci.tar")} - expected_archives
         copies = [line for line in log if line.startswith("skopeo ")]
@@ -1656,14 +1693,20 @@ fi
         writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
         assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
 
-    def assert_signed(commit=selected):
+    def assert_signed(images, commit=selected):
         published = dict(line.split("=", 1) for line in output.read_text().splitlines())
         build = f"https://github.example.invalid/{repo}/actions/runs/123"
-        context = {"github": {"repository": repo, "sha": current, "event": {"workflow_run": {"html_url": build, "run_attempt": 2}}},
-                   "steps": {source_step["id"]: {"outputs": {"commit": commit}}, publish_step["id"]: {"outputs": published}}}
+        build_run = {"html_url": build, "run_attempt": 2, "path": ".github/workflows/release.yaml", "conclusion": "success",
+                     "head_repository": {"full_name": repo}, "head_branch": "main", "event": "workflow_dispatch"}
+        context = {"github": {"repository": repo, "sha": current, "event_name": "workflow_run", "event": {"workflow_run": build_run}},
+                   "steps": {source_step["id"]: {"outputs": {"commit": commit, "images": images}}, publish_step["id"]: {"outputs": published}}}
         outputs = {name: rendered(value, context) for name, value in listener["jobs"]["publish_test_images"]["outputs"].items()}
         signer = listener["jobs"]["sign_test_images"]
         context["needs"] = {"publish_test_images": {"result": "success", "outputs": outputs}}
+        signs = truthy(eval_expr(signer["if"], context)[1])
+        assert signs == (images != "loadtest"), (images, signs)
+        if not signs:
+            return
         context["env"] = {name: rendered(value, context) for name, value in signer["env"].items()}
         signed = {}
         for step in signer["steps"]:
@@ -1728,18 +1771,25 @@ fi
         assert result.stderr.endswith(f"{worker_image}:test-{selected} holds digest {other}; expected {digest}.\n"), result.stderr
         assert len(log) == 2 and waited == [], (log, waited)
 
+    for arch in ("amd64", "arm64"):
+        retired = inputs / f"intake-backlog-image-oci-{arch}" / f"envoy-intake-backlog-{arch}.oci.tar"
+        retired.parent.mkdir()
+        write_archive(retired, [("index.json", index_json(digest))])
     assert_published(archives)
-    assert_signed()
+    assert_signed("all")
     assert_published(("envoy", "envoy-merge-window"), requirements=dispatch_required)
-    assert_signed()
+    assert_signed("dispatch")
+    assert_published(("loadtest",), requirements=loadtest_required)
+    assert_signed("loadtest")
     assert_published(archives.keys() - {"dist"}, current, current_required)
-    assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
+    old_images = archives.keys() - {"dist", "loadtest", "postgres-fixture"}
+    assert_published(old_images, old, old_required)
     check_reads_after_a_push()
     amd64, arm64 = [(inputs / archive).parent for archive, _ in archives["loadtest"]]
-    for missing in ((amd64, arm64), (amd64,), (arm64,)):
+    for missing, requirements in (((amd64, arm64), loadtest_required), ((amd64,), current_required), ((arm64,), current_required)):
         for artifact in missing:
             artifact.rename(work / artifact.name)
-        rejected = run_publisher(**current_required)
+        rejected = run_publisher(**requirements)
         assert rejected.returncode != 0, ("required loadtest archives missing", missing, rejected)
         assert missing[0].name in rejected.stderr and not calls.exists(), rejected
         for artifact in missing:
@@ -1827,9 +1877,9 @@ fi
     assert postgres.name in assert_no_writes().stderr
     postgres.parent.rmdir()
     assert postgres.name in assert_no_writes().stderr
-    for artifact in (amd64, arm64):
-        shutil.rmtree(artifact)
-    assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
+    for artifact, _ in archives["loadtest"]:
+        shutil.rmtree((inputs / artifact).parent)
+    assert_published(old_images, old, old_required)
     wrong = run_publisher(**old_required, WORKER_DIGEST=wrong_digest)
     assert wrong.returncode != 0 and f"test-{old} holds digest" in wrong.stderr, wrong
 
@@ -2185,7 +2235,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("release-claude-envoy-version.sh", "56.7.8"), ("release-codex-envoy-check-packed.sh", "56.7.8"),
             ("release-cipher-manifest.sh", "88.9.0"), ("release-cipher-manifest.sh", "89.0.1"), ("release-cipher-manifest.sh", "90.1.2"),
             ("release-dispatch-host-manifest.sh", "91.2.3"), ("release-dispatch-host-manifest.sh", "92.3.4"),
-            ("agent-secrets", "legion-envoy-v22.3.4"),
+            ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-follow", "legion-envoy-v22.3.4"),
             *(("envoy-infra", "66.7.8", target) for target in infra_targets), ("envoy-infra-smoke", "linux/amd64", "66.7.8"),
         ]))
         self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"]).get("contract_order"), "v1:fixture")
@@ -2219,6 +2269,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         dist_read = ("dist-check", dist_tag, signer, run.sha)
         reserve_end = max(map(rows.index, run.ledger("reserve")))
         self.assertLess(reserve_end, min(map(rows.index, run.ledger("consume"))))
+        self.assertLess(reserve_end, min(map(rows.index, run.ledger("index"))))
         order = [max(map(rows.index, run.ledger("npm")))] + [rows.index(row) for row in (
             ("attest", WORKER_IMAGE), *expected_effects(run.sha)["worker"], *expected_effects(run.sha)["worker_version"],
             ("attest", "assets/*.tar.gz"), *expected_effects(run.sha)["legion_release"],
@@ -2381,8 +2432,7 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                 "Tag the verified worker image with the Legion version": "publish_worker", "Publish Legion": "publish_worker",
             },
             "release-envoy-listener.yaml": {
-                "Publish the Listener index": "publish_indexes", "Publish the merge-window index": "publish_indexes",
-                "Publish the intake-receiver index": "publish_indexes", "Tag the attested commit indexes": "publish_indexes",
+                "Tag the attested commit indexes": "publish_indexes",
                 "Tag the verified Listener image": "publish",
                 "Publish the Listener archives and grants": "publish", "Advance the latest Listener image": "publish",
             },
@@ -2402,6 +2452,29 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         for step in worker[order.index("worker_version"):]:
             if step.get("id") in ("worker_version", "legion_attest") or step.get("name") == "Publish Legion":
                 self.assertIn("steps.legion_source.outputs.current == 'true'", step["if"], step)
+
+    def test_listener_index_publishers_run_after_reservation_without_a_signer_queue(self):
+        filename = "release-envoy-listener.yaml"
+        listener = load_workflow(filename)
+        publishers = {
+            name: job for name, job in listener["jobs"].items()
+            if any("release-publish-index.sh" in step.get("run", "") for step in job.get("steps", []))
+        }
+        self.assertTrue(publishers, f"{filename} has no index publisher")
+        self.assertNotIn("concurrency", listener, filename)
+        for name, job in publishers.items():
+            self.assertNotIn("concurrency", job, f"{filename}/{name}")
+
+        callers = {
+            name: job for name, job in load_workflow("release.yaml")["jobs"].items()
+            if job.get("uses") == f"./.github/workflows/{filename}"
+        }
+        self.assertTrue(callers, f"release.yaml does not call {filename}")
+        for name, job in callers.items():
+            with self.subTest(caller=name):
+                self.assertNotIn("concurrency", job)
+                needs = job.get("needs", [])
+                self.assertIn("plan_and_reserve", [needs] if isinstance(needs, str) else needs)
 
     def test_backfill_dispatch_is_separate_from_each_release_run(self):
         config = load_workflow("dispatch-grant-backfill.yaml")["concurrency"]

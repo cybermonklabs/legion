@@ -96,12 +96,27 @@ type CallLimits struct {
 	Model time.Duration
 }
 
-// Command is a command with its whole environment.
+// Command is a command with its whole environment. Output gets the standard output of Host.Run's command,
+// and is nil when only the error matters. The error output can have words of the host too.
 type Command struct {
 	Argv        []string
 	Environment []string
 	Directory   string
+	Output      io.Writer
 }
+
+// ExitError is the error of Host.Run for a command that ended by itself with a Code other than 0. The
+// Code is 128 and the number of the signal when a signal ended the command.
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+// Error is the text of Err.
+func (e *ExitError) Error() string { return e.Err.Error() }
+
+// Unwrap gives Err.
+func (e *ExitError) Unwrap() error { return e.Err }
 
 // Host is the program that holds the runner: the launcher in a pod, or the one in a pane. It knows
 // how a process starts there, and as whom.
@@ -109,8 +124,9 @@ type Command struct {
 // Start starts the agent program and returns when it runs. Its context bounds the start, and not
 // the program. The error output of the program is the host's.
 //
-// Run runs a command to its end, and its error says what the command wrote. When the context ends,
-// Run ends the command and returns. The runner calls it also before the program starts, and after
+// Run runs a command to its end, as a process of the agent, and its error says what the command wrote.
+// When the command is over, Run ends each process that it left. When the context ends, Run ends the
+// command and returns the context's error. The runner calls it also before the program starts, and after
 // Process.End.
 type Host interface {
 	Start(ctx context.Context, command Command) (Process, error)
@@ -132,13 +148,15 @@ type Process interface {
 }
 
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs, and Compacting says
-// that it is a compaction. EndsUnsent says that the journal holds the end of a turn that the daemon has not
+// that it is a compaction. Unasked says that the program has not asked the model in this turn yet, and the state comes again
+// at the first request. EndsUnsent says that the journal holds the end of a turn that the daemon has not
 // confirmed: a planned replacement of the pod waits for it.
 type State struct {
 	Conversation string
 	Turn         string
 	EndsUnsent   bool
 	Compacting   bool
+	Unasked      bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then

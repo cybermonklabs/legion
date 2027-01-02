@@ -455,6 +455,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	for _, route := range listed.Auth {
 		read, held := authReads[route]
 		if !held {
+			t.Errorf("GET %s is listed in %s but has no reader in shotAuthReads", route, visualShotReadsFile)
 			continue
 		}
 		statements.Watch()

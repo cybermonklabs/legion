@@ -55,13 +55,18 @@ test("a handoff's address opens that handoff in the Threads tab where the issue 
 test("an ask in a document opens its thread in the Threads tab from its own address, and leaves the page to the document when o asked for it; an ask in no document opens its thread either way", () => {
   const path = buildIssuePath({ id: "ask-1", key: "CORE-1", kind: "ask" });
   const thread = buildIssuePath({ key: "CORE-1", kind: "threads", record: "ask-1" });
-  const inSpec: ItemLanding = { kind: "redirect", to: "/issues/CORE-1/spec#b-far" };
+  const inSpec: ItemLanding = { id: "ask-1", kind: "redirect", to: "/issues/CORE-1/spec#b-far" };
   expect(landingOf({ landing: inSpec, path, threads: true })).toBe(thread);
   expect(landingOf({ inDocument: true, landing: inSpec, path, threads: true })).toBe("stays");
-  expect(landingOf({ inDocument: true, landing: { kind: "turn" }, path, threads: true })).toBe(
-    thread
-  );
-  const moved: ItemLanding = { kind: "redirect", owner: "CORE-2", to: "/issues/CORE-2/ask/ask-1" };
+  expect(
+    landingOf({ inDocument: true, landing: { id: "ask-1", kind: "turn" }, path, threads: true })
+  ).toBe(thread);
+  const moved: ItemLanding = {
+    id: "ask-1",
+    kind: "redirect",
+    owner: "CORE-2",
+    to: "/issues/CORE-2/ask/ask-1",
+  };
   expect(landingOf({ landing: moved, path, threads: true })).toBe("stays");
   expect(landingOf({ inDocument: true, landing: inSpec, path, threads: false })).toBe("stays");
 });

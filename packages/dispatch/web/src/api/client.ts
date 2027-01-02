@@ -543,7 +543,12 @@ export function isReadRefusal(error: unknown): boolean {
 }
 
 export function canReadAgain(error: unknown): boolean {
-  return !isReadRefusal(error) || isUnauthorized(error) || isNotOfferedYet(error);
+  return (
+    !isReadRefusal(error) ||
+    isUnauthorized(error) ||
+    isNotOfferedYet(error) ||
+    isAgentHistoryNoAnswer(error)
+  );
 }
 
 export function errorWorthRetry(errors: readonly unknown[]): unknown {
@@ -2363,6 +2368,26 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/steps", { key });
   }
 
+  async getIssueTimeline(key: string) {
+    const { timeline } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["timeline"] }
+    );
+    if (timeline === undefined) throw notOfferedYetError();
+    return timeline;
+  }
+
+  async getIssueMilestones(key: string) {
+    const { milestones } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["milestones"] }
+    );
+    if (milestones === undefined) throw notOfferedYetError();
+    return milestones;
+  }
+
   getHandoff(id: string) {
     return this.read("/api/v1/handoffs/{id}", { id });
   }
@@ -2692,20 +2717,14 @@ export class DispatchApiClient {
   getReferencedByCount(query: Query<"/api/v2/reference-row-count", "get">) {
     return this.read("/api/v2/reference-row-count", {}, query);
   }
-  getGitHubSnippet(
-    owner: string,
-    repo: string,
-    query: QueryParams<Op<"/api/v2/repositories/{owner}/{repo}/snippet", "get">>
-  ): Promise<GitHubSnippetRead> {
+  getGitHubSnippet(query: Query<"/api/v2/snippets", "get">): Promise<GitHubSnippetRead> {
     const startedAt = Date.now();
     return this.exchange(
-      routeUrl("/api/v2/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
+      routeUrl("/api/v2/snippets", {}, query),
       {},
       undefined,
       async (response) => {
-        const answer = (await response.json()) as Json200<
-          Op<"/api/v2/repositories/{owner}/{repo}/snippet", "get">
-        >;
+        const answer = (await response.json()) as Json200<Op<"/api/v2/snippets", "get">>;
         return { ...answer, metadata: readGitHubSnippetMetadata(response.headers, startedAt) };
       }
     );

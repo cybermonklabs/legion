@@ -5,12 +5,12 @@
 # must fail: TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn/no_empty_line_at_the_end
 --- a/packages/envoy/internal/bus/stream_values.go
 +++ b/packages/envoy/internal/bus/stream_values.go
-@@ -305,7 +305,7 @@
+@@ -407,7 +407,7 @@
+ 	if len(got.Message.Header) > 0 {
  		value.FromServer = !WrittenByClient(got.Message.Header)
- 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
- 		if err != nil {
+ 		if header, err = nats.DecodeHeadersMsg(got.Message.Header); err != nil {
 -			broken = fmt.Errorf("%w: message %d: %w", ErrBrokenHeader, got.Message.Sequence, err)
-+			return StreamValue{}, fmt.Errorf("%w: message %d: %w", ErrBrokenHeader, got.Message.Sequence, err)
++			return StreamValue{}, nil, fmt.Errorf("%w: message %d: %w", ErrBrokenHeader, got.Message.Sequence, err)
  		}
  		value.Marker = kvOperation(header) != nats.KeyValuePut
  	}

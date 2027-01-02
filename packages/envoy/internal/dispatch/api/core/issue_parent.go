@@ -118,10 +118,6 @@ func ParentSeen(ctx context.Context, parent *string) bool {
 	return parent == nil || IssueKeySeen(ctx)(*parent)
 }
 
-// IssuesVisibleTo says of each issue that keys names whether it exists, the caller of the request sees it and
-// their token reaches it. A write whose body names issues calls it with its own transaction as q, and with the
-// caller that Server.CallerProject answers. What the caller sees was read earlier in the request: where nobody
-// has read it, as on a route of SightOwn or SightDeployment, IssuesVisibleTo returns an error.
 func IssuesVisibleTo(ctx context.Context, q Queryer, caller ProjectTie, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -187,16 +183,6 @@ type IssueNeedsChange struct {
 
 func (change IssueNeedsChange) Moved() bool {
 	return len(change.Added) > 0 || len(change.Removed) > 0
-}
-
-func RemoveBlockers(ctx context.Context, tx pgx.Tx, issue string, removed []string) error {
-	if len(removed) == 0 {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `
-		delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
-	`, issue, removed)
-	return err
 }
 
 func StringPointersEqual(left, right *string) bool {

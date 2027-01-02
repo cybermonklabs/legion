@@ -316,9 +316,9 @@ test("only the picture that opened the full-size layer closes it", () => {
   });
   expect(document.querySelectorAll('[data-testid="picture-lightbox"]')).toHaveLength(1);
 
-  act(() => second.destroy?.());
-  expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
   act(() => first.destroy?.());
+  expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
+  act(() => second.destroy?.());
   expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });
 
@@ -333,7 +333,6 @@ test("a viewer that has gone leaves no picture open, and the next one opens a pi
   expect(open()).toHaveLength(1);
 
   viewer.unmount();
-  click();
   viewer = render(createElement(PictureViewerHost));
   expect(open()).toHaveLength(0);
   click();

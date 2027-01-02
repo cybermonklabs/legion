@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -27,6 +28,10 @@ function Watched({
       Watched
     </p>
   );
+}
+
+function Inside({ onDwell }: { onDwell: (element: Element) => unknown }): ReactNode {
+  return <p data-testid="inside" ref={useDwell({ enabled: true, onDwell, resetKey: "one" })} />;
 }
 
 test("an element three-quarters on screen for a second dwells, once", () => {
@@ -239,6 +244,107 @@ test.each([
   }
 );
 
+function installResizeObserver(): { resize: (target: Element) => void; restore: () => void } {
+  const original = globalThis.ResizeObserver;
+  const live = new Set<ObserverStub>();
+  class ObserverStub {
+    readonly targets = new Set<Element>();
+    readonly callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = callback;
+      live.add(this);
+    }
+    observe(target: Element): void {
+      this.targets.add(target);
+    }
+    unobserve(target: Element): void {
+      this.targets.delete(target);
+    }
+    disconnect(): void {
+      this.targets.clear();
+      live.delete(this);
+    }
+  }
+  globalThis.ResizeObserver = ObserverStub as unknown as typeof ResizeObserver;
+  return {
+    resize: (target) => {
+      for (const observer of [...live]) {
+        if (!observer.targets.has(target)) continue;
+        observer.callback(
+          [{ target } as ResizeObserverEntry],
+          observer as unknown as ResizeObserver
+        );
+      }
+    },
+    restore: () => {
+      globalThis.ResizeObserver = original;
+    },
+  };
+}
+
+test.each([
+  {
+    after: { height: 21_616, pane: 305 },
+    before: { height: 9_016, pane: 305 },
+    change: "it grows",
+    resized: "element",
+  },
+  {
+    after: { height: 21_616, pane: 320 },
+    before: { height: 21_616, pane: 400 },
+    change: "its scroller shrinks",
+    resized: "scroller",
+  },
+] as const)(
+  "an element in sight that $change dwells a whole second after a scroll leaves it three-quarters of its scroller, and the change alone starts no second",
+  async ({ after, before, resized }) => {
+    jest.useFakeTimers();
+    const screen = installIntersectionObserver();
+    const sizes = installResizeObserver();
+    const dwelled: Element[] = [];
+    const view = render(
+      <div data-testid="scroller" style={{ overflowY: "auto" }}>
+        <Watched onDwell={(element) => dwelled.push(element)} />
+      </div>
+    );
+    try {
+      const element = view.getByTestId("watched");
+      const scroller = view.getByTestId("scroller");
+      const room = (height: number) =>
+        Object.defineProperty(scroller, "clientHeight", { configurable: true, value: height });
+      room(before.pane);
+      const shown = { height: before.height, screen: 900, visible: 213 };
+      act(() => screen.frame(element, shown));
+      act(() => screen.frame(element, shown));
+      await jump(1_000);
+      room(after.pane);
+      act(() => {
+        screen.frame(element, { ...shown, height: after.height });
+        sizes.resize(resized === "element" ? element : scroller);
+      });
+      act(() => screen.frame(element, { ...shown, height: after.height }));
+      await jump(1_000);
+      expectSameElements(dwelled, []);
+      act(() => screen.frame(element, { ...shown, height: after.height, visible: 244 }));
+      act(() => {
+        jest.advanceTimersByTime(999);
+      });
+      await Promise.resolve();
+      expectSameElements(dwelled, []);
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+      await Promise.resolve();
+      expectSameElements(dwelled, [element]);
+    } finally {
+      view.unmount();
+      sizes.restore();
+      screen.restore();
+    }
+    expect(screen.observed().length).toBe(0);
+  }
+);
+
 test("a second that the tab is hidden in ends, and a whole one begins when the tab is shown", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
@@ -418,6 +524,42 @@ test("an element that is out of the page as its watch begins again dwells once i
   } finally {
     view.unmount();
     frame.remove();
+    screen.restore();
+  }
+});
+
+test("an element behind an open dialog dwells only after a whole second without the dialog, and one inside the dialog dwells at once", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const dwelled: string[] = [];
+  const page = (open: boolean) => (
+    <>
+      <Watched onDwell={() => dwelled.push("page")} />
+      <Dialog open={open}>
+        <DialogPopup aria-label="Over the page">
+          <Inside onDwell={() => dwelled.push("dialog")} />
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  const view = render(page(true));
+  try {
+    const behind = view.getByTestId("watched");
+    await dwellOn(screen, view.getByTestId("inside"));
+    await dwellOn(screen, behind);
+    await jump(1_500);
+    expect(dwelled).toEqual(["dialog"]);
+    view.rerender(page(false));
+    await jump(600);
+    view.rerender(page(true));
+    await jump(100);
+    view.rerender(page(false));
+    await jump(900);
+    expect(dwelled, "a dialog opened and closed within the second").toEqual(["dialog"]);
+    await jump(100);
+    expect(dwelled, "a whole second ended after the dialog closed").toEqual(["dialog", "page"]);
+  } finally {
+    view.unmount();
     screen.restore();
   }
 });

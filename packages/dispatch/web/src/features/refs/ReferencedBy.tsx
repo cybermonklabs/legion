@@ -1,11 +1,11 @@
 import type { DisplayTree, GraphEdge, GraphReferences } from "@legion/contracts";
-import { Button, DisclosureButton } from "@legion/design/ui";
+import { Button, DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { armHeldClick, useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
 import { pageRowAct } from "../../theme/classes";
 import {
@@ -239,28 +239,46 @@ export function ReferencedByToggle({
   expanded,
   look = "link",
   onToggle,
+  ref,
 }: {
   controls: string;
   count?: number;
   expanded: boolean;
-  look?: "link" | "quiet";
+  look?: "link" | "page" | "quiet";
   onToggle: () => void;
+  ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
   const words = count === undefined ? "Referenced by" : `Referenced by (${count})`;
   if (look === "quiet") {
     return (
       <div className={`text-xs font-medium ${textMutedOnSurface}`}>
-        <DisclosureButton aria-controls={controls} dense onClick={onToggle} open={expanded}>
+        <DisclosureButton
+          aria-controls={controls}
+          dense
+          onClick={onToggle}
+          open={expanded}
+          ref={ref}
+        >
           {words}
         </DisclosureButton>
       </div>
     );
   }
+  const control = (
+    <Button
+      aria-controls={controls}
+      aria-expanded={expanded}
+      data-page-chrome={look === "page" ? "" : undefined}
+      onClick={onToggle}
+      ref={ref}
+      variant="link"
+    >
+      {words}
+    </Button>
+  );
   return (
     <div className="flex items-center xl:any-pointer-coarse:min-h-11">
-      <Button aria-controls={controls} aria-expanded={expanded} onClick={onToggle} variant="link">
-        {words}
-      </Button>
+      {look === "page" ? <PaletteScope name="page">{control}</PaletteScope> : control}
     </div>
   );
 }
@@ -290,7 +308,7 @@ export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): Reac
       loading={query.isPending && !unavailable}
       page={false}
       retry={() => query.refetch({ cancelRefetch: false }).then((answer) => !answer.isError)}
-      unavailable={unavailable ? { retrying: query.isFetching } : undefined}
+      unavailable={unavailable ? { error: query.error, retrying: query.isFetching } : undefined}
     />
   );
 }
@@ -305,19 +323,25 @@ type ListFooter =
     }
   | {
       readonly kind: "retry";
+      readonly error: unknown;
       readonly held: boolean;
       readonly onRetry: () => void;
       readonly retryRef: Ref<HTMLButtonElement>;
     };
 
-function Unavailable({ children, page }: { children: ReactNode; page: boolean }): ReactNode {
+function Unavailable({
+  page,
+  ...retry
+}: Pick<QueryErrorProps, "error" | "onRetry" | "retryLabel" | "retryRef" | "retrying"> & {
+  page: boolean;
+}): ReactNode {
   return (
-    <p
-      className={`flex flex-wrap items-center gap-2 text-sm ${LIST_TOKENS[page ? "page" : "app"].line}`}
-    >
-      <span>Referenced by unavailable.</span>
-      {children}
-    </p>
+    <QueryError
+      {...retry}
+      alert={false}
+      message="Referenced by unavailable."
+      tone={LIST_TOKENS[page ? "page" : "app"].line}
+    />
   );
 }
 
@@ -329,22 +353,13 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
     );
   }
   return (
-    <Unavailable page={page}>
-      <Button
-        onClick={(event) => {
-          armHeldClick(event);
-          footer.onRetry();
-        }}
-        pending={footer.held}
-        presentation="retry"
-        ref={footer.retryRef}
-        surface={page ? "page" : "app"}
-        type="button"
-        variant="inline"
-      >
-        Retry
-      </Button>
-    </Unavailable>
+    <Unavailable
+      error={footer.error}
+      onRetry={footer.onRetry}
+      page={page}
+      retryRef={footer.retryRef}
+      retrying={footer.held}
+    />
   );
 }
 
@@ -379,7 +394,7 @@ export function ListDrawing({
   retried?: RefObject<boolean>;
   retry: () => Promise<boolean>;
   retryRef?: Ref<HTMLButtonElement>;
-  unavailable: { readonly retrying: boolean } | undefined;
+  unavailable: { readonly error: unknown; readonly retrying: boolean } | undefined;
 }): ReactNode {
   const groups = groupBySource(edges ?? [], part?.sizeOf);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
@@ -404,7 +419,6 @@ export function ListDrawing({
       if (retried !== undefined && !answered) retried.current = false;
     });
   };
-  const retryPress = useReadPress(unavailable?.retrying === true, pressRetry);
   const focus = useReadAgainFocus({
     attribute: "data-reference-row",
     holder: list,
@@ -427,18 +441,14 @@ export function ListDrawing({
       ) : null}
       {loading ? <p className={`text-sm ${tokens.line}`}>Loading references…</p> : null}
       {unavailable === undefined ? null : (
-        <Unavailable page={page}>
-          <Button
-            {...retryPress}
-            pending={unavailable.retrying}
-            presentation="retry"
-            ref={retryRef}
-            surface={page ? "page" : "app"}
-            variant="inline"
-          >
-            {unavailable.retrying ? "Retrying…" : "Retry"}
-          </Button>
-        </Unavailable>
+        <Unavailable
+          error={unavailable.error}
+          onRetry={pressRetry}
+          page={page}
+          retryLabel={unavailable.retrying ? "Retrying…" : "Retry"}
+          retryRef={retryRef}
+          retrying={unavailable.retrying}
+        />
       )}
       {empty ? <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p> : null}
       {groups.length === 0 ? null : (

@@ -7,10 +7,9 @@
 
 import { randomUUID } from "node:crypto";
 
-import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
+import { DISPATCH_WRITING_BOXES, type LiveServerFrame } from "@legion/contracts";
 import type { Locator, Page, Response, Route } from "@playwright/test";
 
-import type { LiveServerFrame } from "../web/src/api/types";
 import { plainDelivery } from "../web/src/features/conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -146,6 +145,7 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
 import { settingsDrawn } from "./settings-drawn";
@@ -318,8 +318,7 @@ async function expectOneDirection(page: Page, where: string): Promise<void> {
 
 async function chordTT(page: Page): Promise<void> {
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("t");
+  await pressChord(page, "t", "t");
 }
 
 async function recordsById(

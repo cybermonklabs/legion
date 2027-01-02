@@ -117,6 +117,10 @@ export const SPEC_CHECK_OBSERVED_END =
 
 export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 
+export const ASK_COMPARISON_LIMIT_MS = 15_000;
+
+export const ASK_COMPARISON_WAIT_MS = ASK_COMPARISON_LIMIT_MS + 500;
+
 export const SESSION_WRITES_SINCE_HUMAN_MAX = 100;
 
 export type IdempotencyLandedCode =
@@ -170,18 +174,12 @@ export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 
 export const DOCUMENT_REBUILT_CLOSE_REASON = "the document was rebuilt after this page loaded it";
 
-/**
- */
 export const DOCUMENT_DELETED_CLOSE_CODE = 4410;
 
 export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
 
-/**
- */
 export const TRANSACTION_TIMEOUT = "TRANSACTION_TIMEOUT";
 
-/**
- */
 export const TRANSACTION_OUTCOME_UNKNOWN = "TRANSACTION_OUTCOME_UNKNOWN";
 
 export const WRITE_CONFLICT = "WRITE_CONFLICT";

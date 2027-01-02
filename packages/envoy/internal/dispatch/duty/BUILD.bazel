@@ -12,6 +12,7 @@ go_library(
     name = "duty",
     srcs = [
         "claim.go",
+        "each.go",
         "exclusive.go",
         "fence.go",
         "fill_pacing.go",
@@ -42,6 +43,7 @@ go_test(
     name = "duty_test",
     srcs = [
         "detached_hold_test.go",
+        "each_test.go",
         "exclusive_bounds_test.go",
         "exclusive_latency_test.go",
         "exclusive_test.go",
@@ -79,7 +81,6 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/store",

@@ -568,8 +568,9 @@ test("a decision block draws the document in pane mode, with Skip to the answer 
     runtime.sync();
     await waitFor(() => expect(runtime.editors).toHaveLength(1));
     expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
-    const skip = await screen.findByRole("menuitem", { hidden: true, name: "Skip to the answer" });
-    expect(skip.closest("[data-ask-more-menu]")).toHaveTextContent("Show in the document");
+    await userEvent.setup().click(await screen.findByRole("button", { name: /^More for / }));
+    const skip = await screen.findByRole("menuitem", { name: "Skip to the answer" });
+    expect(skip.closest('[role="menu"]')).toHaveTextContent("Show in the document");
   } finally {
     view.unmount();
   }
@@ -664,12 +665,11 @@ test("Skip to the answer in a decision's More hands the focus on to the decision
     await drawnAt(runtime, "ship_it");
     const card = within(view.getByTestId("ask-ask-a"));
     await user.click(card.getByRole("button", { name: /^More for / }));
-    await user.tab();
-    expect(card.getByRole("menuitem", { name: "Skip to the answer" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "Skip to the answer" })).toHaveFocus();
     expect(screen.getByTestId("inbox-pane").querySelector("[data-held-foot] form")).not.toBeNull();
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
-    expect(card.queryByRole("menuitem", { name: "Skip to the answer" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Skip to the answer" })).toBeNull();
     expect(card.getByRole("radio", { name: /^Ship\b/ })).toHaveFocus();
   } finally {
     view.unmount();
@@ -2154,7 +2154,7 @@ function approvalReply(id: string, author: InboxRow["author"], body: string, at:
 const PERSON_REPLY = "Does the canary hold the old flag for a day?";
 const AGENT_REPLY = "It does: the flag stays on until the canary has run a full day.";
 
-test("an approval draws the replies on its ask from the row's own thread, with its reply box and no read of its own", async () => {
+test("an approval draws the replies on its ask from the row's own thread in its foot, above its reply box, with no read of its own", async () => {
   await warmMarkdownRenderer();
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
   const getAsk = spyOn(api, "getAsk").mockRejectedValue(new Error("the column read the thread"));
@@ -2197,23 +2197,25 @@ test("an approval draws the replies on its ask from the row's own thread, with i
     const question = scroller.querySelector("[data-ask-question]");
     expect(question).toHaveTextContent("Approve spec.md at version 4?");
     if (question === null) throw new Error("the card drew no question");
-    expect(await within(thread).findByText(PERSON_REPLY)).toBeDefined();
-    expect(await within(thread).findByText(AGENT_REPLY)).toBeDefined();
     const card = scroller.closest<HTMLElement>("[data-ask-card]");
     const foot = card?.querySelector<HTMLElement>(
       ":scope > [data-held-foot-slot] > [data-held-foot]"
     );
     if (foot == null) throw new Error("the card holds no foot under its scroller");
-    expect(within(foot).getByRole("textbox", { name: "Note (optional)" })).toBeDefined();
+    expect(foot.contains(thread)).toBe(true);
+    expect(scroller.contains(thread)).toBe(false);
+    const line = await within(thread).findByRole("button", { expanded: false });
+    expect(line).toHaveTextContent(AGENT_REPLY.slice(0, 20));
+    expect(within(thread).queryByText(PERSON_REPLY)).toBeNull();
+    await userEvent.setup().click(line);
+    expect(await within(thread).findByText(PERSON_REPLY)).toBeDefined();
+    expect(await within(thread).findByText(AGENT_REPLY)).toBeDefined();
+    const box = within(foot).getByRole("textbox", { name: "Note (optional)" });
     expect(within(foot).getByRole("button", { name: "Reply" })).toBeDefined();
-    expect(
-      question.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeGreaterThan(0);
-    const drawn = await screen.findByLabelText("Document version 4");
-    expect(
-      thread.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeGreaterThan(0);
-    expect(screen.getByTestId("inbox-pane-scroller").contains(thread)).toBe(true);
+    expect(thread.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(
+      0
+    );
+    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
     expect(screen.getAllByText("Approve spec.md at version 4?")).toHaveLength(1);
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
@@ -3342,10 +3344,9 @@ test("a project document's head names the project and the document, and Open pag
 });
 
 function openPage(): HTMLElement {
-  return within(screen.getByTestId("inbox-pane")).getByRole("menuitem", {
-    hidden: true,
-    name: "Open page",
-  });
+  const link = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-inbox-owner]");
+  if (link === null) throw new Error("the pane's head holds no Open page");
+  return link;
 }
 
 const TALK_NAMED: AskAnchorArtifact = {
@@ -3715,9 +3716,8 @@ test("a reply under an answered decision opens on the decision's question, and M
       .getAllByText(ask.question)
       .filter((words) => words.closest('[data-block-id="ship_it"]') === null);
     expect(inCard).toHaveLength(1);
-    expect(
-      await screen.findByRole("menuitem", { hidden: true, name: "Show in the document" })
-    ).toBeDefined();
+    await userEvent.setup().click(screen.getByRole("button", { name: /^More/ }));
+    expect(await screen.findByRole("menuitem", { name: "Show in the document" })).toBeDefined();
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -4732,7 +4732,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
   try {
     const user = userEvent.setup();
     const pane = await screen.findByTestId("inbox-pane");
-    await user.click(await within(pane).findByRole("textbox", { name: "Comment" }));
+    await user.click(await within(pane).findByRole("textbox", { name: "Reply" }));
     await user.paste("Reply meant for the first");
     await user.click(within(pane).getByRole("button", { name: "Send" }));
     await within(pane).findByText("Couldn't send — Dispatch refused the message");
@@ -4746,7 +4746,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
       })
     );
     expect(pane.querySelector('[data-inbox-thread="message-2"]')).not.toBeNull();
-    const next = within(pane).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const next = within(pane).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     expect(next.value).toBe("");
     expect(within(pane).queryByRole("alert")).toBeNull();
     expect(within(pane).queryByTestId("agent-send-held")).toBeNull();

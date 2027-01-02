@@ -48,7 +48,6 @@ const (
 	savedTimeout = 4 * time.Second
 	leaveTimeout = 5 * time.Second
 
-	// commandTry is how long the dispatch command has for the one send of its own.
 	commandTry = time.Minute
 )
 
@@ -173,6 +172,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	r := newRunner(settings, kept)
 	r.program, r.host, r.daemon, r.dispatch = program, host, daemon, dispatch
 	r.readWriters()
+	if err := r.readShells(); err != nil {
+		return fmt.Errorf("read which shell commands ran: %w", err)
+	}
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
@@ -241,6 +243,9 @@ type runner struct {
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	shells       []*shellRun
+	shell        *shellRun
+	serving      context.Context
 	running      []journal.Held
 	listed       []journal.Held
 	cancelled    []journal.Held
@@ -254,6 +259,9 @@ type runner struct {
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
 	life, end := context.WithCancel(context.WithoutCancel(ctx))
 	r.life = life
+	var closing context.CancelFunc
+	r.serving, closing = context.WithCancel(life)
+	defer closing()
 	defer r.watchers.Wait()
 	var work sync.WaitGroup
 	defer work.Wait()
@@ -293,6 +301,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.programEnded.Store(true)
 	r.notify()
 	r.mu.Unlock()
+	closing()
 	if process != nil {
 		r.kill(process, conn)
 	}
@@ -432,6 +441,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 }
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
+	r.findWriters(r.settings.Conversation)
 	session, err := r.program.Open(ctx, conn, r.settings.Conversation)
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
@@ -450,6 +460,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.addCancelled()
 	r.daemon.Opened(r)
 	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
+	r.loseShells()
 	switch {
 	case r.interrupted():
 		for i := range r.calls {
@@ -543,7 +554,8 @@ func (r *runner) announce() {
 	r.endsUnsent = len(r.journal.Unconfirmed()) > 0
 	state := State{Conversation: r.conversation, EndsUnsent: r.endsUnsent}
 	if r.turn != nil {
-		state.Turn, state.Compacting = r.turn.id, r.turn.kind == journal.KindCompact
+		open, _ := r.journal.OpenTurn()
+		state.Turn, state.Compacting, state.Unasked = r.turn.id, r.turn.kind == journal.KindCompact, open.Unasked
 	}
 	r.daemon.Changed(state)
 }

@@ -1,77 +1,115 @@
 # Dispatch's HTTP API
 
-The web page, the `dispatch` command, the plugins and people's scripts use `/api/v2`, and it grows with Dispatch's features.
-It stays easy to use where every kind of thing works the same way: whoever can read issues can guess how to read priorities.
+The routes of `/api/v2` are plain [Huma](https://huma.rocks), and its guide covers that part.
+This page covers what is ours.
+Paths here start in `packages/envoy/`, unless they begin with `packages/`.
 
-Addresses start at `/api/v2`, and paths at `packages/envoy/internal/dispatch/` unless they begin with `packages/`.
+## Does it need a new address?
 
-## What a good one looks like
+`packages/contracts/schemas/dispatch-openapi-v2/paths/` has a file for each address, with its filters.
 
-Priorities are the example to copy: `api/issues/route_api_v2_priorities+get.go`, with `POST`, `PATCH` and `DELETE` beside it.
+Often a filter or a field there is enough:
 
-| To | Use |
+- A new question about things that are there is a filter of their list, which also answers how many there are (`total`).
+
+- A new fact about a thing is a field of its type.
+  Moving, closing or assigning it is a change, through its `PATCH`.
+
+Some things need one:
+
+- A new kind of thing, which people create and find by itself, gets a list and an address for each one: `/votes`, where `GET /votes?issue=CORE-1` finds those of one issue.
+
+- An act with an answer of its own gets an address below its thing: `POST /projects/{key}/architecture-syncs`.
+
+- A call that only a program deployed with the server makes goes under `/api/internal`.
+
+## One route: `PATCH /priorities/{id}`
+
+**1. Declare it,** in `dispatchops/priorities/priorities.go`, a good file to copy for a new kind:
+
+```go
+var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
+	Huma: huma.Operation{
+		Method:      http.MethodPatch,
+		Path:        "/priorities/{id}",
+		Description: "Write each of title, description, owner and rank that the body names, and leave the others alone. …",
+	},
+	Policy: priority.WriteOne(inputInvalid, rankInvalid, changedSinceRead),
+})
+```
+
+`ChangeInput` and `Answer` stand in the same file.
+`routing.Chain` in the input tells the handler who calls, and the names in `WriteOne(…)` are the errors that a caller can get.
+Huma counts a text before it is trimmed, so a rule that trims stays in the handler.
+The priorities are older than Huma here, so for now the old decoder fills their input and the handler checks it.
+
+**2. Say who may use it.**
+Dispatch adds this to Huma, and the routes of a kind share most of it:
+
+```go
+var priority = resource.Kind{
+	Policy: routing.Policy{
+		Resource:     "priorities",
+		Caller:       routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:        routing.SightOpenOnly,
+		Scope:        routing.ScopeDeployment,
+		…
+	},
+```
+
+`priority.List`, `Create` and `WriteOne` (a `PATCH` or a `DELETE`) make each route's policy from it.
+Where a route differs, give it a `routing.Policy` of its own.
+`Scope` says what a token must be allowed to write: here the deployment, for most things a project.
+
+`Sight` matters most, because a project can be hidden from people and agents, and then nothing tells them of it, not even a count or error.
+A kind in projects needs two of these:
+
+| The route serves | `Sight` |
 | --- | --- |
-| find things | `GET /priorities`, with a filter for each question: `GET /asks?project=CORE&state=open` |
-| read one | `GET /issues/CORE-1`, and `include=children` for a part that only some callers need |
-| create one | `POST /priorities` |
-| change, move, close or assign one | `PATCH /issues/CORE-1` with `{"assignee":"ada@example.com"}` |
-| remove one | `DELETE /priorities/{id}` |
+| a list of things in projects | `SightFiltered`: the handler neither lists nor counts what the caller may not see |
+| one thing in a project | `SightPath`: the server answers as if it did not exist, once `internal/dispatch/api/core/sightkit/sight.go` can find its project |
+| the caller's own things | `SightOwn`: the handler reads the caller's alone |
+| full members alone | `SightOpenOnly` |
+| facts about Dispatch itself | `SightDeployment` |
 
-## Where your feature goes
+**3. Write the handler,** in `internal/dispatch/api/issues/priority_operations.go`:
 
-- **A new question about things that are there:** a filter on their list.
+```go
+func (h priorityHandlers) change(ctx context.Context, in *priorities.ChangeInput) (*priorities.Answer, error) {
+```
 
-- **Something new about a thing:** a field of it, and of its `PATCH` if people change it.
-  A part that is slow or changes every few seconds gets a small read of its own, as `GET /agents/states` beside `GET /agents`.
+An error of yours is `apicode.Refuse(apicode.PriorityInput, "title is required")`, and the SQL is in `internal/dispatch/prioritystore`.
 
-- **A new kind of thing,** which people create, find or open by itself: a list and an address of its own.
-  Votes on an issue are `/votes` and `/votes/{id}`, and `GET /votes?issue=CORE-1` finds those of one issue.
+**4. Join the two** in the same file:
 
-- **An act with its own right or its own answer:** an address of its own below the thing.
-  `PUT /projects/{key}/access` stands beside `PATCH /projects/{key}`, since fewer people may do it.
+```go
+		routing.Bind(priorities.Change, handle.change, routing.Hooks{}),
+```
 
-- **Several things that have to change together:** the `PATCH` of their list, as `PATCH /me/marks`.
-  Else one call for each.
+A new kind also gets a line in `internal/dispatch/app/humadoc/sets.go` and one in `internal/dispatch/app/modules.go`, where `Served` lists such older addresses.
 
-- **Only a program that we deploy with the server calls it:** an address under `/api/internal`.
+**5. Test it** with the same types, as `internal/dispatch/app/priorities_test.go` does:
 
-`packages/contracts/schemas/dispatch-openapi-v2/paths/` has a file for each address that is there.
-A route with a file in `routes/v2/going/` is being replaced, and the file says by what.
+```go
+	changed, err := apptest.Call(t.Context(), priorities.Change, client, address, rename)
+```
 
-## Add a route
+Try a thing that the caller may not see and one that does not exist: both answers are the same.
 
-1. **Copy a route file near yours.**
-   Its `core.RouteRow` says who may call, what they see, what goes in and out, and which errors it answers.
-   For a list with pages, copy `api/issues/lists/route_api_v2_issues+get.go`; package `platform/keyset` says how its pages work.
+**6. Before you push,** join the newest `main`.
+Then, in `packages/envoy`, write the API document and run the tests that go over all routes:
 
-2. **Write the published description:** `go run -tags testhooks ./cmd/dispatch openapi` in `packages/envoy`, and commit what it writes.
+```sh
+go run -tags testhooks ./cmd/dispatch openapi
+go test -tags testhooks -p 1 -timeout 20m ./internal/dispatch/app/... ./internal/dispatch/api/tests/{routes,requests,access,rest}/
+```
 
-3. **Give the tests a request that works.**
-   In `api/apitest/testserver/`, that is a step beside those of a near route in `routes_v2_tour_….go`, and for a read also a line of `ReadRowDrives` in `module_….go`.
-   Then run the tests that go over all routes, in `packages/envoy`; they name whatever else is missing:
-
-   ```sh
-   go test -tags testhooks -p 1 -timeout 20m ./internal/dispatch/api/tests/{routes,access,rest}/
-   go test -tags testhooks -timeout 20m -run TestEachTextOfAReadHasATreeOrAReason ./internal/dispatch/api/tests/issues/
-   ```
-
-   They need a PostgreSQL in `DISPATCH_TEST_DATABASE_URL`; without one most of them skip, and `go test` still prints `ok`.
-   A green `ci` has run only a part of them.
-   Join the newest `main` first, since two changes can each be green and fail together.
-
-4. **Test what the route does** in `api/tests/<subject>/`.
-   Then `bazel run //:gazelle`, and a changelog entry in `packages/envoy/.changes/unreleased/`.
-
-## Who may see what
-
-A project can be hidden from people and agents, and then nothing tells them of it, an error or a count included.
-`Sight` in the row says how your route keeps that: `SightPath` for one thing, `SightFiltered` for a list, `SightOwn` for the caller's own things.
-The comments at these constants say what each asks of you, and the one at `core.SnapshotViewerOf` has the code for a list.
-A good first test asks for a thing that the caller may not see and for one that does not exist, and gets the same answer.
+They name what is missing.
+Without a PostgreSQL in `DISPATCH_TEST_DATABASE_URL` most of them skip, and `go test` still prints `ok`.
+`bazel run //:gazelle` and a changelog entry in `.changes/unreleased/` finish it.
 
 ## Change or remove a route
 
-A new field or filter breaks no caller.
-The `dispatch` command and the plugins can meet a server that is older than they are, so let them use it once production serves it.
-
-To rename or remove one, serve the new one beside the old, move the callers, then take the old one away: `packages/envoy/ARCHITECTURE.md`, "Remove a route only when nothing calls it".
+Add the new field beside the old one, move the callers, then remove the old one.
+The `dispatch` command and the plugins can be newer than the server, so they use a new field once production serves it.
+`ARCHITECTURE.md`, "Remove a route only when nothing calls it", says how a whole route goes.

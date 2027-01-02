@@ -52,8 +52,10 @@ That build does not fail: the drop holds its snapshot only while it waits for it
 On the table of a running build the retirement sends no drop at all ([Retired indexes](README.md#retired-indexes)).
 A process of the release before this one reads none of these keys, and its meaning-vector build and its retirement take their own keys without reading the search build's: so the search index build takes those two keys rather than reading them, and such a process finds its key held and starts nothing while the search index build runs.
 A migration run takes no key the job reads, so the job may start a build between two migrations of one run.
-The run's lock watch cancels the job's session wherever `pg_blocking_pids` names it as blocking a migration's wait for a relation lock, by its build or by its drop, from the watch's first reading, and logs `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it` at WARNING (`migration`, `index`, `table`, `pid`, `mode`).
+The run's lock watch cancels the job's session wherever `pg_blocking_pids` names it as blocking a migration's wait for a relation lock, by its build or by its drop, from the watch's first reading, and logs `pgmigrate: cancelled a background index build or vacuum that blocked the migration, which gives way to it` at WARNING (`migration`, `index`, `table`, `pid`, `mode`).
 It takes a session for the job's only where the session carries the job's `application_name` and holds a key of `pgmigrate.Locking.GiveWayKeys`: the job's, the search, meaning-vector and retirement tasks', or `store.MeaningGraphBuildsKey`, which each graph build's own session holds.
+A VACUUM of the HNSW freeze pass gives way in the same way: during it the pass's session carries that name, and for the whole pass it holds its work guard, which the run reads in its form of two ints.
+The pass logs the heap with the outcome `gave_way`, and the next hourly pass takes it again if it is still due.
 It cancels nothing at any other wait, so a small build of the run on another table that waits for the job's build to end its scan spends the run's budget and is recorded as owed (above), and the job's build goes on.
 The vacuum after a baseline gives way the same way where it finds its table taken (`pgmigrate.Locking.GiveWayOn`).
 An attempt of the run that loses a deadlock, whatever session it was with, whether a transactional migration's, its first lock, a marked drop or a marked build the step builds with no budget, is tried again within the run's retry budget; a small build under the budget that deadlocks with any session, the job's or another's, is recorded as owed instead (above).
@@ -97,7 +99,7 @@ It also goes when a run finds the index built and its set holds no file of the m
 So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
 A database migrated from empty starts from the set's newest baseline, which covers all four landed marked builds whose indexes later migrations drop, and those drops: none of the four builds runs there.
 The step writes no row for an index that the set retires (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
-A database that still owes the build of a version that the baseline names, and whose file is gone from the set, is refused before a run changes anything ([Migration guardrails](README.md#migration-guardrails)).
+A database that still owes the build of a version that the baseline names, and whose file is gone from the set, is refused before a run changes anything ([Migrations](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations)).
 
 **Search and meaning-vector builds record their first try.**
 The row has version zero, and `owed_since` is the time of that first try.
@@ -164,7 +166,7 @@ where a.application_name in ('dispatch-index-build', 'dispatch-search-bm25-build
       (1331119428, 1229215810), (1397900104, 1229215810), (1297499459, 1229215810), (1296519745, 1346912836), (1380275273, 1380272472)));
 ```
 
-Its last condition asks for one of the tasks' advisory keys, the five of `pgmigrate.Locking.GiveWayKeys` in two halves each, because a role or database default can give another session the job's name.
+Its last condition asks for one of the tasks' advisory keys, the five of `pgmigrate.Locking.GiveWayKeys` that a build or a drop holds, in two halves each, because a role or database default can give another session the job's name.
 A session that holds its key between two statements is listed too, with the last statement it ran.
 
 To see what holds a build up, read `held_up_by`, the pids of the sessions it waits for: the build goes on by itself once their transactions end.
@@ -182,6 +184,7 @@ A later migration names an index of such a build only through `if exists`, and t
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` (`owed_set_migrations_test.go`) migrates an empty database, which starts from the set's baseline, and holds back every marked build that the baseline does not cover.
 A later migration that relies on a held build fails to apply there, as it would in production (`TestALaterMigrationThatReliesOnAHeldBuildFails`): a foreign key, `using index` or `on conflict` on a held unique build's key, or an `alter index` of a held index.
 The test then builds the whole owed set, and every index of that set has to be valid, so a later migration that renames or drops a table or a column that a build names fails there.
+A change that drops such a table names the index in `indexesOfDroppedTables` ([`retired_indexes.go`](retired_indexes.go)), which retires it.
 On a second database the step builds everything, and the owed set has to be empty, so a drop of the index of a build that the baseline does not cover, without its retirement, fails there.
 The test cannot see a function body, or a branch of a `do` body, that no migration runs on an empty database, so the rule of [Migration guardrails](README.md#migration-guardrails), "A unique index on a large table is built concurrently too", covers only those.
 In a deployment, a build whose table or column a later migration took away writes the failed line (above).
