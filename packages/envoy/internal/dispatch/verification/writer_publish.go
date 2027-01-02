@@ -91,7 +91,7 @@ func (w *Writer) logPosted(ctx context.Context, lease *pgxpool.Conn, repo string
 		}
 		for _, pr := range prs {
 			w.log().Info("dispatch: verification: posted the check run", "repository", repo, "pr", pr.Number, "head", post.Head,
-				"check_run_id", run.id, "conclusion", run.conclusion, "revision", pr.Revision)
+				"check_run_id", run.id, "conclusion", run.conclusion, "revision", run.revision)
 		}
 		if _, err := lease.Exec(ctx, `
 			insert into verification_logged_runs (repo, head_sha, check_run_id, conclusion, title, summary_sha256, decision_revision)
