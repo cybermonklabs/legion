@@ -1710,7 +1710,7 @@ it.each(CUT_READS)(
 
 for (const host of ["Claude Code", "Codex"] as const) {
   it(`a small copy of a suggestion tells a ${host} session that the text is missing, whether or not its body is read`, async () => {
-    const leftOut = `suggestion; read the comment whole with GET /api/v1/comments/${DIRECT_POST}`
+    const leftOut = `suggestion; read the comment whole with GET /api/v2/comments/${DIRECT_POST}`
     const small = { body: "", body_truncated: true, payload_omitted: true, left_out: leftOut }
     const mention = JSON.parse(
       personPostFrame({
