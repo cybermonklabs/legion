@@ -109,7 +109,7 @@ If it has no `live` holder, send nothing to that topic and do not wait for the a
 
 1. Check the shared workspace with step 3 of `skill://legion-retro/references/before-you-complete.md`.
    `<revision>` is the pull request's current head, or `<head>` if there is none or you cannot read it.
-2. Write a comment to a file in your scratch directory and post it with `dispatch comment --issue <key> --mention-role <role> --body-file <path>`.
+2. Write a comment to a file in a directory that you make with `mktemp -d` and post it with `dispatch comment --issue <key> --mention-role <role> --body-file <path>`.
    Give the command that stopped you, each read, write or check that you could not finish, the lessons and other findings that you could not post, and the result of the workspace check.
    Put command output in a code block, so that a link in it notifies nobody.
 3. Send the comment's link to the project's controller on your `Legion addressing` line, whether the workspace check passed or failed.
