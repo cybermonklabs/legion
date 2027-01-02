@@ -5,16 +5,23 @@ body: |-
   directory of its migration files and a Go regular expression that reads a file's number from
   its name (Legion: `packages/envoy/internal/dispatch/store/migrations` and `^\d{14}_`). The bot
   asks the conflict worker to merge the unit's tested heads onto main as it is at that time, with
-  no push. The worker compares the numbers of the files that each layer adds in that directory
-  with the numbers of the files that main and the layers below already hold there. A layer that
-  adds a number that a file of another name holds leaves the landing with the reason `conflict`:
-  its issue is told both file names and to take a new number, later groups leave its head out
-  until the head changes, and the others merge. The group's test cannot see such a clash: git
-  merges two files of one number cleanly, since their paths differ. It comes from a commit that
-  reached main after the test, or from a member that merged earlier in the same landing. A
-  worker that fails, or that answers without the comparison, makes the landing wait. The staging
-  request and answer of the conflict worker have a new `numbers` field; an older worker ignores
-  it. A repository the setting does not name is not compared.
+  no push. The worker compares the numbers of the files that each layer adds directly in that
+  directory with the numbers of the other files there: those that main and the layers below hold,
+  and the other files that the layer adds. A file's name, for this comparison, is its base name
+  without its extension and without a last `.up` or `.down`. A layer that adds a number that a
+  file of another name holds leaves the landing with the reason `conflict`: its issue is told both
+  file names and to take a new number, later groups leave its head out until the head changes,
+  and the others merge. Git merges two files of one number cleanly, since their paths differ, so a
+  group's test sees such a clash only where it compares migration numbers, and only among the
+  commits it tested; the comparison also sees a member that merged earlier in the same landing
+  and what main holds at the merge. A worker that fails, does not answer within 15 seconds, or
+  answers without the full comparison makes the landing wait. Until the merge, before each
+  success post and the merge request, the bot reads main's head again, and where main moved from
+  the compared commit it resets the unit's successes and waits. A commit that reaches main after
+  that last read and before GitHub's squash is not compared; the bot then finds the squash on
+  another commit and stops the landing, as before. The staging request and answer of the conflict
+  worker have a new `numbers` field; an older worker ignores it, and the bot waits for one that
+  compares. A repository the setting does not name is not compared.
 time: 2027-01-02T06:50:54Z
 custom:
   Issue: INFRA-7182

@@ -133,7 +133,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftConflict:
 		reason = "it conflicts with main and the pull requests before it in the staging"
 		if ran {
-			reason = "it conflicts with main, as git found just before its merge"
+			reason = "it conflicts with main or a layer below it, as git found just before its merge"
 		}
 	case mergebot.LeftUnknown:
 		reason = "this unit failed when tested alone on main. The cause is unknown"

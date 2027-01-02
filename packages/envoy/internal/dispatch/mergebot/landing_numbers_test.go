@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -16,16 +17,13 @@ const landingMigrations = "db/migrations"
 
 var landingMigrationFiles = mergebot.MigrationFiles{Dir: landingMigrations, Number: `^\d{14}_`}
 
-// numbersWorker is the git worker's answer to a landing's comparison of migration numbers: a clash
-// where the request's base and a member's head have one in clashes, as the worker finds where main
-// at that base holds the number the head adds; every other member is compared with no clash. It
-// passes every other request, a staging build's, to the rig's builder.
 type numbersWorker struct {
 	*stagingBuilder
 	mu      sync.Mutex
 	asked   []conflicts.StageRequest
 	clashes map[[2]string]conflicts.NumberClash
 	old     bool
+	short   bool
 	err     error
 }
 
@@ -51,6 +49,9 @@ func (w *numbersWorker) Stage(ctx context.Context, req conflicts.StageRequest) (
 		}
 		answer.Numbers.Compared++
 	}
+	if w.short {
+		answer.Numbers.Compared--
+	}
 	answer.SHA, answer.Tree = "numbers-sha", "numbers-tree"
 	return answer, nil
 }
@@ -61,7 +62,6 @@ func (w *numbersWorker) requests() []conflicts.StageRequest {
 	return slices.Clone(w.asked)
 }
 
-// compareNumbers gives r's repository the migration setting and the worker its answers.
 func compareNumbers(r *stagingRig) *numbersWorker {
 	w := &numbersWorker{stagingBuilder: r.builder, clashes: map[[2]string]conflicts.NumberClash{}}
 	r.b.Builder = w
@@ -96,6 +96,9 @@ func TestALandingRefusesAMigrationNumberMainGainedAfterTheGroupsTest(t *testing.
 	if !landed(t, r) || landingFailure(t, r) != "" {
 		t.Fatalf("the landing did not finish with the others: staging=%+v failure=%q logs=%s", r.first(t), landingFailure(t, r), r.logs.String())
 	}
+	if posts := g.posts(); slices.Contains(posts, "post #2 head-2 success") {
+		t.Fatalf("posts = %v; want no success check on #2, which leaves before its merge", posts)
+	}
 	var left []mergebot.StagingLeftTold
 	for _, l := range landingDepartures(t, r) {
 		if l.Number == 2 {
@@ -109,6 +112,9 @@ func TestALandingRefusesAMigrationNumberMainGainedAfterTheGroupsTest(t *testing.
 		if !strings.Contains(left[0].Test, part) {
 			t.Errorf("#2's departure %q does not name %q", left[0].Test, part)
 		}
+	}
+	if strings.Contains(left[0].Test, ", ") {
+		t.Errorf("#2's departure %q holds \", \", which the issue's comment splits into lines", left[0].Test)
 	}
 	excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, []mergebot.Member{{Number: 2, Head: "head-2"}})
 	if err != nil || !slices.Equal(excluded[2], []string{"head-2"}) {
@@ -177,8 +183,31 @@ func TestALandingMergesNothingWithoutAComparisonOfItsMigrationNumbers(t *testing
 		w := compareNumbers(r)
 		w.err = errors.New("worker 503")
 		r.landSteps(t, g, 2)
-		if got := g.merges(); len(got) != 0 || landingFailure(t, r) != "" {
-			t.Fatalf("merges = %v failure = %q; want none and a landing that waits", got, landingFailure(t, r))
+		if got := g.merges(); len(got) != 0 || landingFailure(t, r) != "" || len(w.requests()) == 0 {
+			t.Fatalf("merges = %v failure = %q after %d comparisons; want none and a landing that waits", got, landingFailure(t, r), len(w.requests()))
+		}
+		w.mu.Lock()
+		w.err = nil
+		w.mu.Unlock()
+		r.landSteps(t, g, 6)
+		if got := g.merges(); len(got) != 4 || !landed(t, r) {
+			t.Fatalf("after the worker answered, merges = %v landed=%t logs=%s", got, landed(t, r), r.logs.String())
+		}
+	})
+	t.Run("a worker that compares fewer layers than the unit holds", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		w := compareNumbers(r)
+		w.short = true
+		r.landSteps(t, g, 2)
+		if got := g.merges(); len(got) != 0 || landingFailure(t, r) != "" || len(w.requests()) == 0 {
+			t.Fatalf("merges = %v failure = %q after %d comparisons; want none and a landing that waits", got, landingFailure(t, r), len(w.requests()))
+		}
+		w.mu.Lock()
+		w.short = false
+		w.mu.Unlock()
+		r.landSteps(t, g, 6)
+		if got := g.merges(); len(got) != 4 || !landed(t, r) {
+			t.Fatalf("after the worker compared each layer, merges = %v landed=%t logs=%s", got, landed(t, r), r.logs.String())
 		}
 	})
 	t.Run("git that cannot merge the member", func(t *testing.T) {
@@ -190,6 +219,12 @@ func TestALandingMergesNothingWithoutAComparisonOfItsMigrationNumbers(t *testing
 		}
 		if failure := landingFailure(t, r); !strings.Contains(failure, "cannot compare its migration numbers") {
 			t.Fatalf("landing failure = %q, want the comparison named", failure)
+		}
+		g.mu.Lock()
+		prepares := len(g.prepares)
+		g.mu.Unlock()
+		if prepares != 0 {
+			t.Fatalf("the landing prepared %d merges after it failed; want its pass to stop at the failure", prepares)
 		}
 	})
 }
@@ -234,5 +269,113 @@ func TestALandingComparesAStackUnitOnItsLayerBelow(t *testing.T) {
 	}
 	if !landed(t, r) {
 		t.Fatalf("the stack's landing did not finish: %+v logs=%s", r.first(t), r.logs.String())
+	}
+}
+
+// TestALandingIgnoresAMigrationClashFromThePreviousMain: main moves while the worker compares #1
+// with it, and the worker finds a clash on the main that was. The landing records no departure, so
+// a clash that main may no longer hold does not keep #1 out until its head changes.
+func TestALandingIgnoresAMigrationClashFromThePreviousMain(t *testing.T) {
+	r, g := newLandingRig(t)
+	w := compareNumbers(r)
+	w.clashes[[2]string{"base", "head-1"}] = conflicts.NumberClash{
+		Added: landingMigrations + "/20270102020000_one.sql", Held: landingMigrations + "/20270102020000_main.sql", Value: "20270102020000_",
+	}
+	r.b.Builder = movingNumbers{w, sync.OnceFunc(g.pushMain)}
+	r.landSteps(t, g, 2)
+	if len(w.requests()) == 0 {
+		t.Fatal("the landing never compared migration numbers")
+	}
+	if got := landingDepartures(t, r); len(got) != 0 {
+		t.Fatalf("the bot recorded departures from an outdated comparison: %+v", got)
+	}
+}
+
+type movingNumbers struct {
+	*numbersWorker
+	moveMain func()
+}
+
+func (w movingNumbers) Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+	answer, err := w.numbersWorker.Stage(ctx, req)
+	if req.Numbers != nil {
+		w.moveMain()
+	}
+	return answer, err
+}
+
+// TestALandingRevokesSuccessWhenMainMovesAfterTheMigrationCheck: main moves after the comparison
+// and the success check of #1, before its merge. The check just before the merge finds main moved,
+// so the landing revokes the success and merges nothing on a main it did not compare.
+func TestALandingRevokesSuccessWhenMainMovesAfterTheMigrationCheck(t *testing.T) {
+	r, g := newLandingRig(t)
+	w := compareNumbers(r)
+	const outside = "outside-after-check"
+	g.onPost = func(post githubapp.CheckRunPost) {
+		if post.HeadSHA == "head-1" && post.Conclusion == "success" {
+			g.commits[outside] = mergebot.Commit{Tree: "outside-tree", Parents: []string{g.main}}
+			g.main = outside
+		}
+	}
+	r.landSteps(t, g, 2)
+	if len(w.requests()) == 0 || g.main != outside {
+		t.Fatal("main did not move after the migration comparison")
+	}
+	if got := g.merges(); len(got) != 0 || g.check("head-1") == "success" {
+		t.Fatalf("main moved after the migration comparison: merges=%v check=%q", got, g.check("head-1"))
+	}
+}
+
+// TestALandingResumesTheLowerLayerOfAStackAfterAMigrationClash: #2, the middle layer of the stack
+// [1 2 3], adds a migration whose number #1 adds. #2 leaves as a conflict and #3 with it, as the
+// layer above; a new process then lands #1 alone and #4.
+func TestALandingResumesTheLowerLayerOfAStackAfterAMigrationClash(t *testing.T) {
+	r, g := newLandingRig(t, 1, 2, 3)
+	g.stacks[1] = []int{1}
+	next := sweptProcess(t, r, g)
+	w := compareNumbers(r)
+	next.b.Builder, next.b.Migrations = w, r.b.Migrations
+	w.clashes[[2]string{"base", "head-2"}] = conflicts.NumberClash{
+		Added: landingMigrations + "/20270102020000_two.sql", Held: landingMigrations + "/20270102020000_one.sql", Value: "20270102020000_", HeldBy: 1,
+	}
+
+	r.landSteps(t, g, 1)
+	left := landingDepartures(t, r)
+	if len(left) != 2 || left[0].Number != 2 || left[0].Reason != mergebot.LeftConflict ||
+		left[1].Number != 3 || left[1].Reason != mergebot.LeftLayerBelow || len(g.merges()) != 0 {
+		t.Fatalf("before restart: departures=%+v merges=%v", left, g.merges())
+	}
+	if !strings.Contains(left[0].Test, "in #1 below it") || !strings.Contains(left[0].Test, "take a new number") {
+		t.Fatalf("#2's departure %q does not name #1, the layer below it that holds the number", left[0].Test)
+	}
+	next.landSteps(t, g, 6)
+	if got, want := g.merges(), []string{"merge-async #1 head-1", "merge #4 head-4"}; !slices.Equal(got, want) || !landed(t, next) {
+		t.Fatalf("after restart: merges=%v want=%v failure=%q", got, want, landingFailure(t, next))
+	}
+}
+
+// TestALandingWhoseLastMemberAddsTwoMigrationsOfOneNumberLandsTheOthers: #1 merged, and #2, the
+// last member, adds two migrations of one number. #2 leaves, naming both of its own files, and the
+// landing lands #1 alone: the departure records the main build that #1's merge could not, since #2
+// still stood then.
+func TestALandingWhoseLastMemberAddsTwoMigrationsOfOneNumberLandsTheOthers(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 2)
+	w := compareNumbers(r)
+	w.clashes[[2]string{"squash-1-of-1", "head-2"}] = conflicts.NumberClash{Added: landingMigrations + "/20270102020000_two.up.sql",
+		Held: landingMigrations + "/20270102020000_also.up.sql", HeldBy: 2, Value: "20270102020000_"}
+	r.landSteps(t, g, 6)
+	if got, want := g.merges(), []string{"merge #1 head-1"}; !slices.Equal(got, want) {
+		t.Fatalf("merges = %v, want %v; departures=%+v logs=%s", got, want, landingDepartures(t, r), r.logs.String())
+	}
+	if !landed(t, r) || landingFailure(t, r) != "" {
+		t.Fatalf("the landing did not finish with #1: staging=%+v failure=%q logs=%s", r.first(t), landingFailure(t, r), r.logs.String())
+	}
+	left := landingDepartures(t, r)
+	if len(left) != 1 || left[0].Number != 2 || left[0].Reason != mergebot.LeftConflict || !strings.Contains(left[0].Test, "in the same pull request") {
+		t.Fatalf("departures = %+v; want #2 to leave as a conflict with its own two files named", left)
+	}
+	intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(intents) != 1 || intents[0].MainCommit != "squash-1-of-1" {
+		t.Fatalf("main build intents = %+v, %v; want one, for #1's squash", intents, err)
 	}
 }

@@ -555,10 +555,27 @@ func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUI
 }
 
 // RecordLandingDeparture records each departure from the landing of a staging that has not ended,
-// in one transaction: a member and the stack layers above it leave together or not at all.
+// in one transaction: a member and the stack layers above it leave together or not at all. Where
+// the departures leave only members whose merges are confirmed, as when the last unit of a landing
+// leaves after the others merged, it records the main build intent that the last confirmation
+// could not, since a member still stood then.
 func (s *Store) RecordLandingDeparture(ctx context.Context, lefts ...mergebot.StagingLeft) error {
 	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
-		return insertLandingDeparturesTx(ctx, tx, lefts)
+		if err := insertLandingDeparturesTx(ctx, tx, lefts); err != nil || len(lefts) == 0 {
+			return err
+		}
+		var last int64
+		var at time.Time
+		err := tx.QueryRow(ctx, `select id, confirmed_at from merge_bot_merges
+			where repo=$1 and staging=$2 and confirmed_at is not null order by id desc limit 1`,
+			lefts[0].Repo, lefts[0].Staging).Scan(&last, &at)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return appendConfirmedMainIntent(ctx, tx, last, at)
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -27,8 +28,7 @@ type StageRequest struct {
 	Ref       string        `json:"ref"`
 	ExpectSHA string        `json:"expect_sha"`
 	Proxy     *Proxy        `json:"proxy,omitempty"`
-	// Numbers, where set, asks for the comparison of numbered files that StageNumbers describes.
-	Numbers *StageNumbers `json:"numbers,omitempty"`
+	Numbers   *StageNumbers `json:"numbers,omitempty"`
 }
 
 func (r StageRequest) secrets() []string { return r.remote().secrets() }
@@ -42,16 +42,14 @@ type StageConflict struct {
 }
 
 type StageAnswer struct {
-	Commits  []string       `json:"commits"`
-	SHA      string         `json:"sha"`
-	Tree     string         `json:"tree"`
-	Conflict *StageConflict `json:"conflict"`
-	Changed  bool           `json:"staging_changed"`
-	Pushed   bool           `json:"pushed"`
-	Method   int            `json:"method"`
-	// Numbers is the comparison that StageRequest.Numbers asked for; a worker that predates it
-	// leaves it out, so a caller that asked reads its absence as no comparison made.
-	Numbers *StageNumbersAnswer `json:"numbers,omitempty"`
+	Commits  []string            `json:"commits"`
+	SHA      string              `json:"sha"`
+	Tree     string              `json:"tree"`
+	Conflict *StageConflict      `json:"conflict"`
+	Changed  bool                `json:"staging_changed"`
+	Pushed   bool                `json:"pushed"`
+	Method   int                 `json:"method"`
+	Numbers  *StageNumbersAnswer `json:"numbers,omitempty"`
 }
 
 type DeleteRefsRequest struct {
@@ -226,6 +224,9 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			}
 			if clash != nil {
 				clash.Number, clash.HeldBy = member.Number, addedBy[clash.Held]
+				if slices.Contains(added, clash.Held) {
+					clash.HeldBy = member.Number
+				}
 				answer.Numbers.Clash = clash
 				return answer, nil
 			}

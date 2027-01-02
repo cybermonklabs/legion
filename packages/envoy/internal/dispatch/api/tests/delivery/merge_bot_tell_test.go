@@ -111,8 +111,7 @@ func newTellerCaseLeaving(t *testing.T, mode string, buildPushes, createdOnPush 
 	return delivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker}), database, left
 }
 
-// landingNumberClash is a landing's departure for a migration number that main already holds.
-const landingNumberClash = `db/m/20270102020000_b.up.sql has migration number "20270102020000_", which db/m/20270102020000_a.up.sql on main already has: take a new number`
+const landingNumberClash = `db/m/20270102020000_b.up.sql has migration number "20270102020000_" that db/m/20270102020000_a.up.sql on main already has: take a new number`
 
 func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T) {
 	t.Parallel()
@@ -121,8 +120,8 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		run                                             int64
 	}{
 		{"conflict", mergebot.ModeStage, mergebot.LeftConflict, "pkg/x.go", "Reason: it conflicts with main and the pull requests before it in the staging.", "Run: none (no commit was built)\nFiles:\n```\npkg/x.go\n```", 0},
-		{"conflict_before_merge", mergebot.ModeLand, mergebot.LeftConflict, landingNumberClash, "Reason: it conflicts with main, as git found just before its merge.", "Run: https://github.com/acme/widgets/actions/runs/407\nFiles:\n```\n" + landingNumberClash + "\n```", 407},
-		{"conflict_before_merge_build", mergebot.ModeLand, mergebot.LeftConflict, landingNumberClash, "Reason: it conflicts with main, as git found just before its merge.", "Run: build:<staging>/2\nFiles:\n```\n" + landingNumberClash + "\n```", 0},
+		{"conflict_before_merge", mergebot.ModeLand, mergebot.LeftConflict, landingNumberClash, "Reason: it conflicts with main or a layer below it, as git found just before its merge.", "Run: https://github.com/acme/widgets/actions/runs/407\nFiles:\n```\n" + landingNumberClash + "\n```", 407},
+		{"conflict_before_merge_build", mergebot.ModeLand, mergebot.LeftConflict, landingNumberClash, "Reason: it conflicts with main or a layer below it, as git found just before its merge.", "Run: build:<staging>/2\nFiles:\n```\n" + landingNumberClash + "\n```", 0},
 		{"cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "shard (x86-64-3)", "Reason: the staging work was cancelled 3 times.\nRun: https://github.com/acme/widgets/actions/runs/401\n", "Cancelled work:\n```\nshard (x86-64-3)\n```", 401},
 		{"start cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "start", "Reason: the staging work was cancelled 3 times.\nRun: none (no staging run was selected)\n", "Cancelled work:\n```\nstart\n```", 0},
 		{"land", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```", 402},

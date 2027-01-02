@@ -537,6 +537,10 @@ func TestMergeBotMigrationsRender(t *testing.T) {
 			wantValue: `{"owner-a/repo-a":{"dir":"db/migrations","number":"^(?P<n>\\d+)&_"}}`,
 		},
 		{
+			name: "a dollar, which Kubernetes would read as a variable reference", repos: []string{"owner-a/repo-a"}, migrations: withNumber(`^(\d+)_$(x)$$`),
+			wantValue: `{"owner-a/repo-a":{"dir":"db/migrations","number":"^(\\d+)_$$(x)$$$$"}}`,
+		},
+		{
 			name: "a repository the window does not serve", repos: []string{"owner-a/repo-a"},
 			migrations: map[string]gcp.DispatchMergeBotMigrationArgs{"owner-c/repo-c": {Dir: "db/migrations", Number: number}},
 			wantError:  `mergeBotMigrations["owner-c/repo-c"]: owner-c/repo-c is not a repository mergeWindowRepos names`,

@@ -22,8 +22,8 @@ type Migrations map[string]MigrationFiles
 
 // MigrationFiles is a repository's migration directory, Dir, relative to its root, and Number, a
 // regular expression in Go's RE2 syntax whose match in a file's base name is that migration's
-// number, such as ^\d{14}_ for a 14-digit number and an underscore. Two files of one name (a base
-// name up to its first dot, as a migration's up and down files have) are one migration.
+// number, such as ^\d{14}_ for a 14-digit number and an underscore. A migration's up and down
+// files share a name after removing their extension and the trailing ".up" or ".down".
 type MigrationFiles struct {
 	Dir    string `json:"dir"`
 	Number string `json:"number"`
@@ -51,20 +51,20 @@ func parseMigrations(raw string, repos []string, listed bool) (Migrations, error
 	}
 	const shape = `want a JSON object of owner/name to {"dir": ..., "number": ...}`
 	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
+	malformed := errors.New(shape)
 	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
-		return nil, errors.New(shape)
+		return nil, malformed
 	}
 	migrations := Migrations{}
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, errors.New(shape)
+			return nil, malformed
 		}
 		entry, _ := token.(string)
-		var files MigrationFiles
-		if err := decoder.Decode(&files); err != nil {
-			return nil, fmt.Errorf("entry %q: %s", entry, shape)
+		files, err := decodeMigrationFiles(decoder, malformed)
+		if err != nil {
+			return nil, fmt.Errorf("entry %q: %w", entry, err)
 		}
 		repo := strings.ToLower(strings.TrimSpace(entry))
 		switch {
@@ -84,10 +84,45 @@ func parseMigrations(raw string, repos []string, listed bool) (Migrations, error
 		migrations[repo] = files
 	}
 	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
-		return nil, errors.New(shape)
+		return nil, malformed
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New(shape + ", and nothing after it")
 	}
 	return migrations, nil
+}
+
+func decodeMigrationFiles(decoder *json.Decoder, malformed error) (MigrationFiles, error) {
+	var files MigrationFiles
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return files, malformed
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return files, malformed
+		}
+		field, _ := token.(string)
+		var value *string
+		switch field {
+		case "dir":
+			value = &files.Dir
+		case "number":
+			value = &files.Number
+		default:
+			return files, malformed
+		}
+		if seen[field] {
+			return files, fmt.Errorf("field %q is named twice", field)
+		}
+		seen[field] = true
+		if err := decoder.Decode(value); err != nil {
+			return files, malformed
+		}
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
+		return files, malformed
+	}
+	return files, nil
 }

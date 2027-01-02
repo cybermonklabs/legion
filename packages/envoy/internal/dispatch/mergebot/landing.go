@@ -663,8 +663,24 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", err
 		}
 	}
-	if left, err := l.landingNumbers(ctx, unit, mainAt, workflows); err != nil || left {
+	if stop, err := l.landingNumbers(ctx, unit, mainAt, seen.snapshot.DefaultBranch, workflows); err != nil || stop {
 		return false, "", err
+	}
+	if _, set := l.b.Migrations[l.s.Repo]; set {
+		readinessGuard := guard
+		guard = func(ctx context.Context) error {
+			if err := readinessGuard(ctx); err != nil {
+				return err
+			}
+			current, err := l.migrationBaseCurrent(ctx, mainAt, seen.snapshot.DefaultBranch)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return errLandingWaits
+			}
+			return nil
+		}
 	}
 	if !leaseLeft(ctx, landUnitBudget) {
 		return false, "", nil

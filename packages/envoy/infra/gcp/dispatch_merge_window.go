@@ -229,10 +229,6 @@ func (m *DispatchMergeBotMigrationArgs) Annotate(a infer.Annotator) {
 	a.Describe(&m.Number, "A Go regular expression whose first match in a migration file's name is its number, such as ^\\d{14}_. It must not match an empty name.")
 }
 
-// refuseDispatchMergeBotMigrations refuses each entry of mergeBotMigrations that Dispatch refuses
-// in DISPATCH_MERGE_BOT_MIGRATIONS: a repository mergeWindowRepos does not name, one named twice
-// without regard to case, and a directory or pattern that dispatchsettings' rules, which the merge
-// window's worker applies too, refuse.
 func refuseDispatchMergeBotMigrations(migrations map[string]DispatchMergeBotMigrationArgs, repos []string) error {
 	named := map[string]bool{}
 	for _, repo := range slices.Sorted(maps.Keys(migrations)) {
@@ -255,9 +251,6 @@ func refuseDispatchMergeBotMigrations(migrations map[string]DispatchMergeBotMigr
 	return nil
 }
 
-// dispatchMergeBotMigrations is DISPATCH_MERGE_BOT_MIGRATIONS: a JSON object of each lowercased
-// repository, in the order of the names, to its {"dir": ..., "number": ...}, with no HTML escape, so a
-// pattern's '<', '>' and '&' stay as written.
 func dispatchMergeBotMigrations(migrations map[string]DispatchMergeBotMigrationArgs) string {
 	type files struct {
 		Dir    string `json:"dir"`
@@ -270,9 +263,8 @@ func dispatchMergeBotMigrations(migrations map[string]DispatchMergeBotMigrationA
 	var value strings.Builder
 	encoder := json.NewEncoder(&value)
 	encoder.SetEscapeHTML(false)
-	// A map of strings to structs of strings always encodes.
 	_ = encoder.Encode(entries)
-	return strings.TrimSuffix(value.String(), "\n")
+	return strings.ReplaceAll(strings.TrimSuffix(value.String(), "\n"), "$", "$$")
 }
 
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {

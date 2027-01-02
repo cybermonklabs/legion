@@ -65,8 +65,9 @@ func CheckNumberedDir(dir string) error {
 
 // CompileNumberPattern is raw as the pattern of a numbered file's number (the number of
 // DISPATCH_MERGE_BOT_MIGRATIONS): a Go regular expression whose first match in a file's base name is
-// that file's number. A pattern that matches an empty name is refused, since every file would then
-// share one number. The text of a refusal follows the value in a message.
+// that file's number, where that match is not empty. A pattern that matches an empty name is
+// refused, since every file would then share one number. The text of a refusal follows the value
+// in a message.
 func CompileNumberPattern(raw string) (*regexp.Regexp, error) {
 	if raw == "" {
 		return nil, errors.New("is empty: want a Go regular expression")
