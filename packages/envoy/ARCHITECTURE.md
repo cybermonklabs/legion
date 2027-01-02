@@ -244,8 +244,9 @@ The six share one module, which pins their dependency versions, and one image; t
   Under the log's own id fan-out writes such a number only once it has seen that the newest message of its places still stands.
   A session that was away for two changes names neither of the two, and the first can have been a real loss, so it hears the longer gap.
   A number of a store counts only under the identity of the store under which it was read.
-  A recovery gives the mailboxes their new identity before the log gets its own, and a log that lost nothing keeps its identity.
-  One of the log counts under the identity just before the present one too, up to the last number that both hold (`forms.CountedIn`): for what a session or its reader has handled, for a CI event that a session asks for by its number, and for the message of a copy that is refused without its text.
+  A recovery gives the mailboxes their new identity before the log gets its own.
+  A log that lost nothing keeps its `envoy_stream_id`, and fan-out gives it a new loss value beside the new mailboxes, so its identity is another one all the same.
+  A number of the log counts under the identity just before the present one too, up to the last number that both hold (`forms.CountedIn`): for what a session or its reader has handled, for a CI event that a session asks for by its number, and for the message of a copy that is refused without its text.
   Fan-out's row names two identities of the log, its own and that of its list, and the number of the list counts under the second alone.
   After a loss in the log fan-out stores the row of a session only once it owes that session something.
   Until then an earlier row that names the list in force is no sign that fan-out has passed it over, and a heartbeat does not call the list read.
@@ -3272,7 +3273,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No program in this build uses them.
   `envoy_fanout` keeps one value of each key, refuses roll-ups and lets a message carry an age of its own, so a row ends by itself while places, owners and behind marks stand.
   Provisioning makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS` by name (`topology.FanoutLogReaders`).
-  The configuration of that stream belongs to the listener, and provisioning changes one part of it: it adds the lanes that `ENVOY_TOPOLOGY_ADD_LANES` names.
+  The configuration of that stream belongs to the listener, and provisioning changes two parts of it.
+  It turns on `deny_delete` and `deny_purge`, so that a message leaves the stream only by the stream's own limits, and it adds the lanes that `ENVOY_TOPOLOGY_ADD_LANES` names.
   Only fan-out's storing login (`natsgrant.Fanout`) sets one of the 24 readers back or pulls from it.
   That grant holds no direct get, since a server that is behind can answer one, and no right on a reply prefix but its own.
 
@@ -4955,7 +4957,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It imports the standard library alone, so a server links no cobra.
   It also holds what a program with commands shares with a server: the parse state and the settings accessor that refuses a read before parsing ends in a `testhooks` build, the logger constructor over the program's own handler, and the build identity.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the push that tells it of mail, the calls of session mail, the reference of a CI event, the read of its text and of stored messages, the role service's send, its hand-over to a listener, its question to one who holds a role, and its chain request and answer) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the push that tells it of mail, the calls of session mail, the reference of a CI event, the read of its text and of stored messages, the form of a message that a session sends itself, the role service's send, its hand-over to a listener, its question to one who holds a role, and its chain request and answer) and imports the standard library alone.
   Fan-out's copy headers and bodies, gap entries and checkpoint values are generated from `packages/contracts`, with shared vectors that both languages read.
   `presence` writes presence records by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
   `internal/kvpublish` takes an acknowledgement only if it names the stream of the write and, for a write at a stated revision, a number above that revision.
@@ -4973,8 +4975,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each listener writes it while it reaches the store, also with no session, except the one beside Dispatch and a host's, which serve no session and would hide a stop of the others.
 
 - `tests/models/way-a` is the model of fan-out, which copies each message of the log into the mailbox of every session that it is for: it holds the order of fan-out's writes, the takeover of a slice, and what each loss leaves behind.
-  `modelreplay/waya` reads a trace of that model's module `wayA` into Go values, and gives each step to the part of the code that is attached for it.
-  The live tests of `internal/catchup/calls` attach the read service's call `list` and its renewals; fan-out is not attached.
+  `modelreplay/waya` reads a trace of that model into Go values, and gives each step to the part of the code that is attached for it.
+  The live tests of `internal/catchup/calls` attach the read service's call `list` and its renewals.
+  The package's own tests attach fan-out: the loop of a slice, its start after a recovery with the pass over old mail, and the writer of copies.
+  Its package comment names the steps of fan-out that no test carries out, and what is not compared.
 
 - `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
   Scripts whose steps the TypeScript player does not know are in `more-runs.json` beside it, and only this player plays them.
@@ -5619,8 +5623,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener that has missed the latest move leaves a consumer with a higher number alone, since that one serves the session now.
   A topic that only such a consumer lacks is no lost one, since the native path brought that topic's mail.
   The listener takes the record's topics over before it plans the first registration of the stay or ends a topic of the session, and once, since the agent follows and leaves topics from then on.
-  A row that had nothing to keep and was deleted since gets none of them again: the known-session record still tells that they were taken over.
-  While that record cannot be read, the listener makes no row in place of one that is gone, and tells the program to try again.
+  The known-session record tells that they were taken over, also where the row or its number of the stay is lost since, and then no topic changes: a topic that the agent has ended would come back, and one that it has followed since would go.
+  A stored row gets its number again, and a row that is gone or does not decode is left so, because an empty one in its place would say that the session follows nothing, and the listener would narrow the consumer's filter to it.
+  The session's own registration is not refused for such a row, since nothing else ends the loss: it stores a row with the topics that it names and with the number of the stay.
+  While the known-session record cannot be read, the listener writes no row that lacks the number, and tells the program to try again.
   A record that does not decode counts as none: the registration replaces it only after this step, so a refusal here would come again each time.
   It ends no topic either while its last answer is that another path serves the session and the record of its move cannot be read: the session can have come back since, and the topic would come back with it.
   Once a consumer of the stay stands, the listener tells the session's project that its deliveries reach it again (`listenerwire.DeliveryReady`), and it tells the session in one letter what may be missing.

@@ -347,7 +347,7 @@ RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-toolwrap ./cmd/legion-toolwrap \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher \
-      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-envoy-agent ./cmd/envoy-agent) \
+      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-envoy ./cmd/envoy ./cmd/envoy-agent) \
     && (cd /src/tools \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry \
         github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier)
@@ -369,6 +369,7 @@ RUN test -n "$LEGION_REVISION" \
     && CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_REVISION}" -o /out/legion-harness ./cmd/legion-harness \
     && CGO_ENABLED=0 go build -o /out/legion-toolwrap ./cmd/legion-toolwrap \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
+    && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/envoy ./cmd/envoy \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/envoy-agent ./cmd/envoy-agent \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
@@ -848,7 +849,7 @@ COPY --from=go-notices /out/go-notices-legion /in/go-notices-legion
 COPY --from=go-notices /out/go-notices-legion-harness /in/go-notices-legion-harness
 COPY --from=go-notices /out/go-notices-legion-toolwrap /in/go-notices-legion-toolwrap
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
-COPY --from=go-notices /out/go-notices-envoy-agent /in/go-notices-envoy-agent
+COPY --from=go-notices /out/go-notices-envoy /in/go-notices-envoy
 COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
 COPY --from=plugin /out/pi-dispatch/dist/THIRD_PARTY_NOTICES /in/pi-dispatch-notices
@@ -903,7 +904,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/legion-harness" /in/go-notices-legion-harness \
       "Go modules compiled into /opt/legion/bin/legion-toolwrap" /in/go-notices-legion-toolwrap \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
-      "Go modules compiled into /opt/legion/bin/envoy-agent" /in/go-notices-envoy-agent \
+      "Go modules compiled into /opt/legion/bin/envoy and /opt/legion/bin/envoy-agent" /in/go-notices-envoy \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
       "Biome 2.5.15, /opt/legion/bin/biome: LICENSE-MIT from @biomejs/biome npm package (Biome is offered under Apache-2.0 or MIT)" /in/biome-LICENSE-MIT \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
@@ -1048,14 +1049,14 @@ RUN set -eu; \
 FROM scratch AS dist-direct
 COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
 COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
-COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/envoy-agent /out/legion-carry /rootfs/opt/legion/bin/
+COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/envoy /out/envoy-agent /out/legion-carry /rootfs/opt/legion/bin/
 COPY --chmod=0755 packages/daemon/docker/dispatch packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj /rootfs/opt/legion/bin/
 COPY packages/pi-legion/preload/not-dumpable.ts /rootfs/opt/legion/preload/
 COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/claude-code/package-lock.json /rootfs/opt/legion/claude-code/
 COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
 COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/legion-testpg
 COPY --from=worker-notice-sources /bun-LICENSE.md /omp-LICENSE /omp-coding-agent-THIRD-PARTY-NOTICES.txt /omp-natives-THIRD-PARTY-NOTICES.txt /rootfs/usr/share/doc/legion-dist/
-COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-envoy-agent /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
+COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-envoy /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
 COPY LICENSE /rootfs/usr/share/doc/legion-dist/LICENSE
 
 FROM dist-runtime AS dist-direct-inventory
@@ -1302,7 +1303,7 @@ COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
 COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
-COPY --from=go /out/envoy-agent /opt/legion/bin/envoy-agent
+COPY --from=go /out/envoy /out/envoy-agent /opt/legion/bin/
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 COPY --from=plugin-deps --chmod=0755 /out/biome /opt/legion/bin/biome
@@ -1453,6 +1454,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
     agent-secrets --help >/dev/null; \
     /opt/legion/bin/envoy-agent -h 2>/dev/null; \
+    envoy --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
 RUN --network=none --mount=type=tmpfs,target=/run/codex-home set -eu; \
