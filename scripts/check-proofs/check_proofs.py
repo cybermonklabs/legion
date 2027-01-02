@@ -49,7 +49,7 @@ class Row:
 
     @property
     def names(self):
-        children = split_subtests(self.subtests)
+        children = split_subtests(self.subtests, self.go)
         if self.go:
             return [self.test, *(f"{self.test}/{item}" for item in children)]
         return [f"{self.test} > {item}" for item in children] or [self.test]
@@ -81,8 +81,8 @@ def split_list(value, separator=","):
     return [piece.strip() for piece in re.split(separator, value) if piece.strip() not in {"", "-"}]
 
 
-def split_subtests(value):
-    return split_list(value, r",(?!_)")
+def split_subtests(value, go):
+    return split_list(value, r",(?!_)" if go else r",(?![_ ])")
 
 
 def check_name(value):
@@ -109,7 +109,7 @@ def read_map(directory, check):
             raise Refusal("UNMAPPED", f"Unknown role or runner in {path.name}")
         if row.runner == "bazel" and (not LABEL.fullmatch(row.target) or not row.test):
             raise Refusal("UNMAPPED", f"Invalid Bazel target or case in {path.name}")
-        if row.role == "control_case" and row.runner == "bazel" and not split_subtests(row.subtests):
+        if row.role == "control_case" and row.runner == "bazel" and not split_subtests(row.subtests, row.go):
             raise Refusal("UNMAPPED", f"In-test control has no subtest in {path.name}")
         if row.role == "control" and (not row.fault_id or not row.patch):
             raise Refusal("CONTROL_NOT_APPLIED", f"Control has no fault id or patch in {path.name}")
@@ -219,7 +219,10 @@ def xml_cases(xml):
             result = ("skip", ())
         else:
             result = ("pass", ())
-        for title in {name, " > ".join([*suites, name]), " ".join([*suites, name])}:
+        titles = {name, " > ".join([*suites, name]), " ".join([*suites, name])}
+        if suites and suites[0] == node.get("file"):
+            titles.add(" > ".join([*suites[1:], name]))
+        for title in titles:
             results[title].append(result)
 
     collect(root, [])
