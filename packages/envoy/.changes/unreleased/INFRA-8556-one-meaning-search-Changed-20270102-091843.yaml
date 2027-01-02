@@ -11,8 +11,9 @@ body: |-
   Pulumi input `meaningVectorArms` still renders `false` as `off`.
   Until the fill of `meaning_vectors` is done, or while no read of its record has answered, a search
   that would run a meaning arm and every search at a past time answer by their words alone, marked
-  `degraded: embedder_unavailable`, and the related-item check answers by keywords with the reason
-  `no_embedder`. The graphs `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and
+  `degraded: embedder_unavailable`. The related-item check answers by keywords, with the reason
+  `no_embedder` until the fill is done and `meaning_failed` while no read of its record has
+  answered. The graphs `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and
   `embeddings_cosine_message_block` stay, because the release before this one walks them.
 time: 2027-01-02T09:18:43Z
 custom:

@@ -950,6 +950,7 @@ The `dispatch` command knows a meaning stage that ran out by the words `search_n
 When the wait for the meaning stage or for the cross-project leg ends, the check reads that channel once more: Go picks at random between an answer and an ended wait that are ready together.
 The wait for the keyword stage has no such second read.
 The check and its cross-project search read issues and asks by meaning through `meaning_vectors` alone, as a search of the present does.
-Until the `meaning_vectors` fill is done, or while no read of the fill's record has answered, the check answers by keywords with the reason `no_embedder`, and runs no cross-project search.
+Until the `meaning_vectors` fill is done, the check answers by keywords with the reason `no_embedder`; while no read of the fill's record has answered, it answers by keywords with the reason `meaning_failed`, since a read that failed is not a server without meaning search.
+In both cases it runs no cross-project search.
 A check that had to leave out part of its meaning half answers by keywords with the reason `meaning_failed`, because its answer has no word for such a part; a cross-project search that had to is dropped as `read_failed`.
 
