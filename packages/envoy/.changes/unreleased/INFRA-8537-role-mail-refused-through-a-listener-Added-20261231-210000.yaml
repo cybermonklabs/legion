@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A listener can refuse a message of a role that one of its sessions holds, for a message that the
+  session can never take: the role service takes `refuse` from it and tells the sender, and
+  `natsgrant.RoleListener` grants the call.
+
+  Once a session has claimed its role at the role service by itself, `catchup`, `refuse` and `release`
+  through its listener answer `superseded`: they come from an older client of the session, which could
+  refuse what the newer one takes, or give up its role.
+time: 2026-12-31T21:00:00Z
+custom:
+  Issue: INFRA-8537
