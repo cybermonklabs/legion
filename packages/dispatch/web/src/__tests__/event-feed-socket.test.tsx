@@ -1375,6 +1375,42 @@ test("a change of a task's GitHub readiness reads the issue's own timeline again
   ).toMatchObject({ "CORE-1": 2, "OTHER-1": 1 });
 });
 
+test("a native run's end and its result read again each open timeline that lists its issue, a stop by a repository correction reads every timeline, and a handoff reads none above it", async () => {
+  const cases: [string, DispatchEvent][] = [
+    ["end", underTimeline("workflow.task.changed", { task: "work" })],
+    ["result", underTimeline("workflow.report.accepted", { receipt: "receipt-1", run: "run-1" })],
+  ];
+  const seen: Record<string, Record<string, number>> = {};
+  for (const [name, event] of cases) seen[name] = await timelineReadsAfter([event]);
+  expect(seen).toEqual(
+    Object.fromEntries(cases.map(([name]) => [name, { "CORE-1": 2, "OTHER-1": 1, "ROOT-1": 2 }]))
+  );
+  expect(
+    await timelineReadsAfter([
+      underTimeline("issue.updated", { ancestors: ["ROOT-1"], changed: ["repo"], key: "CORE-1" }),
+    ])
+  ).toEqual({ "CORE-1": 2, "OTHER-1": 2, "ROOT-1": 2 });
+  expect(
+    await timelineReadsAfter([
+      underTimeline("handoff.recorded", { handoff_id: "handoff-1", phase: "test", version: 1 }),
+    ])
+  ).toEqual({ "CORE-1": 2, "OTHER-1": 1, "ROOT-1": 1 });
+});
+
+test("ten native run changes of an issue in one second read the timeline above it at most three times", async () => {
+  const changes = Array.from({ length: 10 }, (_, index) =>
+    underTimeline(
+      "workflow.task.changed",
+      { task: `work-${index}` },
+      { id: index + 1, seq: index + 1 }
+    )
+  );
+  const reads = await timelineReadsAfter(changes);
+  expect(reads["ROOT-1"]).toBeLessThanOrEqual(3);
+  expect(reads["ROOT-1"]).toBeGreaterThan(1);
+  expect(reads["OTHER-1"]).toBe(1);
+});
+
 test("a steady event trickle on a slow first load gives that load and one more after it settles", async () => {
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: 30_000 }, DispatchQueryClient);

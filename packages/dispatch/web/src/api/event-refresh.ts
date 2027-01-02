@@ -1319,6 +1319,8 @@ function changesListedTimeline(event: DispatchEvent): boolean {
     case "artifact.version":
     case "document.retired":
     case "issue.closed":
+    case "workflow.report.accepted":
+    case "workflow.task.changed":
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
