@@ -3,6 +3,7 @@
 package issuestate_test
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -386,16 +389,21 @@ func changesThatChooseARecovery() map[string]map[string]any {
 	}
 }
 
-func sentByTheDaemon(t *testing.T, rig *testserver.LegionStatusRig, issue, key string, body map[string]any, project string) *httptest.ResponseRecorder {
+func sentByTheDaemon(t *testing.T, rig *testserver.LegionStatusRig, issue, key, project string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
 	answer, token := testserver.LiveDaemonToken(caller.Jkt), "token."+caller.Jkt
-	answer.Projects = []string{project}
+	if answer.Projects = []string{project}; project == ofItsPerson {
+		scoped := apitest.PersonScopedTokenAnswer(caller.Jkt)
+		answer.Person, answer.ProjectScope, answer.Projects = apitest.UnlistedPerson, scoped.ProjectScope, scoped.Projects
+	}
 	rig.Broker.Says(token, answer)
 	request := caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+issue, token, body)
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	return rig.Serve(request)
 }
+
+const ofItsPerson = "each project that its person sees"
 
 // TestEachChangeThatChoosesARecoveryAnswersTheRepeatOfItsLostAnswer: the repeat has the first answer, and the issue
 // stays as the first request left it.
@@ -407,14 +415,22 @@ func TestEachChangeThatChoosesARecoveryAnswersTheRepeatOfItsLostAnswer(t *testin
 			issue, key := rig.Issue(t, []string{"legion"}, "", "todo"), uuid.NewString()
 			body := apitest.WithFields(body, map[string]any{"expected_sequence": readIssueSequence(t, rig.Database, issue)})
 			send := func(what string) (*httptest.ResponseRecorder, map[string]any) {
-				response := apitest.WantStatus(t, what, sentByTheDaemon(t, rig, issue, key, body, apitest.BrokerTestProject), http.StatusOK)
+				response := apitest.WantStatus(t, what, sentByTheDaemon(t, rig, issue, key, apitest.BrokerTestProject, body), http.StatusOK)
 				return response, apitest.DecodeBody[map[string]any](t, response)
 			}
 			_, first := send("the change")
 			left := readIssueSequence(t, rig.Database, issue)
 			apitest.LoseAnswer(t, rig.Database, key)
-			if response, repeat := send("its repeat"); !apitest.Replayed(response) || !reflect.DeepEqual(repeat, first) {
-				t.Errorf("the repeat answered %v, replayed: %t, want the first answer %v", repeat, apitest.Replayed(response), first)
+			response, repeat := send("its repeat")
+			if !apitest.Replayed(response) {
+				t.Errorf("the repeat has the headers %v, want it marked as a replay", response.Header())
+			}
+			delete(first, "write_recipients")
+			delete(repeat, "write_recipients")
+			for _, member := range slices.Sorted(maps.Keys(apitest.WithFields(first, repeat))) {
+				if !reflect.DeepEqual(repeat[member], first[member]) {
+					t.Errorf("the repeat answered %s %v, want the first answer's %v", member, repeat[member], first[member])
+				}
 			}
 			if now := readIssueSequence(t, rig.Database, issue); now != left {
 				t.Errorf("the repeat moved the issue to event %d, want %d, where the first request left it", now, left)
@@ -423,27 +439,52 @@ func TestEachChangeThatChoosesARecoveryAnswersTheRepeatOfItsLostAnswer(t *testin
 	}
 }
 
-// TestARepeatByACallerWhoLostTheProjectIsAnsweredAsAFreshRequest: the daemon's session repeats each change that chooses
-// a Recovery with a token that no longer covers the project. It gets the refusal of the same write under a new key.
-func TestARepeatByACallerWhoLostTheProjectIsAnsweredAsAFreshRequest(t *testing.T) {
+// TestARepeatByACallerWhoLostTheIssueIsAnsweredAsAFreshRequest: the daemon's session repeats each change that chooses a
+// Recovery after it has lost the issue, by a token of another project or because its person sees the project no more.
+// Whether the server still keeps the first answer or only the point that a Recovery answers from, the session gets the
+// refusal of the same write under a new key, and no word of the issue.
+func TestARepeatByACallerWhoLostTheIssueIsAnsweredAsAFreshRequest(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ChildStatusRig(t)
+	testserver.SeedMember(t, rig.Database, core.Deps{}, apitest.UnlistedPerson, "full", "")
+	sees := func(t *testing.T, visibility string) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, "the project is "+visibility, `update projects set visibility = $1 where key = $2`, visibility, apitest.BrokerTestProject)
+	}
 	for name, body := range changesThatChooseARecovery() {
-		t.Run(name, func(t *testing.T) {
-			issue, key := rig.Issue(t, []string{"legion"}, "", "todo"), uuid.NewString()
-			body := apitest.WithFields(body, map[string]any{"expected_sequence": readIssueSequence(t, rig.Database, issue)})
-			send := func(key, project string) *httptest.ResponseRecorder {
-				return sentByTheDaemon(t, rig, issue, key, body, project)
+		for _, loses := range []struct{ how, before, after string }{
+			{"by its token", apitest.BrokerTestProject, apitest.LegionOtherProject},
+			{"by its person", ofItsPerson, ofItsPerson},
+		} {
+			for _, answer := range []string{"kept", "lost"} {
+				t.Run(name+", "+loses.how+", its answer "+answer, func(t *testing.T) {
+					sees(t, "public")
+					issue, key := rig.Issue(t, []string{"legion"}, "", "todo"), uuid.NewString()
+					body := apitest.WithFields(body, map[string]any{"expected_sequence": readIssueSequence(t, rig.Database, issue)})
+					send := func(key, project string) *httptest.ResponseRecorder {
+						return sentByTheDaemon(t, rig, issue, key, project, body)
+					}
+					first := apitest.DecodeBody[struct {
+						Title string
+						Issue struct{ Title string }
+					}](t, apitest.WantStatus(t, "the change", send(key, loses.before), http.StatusOK))
+					if again := apitest.WantStatus(t, "its repeat", send(key, loses.before), http.StatusOK); !apitest.Replayed(again) {
+						t.Fatalf("premise: a second token of the session is answered %s, want the first answer replayed", again.Body)
+					}
+					if answer == "lost" {
+						apitest.LoseAnswer(t, rig.Database, key)
+					}
+					sees(t, "private")
+					fresh, repeat := send(uuid.NewString(), loses.after), send(key, loses.after)
+					if fresh.Code < http.StatusBadRequest || repeat.Code != fresh.Code || repeat.Body.String() != fresh.Body.String() {
+						t.Errorf("the repeat answered %d %s, want the refusal of a fresh request, %d %s", repeat.Code, repeat.Body, fresh.Code, fresh.Body)
+					}
+					if title := cmp.Or(first.Title, first.Issue.Title); title == "" || strings.Contains(repeat.Body.String(), title) {
+						t.Errorf("the repeat answered %s, want no word of the issue %q", repeat.Body, title)
+					}
+				})
 			}
-			apitest.WantStatus(t, "the change", send(key, apitest.BrokerTestProject), http.StatusOK)
-			if again := apitest.WantStatus(t, "its repeat", send(key, apitest.BrokerTestProject), http.StatusOK); !apitest.Replayed(again) {
-				t.Fatalf("premise: a second token of the session gets no kept answer, but %s", again.Body)
-			}
-			fresh, repeat := send(uuid.NewString(), apitest.LegionOtherProject), send(key, apitest.LegionOtherProject)
-			if fresh.Code < http.StatusBadRequest || repeat.Code != fresh.Code || repeat.Body.String() != fresh.Body.String() {
-				t.Errorf("the repeat answered %d %s, want the refusal of a fresh request, %d %s", repeat.Code, repeat.Body, fresh.Code, fresh.Body)
-			}
-		})
+		}
 	}
 }
 
