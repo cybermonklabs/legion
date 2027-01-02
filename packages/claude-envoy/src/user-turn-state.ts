@@ -4,6 +4,7 @@ import { lazySchema } from "@legion/contracts/lazy-schema"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn"
+import { PROMISED_SUFFIX } from "@legion/pi-shared/write-receipts"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { readKeptFile, readKeptRows } from "./kept-file"
@@ -19,13 +20,22 @@ import { QUEUED_SUFFIX, TAKEN_SUFFIX } from "./taken-messages"
 
 const TURNS_DIRECTORY = "turns"
 const TURNS_FILE_SUFFIX = ".json"
-const SESSION_ENTRY_SUFFIXES = [TURNS_FILE_SUFFIX, TAKEN_SUFFIX, QUEUED_SUFFIX] as const
+const SESSION_ENTRY_SUFFIXES = [
+  TURNS_FILE_SUFFIX,
+  TAKEN_SUFFIX,
+  QUEUED_SUFFIX,
+  PROMISED_SUFFIX,
+] as const
 
 const HANDLED_ATTEMPTS_MAX = 1_000
 
 const DELIVERED_ROWS_MAX = 1_000
 
-const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
+const DeliveredRowSchema = z.object({
+  row: z.string(),
+  message_id: z.string(),
+  tagged: z.literal(true).optional(),
+})
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema>
 
@@ -129,7 +139,8 @@ export interface UserTurnState {
   endWait(messageId: string): Promise<void>
   messageOf(row: string): string | undefined
   rowsOf(messageId: string): string[]
-  delivered(row: string, messageId: string): Promise<void>
+  taggedRowsOf(messageId: string): string[]
+  delivered(row: string, messageId: string, tagged?: boolean): Promise<void>
   refusalsSettled(): Promise<void>
   idle(): Promise<void>
 }
@@ -138,7 +149,9 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   const handled = new Set(restored.handled)
   const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
   const refusing = new Map<string, Promise<boolean>>()
-  const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
+  const rows = new Map(restored.rows.map(({ row, ...of }) => [row, of]))
+  const rowsWhere = (test: (of: Omit<DeliveredRow, "row">) => boolean): string[] =>
+    [...rows].flatMap(([row, of]) => (test(of) ? [row] : []))
   const waiting = new Map(
     (restored.waiting ?? []).map(({ attempt, message_id: messageId, body, mode }) => [
       attempt,
@@ -152,7 +165,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       commands: [...commands],
-      rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
+      rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, of]) => ({ row, ...of })),
       ...(waiting.size > 0 && {
         waiting: [...waiting].map(([attempt, { messageId, body, mode }]) => ({
           attempt,
@@ -232,11 +245,15 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       return write()
     },
     endWait: (messageId) => (dropWaiting(messageId) ? write() : Promise.resolve()),
-    messageOf: (row) => rows.get(row),
-    rowsOf: (messageId) => [...rows].flatMap(([row, id]) => (id === messageId ? [row] : [])),
-    delivered(row, messageId) {
-      if (rows.get(row) === messageId) return lastWrite
-      rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
+    messageOf: (row) => rows.get(row)?.message_id,
+    rowsOf: (messageId) => rowsWhere((of) => of.message_id === messageId),
+    taggedRowsOf: (messageId) =>
+      rowsWhere((of) => of.message_id === messageId && of.tagged === true),
+    delivered(row, messageId, tagged = false) {
+      const known = rows.get(row)
+      if (known?.message_id === messageId && (known.tagged === true || !tagged)) return lastWrite
+      const of = { message_id: messageId, ...(tagged && { tagged: true as const }) }
+      rememberBoundedEntry(rows, row, of, DELIVERED_ROWS_MAX)
       return write()
     },
     async refusalsSettled() {

@@ -1,4 +1,8 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
+import {
+  type CommentDelivery,
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
+} from "@legion/contracts";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
@@ -111,6 +115,7 @@ const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema"
 export interface ShownAttempt {
   readonly body: string;
   readonly delivery: z.infer<typeof ShownDeliverySchema>;
+  readonly receipt: CommentDelivery["write_receipt"];
   readonly isRetried: boolean;
   readonly accepted: readonly number[];
 }
@@ -140,6 +145,7 @@ export async function readAttempt(
     return {
       body: stored.body,
       delivery: ShownDeliverySchema.parse(delivery),
+      receipt: "write_receipt" in delivery ? delivery.write_receipt : undefined,
       isRetried: sent.some(({ attempt }) => attempt > post.attempt),
       accepted: own.flatMap((each) =>
         ShownDeliverySchema.parse(each).accepted_at == null ? [] : [each.attempt]
@@ -277,6 +283,12 @@ export async function acceptUnlessStopped(
   if (stopped !== undefined) return { stopped };
   if (shown?.delivery.accepted_at != null && (await options.resumesTake?.()) === true) {
     const mode = delivery.mode === "aside" ? "aside" : "steer";
+    if (delivery.resource === "comment" && shown.receipt === "pending")
+      options.writeReceipts?.promise({
+        sessionId: options.actorId,
+        commentId: delivery.id,
+        attempt: delivery.attempt,
+      });
     return { delivery, turn: { body: shown.body, messageId: delivery.id, mode } };
   }
   options.warn(refused);

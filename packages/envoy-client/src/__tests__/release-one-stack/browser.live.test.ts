@@ -81,6 +81,7 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
   const {
     answerOfAttempt,
     expectTaken,
+    expectWritten,
     attemptsOf,
     directPost,
     directPosts,
@@ -223,7 +224,7 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
         ),
         "a turn of S that holds the body the take returned"
       ).toBe(true);
-      expect(wrote(mark, `/api/v2/comments/${post}/deliveries/1/state`, "PUT")).toHaveLength(1);
+      await expectWritten(mark, post);
       expect(wrote(mark, `/api/v1/comments/${post}/direct-replies`)).toHaveLength(1);
       expectNoMessageRoute(mark, "the browser's Send");
     },

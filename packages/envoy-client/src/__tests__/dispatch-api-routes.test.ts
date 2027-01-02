@@ -11,6 +11,8 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
   acceptCommentDelivery:
     "the plugins' take of a person's direct post as their user's turn (pi-shared's accept-user-turn.ts)",
+  recordCommentWritten:
+    "the plugins' receipt that a person's direct post is saved in their conversation (pi-shared's write-receipts.ts)",
   reportUnsubscribeRequest:
     "the plugins' report that a session follows a topic no longer (src/host/removals.ts)",
   reportHeldMessages:

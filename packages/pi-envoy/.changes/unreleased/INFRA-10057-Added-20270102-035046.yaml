@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  A session that has a session file, and an Oh My Pi that types a person's input and confirms its
+  saves (`flushSyncThenConfirm()`), now asks Dispatch for a write receipt when it takes a direct post
+  that is not shaped like a command. Where the take answers `write_receipt: pending`, the session
+  keeps the promise in its file and sends `written` once its file holds the post's tagged row: the
+  row must be in the list before the save and still there after it, in the same session. A process
+  that opens the file again sends a kept receipt whose row the file holds. Only Dispatch ends a
+  promise, by taking the receipt or refusing it for good; any other failure is sent again after 1 s,
+  doubling to 30 s. A direct message, a post shaped like a command, and a take that a Dispatch
+  without receipts answers get no receipt. The ledger, its two stores and the check that reads the
+  rows again from a host's own records are in `@legion/pi-shared/write-receipts`, for every host.
+time: 2027-01-02T03:50:46Z
+custom:
+  Issue: INFRA-10057

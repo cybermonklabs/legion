@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Claude Code and Codex now ask Dispatch for a write receipt when they take a direct post that is
+  not shaped like a command (`/…` or `!…`, whatever the environment). Where the take answers
+  `write_receipt: pending`, the plugin keeps the promise in a file beside the session's state and
+  sends `written` once the session's own file holds the post's row: the host records find the row,
+  sync the file and read the same row again, and a session without records reads, in the
+  transcript's conversation, a row that the mod tagged with the post; the tag is saved with the row.
+  A row matched only by its text never counts. A process that serves the session again sends a kept
+  receipt whose row the file holds, and a stopping process tries for at most 5 s. Only Dispatch ends
+  a promise. A direct message, a post shaped like a command, a post that Claude Code takes in a
+  pane, and a take that a Dispatch without receipts answers get no receipt.
+time: 2027-01-02T04:14:09Z
+custom:
+  Issue: INFRA-10057
