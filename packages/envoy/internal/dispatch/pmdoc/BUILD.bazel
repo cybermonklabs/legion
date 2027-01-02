@@ -939,6 +939,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
         "//packages/envoy/internal/dispatch/text:__pkg__",
+        "//packages/envoy/internal/dispatch/textparts:__pkg__",
     ],
 )
 
