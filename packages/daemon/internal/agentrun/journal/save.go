@@ -39,6 +39,7 @@ type state struct {
 	Ends         []End             `json:"ends,omitempty"`
 	Given        []string          `json:"given,omitempty"`
 	Retry        Retry             `json:"retry,omitzero"`
+	Tried        string            `json:"tried,omitempty"`
 	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
 	Held         []Held            `json:"held,omitempty"`
@@ -204,6 +205,15 @@ func (s *state) goesInto(conversation Conversation) {
 	s.Conversation = conversation
 }
 
+// triesOf gives Retry when it counts the failed turns of that conversation. A journal of an earlier release does not say
+// whose they are.
+func (s *state) triesOf(conversation string) Retry {
+	if s.Tried != "" && s.Tried != conversation {
+		return Retry{}
+	}
+	return s.Retry
+}
+
 func (s *state) rests(kind Kind) bool { return kind == KindProgram && s.Halted }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {
@@ -231,7 +241,9 @@ func (s *state) owe(kind Kind, end End, calls []Call) {
 		if s.rests(kind) {
 			return
 		}
+		s.Retry = s.triesOf(end.Conversation)
 		s.Retry.Failures++
+		s.Tried = end.Conversation
 		if first || !end.NextTry.IsZero() {
 			s.Retry.Due = end.NextTry
 		}

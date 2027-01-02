@@ -1349,11 +1349,12 @@ func (j *Journal) Message(id string) Message {
 	return message
 }
 
-// Retry gives the failed tries in a row and the next one, or false when there are none.
+// Retry gives the failed tries in a row of the present conversation and the next one, or false when there are none.
 func (j *Journal) Retry() (Retry, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.state.Retry, j.state.Retry.Failures > 0
+	retry := j.state.triesOf(j.state.Conversation.ID)
+	return retry, retry.Failures > 0
 }
 
 func copied(ends []End) []End {

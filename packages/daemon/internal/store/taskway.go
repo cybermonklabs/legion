@@ -117,6 +117,21 @@ func recordTurnModel(ctx context.Context, tx pgx.Tx, worker claim.Token, launch 
 		Launch: launch.Launch, Execution: report.LaunchExecution{BindingID: launch.BindingID, TeamRun: team, ExecutionModel: &model}})
 }
 
+// FailedRunOf names the run of failed turns that this failed turn of the agent belongs to, by its session and the number of
+// the last turn there that ended the run before: one that completed after it asked the model, or that a person stopped.
+// Each turn of one run gives the same name. It is an error when the end of the turn is not saved.
+func FailedRunOf(ctx context.Context, tx pgx.Tx, token claim.Token, turn string) (string, error) {
+	var session string
+	var since int64
+	if err := tx.QueryRow(ctx, `select own.session, coalesce((select max(before.number) from taskway_turn_ends before
+			where before.session = own.session and before.number < own.number and (before.record->>'reason' = 'stopped'
+				or before.record->>'reason' = 'completed' and before.record->'unasked' is distinct from 'true'::jsonb)), 0)
+		from taskway_turn_ends own where own.claim_token = $1 and own.turn = $2`, string(token), turn).Scan(&session, &since); err != nil {
+		return "", fmt.Errorf("read the run of failed turns of turn %s of %s: %w", turn, token, err)
+	}
+	return fmt.Sprintf("%s/%d", session, since), nil
+}
+
 // TurnStartedAfterRequest says whether a turn of the session has started since the turn in which the agent saved the report
 // or wait with this key. running is the turn that runs now, or empty. A compaction is no such turn, and neither is one that
 // asked the model nothing, such as a command that Claude Code answers itself: the agent heard nothing of it. A caller leaves
