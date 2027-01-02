@@ -81,6 +81,7 @@ type meaningArmRows struct {
 	exact         []meaningRow
 	exactProjects []string
 	answer        string
+	read          []meaningRead
 }
 
 type meaningConnState struct {
@@ -147,6 +148,8 @@ type meaningQueue struct {
 	filteredPasses          []*meaningFilteredPassState
 	worstKept               meaningKeptEnd
 	filteredPlace           bool
+	without                 map[*meaningVectorArmKind][]string
+	redo                    map[*meaningVectorArmKind]bool
 }
 
 func meaningQueueArms(parameters SearchParameters, armsRun bool) []*meaningVectorArmKind {

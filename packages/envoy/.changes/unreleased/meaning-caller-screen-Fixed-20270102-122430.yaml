@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A search by meaning on the request pool reads each hit that its meaning arms find through the row
+  policies of the hit's own table before the page ranks it. When a hit is hidden from the caller, the
+  arm finds its next hits again without the hidden ones, so a hidden row takes no place of a hit that
+  the caller sees, and it changes no rank, total or "more hits". The search trace counts these rounds.
+time: 2027-01-02T12:24:30Z
+custom:
+  Issue: INFRA-8556

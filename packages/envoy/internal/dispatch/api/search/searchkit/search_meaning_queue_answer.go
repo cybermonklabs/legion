@@ -48,6 +48,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			return nil
 		}
 		rows.walks[item.project] = read
+		rows.noteRead(item, read, len(read) >= q.walkDepth(item.arm))
 		if item.filtered != nil && q.markFiltered(item, read) {
 			q.causes = append(q.causes, SearchCauseFilterBudget)
 			rows.marked = append(rows.marked, item.project)
@@ -60,17 +61,21 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			delete(rows.walks, item.project)
 			rows.exact = append(rows.exact, read...)
 			rows.exactProjects = append(rows.exactProjects, item.project)
+			rows.noteRead(item, read, len(read) >= searchWindowCandidates)
 		}
 	case meaningExactItem:
 		rows.exact = append(rows.exact, read...)
 		rows.exactProjects = append(rows.exactProjects, item.reads()...)
+		rows.noteRead(item, read, len(read) >= searchWindowCandidates)
 	case meaningCodeItem:
 		rows.walks[item.project] = read
+		rows.noteRead(item, read, len(read) >= q.walkDepth(item.arm))
 	case meaningKeptItem:
 		outcome := meaningKeptOutcome(answer)
 		if outcome == core.MeaningFilteredComplete {
 			rows.exact = append(rows.exact, read...)
 			rows.exactProjects = append(rows.exactProjects, item.project)
+			rows.noteRead(item, read, len(read) >= searchWindowCandidates)
 		}
 		q.endKept(item, outcome, answer.elapsed)
 	}
@@ -85,6 +90,9 @@ func (q *meaningQueue) merge() {
 	q.merged = true
 	q.mergedAt = q.clock.Now()
 	for _, arm := range q.arms {
+		if q.redo != nil && !q.redo[arm] {
+			continue
+		}
 		rows := q.rows[arm]
 		if rows == nil {
 			continue

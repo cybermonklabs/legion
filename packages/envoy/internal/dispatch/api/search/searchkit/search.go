@@ -579,6 +579,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			joined := boundClock.Now()
 			err := queue.join(ctx, tx, vector)
 			queue.recordRounds(SearchTraceOf(ctx), joined, outcome(err))
+			if err == nil {
+				err = queue.screenForCaller(ctx, tx)
+			}
 			if err != nil {
 				return searchPage{}, SearchEndedAt(err, bound)
 			}

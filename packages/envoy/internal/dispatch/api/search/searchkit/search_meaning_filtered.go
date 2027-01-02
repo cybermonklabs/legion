@@ -274,25 +274,31 @@ type meaningFilteredFormKey struct {
 	window   searchWindow
 	projects searchProjectScope
 	filters  meaningFilters
+	without  bool
 }
 
 var meaningFilteredForms sync.Map
 
 func meaningFilteredSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window searchWindow, projects searchProjectScope, filters meaningFilters) meaningItemStatement {
-	if kind == meaningCodeItem {
-		filters = 0
+	return meaningFilteredSQLOf(meaningFilteredFormKey{arm: arm, kind: kind, window: window, projects: projects, filters: filters})
+}
+
+func meaningFilteredSQLOf(key meaningFilteredFormKey) meaningItemStatement {
+	if key.kind == meaningCodeItem {
+		key.filters = 0
 	}
-	key := meaningFilteredFormKey{arm: arm, kind: kind, window: window, projects: projects, filters: filters}
+	key.without = key.without && key.kind != meaningPassItem
 	if built, ok := meaningFilteredForms.Load(key); ok {
 		return built.(meaningItemStatement)
 	}
-	a := meaningItemArmOf(arm, window, projects)
+	a := meaningItemArmOf(key.arm, key.window, key.projects)
+	a.without = key.without
 	statement := a.codeStatement()
-	switch kind {
+	switch key.kind {
 	case meaningPassItem:
-		statement = a.passStatement(filters)
+		statement = a.passStatement(key.filters)
 	case meaningKeptItem:
-		statement = a.keptStatement(filters)
+		statement = a.keptStatement(key.filters)
 	}
 	built, _ := meaningFilteredForms.LoadOrStore(key, statement)
 	return built.(meaningItemStatement)
@@ -411,16 +417,17 @@ func (a meaningItemArm) codeStatement() meaningItemStatement {
 	first := a.seen + 4
 	param := func(offset int) string { return searchParam(first + offset) }
 	order := k.walkOrder(param(1))
+	left, own := a.leftOut(first, 4)
 	body := k.name + `_code as materialized (
   select v.id as meaning_id, v.owner_id as meaning_owner, (` + order + `)::float8 as meaning_distance
     from meaning_vectors v
-   where v.project_key = ` + param(0) + ` and v.kind = '` + k.kind + `' and v.id = any(` + param(2) + `::text[])
+   where v.project_key = ` + param(0) + ` and v.kind = '` + k.kind + `' and v.id = any(` + param(2) + `::text[])` + left + `
    order by (` + order + `) + 0, v.id
    limit ` + param(3) + `
 ),
 `
 	answer := "select true, " + meaningItemRows(k.name+"_code")
 	text := "/* meaning " + meaningItemMarker[meaningCodeItem] + " " + k.graph.Key + " */" + a.opener + body
-	unread := searchParamsUnread(text+answer, first+3)
-	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}
+	unread := searchParamsUnread(text+answer, first+own-1)
+	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread, without: a.without}
 }

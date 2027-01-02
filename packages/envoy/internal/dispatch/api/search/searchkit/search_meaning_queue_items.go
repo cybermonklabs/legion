@@ -212,16 +212,21 @@ const meaningWalkSearchTop = 1000
 const meaningWalkSearchRestored = "400"
 
 func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
+	q.mu.Lock()
+	without := len(q.without[item.arm]) > 0
+	q.mu.Unlock()
 	if item.kind == meaningPassItem || item.kind == meaningCodeItem || item.kind == meaningKeptItem {
-		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
+		return meaningFilteredSQLOf(meaningFilteredFormKey{arm: item.arm, kind: item.kind, window: q.window, projects: q.form,
+			filters: meaningFiltersOf(q.parameters), without: without})
 	}
-	return meaningItemSQL(item.arm, item.kind, q.window, q.form)
+	return meaningItemSQLOf(meaningItemFormKey{arm: item.arm, kind: item.kind, window: q.window, projects: q.form, without: without})
 }
 
 func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meaningItem) []any {
 	q.mu.Lock()
 	arguments := slices.Clone(q.arguments)
 	vector := q.vector
+	without := slices.Clone(q.without[item.arm])
 	q.mu.Unlock()
 	switch item.kind {
 	case meaningWalkItem:
@@ -240,6 +245,9 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 			slices.Sorted(maps.Keys(item.filtered.counted)), q.walkDepth(item.arm))
 	case meaningKeptItem:
 		arguments = append(arguments, item.project, MeaningWalkBreakEvenVectors(q.walkDepth(item.arm), item.copies))
+	}
+	if statement.without {
+		arguments = append(arguments, without)
 	}
 	for _, unread := range statement.unread {
 		if unread <= len(arguments) {
