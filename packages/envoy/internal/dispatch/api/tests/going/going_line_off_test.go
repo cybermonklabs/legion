@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -68,5 +69,25 @@ func TestWithTheDecisionModelOffTheCardAnswersNothingAndCallsNoModel(t *testing.
 	}
 	if len(frames) != 1 || frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
 		t.Errorf("the record holds %v, want the one no-model-configured frame", frames)
+	}
+}
+
+// TestWithTheDecisionModelOffTheCapabilitySaysTheCardIsNotAnswered: with the answer model set and
+// the decision model off, the card ends each run with no model called, so the capability routes say
+// that no model answers it, and the page offers no card. TestTheCapabilityRouteNamesTheGroupsModel
+// holds the same routes with both models set.
+func TestWithTheDecisionModelOffTheCapabilitySaysTheCardIsNotAnswered(t *testing.T) {
+	t.Parallel()
+	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: &countedAnswerer{}, AnswerModel: "claude-opus-5-5", PlanningOff: true})
+	if api.ServerDepsForTest(testserver.DirectServer(deps)).Decider != nil {
+		t.Fatal("this test needs a server with no decision model")
+	}
+	for path, want := range map[string]string{
+		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":"claude-opus-5-5"},"can_change":false,"can_answer":false}`,
+		"/api/v2/settings/text-model": `{"model_configured":false}`,
+	} {
+		if response := apitest.SessionRequest(t, handler, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Errorf("%s with the decision model off: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
+		}
 	}
 }
