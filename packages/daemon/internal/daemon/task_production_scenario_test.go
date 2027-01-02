@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -74,7 +75,7 @@ Build on the delivered change.
 	requireTaskNotStarted(r, held, "follow")
 	review.submit(t, client, report.Facts{Summary: "The change passes review.", Verdict: "pass", Commit: head, Body: "{}"})
 	review.worker.endTurn()
-	merger := takeAttestationTask(r, client, "deliver", claim.RoleMerger, head, number)
+	merger := s.takeMerger("deliver", head, number)
 	if attempt := attestationAttempt(t, readTypedPlan(t, client, plain), merger.start.Run); attempt.Definition.MergeOf != "work" {
 		t.Fatalf("the started merge task names %q, want the delivery of work: %+v", attempt.Definition.MergeOf, attempt.Definition)
 	}
@@ -118,7 +119,7 @@ Merge the reviewed change.
 	review = takeAttestationTask(r, client, "review", claim.RoleReviewer, head, number)
 	review.submit(t, client, report.Facts{Summary: "The change passes review.", Verdict: "pass", Commit: head, Body: "{}"})
 	review.worker.endTurn()
-	merger = takeAttestationTask(r, client, "deliver", claim.RoleMerger, head, number)
+	merger = s.takeMerger("deliver", head, number)
 	s.deliver(merger, number, head, branch, work.start.Run)
 	s.verifiedOnce(legacy)
 	s.noAddedTester(legacy, plan, 0)
@@ -182,6 +183,73 @@ func newProductionStory(t *testing.T, issues int) *productionStory {
 	r.boot()
 	r.registerArchitects()
 	return &productionStory{r: r, client: client, provider: provider}
+}
+
+func (s *productionStory) takeMerger(id, head string, pull int) attestationTask {
+	r := s.r
+	t := r.t
+	t.Helper()
+	var task attestationTask
+	var received shimwire.Prompt
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native "+id+" prompt", func() bool {
+		r.attach()
+		for _, c := range r.claims {
+			if c.issue != r.key || c.role != claim.RoleMerger {
+				continue
+			}
+			select {
+			case p := <-c.prompts:
+				text, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
+				if !ok || !strings.HasPrefix(text, "Work on task ") {
+					if before, begun := c.begunAt(p); begun {
+						c.awaitTurn(p, before)
+					} else {
+						c.startTurn(p)
+					}
+					c.endTurn()
+					continue
+				}
+				var identity reportTaskIdentity
+				if err := json.NewDecoder(strings.NewReader(body)).Decode(&identity); err != nil || identity.Run == "" ||
+					identity.Launch == 0 || identity.BindingID != p.DeliveryID {
+					t.Fatalf("the %s prompt lacks its launch identity: %+v (%v)", id, p, err)
+				}
+				view := readTypedPlan(t, s.client, r.key)
+				attempt := attestationAttempt(t, view, identity.Run)
+				if attempt.Definition.ID != id {
+					c.prompts <- p
+					continue
+				}
+				slot := typedPlanSlot(t, view, id)
+				if !attempt.Current || slot.Attempt != identity.Run || attempt.Definition.Role != string(claim.RoleMerger) {
+					t.Fatalf("the %s prompt names a different selected attempt: %+v, slot %+v", id, attempt, slot)
+				}
+				for _, launch := range attempt.Launches {
+					if launch.Number == identity.Launch && launch.Placement != nil && !launch.Retired && launch.Session == c.session &&
+						strings.EqualFold(launch.Placement.Repository, liveRepo) && launch.Placement.Revision == head && launch.Placement.PullRequest == pull {
+						task.placement = *launch.Placement
+					}
+				}
+				if task.placement.Repository == "" {
+					t.Fatalf("the %s prompt has no confirmed launch for %s#%d at %s: %+v", id, liveRepo, pull, head, attempt)
+				}
+				saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, identity.Run)
+				if err != nil || !found || saved.Launch != identity.Launch || saved.Claim != c.token || saved.Session != c.session {
+					t.Fatalf("the %s prompt lacks its saved process: %+v (%v)", id, saved, err)
+				}
+				task.worker, task.start, task.saved, task.message, received = c, identity, saved, p.Message, p
+				return true
+			default:
+			}
+		}
+		return false
+	})
+	if before, begun := task.worker.begunAt(received); begun {
+		task.worker.awaitTurn(received, before)
+	} else {
+		task.worker.startTurn(received)
+	}
+	return task
 }
 
 func (s *productionStory) pull(branch, head, base string) int {
