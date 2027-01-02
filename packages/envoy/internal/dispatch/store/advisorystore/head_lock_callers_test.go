@@ -35,9 +35,14 @@ type headLockTake struct {
 
 var headLockNames = map[string]bool{"PullRequestHeadLockKey": true, "PullRequestHeadAdvisoryKey": true, "PullRequestHeadLockOf": true}
 
-var headLockCallForms = map[string]map[string]headLockForm{
-	"PullRequestHeadLockOf":      {"LockAdvisory": headLockWait, "LockAdvisoryShared": headLockSharedWait},
-	"PullRequestHeadAdvisoryKey": {"LockAdvisories": headLockWait, "LockAdvisoriesAndRead": headLockWait, "LockAdvisoriesShared": headLockSharedWait},
+var headLockCallModes = map[string]map[string]Mode{
+	"PullRequestHeadLockOf":      {"LockAdvisory": Exclusive, "LockAdvisoryShared": Shared},
+	"PullRequestHeadAdvisoryKey": {"LockAdvisories": Exclusive, "LockAdvisoriesAndRead": Exclusive, "LockAdvisoriesShared": Shared},
+}
+
+var headLockTurnForms = map[Mode][]headLockForm{
+	Exclusive: {headLockWait, headLockTry},
+	Shared:    {headLockSharedWait, headLockSharedTry},
 }
 
 var headLockSQLForms = map[string]headLockForm{
@@ -53,12 +58,10 @@ func rowStates(row *Row, form headLockForm) bool {
 		return row.Modes&Exclusive != 0
 	case headLockSharedWait:
 		return row.Modes&Shared != 0
-	case headLockTry:
-		return row.Modes&Tried != 0
-	case headLockSharedTry:
-		return row.Modes&Shared != 0 && keyRules[row].triesShared
 	}
-	return false
+	return slices.ContainsFunc(row.Statements, func(statement Statement) bool {
+		return statement.Mode == Tried && statement.triesShared() == (form == headLockSharedTry)
+	})
 }
 
 func envoySources(t *testing.T) map[string][]byte {
@@ -91,8 +94,9 @@ func envoySources(t *testing.T) map[string][]byte {
 const headLockKeyText = "pull-request-link-read:"
 
 var headLockKeyHomes = map[string]bool{
-	"packages/envoy/internal/dispatch/store/lock_sql.go":           true,
-	"packages/envoy/internal/dispatch/store/advisorystore/rows.go": true,
+	"packages/envoy/internal/dispatch/store/lock_sql.go":                 true,
+	"packages/envoy/internal/dispatch/store/advisorystore/families.go":   true,
+	"packages/envoy/internal/dispatch/store/advisorystore/statements.go": true,
 }
 
 type headLockScan struct {
@@ -135,11 +139,11 @@ func scanHeadLock(files map[string][]byte) (headLockScan, error) {
 				return
 			}
 			at := name + ":" + strconv.Itoa(set.Position(use.Pos()).Line)
-			form, read := headLockFormOf(use, named, parents, directory)
-			switch {
-			case !read:
+			forms, read := headLockFormsOf(use, named, parents, directory)
+			if !read {
 				scan.faults = append(scan.faults, fmt.Sprintf("%s uses %s in a form that the check cannot read as a take", at, named))
-			case form != "":
+			}
+			for _, form := range forms {
 				scan.takes = append(scan.takes, headLockTake{at, form})
 			}
 		})
@@ -174,34 +178,34 @@ func headLockUse(node ast.Node, parents []ast.Node) (ast.Node, string) {
 	return nil, ""
 }
 
-func headLockFormOf(use ast.Node, named string, parents []ast.Node, directory string) (headLockForm, bool) {
+func headLockFormsOf(use ast.Node, named string, parents []ast.Node, directory string) ([]headLockForm, bool) {
 	if strings.HasSuffix(directory, "internal/dispatch/store") {
 		for _, parent := range parents {
 			if decl, ok := parent.(*ast.FuncDecl); ok && decl.Name.Name == "PullRequestHeadLockOf" {
-				return "", true
+				return nil, true
 			}
 		}
 	}
 	parent := parents[len(parents)-1]
 	if call, ok := parent.(*ast.CallExpr); ok && call.Fun == use && named == "PullRequestHeadLockOf" && len(parents) > 1 {
 		if outer, ok := parents[len(parents)-2].(*ast.CallExpr); ok && slices.Contains(outer.Args, ast.Expr(call)) {
-			form, read := headLockCallForms[named][calledName(outer)]
-			return form, read
+			mode, read := headLockCallModes[named][calledName(outer)]
+			return headLockTurnForms[mode], read
 		}
-		return "", false
+		return nil, false
 	}
 	if call, ok := parent.(*ast.CallExpr); ok && named == "PullRequestHeadAdvisoryKey" && slices.Contains(call.Args, use.(ast.Expr)) {
-		form, read := headLockCallForms[named][calledName(call)]
-		return form, read
+		mode, read := headLockCallModes[named][calledName(call)]
+		return headLockTurnForms[mode], read
 	}
 	if sum, ok := parent.(*ast.BinaryExpr); ok && named == "PullRequestHeadLockKey" && sum.Op == token.ADD && sum.Y == use {
 		if before := lastText(sum.X); before != "" {
 			if match := sqlTakeBefore.FindStringSubmatch(strings.TrimRight(before, " \t\n")); match != nil {
-				return headLockSQLForms[match[1]], true
+				return []headLockForm{headLockSQLForms[match[1]]}, true
 			}
 		}
 	}
-	return "", false
+	return nil, false
 }
 
 func calledName(call *ast.CallExpr) string {
@@ -231,9 +235,11 @@ func lastText(expression ast.Expr) string {
 // TestEachTakeOfThePullRequestHeadLockIsAModeOfItsRow reads every Go file of the server and finds
 // each take of the pull request head lock (store.PullRequestHeadLockKey, PullRequestHeadAdvisoryKey
 // and PullRequestHeadLockOf), which is the key of the pull-request-link-read row. The row states each
-// form of take that the server takes (a wait in its Modes, a shared try in its key rule), and no
-// form that none takes. A use of those names that the check cannot read as a take fails, and so
-// does a file that spells the key's text itself, so a new form of take cannot go past it unread.
+// form of take that the server takes (a wait in its Modes, a try in its Tried statements), and no
+// form that none takes. A take through store's lock functions waits, and tries in the opening of a
+// turn, so it takes both forms of its mode. A use of those names that the check cannot read as a
+// take fails, and so does a file that spells the key's text itself, so a new form of take cannot go
+// past it unread.
 func TestEachTakeOfThePullRequestHeadLockIsAModeOfItsRow(t *testing.T) {
 	t.Parallel()
 	scan, err := scanHeadLock(envoySources(t))
@@ -291,8 +297,10 @@ func TestTheHeadLockCheckReadsEachFormOfATake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []headLockTake{{level + ":5", headLockWait}, {planted + ":3", headLockWait}, {planted + ":4", headLockSharedWait},
-		{planted + ":5", headLockWait}, {planted + ":6", headLockSharedTry}, {planted + ":7", headLockSharedWait}, {wrapper + ":4", headLockWait}}
+	want := []headLockTake{{level + ":5", headLockWait}, {planted + ":3", headLockWait}, {planted + ":3", headLockTry},
+		{planted + ":4", headLockSharedWait}, {planted + ":4", headLockSharedTry}, {planted + ":5", headLockWait}, {planted + ":5", headLockTry},
+		{planted + ":6", headLockSharedTry}, {planted + ":7", headLockSharedWait}, {planted + ":7", headLockSharedTry},
+		{wrapper + ":4", headLockWait}, {wrapper + ":4", headLockTry}}
 	if !slices.Equal(scan.takes, want) {
 		t.Errorf("the check read the takes %v, want %v", scan.takes, want)
 	}
