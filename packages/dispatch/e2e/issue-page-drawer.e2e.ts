@@ -157,12 +157,17 @@ function replyField(page: Page): Locator {
   return page.getByRole("textbox", { exact: true, name: "Reply" }).filter({ visible: true });
 }
 
-async function gotoThread(page: Page, scene: ConversationScene): Promise<void> {
+type Landing = "its comment's row" | "Details' Close";
+
+async function gotoThread(
+  page: Page,
+  scene: ConversationScene,
+  landsOn: Landing = "its comment's row"
+): Promise<void> {
   await gotoIssue(page, scene.path);
-  await expect(
-    nodeRow(page, scene.comment).first(),
-    "the thread's address did not land on its comment's row"
-  ).toBeFocused();
+  const landing =
+    landsOn === "Details' Close" ? detailsClose(page) : nodeRow(page, scene.comment).first();
+  await expect(landing, `the thread's address did not land on ${landsOn}`).toBeFocused();
 }
 
 async function openThreadWithDraft(page: Page, scene: ConversationScene): Promise<void> {
@@ -247,7 +252,7 @@ test(`${ROWS.conversation} at 1440 px and across 1280, 1024, 768, 767, 761 and 7
 test(`${ROWS.conversation}: at 1024 px an unsent draft survives 1023 px`, async ({ page }) => {
   const scene = await seedConversation();
   await page.setViewportSize(viewportAt(1024));
-  await gotoThread(page, scene);
+  await gotoThread(page, scene, "Details' Close");
   await expect(drawer(page), "the thread's address did not open the drawer").toBeVisible();
   await openThreadWithDraft(page, scene);
   for (const width of [1023, 1024]) {
@@ -584,7 +589,7 @@ test(ROWS.addressOpens, async ({ page }) => {
   await gotoIssue(page, `/issues/${scene.issue}`);
   await expect(detailsControl(page)).toBeVisible();
   await expect(drawer(page), "the stored shut choice was not followed").toBeHidden();
-  await gotoThread(page, scene);
+  await gotoThread(page, scene, "Details' Close");
   await expect(drawer(page), "the thread's address did not open the drawer").toBeVisible();
   await openThreadWithDraft(page, scene);
   expect(await storedChoice(page), "the address overwrote the stored choice").toBe("shut");
