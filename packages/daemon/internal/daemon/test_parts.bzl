@@ -249,6 +249,13 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         _composed_workflow_test_part(name, "review-pass-ci-ok", anchored([test]), daemon_test_env, daemon_test_data)
     for name, test in [("tester_delivered_defect", "TestATesterFailureOnDeliveredWorkRecordsADefectAndKeepsItDeliveredLive")]:
         _composed_workflow_test_part(name, "nested-join", anchored([test]), daemon_test_env, daemon_test_data)
+    for name, test in [
+        ("work_disposition", "TestComposedWorkDispositionLive"),
+        ("remaining_work_disposition", "TestComposedRemainingWorkDispositionLive"),
+        ("check_repair", "TestComposedCheckRepairLive"),
+        ("zero_merge_route", "TestComposedZeroMergeRouteLive"),
+    ]:
+        _composed_workflow_test_part(name, "cancel-last-task", anchored([test]), daemon_test_env, daemon_test_data)
     for name, rows in [
         ("original_team", "management-fence|original-team"),
         ("separate_team", "separate-team"),
