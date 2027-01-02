@@ -1,0 +1,50 @@
+{
+  "name": "s30-old-checkout-warning",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "env-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "work/.opencode/envoy.json",
+      "text": "{}"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "note": "S30: the checkout's .opencode/envoy.json is named in a warning, and the summary still prints.",
+  "recorded": {
+    "stdout": "envoy: ${ROOT}/work/.opencode/envoy.json is not read: mkdir -p ${ROOT}/work/.envoy && mv ${ROOT}/work/.opencode/envoy.json ${ROOT}/work/.envoy/envoy.json\nDispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Authorization": "Bearer env-token-0001"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

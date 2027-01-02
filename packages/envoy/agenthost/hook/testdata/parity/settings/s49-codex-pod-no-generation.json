@@ -1,0 +1,40 @@
+{
+  "name": "s49-codex-pod-no-generation",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_KEY_DIR": "${ROOT}/keys",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+    "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+    "AGENT_SECRETS_URL": "https://broker.example",
+    "AGENT_SESSION_OMP_ID": "01900000-0000-7000-b000-000000000001",
+    "CODEX_HOME": "${ROOT}/codex",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json"
+  },
+  "files": [
+    {
+      "path": "codex/thread-5.json",
+      "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+      "mode": "600"
+    },
+    {
+      "path": "codex/thread-5.json.role",
+      "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"claim-0001\"}",
+      "mode": "600"
+    }
+  ],
+  "note": "S49: the pod path without LEGION_GENERATION.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the Codex role requires its native thread UUID and the bridge marker for this launch\n",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

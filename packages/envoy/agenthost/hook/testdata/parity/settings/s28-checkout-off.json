@@ -1,0 +1,28 @@
+{
+  "name": "s28-checkout-off",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "home/.config/opencode/envoy.json",
+      "text": "{}\n"
+    },
+    {
+      "path": "work/.envoy/envoy.json",
+      "text": "{\"dispatch\":{\"enabled\":false}}"
+    }
+  ],
+  "note": "S28: a checkout's enabled: false turns Dispatch off, and the old user file's notice is not printed.",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

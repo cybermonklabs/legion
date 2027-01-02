@@ -1,0 +1,50 @@
+{
+  "name": "h27-redirect-relative",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s1",
+      "status": 307,
+      "headers": {
+        "Location": "/elsewhere"
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "a relative redirect names the Dispatch origin",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: HTTP_307: GET ${DISPATCH_URL}/api/v1/asks/open?author_session=s1 answered 307 Temporary Redirect (a redirect to ${DISPATCH_URL}, which this client does not follow) with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry gets the same answer until the Dispatch URL, or whatever answers in its place, is fixed.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer probe-token-0001",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}
