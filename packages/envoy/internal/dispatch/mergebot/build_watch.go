@@ -530,7 +530,7 @@ func (t *BuildTester) recordWorker(ctx context.Context, s Staging, push int, run
 		for _, worker := range slices.Sorted(maps.Keys(observed[name])) {
 			seen := observed[name][worker]
 			for _, job := range seen.jobs {
-				if _, recorded := j.workerJobs[worker][job.UID]; recorded {
+				if j.workerJobs[worker][job.UID] {
 					continue
 				}
 				if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobWorker, Job: j.name, Worker: worker, Name: job.Name, UID: job.UID}); err != nil {

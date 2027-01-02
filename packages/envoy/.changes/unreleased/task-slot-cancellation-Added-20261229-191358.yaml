@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A cancelled task slot in `GET /api/v2/issues/{key}/workflow` names the plan write that cancelled
+  it as `cancellation`, with the plan's `plan_id` and `version` (0 for a default plan). Each removal
+  of a slot names its own write, with or without a reason, a replay of the write names the same one,
+  and a restore removes it. A slot cancelled before this release names one only where a single
+  recorded cancellation matches it; the migration warns for each other cancelled slot. A slot bound
+  to a child names, as `child_closed_seq`, the sequence of the `issue.closed` event that closed its
+  done child: a write that leaves the child done keeps it, and a reopen and a second close give a
+  new one. It is absent while the child is not done. The slot's `child` is unchanged.
+time: 2026-12-29T19:13:58Z

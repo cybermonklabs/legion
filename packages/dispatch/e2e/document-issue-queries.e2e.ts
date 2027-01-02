@@ -13,6 +13,7 @@ import { openDocument, seedIssueArtifact, spec } from "./document-pages";
 import { documentEditor } from "./editor";
 import { listOf, pickFromList } from "./filters";
 import { openView, viewPanel } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { sql } from "./psql";
 import { setNextIssueNumber } from "./seed";
 import { expect, type Locator, test } from "./test";
@@ -335,14 +336,12 @@ test("returning to Spec restores the reader's place among issue lists", async ({
   await expect(tables.first()).not.toBeInViewport();
   const top = await target.evaluate((table) => table.getBoundingClientRect().top);
 
-  await page.keyboard.press("t");
-  await page.keyboard.press("k");
+  await pressChord(page, "t", "k");
   await expect(page).toHaveURL(verification.path);
   await expect(
     viewPanel(page, "Verification").getByText("A short Verification document", { exact: true })
   ).toBeVisible();
-  await page.keyboard.press("t");
-  await page.keyboard.press("s");
+  await pressChord(page, "t", "s");
   await expect(page).toHaveURL(document.path);
   await expectKeys(target, [issue.key]);
   await expect
@@ -449,8 +448,7 @@ test("returning to Spec restores scroll after an access change clears issue list
     document.body.dataset.issueQueryScroll = "same-page";
   });
 
-  await page.keyboard.press("t");
-  await page.keyboard.press("k");
+  await pressChord(page, "t", "k");
   await expect(page).toHaveURL(verification.path);
   const probe = page.getByRole("table", { name: `Issues: Label ${probeLabel} table` });
   await expectKeys(probe, [probeIssue.key]);
@@ -467,8 +465,7 @@ test("returning to Spec restores scroll after an access change clears issue list
   });
   try {
     const returning = page.waitForRequest((request) => returningQuery(new URL(request.url())));
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page).toHaveURL(specDocument.path);
     await returning;
     await expect(panel.getByText("Loading issues…", { exact: true }).first()).toBeVisible();
