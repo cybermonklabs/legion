@@ -119,9 +119,10 @@ type storeCopy struct {
 // (proved_at). The next release asks for that proof before it drops the old tables.
 //
 // It can stop and go on at any step, in any process, and several processes take turns. It returns
-// once the proof stands, or where an old name is no table any more: a build that came back after the
-// change of names would store each fact a second time. Every other failure is logged and tried again,
-// until ctx ends.
+// once the proof stands, where table_copies has no row of this copy, or where an old name is no table
+// any more: a build that came back after the change of names would store each fact a second time. It
+// tries again after every other failure, until ctx ends, and logs each one except a copy that another
+// process holds, a lock that it waited for too long and a deadlock.
 func CopyStores(ctx context.Context, pool *store.Pool, waits StoreCopyWaits, logger *slog.Logger) {
 	job := storeCopy{pool: pool, waits: waits, sizes: defaultStoreCopySizes, stepHold: storeCopyHold, logger: logger}
 	job.run(ctx)

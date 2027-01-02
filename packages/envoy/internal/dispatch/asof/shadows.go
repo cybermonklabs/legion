@@ -59,7 +59,8 @@ var shadows = [...]shadow{
 	{Table: "workflow_run_launches", Definition: noRowAtAnyCut("workflow_run_launches")},
 	{Table: "workflow_tuples", Definition: noRowAtAnyCut("workflow_tuples")},
 	{Table: "workflow_nodes", Definition: noRowAtAnyCut("workflow_nodes")},
-	// A read at a cut takes the facts of priorities off the tuples, and no other. It takes each ask's
+	// A read at a cut can take the facts of priorities off the tuples, and no other. No read does so yet:
+	// each takes them off priority_tuples. It takes each ask's
 	// answer state off the asks shadow, which names no ask node (asksShadow's node_kind, which says why
 	// the tuples cannot give that state), so a statement that reads an ask's node behind its row's
 	// node_kind reads no tuple at a cut. A statement that names graph_tuples at a cut for a fact of any

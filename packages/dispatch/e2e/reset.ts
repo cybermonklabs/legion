@@ -569,7 +569,7 @@ const kept: Readonly<Record<string, Kept>> = {
   table_copies: {
     class: "server",
     reason:
-      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101054000): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
+      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101055100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
   },
   task_run_starts_fill_unreadable: {
     class: "server",
