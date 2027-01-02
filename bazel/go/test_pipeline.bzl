@@ -28,20 +28,59 @@ def go_case_cap(name, env, data, case_caps, mixed = False):
         data = merge_data(data, [_CASE_CHECKER, _GO_TESTSELECT] + ([case_caps] if case_caps else [])),
     )
 
-def validate_owned_args(name, args):
-    """Require each declared Go test argument to expand to one word."""
-    singular_locations = ("location", "execpath", "rootpath", "rlocationpath")
+_SINGULAR_LOCATIONS = ("location", "execpath", "rootpath", "rlocationpath")
+
+def _with_locations_as_words(name, arg):
+    literal = []
+    end = 0
+    for i in range(len(arg)):
+        if i < end:
+            continue
+        pair = arg[i:i + 2]
+        if pair == "$$":
+            literal.append("$")
+            end = i + 2
+        elif pair == "$(":
+            closing = arg.find(")", i + 2)
+            kind, separator, label = arg[i + 2:closing].partition(" ")
+            if closing < 0 or not separator or kind not in _SINGULAR_LOCATIONS or not label.strip():
+                fail("%s: Go test argument %r must use a singular location expansion" % (name, arg))
+            literal.append("x")
+            end = closing + 1
+        else:
+            literal.append(arg[i])
+    return "".join(literal)
+
+def owned_arg_count(name, args):
+    """Count Bazel's Bourne words before the caller's test arguments."""
+    count = 0
     for arg in args:
-        words = arg.split("$(")
-        literal = words[0]
-        for part in words[1:]:
-            expansion, separator, rest = part.partition(")")
-            pieces = expansion.split(" ")
-            if not separator or len(pieces) != 2 or pieces[0] not in singular_locations or not pieces[1]:
-                fail("%s: Go test argument %r must expand to one word; use a singular location expansion" % (name, arg))
-            literal += pieces[1] + rest
-        if not literal or any([not char.strip() or char in "\"'" for char in literal.elems()]):
-            fail("%s: Go test argument %r must expand to one word; pass each flag and value separately" % (name, arg))
+        quote = ""
+        escaped = False
+        in_word = False
+        for char in _with_locations_as_words(name, arg).elems():
+            if escaped:
+                escaped = False
+            elif char == "\\" and quote != "'":
+                escaped = True
+                in_word = True
+            elif quote:
+                if char == quote:
+                    quote = ""
+            elif char == "'" or char == "\"":
+                quote = char
+                in_word = True
+            elif char == " " or char == "\t":
+                if in_word:
+                    count += 1
+                    in_word = False
+            else:
+                in_word = True
+        if quote or escaped:
+            fail("%s: Go test argument %r has unfinished Bourne quoting" % (name, arg))
+        if in_word:
+            count += 1
+    return count
 
 def _part_name(name, number):
     return "%s_shard_%d" % (name, number)
@@ -82,7 +121,7 @@ def parts_suite(name, parts):
 
 def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
     """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment."""
-    validate_owned_args(name, inner_args)
+    target_arg_count = owned_arg_count(name, inner_args)
     tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
     if shards:
         # Bazel fills a suite without `tests` by its tags once it has read the whole BUILD file, so a part
@@ -106,7 +145,7 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
         args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
         declared = go_case_cap(public_name, public.get("env") or {}, run_data, case_caps)
         # wrapper.sh reads the arguments after these as the caller's, whose selection narrows the target's own.
-        declared.env["LEGION_GO_TARGET_ARG_COUNT"] = str(len(inner_args))
+        declared.env["LEGION_GO_TARGET_ARG_COUNT"] = str(target_arg_count)
         run_attrs = dict(public, env = declared.env, env_inherit = [key for key in public.get("env_inherit") or [] if key not in _CASE_ENV])
         if services:
             _service_go_test(public_name, inner, src, args, declared.data, tags, tools, cacheable, deadline, services, images, run_attrs, target_compatible_with, race_memory_limit_kb)
