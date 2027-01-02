@@ -71,26 +71,30 @@ func TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop(t *tes
 	}
 }
 
-// TestTheStopWalkLeavesAloneAChildThatWasClosedAtTheStop reopens two children after the stop: the
-// intermediate that was closed when the stop was made, and sjaBefore, which was open then and closed
-// later. The stop reached only the second, and the grandchild beneath the first.
-func TestTheStopWalkLeavesAloneAChildThatWasClosedAtTheStop(t *testing.T) {
+// TestTheStopWalkLeavesAloneAChildWhoseRunIsLaterThanTheStop opens three children again after the
+// stop: the intermediate that was closed when the stop was made, sjaBefore, which was open then, was
+// closed later and then set to todo, and sjaEarly, which was closed later and moved to in_progress
+// alone, a move that lifts no stop. The stop still holds only sjaEarly, and the grandchild beneath the
+// intermediate.
+func TestTheStopWalkLeavesAloneAChildWhoseRunIsLaterThanTheStop(t *testing.T) {
 	t.Parallel()
 	board, move := joinedAfterBoard()
 	board.storeStatus(gcMiddle, gcStopped, "todo", "status", "closed_at")
 	board.storeStatus(sjaBefore, gcStopped, record.DoneStatus, "status", "closed_at")
 	board.storeStatus(sjaBefore, gcStopped, "todo", "status", "closed_at")
+	board.storeStatus(sjaEarly, gcStopped, record.DoneStatus, "status", "closed_at")
+	board.storeStatus(sjaEarly, gcStopped, "in_progress", "status", "closed_at")
 	targets, walked, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, true, move)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := sortedKeys([]string{sjaEarly, sjaBefore, gcStopped, gcGrandchild}); !slices.Equal(sortedKeys(targets), want) {
-		t.Errorf("the stop of %s at event %d marks %v, want %v: it reached no child that was closed then", gcStopped, move, sortedKeys(targets), want)
+	if want := sortedKeys([]string{sjaEarly, gcStopped, gcGrandchild}); !slices.Equal(sortedKeys(targets), want) {
+		t.Errorf("the stop of %s at event %d marks %v, want %v: it holds no later run", gcStopped, move, sortedKeys(targets), want)
 	}
-	if want := sortedKeys([]string{sjaEarly, sjaBefore, gcGrandchild}); !slices.Equal(sortedKeys(walked), want) {
+	if want := sortedKeys([]string{sjaEarly, gcGrandchild}); !slices.Equal(sortedKeys(walked), want) {
 		t.Errorf("the stop of %s at event %d walks %v, want %v", gcStopped, move, sortedKeys(walked), want)
 	}
-	if want := sortedKeys([]string{gcMiddle, sjaLate, sjaLateBelow, sjaLateChild}); !slices.Equal(sortedKeys(joined), want) {
+	if want := sortedKeys([]string{gcMiddle, sjaBefore, sjaLate, sjaLateBelow, sjaLateChild}); !slices.Equal(sortedKeys(joined), want) {
 		t.Errorf("the stop of %s at event %d leaves %v as they stand, want %v", gcStopped, move, sortedKeys(joined), want)
 	}
 }

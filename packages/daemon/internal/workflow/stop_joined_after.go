@@ -24,10 +24,11 @@ type stopJoinedAfter struct {
 // beneath issue after the move that stops it: Dispatch's log of each shows its creation after that
 // move, or a later change of its parent, or of a parent above it, that brought it in from outside
 // issue's subtree. Dispatch's stop reached the tree as it stood when the move committed, so none of
-// them is a recipient. Those that their log shows closed at that move and Dispatch shows open again:
-// a stop reaches no closed issue and writes it no notice. And those the records still place beneath
-// issue that Dispatch no longer shows there: one that left before the move is no recipient, and one
-// that left after it takes the stop from its own notice.
+// them is a recipient. Those whose run is later than that move: their log shows them closed at it, or
+// closed after it and then set to todo, and Dispatch shows them open. A stop reaches no closed issue
+// and writes it no notice, and a close ends the run that the stop found. And those the records still
+// place beneath issue that Dispatch no longer shows there: one that left before the move is no
+// recipient, and one that left after it takes the stop from its own notice.
 func WithStopJoinedAfter(ctx context.Context, issue string, keys []string) context.Context {
 	joined := make(map[string]bool, len(keys))
 	for _, key := range keys {
@@ -74,7 +75,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 	}
 	walk := []string{source}
 	places := stopPlaces{reader: reader, project: project, source: source, move: move, parents: map[string]string{source: ""},
-		inside: map[string]bool{source: true}, closed: map[string]bool{}}
+		inside: map[string]bool{source: true}, laterRun: map[string]bool{}}
 	open := map[string]bool{}
 	// The walk grows while it is read, so its length is read on each pass.
 	for i := 0; i < len(walk); i++ {
@@ -101,7 +102,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 				return nil, nil, nil, err
 			}
 		}
-		if !inside || open[key] && places.closed[key] {
+		if !inside || open[key] && places.laterRun[key] {
 			joined = append(joined, key)
 			continue
 		}
@@ -119,13 +120,13 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 }
 
 type stopPlaces struct {
-	reader  StopWalkReader
-	project string
-	source  string
-	move    int64
-	parents map[string]string
-	inside  map[string]bool
-	closed  map[string]bool
+	reader   StopWalkReader
+	project  string
+	source   string
+	move     int64
+	parents  map[string]string
+	inside   map[string]bool
+	laterRun map[string]bool
 }
 
 func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
@@ -144,7 +145,7 @@ func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	p.closed[key] = place.closed
+	p.laterRun[key] = place.laterRun
 	parent, walked := p.parents[key]
 	switch {
 	case place.createdAfter:
@@ -167,9 +168,9 @@ func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
 }
 
 type stopPlace struct {
-	createdAfter, movedAfter, known, closed bool
-	at                                      int64
-	parent                                  string
+	createdAfter, movedAfter, known, closedSince, laterRun bool
+	at                                                     int64
+	parent                                                 string
 }
 
 func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, error) {
@@ -190,8 +191,16 @@ func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, erro
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return stopPlace{}, fmt.Errorf("read event %d of %d of %s for its place at a stop: %w", i+1, len(log), key, err)
 		}
-		if event.ID <= move && issue.Status != "" {
-			place.closed = issue.Status == record.DoneStatus
+		if issue.Status != "" {
+			done := issue.Status == record.DoneStatus
+			switch {
+			case event.ID <= move:
+				place.laterRun = done
+			case done:
+				place.closedSince = true
+			case issue.Status == "todo" && place.closedSince:
+				place.laterRun = true
+			}
 		}
 		switch {
 		case event.ID > move:
