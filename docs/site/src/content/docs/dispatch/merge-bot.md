@@ -1284,6 +1284,7 @@ Kubernetes sends each change, and a change of a Job or pod of a run that the bot
 After a lost connection, each watch reads its objects once and opens again after the last change it delivered, so a change made while the watch was closed still arrives, deletes included; where the cluster can no longer resume there, the watch opens after that read, and a worker's Job or pod that the watch saw and that this read lacks counts as deleted. A watch that the cluster did not open, also one whose request had no connection, TLS handshake or response headers within 60 seconds, or whose refusal's text did not arrive within 60 seconds, opens again from the same place, with no new read; a watch that opened has no time limit. After a failed read, a watch that did not open, or a watch that ends with no change, it waits before the next try; the wait grows from one second to one minute.
 A run reads the manager only on its first read in a process, after the manager's Jobs were read again, after a change of one of its Jobs or pods, after a read of the run that failed or that started its part Jobs, or when one of its Jobs reaches a limit: its admission limit, or its deadline and the grace after it. A read at the time that the tester gave for its next read applies the limit of that time.
 When a staging ends while its run waits, also while Dispatch starts, the tester stops reading that run's Jobs and pods; it also stops once the run's result is saved, and not before, so a save that fails keeps what the watches saw for the next read.
+When a staging ends before its run has a result, for example because a member is no longer ready, the tester also deletes that run's plan and part Jobs that have not ended, by the rules of its other deletes: only a Job whose journaled create, run token and unique identifier match, and with a precondition on that identifier; it journals each delete as `job_deleted` and each Job it refuses as `refusal`. A create that got no answer is not deleted, and that Job runs to its deadline.
 The tester keeps the last version of each Job that the manager's watch delivered, so a Job that the manager removes after the watch saw it complete keeps its result; the tester reads that version only after the manager answers that the Job is gone. Each read of the manager's Jobs counts a kept Job that it lacks as deleted: the tester keeps that Job's last version only for a run that it reads.
 A version in which the Job is complete or failed stays against a later version of the same Job that is neither, since a watch that opens again after a read can first deliver older changes.
 From the start of the manager's watch until the tester has read from the journal the runs that have no result, it also keeps the last version of each Job that the manager deletes, and after that read it keeps those versions only for the runs it read.
@@ -1322,8 +1323,13 @@ it. The tester then runs at most that many part Jobs at once, counted across eve
 before it creates a part Job, it counts the Jobs in its namespace that carry the run-token label,
 have not completed or failed, are not being deleted and are not the plan Job of a run with no
 result. A run sends its parts in the plan's order while the count is below the cap, and the end of
-any of those Jobs lets a held run send its next part. The count comes from the manager and the
-journal, so a restarted Dispatch holds the same parts back. The plan Job is not a part.
+any of those Jobs lets a held run send its next part, also the end of a Job of a staging that is
+over. The count comes from the manager and the journal, so a restarted Dispatch holds the same
+parts back. The plan Job is not a part. Each time a run starts to hold parts back, the tester
+journals `parts_held` with the count it read, the cap and the parts left (`running`,
+`max_running_parts`, `waiting`) and logs one line with the same fields; a read that holds the same
+parts again, also after a restart, writes neither. Each part Job's intent records the plan's
+number of parts, so a read after the last part is sent reads no plan from the bucket.
 The count and the creates run under the claim `merge-bot-build-send`, a row of `duty_holds` that one
 Dispatch process at a time holds, after a new read of the run's journal: a run that has its result or
 is lost sends nothing. A process that finds the claim held sends nothing and reads the run again at
@@ -1336,6 +1342,8 @@ Each platform must name a `platform` target: Bazel refuses a config setting such
 Each Bazel command of a plan or part Job starts Bazel's server with a 4 GiB heap, the heap main's CI gives the full CI graph: with the 1 GiB heap of the workspace's `.bazelrc`, the plan's query runs out of memory.
 The plan reads each target's label from `str(target)` in its compatibility query, because cquery's `target.label` names the target an alias names: an alias runs on a part by its own label, and a part runs only targets that the plan's queries listed.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
+While a run holds parts back, its `build.held` gives the last `parts_held` event's `at`, `running`,
+`max_running_parts` and `waiting`; a later part Job or the run's result removes it.
 
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or
 a GitHub stack's unit. The bot writes the row before it posts `merge-bot` success on the unit's

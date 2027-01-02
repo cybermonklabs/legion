@@ -46,12 +46,16 @@ const (
 	// with its generation and digest, and a part's Bazel exit.
 	BuildEvidence   = "evidence"
 	BuildMainIntent = "main_intent"
+	// BuildPartsHeld says that the run starts to hold part Jobs back because the tester's running
+	// part Jobs fill MaxRunningParts: the count it read, the cap and the parts left to send.
+	BuildPartsHeld = "parts_held"
 )
 
 // BuildEventKinds is every kind the journal stores, which its column's check lists.
 var BuildEventKinds = []string{
 	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
 	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobRefused, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
+	BuildPartsHeld,
 }
 
 // BuildStartKinds are the kinds that show that a Job of a push started: the manager admitted it, or
@@ -124,7 +128,14 @@ type BuildEvent struct {
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
 
-	Limits *BuildJobLimits `json:"limits,omitempty"`
+	// PlanParts, on a part Job's intent, is the number of parts of the plan it belongs to.
+	PlanParts int `json:"plan_parts,omitempty"`
+	// Running, MaxRunningParts and Waiting, on parts_held, are the tester's running part Jobs that
+	// the hold counted, the cap and the run's parts left to send.
+	Running         int             `json:"running,omitempty"`
+	MaxRunningParts int             `json:"max_running_parts,omitempty"`
+	Waiting         int             `json:"waiting,omitempty"`
+	Limits          *BuildJobLimits `json:"limits,omitempty"`
 }
 
 // BuildJobLimits are the limits a Job was created under, which its intent records: the admission
@@ -181,6 +192,8 @@ type buildJobState struct {
 	workerPods                       map[string][]buildObservedPod
 	lost                             string
 	deleted                          bool
+	// planParts is the number of parts of the plan a part Job belongs to, where its intent says.
+	planParts int
 }
 
 type buildObservedPod struct {
@@ -193,6 +206,19 @@ type buildRunState struct {
 	order  []string
 	lost   string
 	lostAt time.Time
+	// held says that the run's last parts_held event follows its last part Job's intent.
+	held bool
+}
+
+// buildPartsLeft says whether the plan may have parts that the run's part Jobs leave out: where a
+// part's intent gives the plan's number of parts, whether the run holds fewer part Jobs.
+func buildPartsLeft(parts []*buildJobState) bool {
+	for _, j := range parts {
+		if j.planParts > 0 {
+			return len(parts) < j.planParts
+		}
+	}
+	return true
 }
 
 func (r buildRunState) plan() *buildJobState {
@@ -220,6 +246,10 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		if e.Kind == BuildRefusal || e.Kind == BuildResult || e.Kind == BuildEvidence {
 			continue
 		}
+		if e.Kind == BuildPartsHeld {
+			r.held = true
+			continue
+		}
 		j := r.jobs[e.Job]
 		if j == nil {
 			if e.Kind != BuildJobIntent {
@@ -231,8 +261,9 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		}
 		switch e.Kind {
 		case BuildJobIntent:
-			j.token, j.role, j.part, j.arch = e.Token, e.Role, e.Part, e.Arch
+			j.token, j.role, j.part, j.arch, j.planParts = e.Token, e.Role, e.Part, e.Arch, e.PlanParts
 			j.intentAt, j.limits = e.At, e.Limits
+			r.held = r.held && e.Role != BuildRolePart
 		case BuildJobCreated:
 			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At
 		case BuildJobUnknown:

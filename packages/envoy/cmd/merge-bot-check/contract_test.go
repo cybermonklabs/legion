@@ -73,6 +73,7 @@ func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 		{"BaseRun", reflect.TypeFor[dispatchBaseRun]()},
 		{"MergeBotMainRunV2", reflect.TypeFor[dispatchMainRun]()},
 		{"MergeBotBuildRunV2", reflect.TypeFor[dispatchBuildRun]()},
+		{"MergeBotBuildHeldV2", reflect.TypeFor[dispatchBuildHeld]()},
 		{"MergeBotBuildJobV2", reflect.TypeFor[dispatchBuildJob]()},
 		{"MergeBotBuildPodV2", reflect.TypeFor[dispatchBuildPod]()},
 		{"BuildContainerEnd", reflect.TypeFor[dispatchBuildContainerEnd]()},

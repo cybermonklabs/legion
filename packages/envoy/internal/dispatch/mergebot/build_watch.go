@@ -459,12 +459,33 @@ func (t *BuildTester) forgetEarlierPushes(s Staging) {
 	}
 }
 
-func (t *BuildTester) retire(s Staging) {
+// forgetStaging drops the watch state of the ended staging's runs. It reads nothing.
+func (t *BuildTester) forgetStaging(s Staging) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.watchedLocked()
 	for _, push := range s.Pushes {
 		w.forgetLocked(buildRunKey(s.Repo, s.ID, push.N))
+	}
+}
+
+// retire runs once, where the bot commits the end of a staging (Bot.retireBuild). It forgets the
+// ended staging's runs, then deletes the plan and part Jobs that have not ended of each run with
+// no result, by the own-Jobs rules of DeleteOwnJob, so they free MaxRunningParts' slots. It
+// forgets first, so the watch sees each delete as the end of a Job that no run tracks, which makes
+// a run that the cap holds due. A main build's run is not the staging's to end. A read or delete
+// that fails is logged, and the Job runs to its deadline.
+func (t *BuildTester) retire(ctx context.Context, s Staging) {
+	t.forgetStaging(s)
+	for _, push := range s.Pushes {
+		events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
+		if err == nil && !slices.ContainsFunc(events, func(e BuildEvent) bool { return e.Kind == BuildResult || e.Kind == BuildMainIntent }) {
+			run := foldBuildEvents(events)
+			err = t.deleteUnended(ctx, s, push.N, append([]*buildJobState{run.plan()}, run.parts()...))
+		}
+		if err != nil {
+			t.log().Warn("merge bot: the ended staging's build Jobs that have not ended were not all deleted", "repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
+		}
 	}
 }
 

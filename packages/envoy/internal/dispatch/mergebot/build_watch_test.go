@@ -669,7 +669,7 @@ func TestBuildWatchRestoresNoRunRetiredDuringTheRestore(t *testing.T) {
 		r.jr.mu.Lock()
 		r.jr.afterIntents = func() {
 			if !retired.Swap(true) {
-				tester.retire(Staging{Repo: r.s.Repo, ID: r.s.ID, Pushes: []StagingPush{r.push}})
+				tester.retire(context.Background(), Staging{Repo: r.s.Repo, ID: r.s.ID, Pushes: []StagingPush{r.push}})
 			}
 		}
 		r.jr.mu.Unlock()

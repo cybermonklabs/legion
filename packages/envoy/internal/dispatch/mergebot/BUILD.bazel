@@ -106,6 +106,7 @@ go_test(
         "bot_view_groups_test.go",
         "bot_view_takes_test.go",
         "bot_window_test.go",
+        "build_cap_test.go",
         "build_command_test.go",
         "build_failed_command_test.go",
         "build_jobs_test.go",

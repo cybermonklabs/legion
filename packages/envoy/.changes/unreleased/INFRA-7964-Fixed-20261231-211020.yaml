@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  When a staging ends before its build run has a result, the build-service tester deletes the run's
+  plan and part Jobs that have not ended, by its own-Jobs rules, so they free `max_running_parts`'
+  slots. A run that the cap holds journals `parts_held` and logs one line with the running count,
+  the cap and the parts left, once per hold, and `GET /api/v2/merge-bot/staging` shows it in
+  `build.held`. A read after the last part is sent reads no plan from the bucket.
+time: 2026-12-31T21:10:20Z
+custom:
+  Issue: INFRA-7964

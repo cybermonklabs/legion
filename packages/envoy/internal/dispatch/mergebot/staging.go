@@ -135,9 +135,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 				b.log().Warn("dispatch: merge bot: read ended staging", "repo", repo, "error", err)
 				return
 			} else if found && !ended.EndedAt.IsZero() {
-				if ended.Tester == TesterBuild && b.BuildTester != nil {
-					b.BuildTester.retire(ended)
-				}
+				b.forgetBuild(ended)
 				if err := b.finishStagings(ctx, repo); err != nil {
 					b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 				}
@@ -369,7 +367,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
 		ended, endErr := b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s))
-		b.retireBuild(s, ended, endErr)
+		b.retireBuild(ctx, s, ended, endErr)
 		return stagingCAS(ended, endErr)
 	}
 	if err == nil {
@@ -395,7 +393,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 
 func (b *Bot) endStalledBuild(ctx context.Context, s Staging, reason string, passErr error) (bool, error) {
 	ended, err := b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s))
-	b.retireBuild(s, ended, err)
+	b.retireBuild(ctx, s, ended, err)
 	if err != nil {
 		return false, errors.Join(passErr, err)
 	}
@@ -722,13 +720,25 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 	}
 	mode := b.endMode(s)
 	ended, err := b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, mode)
-	b.retireBuild(s, ended, err)
+	b.retireBuild(ctx, s, ended, err)
 	return stagingCAS(ended, err)
 }
 
-func (b *Bot) retireBuild(s Staging, ended bool, err error) {
+// retireBuild retires the build runs of a staging whose end this call committed: the one place
+// that deletes their Jobs that have not ended.
+func (b *Bot) retireBuild(ctx context.Context, s Staging, ended bool, err error) {
 	if ended && err == nil && s.Tester == TesterBuild && b.BuildTester != nil {
-		b.BuildTester.retire(s)
+		b.BuildTester.retire(ctx, s)
+	}
+}
+
+// forgetBuild drops the watch state of an ended staging's build runs when the step reads the
+// staging ended, also one that another writer ended. It deletes nothing: retireBuild deleted the
+// Jobs when the end committed, and a second pass would read the journal and the manager again and
+// refuse again each Job it refused.
+func (b *Bot) forgetBuild(ended Staging) {
+	if ended.Tester == TesterBuild && b.BuildTester != nil {
+		b.BuildTester.forgetStaging(ended)
 	}
 }
 

@@ -94,6 +94,17 @@ type mergeBotMainRunV2 struct {
 type mergeBotBuildRunV2 struct {
 	Jobs   []mergeBotBuildJobV2   `json:"jobs" nullable:"false"`
 	Result *mergeBotBuildResultV2 `json:"result"`
+	// Held is the run's last parts_held event, where no part Job's intent and no result follows it.
+	Held *mergeBotBuildHeldV2 `json:"held,omitempty"`
+}
+
+// mergeBotBuildHeldV2 says that the run holds part Jobs back because the tester's running part
+// Jobs fill max_running_parts: since when, the count the hold read, the cap and the parts left.
+type mergeBotBuildHeldV2 struct {
+	At              time.Time `json:"at"`
+	Running         int       `json:"running"`
+	MaxRunningParts int       `json:"max_running_parts"`
+	Waiting         int       `json:"waiting"`
 }
 
 type mergeBotBuildJobV2 struct {
@@ -402,6 +413,13 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 			}
 			run.Result = &mergeBotBuildResultV2{Outcome: e.Result, Reason: e.Reason, RecordedAt: e.RecordedAt.UTC()}
 			continue
+		case mergebot.BuildPartsHeld:
+			run.Held = &mergeBotBuildHeldV2{At: e.RecordedAt.UTC(), Running: e.Running, MaxRunningParts: e.MaxRunningParts, Waiting: e.Waiting}
+			continue
+		case mergebot.BuildJobIntent:
+			if e.Role == mergebot.BuildRolePart {
+				run.Held = nil
+			}
 		}
 		if e.Kind == mergebot.BuildEvidence && e.Job == "" {
 			if i > resultAt && cause == nil {
@@ -436,6 +454,9 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 		}
 	}
 	projectMergeBotWorkerPods(run.Jobs, jobs, events)
+	if run.Result != nil {
+		run.Held = nil
+	}
 	if run.Result != nil && cause != nil {
 		for _, ref := range cause.BaseBuilds {
 			run.Result.BaseRuns = append(run.Result.BaseRuns, mergeBotBuildBaseRunV2{Staging: ref.Staging.String(), Push: ref.Push})
