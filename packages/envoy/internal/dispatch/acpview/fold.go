@@ -80,6 +80,8 @@ type logID struct {
 	start int64
 }
 
+func (log logID) loaded(came int64) bool { return came < log.start }
+
 type row struct {
 	id         string
 	first      int64
@@ -130,6 +132,7 @@ type call struct {
 	at       int64
 	failed   bool
 	cut      bool
+	loaded   bool
 
 	kind      string
 	command   string
@@ -164,7 +167,7 @@ type subagent struct {
 
 func newFold(log logID, session string, from int64, whole bool) *fold {
 	f := &fold{
-		log: log, session: session, from: from, whole: whole, began: from, came: 1,
+		log: log, session: session, from: from, whole: whole, began: from, came: log.start,
 		replies: map[string]*row{}, events: map[string]*row{}, sent: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{}, names: map[string]string{},
 	}
 	f.turn(0, "")
@@ -187,7 +190,7 @@ func (f *fold) add(l line) {
 	u := l.update
 	switch u.Kind {
 	case "user_message_chunk":
-		f.userMessage(l, l.savedAfter(before))
+		f.userMessage(l, f.log.loaded(min(l.came, before)))
 	case "agent_message_chunk":
 		f.replyChunk(l, textPart)
 	case "agent_thought_chunk":
@@ -491,7 +494,8 @@ func (f *fold) toolCall(l line, begins bool) {
 	u := l.update
 	c := f.calls[u.ToolCallID]
 	if c == nil {
-		c = &call{id: u.ToolCallID, first: l.number, cut: !begins && l.came != 0}
+		loaded := f.log.loaded(l.came)
+		c = &call{id: u.ToolCallID, first: l.number, loaded: loaded, cut: !begins && !loaded}
 		f.calls[u.ToolCallID] = c
 	}
 	c.shown, c.said = l.number, l.number
@@ -540,6 +544,9 @@ func (f *fold) end(c *call, l line) {
 		f.placed++
 	}
 	c.shown, c.endedAt = l.number, l.came
+	if c.loaded && c.first == l.number {
+		c.endedAt = 0
+	}
 }
 
 func (c *call) describe(u update) bool {
@@ -723,7 +730,7 @@ func (f *fold) addKid(id string, at int64) *subagent {
 
 func (f *fold) subagentUpdate(l line) {
 	u := l.update
-	kid := f.addKid(u.SessionID, l.at)
+	kid := f.addKid(u.SessionID, l.came)
 	kid.own = true
 	kid.name(u.Title, u.Description)
 	var state struct {
@@ -734,11 +741,11 @@ func (f *fold) subagentUpdate(l line) {
 	switch state.State {
 	case "":
 	case "running":
-		kid.set("running", l.at)
+		kid.set("running", l.came)
 	case "idle":
-		kid.set(map[string]string{"end_turn": "completed", "cancelled": "incomplete"}[state.StopReason], l.at)
+		kid.set(map[string]string{"end_turn": "completed", "cancelled": "incomplete"}[state.StopReason], l.came)
 	default:
-		kid.set("pending", l.at)
+		kid.set("pending", l.came)
 	}
 	f.subagents(l.number)
 }
@@ -772,11 +779,11 @@ func (f *fold) taskProgress(l line, output toolOutput) {
 		if task.ID == "" || kid == nil && task.Agent == "" || kid != nil && kid.own {
 			continue
 		}
-		kid = f.addKid(task.ID, l.at)
+		kid = f.addKid(task.ID, l.came)
 		kid.name(task.Description, task.Agent)
 		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
 		if state = cmp.Or(state, "incomplete"); state != kid.state {
-			kid.set(state, l.at)
+			kid.set(state, l.came)
 		}
 		changed = true
 	}
