@@ -39,8 +39,8 @@ test("an older surface page says from when its data is and why, in place of the 
     loading: null,
   });
   expect(html(older)).toContain("This page's data is from 25 Dec, 08:24 UTC");
-  expect(html(older)).not.toContain("Data published");
-  expect(html(receipt())).toContain("Data published");
+  expect(html(older)).not.toContain("Published");
+  expect(html(receipt())).toContain("Published");
 });
 
 test("a surface that never kept a write says it has no data yet", () => {
@@ -65,7 +65,7 @@ test("a fill that is still loading earlier days says from which day it is comple
     loading: "Data from 23 Dec; earlier days are loading.",
   });
   expect(html(loading)).toContain("Data from 23 Dec; earlier days are loading.");
-  expect(html(loading)).toContain("Data published");
+  expect(html(loading)).toContain("Published");
 });
 
 test("stalled history says why while current surface data keeps its published date", () => {
@@ -79,7 +79,7 @@ test("stalled history says why while current surface data keeps its published da
   const markup = html(stalled);
   expect(markup).toContain("Data from 23 Dec, 18:16 UTC");
   expect(markup).toContain("Earlier days could not be loaded: the store did not answer.");
-  expect(markup).toContain("Data published");
+  expect(markup).toContain("Published");
   expect(markup).not.toContain("earlier days are loading");
   expect(markup).not.toContain("This page's data is from");
 });
@@ -101,6 +101,6 @@ test("an unchecked event source is named before the reader opens the coverage de
   const summary = html(value).split("</summary>")[0];
   expect(summary).toContain("events.ci_jobs");
   expect(summary).toContain("Replica status unavailable. Results may be incomplete.");
-  expect(summary).toContain("Data published");
+  expect(summary).toContain("Published");
   expect(html(receipt()).split("</summary>")[0]).not.toContain("Replica status unavailable");
 });

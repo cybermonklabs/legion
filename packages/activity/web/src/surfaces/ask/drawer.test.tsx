@@ -124,7 +124,7 @@ test("on a phone, the receipt's coverage panel opens inside the conversation", a
     replaceFetch(() => json({ id: firstJob, status: "complete", elapsedMs: 900, answer }));
     const page = renderDrawer({ selection });
     ask("How many issues are in scope?");
-    const toggle = await page.findByText("Unknown coverage");
+    const toggle = await page.findByText("Sources not known");
     const panel = toggle.closest(".coverage")?.querySelector(".coverage-detail") ?? null;
     expect(panel).not.toBeNull();
     // happy-dom reports an unset position as "", where a browser reports "static".

@@ -65,7 +65,7 @@ try {
     '[...document.querySelectorAll("nav a[aria-current=page]")].filter(a => a.offsetParent).map(a => a.textContent)'
   );
   assert.deepEqual(current, ["Timeline"], `Current menu links: ${JSON.stringify(current)}`);
-  await text("Partial coverage");
+  await text("Sources incomplete");
   await text("Issues are sorted by active effort in this window, highest first.");
   // The order sentence starts where the table's first column starts, and the line also says,
   // on its right, what the red and green marks mean.
@@ -83,7 +83,7 @@ try {
     legend: "Compaction or failure Pull request",
     right: true,
   });
-  await text("Last good data");
+  await text("Refresh failed");
   // The fixture's import ends before the window does: the page states it once, not on each row.
   await text("measured through");
   assert.equal(
@@ -424,7 +424,7 @@ try {
   );
   // The later page has only its rows: the page keeps the first page's totals and coverage.
   await text("51 issues");
-  await text("Partial coverage");
+  await text("Sources incomplete");
   const custom =
     "/timeline?root=TEST-1&related=TEST-2&related=TEST-12345678&related=TEST-98765432" +
     "&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";
@@ -480,7 +480,7 @@ try {
   assert.equal(await evaluate("location.pathname"), "/timeline");
   assert.equal(
     await evaluate('document.querySelector(".coverage-toggle").textContent'),
-    "Partial coverage"
+    "Sources incomplete"
   );
 
   const expectExperimentInspector = async (title: string, tabs: string[]) => {

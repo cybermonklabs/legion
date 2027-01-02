@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Receipt } from "../../shared/contract";
-import { ageAgainstLimit, dataAge } from "./data-age";
+import { ageAgainstLimit, dataAge, span } from "./data-age";
 
 const now = Date.parse("2025-01-02T12:00:00.000Z");
 
@@ -36,17 +36,14 @@ test("an age and its limit are whole minutes rounded up, and old only past the l
   });
 });
 
-test("fresh data states how old it may get in normal running", () => {
-  expect(dataAge(receipt(now - 2 * 60_000, 400), now)).toEqual({
-    old: false,
-    text: "In normal running, at most 7 min old.",
-  });
+test("fresh data states its age", () => {
+  expect(dataAge(receipt(now - 2 * 60_000, 400), now)).toEqual({ old: false, text: "2 min old" });
 });
 
 test("data past its age limit is marked old, with its age rounded up as the limit is", () => {
   expect(dataAge(receipt(now - 12 * 60_000 - 5_000, 400), now)).toEqual({
     old: true,
-    text: "Old data: 13 min old. In normal running, at most 7 min old.",
+    text: "Old data: 13 min old, normally under 7 min",
   });
 });
 
@@ -56,19 +53,19 @@ test("the page states the limit in whole minutes, rounded up, and marks old only
   for (const seconds of [400, 401, 420])
     expect(dataAge(receipt(now - seconds * 1_000, 400), now)).toEqual({
       old: false,
-      text: "In normal running, at most 7 min old.",
+      text: "7 min old",
     });
   expect(dataAge(receipt(now - 421_000, 400), now)).toEqual({
     old: true,
-    text: "Old data: 8 min old. In normal running, at most 7 min old.",
+    text: "Old data: 8 min old, normally under 7 min",
   });
   // A limit of 141 s is not understated as 2 min.
   expect(dataAge(receipt(now - 142_000, 141), now)).toEqual({
     old: false,
-    text: "In normal running, at most 3 min old.",
+    text: "3 min old",
   });
   expect(dataAge(receipt(now - 181_000, 141), now)?.text).toBe(
-    "Old data: 4 min old. In normal running, at most 3 min old."
+    "Old data: 4 min old, normally under 3 min"
   );
 });
 
@@ -80,13 +77,22 @@ test("the age counts from the data's end, not from its publication", () => {
   };
   expect(dataAge(late, now)).toEqual({
     old: true,
-    text: "Old data: 12 min old. In normal running, at most 7 min old.",
+    text: "Old data: 12 min old, normally under 7 min",
   });
   // A receipt from a server that states no data end counts from the publication.
   expect(dataAge(receipt(now - 60_000, 400), now)).toEqual({
     old: false,
-    text: "In normal running, at most 7 min old.",
+    text: "1 min old",
   });
+});
+
+// Fails if a long age is written in minutes ("35804 min old") instead of hours or days.
+test("a long age reads in hours, then days", () => {
+  expect(span(59)).toBe("59 min");
+  expect(span(60)).toBe("1 h");
+  expect(span(30 * 60 + 59)).toBe("30 h");
+  expect(span(48 * 60)).toBe("2 days");
+  expect(span(35_804)).toBe("24 days");
 });
 
 test("a receipt without an age limit states none", () => {
@@ -94,7 +100,7 @@ test("a receipt without an age limit states none", () => {
 });
 
 // Fails if the age line measures from the generation while the page shows older surface data:
-// the page would say "at most 7 min old" beside "This page's data is from ..." hours earlier.
+// the page would say "1 min old" beside "This page's data is from ..." hours earlier.
 test("a surface page with older data counts its age from that data", () => {
   const older = {
     ...receipt(now - 60_000, 400),
@@ -106,7 +112,7 @@ test("a surface page with older data counts its age from that data", () => {
   };
   expect(dataAge(older, now)).toEqual({
     old: true,
-    text: "Old data: 120 min old. In normal running, at most 7 min old.",
+    text: "Old data: 2 h old, normally under 7 min",
   });
   // A page with no data yet states no age; one that only loads earlier days counts from the
   // generation.
@@ -124,5 +130,5 @@ test("a surface page with older data counts its age from that data", () => {
       },
       now
     )
-  ).toEqual({ old: false, text: "In normal running, at most 7 min old." });
+  ).toEqual({ old: false, text: "1 min old" });
 });

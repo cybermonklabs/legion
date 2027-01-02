@@ -30,6 +30,17 @@ export function dataAge(receipt: Receipt, now: number): { old: boolean; text: st
   const from = surface?.reason ? surface.dataFrom : (receipt.dataThrough ?? receipt.publishedAt);
   if (from === null || from === undefined) return null;
   const { ageMinutes, limitMinutes, old } = ageAgainstLimit(from, limit, now);
-  const normal = `In normal running, at most ${limitMinutes} min old.`;
-  return { old, text: old ? `Old data: ${ageMinutes} min old. ${normal}` : normal };
+  return {
+    old,
+    text: old
+      ? `Old data: ${span(ageMinutes)} old, normally under ${span(limitMinutes)}`
+      : `${span(ageMinutes)} old`,
+  };
+}
+
+/** Whole minutes as the page writes a span: minutes below an hour, hours below two days, then days. */
+export function span(minutes: number) {
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h`;
+  return `${Math.floor(minutes / (24 * 60))} days`;
 }
