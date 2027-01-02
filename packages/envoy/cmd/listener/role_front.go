@@ -84,7 +84,7 @@ func (a listenerAPIAuth) refusesWithoutFrontRole(w http.ResponseWriter, r *http.
 		return false
 	}
 	roles, err := a.roleFront.Roles(r.Header)
-	subject := verifiedSubject(r)
+	subject := principal
 	if subject != "" && err == nil && len(roles.All()) > 0 {
 		return false
 	}
