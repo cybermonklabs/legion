@@ -160,6 +160,7 @@ go_test(
         "window_churn_test.go",
         "window_ci_events_test.go",
         "window_lease_test.go",
+        "window_review_points_proof_test.go",
         "window_test.go",
     ],
     args = [
