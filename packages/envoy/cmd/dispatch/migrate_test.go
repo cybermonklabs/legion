@@ -498,18 +498,14 @@ func TestMigrateAttachesThisBuildsTextTreePartition(t *testing.T) {
 
 func copiedPostsBase(t *testing.T) *store.Store {
 	t.Helper()
-	base := storetest.MovedPostsBaseMigration
-	db := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (copiedPostsBase)", base), func(databaseURL string) error {
+	db := storetest.OpenFrom(t, "the release before the copy of the posts (copiedPostsBase)", func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		if err := storetest.MigrateThrough(ctx, database, base); err != nil {
-			return err
-		}
-		return storetest.RemoveOlderUpkeep(ctx, databaseURL)
+		return storetest.MigrateToMovedPostsBase(ctx, database)
 	})
 	migrateSQL(t, db, migrateProject)
 	return db

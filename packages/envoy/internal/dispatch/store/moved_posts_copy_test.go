@@ -20,7 +20,9 @@ const movedFirstPost = "00000000-0000-0000-0000-000000000001"
 func openMovedPostsBase(t *testing.T) *store.Store {
 	t.Helper()
 	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
-	storetest.FinishOlderUpkeepRemoval(t, database.Pool.Config().ConnString())
+	if err := storetest.MigrateToMovedPostsBase(t.Context(), database); err != nil {
+		t.Fatal(err)
+	}
 	return database
 }
 

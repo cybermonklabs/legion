@@ -25,18 +25,14 @@ const twoSections = "# One\n\nThe first section.\n\n# Two\n\nThe second section.
 
 func openMovedPostsBase(t *testing.T) *store.Store {
 	t.Helper()
-	base := storetest.MovedPostsBaseMigration
-	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (docs' openMovedPostsBase)", base), func(databaseURL string) error {
+	database := storetest.OpenFrom(t, "the release before the copy of the posts (docs' openMovedPostsBase)", func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		if err := storetest.MigrateThrough(ctx, database, base); err != nil {
-			return err
-		}
-		return storetest.RemoveOlderUpkeep(ctx, databaseURL)
+		return storetest.MigrateToMovedPostsBase(ctx, database)
 	})
 	movedExec(t, database.Pool, `
 		insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice');
