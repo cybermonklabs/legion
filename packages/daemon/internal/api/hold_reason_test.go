@@ -43,7 +43,7 @@ func heldWordIssues(t *testing.T) State {
 	t.Helper()
 	state := heldIssues(t)
 	state.Admission.Held = append(slices.Clone(state.Admission.Held),
-		HeldIssue{Issue: childrenIssue, Reason: heldChildrenBeforeRetro, HeldBy: []string{beneath}},
+		HeldIssue{Issue: childrenIssue, Reason: record.HeldChildrenFirst, HeldBy: []string{beneath}},
 		HeldIssue{Issue: stoppedInMerge, Reason: record.HeldTaskStopped})
 	return state
 }
@@ -135,8 +135,8 @@ func TestTheStateServesEachHeldWord(t *testing.T) {
 	handler := stateServer(t, state, podClaims())
 
 	at := heldRowsServed(t, stateAsked(t, handler, remote))
-	if row := at[childrenIssue]; row["reason"] != string(heldChildrenBeforeRetro) || !reflect.DeepEqual(row["heldBy"], []any{beneath}) {
-		t.Errorf("%s is served as %v, want children_before_retro held by %s", childrenIssue, row, beneath)
+	if row := at[childrenIssue]; row["reason"] != string(record.HeldChildrenFirst) || !reflect.DeepEqual(row["heldBy"], []any{beneath}) {
+		t.Errorf("%s is served as %v, want children_first held by %s", childrenIssue, row, beneath)
 	}
 	if row := at[stoppedInMerge]; row["reason"] != string(record.HeldTaskStopped) {
 		t.Errorf("%s is served as %v, want task_stopped", stoppedInMerge, row)
