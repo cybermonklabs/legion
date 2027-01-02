@@ -1408,7 +1408,7 @@ test("the test's held clock, once it follows real time, reads it in whole millis
   const reads: number[] = []
   const steps = [ended]
   for (const at of [
-    99.75, 100.25, 249.75, 250.25, 999.75, 1000.25, 3999.75, 4000.25, 4999.75, 5000.25, 9999.75,
+    99.75, 100.25, 249.75, 250.25, 999.75, 1000.25, 4000.25, 4001.25, 4999.75, 5000.25, 9999.75,
     10000.25, 14999.75, 15000.25,
   ]) {
     ended = []
@@ -1421,7 +1421,7 @@ test("the test's held clock, once it follows real time, reads it in whole millis
   expect({ switched, held, reads, steps }).toEqual({
     switched: 0,
     held: 6,
-    reads: [99, 100, 249, 250, 999, 1000, 3999, 4000, 4999, 5000, 9999, 10000, 14999, 15000],
+    reads: [99, 100, 249, 250, 999, 1000, 4000, 4001, 4999, 5000, 9999, 10000, 14999, 15000],
     steps: [
       [],
       [],

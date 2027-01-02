@@ -254,7 +254,9 @@ export function heldClock({
       if (offset !== undefined) return
       const real = monotonic()
       offset = now - Math.floor(real)
-      for (const [wait, endsAt] of limits) wait.due = now + Math.max(0, endsAt - real)
+      for (const [wait, endsAt] of limits) {
+        wait.due = now + Math.max(0, Math.ceil(endsAt) - Math.floor(real))
+      }
       waits = [...waits, ...limits.keys()]
       limits.clear()
       onTestFinished(ticks(() => passes(0)))
