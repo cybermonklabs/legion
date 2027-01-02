@@ -352,8 +352,9 @@ function planRefusal(
   doc: Y.Doc,
   seed: ReadonlyMap<number, number>,
   repairs: readonly KeptRepair[],
-  units: readonly Uint8Array[]
-): { recovery: Uint8Array; tainted: boolean[]; touches: (update: Uint8Array) => boolean } {
+  units: readonly Uint8Array[],
+  restored: readonly RestoredRow[]
+): { recovery: Uint8Array; recoveryParks: RestoredRow[]; tainted: boolean[] } {
   const from = new Map(seed);
   const excludes = (client: number, clock: number, length = 1): boolean => {
     const bound = from.get(client);
@@ -418,14 +419,16 @@ function planRefusal(
       addDeletions(removed, unit.ds.clients);
     }
   });
+  const recoveryParks = restored.filter(
+    (row) => row.recovery && touchesExcluded(Y.decodeUpdate(row.stored))
+  );
+  for (const row of recoveryParks) {
+    addDeletions(removed, Y.decodeUpdate(row.sent).ds.clients);
+  }
   const recovered = cutBack(doc, state, cut, removed, true);
   const recovery = Y.encodeStateAsUpdate(recovered);
   recovered.destroy();
-  return {
-    recovery,
-    tainted,
-    touches: (update) => touchesExcluded(Y.decodeUpdate(update)),
-  };
+  return { recovery, recoveryParks, tainted };
 }
 
 function withoutRepairs(
@@ -975,11 +978,17 @@ export function startPendingSync({
   const refusedUnread = async (named: ReadonlyMap<number, number>): Promise<RefusalOutcome> => {
     const restoredOrdinary = restoredRows.filter((row) => !row.recovery);
     const held = derived;
-    const { recovery, tainted, touches } = planRefusal(doc, named, repairs, [
-      ...restoredOrdinary.map((row) => row.sent),
-      ...recorded.map((entry) => entry.update),
-      ...held.map((entry) => entry.update),
-    ]);
+    const { recovery, recoveryParks, tainted } = planRefusal(
+      doc,
+      named,
+      repairs,
+      [
+        ...restoredOrdinary.map((row) => row.sent),
+        ...recorded.map((entry) => entry.update),
+        ...held.map((entry) => entry.update),
+      ],
+      restoredRows
+    );
     const droppedRestored = restoredOrdinary.filter((_, index) => tainted[index]);
     const droppedRecorded = new Set(
       recorded.filter((_, index) => tainted[restoredOrdinary.length + index])
@@ -987,7 +996,6 @@ export function startPendingSync({
     const droppedHeld = new Set(
       held.filter((_, index) => tainted[restoredOrdinary.length + recorded.length + index])
     );
-    const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
     const keptEdits = [
       ...droppedRestored.map((row) => ({ key: row.key, update: row.sent })),
       ...[...droppedRecorded].flatMap((entry) =>
@@ -1199,11 +1207,22 @@ export function startPendingSync({
           (entry) => entry.stored !== true || entry.seq === undefined || !storedSeqs.has(entry.seq)
         );
         const held = derived;
-        const { recovery, tainted, touches } = planRefusal(doc, named, repairs, [
-          ...stored.map((row) => row.update),
-          ...unstored.map((entry) => entry.update),
-          ...held.map((entry) => entry.update),
-        ]);
+        const storedKeys = new Set(stored.map((row) => keyText(row.key)));
+        const takenElsewhere = restoredRows.filter(
+          (row) => !row.recovery && !storedKeys.has(keyText(row.key))
+        );
+        const { recovery, recoveryParks, tainted } = planRefusal(
+          doc,
+          named,
+          repairs,
+          [
+            ...stored.map((row) => row.update),
+            ...unstored.map((entry) => entry.update),
+            ...held.map((entry) => entry.update),
+            ...takenElsewhere.map((row) => row.sent),
+          ],
+          restoredRows
+        );
         const parkedRows = stored.filter((_, index) => tainted[index]);
         const droppedUnstored = new Set(
           unstored.filter((_, index) => tainted[stored.length + index])
@@ -1211,7 +1230,9 @@ export function startPendingSync({
         const droppedHeld = new Set(
           held.filter((_, index) => tainted[stored.length + unstored.length + index])
         );
-        const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
+        const droppedElsewhere = takenElsewhere
+          .filter((_, index) => tainted[stored.length + unstored.length + held.length + index])
+          .map((row) => row.key);
         const park = [...parkedRows.map((row) => row.key), ...recoveryParks.map((row) => row.key)];
         const unwritten = [...droppedUnstored].flatMap((entry) =>
           entry.stored === false && entry.seq !== undefined
@@ -1255,14 +1276,17 @@ export function startPendingSync({
             keepRecoveryInMemory(artifactId, recovery, deleteCount, writer);
           }
         }
-        const elsewhere = [...droppedUnstored].flatMap((entry) =>
-          entry.stored === true && entry.seq !== undefined
-            ? [newFormKey(artifactId, doc.clientID, entry.seq)]
-            : []
-        );
+        const elsewhere = [
+          ...droppedElsewhere,
+          ...[...droppedUnstored].flatMap((entry) =>
+            entry.stored === true && entry.seq !== undefined
+              ? [newFormKey(artifactId, doc.clientID, entry.seq)]
+              : []
+          ),
+        ];
         const parkedElsewhere =
           elsewhere.length === 0 ? 0 : await edits.parkedOf(elsewhere).catch(() => 0);
-        const gone = new Set(park.map(keyText));
+        const gone = new Set([...park, ...droppedElsewhere].map(keyText));
         const parkedSeqs = new Set(
           parkedRows.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
         );
@@ -1274,7 +1298,7 @@ export function startPendingSync({
         );
         return {
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
-          dropped: parkedRows.length + droppedUnstored.size,
+          dropped: parkedRows.length + droppedUnstored.size + droppedElsewhere.length,
           kept: parkedRows.length + unwritten.length + parkedElsewhere,
           keptInTab: unwritten.length + (durable && replaced ? 0 : parkedRows.length),
         };

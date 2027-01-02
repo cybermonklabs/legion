@@ -2513,6 +2513,83 @@ test("an edit that another tab sent too, and set apart at its refusal, counts as
   expect(await refuse(page.sync, [[page.doc.clientID, refusedAt]])).toEqual(outcome(1));
 });
 
+function replaceText(doc: Y.Doc, index: number): void {
+  doc.transact(() => {
+    const text = blockText(doc, index);
+    text.delete(0, text.length);
+    text.insert(0, "replacement");
+  });
+}
+
+async function sendsNoDeletion(artifact: string, server: Y.Doc): Promise<void> {
+  const before = shown(server);
+  const next = await retainingPage(artifact, server);
+  const provided = sentByProvider(next.doc);
+  await admit(next.sync, false);
+  for (const update of [...provided, ...next.sent]) {
+    Y.applyUpdate(server, update);
+  }
+  expect(shown(next.doc)).toBe(before);
+  expect(shown(server)).toBe(before);
+}
+
+test("a refused replacement that two tabs restored leaves the document's text and is kept once, though one of them set it apart before the other's refusal", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const key = await storedRow(
+    artifact,
+    9001,
+    changeOf(browserDoc(9001, server), (doc) => replaceText(doc, 0))
+  );
+  const first = await retainingPage(artifact, server);
+  await admit(first.sync, false);
+  const second = await retainingPage(artifact, server);
+  await admit(second.sync, false);
+
+  expect(await refuse(first.sync, [[9001, 0]])).toEqual(outcome(1));
+  expect(await refuse(second.sync, [[9001, 0]])).toEqual(outcome(1));
+  first.sync.destroy();
+  second.sync.destroy();
+
+  await sendsNoDeletion(artifact, server);
+  const { rows } = await listKeptRows(artifact, undefined);
+  expect(rows.filter((row) => row.parked).map((row) => row.key)).toEqual([key]);
+});
+
+test("a refused replacement that a tab holds only through its recovery row, since another tab set it apart, leaves the document's text", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  appendParagraph(server, "second");
+  for (const [index, client] of [9001, 9002].entries()) {
+    await storedRow(
+      artifact,
+      client,
+      changeOf(browserDoc(client, server), (doc) => replaceText(doc, index))
+    );
+  }
+  const open = async () => {
+    const page = await retainingPage(artifact, server);
+    await admit(page.sync, false);
+    return page;
+  };
+  const first = await open();
+  const second = await open();
+  expect(await refuse(first.sync, [[9001, 0]])).toEqual(outcome(1));
+  first.sync.destroy();
+  const firstAgain = await open();
+  expect(await refuse(second.sync, [[9001, 0]])).toEqual(outcome(1));
+  second.sync.destroy();
+  expect(await refuse(firstAgain.sync, [[9002, 0]])).toEqual(outcome(1));
+  firstAgain.sync.destroy();
+  const secondAgain = await open();
+  expect(shown(secondAgain.doc)).toContain("replacement");
+
+  expect(await refuse(secondAgain.sync, [[9002, 0]])).toEqual(outcome(0, true));
+  secondAgain.sync.destroy();
+
+  await sendsNoDeletion(artifact, server);
+});
+
 test("a page with no IndexedDB keeps its rows in memory through a refusal: the next admission sends the independent row and nothing of the refused row or the row after it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
