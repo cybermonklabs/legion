@@ -120,8 +120,10 @@ type postWindow struct {
 func postWindowsOf(t *testing.T, q store.Queryer, kind, id string) []postWindow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
-		select split_part(id, '#', 2), text_snapshot, embedding is not null and embedded_hash is not distinct from content_hash
-		from embeddings where kind = $1 || '_block' and split_part(id, '#', 1) = $1 || '/' || $2
+		select split_part(id, '#', 2), coalesce(q.text_snapshot, e.text_snapshot),
+		       q.id is null and e.embedding is not null and e.embedded_hash is not distinct from e.content_hash
+		from embeddings e full join embedding_queue q using (kind, id)
+		where kind = $1 || '_block' and split_part(id, '#', 1) = $1 || '/' || $2
 		order by id`, kind, id)
 	if err != nil {
 		t.Fatalf("read the %s windows of %s: %v", kind, id, err)
