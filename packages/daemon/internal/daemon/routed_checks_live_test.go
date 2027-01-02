@@ -129,10 +129,11 @@ func TestAnOverdueApprovedCheckReachesOnlyItsArchitect(t *testing.T) {
 				}
 				routedCheckControllerPending(t, runner, 0)
 			}
-			results, err := client.IssueResults(ctx, issue)
-			if err != nil || results.VerificationArtifactID != verification || len(results.Checks) == 0 ||
+			var results dispatch.IssueResults
+			dispatchCall(t, board.base, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, &results)
+			if results.VerificationArtifactID != verification || len(results.Checks) == 0 ||
 				results.Checks[0].BlockID != "after-merge" || results.Checks[0].PassStands.Reason != dispatch.PassStandsReasonNoResult {
-				t.Fatalf("Dispatch must read the after-merge check and report no result: %+v (%v)", results, err)
+				t.Fatalf("Dispatch must read the after-merge check and report no result: %+v", results)
 			}
 			if !tc.gate && tc.approved && (len(results.Checks) != 2 || results.Checks[1].BlockID != "later-edit" ||
 				results.ApprovedVerificationVersion != 0) {
@@ -380,7 +381,7 @@ func (f closedChildCheckCase) route(t *testing.T, runner *outbox) {
 	}
 	engine := workflow.New(runner.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	work := &workflowRuntime{pool: runner.pool, records: runner.records, engine: engine, dispatch: f.client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, f.client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(work, f.client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +534,7 @@ func TestLateFailureOnAParentlessClosedRootKeepsItsDefectWithoutContact(t *testi
 	})
 	work := &workflowRuntime{pool: runner.pool, records: runner.records, dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now,
 		engine: workflow.New(runner.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)}
-	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

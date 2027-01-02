@@ -371,7 +371,7 @@ func runMergeRequestUpgrade(t *testing.T, st *store.Store, runner *outbox) {
 		if _, err := st.Migrate(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.RetireObsoleteWorkAtBoot(t.Context(), "LEGION"); err != nil {
+		if err := st.RetireObsoleteWorkAtBoot(t.Context(), "LEGION", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := runner.RunOnce(t.Context()); err != nil {

@@ -23,7 +23,7 @@ func TestAStartOfARootArchitectWhoseStoredClaimSpentAFailureBudgetLaunchesItAgai
 	root := retroRunningTree()
 	r := newRetroOutboxRig(t, []record.Issue{root})
 	architect := mustClaimToken(t, root.Key, claim.RoleArchitect)
-	stored := supervise.Claim{Token: architect, Project: "legion", Tree: root.Tree, TreeEpoch: 1, Issue: root.Key, Role: claim.RoleArchitect,
+	stored := supervise.Claim{Token: architect, Project: "legion", Tree: root.Tree, Issue: root.Key, Role: claim.RoleArchitect,
 		Generation: 3, State: supervise.StateFailed, Session: retroArchitectSession, SessionFile: sessionFileOf(retroArchitectSession),
 		Failure: supervise.LaunchFailuresRanOut + ": the runtime refuses this launch", FailureCause: supervise.CauseLaunchRefused,
 		FailedAt: time.Now().UTC()}
