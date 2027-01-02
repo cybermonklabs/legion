@@ -798,9 +798,10 @@ async function stop(program: Program, agent: Agent, system: System, dir: string)
     const text = await agent.inPod([
       "sh",
       "-c",
-      `cat "$(find / \\( -path /proc -o -path /sys \\) -prune -o -name '*${session}.jsonl' -print 2>/dev/null | head -1)"`,
+      `cat "$(find / \\( -path /proc -o -path /sys \\) -prune -o -name '*${session}.jsonl' -exec ls -S {} + 2>/dev/null | head -1)"`,
     ]);
     writeFileSync(join(dir, `${name}.jsonl`), text);
+    if (!text.includes("/bin/sleep ")) throw new Error("the transcript names no command");
     return text;
   };
   const inTheBackground = async (seconds: number, then: string) => {
