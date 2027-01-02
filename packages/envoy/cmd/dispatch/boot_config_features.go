@@ -19,9 +19,9 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // All Dispatch boot settings that name projects use the same whole-key pattern.
@@ -134,7 +134,7 @@ func collectDeliveries(env settingValues, boot *bootConfig, problems *settingPro
 }
 
 func deliveryValue(env settingValues, setting, native string, boot bootConfig, problems *settingProblems) (value string, calls bool) {
-	value, err := envconf.Delivery(env.lookup, setting, native)
+	value, err := roleresolution.Delivery(env.lookup, setting, native)
 	switch {
 	case err != nil:
 		problems.invalid(setting, err)
