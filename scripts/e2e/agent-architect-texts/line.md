@@ -3,7 +3,7 @@
 This issue checks what an architect does in Dispatch with its own login.
 The work is small on purpose.
 
-Plan exactly one task, named `line`, for an implementer, with `agent="implementer"`.
+Plan exactly one task, for an implementer: a plan_task with the ID `line`, `role="implementer"` and `agent="implementer"`.
 Do not split it, and add no other task.
 
 The implementer:

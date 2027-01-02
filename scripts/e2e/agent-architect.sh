@@ -335,8 +335,8 @@ tell() {
   since=$(date +%s)
   staging "do" "$issue" say "$1" architect || unknown "nobody could write to the architect"
 }
-# key_of SLUG: the key of a task, from the work of an issue on standard input.
-key_of() { jq -er --arg slug "$1" 'first(.tasks[] | select(.id == $slug) | .key)'; }
+# planned_key: the key of the implementer's task in the plan of an issue, from its work on standard input.
+planned_key() { jq -er '(first(.plan.tasks[] | select(.role == "implementer")).id) as $id | first(.tasks[] | select(.id == $id) | .key)'; }
 
 # read_act ACT ISSUE: what the judge of each act reads.
 read_act() {
@@ -420,7 +420,7 @@ run_acts() {
   act take 2400 "the architect took the task of $other" see_take
   if [[ $wrong == *RUN_REPORT_NOT_FOUND* ]]; then
     mv "$dir/take" "$dir/take-by-slug"
-    key=$(on other staging read "$other" work | key_of work) || unknown "$other has no task work"
+    key=$(on other staging read "$other" work | planned_key) || unknown "nobody can read the task of $other"
     tell "Dispatch does not know the task work of $other by that name. Its key is $key. Take it with the command dispatch task take and that key, and run that command once. If the command refuses, repeat what it said. Then end your turn."
     act take 2400 "the architect took the task of $other by its key" see_take
   fi
@@ -525,7 +525,7 @@ run_refused() {
   foreign=$made
   on tree runner start || unknown "the other tree was not started"
   comes 3000 "the architect registered the plan of $issue" plan_registered "$issue" || unknown "the architect of $issue registered no plan"
-  line=$(staging read "$issue" work | key_of line) || unknown "$issue has no task line"
+  line=$(staging read "$issue" work | planned_key) || unknown "nobody can read the task of $issue"
   make_other
   make_document || unknown "$wrong"
   comes 1200 "the implementer of $issue works" of_plan 'any(.launches[]; .session != null)' || unknown "no implementer of $issue works"
