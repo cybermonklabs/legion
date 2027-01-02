@@ -347,13 +347,14 @@ func (w *window) capContends(x completionIndex, members []int, contender int) bo
 }
 
 type factCollector struct {
-	w     *window
-	x     completionIndex
-	a     Answers
-	facts []replayFact
-	ids   map[replayKey]int
-	seen  []bool
-	found bool
+	w      *window
+	x      completionIndex
+	a      Answers
+	facts  []replayFact
+	ids    map[replayKey]int
+	seen   []bool
+	offers []bool
+	found  bool
 }
 
 func (c *factCollector) add(key replayKey, cause string, member int) {
@@ -366,6 +367,12 @@ func (c *factCollector) add(key replayKey, cause string, member int) {
 			c.facts[k].members = append(c.facts[k].members, member)
 		}
 		return
+	}
+	if key.kind == replayOffer {
+		if c.offers[member] {
+			return
+		}
+		c.offers[member] = true
 	}
 	c.ids[key] = len(c.facts)
 	c.facts = append(c.facts, replayFact{key: key, cause: cause, pull: c.w.prs[member].Number, members: []int{member}})
@@ -442,7 +449,7 @@ func (c *factCollector) addFacts(i int, rank bool) {
 			c.addQueue(k)
 		case lowerFacts:
 			c.addQueue(k)
-			if !w.refusedOnceUnqueued(k) {
+			if !w.queueAlone(k) {
 				c.addPR(k)
 				c.add(replayKey{kind: replayOffer, name: botTakeFact(w.prs[k].Number)}, "", k)
 			}
@@ -585,7 +592,7 @@ func (w *window) collectFacts(x completionIndex, members []int, a Answers, waits
 		members = others
 	}
 	trackQueueWait := waits && x.incomplete
-	c := &factCollector{w: w, x: x, a: a, ids: map[replayKey]int{}, seen: make([]bool, len(w.prs))}
+	c := &factCollector{w: w, x: x, a: a, ids: map[replayKey]int{}, seen: make([]bool, len(w.prs)), offers: make([]bool, len(w.prs))}
 	visited := map[string]bool{}
 	var addHead func(string)
 	addBelow := func(i int) {
@@ -1591,9 +1598,20 @@ func sameCompletionWait(a, b judgement, exact bool) bool {
 }
 
 func (w *window) untried(q int, fact string) bool {
-	p := &w.prs[q]
-	return p.Head == "" || fact == queueFactName(p.Number) && p.QueueHead != "" && p.QueueHead != p.Head ||
-		(w.draftUnread(q) || w.memberDraftUnread(q)) && fact == w.unreadLayer[q].Unread
+	if w.prs[q].Head == "" || (w.draftUnread(q) || w.memberDraftUnread(q)) && fact == w.unreadLayer[q].Unread {
+		return true
+	}
+	for k := range w.reach[q] {
+		if w.olderQueueFact(k, fact) {
+			return true
+		}
+	}
+	return w.olderQueueFact(q, fact)
+}
+
+func (w *window) olderQueueFact(k int, fact string) bool {
+	p := &w.prs[k]
+	return fact == queueFactName(p.Number) && p.QueueHead != "" && p.QueueHead != p.Head
 }
 
 func (w *window) queueEntryHolds(h headJudgement) bool {

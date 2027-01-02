@@ -330,26 +330,32 @@ func newWindow(s Snapshot) *window {
 func (w *window) readFacts(i int) {
 	s, p := w.s, w.prs[i]
 	base := w.bases[p.BaseRef]
-	w.readiness[i] = WindowReadiness(p, base, s.Producer, s.Admission)
-	layer := w.readiness[i]
+	layer := WindowReadiness(p, base, s.Producer, s.Admission)
+	w.readiness[i] = layer
 	if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
 		w.readiness[i] = GitHubAdmission(p, base, s.Producer, s.Admission)
 	}
-	if p.Draft && StateUnread(p) {
-		p.Draft = false
-		layer = WindowReadiness(p, base, s.Producer, s.Admission)
-		if queuedAndRead(&p) {
-			layer = GitHubAdmission(p, base, s.Producer, s.Admission)
-		}
-	}
-	layer = w.bestAnswersLayer(p, layer)
-	w.unreadLayer[i] = Readiness{}
-	if layer.Unread != "" && (!p.Draft || p.Queued || QueuePlaceUnread(p)) {
-		w.unreadLayer[i] = layer
-	}
+	layer, unread := w.readLayer(&p, layer)
+	w.unreadLayer[i] = unread
 	w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
 		(s.Admission == RequireHeadCIOK || awaitsAnswer(w.readiness[i]))
 	w.running[i] = runningHoldOf(s, p, base)
+}
+
+func (w *window) readLayer(p *PullRequest, layer Readiness) (Readiness, Readiness) {
+	s, base := w.s, w.bases[p.BaseRef]
+	if p.Draft && StateUnread(*p) {
+		p.Draft = false
+		layer = WindowReadiness(*p, base, s.Producer, s.Admission)
+		if queuedAndRead(p) {
+			layer = GitHubAdmission(*p, base, s.Producer, s.Admission)
+		}
+	}
+	layer = w.bestAnswersLayer(*p, layer)
+	if layer.Unread != "" && (!p.Draft || p.Queued || queuePlaceUnread(p)) {
+		return layer, layer
+	}
+	return layer, Readiness{}
 }
 
 func (w *window) bestAnswersLayer(p PullRequest, layer Readiness) Readiness {
@@ -876,13 +882,18 @@ func (w *window) lowerTake(k int) (string, lowerWait) {
 		}
 		return "", lowerRefused
 	}
+	layer := w.unreadLayer[k]
+	if layer.Fact == UnreadQueue && !queuePlaceUnread(p) {
+		q := *p
+		_, layer = w.readLayer(&q, WindowReadiness(q, w.bases[q.BaseRef], w.s.Producer, w.s.Admission))
+	}
 	switch {
 	case answered && take.Unread != "":
 		return take.Unread, lowerAnswer
-	case answered || w.running[k].ok || w.unreadLayer[k].Unread == "":
+	case answered || w.running[k].ok || layer.Unread == "":
 		return "", lowerNoWait
 	}
-	return w.unreadLayer[k].Unread, lowerFacts
+	return layer.Unread, lowerFacts
 }
 
 func (w *window) botExcludes(i int) bool {
