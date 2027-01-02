@@ -14,6 +14,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -77,11 +78,11 @@ var informedBySQL = `
 		  and ` + refs.VisibleRow("n", "$4") + `
 		  and case key.kind
 			when '` + graphstore.KindAsk + `' then exists (
-				select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = key.id::uuid and a.issue_key = $3)
+				select 1 from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.IssueKey), `a`, `id`, `key.id::uuid`) + ` where a.issue_key = $3)
 			when '` + graphstore.KindComment + `' then exists (
-				select 1 from comments c where c.id = key.id::uuid and c.issue_key = $3 and c.deleted_at is null)
+				select 1 from ` + store.RowByKey(`comments`, `c`, `id`, `key.id::uuid`) + ` where c.issue_key = $3 and c.deleted_at is null)
 			when '` + graphstore.KindMessage + `' then exists (
-				select 1 from messages m where m.id = key.id::uuid and m.issue_key = $3 and m.deleted_at is null)
+				select 1 from ` + store.RowByKey(`messages`, `m`, `id`, `key.id::uuid`) + ` where m.issue_key = $3 and m.deleted_at is null)
 			else coalesce((
 				select p.asserted from graph_tuples p
 				where p.from_kind = n.kind and p.from_id = n.id and p.kind = '` + graphstore.TuplePartOf + `'
