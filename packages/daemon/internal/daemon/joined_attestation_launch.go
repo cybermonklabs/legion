@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -27,4 +28,15 @@ func repositoryJoinRevision(inputs []dispatch.WorkflowInput, repository string, 
 		return "", false
 	}
 	return report.CoveringInputRevision(local, repository, lookup)
+}
+
+func retainTaskPlacement(issue string, prior dispatch.WorkflowLaunch, next uint64) bool {
+	if prior.Placement == nil || prior.Number >= next {
+		return false
+	}
+	if !prior.Retired || prior.EndResult != report.CheckoutMismatch || prior.Number+1 != next {
+		return true
+	}
+	branchIssue, task, valid := claim.BranchTask(prior.Placement.PlaceKey)
+	return prior.Placement.Workspace == "worktree" && valid && branchIssue == issue && task != ""
 }

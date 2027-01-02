@@ -209,6 +209,46 @@ func TestAttestationLaunchCannotUseAnEditedPlanAsProofOfAJoin(t *testing.T) {
 	}
 }
 
+func TestAttestationRelaunchKeepsTheAttemptPlacement(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const retained = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const joined = "cccccccccccccccccccccccccccccccccccccccc"
+	snapshot := dispatch.WorkflowSnapshot{Repository: new(repo), Attempts: []dispatch.WorkflowAttempt{
+		{ID: "join", Task: "j", Report: &report.Receipt{Facts: report.Facts{Commit: joined}}},
+	}}
+	attempt := dispatch.WorkflowAttempt{Inputs: []dispatch.WorkflowInput{{Attempt: "join", Attests: true}}, Launches: []dispatch.WorkflowLaunch{
+		{Number: 1, Retired: true, Placement: &report.Placement{Repository: repo, Revision: retained}},
+	}}
+	saved := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Launch: 2}}
+	bind := func() string {
+		t.Helper()
+		binding, err := taskLaunchBinding(snapshot, attempt, dispatch.WorkflowTaskSlot{}, saved, "tester")
+		if err != nil || binding.Repository != repo || binding.PullRequest != 0 {
+			t.Fatalf("replacement binding = %+v, %v, want %s without a pull", binding, err, repo)
+		}
+		return binding.Revision
+	}
+	if got := bind(); got != retained {
+		t.Errorf("replacement launch starts at %q, want retained revision %q", got, retained)
+	}
+	attempt.Launches[0].EndResult = report.CheckoutMismatch
+	if got := bind(); got != joined {
+		t.Errorf("replacement after a checkout mismatch starts at %q, want %q", got, joined)
+	}
+	saved.Launch = 3
+	if got := bind(); got != retained {
+		t.Errorf("replacement across a sealed number starts at %q, want retained revision %q", got, retained)
+	}
+	saved.Launch = 2
+	snapshot.Issue = "LEG-1"
+	attempt.Launches[0].Placement.Workspace = "worktree"
+	attempt.Launches[0].Placement.PlaceKey = claim.TaskBranch(snapshot.Issue, "check")
+	if got := bind(); got != retained {
+		t.Errorf("replacement in an imported worktree starts at %q, want retained revision %q", got, retained)
+	}
+}
+
 func TestTesterAndReviewerStartOnTheSameJoinedRevisionWithoutAPull(t *testing.T) {
 	t.Parallel()
 	r, client := newAttestationRig(t)

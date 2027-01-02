@@ -1371,7 +1371,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	}
 	if len(attempt.Launches) != 0 {
 		prior := attempt.Launches[len(attempt.Launches)-1]
-		if p := prior.Placement; prior.Number < saved.Launch && prior.EndResult != report.CheckoutMismatch && p != nil {
+		if p := prior.Placement; retainTaskPlacement(snapshot.Issue, prior, saved.Launch) {
 			b.Repository, b.Revision, b.PullRequest = p.Repository, p.Revision, p.PullRequest
 			return b, nil
 		}
