@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/prtext"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
@@ -2167,27 +2168,12 @@ func first(s string, maxRunes int) string {
 // FirstNonEmptyLine is the first line of s that holds more than whitespace, without its leading
 // spaces, tabs and carriage returns: the line OneLineSummary cuts, and the line Dispatch cuts
 // where no reference crosses the cut (refs.FirstLine).
-func FirstNonEmptyLine(s string) string {
-	for line := range strings.SplitSeq(s, "\n") {
-		line = strings.TrimLeft(line, " \t\r")
-		if strings.TrimSpace(line) != "" {
-			return line
-		}
-	}
-	return ""
-}
+func FirstNonEmptyLine(s string) string { return native.FirstNonEmptyLine(s) }
 
 // OneLineSummary returns the first non-empty message line, capped at 160 runes
 // including its ellipsis. It is the common human-facing summary contract for
 // normalized webhooks, listener API messages, and settled CI notifications.
-func OneLineSummary(s string) string {
-	line := FirstNonEmptyLine(s)
-	runes := []rune(line)
-	if len(runes) <= 160 {
-		return line
-	}
-	return string(runes[:159]) + "…"
-}
+func OneLineSummary(s string) string { return native.OneLineSummary(s) }
 
 func truncateWithEllipsis(s string, maxRunes int) string {
 	if utf8.RuneCountInString(s) <= maxRunes {

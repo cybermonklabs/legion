@@ -136,6 +136,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/session-list.json",  # keep
         "//packages/contracts:fixtures/envoy-native/session-mail.json",  # keep
         "//packages/contracts:fixtures/envoy-native/session-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/session-send.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
@@ -237,6 +238,7 @@ filegroup(
         "session_list_generated.go",
         "session_mail_generated.go",
         "session_read_generated.go",
+        "session_send_generated.go",
         "subjects_generated.go",
         "token_generated.go",
     ],

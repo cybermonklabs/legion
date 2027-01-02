@@ -5,10 +5,10 @@ import {
   type CanonicalScope,
   decodeRoleSendAnswer,
   encodeRoleSendRequest,
+  ROLE_SERVICE_REQUEST_MAX_BYTES,
   type RoleDeliveryMode,
   type RoleSendAnswer,
   type RoleSendHolder,
-  ROLE_SERVICE_REQUEST_MAX_BYTES,
   roleScopeMaySend,
   roleSendRequestBytes,
   roleSendSubject,
@@ -104,6 +104,7 @@ export class SessionSendRefused extends Error {
  *
  * The rest is what the reader sees of the sender. A message says it only where its subject names every project
  * of the rights, so that whoever copies it can keep the name of a private project from a reader.
+ * A machine, a directory or a title that has no UTF-8 encoding stays out.
  */
 export interface SessionSender {
   readonly session: string;
@@ -115,10 +116,9 @@ export interface SessionSender {
   readonly roles?: readonly string[];
 }
 
-/** What the agent says. `payload` stands beside the text, such as a delivery mode. */
+/** What the agent says. A text of more than one line, or of more than 160 characters, goes out whole beside its summary. */
 export interface SessionSendText {
   readonly text: string;
-  readonly payload?: string;
   readonly in_reply_to?: string;
   readonly supersedes?: string;
   readonly urgency?: Envelope["urgency"];
@@ -205,13 +205,19 @@ function projectOf(rights: CanonicalScope, named: string | undefined): string {
   return named;
 }
 
+function wordsOf(value: string): string {
+  if (!isWellFormedText(value)) refused("message", "a text of it has no UTF-8 encoding");
+  return quoted(value);
+}
+
 function stampOf(sender: SessionSender, project: string): string {
   const fields: [string, string][] = [["session_id", quoted(sender.session)]];
   if (sender.rights.projects.every((own) => own === project)) {
-    if (sender.machine) fields.push(["machine", quoted(sender.machine)]);
-    if (sender.cwd) fields.push(["cwd", quoted(sender.cwd)]);
-    if (sender.title) fields.push(["title", quoted(sender.title)]);
-    if (sender.roles?.length) fields.push(["roles", JSON.stringify(sender.roles)]);
+    for (const name of ["machine", "cwd", "title"] as const) {
+      const value = sender[name];
+      if (value && isWellFormedText(value)) fields.push([name, quoted(value)]);
+    }
+    if (sender.roles?.length) fields.push(["roles", `[${sender.roles.map(wordsOf).join(",")}]`]);
   }
   return objectText(fields);
 }
@@ -225,7 +231,6 @@ function envelopeText(
   stamp: string
 ): string {
   const summary = oneLineSummary(said.text);
-  const payload = said.payload ?? (said.text === summary ? "" : said.text);
   const fields: [string, string][] = [
     ["event_id", quoted(names.id)],
     ["source", quoted("agent")],
@@ -238,30 +243,18 @@ function envelopeText(
   if (said.expires_at !== undefined) {
     fields.push(["expires_at", JSON.stringify(said.expires_at)]);
   }
-  fields.push(["payload_summary", quoted(summary)]);
-  if (payload !== "") fields.push(["payload", quoted(payload)]);
+  fields.push(["payload_summary", wordsOf(summary)]);
+  if (said.text !== summary) fields.push(["payload", wordsOf(said.text)]);
   fields.push(["trace_id", quoted(names.id)], ["sender", stamp]);
   for (const name of ["in_reply_to", "supersedes"] as const) {
     const value = said[name];
-    if (value) fields.push([name, quoted(value)]);
+    if (value) fields.push([name, wordsOf(value)]);
   }
   if (said.urgency !== undefined) fields.push(["urgency", quoted(said.urgency)]);
   if (said.expects_reply !== undefined) {
     fields.push(["expects_reply", JSON.stringify(said.expects_reply)]);
   }
   const text = objectText(fields);
-  const words = [
-    said.text,
-    payload,
-    said.in_reply_to,
-    said.supersedes,
-    sender.machine,
-    sender.cwd,
-    sender.title,
-  ];
-  if (![...words, ...(sender.roles ?? [])].every((word) => isWellFormedText(word ?? ""))) {
-    refused("message", "a text of it has no UTF-8 encoding");
-  }
   try {
     decodeEnvelope(text);
   } catch {
@@ -352,7 +345,10 @@ export function roleSend(
   };
   const bytes = roleSendRequestBytes(request);
   if (bytes > ROLE_SERVICE_REQUEST_MAX_BYTES) {
-    refused("too_large", `a request of ${bytes} bytes, more than ${ROLE_SERVICE_REQUEST_MAX_BYTES}`);
+    refused(
+      "too_large",
+      `a request of ${bytes} bytes, more than ${ROLE_SERVICE_REQUEST_MAX_BYTES}`
+    );
   }
   const body = encodeRoleSendRequest(request);
   const context = tokenAnswerContextId(sender.rights, sender.session);

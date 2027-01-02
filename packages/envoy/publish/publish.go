@@ -249,21 +249,6 @@ func (e *Outage) Error() string {
 
 func (e *Outage) Unwrap() error { return e.Err }
 
-const (
-	codeHeaderExceedsMaximum jetstream.ErrorCode = 10097
-	codeStreamNotMatch       jetstream.ErrorCode = 10060
-	codeStoreFailed          jetstream.ErrorCode = 10077
-	codeDuplicateInProcess   jetstream.ErrorCode = 10158
-)
-
-const storeMessageTooLarge = "message too large"
-
-var limitsReached = []string{
-	"maximum messages exceeded",
-	"maximum bytes exceeded",
-	"maximum messages per subject exceeded",
-}
-
 // Stored publishes env to subject, under id as its Nats-Msg-Id and Nats-Expected-Stream set to
 // ENVOY_NOTIFICATIONS (bus.Stream), and answers the stream's acknowledgement (the package's doc
 // names every answer). subject must be one contracts.LegionStateSubject or native.AgentInputSubject
@@ -375,22 +360,11 @@ func failure(subject string, err error) error {
 }
 
 func streamAnswer(subject string, code jetstream.ErrorCode, description string, err error) error {
-	switch code {
-	case jetstream.JSErrCodeStreamMessageExceedsMaximum, codeHeaderExceedsMaximum:
-		return &Refused{Reason: ReasonTooLarge, Subject: subject, Err: err}
-	case codeStreamNotMatch:
-		return &Refused{Reason: ReasonUncaptured, Subject: subject, Err: err}
-	case codeStoreFailed:
-		if description == storeMessageTooLarge {
-			return &Refused{Reason: ReasonTooLarge, Subject: subject, Err: err}
-		}
-		if slices.Contains(limitsReached, description) {
-			return &Outage{Reason: ReasonStreamFull, Subject: subject, Err: err}
-		}
-	case codeDuplicateInProcess:
-		return &Outage{Reason: ReasonInProcess, Subject: subject, Err: err}
+	reason, refused := native.PublishErrorReason(int(code), description)
+	if refused {
+		return &Refused{Reason: Reason(reason), Subject: subject, Err: err}
 	}
-	return &Outage{Reason: ReasonStreamError, Subject: subject, Err: err}
+	return &Outage{Reason: Reason(reason), Subject: subject, Err: err}
 }
 
 const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream
