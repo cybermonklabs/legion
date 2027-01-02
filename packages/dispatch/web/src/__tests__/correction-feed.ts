@@ -1,14 +1,13 @@
 import { expect, setSystemTime, spyOn } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { markCorrectedPost } from "../api/corrected-post";
 import { useEventFeed } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { whoAmIQuery } from "../api/queries";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
-import type { DispatchEvent } from "../api/types";
 import { tick } from "./fake-clock";
 import { type FakeLiveSocket, installFakeLiveSockets } from "./live-socket-harness";
 
