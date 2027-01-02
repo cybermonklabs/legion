@@ -22,14 +22,8 @@ const (
 	keyCountRounds = 3
 	keyFillLock    = 2 * time.Second
 
-	keyFillNotYet     = 4
-	keyFillNotLasting = 5
+	keyFillNotYet = 4
 )
-
-// requestsCarryTheirViewer says whether a request of this build writes with its viewer. The stamp of an agent's words reads
-// the agent's project there where the use of its session could not be recorded in time. Without it a server can store such a
-// row after the count has passed.
-const requestsCarryTheirViewer = false
 
 type notYet struct{ error }
 
@@ -87,9 +81,6 @@ func beginKeyFillAgain(ctx context.Context, databaseURL, build string, stdout, s
 		return refused(err)
 	}
 	fmt.Fprintf(stdout, "key-fill begin-again: %d steps begin again: %s\n", len(steps), strings.Join(steps, ", "))
-	if !requestsCarryTheirViewer {
-		fmt.Fprintln(stdout, "key-fill begin-again: a server of this release can store such a row again, so run this and the count again once every server runs a release that closes this gap (requestsCarryTheirViewer in key_fill_count.go)")
-	}
 	return 0
 }
 
@@ -98,7 +89,6 @@ type keyCounting struct {
 	poll, limit, lock time.Duration
 	build             string
 	duty              float64
-	lasts             bool
 }
 
 func connectToCount(ctx context.Context, databaseURL string, lock time.Duration) (*pgx.Conn, error) {
@@ -145,7 +135,7 @@ func (counting keyCounting) run(ctx context.Context, databaseURL string, stdout,
 			uncounted, err = store.KeyTablesNotCounted(ctx, conn)
 		}
 		if err == nil {
-			return reportKeyCounts(counts, uncounted, counting.lasts, stdout)
+			return reportKeyCounts(counts, uncounted, stdout)
 		}
 		var servers *store.ServersInTheWay
 		if !errors.As(err, &servers) || round == keyCountRounds {
@@ -223,7 +213,7 @@ func expectedRows(count store.KeyCount) string {
 	return fmt.Sprintf("PostgreSQL expects about %d", count.Expected)
 }
 
-func reportKeyCounts(counts []store.KeyCount, uncounted []string, lasts bool, stdout io.Writer) int {
+func reportKeyCounts(counts []store.KeyCount, uncounted []string, stdout io.Writer) int {
 	var rows int64
 	var wrong, behind, few []string
 	for _, count := range counts {
@@ -278,10 +268,6 @@ func reportKeyCounts(counts []store.KeyCount, uncounted []string, lasts bool, st
 	}
 	if len(wrong)+len(uncounted)+len(few) != 0 {
 		return 1
-	}
-	if !lasts {
-		fmt.Fprintf(stdout, "key-fill count: no wrong key in %d tables now, but this count allows nothing: a server of this release can still store an agent's answer to a definition without the agent's project, where it cannot record the use of the agent's session in time. Once every server runs a release that closes this gap (requestsCarryTheirViewer in key_fill_count.go), run `envoy-dispatch key-fill begin-again` and count again\n", len(counts))
-		return keyFillNotLasting
 	}
 	fmt.Fprintf(stdout, "key-fill count: no wrong key in %d tables\n", len(counts))
 	return 0

@@ -1352,11 +1352,10 @@ A row that such a server wrote behind the fill has whole keys, and every other s
 
 A server that writes in a request's name needs no second run, also where it could not record the agent's session in time: the trigger takes the project from the request's own credential (`dispatch_viewer_project`), and a credential that is held to no single project gives the session none either.
 
-A server that records each use and writes without a viewer, as the owner of the tables, needs one more run.
-There `dispatch_viewer_project` gives nothing, so where the session's use could not be recorded in time, an agent's answer to a definition stays without its project, and no step looks at it again.
-Run `key-fill begin-again` once more after the last such server has ended, and count after that run, before `envoy-dispatch row-security on`.
-Until then `key-fill count` does not exit with 0: `TestTheKeyCountKnowsWhetherARequestCarriesItsViewer` has the built server write, and compares.
-That run finds the project only where something else names it: such an answer stores no event, so if the session never uses that credential again, its answer stays without the project.
+An agent's answer to a definition stores no actor, so the handler gives the trigger the project of the agent's credential (`TestAnAgentsAnswerHasItsProjectWithoutARecordOfTheSession`).
+An older server stored such an answer without its project where the session's use could not be recorded in time.
+`key-fill count` names that row once a later use has given the session its project, and the statement that it prints puts the row right.
+Until then nothing in the database names the project, because such an answer stores no event.
 
 While row security is off and nobody is limited, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
 Once row security is on or a person is limited, such a request is refused instead.

@@ -112,6 +112,12 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		return true
 	}
 	defer tx.Rollback(ctx)
+	// The row stores the agent's session alone, so its trigger takes the agent's project from here where no use of that session
+	// is recorded.
+	if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_project', $1, true)`, core.Deref(actor.Project)); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return true
+	}
 	var kept string
 	err = tx.QueryRow(ctx, `
 		update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false, side_question_claimed_at = null

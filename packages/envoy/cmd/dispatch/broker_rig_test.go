@@ -27,10 +27,15 @@ const (
 
 func brokerToken(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey) string {
 	t.Helper()
+	return brokerTokenOf(t, rig, key, ciphertest.DaemonExchangeAccount)
+}
+
+func brokerTokenOf(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, account string) string {
+	t.Helper()
 	form := url.Values{
 		"grant_type":         {cipherclient.GrantTypeTokenExchange},
 		"client_id":          {cipheroauth.ExchangeClientID},
-		"subject_token":      {rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, uuid.NewString())},
+		"subject_token":      {rig.MintSubjectToken(t, account, uuid.NewString())},
 		"subject_token_type": {cipheroauth.SubjectTokenTypeKubernetes},
 	}
 	request, err := http.NewRequest(http.MethodPost, rig.URL+cipherclient.TokenPath, strings.NewReader(form.Encode()))

@@ -211,7 +211,6 @@ The last lines say how the count ended, and `N of M tables read` has to name the
 | 0 | No key is wrong. This is one of the conditions for `envoy-dispatch row-security on`, which `envoy-dispatch row-security status` lists for a person to check. |
 | 1 | A key is wrong, a row is not complete, or the count is not: a table could not be read, it had less than half of the rows that PostgreSQL expects (asked only where that is 1,000 or more), or the program does not judge one that has a column for a key yet. The count names it. |
 | 4 | Something is in the way: a server of another build, a migration, a lock, a step of the fill that is left, or a pause. |
-| 5 | No key is wrong now, but a server of this release can store a wrong one right after the count, so it allows nothing. |
 
 What to do next:
 
@@ -225,8 +224,6 @@ What to do next:
 
 - **After 4:** count again once the named thing has gone.
   A pause does not pass by itself: set `paused = false` in `key_fill_control` first.
-
-- **After 5:** once every server runs a release that closes this gap (`requestsCarryTheirViewer`), run `envoy-dispatch key-fill begin-again`, and count again when its steps have ended.
 
 Every count ends with 1 until a release judges the last tables, the graph's among them.
 The key fill leaves `search_items` out, so the count names its rows as unfinished until a release takes the key columns of that table away, and such a line is no fault.
