@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/merge-window/decisions` answers one more member beside the day's events, `repository_reads`, with three times of the merge window's reads of the repository: `read_at`, up to when its facts are current; `complete_read_at`, when its newest whole read began; and `github_readiness_complete_at`, when the newest sweep of the open pull requests' readiness that ended its full read began. Each is null where none is recorded. The last one is the time that `github_read_at` of `GET /api/v1/merge-window/repos/{owner}/{name}/tail` showed.
+time: 2027-01-02T01:20:00Z
+custom:
+  Issue: INFRA-10462

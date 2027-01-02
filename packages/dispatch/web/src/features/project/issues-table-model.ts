@@ -1,13 +1,19 @@
 import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
+import { carriesEveryLabel } from "../../components/list/label-match";
 import type { LayoutColumns } from "../../components/table-layout";
 import { inWindow, readWindow } from "../../lib/closed-window";
+import {
+  type IssueStatus,
+  issueStatuses,
+  openIssueStatuses,
+  statusText,
+} from "../../lib/issue-status";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
-import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
 
 export interface Item {
   readonly issue: IssueSummary;
@@ -397,9 +403,7 @@ export function matchesFilters(item: Item, filters: ColumnFiltersState, except?:
       return inWindow(filter.at(item), readWindow(String(value), Date.now()));
     if (!Array.isArray(value) || value.length === 0) return true;
     return filter?.kind === "picks" && filter.match === "all"
-      ? value.every((picked: string) =>
-          facets(item, id).some((entry) => entry.toLowerCase() === picked.toLowerCase())
-        )
+      ? carriesEveryLabel(facets(item, id), value)
       : facets(item, id).some((entry) => value.includes(entry));
   });
 }
