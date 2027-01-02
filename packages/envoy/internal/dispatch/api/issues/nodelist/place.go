@@ -95,10 +95,16 @@ func (read reading) documents(ctx context.Context, rows []row, items []ops.Node)
 
 func hrefOf(address string, issue *string) string {
 	ref, ok := text.ParseRef(address, text.Origins{})
+	fragment := ""
 	if !ok {
-		return issuePage(issue)
+		// No reference names a block of a conversation's file, so text.ParseRef reads the file alone.
+		file, block, _ := strings.Cut(address, "#")
+		if ref, ok = text.ParseRef(file, text.Origins{}); !ok || ref.Session == "" {
+			return issuePage(issue)
+		}
+		fragment = "#" + block
 	}
-	kind, fragment := ref.Kind, ""
+	kind := ref.Kind
 	if kind == refs.BlockNodeKind {
 		kind, fragment = graphstore.KindArtifact, "#b-"+text.EncodeBlockID(ref.Block)
 		if ref.Item != "" {
