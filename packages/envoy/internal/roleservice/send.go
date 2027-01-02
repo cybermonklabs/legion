@@ -15,13 +15,16 @@ import (
 const SendRateLimited = "sender_rate_limited"
 
 // SendRequest is a send that the program has checked: its caller may send, and its envelope names this
-// role and the caller's own source.
+// role and the caller's own source. FromListener says that a listener passes the send on for its caller. Only
+// then does the stored message keep the sender that the envelope states, title and roles included, and only
+// where that names the caller's own session. Else a session's message names its session alone.
 type SendRequest struct {
 	Role, Project string
 	ID            string
 	Origin        string
 	Mode          string
 	Envelope      []byte
+	FromListener  bool
 }
 
 var errMaybeStored = errors.New("the message can be stored")

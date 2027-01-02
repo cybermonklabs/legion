@@ -208,6 +208,7 @@ func newEdgeRigServingOn(t *testing.T, projects []string, rig *relayRig, configu
 		configure(rig.relays)
 	}
 	withPublishRoute(t, rig.deps)
+	rig.deps.delivery.machineID = rigMachineID
 	met := metrics.New()
 	stand := newRepositoryStandIn(t, []string{"PRIV"}, edgeRepositoryFixture())
 	clock := &edgeClock{}
