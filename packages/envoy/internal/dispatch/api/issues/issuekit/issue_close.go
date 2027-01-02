@@ -804,7 +804,7 @@ func closeCheckVerdicts(ctx context.Context, read *verifiedCloseCheckRead, merge
 			return subject.Reason == model.PassSubjectReasonFail
 		}):
 			failed.add(check, stands, delivery)
-		default:
+		case delivery == nil:
 			pending.add(check, stands, delivery)
 		}
 	}
