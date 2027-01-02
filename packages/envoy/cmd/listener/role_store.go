@@ -154,6 +154,9 @@ type namedStore func(ctx context.Context, on *bus.LastOn, msgID string) (bus.Sto
 func (s *roleSides) storeAnew(ctx context.Context, role, msgID string, send namedStore) (bus.StoredAck, error) {
 	for as, next := msgID, ""; ; as = next {
 		ack, settled, err := s.storeOnce(ctx, role, as, func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error) { return send(ctx, on, as) })
+		if bus.PublishUnanswered(err) {
+			return bus.StoredAck{Sequence: 1}, nil
+		}
 		if err != nil && settled {
 			err = earlierStoreSettled{err}
 		}
