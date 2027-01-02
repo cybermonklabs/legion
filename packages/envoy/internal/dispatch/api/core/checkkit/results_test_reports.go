@@ -397,7 +397,7 @@ func (e TestReportEvidence) Subject(basis model.CheckBasis) model.PassStandsSubj
 	subject := model.PassStandsSubject{Basis: basis, Answer: model.PassStandsNo, Reason: model.PassSubjectReasonNoResult}
 	switch e.Answer.State {
 	case "pass":
-		subject.Answer, subject.Reason, subject.Roles = model.PassStandsYes, "", []string{"ci"}
+		subject.Answer, subject.Reason = model.PassStandsYes, ""
 	case "fail":
 		subject.Reason = model.PassSubjectReasonFail
 	case "unknown":
