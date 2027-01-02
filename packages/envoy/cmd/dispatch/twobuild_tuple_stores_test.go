@@ -561,11 +561,15 @@ func (s *tupleStore) served(t *testing.T, labels tupleLabels, cut int) []string 
 	answered := 0
 	read := func(what, path string, query url.Values) {
 		t.Helper()
+		route := path[strings.LastIndexByte(path, '/')+1:]
+		phase := tupleReaderClock(t, fmt.Sprintf("reader served request: %s step %d %s route %s", s.name, len(s.cuts)-1, when, route))
 		answer := s.process.send(t, http.MethodGet, path+"?"+query.Encode(), "", asUser(dispatchTestLogin))
+		phase("read HTTP response")
 		if answer.status == http.StatusOK {
 			answered++
 		}
 		lines = append(lines, fmt.Sprintf("%s, %s: %d %s", what, when, answer.status, labels.answer(t, answer.body)))
+		phase("process the response")
 	}
 	for _, document := range s.documents {
 		text := maps.Clone(past)
