@@ -2,13 +2,14 @@ import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
 import { whoAmIQuery } from "../api/queries";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
+import { useInboxPhonePage } from "../components/list-pane/useInboxLayout";
 import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
@@ -1237,5 +1238,45 @@ test("a sign-out closes the panel and forgets its place and the held selection, 
     block.remove();
     window.getSelection()?.removeAllRanges();
     act(() => resetPanel());
+  }
+});
+
+test("the Inbox layout reads the page column's width again when the address changes, before any resize is reported", async () => {
+  const sizes = installResizeObserver();
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  let columnWidth = 1400;
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.id === "main-content" ? columnWidth : (descriptor?.get?.call(this) ?? 0);
+    },
+  });
+  function Layout() {
+    const phone = useInboxPhonePage();
+    const navigate = useNavigate();
+    return (
+      <button type="button" onClick={() => navigate("/inbox/next")}>
+        {phone ? "phone" : "columns"}
+      </button>
+    );
+  }
+  try {
+    render(
+      <MemoryRouter initialEntries={["/inbox"]}>
+        <main id="main-content">
+          <Layout />
+        </main>
+      </MemoryRouter>
+    );
+    const button = await screen.findByRole("button", { name: "columns" });
+    columnWidth = 600;
+    act(() => button.click());
+    expect(button, "the layout kept the width of the page before").toHaveTextContent("phone");
+    sizes.resize();
+    expect(button).toHaveTextContent("phone");
+  } finally {
+    if (descriptor === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+    else Object.defineProperty(HTMLElement.prototype, "clientWidth", descriptor);
+    sizes.restore();
   }
 });
