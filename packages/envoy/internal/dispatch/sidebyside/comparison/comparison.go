@@ -89,6 +89,7 @@ type Context struct {
 	tokens     map[string]string
 	textSizes  map[[2]string]bool
 	movedTexts []movedText
+	pathValues []string
 
 	gitHubTokenKey []byte
 	acceptRow      func(table string, written Change) bool
@@ -111,7 +112,7 @@ func New() *Context {
 
 // SetRequest names the route and the index of the request whose answers, rows and envelopes come next.
 func (c *Context) SetRequest(route string, at int) {
-	c.route, c.request = route, at
+	c.route, c.request, c.pathValues = route, at, nil
 }
 
 // SetGitHubTokenKey gives the key both servers seal the stored GitHub tokens with.

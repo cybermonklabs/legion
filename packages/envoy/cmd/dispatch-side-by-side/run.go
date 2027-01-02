@@ -218,6 +218,7 @@ func (r *runner) moveTimes(request sidebyside.Request) sidebyside.Request {
 func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) error {
 	left, right := sides[comparison.Base], sides[comparison.Head]
 	r.cmp.SetRequest(request.Mount, at)
+	r.cmp.SetPathValues(request.Form.In(left.sent.Target), request.Form.In(right.sent.Target))
 	r.cmp.here = nil
 	for k, order := range r.cmp.accepted {
 		if order.holdsAt(request) {

@@ -35,6 +35,8 @@ const (
 	KindOtherWriter    Kind = "a body that names another writer than its token's session"
 	KindLongText       Kind = "a text past its cap"
 	KindOddValue       Kind = "a body member's odd value"
+	KindWrongValue     Kind = "a wrong value of a query key"
+	KindPathForm       Kind = "another form of a path value"
 )
 
 // The kinds the recorder makes beside them.
@@ -68,8 +70,8 @@ const (
 )
 
 // DeclaredKinds are the kinds generate.Variants makes for each route or names with the reason it cannot.
-var DeclaredKinds = []Kind{KindSession, KindUnknownKey, KindUnknownMember, KindMissingMember, KindMissingRecord, KindPastLimit,
-	KindKeyRepeated, KindKeyReused, KindKeyInvalid, KindOptionalKey, KindSort, KindRepeatedKey, KindUnstorable, KindNoItem, KindPastTime, KindHeader, KindStale, KindMalformedQuery,
+var DeclaredKinds = []Kind{KindSession, KindUnknownKey, KindUnknownMember, KindMissingMember, KindMissingRecord, KindPathForm, KindPastLimit,
+	KindKeyRepeated, KindKeyReused, KindKeyInvalid, KindOptionalKey, KindWrongValue, KindSort, KindRepeatedKey, KindUnstorable, KindNoItem, KindPastTime, KindHeader, KindStale, KindMalformedQuery,
 	KindRefusedBody, KindTwoRefusals, KindOtherWriter, KindLongText, KindOddValue}
 
 // The callers a generated request is sent as in place of the one its route admits, as the recorder

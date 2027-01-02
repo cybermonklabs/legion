@@ -8,6 +8,9 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 const (
@@ -179,4 +182,28 @@ func blockPlace(value any) (from, to int, ok bool) {
 	begins, beginErr := first.Int64()
 	ends, endErr := last.Int64()
 	return int(begins), int(ends), beginErr == nil && endErr == nil
+}
+
+var idText = regexp.MustCompile(`[0-9A-Za-z_-]+`)
+
+// SetPathValues gives the value that each side's request names in a path form (sidebyside.PathForm), until
+// the next SetRequest. Of a value that reads as no generated id, each run of an id's characters is kept: how an
+// answer writes the character between two of them does not matter then.
+func (c *Context) SetPathValues(left, right string) {
+	l, r := idText.FindAllString(left, -1), idText.FindAllString(right, -1)
+	if len(l) != len(r) {
+		return
+	}
+	for k := range l {
+		if l[k] != r[k] && !sidebyside.Generated.MatchString(l[k]) {
+			c.pathValues = append(c.pathValues, l[k], r[k])
+		}
+	}
+}
+
+func (c *Context) withHeadsPathValue(left string) string {
+	if len(c.pathValues) == 0 {
+		return left
+	}
+	return strings.NewReplacer(c.pathValues...).Replace(left)
 }

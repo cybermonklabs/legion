@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -285,6 +288,157 @@ func TestEachPathIDIsReplacedByOneNoRowHolds(t *testing.T) {
 		"{number}": "/api/v1/repositories/acme/wid%2Fgets/versions/999999/a/b?x=1",
 		"{path}":   "/api/v1/repositories/acme/wid%2Fgets/versions/3/zz-none?x=1",
 	})
+}
+
+// arrivals answers what read finds in each request of kind when it reaches a server that serves pattern,
+// in the order the requests are made.
+func arrivals(t *testing.T, of Declared, valid Template, kind sidebyside.Kind, read func(*http.Request) string) []string {
+	t.Helper()
+	got := make(chan string, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc(valid.Method+" "+of.Pattern, func(_ http.ResponseWriter, r *http.Request) { got <- read(r) })
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	var arrived []string
+	generated, _ := Variants(of, valid, sidebyside.Answer{Status: http.StatusOK})
+	for _, g := range generated {
+		if g.Kind != kind {
+			continue
+		}
+		request := g.Make(valid)
+		sent, err := http.NewRequest(request.Method, server.URL+request.Form.Of(request.Target), nil)
+		if err != nil {
+			t.Fatalf("%s %q makes no request: %v", kind, g.Detail, err)
+		}
+		answer, err := server.Client().Do(sent)
+		if err != nil {
+			t.Fatalf("send %s %q: %v", kind, g.Detail, err)
+		}
+		answer.Body.Close()
+		if answer.StatusCode != http.StatusOK {
+			t.Errorf("%s %q reaches no handler of %s: %d", kind, g.Detail, of.Pattern, answer.StatusCode)
+			continue
+		}
+		arrived = append(arrived, <-got)
+	}
+	return arrived
+}
+
+func holdArrivals(t *testing.T, of string, got, want []string) {
+	t.Helper()
+	short := func(values []string) []string {
+		var cut []string
+		for _, value := range values {
+			if len(value) > 100 {
+				value = value[:50] + "... of " + strconv.Itoa(len(value))
+			}
+			cut = append(cut, value)
+		}
+		return cut
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s arrives as\n%q, want\n%q", of, short(got), short(want))
+	}
+}
+
+// The values are held as a server decodes them: a target alone does not show that a blank, a plus sign or
+// a NUL character reaches the handler.
+func TestAQueryKeyIsSentEachWrongValueOfItsType(t *testing.T) {
+	t.Parallel()
+	integers := []string{"x", "-1", "0", "1.5", "+1", "01", " 1", "1e2", "0x1", "99999999999999999999", "201"}
+	times := []string{"x", "2026-12-01", "2026-12-01 00:00:00", "2026-12-01T00:00:00", "2026-12-01T01:00:00+01:00", "2026-02-30T00:00:00Z"}
+	texts := []string{"\x00", "\xff", strings.Repeat("x", 70_000)}
+	for name, held := range map[string]struct {
+		key  QueryKey
+		want []string
+	}{
+		"an integer":                   {QueryKey{Name: "limit", Type: "integer"}, integers},
+		"an integer it requires":       {QueryKey{Name: "limit", Type: "integer", Required: true}, integers},
+		"a boolean":                    {QueryKey{Name: "open", Type: "boolean"}, []string{"TRUE", "1", "0", "yes", "x"}},
+		"a time":                       {QueryKey{Name: "since", Type: "time"}, times},
+		"one of a list of words":       {QueryKey{Name: "status", Type: "string", Enum: []string{"open", "closed"}}, []string{"zz-none", "OPEN", "open "}},
+		"a sort":                       {QueryKey{Name: "sort", Type: "sort", Enum: []string{"seq", "at"}}, []string{"zz-none", "SEQ", "seq "}},
+		"text":                         {QueryKey{Name: "author", Type: "string"}, texts},
+		"text whose sample is a time":  {QueryKey{Name: "until", Type: "string"}, slices.Concat(times, texts)},
+		"text whose sample is no time": {QueryKey{Name: "q", Type: "string"}, texts},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			of := Declared{Pattern: "/api/v1/threads", Query: []QueryKey{held.key}, Samples: map[string]string{"until": "2026-12-20T09:00:00Z", "q": "release"}}
+			valid := Template{Method: http.MethodGet, Target: "/api/v1/threads?project=TOUR"}
+			holdArrivals(t, name, arrivals(t, of, valid, sidebyside.KindWrongValue, func(r *http.Request) string {
+				if r.URL.Query().Get("project") != "TOUR" {
+					t.Errorf("a wrong value leaves the query %q", r.URL.RawQuery)
+				}
+				return r.URL.Query().Get(held.key.Name)
+			}), held.want)
+		})
+	}
+	t.Run("session", func(t *testing.T) {
+		t.Parallel()
+		of := Declared{Pattern: "/api/v1/threads", Session: true}
+		holdArrivals(t, "session", arrivals(t, of, Template{Method: http.MethodGet, Target: "/api/v1/threads"}, sidebyside.KindWrongValue,
+			func(r *http.Request) string { return r.URL.Query().Get("session") }), []string{strings.Repeat("x", 70_000)})
+	})
+}
+
+// A form is written from the value that the valid request names, which the target of the request keeps.
+func TestAPathValueIsSentInEachForm(t *testing.T) {
+	t.Parallel()
+	const held = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	for name, route := range map[string]struct {
+		pattern, target string
+		want            map[string][]string
+	}{
+		"an issue key and an id": {"/api/v2/issues/{key}/comments/{id}", "/api/v2/issues/TOUR-3/comments/" + held + "?project=TOUR", map[string][]string{
+			"key": {"TOUR-3 ", "TOU/R-3", "TOU\x00R-3", "TOU\xffR-3", "TOUR-3" + strings.Repeat("x", 69_994)},
+			"id": {
+				"0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D",
+				"0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d",
+				"{0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d}",
+				"urn:uuid:0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+				"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4",
+				"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d0",
+				"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d ",
+				"0a1b2c3d-4e5f-4a6b/-8c7d-9e0f1a2b3c4d",
+				"0a1b2c3d-4e5f-4a6b\x00-8c7d-9e0f1a2b3c4d",
+				"0a1b2c3d-4e5f-4a6b\xff-8c7d-9e0f1a2b3c4d",
+				held + strings.Repeat("x", 69_964),
+			}}},
+		"a repository and a path": {"/api/v1/repositories/{repo}/files/{path...}", "/api/v1/repositories/wid%2Fgets/files/docs/plan.md", map[string][]string{
+			"repo": {"wid/gets ", "wid//gets", "wid/\x00gets", "wid/\xffgets", "wid/gets" + strings.Repeat("x", 69_992)},
+			"path": {"docs/plan.md ", "docs/pla/n.md", "docs/pla\x00n.md", "docs/pla\xffn.md", "docs/plan.md" + strings.Repeat("x", 69_993)}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			of, valid := Declared{Pattern: route.pattern}, Template{Method: http.MethodGet, Target: route.target}
+			for _, of := range slices.Collect(maps.Values(made(t, of, valid, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindPathForm))) {
+				if of.Target != route.target {
+					t.Errorf("the record of a form holds the target %s, want %s", of.Target, route.target)
+				}
+			}
+			plain := map[string]string{}
+			mux := http.NewServeMux()
+			mux.HandleFunc(route.pattern, func(_ http.ResponseWriter, r *http.Request) {
+				for name := range route.want {
+					plain[name] = r.PathValue(name)
+				}
+			})
+			mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, route.target, nil))
+			got := map[string][]string{}
+			arrivals(t, of, valid, sidebyside.KindPathForm, func(r *http.Request) string {
+				for name := range route.want {
+					if value := r.PathValue(name); value != plain[name] {
+						got[name] = append(got[name], value)
+					}
+				}
+				return ""
+			})
+			for name, want := range route.want {
+				holdArrivals(t, "{"+name+"}", got[name], want)
+			}
+		})
+	}
 }
 
 // A body past its limit is recorded as the valid body, a place and a count, and sent longer than
