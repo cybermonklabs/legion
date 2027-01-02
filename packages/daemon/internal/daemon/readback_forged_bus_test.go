@@ -166,7 +166,7 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	})
 
 	t.Run("a missing event at a visible revision does no close work", requireAbsentEventDoesNoCloseWork)
-	t.Run("a missing stop notification retries after another failure", func(t *testing.T) {
+	t.Run("a missing stop notification at a visible revision is dropped at once", func(t *testing.T) {
 		proof := newLiveProofThrough(t, workflowConfig(t, r.cfg.NatsURLs[0]), r.js, true)
 		requireMissingStopWarning(t, newBusRigOn(proof))
 	})
