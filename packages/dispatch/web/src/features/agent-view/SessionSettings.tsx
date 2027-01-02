@@ -23,6 +23,20 @@ function withCurrent(list: readonly string[], current: string | undefined): read
   return current === undefined || list.includes(current) ? list : [...list, current];
 }
 
+type Labels = Readonly<Record<string, string>>;
+
+function labelsOf(labels: unknown): Labels | undefined {
+  if (typeof labels !== "object" || labels === null || Array.isArray(labels)) return undefined;
+  const kept = Object.entries(labels).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string"
+  );
+  return kept.length === 0 ? undefined : Object.fromEntries(kept);
+}
+
+function labelOf(labels: Labels | undefined, value: string): string {
+  return labels !== undefined && Object.hasOwn(labels, value) ? (labels[value] ?? value) : value;
+}
+
 function modelOptions(
   models: readonly string[],
   current: string | undefined
@@ -44,10 +58,10 @@ function modelOptions(
   return { groups, loose };
 }
 
-function choice(value: string): ReactNode {
-  return (
+function choice(labels: Labels | undefined): (value: string) => ReactNode {
+  return (value) => (
     <SelectItem key={value} value={value}>
-      {value}
+      {labelOf(labels, value)}
     </SelectItem>
   );
 }
@@ -55,6 +69,7 @@ function choice(value: string): ReactNode {
 function Picker({
   children,
   label,
+  labels,
   onPick,
   pending,
   placeholder,
@@ -64,6 +79,7 @@ function Picker({
 }: {
   children: ReactNode;
   label: string;
+  labels: Labels | undefined;
   onPick: (value: string) => void;
   pending: boolean;
   placeholder: string;
@@ -74,6 +90,7 @@ function Picker({
   const [open, setOpen] = useState(false);
   return (
     <Select<string>
+      items={labels}
       onOpenChange={setOpen}
       onValueChange={(picked, details) => {
         if (details.reason !== "item-press") {
@@ -97,7 +114,7 @@ function Picker({
             flushSync(() => setOpen(true));
           }}
           sizing="content"
-          wordsTitle={value ?? undefined}
+          wordsTitle={value === null ? undefined : labelOf(labels, value)}
         >
           <SelectValue data-testid={shownTestId} placeholder={placeholder} />
         </SelectTrigger>
@@ -119,11 +136,13 @@ export function SessionSettings({
   view: SessionSettingsView;
 }): ReactNode {
   const model = view.reported ? view.settings.model : view.model;
+  const modelLabels = view.reported ? labelsOf(view.settings.modelLabels) : undefined;
   return (
     <>
       {view.reported && view.modelPicker ? (
         <ModelPicker
           current={model}
+          labels={modelLabels}
           models={view.settings.models}
           onPick={onPick}
           pending={pending}
@@ -133,8 +152,8 @@ export function SessionSettings({
           className={`${pillClassName("label")} max-w-56 shrink-0`}
           data-testid="agent-session-model"
         >
-          <TruncatedText className="min-w-0" title={model}>
-            {model}
+          <TruncatedText className="min-w-0" title={labelOf(modelLabels, model)}>
+            {labelOf(modelLabels, model)}
           </TruncatedText>
         </span>
       )}
@@ -196,11 +215,13 @@ export function SessionSwitchLines({
 
 function ModelPicker({
   current,
+  labels,
   models,
   onPick,
   pending,
 }: {
   current: string | undefined;
+  labels: Labels | undefined;
   models: readonly string[];
   onPick: (request: SwitchRequest) => void;
   pending: boolean;
@@ -209,6 +230,7 @@ function ModelPicker({
   return (
     <Picker
       label="Model"
+      labels={labels}
       onPick={(value) => onPick({ kind: "model", value })}
       pending={pending}
       placeholder="no model selected"
@@ -216,11 +238,11 @@ function ModelPicker({
       testId="agent-model-picker"
       value={current ?? null}
     >
-      {loose.map(choice)}
+      {loose.map(choice(labels))}
       {[...groups].map(([provider, ids]) => (
         <SelectGroup key={provider}>
           <SelectGroupLabel>{provider}</SelectGroupLabel>
-          {ids.map(choice)}
+          {ids.map(choice(labels))}
         </SelectGroup>
       ))}
     </Picker>
@@ -248,6 +270,7 @@ function ThinkingControl({
       </span>
     );
   }
+  const labels = labelsOf(thinking.labels);
   if (!offered) {
     return (
       <span
@@ -255,13 +278,14 @@ function ThinkingControl({
         data-testid="agent-session-thinking"
         title="Thinking level"
       >
-        {thinking.level ?? "model default"}
+        {thinking.level === null ? "model default" : labelOf(labels, thinking.level)}
       </span>
     );
   }
   return (
     <Picker
       label="Thinking level"
+      labels={labels}
       onPick={(value) => onPick({ kind: "thinking", value })}
       pending={pending}
       placeholder="model default"
@@ -269,7 +293,7 @@ function ThinkingControl({
       testId="agent-thinking-picker"
       value={thinking.level}
     >
-      {withCurrent(thinking.levels, thinking.level ?? undefined).map(choice)}
+      {withCurrent(thinking.levels, thinking.level ?? undefined).map(choice(labels))}
     </Picker>
   );
 }
