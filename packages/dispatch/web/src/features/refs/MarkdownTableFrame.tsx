@@ -214,7 +214,14 @@ function MarkdownTableFrame({
                 <Button
                   onClick={() => {
                     setFilter(null);
-                    change((before) => ({ ...EMPTY_VIEW, allRows: before.allRows, open: true }));
+                    change((before) => ({
+                      ...EMPTY_VIEW,
+                      allRows: before.allRows,
+                      columnsOpen: before.columnsOpen,
+                      open: true,
+                      starts: before.starts,
+                      widths: before.widths,
+                    }));
                   }}
                   size="compact"
                 >
@@ -227,7 +234,13 @@ function MarkdownTableFrame({
                   onClick={() => {
                     frame.resting.hidden = false;
                     frame.search.focus({ preventScroll: true });
-                    change((before) => ({ ...EMPTY_VIEW, allRows: before.allRows }));
+                    change((before) => ({
+                      ...EMPTY_VIEW,
+                      allRows: before.allRows,
+                      columnsOpen: before.columnsOpen,
+                      starts: before.starts,
+                      widths: before.widths,
+                    }));
                   }}
                   size="compact"
                 >
