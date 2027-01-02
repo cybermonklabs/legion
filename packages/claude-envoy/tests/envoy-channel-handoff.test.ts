@@ -779,7 +779,10 @@ test("a handoff whose first registration under the new id fails takes the role b
       `${expectedRole.trim()} in ${newRoleFile}`,
     )
     expect(calls).toContain("setRole ses_new reviewer soft previous=ses_old")
-    expect(await readdir(join(stateDirectory, "roles"))).toEqual(["ses_new.json"])
+    await waitFor(
+      async () => (await readdir(join(stateDirectory, "roles"))).join() === "ses_new.json",
+      "ses_new.json alone among the role records",
+    )
   } finally {
     await session.shutdown()
   }
@@ -933,7 +936,10 @@ test("two handoffs before a registration succeeds move the role from the first i
       `${expectedRole.trim()} in ${cRoleFile}`,
     )
     expect(calls).toContain("setRole ses_c reviewer soft previous=ses_a")
-    expect(await readdir(join(stateDirectory, "roles"))).toEqual(["ses_c.json"])
+    await waitFor(
+      async () => (await readdir(join(stateDirectory, "roles"))).join() === "ses_c.json",
+      "ses_c.json alone among the role records",
+    )
   } finally {
     await session.shutdown()
   }
