@@ -67,8 +67,8 @@ func TestShapeTableRefusesAMissingFieldOrAnUnknownValueByName(t *testing.T) {
 		{"a dispatch_env that names no vector arms", func(m map[string]any) {
 			testTableShapeAt(m, 1)["dispatch_env"] = map[string]any{}
 		}, []string{"large-48", "DISPATCH_MEANING_VECTOR_ARMS"}},
-		{"a dispatch_env with the vector arms off", func(m map[string]any) {
-			testTableShapeAt(m, 3)["dispatch_env"] = map[string]any{"DISPATCH_MEANING_VECTOR_ARMS": "off"}
+		{"a dispatch_env with the vector arms neither on nor off", func(m map[string]any) {
+			testTableShapeAt(m, 3)["dispatch_env"] = map[string]any{"DISPATCH_MEANING_VECTOR_ARMS": "half"}
 		}, []string{"n4-48", "DISPATCH_MEANING_VECTOR_ARMS"}},
 		{"a restart setting the graph builds' workers", func(m map[string]any) {
 			testTableShapeAt(m, 0)["restarts"] = []any{"restart:DISPATCH_MEANING_GRAPH_BUILD_WORKERS=2"}
