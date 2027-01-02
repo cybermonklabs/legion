@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	directPath = 0
-	rolePath   = 1
+	directPath = iota
+	rolePath
+	nativeSessionPath
 )
 
 const messagePrefix = "envoy-probe"
@@ -27,9 +28,11 @@ const (
 )
 
 type frame struct {
-	header nats.Header
-	data   []byte
-	reply  func(word string) error
+	header   nats.Header
+	data     []byte
+	mailPath string
+	resume   *resumePoint
+	reply    func(word string) error
 }
 
 type message struct {
@@ -46,6 +49,7 @@ type message struct {
 	holdTimer  clock.Timer
 	holdUntil  time.Time
 	source     string
+	mailPath   string
 }
 
 type pathState struct {
@@ -218,7 +222,7 @@ func (p *Probe) handleFrame(f frame) {
 	defer p.mu.Unlock()
 	if !ours {
 		p.answer(f, bus.RelayReplyDone)
-		p.out.write(line{Event: "foreign", Topic: envelope.Topic, SourceSession: envelope.SourceSession})
+		p.out.write(line{Event: "foreign", MailPath: f.mailPath, Topic: envelope.Topic, SourceSession: envelope.SourceSession})
 		return
 	}
 	state := &p.paths[path]
@@ -227,10 +231,10 @@ func (p *Probe) handleFrame(f frame) {
 	case m == nil && state.received.contains(n), m != nil && m.received:
 		p.answer(f, bus.RelayReplyReceived, bus.RelayReplyDone)
 		p.series.duplicates.Inc(paths[path])
-		p.out.write(line{Event: "duplicate", Path: paths[path], ID: p.messageID(path, n), SourceSession: envelope.SourceSession})
+		p.out.write(line{Event: "duplicate", Path: paths[path], MailPath: f.mailPath, ID: p.messageID(path, n), SourceSession: envelope.SourceSession})
 	case m == nil:
 		p.answer(f, bus.RelayReplyDone)
-		p.out.write(line{Event: "foreign", Topic: envelope.Topic, SourceSession: envelope.SourceSession})
+		p.out.write(line{Event: "foreign", MailPath: f.mailPath, Topic: envelope.Topic, SourceSession: envelope.SourceSession})
 	case m.held != nil || p.holdPath[path]:
 		p.hold(m, f, envelope.SourceSession)
 	case p.holdNext[path] > 0:
@@ -240,7 +244,7 @@ func (p *Probe) handleFrame(f frame) {
 		release := func() { p.releaseHeldTo(m.path, m.n) }
 		m.holdTimer = p.clock.AfterFunc(m.holdUntil.Sub(p.clock.Now()), release)
 	default:
-		m.source = envelope.SourceSession
+		m.source, m.mailPath = envelope.SourceSession, f.mailPath
 		p.answer(f, bus.RelayReplyReceived, bus.RelayReplyDone)
 		p.receipt(m, p.clock.Now())
 	}
@@ -252,8 +256,8 @@ func (p *Probe) answer(f frame, words ...string) {
 			p.log.Warn("envoy-probe: answer a frame", "word", word, "error", err)
 			return
 		}
-		if word == bus.RelayReplyDone {
-			p.resume.wrote(f.header)
+		if word == bus.RelayReplyDone && f.resume != nil {
+			f.resume.wrote(f.header)
 		}
 	}
 }
@@ -287,6 +291,7 @@ func (p *Probe) releaseHeldTo(path int, n uint64) {
 
 func (p *Probe) release(m *message) {
 	f := *m.held
+	m.mailPath = f.mailPath
 	m.held, m.copies, m.holdUntil = nil, 0, time.Time{}
 	p.answer(f, bus.RelayReplyReceived, bus.RelayReplyDone)
 	p.receipt(m, p.clock.Now())
@@ -313,9 +318,11 @@ func (p *Probe) complete(m *message, at time.Time) {
 	delete(state.pending, m.n)
 	state.received.add(m.n)
 	name := paths[m.path]
-	p.series.sendToReceipt.Observe(age.Seconds(), name)
+	if m.path != nativeSessionPath || m.mailPath == MailPathNative {
+		p.series.sendToReceipt.Observe(age.Seconds(), name)
+	}
 	p.publish(m.path)
-	p.out.write(line{Event: "receipt", Path: name, ID: m.id, SentAt: new(m.sentAt), At: new(at), Seconds: new(age.Seconds()),
+	p.out.write(line{Event: "receipt", Path: name, MailPath: m.mailPath, ID: m.id, SentAt: new(m.sentAt), At: new(at), Seconds: new(age.Seconds()),
 		Overdue: m.overdue, SourceSession: m.source})
 }
 

@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
@@ -27,6 +28,7 @@ import { dockerDaemonAnswers } from "./docker-daemon";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
 import { bunBinLine } from "./rig-test-fixtures";
+import { rigWorkRoot } from "./rig-work-root";
 import { runEvidenceDir } from "./scored-runs";
 import {
   ControllerP0Captured,
@@ -63,7 +65,9 @@ if (skip)
     `UNKNOWN: the three controller-p0 process rows need ${missing.join(" and ")}; they do not run here`
   );
 
-const workRoot = temporaryDirectory("rig-controller-p0");
+const workRoot = temporaryDirectory("rig-controller-p0", {
+  root: rigWorkRoot(import.meta.file, [tmpdir(), "/tmp"]),
+});
 
 const bazelPrebuilts = controllerP0Prebuilts(process.env);
 const prebuilt: Record<string, string | undefined> = bazelPrebuilts ?? {};
@@ -952,7 +956,7 @@ test.skipIf(skip)(
           body: expect.objectContaining({ name: "inline.md", content: captureInline }),
         }),
         expect.objectContaining({
-          path: `/api/v1/artifacts/${inlineId}/edits`,
+          path: `/api/v2/artifacts/${inlineId}/edits`,
           method: "POST",
           status: 200,
           code: null,

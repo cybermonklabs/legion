@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -49,9 +48,7 @@ func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 		cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
 		url := cluster.Servers[0].URL()
 		conn, js := jetStreamOf(t, url)
-		if _, err := reconcile.Apply(testwait.Context(t), conn, redeliveryRow(t), reconcile.Options{MakeMissing: true}); err != nil {
-			t.Fatalf("apply the row of %s: %v", redeliveryStream, err)
-		}
+		envoybustest.ApplyTopology(t, conn, redeliveryRow(t))
 		cluster.AwaitStream(t, redeliveryStream, "$KV."+envoybustest.WebhookRedeliveryBucket+".topology-settled")
 		writes := testnats.WatchStreamWrites(t, url)
 		if _, err := OpenState(testwait.Context(t), conn, js, 3); err != nil {
@@ -68,11 +65,8 @@ func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 			t.Fatalf("OpenState on an empty hub: %v", err)
 		}
 		row := redeliveryRow(t)
-		changes, err := reconcile.Apply(testwait.Context(t), conn, row, reconcile.Options{MakeMissing: true})
-		if err != nil {
-			t.Fatalf("apply the row of %s over the bucket OpenState made: %v", redeliveryStream, err)
-		}
-		limit := reconcile.Change{Stream: redeliveryStream, Field: "max_bytes", From: "-1", To: strconv.FormatInt(row[0].Config().MaxBytes, 10)}
+		changes := envoybustest.ApplyTopology(t, conn, row)
+		limit := envoybustest.TopologyChange{Stream: redeliveryStream, Field: "max_bytes", From: "-1", To: strconv.FormatInt(row[0].Config().MaxBytes, 10)}
 		if !slices.Contains(changes, limit) {
 			t.Fatalf("the apply over the bucket OpenState made returned %v, want its first byte limit set: %v", changes, limit)
 		}

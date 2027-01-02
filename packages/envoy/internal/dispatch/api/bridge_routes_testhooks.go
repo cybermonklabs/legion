@@ -201,7 +201,7 @@ func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Requ
 func ServerWriteConflictsForTest(v *server) **metrics.Counter { return &v.WriteConflicts }
 
 var ServerWithinGoingRunForTest = func(s *server, handler apihttp.HandlerFunc, keyed bool) apihttp.HandlerFunc {
-	return apigoing.Of(s.Server).WithinGoingRun(handler, keyed)
+	return apigoing.Of(s.Server).WithinGoingRun(handler, keyed, nil)
 }
 
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed

@@ -36,15 +36,19 @@ func HistoryBelowDecodeCap(t testing.TB, lead string, capItems uint64) []byte {
 		}
 		update(index, lead+"\n\n"+strings.Repeat(string('a'+rune(index%26))+"\n\n", 4096))
 	}
+	joined := func() []byte {
+		crdt.RunGC(writer)
+		return crdt.EncodeStateAsUpdateV1(writer, nil)
+	}
 	write(0)
-	first := updateItems(t, crdt.EncodeStateAsUpdateV1(writer, nil))
+	first := updateItems(t, joined())
 	write(1)
-	added := updateItems(t, crdt.EncodeStateAsUpdateV1(writer, nil)) - first
+	added := updateItems(t, joined()) - first
 	versions := 1 + int((capItems-margin-first)/added)
 	for index := 2; index < versions; index++ {
 		write(index)
 	}
-	stored := crdt.EncodeStateAsUpdateV1(writer, nil)
+	stored := joined()
 	if count := updateItems(t, stored); count > capItems-margin || count+added <= capItems-margin {
 		t.Fatalf("%d versions left %d items, %d each, want the history within one version of %d items", versions, count, added, capItems-margin)
 	}

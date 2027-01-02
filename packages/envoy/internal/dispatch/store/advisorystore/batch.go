@@ -466,7 +466,7 @@ func (t QueuedTake) readBefore(results pgx.BatchResults) error {
 }
 
 func (a *attempt) readLift(results pgx.BatchResults) error {
-	return results.QueryRow().Scan(nil, &a.serverStart)
+	return results.QueryRow().Scan(nil, nil, &a.serverStart)
 }
 
 func (a *attempt) readStart(results pgx.BatchResults) error {

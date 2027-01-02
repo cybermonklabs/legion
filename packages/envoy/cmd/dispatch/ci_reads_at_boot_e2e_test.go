@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	topologyapply "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/testnatsstream"
 	hubtopology "github.com/sjawhar/envoy/topology"
 )
@@ -168,11 +167,7 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	t.Cleanup(conn.Close)
 	// The fixture makes the copied buckets with no byte limit, and Apply refuses to lower one to its row's.
 	rows := slices.DeleteFunc(hubtopology.Declared(), func(store hubtopology.Store) bool { return store.Reserved || store.Copied })
-	changes, err := topologyapply.Apply(testwait.Context(t), conn, rows, topologyapply.Options{MakeMissing: true})
-	if err != nil {
-		t.Fatalf("apply the hub's topology before the server starts: %v", err)
-	}
-	for _, change := range changes {
+	for _, change := range envoybustest.ApplyTopology(t, conn, rows) {
 		t.Logf("the hub's topology: %s", change)
 	}
 	envoybustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})
