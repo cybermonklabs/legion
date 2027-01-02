@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "cleanup.go",
         "github.go",
+        "movein.go",
         "names.go",
         "optional.go",
         "owners.go",
@@ -53,6 +54,7 @@ go_test(
     size = "small",
     srcs = [
         "cleanup_test.go",
+        "movein_test.go",
         "names_test.go",
         "owners_fake_test.go",
         "policy_test.go",

@@ -48,7 +48,10 @@
     "TestARunningRolesGitHubFilesAreRefreshedAfterADaemonRestart",
     "TestAnActorsRoleStartCarriesTheDaemonsCurrentSessionLogin",
     "TestAnActorsRoleStartWithNoSessionLoginIsRefused",
-    "TestTheSessionLoginIsInNoLogOfTheRuntime"
+    "TestTheSessionLoginIsInNoLogOfTheRuntime",
+    "TestAMovingRuntimeReportsEachSandboxProcessDisplacedAndStopsNothingOfIt",
+    "TestAMovingRuntimeMovesTheIssuesOldSandboxBeforeItsActorAndHoldsTheStartOnAFailure",
+    "TestAMovingRuntimeSeedsTheControllersActorBeforeItsAdoption"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",
