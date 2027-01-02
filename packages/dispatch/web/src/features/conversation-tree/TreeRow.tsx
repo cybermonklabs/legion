@@ -332,7 +332,13 @@ export function TreeRowMarkdown({
       ? undefined
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null, row.by?.kind);
   return (
-    <MarkdownBody markdown={row.text} source={source} taskComments={WHOLE_TEXT} tree={row.tree} />
+    <MarkdownBody
+      elementTiming="issue-page-row"
+      markdown={row.text}
+      source={source}
+      taskComments={WHOLE_TEXT}
+      tree={row.tree}
+    />
   );
 }
 
@@ -363,6 +369,7 @@ function Words({
       <div
         ref={ref}
         className={`min-w-0 ${beside ? "[overflow-wrap:normal] [&_.dispatch-markdown]:[overflow-wrap:normal]" : "[overflow-wrap:anywhere]"} ${tone}`}
+        {...{ elementtiming: "issue-page-row" }}
       >
         {near ? (
           <TreeRowMarkdown issueKey={issueKey} row={row} />
