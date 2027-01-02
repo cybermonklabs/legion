@@ -2,11 +2,15 @@ package roleservice_test
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -71,6 +75,15 @@ func TestTheCleanUpRunsOnceAnHour(t *testing.T) {
 	s.world.Pass(1)
 	if err := s.engine.Pass(cut); err == nil {
 		t.Error("a pass that is cut is whole")
+	}
+	away := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if store, _, _ := strings.Cut(call.Name, "."); slices.Contains([]string{"Leases", "Links", "Outcomes", "Held", "Mail"}, store) {
+			return roleservice.ErrAway
+		}
+		return do()
+	}))
+	if err := away.Pass(t.Context()); !errors.Is(err, roleservice.ErrAway) {
+		t.Errorf("a pass without the servers of the leases = %v, want %v", err, roleservice.ErrAway)
 	}
 	if hour := stands(0); !first || !within || hour {
 		t.Errorf("the lease stands in the first pass %t, within the hour %t, and after it %t; want true, true, false", first, within, hour)

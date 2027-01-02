@@ -890,6 +890,41 @@ func TestTheHoldersOfAGroupThatMovesAwayStayInTheList(t *testing.T) {
 	awaitReady(t, s.base, http.StatusOK)
 }
 
+func TestAListenerSaysWhoMayEndACopyThatTheServiceStillHas(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	role, hub, holder := acme("reviewer"), s.listener(t, hubListener), s.session(t, "ses_a", named("ACME"))
+	s.seen(t, "ses_a", "p1")
+	held := native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: holder.takes(t, role)}
+	require.Equal(t, native.RoleSendOutcomeDelivered, holder.sends(t, "publish.a", role, map[string]any{"source_session": "ses_a"}).Outcome)
+	page := callFor(t, holder, native.RoleCallVerbCatchup, native.RoleCatchupRequest{HeldRole: held}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
+	require.Len(t, page.Copies, 1, "%+v", page)
+	receipt := func() native.RoleEndAnswer {
+		ask := native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq}
+		return callFor(t, holder, native.RoleCallVerbReceipt, ask, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
+	}
+
+	rolestoretest.Serve(t, s.admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupListener})
+	testwait.Until(t, "the service to read that a listener serves both groups", func() (native.RoleHoldersAnswer, bool) {
+		page := hub.holders(t)
+		return page, page.Small.Side == native.RoleGroupSideListener && page.Rest.Side == native.RoleGroupSideListener
+	})
+	require.Equal(t, native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: laterMs}, receipt(), "no listener runs")
+
+	lease, _ := leaseText(t)
+	lease.HolderEpoch, lease.Holder.Session = held.HolderEpoch, "ses_a"
+	text, err := native.EncodeRoleLeaseRead(lease)
+	require.NoError(t, err)
+	asked := answersQuestions(t, s.signIn(t, hubListener), func(*nats.Msg) []byte { return text })
+	for _, what := range []string{"the copy is there", "the copy is gone"} {
+		require.Equal(t, native.RoleEndAnswer{Result: native.RoleEndResultDone}, receipt(), what)
+	}
+	require.Equal(t, native.RolePassRead{Role: role.Name, Project: role.Project, Caller: native.VerifiedDelegatedCaller{
+		Kind: native.RoleCallerSession, Identity: "ses_a", Session: "ses_a", Scope: named("ACME"),
+	}}, testwait.Receive(t, "the question", asked))
+	require.Empty(t, asked, "a listener was asked about a copy that is gone")
+}
+
 func TestTheHoldersNameARoleWhoseLeaseALaterReleaseWrote(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())

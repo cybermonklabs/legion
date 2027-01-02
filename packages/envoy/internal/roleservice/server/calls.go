@@ -84,11 +84,11 @@ func calls(pass *Pass) []call {
 		})
 	receipt := callOf(native.RoleCallVerbReceipt, holder, nil, native.DecodeRoleReceiptRequest, native.EncodeRoleEndAnswer,
 		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleReceiptRequest) native.RoleEndAnswer {
-			return e.Receipt(ctx, callerOf(by), q)
+			return e.Receipt(ctx, callerOf(by), q, pass.asksFor(by))
 		}, endOf)
 	refuse := callOf(native.RoleCallVerbRefuse, holder, nil, native.DecodeRoleRefuseRequest, native.EncodeRoleEndAnswer,
 		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleRefuseRequest) native.RoleEndAnswer {
-			return e.Refuse(ctx, callerOf(by), q)
+			return e.Refuse(ctx, callerOf(by), q, pass.asksFor(by))
 		}, endOf)
 	release := callOf(native.RoleCallVerbRelease, holder, holder, native.DecodeRoleReleaseRequest, native.EncodeRoleEndAnswer,
 		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleReleaseRequest) native.RoleEndAnswer {
@@ -282,6 +282,9 @@ func (e *Endpoint) answerCall(c call, engine *roleservice.Engine, caller native.
 	if err != nil {
 		e.logger.Error("role call cannot be read", "call", c.verb, "caller_kind", caller.Kind, "caller", caller.Identity, "error", err)
 		return e.written(c, func() ([]byte, error) { return c.unavailable(unreadableMs) })
+	}
+	if !engine.Stands() {
+		return e.written(c, func() ([]byte, error) { return c.unavailable(laterMs) })
 	}
 	return answer
 }
