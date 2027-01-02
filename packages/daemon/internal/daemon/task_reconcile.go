@@ -2335,14 +2335,10 @@ func (q *taskIssueQueue) prepareTaskLifecycleStop(ctx context.Context, issue str
 	fact intake.DispatchIssue, move int64,
 ) (*taskLifecycleStop, error) {
 	prepared := &taskLifecycleStop{}
-	if fact.ExplicitStop {
-		prepared.targets = []string{issue}
-	} else {
-		var err error
-		prepared.targets, prepared.walked, prepared.joined, prepared.closed, err = q.lifecycleIssues(ctx, issue, !change.ParentParked, move)
-		if err != nil {
-			return nil, err
-		}
+	var err error
+	prepared.targets, prepared.walked, prepared.joined, prepared.closed, err = q.lifecycleIssues(ctx, issue, !change.ParentParked, move)
+	if err != nil {
+		return nil, err
 	}
 	prepared.outsideSources = make(map[string][]string, len(prepared.targets))
 	for _, target := range prepared.targets {
