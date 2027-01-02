@@ -1512,6 +1512,110 @@ func TestAnUpperLayersQueuePlaceAtAnOlderCommitNamesTheLowerPlacesBesideIt(t *te
 	}
 }
 
+// TestAnUpperLayerOnlyTheQueueCanLandNamesNoLowerPlaceBesideItsUnreadRank: #2 is stacked on #3 and
+// conflicts with #1, the queue has both at older commits, and the merge bot excluded the head of
+// #3. The rank of #2 is unread, and the bot's answer for #2 waits on that rank. Outside the
+// backlog, a yes for #2 still waits on #3's place, so #1's line names the rank, #2's place and #3's
+// place, each with #2 as the pull request it may make hold #1 (the control). Where #2's issue is in
+// the backlog, only the queue can land #2, so #1's line names the rank and #2's place, and no lower
+// place beside them, as it does where the rank of #2 is read (the other control).
+func TestAnUpperLayerOnlyTheQueueCanLandNamesNoLowerPlaceBesideItsUnreadRank(t *testing.T) {
+	t.Parallel()
+	const rank2, two, three = "the delivery rank of #2", "the queue of #2", "the queue of #3"
+	for _, row := range []struct {
+		name          string
+		backlog, read bool
+		facts         []string
+	}{
+		{name: "control: #2's issue not in the backlog", facts: []string{rank2, two, three}},
+		{name: "control: #2's issue in the backlog, its rank read", backlog: true, read: true, facts: []string{two}},
+		{name: "#2's issue in the backlog", backlog: true, facts: []string{rank2, two}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			older := func(p *mergewindow.PullRequest) {
+				p.Queued, p.QueueHead = true, "older"
+				p.Unread = append(p.Unread, mergewindow.UnreadQueue)
+			}
+			rank, take2 := issueAt("ACME", 5), mergewindow.BotTake{Unread: two}
+			if !row.read {
+				rank.Known, rank.Unread = false, rank2
+				take2 = mergewindow.BotTake{Unread: rank2}
+			}
+			s := window(
+				pull(1, issueAt("ACME", 50)),
+				pull(3, issueAt("ACME", 60), layerOf(7, "main"), older),
+				pull(2, rank, layerOf(7, "b3"), older),
+			)
+			s.PullRequests[2].IssueBacklog = row.backlog
+			s.Bot = &mergewindow.BotFacts{
+				Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: take2},
+				Excluded: []mergewindow.HeadRef{{Number: 3, Head: headOf(3)}},
+			}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1)
+			for _, fact := range row.facts {
+				requireHolderOrFact(t, row.name, h, v, mergewindow.NotJudged, 2, fact)
+			}
+			if len(v.Unread) != len(row.facts) {
+				t.Errorf("%s: #1 names %q, want only %q", row.name, v.Unread, row.facts)
+			}
+		})
+	}
+}
+
+// TestTheSubjectsUnreadRankNamesNoPlaceOfAHolderThatHoldsWhereverItRanksAbove: #1 ranks 40, is
+// stacked on #4, which the merge bot was not asked about, and the queue has #1 at an older commit.
+// #2 conflicts with #1 and #4, #3 is stacked on #2 and queued, and the queue cap is 2. Read below
+// #1, #2 is held by #1, whatever #1's queue place is; read above it, #2 is free (the controls).
+// While #2's rank is unread, #2's line names that rank alone: no reading of it leaves #2 waiting on
+// #1's place.
+func TestTheSubjectsUnreadRankNamesNoPlaceOfAHolderThatHoldsWhereverItRanksAbove(t *testing.T) {
+	t.Parallel()
+	const rank2 = "the delivery rank of #2"
+	for _, row := range []struct {
+		name string
+		rank mergewindow.DeliveryRank
+		kind mergewindow.VerdictKind
+	}{
+		{"control: #2 read below #1", issueAt("ACME", 50), mergewindow.Held},
+		{"control: #2 read above #1", issueAt("ACME", 20), mergewindow.Free},
+		{"#2's rank unread", mergewindow.DeliveryRank{}, mergewindow.NotJudged},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			older := func(p *mergewindow.PullRequest) {
+				p.Queued, p.QueueHead = true, "older"
+				p.Unread = append(p.Unread, mergewindow.UnreadQueue)
+			}
+			s := window(
+				pull(1, issueAt("ACME", 40), layerOf(7, "b4"), older),
+				pull(2, row.rank, layerOf(8, "main")),
+				pull(3, issueAt("ACME", 70), layerOf(8, "b2"), queued),
+				pull(4, issueAt("ACME", 60), layerOf(7, "main")),
+			)
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{
+				1: {Take: true}, 2: {Take: true}, 3: {Unread: "the issue results of #3", ResultsUnread: true}}}
+			s.RunningHolderLimit = 90 * time.Minute
+			s.QueueCap = 2
+			edges := slices.Concat(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(3)),
+				conflictEdges(headOf(1), headOf(4)), conflictEdges(headOf(2), headOf(4)), conflictEdges(headOf(3), headOf(4)))
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2)
+			switch row.kind {
+			case mergewindow.NotJudged:
+				if v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, []string{rank2}) {
+					t.Errorf("%s: #2 = kind %d, title %q, unread %q; want Not judged on %q alone", row.name, v.Kind, h.Title, v.Unread, rank2)
+				}
+			case mergewindow.Held:
+				requireHolderOrFact(t, row.name, h, v, mergewindow.Held, 1, "")
+			default:
+				if v.Kind != row.kind {
+					t.Errorf("%s: #2 = kind %d, title %q; want kind %d", row.name, v.Kind, h.Title, row.kind)
+				}
+			}
+		})
+	}
+}
+
 // TestALowerLayerOutsideTheQueueWaitsOnWhatItsPlaceLeaves: #2 ranks above #1 and conflicts with
 // it, and #2 is stacked on #3, which the merge bot was not asked about. GitHub still owes #3's
 // conflict result, #3's required check runs, and the queue place of #3 is unread. While that place
