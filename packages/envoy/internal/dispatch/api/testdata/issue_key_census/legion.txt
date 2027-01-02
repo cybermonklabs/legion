@@ -76,10 +76,10 @@ core.LegionOutageInput item none
 core.LegionOutageInput kind none
 core.LegionOutageInput last_error none
 core.LegionOutageInput subject none
-issues.parentApprovalInput carries issue decoded as an object of child check id to block link; a link that does not name an approved check of the parent issue is refused
-issues.parentApprovalInput divides issue decoded as an object of child requirement id to block link; a link that does not name an approved requirement of the parent issue is refused
-issues.parentApprovalInput spec_version none
-issues.parentApprovalInput verification_version none
+approvals.ParentApprovalInput carries issue decoded as an object of child check id to block link; a link that does not name an approved check of the parent issue is refused
+approvals.ParentApprovalInput divides issue decoded as an object of child requirement id to block link; a link that does not name an approved requirement of the parent issue is refused
+approvals.ParentApprovalInput spec_version none
+approvals.ParentApprovalInput verification_version none
 core.PlanRecordInput actor.act.agent none
 core.PlanRecordInput actor.act.run none
 core.PlanRecordInput actor.act.scopes[] none
