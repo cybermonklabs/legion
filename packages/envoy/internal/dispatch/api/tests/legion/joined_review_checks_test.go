@@ -82,12 +82,16 @@ func TestJoinedReviewConfirmationWaitsForChecks(t *testing.T) {
 
 func TestJoinedReviewFirstReportWaitsForCheckObservation(t *testing.T) {
 	r, join, binding, attempt, worker := joinedReviewCheckFixture(t)
+	apitest.SeedExec(t, r.Database, "clear the fixture's initial readiness observation", `
+		update pull_request_window_facts set github_readiness = null where repo = $1 and number = $2`,
+		binding.Repository, joinedReviewPullNumber)
 	apitest.SeedExec(t, r.Database, "watch the joined pull's repository", `
 		insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, binding.Repository)
 	unread := r.Workflow(t)
-	if pull := unread.Pull(binding.Repository, joinedReviewPullNumber); pull == nil || pull.GitHubReadiness == nil ||
-		pull.GitHubReadiness.Head != "" || pull.GitHubReadiness.State != report.GitHubReadinessUnknown {
+	if pull := unread.Pull(binding.Repository, joinedReviewPullNumber); pull == nil || pull.GitHubReadiness == nil {
 		t.Fatalf("the joined pull must have a configured window before its first readiness observation: %+v", pull)
+	} else if readiness := pull.GitHubReadiness; readiness.Head != "" || readiness.State != report.GitHubReadinessUnknown {
+		t.Fatalf("readiness before its first observation = %+v, want unknown without a head", readiness)
 	}
 	path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
 	apitest.RequireRefused(t, r.Call(t, http.MethodPut, path, r.Daemon, binding), http.StatusConflict, "RUN_REPORT_REVIEW_CHECKS_PENDING")
