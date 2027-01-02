@@ -22,7 +22,6 @@ func TestRequestEndpointTemplates(t *testing.T) {
 		{"/repos/acme/web/actions/workflows/ci.yaml/runs", "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", 0},
 		{"/repos/acme/web/actions/workflows/1234/runs", "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", 0},
 		{"/repos/acme/web/actions/runs/9876543210", "/repos/{owner}/{repo}/actions/runs/{id}", 0},
-		{"/repos/acme/web/actions/runs/9876543210/force-cancel", "/repos/{owner}/{repo}/actions/runs/{id}/force-cancel", 0},
 		{"/repos/acme/web/git/ref/heads/gh-readonly-queue%2Fmain%2Fpr-17-0123456789abcdef0123456789abcdef01234567", "/repos/{owner}/{repo}/git/ref/heads/{branch}", 0},
 		{"/repos/acme/web/git/ref/heads/gh-readonly-queue/main/pr-17-0123456789abcdef0123456789abcdef01234567", "/repos/{owner}/{repo}/git/ref/heads/{branch}", 0},
 		{"/repos/acme/web/compare/0123456789abcdef0123456789abcdef01234567...main", "/repos/{owner}/{repo}/compare/{range}", 0},

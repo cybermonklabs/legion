@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  After a recovery of the mailboxes, fan-out makes a lost copy again in three more cases: where a
+  slice was late at the loss and its newest hundred entries are all gaps, where the mailboxes'
+  leader leaves one of these entries out of its answer, and where two messages of one session have
+  the same millisecond and the mailboxes were recovered twice. Before, such a copy stayed lost and
+  the session heard nothing of it. A session that lost nothing no longer hears that its mail stood
+  still when the log's first message ends by its age during the second recovery.
+time: 2027-01-02T06:15:00Z
+custom:
+  Issue: INFRA-8633

@@ -103,13 +103,6 @@ type EditArtifactResponseV2 struct {
 	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 }
 
-func ArtifactIssueKey(artifact model.Artifact) string {
-	if artifact.IssueKey == nil {
-		return ""
-	}
-	return *artifact.IssueKey
-}
-
 func participantsOrEmpty(participants []model.Actor) []model.Actor {
 	if participants == nil {
 		return []model.Actor{}

@@ -46,7 +46,7 @@ func newCheckedAdmissionRig(t *testing.T) checkedAdmissionRig {
 func (rig checkedAdmissionRig) Check(t *testing.T) (<-chan *httptest.ResponseRecorder, storetest.CurrentPID) {
 	t.Helper()
 	handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
-	request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + rig.key}}),
+	request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v2/issues/" + rig.key}}),
 		testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"expected_sequence": rig.sequence, "check_admission": true}}, "")
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -79,7 +79,7 @@ func TestACheckedAdmissionWaitsForAnOpenWriteOfItsBlocker(t *testing.T) {
 	}
 	reopened := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		reopened <- apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.blocker, map[string]any{"status": "in_progress"}, "alice")
+		reopened <- apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+rig.blocker, map[string]any{"status": "in_progress"}, "alice")
 	}()
 	testwait.Receive(t, "the reopen of the blocker to hold its locks", held)
 	checked, pid := rig.Check(t)

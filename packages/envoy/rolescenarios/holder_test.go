@@ -168,8 +168,7 @@ func TestAFormerHolderIsRefused(t *testing.T) {
 }
 
 // While its group is with the listener, the service grants no role, stores no message, says of no holder,
-// gives out and ends no mail, and hands the send over. Without the small group's record it serves neither
-// group.
+// gives out no mail, and hands the send over. Without the small group's record it serves neither group.
 func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

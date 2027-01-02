@@ -648,7 +648,7 @@ func collectRecordedMarks(recorded map[pmdoc.MarkRef]struct{}, table string, row
 	return nil
 }
 
-func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
+func (s *Service) sweepUnrecordedMarks(room string, settled uint64, tree *pmdoc.Node) {
 	recordedRefs, err := s.recordedMarkRefs(context.Background(), room)
 	if err != nil {
 		s.log().Error("dispatch: list recorded marks for sweep", "room", room, "error", err)
@@ -701,6 +701,9 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 		}
 	}
 	if next > 0 {
+		if state.roomGeneration != settled {
+			next = min(next, s.settlePauseLocked(room, state))
+		}
 		s.scheduleSettleAfterLocked(room, state, next)
 	}
 	s.unlockState(room, state)

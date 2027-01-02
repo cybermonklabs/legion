@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Fan-out makes lost copies again from the right message after a recovery. A NATS server can, very
+  rarely, give one request the answer of another. Fan-out could then take a later message for the
+  first one since the loss: the copies of the mail before it stayed lost, and nobody was told. Now it
+  also looks at the message before that one. Where that isn't older than the loss, it refuses the
+  answer and starts the slice again.
+
+  Two more repairs are in this release:
+  - The word that a session from the old path is ready now names the session's first list by that
+    list's own number in the log. Before, it named another number, and a start of fan-out read the
+    list a second time.
+  - Where the record of a session's earlier names cannot be read, fan-out keeps the earlier names that
+    the log gives.
+time: 2027-01-02T07:20:00Z
+custom:
+  Issue: INFRA-8633

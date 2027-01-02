@@ -346,7 +346,7 @@ func TestTheProductionDeploysSQLUsesTheConclusionTable(t *testing.T) {
 			want = append(want, apply.RunID)
 		}
 		slices.Sort(want)
-		candidates, err := pool.Query(ctx, productionDeployCandidatesQuery, repo, production.JobNames, production.ApplyStep)
+		candidates, err := pool.Query(ctx, productionDeployCandidatesQuery, repo, production.JobNames, production.ApplyStep, 100)
 		if err != nil {
 			t.Fatal(err)
 		}

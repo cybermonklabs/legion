@@ -2037,7 +2037,7 @@ prebuilt_valid() {
 build_at_commit() {
   local commit=$1 pkg=$2 out=$3 source=${4:-} src rc=0 module_files path
   local archive_paths=(packages/envoy)
-  module_files=$(git -C "$REPO_DIR" ls-tree --name-only "$commit" -- go.mod go.sum) || return 1
+  module_files=$(git -C "$REPO_DIR" ls-tree --name-only "$commit" -- go.mod go.sum dispatch) || return 1
   while IFS= read -r path; do
     [ -z "$path" ] || archive_paths+=("$path")
   done <<<"$module_files"

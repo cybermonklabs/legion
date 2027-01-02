@@ -75,12 +75,11 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 			return
 		}
 		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
-		state.settleNext = time.Time{}
 		if !st.overtakenLocked() {
 			state.settleFailures = 0
 		}
+		state.settleNext, st.unsettledSince = time.Time{}, time.Time{}
 	})
-	st.noteHold()
 	if err != nil {
 		return st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
@@ -92,7 +91,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 		s.scheduleSettle(copy)
 	}
 	if !st.issueClosed {
-		s.sweepUnrecordedMarks(room, st.versioned)
+		s.sweepUnrecordedMarks(room, st.generation, st.versioned)
 	}
 	if !st.gone && !st.isAwaited() {
 		st.letRebuildClose()
@@ -111,16 +110,21 @@ func (st *settlement) versionAgain(ctx context.Context) (renderedTree, error) {
 
 func (st *settlement) storeReading() {
 	s, rendered := st.service, st.staged.rendered
-	ctx, stop := context.WithCancel(st.parent)
-	defer stop()
-	defer context.AfterFunc(s.serving, stop)()
+	statement := func(run func(ctx context.Context) error) error {
+		ctx, stop := s.clock.WithTimeout(st.parent, s.settlementLimits.write)
+		defer stop()
+		defer context.AfterFunc(s.serving, stop)()
+		return run(ctx)
+	}
 	warn := func(message string, err error) {
 		if s.serving.Err() == nil {
 			s.log().Warn(message, "room", st.room, "error", err)
 		}
 	}
 	var stands bool
-	if err := s.store.Pool.QueryRow(ctx, readingStandsStatement, st.room, st.generationRead, st.snapshotCursor).Scan(&stands); err != nil {
+	if err := statement(func(ctx context.Context) error {
+		return s.store.Pool.QueryRow(ctx, readingStandsStatement, st.room, st.generationRead, st.snapshotCursor).Scan(&stands)
+	}); err != nil {
 		warn("dispatch: a settlement cannot tell whether the document's reading is stored, so the document's next edit may read the whole text", err)
 		return
 	}
@@ -135,8 +139,11 @@ func (st *settlement) storeReading() {
 	if !known {
 		return
 	}
-	if _, err := s.store.Pool.Exec(ctx, storeLateReadingStatement, st.room, st.snapshotCursor, record.TextSHA256, record.SchemaDigest,
-		record.RendererVersion, record.Elements, record.Nodes, record.Cells, st.generationRead); err != nil {
+	if err := statement(func(ctx context.Context) error {
+		_, err := s.store.Pool.Exec(ctx, storeLateReadingStatement, st.room, st.snapshotCursor, record.TextSHA256, record.SchemaDigest,
+			record.RendererVersion, record.Elements, record.Nodes, record.Cells, st.generationRead)
+		return err
+	}); err != nil {
 		warn("dispatch: the reading of a settled version is not stored, so the document's next edit reads the whole text", err)
 	}
 }

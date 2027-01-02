@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -25,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,6 +34,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenfd"
 )
+
+func timedRoutes() []accesslog.TimedRoute {
+	return routes.TimedRoutes(app.DeclaredRoutes(), app.DryRunRoutes())
+}
 
 func (state *startupState) startAccessLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
@@ -136,7 +140,7 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	intakes, waitCancel := state.intakes, state.waitCancel
+	intakes := state.intakes
 	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	var announcements startup.Publisher
@@ -210,7 +214,6 @@ func (state *startupState) prepareServer() {
 		intakes.wait()
 		waitFill()
 		waitAll(state.countStops)
-		waitCancel()
 		state.waitMergeReads()
 		state.waitMergeBot()
 		waitPush()
@@ -283,7 +286,7 @@ func (state *startupState) serve() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
 	state.awaitPrivateProjects()
-	state.observer.Mount(routes.TimedRoutes())
+	state.observer.Mount(timedRoutes())
 	if !state.gate.openAfterRegistration(ctx, handler) {
 		cancel()
 		waitForJob(state.embeddingStopped)
@@ -356,7 +359,6 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 			{jobs[jobKeywordFill].name, state.waitFill},
 		}, state.countStops, []stopStep{
 			{jobs[jobEmbedderKeepWarm].name, state.waitKeepWarm},
-			{jobs[jobMergeGroupCancel].name, state.waitCancel},
 			{jobs[jobMergeStateReads].name, state.waitMergeReads},
 			{jobs[jobMergeBot].name, state.waitMergeBot},
 			{jobs[jobSearchUpkeep].name, func() { waitForJob(state.upkeepStopped) }},
