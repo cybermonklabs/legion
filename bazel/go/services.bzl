@@ -81,7 +81,6 @@ SERVICES = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_search_results",
             "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_search_results",
-            "DISPATCH_TEST_SEARCH_RESULTS_TEMPLATE": "1",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_search_results",
         },
         data = [],
