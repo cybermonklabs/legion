@@ -1,4 +1,14 @@
 import { expect, jest, mock, spyOn, test } from "bun:test";
+import type {
+  InboxRow,
+  Issue,
+  IssueDetails,
+  IssuePriority,
+  IssueSummary,
+  IssueSummaryPage,
+  Project,
+  UpdateIssueInput,
+} from "@legion/contracts";
 import {
   focusManager,
   type InfiniteData,
@@ -17,7 +27,6 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
-
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { type Commits, drawnPick, recordCommits } from "../../__tests__/commits";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -38,26 +47,25 @@ import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
+import { type BoardPages, boardPageQuery } from "../../api/board-reads";
 import { ApiError, api, issuePatchRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { inboxQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
-import type {
-  InboxRow,
-  Issue,
-  IssueDetails,
-  IssuePriority,
-  IssueSummary,
-  IssueSummaryPage,
-  Project,
-  UpdateIssueInput,
-} from "../../api/types";
+import { armHeldControl, pressLive, pressOfWrite } from "../../components/focus-place";
 import { PriorityControl } from "../../components/list/priority";
 import { useBoardMoves } from "../project/board-moves";
-import { MAX_BACKOFF_MS, SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  MAX_BACKOFF_MS,
+  SEND_DEADLINE_MS,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { plainWrite, type Writes, writesOf } from "../writes/write-store";
+import type { Writes } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { cachedLook } from "./issue-field-looks";
 import { pickLabel } from "./issue-field-writes";
@@ -2628,6 +2636,59 @@ test("a refused due-date pick puts back the day Dispatch last confirmed", async 
   }
 });
 
+test.each([
+  ["priority", 1, "until Dispatch has answered the read after it"],
+  ["assignee", "bob", "no longer"],
+  ["due_date", "2026-12-10", "no longer"],
+  ["repo", "acme/gadgets", "no longer"],
+] as const)(
+  "once Dispatch has refused a pick of the %s %o, its press is live %s",
+  async (field, value, live) => {
+    const save = Promise.withResolvers<Issue>();
+    const read = Promise.withResolvers<IssueDetails>();
+    const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
+    const client = signedIn();
+    const detailRead = mock(() => read.promise);
+    const picker = renderHook(
+      () => {
+        useQuery({ ...issueQuery(issue.key), queryFn: detailRead, staleTime: Infinity });
+        return useIssueFieldWrite(issue.key, field, null);
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      }
+    );
+    const control = document.createElement("button");
+    document.body.append(control);
+    try {
+      control.focus();
+      armHeldControl(control);
+      const press = pressOfWrite();
+      await act(async () => {
+        picker.result.current.submit(value);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      expect(pressLive(press)).toBe(true);
+      await act(async () => {
+        save.reject(closed());
+        await save.promise.catch(() => undefined);
+      });
+      await waitFor(() => expect(detailRead).toHaveBeenCalledTimes(1));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(pressLive(press)).toBe(live !== "no longer");
+      await act(async () => read.resolve({ ...details, last_seq: 2 }));
+      await waitFor(() => expect(pressLive(press)).toBe(false));
+    } finally {
+      control.remove();
+      picker.unmount();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
 test("a due-date pick kept across a reload is sent again", async () => {
   const resent = Promise.withResolvers<void>();
   const patchIssue = answerIssuePatches()
@@ -2843,6 +2904,44 @@ test("a pick discarded from the Pending changes list with no other live pick put
     expect(bodies(patchIssue)).toEqual([{ status: "done" }]);
   } finally {
     view.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("only a pick of the priority puts a card into the board lane of its priority", async () => {
+  const patchIssue = answerIssuePatches().mockImplementation(() => new Promise<Issue>(() => {}));
+  const laneKey = (lane: 0 | 3) =>
+    boardPageQuery(issue.project, {}, { lane, status: "todo" }).queryKey;
+  const lane = (items: IssueSummary[]): BoardPages => ({
+    pageParams: [0],
+    pages: [{ items, limit: 50, offset: 0, total: items.length, next: null }],
+  });
+  const client = signedInHolding(
+    [laneKey(0), lane([])],
+    [laneKey(3), lane([{ ...summary, priority: 0 }])]
+  );
+  const p0Lane = () =>
+    client.getQueryData<BoardPages>(laneKey(0))?.pages[0]?.items?.map(({ key }) => key);
+  const fields = renderHook(
+    () => ({
+      assignee: useIssueFieldWrite(issue.key, "assignee", issue.assignee),
+      priority: useIssueFieldWrite(issue.key, "priority", 3),
+    }),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    act(() => fields.result.current.assignee.submit("bob"));
+    await waitFor(() => expect(writesOf(client).rows()).toHaveLength(1));
+    expect(p0Lane()).toEqual([]);
+    act(() => fields.result.current.priority.submit(0));
+    await waitFor(() => expect(writesOf(client).rows()).toHaveLength(2));
+    expect(p0Lane()).toEqual([issue.key]);
+  } finally {
+    fields.unmount();
     patchIssue.mockRestore();
   }
 });
@@ -4175,7 +4274,8 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(
       stoppedWriteNote("the priority of CORE-1", "saved", {
-        anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
+        anew: "The newer change shown goes to Dispatch after it.",
+        stopped: new SendStoppedError(),
       })
     );
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();

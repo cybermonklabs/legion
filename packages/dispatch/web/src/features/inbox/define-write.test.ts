@@ -1,14 +1,16 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
-
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
-import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { plainWrite, Writes, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
+import { Writes } from "../writes/write-store";
 import { DEFINE_BOUND_MS, DefineFailedError, runningDefine } from "./define-write";
 
 const restores: { mockRestore: () => void }[] = [];
@@ -54,7 +56,7 @@ test("a pending Define reads its completion after the draft stream ends", async 
   restores.push(post, stream, get);
   const completed = await runningDefine(signedIn(), { ask_id: "ask-1" }, "lease").definition;
   expect(completed).toBe(definition);
-  expect(stream.mock.calls[0]?.[0]).toBe("/api/v2/definitions/definition-lease/stream");
+  expect(stream.mock.calls[0]?.[0]).toBe("/api/v2/definitions/definition-lease");
   expect(get).toHaveBeenCalledTimes(1);
 });
 
@@ -155,7 +157,7 @@ test("a transient final read retries without losing a later stream draft", async
         )
       );
       await settle();
-      expect(run.drafts.current()?.[0]?.meaning).toBe("Still writing");
+      expect(run.drafts.get()?.[0]?.meaning).toBe("Still writing");
       expect(get).toHaveBeenCalledTimes(1);
       await tick(1_000);
       expect(await result).toBe(done);
@@ -189,7 +191,7 @@ test("a dropped Define stream clears the old draft before the recovered attempt 
     const draft = Promise.withResolvers<string>();
     const recovered = Promise.withResolvers<string>();
     const unsubscribe = run.drafts.subscribe(() => {
-      const meaning = run.drafts.current()?.[0]?.meaning;
+      const meaning = run.drafts.get()?.[0]?.meaning;
       if (meaning === "Old draft") draft.resolve(meaning);
       if (meaning === "Recovered draft") recovered.resolve(meaning);
     });
@@ -208,7 +210,7 @@ test("a dropped Define stream clears the old draft before the recovered attempt 
       await settle();
       await tick(1_000);
       expect(stream).toHaveBeenCalledTimes(2);
-      expect(run.drafts.current()).toBeUndefined();
+      expect(run.drafts.get()).toBeUndefined();
       const newStream = await successor.promise;
       newStream.enqueue(
         encoder.encode(
@@ -465,13 +467,6 @@ test("a running Define has no Pending changes row at 30 seconds", async () => {
     }
   });
 });
-
-function keptWrites(): string[] {
-  return Array.from(
-    { length: sessionStorage.length },
-    (_, at) => sessionStorage.key(at) ?? ""
-  ).filter((key) => key.startsWith("dispatch.write:"));
-}
 
 test("a running Define is not stored, so a reload sends none again", async () => {
   const held = Promise.withResolvers<Definition>();

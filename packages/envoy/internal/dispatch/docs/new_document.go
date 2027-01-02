@@ -161,7 +161,7 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 			for _, state := range []string{graphstore.StateGone, graphstore.StateLive} {
 				stated = append(stated, graphstore.Tuple{
 					FromKind: graphstore.KindArtifact, FromID: artifact.RefKey,
-					Kind: graphstore.AttributeState, ToKind: graphstore.KindValue, ToID: state,
+					Attribute: graphstore.AttributeState, ToKind: graphstore.KindValue, ToID: state,
 					At: artifact.CreatedAt, Who: row.CreatedBy, Asserted: true,
 				})
 			}
@@ -207,8 +207,7 @@ func stringOf(value *string) string {
 //
 // Repaired is whether the write replaced a live tree outside the Proof schema, which has no token
 // to name: a repair, which ReplaceText knows under the write's own locks and records on the ledger
-// (Ledger.wroteWholeText). The upload route counts a repair apart from a replacement that names no
-// token. A seed repairs nothing.
+// (Ledger.wroteWholeText). The upload route counts each repair. A seed repairs nothing.
 type WrittenText struct {
 	Markdown string
 	Version  model.Version
@@ -223,15 +222,15 @@ type WrittenText struct {
 // with summary naming the version (nil for an unnamed one). created says the transaction created
 // the document, which holds no text yet, so its text is seeded (SeedText); otherwise the text
 // replaces the document's (ReplaceText), which holds the replacement to precondition, the token
-// of the version the caller believes it replaces: nil for a new document, and for a replacement
-// that names no token, which ReplaceText takes unchecked (the upload route counts those,
-// INFRA-4980). It then records the version over the write (Ledger.WroteVersion), which clears the
-// credit of every edit the write read when it changed the document, queues the count of the
-// document's task items after the version's insert, so the count names that version (LEGION-542),
-// and indexes the version's references. ctx is the context Join returned: every read runs in the
-// transaction it joined, and every write is queued on its ledger. It answers whether the
-// replacement repaired a tree outside the Proof schema, as ReplaceText noted on the ledger
-// (WrittenText.Repaired), which the upload route counts apart from those that name no token.
+// of the version the caller believes it replaces: nil for a new document and for the repair of a
+// document outside the Proof schema, which has no token. A replacement of any other document that
+// names no token is ErrPreconditionRequired, and nothing is written. It then records the version
+// over the write (Ledger.WroteVersion), which clears the credit of every edit the write read when
+// it changed the document, queues the count of the document's task items after the version's
+// insert, so the count names that version, and indexes the version's references. ctx is the
+// context Join returned: every read runs in the transaction it joined, and every write is queued
+// on its ledger. It answers whether the replacement repaired a tree outside the Proof schema, as
+// ReplaceText noted on the ledger (WrittenText.Repaired), which the upload route counts.
 //
 // It appends no event, so it states none of Blocks: the caller appends them under the event
 // that records the write (graphstore.QueueCaused). An upload appends its event after any
@@ -252,7 +251,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
-	version, err := ledger.QueueVersion(ctx, artifactID, stored.Markdown, []model.Actor{actor}, summary, ledger.SchemaVersionOf(artifactID, stored.Markdown))
+	version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{actor}, summary)
 	if err != nil {
 		return WrittenText{}, err
 	}

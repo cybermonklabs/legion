@@ -28,6 +28,13 @@ export function panelOf(trigger: Element): HTMLElement | null {
 
 const openingHeard = new Set<(dialog: HTMLElement) => void>();
 
+export function whenDialogOpens(hear: (dialog: HTMLElement) => void): () => void {
+  openingHeard.add(hear);
+  return () => {
+    openingHeard.delete(hear);
+  };
+}
+
 export function tellPanelsDialogOpens(dialog: HTMLElement): void {
   for (const hear of [...openingHeard]) {
     hear(dialog);
@@ -59,7 +66,7 @@ export function dialogOwnsFocus(dialog: HTMLElement, active: Element | null): bo
 function staysOpenUnder(panel: HTMLElement, dialog: HTMLElement): boolean {
   const own = openPanels.get(panel);
   for (const [other, { anchorRef, inner }] of openPanels) {
-    const owns = other.contains(dialog) || dialog.contains(anchorRef.current);
+    const owns = other.contains(dialog) || inner.has(dialog) || dialog.contains(anchorRef.current);
     if (owns && (other === panel || inner.has(panel) || own?.inner.has(other) === true)) {
       return true;
     }
@@ -75,17 +82,13 @@ export function closeUnderDialogs(
   dialogScope?: Element | null
 ): () => void {
   openPanels.set(panel, { anchorRef, inner });
-  const stop = () => {
-    openingHeard.delete(hear);
-  };
-  const hear = (dialog: HTMLElement) => {
+  const stop = whenDialogOpens((dialog) => {
     if (dialogScope?.contains(dialog) || staysOpenUnder(panel, dialog)) return;
     stop();
     const active = document.activeElement;
     if (focusInPanel(panel, inner, active)) anchorRef.current?.focus({ preventScroll: true });
     close();
-  };
-  openingHeard.add(hear);
+  });
   return () => {
     stop();
     openPanels.delete(panel);

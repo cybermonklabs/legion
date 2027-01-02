@@ -11,8 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
+// ClaudeLaunch names the programs of a Claude Code launch. Adapter and SkillInstaller are those of a
+// run whose launcher speaks to Claude Code itself.
 type ClaudeLaunch struct {
 	Binary, PluginDir, Bun string
+	Adapter                []string
+	SkillInstaller         string
 }
 
 func NewClaudeLauncher(launch ClaudeLaunch) Launcher {
@@ -82,13 +86,16 @@ func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile str
 }
 
 func makeClaudeConfigDir(stateDir string, token claim.Token, modes paneuser.Modes) (string, error) {
-	configDir := ClaudeConfigDir(stateDir, token)
-	for _, dir := range []string{filepath.Dir(configDir), configDir} {
+	return makeClaimDir(ClaudeConfigDir(stateDir, token), "the Claude Code directory", modes)
+}
+
+func makeClaimDir(path, what string, modes paneuser.Modes) (string, error) {
+	for _, dir := range []string{filepath.Dir(path), path} {
 		if err := modes.MakeDirForPaneUser(dir, modes.SharedDir()); err != nil {
-			return "", fmt.Errorf("the Claude Code directory: %w", err)
+			return "", fmt.Errorf("%s: %w", what, err)
 		}
 	}
-	return configDir, nil
+	return path, nil
 }
 
 func shareClaudeSessions(stateDir string, token claim.Token, modes paneuser.Modes) error {

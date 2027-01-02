@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -27,6 +28,7 @@ import (
 type stoppedPass struct {
 	sender            *laneStateSender
 	relays            map[string]chan error
+	roleAnswers       chan rolesend.Answer
 	failsBeforeTurn   map[string]error
 	beforeTurn        map[string]model.IntentOutcome
 	retriesUnsent     map[string]bool
@@ -40,7 +42,7 @@ type stoppedPass struct {
 }
 
 func (p *stoppedPass) now() time.Time {
-	if p.reads.Add(1) > 1 {
+	if p.reads.Add(1) > 2 {
 		if p.parks.Add(1) == 1 {
 			p.parkedAfterAnswer.Store(p.sender.requestTaken(0))
 		}
@@ -119,6 +121,16 @@ func laneStateKeep(owner string) *chain {
 	})
 }
 
+func (p *stoppedPass) servedForward(owner string) *chain {
+	p.roleAnswers = make(chan rolesend.Answer, 1)
+	return laneStateChainOf(owner, destination{
+		subject: "notifications.role.reviewer", label: "role", id: "reviewer", role: "reviewer",
+		forward: &roleForward{resolvedAt: time.Now(), service: &serviceSend{role: "reviewer"}},
+	})
+}
+
+func (p *stoppedPass) Send(context.Context, rolesend.Request) rolesend.Answer { return <-p.roleAnswers }
+
 type handoverReads struct {
 	heldRoles
 	claimed func(ctx context.Context) error
@@ -183,16 +195,6 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		second := chains[0].sends[1]
 		if settled := (Deps{}).settleEvent(second.event, false); settled.state != published || !slices.Equal(settled.reached, []string{second.dest.subject}) {
 			t.Errorf("the terminal relay's event settled %s with %v reached, want it published with its intent's destination", settled.state, settled.reached)
-		}
-	}
-	leftToLaterPending := func(t *testing.T, _ *stoppedPass, chains []*chain) {
-		t.Helper()
-		send := chains[0].sends[0]
-		settled := (Deps{}).settleEvent(send.event, false)
-		if settled.state != blocked || settled.attempts != 0 || settled.failure != "" ||
-			len(settled.reached) != 0 || len(settled.refused) != 0 ||
-			settled.delay == nil || *settled.delay != mentionPendingDelay {
-			t.Errorf("the relay's event settled %+v, want it blocked on the pending intent with no attempt, failure or destination recorded", settled)
 		}
 	}
 	roleServicePending := func(t *testing.T, _ *stoppedPass, chains []*chain) {
@@ -526,6 +528,30 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			want: [][]sendState{{lost, lost, lost}, {lost}},
 		},
 		{
+			name:   "a copy the role service may have stored, its answer lost after the stop",
+			chains: func(p *stoppedPass) []*chain { return []*chain{p.servedForward("T-1")} },
+			holds:  true,
+			after: func(_ *testing.T, p *stoppedPass) {
+				p.roleAnswers <- rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+			},
+			want: [][]sendState{{lost}},
+			sent: []int64{1},
+			check: func(t *testing.T, _ *stoppedPass, chains []*chain) {
+				if settled := (Deps{}).settleEvent(chains[0].sends[0].event, false); settled.state != released || settled.attempts != 1 {
+					t.Errorf("the copy's event settled %s with %d attempts counted, want it released with one, which says that the copy may have arrived",
+						settled.state, settled.attempts)
+				}
+			},
+		},
+		{
+			name:   "a copy the role service stored, its answer in after the stop",
+			chains: func(p *stoppedPass) []*chain { return []*chain{p.servedForward("T-1")} },
+			holds:  true,
+			after:  func(_ *testing.T, p *stoppedPass) { p.roleAnswers <- rolesend.Answer{Outcome: rolesend.Stored} },
+			want:   [][]sendState{{reached}},
+			sent:   []int64{1},
+		},
+		{
 			name:    "a keep the stream acknowledged whose handover the stop cut at the role's claim",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
 			claimed: untilTheStop,
@@ -730,6 +756,19 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			sent:   []int64{1, 2},
 		},
 		{
+			name: "a relay launched ahead that sent, held behind one that failed its settle",
+			chains: func(p *stoppedPass) []*chain {
+				return []*chain{p.relayChain("T-1", "first", "second")}
+			},
+			before: func(_ *testing.T, p *stoppedPass) {
+				p.relays["first"] <- errors.New("settle the intent: the database refused the write")
+				close(p.relays["second"])
+			},
+			want:    [][]sendState{{failed, held}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{1, 2},
+		},
+		{
 			name: "a relay that failed its first read before its turn, with no loss before it",
 			chains: func(p *stoppedPass) []*chain {
 				p.failsBeforeTurn = map[string]error{"first": failedRead}
@@ -738,27 +777,6 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			want:    [][]sendState{{failed}},
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
 			sent:    []int64{},
-		},
-		{
-			name: "a relay left to a later release before its turn, with no loss before it",
-			chains: func(p *stoppedPass) []*chain {
-				p.beforeTurn = map[string]model.IntentOutcome{"first": {LeftToLaterRelease: true, Unsent: true}}
-				return []*chain{p.relayChain("T-1", "first")}
-			},
-			want:  [][]sendState{{waiting}},
-			sent:  []int64{},
-			check: leftToLaterPending,
-		},
-		{
-			name: "a relay left to a later release after its send, with no loss before it",
-			chains: func(p *stoppedPass) []*chain {
-				p.afterTurn = map[string]model.IntentOutcome{"first": {LeftToLaterRelease: true}}
-				return []*chain{p.relayChain("T-1", "first")}
-			},
-			before: func(_ *testing.T, p *stoppedPass) { close(p.relays["first"]) },
-			want:   [][]sendState{{waiting}},
-			sent:   []int64{1},
-			check:  leftToLaterPending,
 		},
 		{
 			name: "a relay whose message the role service may have stored, with no loss before it",
@@ -859,9 +877,10 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				p := &stoppedPass{
-					sender: &laneStateSender{batches: make(chan laneStateBatch, 2), itemRefusals: row.itemRefusals, refusal: row.refusal},
+					sender: newLaneStateSender(t, 2),
 					relays: map[string]chan error{},
 				}
+				p.sender.itemRefusals, p.sender.refusal = row.itemRefusals, row.refusal
 				deps, registry := countingRefusals(Deps{LaneWindow: 200, Intents: p.relay})
 				if row.pausesForward {
 					p.handOn = make(chan struct{})
@@ -871,13 +890,17 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				if row.pausesProbe {
 					p.sender.probing = make(chan struct{})
 				}
-				settled := func(string) {}
+				settled := func([]string) {}
 				if row.pausesSettle {
 					p.handOn = make(chan struct{})
-					settled = func(string) { <-p.handOn }
+					settled = func([]string) { <-p.handOn }
 					defer p.handForwardOn()
 				}
 				chains := row.chains(p)
+				if p.roleAnswers != nil {
+					deps.RoleSender = p
+					defer close(p.roleAnswers)
+				}
 				if row.claimed != nil {
 					reads := handoverReads{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}, claimed: row.claimed}
 					for _, c := range chains {

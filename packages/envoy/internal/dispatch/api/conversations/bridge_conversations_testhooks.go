@@ -13,13 +13,11 @@ import (
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AgentCommentRootsForTest = agentCommentRoots
+
 type AgentConversationMessageForTest = agentConversationMessage
 
-var AgentConversationRootsCTEForTest = agentConversationRootsCTE
-
 type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
-
-type AgentInterruptResponseForTest = agentInterruptResponse
 
 func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConversationMessage {
 	return v.agentConversationMessage
@@ -36,6 +34,8 @@ func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyFo
 
 func AttemptClaimClaimedAtForTest(v *AttemptClaim) *time.Time { return &v.claimedAt }
 
+var CommentAttemptsReadForTest = commentAttemptsRead
+
 type CommentBodyBlockV2ForTest = commentBodyBlockV2
 
 type CommentListWarmPlanFieldsForTest struct {
@@ -43,6 +43,8 @@ type CommentListWarmPlanFieldsForTest struct {
 	Lists       int
 	MinComments int
 }
+
+type CreateAgentMessageInputForTest = CreateAgentMessageInput
 
 const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
 
@@ -63,6 +65,8 @@ const LateStopAnswerWindowForTest = lateStopAnswerWindow
 
 const ListenerUnreachablePrefixForTest = listenerUnreachablePrefix
 
+var LoadPendingIntentForTest = loadPendingIntent
+
 func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *CommentListWarmPlan {
 	return &CommentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
 }
@@ -79,11 +83,13 @@ func NewResolvedDeliveryForTest(f ResolvedDeliveryFieldsForTest) *resolvedDelive
 	return &resolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, wanted: f.Wanted}
 }
 
+func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention {
+	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
+}
+
 var OpenCommentDeliveryAttemptForTest = openCommentDeliveryAttempt
 
 type PendingAttemptsReadForTest = pendingAttemptsRead
-
-var PostHistoryOwnerForTest = postHistoryOwner
 
 func PressTimeDoneForTest(v *PressTime) chan struct{} { return v.done }
 
@@ -95,8 +101,6 @@ type PressTimeFieldsForTest struct {
 type PressTimeForTest = PressTime
 
 var QueueDeletedPostSettlementForTest = queueDeletedPostSettlement
-
-const ReceiptTimeoutTextForTest = receiptTimeoutText
 
 type RecordedCopyForTest struct {
 	Subject, MsgID string
@@ -121,7 +125,13 @@ func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[Resolve
 	return v.redirect
 }
 
+var SeenBroadcastCountQueryForTest = seenBroadcastCountQuery
+
+var SeenBroadcastSummariesQueryForTest = seenBroadcastSummariesQuery
+
 func SendOutcomeKeptForTest(v *SendOutcome) bool { return v.kept }
+
+func SendOutcomeNotSentForTest(v *SendOutcome) bool { return v.notSent }
 
 var SendOutcomeObserveDeliveredForTest = SendOutcome.observeDelivered
 

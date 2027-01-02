@@ -76,7 +76,7 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 			mustExec(t, database.Pool, `
 				create function refused_search_coverage_deltas() returns setof kept_search_coverage_deltas language plpgsql as $$
 				begin
-					raise exception 'invalid input syntax for type uuid: "QUILLHID-1"' using errcode = '22P02',
+					raise exception 'invalid input syntax for type uuid: "QUILLHID-1"' using errcode = 'invalid_text_representation',
 						detail = 'The row of QUILLDETAIL-1 holds it.', hint = 'Look at QUILLHINT-1.';
 				end $$`)
 			mustExec(t, database.Pool, `create view search_coverage_deltas as select * from refused_search_coverage_deltas()`)
@@ -91,7 +91,7 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
-			recountCounts(t, database)
+			keepReleasedRecount(t, database)
 			broken := row.broken(t, database)
 			ticks := clocktest.New(reportStart)
 			worker := startReport(t, ticks, database, broken)

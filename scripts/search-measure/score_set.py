@@ -11,7 +11,6 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 
@@ -28,7 +27,7 @@ from quality_gate import (
 from quality_judge import (
     JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
     kappa_text, load_prompt, model_family, parse_models_under_test, pool_grades, prepare_judgments, read_known_grades,
-    sample_grades,
+    read_left_out, sample_grades,
 )
 from quality_output import (
     OutputRefused, PublicOutput, choice, commit as checked_commit, join, message, phrase, position, prompt_hash, token,
@@ -36,7 +35,7 @@ from quality_output import (
 from quality_outcome import BASELINE_CUT, date_exclusions, later_label, report_outcome
 from quality_run import (
     MARK_STATES, MODES, PairedHeader, ProductionChecks, RunRefused, baseline_label, check_search_query,
-    check_search_url, mark_states, of_production, parse_mark, pipeline_versions, read_baseline_answers,
+    check_search_url, mark_states, of_production, parse_mark, parse_time, pipeline_versions, read_baseline_answers,
     read_baseline_data, read_saved_run, refused, run_paired_set, run_set, run_start, search_token, searches,
     write_comparison_run, write_saved_run,
 )
@@ -45,6 +44,7 @@ from quality_score import (MEASURES, TOP, ScoreRefused, UngradedItems, bootstrap
                            public_failed_counts, query_half_summary, score_runs, tuning_ids_text, validate_run_queries)
 from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
                          diagnostic_id, format_diagnostic, item_key, read_set, select_half, with_diagnostics)
+from quality_times import print_summary, read_times, run_faults, run_paired_times
 
 
 def _answers_name(label):
@@ -204,6 +204,7 @@ def _ranked_candidates(query_set, groups, keep_item, run_removals):
 
 
 def _judging_for(args, query_set, artifacts, *, promptless=False):
+    left_out, asked = read_left_out(getattr(args, "left_out_items", None), getattr(args, "asked_items", None))
     sample_path = getattr(args, "sample", None)
     sample = None
     if sample_path:
@@ -215,7 +216,8 @@ def _judging_for(args, query_set, artifacts, *, promptless=False):
                          set_issue=args.set_issue,
                          models_under_test=args.model_under_test, no_judge=args.no_judge,
                          gateway_url=args.gateway_url, gateway_token_file=args.gateway_token_file,
-                         workers=args.judge_workers, blind_gate=args.blind_gate)
+                         workers=args.judge_workers, blind_gate=args.blind_gate,
+                         left_out=left_out, asked=asked)
 
 
 def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
@@ -483,6 +485,32 @@ def _run(args):
                        **options)
 
 
+def _listed(path):
+    if path is None:
+        return None
+    try:
+        return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, UnicodeError):
+        raise refused("paired-times", "cannot read the file") from None
+
+
+def _paired_times(args):
+    name, _, value = args.paired_header.partition("=")
+    times = run_paired_times(args.set, args.url, args.bearer_file, PairedHeader(name, value, "on", args.out), args.out,
+                             mode=args.mode, limit=args.limit, half=args.half, set_issue=args.set_issue,
+                             query_ids=_listed(args.query_id_file), gap_s=args.gap,
+                             client_timeout_s=args.client_timeout, stop_on_failures=args.stop_on_failures,
+                             commit=args.commit)
+    print_summary(times, seed=args.seed)
+    sys.stdout.flush()
+    if faults := run_faults(times):
+        raise with_diagnostics(RunRefused("\n".join(faults)), *(Diagnostic("paired-times", fault) for fault in faults))
+
+
+def _paired_times_summary(args):
+    print_summary(read_times(args.times), seed=args.seed)
+
+
 def _outcome_inputs(args, query_set, artifacts, client, judging, baseline):
     if baseline is None:
         baseline = read_baseline_data(artifacts.read_file("baseline-answers-jsonl-gz"))
@@ -525,7 +553,7 @@ def _report_outcome(args, query_set, later, baseline, version_one, grading_set, 
 
 
 def _outcome(args):
-    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT, pace=args.read_pace)
     query_set, artifacts = _scoring_set(args, client)
     later = {mode: _read_run(path, "saved run" if args.blind_gate else label, mode=mode,
                             query_set=query_set, blind_gate=args.blind_gate)
@@ -542,8 +570,7 @@ def _print_production_times(runs, *, protected=False):
     starts = []
     for mode, run in runs.items():
         header = run.header
-        start, end = (datetime.fromisoformat(header[field].replace("Z", "+00:00"))
-                      for field in ("started_at", "ended_at"))
+        start, end = (parse_time(header[field]) for field in ("started_at", "ended_at"))
         if protected:
             PublicOutput(print).line(message("production-{}: {} to {} ({:.3f} s)", choice(mode, MODES),
                                              token(header["started_at"], "started_at", "timestamp"),
@@ -551,8 +578,7 @@ def _print_production_times(runs, *, protected=False):
                                              (end - start).total_seconds()))
         else:
             print(f"{header['label']}: {header['started_at']} to {header['ended_at']} ({(end - start).total_seconds():.3f} s)")
-        starts.extend(datetime.fromisoformat(request["at"].replace("Z", "+00:00"))
-                      for line in run.lines for request in line["requests"])
+        starts.extend(parse_time(request["at"]) for line in run.lines for request in line["requests"])
     gap = min(((b - a).total_seconds() for a, b in pairwise(starts)), default=None)
     period = message("{:.6f} s", gap) if gap is not None else phrase("n/a")
     PublicOutput(print).line(message("Smallest gap between search starts: {}", period))
@@ -666,7 +692,7 @@ def _gate_options(args):
         if getattr(error, "safe_diagnostics", ()):
             args.blind_gate = True
             try:
-                client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+                client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT, pace=args.read_pace)
                 version = SetArtifacts(args.set_issue, client=client).frozen_version()
             except (DispatchRefused, OSError, RuntimeError, KeyError, ValueError):
                 pass
@@ -785,7 +811,7 @@ def _gate(args):
     if not args.dry_run and args.record_issue:
         raise ScoreRefused("--record-issue is only for a dry run")
     references, (whole_paths, step_paths) = _gate_options(args)
-    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT, pace=args.read_pace)
     query_set, artifacts = _scoring_set(args, client)
     blind_gate = args.blind_gate
     left_out, leave_out_numbers = resolve_leave_out(query_set, artifacts, args.leave_out_set_version, references)
@@ -805,10 +831,11 @@ def _gate(args):
     grading_artifacts = None if promptless else artifacts
     judging = _judging_for(args, scoring_set, artifacts, promptless=promptless)
     require_issue(client, args.issue)
-    if args.dry_run:
+    separate_record = args.dry_run and args.record_issue != args.issue
+    if separate_record:
         require_issue(client, args.record_issue)
     change_artifacts = SetArtifacts(args.issue, client=client)
-    target = SetArtifacts(args.record_issue, client=client) if args.dry_run else change_artifacts
+    target = SetArtifacts(args.record_issue, client=client) if separate_record else change_artifacts
     first, count = gate_history(change_artifacts)
     first = first or named
     aimed = named if args.dry_run else first
@@ -918,6 +945,12 @@ def _gate(args):
     return 0 if verdict == "pass" else 1
 
 
+def _read_pace_argument(parser):
+    parser.add_argument("--read-pace", type=float, default=0.0, metavar="SECONDS",
+                        help="read Dispatch one request at a time, each starting at least SECONDS after the one "
+                             "before, the reads of the items the judge grades included")
+
+
 def _outcome_arguments(parser, *, allow_local_set=False):
     parser.set_defaults(set_file=None)
     parser.add_argument("--set-issue", "--issue", default=REFERENCE_SET_ISSUE)
@@ -976,6 +1009,42 @@ def main(argv=None):
                      help="count on each side the queries whose search record shows this mark at work, shows it "
                           "with a fallback, or shows no sign of it; repeatable, counted in runs of MODE")
 
+    times = commands.add_parser(
+        "paired-times", private_errors=True,
+        help="time a request header: ask each search without and with it, one directly after the other, in two "
+             "rounds, and write one JSON line for each request")
+    times.add_argument("--set", required=True, type=Path)
+    times.add_argument("--url", required=True)
+    times.add_argument("--bearer-file", type=Path,
+                       help="file holding a bearer for --url; without it the run goes through dispatch proxy, "
+                            "and --url must be DISPATCH_URL")
+    times.add_argument("--set-issue", default=REFERENCE_SET_ISSUE,
+                       help="issue owning a canonical set (used for its validation)")
+    times.add_argument("--half", choices=HALF_CHOICES, default="all")
+    times.add_argument("--query-ids", type=Path, dest="query_id_file",
+                       help="file naming the queries of the set to ask, one id on each line; without it, every "
+                            "query of --half")
+    times.add_argument("--limit", type=int, default=50, help="number of results to ask for, from 1 to 50")
+    times.add_argument("--mode", choices=MODES, required=True)
+    times.add_argument("--paired-header", required=True, metavar="NAME=VALUE",
+                       help="the request header whose time is measured: the on arm sends it, the off arm does not")
+    times.add_argument("--out", required=True, type=Path, help="a new file for one JSON line for each request")
+    times.add_argument("--gap", type=float, default=6.0, metavar="SECONDS",
+                       help="start each request at least SECONDS after the answer before it, or after the client "
+                            "gave up on that answer; the client sends one request at a time")
+    times.add_argument("--client-timeout", type=float, default=60.0, metavar="SECONDS",
+                       help="give up on an answer after SECONDS and count the request as a client timeout")
+    times.add_argument("--stop-on-failures", action="store_true",
+                       help="stop at the first request after which 3 or more of the last 20 got no search answer "
+                            "with status 200")
+    times.add_argument("--commit", help="the commit that /healthz must name before the first search and after the last")
+    times.add_argument("--seed", type=int, default=7, help="seed of the bootstrap intervals of the summary")
+
+    again = commands.add_parser("paired-times-summary", private_errors=True,
+                                help="print the summary of a file that paired-times wrote")
+    again.add_argument("--times", required=True, type=Path)
+    again.add_argument("--seed", type=int, default=7)
+
     score = commands.add_parser("score", private_errors=True, help="score saved answers and compare two runs")
     score.add_argument("--set-issue", default=REFERENCE_SET_ISSUE)
     source = score.add_mutually_exclusive_group()
@@ -1000,6 +1069,7 @@ def main(argv=None):
     _outcome_arguments(outcome, allow_local_set=True)
     outcome.add_argument("--later-full", type=Path, required=True)
     outcome.add_argument("--later-keywords", type=Path, required=True)
+    _read_pace_argument(outcome)
 
     production = commands.add_parser("production", private_errors=True,
                                      help="run both production search modes and report the outcome")
@@ -1039,6 +1109,7 @@ def main(argv=None):
                       help="also exclude scored wordings in this cases file. "
                            f"{DEFAULT_LEAVE_OUT_CASES} is required for gates on version 3 or later")
     add_judge_arguments(gate)
+    _read_pace_argument(gate)
 
     check = commands.add_parser("gate-check", private_errors=True, help="read the kept classes and count without scoring")
     check.add_argument("--issue", required=True)
@@ -1060,6 +1131,9 @@ def main(argv=None):
                 except ScoreRefused as error:
                     raise with_diagnostics(error, Diagnostic(option, "expected a known judge model"),
                                            blind=True) from None
+        if hasattr(args, "read_pace") and not (math.isfinite(args.read_pace) and args.read_pace >= 0):
+            raise with_diagnostics(ScoreRefused("--read-pace must be finite nonnegative seconds"),
+                                   Diagnostic("--read-pace", "expected finite nonnegative seconds"), blind=True)
         if args.command in ("score", "outcome"):
             if args.set_file and not args.sample:
                 raise ScoreRefused("--set-file needs --sample, the second-judge sample file")
@@ -1071,7 +1145,8 @@ def main(argv=None):
             start_check(args.issue, args.aim)
         else:
             {"read-set": _read_set, "run": _run, "score": _score, "outcome": _outcome,
-             "production": _production}[args.command](args)
+             "production": _production, "paired-times": _paired_times,
+             "paired-times-summary": _paired_times_summary}[args.command](args)
     except Exception as error:
         if isinstance(error, OutputRefused):
             PublicOutput(lambda line: print(line, file=sys.stderr)).line(format_diagnostic(

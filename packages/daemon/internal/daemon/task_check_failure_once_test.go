@@ -50,7 +50,7 @@ func testCIFailureTakenOnce(t *testing.T, otherRecipient bool) {
 	firstQueued, release, firstEnded := make(chan told, 1), make(chan struct{}), make(chan error, 1)
 	go func() {
 		firstEnded <- store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			queued, err := w.queueTaskCheckFailure(ctx, tx, key, pull, reloadFailureCheck, claim.RoleImplementer, firstRecipient)
+			queued, err := w.queueTaskCheckFailure(ctx, tx, key, pull, reloadFailureCheck, claim.RoleImplementer, store.SavedTaskLaunch{Claim: firstRecipient})
 			firstQueued <- told{queued, err}
 			<-release
 			return err
@@ -71,7 +71,7 @@ func testCIFailureTakenOnce(t *testing.T, otherRecipient bool) {
 			}
 			secondPID <- pid
 			var err error
-			second.queued, err = w.queueTaskCheckFailure(ctx, tx, key, pull, reloadFailureCheck, claim.RoleImplementer, secondRecipient)
+			second.queued, err = w.queueTaskCheckFailure(ctx, tx, key, pull, reloadFailureCheck, claim.RoleImplementer, store.SavedTaskLaunch{Claim: secondRecipient})
 			return err
 		})
 		secondEnded <- second

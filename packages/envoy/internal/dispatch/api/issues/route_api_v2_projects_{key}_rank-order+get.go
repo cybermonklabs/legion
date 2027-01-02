@@ -5,31 +5,34 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:      core.SightPathForAPI,
-		OwnerRules: []store.OwnerRule{store.OwnerReadsProjectRankOrder},
+		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, FullMembersOnly: true,
+		OwnerRules: []ownerrule.Rule{store.OwnerReadsProjectRankOrder},
 		Read:       core.ReadNoHistory,
 		Description: "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its " +
 			"issues whose status is not done, triage, icebox or backlog, in delivery-rank order, and revision, the " +
-			"project's delivery-rank revision. " + core.DeliveryRankRule + " Each write that changes the order appends, in its " +
+			"project's delivery-rank revision. " + DeliveryRankRule + " Each write that changes the order appends, in its " +
 			"own transaction, one quiet project.updated on the project whose changed is [rank_order] and whose rank_order " +
 			"is {revision, keys} after the write, with the revision advanced, so a reader that missed an event reads the " +
 			"order here. An order that cannot be read, a dependency closure past the delivery-rank bound or a cycle, " +
 			"answers 200 {project, revision, unread: {code, reason}}. 404 PROJECT_NOT_FOUND for a project that does not " +
 			"exist or that the caller does not see.",
 		Handler:  (&Server{Server: s}).getProjectRankOrder,
-		Resource: "rank-order", Kind: core.KindSingletonForAPI,
+		Resource: "rank-order", Kind: routing.KindSingleton,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: projectRankOrderAnswer{},
-			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: projectRankOrderUnread{}}}},
+			Also: []routing.StatusBody{{Status: http.StatusOK, Body: projectRankOrderUnread{}}}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 	}
 })
@@ -41,9 +44,9 @@ type projectRankOrderAnswer struct {
 }
 
 type projectRankOrderUnread struct {
-	Project  string              `json:"project"`
-	Revision int64               `json:"revision"`
-	Unread   deliveryrank.Unread `json:"unread"`
+	Project  string            `json:"project"`
+	Revision int64             `json:"revision"`
+	Unread   issues.RankUnread `json:"unread"`
 }
 
 func (s *Server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +57,7 @@ func (s *Server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -88,8 +91,8 @@ func (s *Server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if order.Unread != nil {
-		core.WriteJSON(w, http.StatusOK, projectRankOrderUnread{Project: key, Revision: order.Revision, Unread: *order.Unread})
+		routing.WriteJSON(w, http.StatusOK, projectRankOrderUnread{Project: key, Revision: order.Revision, Unread: *order.Unread})
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, projectRankOrderAnswer{Project: key, Revision: order.Revision, Keys: order.Keys})
+	routing.WriteJSON(w, http.StatusOK, projectRankOrderAnswer{Project: key, Revision: order.Revision, Keys: order.Keys})
 }

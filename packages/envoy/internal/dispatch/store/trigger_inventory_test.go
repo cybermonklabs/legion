@@ -70,9 +70,13 @@ var droppedObjects = []string{
 	"function search_coverage_issues_row_security_stamp()",
 	"trigger search_coverage_issues.zz_row_security_stamp",
 	"trigger search_coverage_issues.zz_row_security_stamp_unfilled",
+	"function embedding_issue_sources_row_security_stamp()",
+	"trigger embedding_issue_sources.zz_row_security_stamp",
+	"trigger embedding_issue_sources.zz_row_security_stamp_unfilled",
 	"relation search_coverage_counts",
 	"relation search_coverage_deltas",
 	"relation search_coverage_issues",
+	"relation embedding_issue_sources",
 	"column embeddings.next_attempt_at",
 	"column embeddings.attempt_count",
 	"column embeddings.confirmed_failures",
@@ -87,7 +91,7 @@ var droppedObjects = []string{
 const contractCatalog = `
 with kept_tables(oid) as (
   select oid from pg_class where relnamespace = 'public'::regnamespace
-    and relname in ('search_coverage_counts', 'search_coverage_deltas', 'search_coverage_issues')
+    and relname in ('search_coverage_counts', 'search_coverage_deltas', 'search_coverage_issues', 'embedding_issue_sources')
 )
 select 'trigger ' || c.relname || '.' || t.tgname
 from pg_trigger t join pg_class c on c.oid = t.tgrelid
@@ -131,6 +135,18 @@ func TestTheDropScriptIsSectionThreesList(t *testing.T) {
 	}
 	compareCatalogLists(t, catalogDifference(before, after), want)
 	compareCatalogLists(t, catalogDifference(after, before), nil)
+
+	var tables []string
+	for _, step := range retiredUpkeepSteps {
+		tables = append(tables, retiredUpkeepTables(step)...)
+	}
+	var left []string
+	if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(step), '{}') `+fromKeyFillStepsLeft, keyFillStepsOver(tables)).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Errorf("kepttriggers/drop.sql leaves the key fill of %q to run without its table", left)
+	}
 }
 
 func TestTheUpkeepTriggersAreCaAfterCommitsList(t *testing.T) {

@@ -111,7 +111,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 		return HeldRootAwaitingPerson, []string{issue.Tree}
 	case issue.Phase == phase.AwaitingChildren:
 		return HeldAwaitingChildren, openChildren(facts.Facts.StartedParentWaits[issue.Key])
-	case recorded && !facts.Facts.Gates[issue.Tree].Open():
+	case recorded && facts.Facts.DesignGateHolds(issue):
 		return HeldDesignGate, []string{issue.Tree}
 	}
 	if blockedBy := facts.Facts.Held[issue.Key]; len(blockedBy) > 0 {

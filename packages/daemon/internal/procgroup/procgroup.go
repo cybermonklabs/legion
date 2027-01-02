@@ -155,3 +155,32 @@ func Run(cmd *exec.Cmd, start Starter) error {
 	defer done()
 	return cmd.Wait()
 }
+
+const freshTries = 3
+
+const groupRefusal = "EPERM starting a child with Setpgid, from its new group or from exec; gVisor returns it for the group when a nested PID namespace made a process group with the child's number in a session led from the child's PID namespace (sessions.go, createSession and CreateProcessGroup), and a fresh child has a new number"
+
+const (
+	retrySuffix     = "refused on attempt %d of %d; starting a fresh child"
+	exhaustedSuffix = "refused on attempt %d of %d, each from a fresh child"
+)
+
+// StartFresh builds a command and starts it with start. On Linux, when the start fails with EPERM and
+// the command's SysProcAttr is exactly {Setpgid: true}, it builds and starts a fresh command, up to 3
+// attempts in all, and passes retrying each refusal that leads to another attempt. A successful
+// start or a failure outside that retry rule returns that attempt's command, done callback and
+// error immediately. Other platforms make one attempt. If all three attempts meet the retry rule,
+// the returned error wraps the last refusal.
+func StartFresh(build func() *exec.Cmd, start Starter, retrying func(error)) (*exec.Cmd, func(), error) {
+	for try := 1; ; try++ {
+		cmd := build()
+		done, err := start(cmd)
+		if err == nil || !errors.Is(err, syscall.EPERM) || !onlyGroupRefuses(cmd.SysProcAttr) {
+			return cmd, done, err
+		}
+		if try == freshTries {
+			return cmd, done, fmt.Errorf("%w: %s; "+exhaustedSuffix, err, groupRefusal, try, freshTries)
+		}
+		retrying(fmt.Errorf("%w: %s; "+retrySuffix, err, groupRefusal, try, freshTries))
+	}
+}

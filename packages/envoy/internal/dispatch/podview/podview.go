@@ -18,6 +18,8 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -39,6 +41,8 @@ const (
 	// TurnsLookback bounds the read of the gateway's calls to their newest partitions: a session
 	// whose last model call is older reads as none in that time.
 	TurnsLookback = 7 * 24 * time.Hour
+	// SeriesTimeout bounds one request's read of the pods' series, and one refresh of their bindings.
+	SeriesTimeout = 30 * time.Second
 
 	// restartWindow is how recently a container must have restarted for its pod to read as
 	// restarting.
@@ -51,9 +55,6 @@ const (
 	guestWindow = "4m59s"
 	guestMinute = "59s"
 
-	// seriesTimeout bounds one request's read of the pods' series; bigQueryTimeout one refresh
-	// of a BigQuery read, which runs in the background and may take minutes.
-	seriesTimeout         = 30 * time.Second
 	bigQueryTimeout       = 15 * time.Minute
 	optionalSeriesTimeout = 10 * time.Second
 	// askedFor is how long a session one request named stays in the background reads.
@@ -248,7 +249,7 @@ type Reader struct {
 
 // New uses client for the server's authorized Google requests. BigQuery sources require db,
 // the Dispatch database shared by all replicas. Refreshes run on lifetime.
-func New(lifetime context.Context, cfg Config, client *http.Client, now func() time.Time, db MetricsDB) *Reader {
+func New(lifetime context.Context, cfg Config, client *http.Client, now func() time.Time, db *store.Pool) *Reader {
 	cfg.MonitoringAPI = cmp.Or(cfg.MonitoringAPI, defaultMonitoringAPI)
 	cfg.BigQueryAPI = cmp.Or(cfg.BigQueryAPI, defaultBigQueryAPI)
 	r := &Reader{cfg: cfg, client: client, lifetime: lifetime, now: now, series: map[Session]podSeries{}}
@@ -293,6 +294,26 @@ func (r *Reader) Read(ctx context.Context, sessions []Session) ([]Reading, error
 	return readings, nil
 }
 
+// StoredReadings answers Read from memory, where that holds the series of each of sessions. It starts no read, joins none and
+// stands behind no lock, so false says to ask Read. The spend and the last turn are in the database, so a reader that
+// shows them answers nothing from memory.
+func (r *Reader) StoredReadings(sessions []Session) ([]Reading, bool) {
+	if r.metrics != nil || !r.seriesMu.TryLock() {
+		return nil, false
+	}
+	defer r.seriesMu.Unlock()
+	now := r.now()
+	readings := make([]Reading, 0, len(sessions))
+	for _, session := range sessions {
+		kept, ok := r.series[session]
+		if !ok || now.Sub(kept.at) >= SeriesTTL {
+			return nil, false
+		}
+		readings = append(readings, kept.reading(session, r.cfg.Project))
+	}
+	return readings, true
+}
+
 func (r *Reader) podSeries(ctx context.Context, sessions []Session) (map[Session]podSeries, error) {
 	optionalDeadline := time.Now().Add(optionalSeriesTimeout)
 	now := r.now()
@@ -324,7 +345,7 @@ func (r *Reader) podSeries(ctx context.Context, sessions []Session) (map[Session
 		}
 		read.pods = append(read.pods, session.Pod)
 	}
-	ctx, cancel := context.WithTimeout(ctx, seriesTimeout)
+	ctx, cancel := context.WithTimeout(ctx, SeriesTimeout)
 	defer cancel()
 	group, groupCtx := errgroup.WithContext(ctx)
 	for at, read := range batches {

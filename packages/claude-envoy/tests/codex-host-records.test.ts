@@ -39,6 +39,7 @@ import {
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { ancestorRollout } from "../src/codex/codex-rollouts"
 import { type CodexSourceReads, codexSourceReads } from "../src/codex/codex-source-reads"
+import { hasCodexHostRecords } from "../src/codex/codex-thread-id"
 import { findTranscripts } from "../src/codex/codex-transcript"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import { blockedPaths } from "./blocked-paths"
@@ -131,7 +132,7 @@ test("a row names the exact rollout and bytes that hold it, also behind a go-bac
   expect(found(await records.confirmRow(binding, row)).row).toEqual(row)
 })
 
-test("a found row that then changed is absent, and one whose rollout is gone is unavailable", async () => {
+test("a found row that then changed is absent, and so is one whose rollout is gone", async () => {
   const { home, open } = homes()
   const records = open(THREAD)
   const binding = { sessionId: THREAD, journalId: THREAD }
@@ -150,8 +151,49 @@ test("a found row that then changed is absent, and one whose rollout is gone is 
 
   const kept = found(await records.findRow(binding, second.identity))
   unlinkSync(rollout.path)
-  expect((await records.confirmRow(binding, kept)).kind).toBe("unavailable")
+  expect(await records.confirmRow(binding, kept)).toEqual({ kind: "absent" })
 })
+
+function shut(path: string, mode: number): () => void {
+  chmodSync(path, 0)
+  return () => chmodSync(path, mode)
+}
+
+const UNREAD: Readonly<Record<string, (path: string) => () => void>> = {
+  "cannot be opened": (path) => shut(path, 0o600),
+  "is in a folder that cannot be listed": (path) => shut(dirname(path), 0o700),
+  "cannot be looked up at its path": () => {
+    const looks = spyOn(fs, "stat").mockImplementation(async () => {
+      throw new Error("EIO: i/o error, stat")
+    })
+    return () => looks.mockRestore()
+  },
+}
+
+test.each(Object.keys(UNREAD))(
+  "a found row is unavailable, not absent, while its rollout %s, and is confirmed after that",
+  async (outage) => {
+    const { home, open } = homes()
+    const records = open(THREAD)
+    const binding = { sessionId: THREAD, journalId: THREAD }
+    const identity = mail(THREAD, "the build is green")
+    const card = found(await records.prepareCard(identity, cardOf("the build is green")))
+    const rollout = writeRollout(home, { thread: THREAD, made: 1 })
+    rollout.append(...inputRows(card))
+    const row = found(await records.findRow(binding, identity))
+    const mend = UNREAD[outage]?.(rollout.path)
+    if (mend === undefined) throw new Error(`no outage named ${outage}`)
+    try {
+      expect(await records.confirmRow(binding, row)).toEqual({
+        kind: "unavailable",
+        reason: expect.stringMatching(/^(EACCES|EIO): /),
+      })
+    } finally {
+      mend()
+    }
+    expect(found(await records.confirmRow(binding, row)).row).toEqual(row)
+  },
+)
 
 test("a fork imports the marked card its source was shown, though the mark was made with another secret", async () => {
   const { home, open } = homes()
@@ -877,7 +919,7 @@ const BAD_ROWS: Readonly<
     },
   },
   "is in a rollout that is deleted after the listing": {
-    reason: /^the Codex rollout .* is gone, so its rows cannot be confirmed$/,
+    reason: /^Legacy conversation row changed before confirmation$/,
     change: (row, [, second]) => {
       rmSync(second.path)
       return row
@@ -1352,6 +1394,20 @@ test.each([
 test("a session id that Dispatch allows names a record file", () => {
   expect(codexHostRecordsFile("/state", "pod_1.a")).toBe("/state/codex-host-records/pod_1.a.jsonl")
   expect(() => codexHostRecordsFile("/state", "../pod")).toThrow("valid session id")
+})
+
+test("a session has host records where its records file or a marked lock exists, and none where the file is gone and its lock is missing or empty", () => {
+  const state = scratch()
+  const file = codexHostRecordsFile(state, THREAD)
+  mkdirSync(dirname(file))
+  expect(hasCodexHostRecords(state, THREAD)).toBe(false)
+  writeFileSync(`${file}.lock`, "")
+  expect(hasCodexHostRecords(state, THREAD)).toBe(false)
+  writeFileSync(file, "\n")
+  expect(hasCodexHostRecords(state, THREAD)).toBe(true)
+  rmSync(file)
+  writeFileSync(`${file}.lock`, "initialized\n")
+  expect(hasCodexHostRecords(state, THREAD)).toBe(true)
 })
 
 const SOURCE_DAMAGE: Readonly<

@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -36,36 +38,47 @@ func (e *InvalidLegacyTaskReport) Error() string { return e.Refusal.Message }
 var legacyStepNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
 
 type TaskWorkflowImportStage struct {
-	PendingRun     string
-	PendingRequest json.RawMessage
-	ID             string
-	Generation     int64
-	Tasks          json.RawMessage
-	Legacy         json.RawMessage
-	PreparedBasis  json.RawMessage
-	Payload        json.RawMessage
-	Imported       bool
+	PendingRun               string
+	PendingRequest           json.RawMessage
+	ID                       string
+	Generation               int64
+	Tasks                    json.RawMessage
+	Legacy                   json.RawMessage
+	PreparedBasis            json.RawMessage
+	Payload                  json.RawMessage
+	Imported                 bool
+	legacyBeforeClaimCapture json.RawMessage
+}
+
+func (s TaskWorkflowImportStage) retainedLegacy() json.RawMessage {
+	if s.legacyBeforeClaimCapture != nil {
+		return s.legacyBeforeClaimCapture
+	}
+	return s.Legacy
 }
 
 type LegacyTaskRun struct {
-	Generation  int64      `json:"generation"`
-	Task        string     `json:"task"`
-	BlockID     string     `json:"block_id"`
-	Kind        string     `json:"kind"`
-	Place       int        `json:"place"`
-	Starts      int64      `json:"starts"`
-	Entry       int64      `json:"entry"`
-	PlanVersion *int       `json:"plan_version"`
-	Claim       string     `json:"claim"`
-	Role        string     `json:"role"`
-	Branch      string     `json:"branch"`
-	State       string     `json:"run"`
-	StartedAt   *time.Time `json:"started_at"`
-	StartCommit string     `json:"start_commit"`
-	EndCommit   string     `json:"end_commit"`
-	PRRepo      string     `json:"pr_repo"`
-	PRNumber    int        `json:"pr_number"`
-	Record      struct {
+	Generation      int64      `json:"generation"`
+	Task            string     `json:"task"`
+	BlockID         string     `json:"block_id"`
+	Kind            string     `json:"kind"`
+	Place           int        `json:"place"`
+	Starts          int64      `json:"starts"`
+	Entry           int64      `json:"entry"`
+	PlanVersion     *int       `json:"plan_version"`
+	Claim           string     `json:"claim"`
+	Role            string     `json:"role"`
+	Branch          string     `json:"branch"`
+	State           string     `json:"run"`
+	StartedAt       *time.Time `json:"started_at"`
+	StartCommit     string     `json:"start_commit"`
+	EndCommit       string     `json:"end_commit"`
+	PRRepo          string     `json:"pr_repo"`
+	PRNumber        int        `json:"pr_number"`
+	GivenPullKnown  bool       `json:"given_pull_known"`
+	GivenPullRepo   string     `json:"given_pull_repo"`
+	GivenPullNumber int        `json:"given_pull_number"`
+	Record          struct {
 		ID        string     `json:"id"`
 		Type      string     `json:"type"`
 		Session   string     `json:"session"`
@@ -86,6 +99,11 @@ type LegacyTaskRun struct {
 	// Uncounted marks a run that WithUncountedRuns opened: a step the earlier release left running
 	// with no counted start.
 	Uncounted bool `json:"uncounted,omitempty"`
+	// EnteredAt is when the release before raised the entry of a step it walked past before it
+	// counted starts, as that step's completed phase row kept it; such a run kept no start.
+	EnteredAt           *time.Time `json:"-"`
+	FailedWork          bool       `json:"-"`
+	AmbiguousCompletion bool       `json:"-"`
 }
 
 func (r LegacyTaskRun) ID(issue string) string {
@@ -115,11 +133,25 @@ type LegacyTaskClaim struct {
 	RoleEntries       map[string]struct {
 		Served int64 `json:"served"`
 	} `json:"role_entries"`
+	// FailureCause is captured from the matching failed claim before the import is sealed.
+	FailureCause string `json:"failure_cause"`
 }
 
 func (c LegacyTaskClaim) live() bool {
 	return c.Token != "" && c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation &&
 		c.State != "failed" && c.State != "retired"
+}
+
+// failedAtItsLaunch reports whether c is a claim whose launch failed at each try with its session
+// kept: the release before recorded launch_refused or never_registered as its cause. The release
+// before held its issue then, and sent such a claim its run's entry again once the hold was released
+// (admit's entryCovered; 20261223231252_obsolete_holds): the claim goes on in its session. A claim
+// that failed for any other cause, such as a provider error after a turn, failed its work, not its
+// launch. LiveTaskLaunches gives it only the run the import opened for the step its phase row
+// names, one no start of the release before counted.
+func (c LegacyTaskClaim) failedAtItsLaunch() bool {
+	return c.State == "failed" && slices.Contains(supervise.ImportedFailedLaunchCauses(), c.FailureCause) &&
+		c.Token != "" && c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation
 }
 
 type LegacyTaskDelivery struct {
@@ -158,6 +190,11 @@ type LegacyTaskState struct {
 	StepWait      string `json:"step_wait"`
 	Branch        string `json:"branch"`
 	PlanVersion   *int   `json:"plan_version"`
+}
+
+func (t LegacyTaskState) MatchesWorkBlock(task, block string) bool {
+	return t.Task == task && t.BlockID == block &&
+		(block != "" || task == plan.DefaultTask && (t.PlanVersion == nil || *t.PlanVersion == 0))
 }
 
 type LegacyTaskPhaseReport struct {
@@ -335,41 +372,28 @@ type LegacyCompletionPull struct {
 	Number int    `json:"pull_request"`
 }
 
-// WithEndedReports recovers exact pending positional completions in the decoded import source.
-func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, error) {
-	if s.endedReportsNormalized || len(s.Outbox) == 0 {
-		return s, nil
+type legacyEndedStep struct {
+	legacyStepCompletion
+	conflicts []legacyStepCompletion
+}
+
+func (s legacyEndedStep) hasMatch(match func(legacyStepCompletion) bool) bool {
+	return match(s.legacyStepCompletion) || slices.ContainsFunc(s.conflicts, match)
+}
+
+func (s LegacyTaskSource) endedSteps(issue string) (map[string]legacyEndedStep, error) {
+	if len(s.Outbox) == 0 {
+		return map[string]legacyEndedStep{}, nil
 	}
 	var rows []struct {
-		ID             int64
-		Kind           string
-		Issue          string
-		Payload        json.RawMessage
-		Attempts       int
-		NextAt         time.Time
-		LastError      string
-		CreatedAt      time.Time
-		LeaseToken     string
-		LeaseUntil     *time.Time
-		HeldByPause    int64
-		AwaitsPodSince *time.Time
-		StateSeq       int64
-		StateAt        time.Time
-		StateTx        int64
-		FirstPublish   *struct {
-			Message   string `json:"message"`
-			Payload   string `json:"payload"`
-			DedupeKey string `json:"dedupe_key"`
-		}
+		Kind    string
+		Issue   string
+		Payload json.RawMessage
 	}
 	if err := json.Unmarshal(s.Outbox, &rows); err != nil {
-		return LegacyTaskSource{}, fmt.Errorf("decode retained completion outbox of %s: %w", issue, err)
+		return nil, fmt.Errorf("decode retained completion outbox of %s: %w", issue, err)
 	}
-	type completion struct {
-		legacyStepCompletion
-		ambiguous bool
-	}
-	ended := make(map[string]completion)
+	ended := make(map[string]legacyEndedStep)
 	for _, row := range rows {
 		if row.Kind != "step_record" || row.Issue != issue {
 			continue
@@ -378,43 +402,289 @@ func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, erro
 		if json.Unmarshal(row.Payload, &write) != nil || write.ID == "" || write.EndedAt == nil || write.Result == nil {
 			continue
 		}
-		if prior, found := ended[write.ID]; found &&
-			(prior.ambiguous || *prior.Result != *write.Result || legacyText(prior.EndCommit) != legacyText(write.EndCommit) ||
-				legacyText(prior.Report) != legacyText(write.Report) || legacyText(prior.Session) != legacyText(write.Session) ||
-				!sameLegacyReturn(prior.ReturnedTo, write.ReturnedTo) ||
-				!sameLegacyPull(prior.LegacyCompletionPull, write.LegacyCompletionPull)) {
-			ended[write.ID] = completion{legacyStepCompletion: write, ambiguous: true}
-			continue
+		prior, found := ended[write.ID]
+		next := legacyEndedStep{legacyStepCompletion: write, conflicts: prior.conflicts}
+		if found && (!prior.sameCompletionFacts(write) || legacyText(prior.EndCommit) != legacyText(write.EndCommit) ||
+			prior.Task != write.Task || prior.Step != write.Step || prior.Kind != write.Kind ||
+			prior.Role != write.Role || prior.Agent != write.Agent || prior.Generation != write.Generation ||
+			!sameLegacyTime(prior.StartedAt, write.StartedAt)) {
+			next.conflicts = append(next.conflicts, prior.legacyStepCompletion)
 		}
-		ended[write.ID] = completion{legacyStepCompletion: write}
+		ended[write.ID] = next
+	}
+	return ended, nil
+}
+
+// WithEndedReports recovers exact pending positional completions in the decoded import source.
+func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, error) {
+	return s.WithEndedReportsForImport(issue, 0)
+}
+
+// WithEndedReportsForImport also recovers failed implementation and join work before the selected generation.
+func (s LegacyTaskSource) WithEndedReportsForImport(issue string, generation int64) (LegacyTaskSource, error) {
+	if s.endedReportsNormalized || len(s.Outbox) == 0 {
+		return s, nil
+	}
+	ended, err := s.endedSteps(issue)
+	if err != nil {
+		return LegacyTaskSource{}, err
+	}
+	return s.withEndedReports(generation, ended, nil, nil), nil
+}
+
+func (s LegacyTaskSource) withEndedReports(generation int64, ended map[string]legacyEndedStep,
+	selected func(task, block string) string, confirmedRename func(from, to string) bool,
+) LegacyTaskSource {
+	if s.endedReportsNormalized || len(ended) == 0 {
+		return s
 	}
 	runs := slices.Clone(s.Runs)
 	for i := range runs {
 		run := &runs[i]
 		write, found := ended[run.Record.ID]
-		if !found || write.ambiguous || run.State != "ended" || run.Kind != "step" || run.Record.Result != "" ||
-			run.StartedAt == nil || write.StartedAt == nil || run.StartedAt.UnixMicro() != write.StartedAt.UnixMicro() ||
-			write.EndedAt.Before(*run.StartedAt) || write.Generation != uint64(run.Generation) ||
-			write.Task != run.Task || write.Kind != run.Kind || write.Step != run.Place || write.Role != run.Role ||
-			write.Agent != run.Claim || (*write.Result != "passed" && (*write.Result != "failed" || run.Role != "tester")) || write.EndCommit == nil ||
-			!commitid.Valid(run.EndCommit) || *write.EndCommit != run.EndCommit {
+		if !found {
+			continue
+		}
+		earlierWork := generation > 0 && run.Generation < generation && run.CountedWorkStep()
+		var workRename func(from, to string) bool
+		if earlierWork && confirmedRename != nil && selected(run.Task, run.BlockID) != "" && s.HasOriginalWorkBlock(*run) {
+			workRename = confirmedRename
+		}
+		if len(write.conflicts) != 0 {
+			if earlierWork {
+				matchesWork := func(candidate legacyStepCompletion) bool {
+					return (*candidate.Result == "passed" || *candidate.Result == "failed") &&
+						candidate.matchesRun(*run) && candidate.matchesRetainedPull(*run, workRename)
+				}
+				run.AmbiguousCompletion = write.hasMatch(matchesWork)
+			}
+			continue
+		}
+		if result := *write.Result; result != "passed" && (result != "failed" || run.Role != "tester" && !earlierWork) {
+			continue
+		}
+		if !write.matchesRun(*run) || !write.matchesRetainedPull(*run, workRename) {
 			continue
 		}
 		if target := write.LegacyCompletionPull; target != nil {
-			known := run.PRRepo != "" || run.PRNumber != 0
-			if target.Number <= 0 || target.Repo == "" ||
-				known && !sameLegacyPull(target, &LegacyCompletionPull{Repo: run.PRRepo, Number: run.PRNumber}) {
-				continue
-			}
 			run.PRNumber, run.PRRepo = target.Number, target.Repo
 		}
-		run.Record.EndedAt, run.Record.Result, run.Record.EndCommit = write.EndedAt, *write.Result, *write.EndCommit
-		run.Record.ReturnTo = write.ReturnedTo
-		run.Record.Session, run.Record.Model, run.Record.Report = legacyText(write.Session), legacyText(write.Model), legacyText(write.Report)
+		write.keepResult(run)
 	}
 	s.Runs = runs
 	s.endedReportsNormalized = true
-	return s, nil
+	return s
+}
+
+func (w legacyStepCompletion) matchesRun(run LegacyTaskRun) bool {
+	return w.EndCommit != nil && commitid.Valid(run.EndCommit) && *w.EndCommit == run.EndCommit && w.matchesRunIdentity(run)
+}
+
+func (w legacyStepCompletion) matchesFailedWork(run LegacyTaskRun) bool {
+	return *w.Result == "failed" && (w.matchesRun(run) ||
+		run.EndCommit == "" && w.EndCommit == nil && w.matchesRunIdentity(run))
+}
+
+func (w legacyStepCompletion) matchesRunIdentity(run LegacyTaskRun) bool {
+	return run.State == "ended" && run.Kind == "step" && run.Record.Result == "" &&
+		sameLegacyTime(run.StartedAt, w.StartedAt) && run.StartedAt != nil &&
+		w.EndedAt != nil && !w.EndedAt.Before(*run.StartedAt) && w.Generation == uint64(run.Generation) &&
+		w.Task == run.Task && w.Kind == run.Kind && w.Step == run.Place && w.Role == run.Role &&
+		w.Agent == run.Claim
+}
+
+func (w legacyStepCompletion) matchesRetainedPull(run LegacyTaskRun, confirmedRename func(from, to string) bool) bool {
+	pull := w.LegacyCompletionPull
+	if pull == nil {
+		return true
+	}
+	if pull.Number <= 0 || pull.Repo == "" {
+		return false
+	}
+	if run.PRRepo == "" && run.PRNumber == 0 {
+		return true
+	}
+	// A legacy repository rename updated the run, not its pending Step write.
+	return pull.Number == run.PRNumber &&
+		(strings.EqualFold(pull.Repo, run.PRRepo) ||
+			confirmedRename != nil && run.PRRepo != "" && confirmedRename(pull.Repo, run.PRRepo))
+}
+
+func (w legacyStepCompletion) sameCompletionFacts(other legacyStepCompletion) bool {
+	return legacyText(w.Result) == legacyText(other.Result) && sameLegacyTime(w.EndedAt, other.EndedAt) &&
+		legacyText(w.Report) == legacyText(other.Report) && legacyText(w.Session) == legacyText(other.Session) &&
+		sameLegacyReturn(w.ReturnedTo, other.ReturnedTo) && sameLegacyPull(w.LegacyCompletionPull, other.LegacyCompletionPull)
+}
+
+func (w legacyStepCompletion) keepResult(run *LegacyTaskRun) {
+	run.Record.EndedAt, run.Record.Result, run.Record.EndCommit = w.EndedAt, *w.Result, *w.EndCommit
+	run.Record.ReturnTo = w.ReturnedTo
+	run.Record.Session, run.Record.Model, run.Record.Report = legacyText(w.Session), legacyText(w.Model), legacyText(w.Report)
+}
+
+func (r LegacyTaskRun) CountedWorkStep() bool {
+	return r.Kind == "step" && r.Counted() && (r.Role == string(claim.RoleImplementer) || r.Role == "joiner")
+}
+
+func (r LegacyTaskRun) awaitsWorkOutcome() bool {
+	return r.CountedWorkStep() && r.State == "ended" && r.Record.Result == "" && r.StartedAt != nil &&
+		(r.EndCommit == "" || commitid.Valid(r.EndCommit))
+}
+
+func (s LegacyTaskSource) HasOriginalWorkBlock(run LegacyTaskRun) bool {
+	return run.BlockID != "" || run.Task == plan.DefaultTask && slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
+		return task.Generation == run.Generation && task.MatchesWorkBlock(run.Task, run.BlockID)
+	})
+}
+
+func (s LegacyTaskSource) deliveredWorkCandidates(generation int64, selected func(task, block string) string) []int {
+	earlier := make(map[string]bool)
+	var candidates []int
+	for i, run := range s.Runs {
+		id := selected(run.Task, run.BlockID)
+		if run.Generation >= generation || id == "" || !s.HasOriginalWorkBlock(run) {
+			continue
+		}
+		awaitsStep := run.awaitsWorkOutcome()
+		if awaitsStep {
+			candidates = append(candidates, i)
+		}
+		keptPass := run.CountedWorkStep() && (run.State == "ended" || run.State == "closed") && run.Record.Result == "passed"
+		if awaitsStep && run.EndCommit != "" || keptPass {
+			earlier[id] = true
+		}
+	}
+	for i, run := range s.Runs {
+		if run.Generation == generation && earlier[selected(run.Task, run.BlockID)] &&
+			run.awaitsWorkOutcome() && s.HasOriginalWorkBlock(run) {
+			candidates = append(candidates, i)
+		}
+	}
+	return candidates
+}
+
+// WithDeliveredWork recovers earlier results and finds counted failures that can only remove credit.
+func (s LegacyTaskSource) WithDeliveredWork(issue string, generation int64, selected func(task, block string) string,
+	readSteps func() ([]report.StepRecord, error), bindings []LegacyTaskBinding, confirmedRename func(from, to string) bool,
+) (LegacyTaskSource, error) {
+	candidates := s.deliveredWorkCandidates(generation, selected)
+	pending, err := s.endedSteps(issue)
+	if err != nil {
+		return LegacyTaskSource{}, err
+	}
+	kept := s.withEndedReports(generation, pending, selected, confirmedRename)
+	if len(candidates) == 0 {
+		return kept, nil
+	}
+	var steps []report.StepRecord
+	if readSteps != nil {
+		steps, err = readSteps()
+		if err != nil {
+			return LegacyTaskSource{}, err
+		}
+	}
+	if len(steps) == 0 && len(pending) == 0 {
+		return kept, nil
+	}
+	byID := make(map[string]report.StepRecord)
+	for _, step := range steps {
+		if step.Issue == issue && step.EndedAt != nil &&
+			(step.Result == "failed" || step.Result == "passed" && step.EndCommit != nil) {
+			byID[step.ID] = step
+		}
+	}
+	if len(pending) == 0 || s.endedReportsNormalized {
+		kept.Runs = slices.Clone(kept.Runs)
+	}
+	for _, i := range candidates {
+		original := s.Runs[i]
+		id := original.ID(issue)
+		step, found := byID[id]
+		retry, pendingWrite := pending[id]
+		run := &kept.Runs[i]
+		current := original.Generation == generation
+		write := legacyStepCompletion{Task: step.Task, Step: step.Step, Kind: step.Kind, Role: step.Role,
+			Agent: step.Agent, Generation: uint64(step.Generation), StartedAt: step.StartedAt, EndedAt: step.EndedAt,
+			Result: &step.Result, EndCommit: step.EndCommit, ReturnedTo: step.ReturnedTo,
+			Session: &step.Session, Model: &step.Model, Report: step.Report}
+		hasNamedPull := step.Repo != nil && step.PullRequest != nil
+		if hasNamedPull {
+			write.LegacyCompletionPull = &LegacyCompletionPull{Repo: *step.Repo, Number: *step.PullRequest}
+		}
+		if found && (original.EndCommit == "" && write.EndCommit != nil ||
+			write.EndCommit == nil && ((step.Repo == nil) != (step.PullRequest == nil) || !write.matchesRunIdentity(original))) {
+			found = false
+		}
+		if !found || current && step.Result != "failed" {
+			if pendingWrite && (current || original.EndCommit == "") {
+				run.FailedWork = retry.hasMatch(func(candidate legacyStepCompletion) bool {
+					return candidate.matchesFailedWork(original) && candidate.matchesRetainedPull(original, confirmedRename)
+				})
+			}
+			continue
+		}
+		if write.EndCommit == nil {
+			if pendingWrite && !retry.hasMatch(func(candidate legacyStepCompletion) bool {
+				return candidate.matchesFailedWork(original) && candidate.sameCompletionFacts(write)
+			}) {
+				if !current && run.Record.Result == "failed" {
+					*run = original
+				} else if !current && run.Record.Result == "passed" &&
+					sameLegacyTime(run.Record.EndedAt, write.EndedAt) && write.matchesRetainedPull(original, confirmedRename) {
+					*run = original
+					run.AmbiguousCompletion = true
+				}
+				continue
+			}
+		} else if !write.matchesRun(original) {
+			return LegacyTaskSource{}, fmt.Errorf("%w: delivered Step %s does not match the retained run of %s",
+				ErrRetainedTaskInput, step.ID, issue)
+		}
+		repo, number := run.PRRepo, run.PRNumber
+		if repo == "" && number == 0 && run.GivenPullKnown {
+			repo, number = run.GivenPullRepo, run.GivenPullNumber
+		}
+		keptNamedPull := repo != "" && number > 0
+		renamed := hasNamedPull && keptNamedPull && !strings.EqualFold(*step.Repo, repo)
+		if hasNamedPull && keptNamedPull &&
+			(*step.PullRequest != number || renamed && (confirmedRename == nil || !confirmedRename(*step.Repo, repo))) {
+			return LegacyTaskSource{}, fmt.Errorf("%w: delivered Step %s does not match the retained run of %s",
+				ErrRetainedTaskInput, step.ID, issue)
+		}
+		if run.Record.Result != "" {
+			if run.Record.Result != step.Result || run.Record.Report != legacyText(step.Report) ||
+				run.Record.Session != step.Session || !sameLegacyReturn(run.Record.ReturnTo, step.ReturnedTo) {
+				return LegacyTaskSource{}, fmt.Errorf("%w: delivered Step %s disagrees with the retained completion of %s",
+					ErrRetainedTaskInput, step.ID, issue)
+			}
+			if original.Generation < generation && renamed {
+				run.PRRepo = *step.Repo
+			}
+			continue
+		}
+		if current || write.EndCommit == nil {
+			// A counted failure can remove earlier credit without proving a report launch.
+			run.FailedWork = true
+			continue
+		}
+		matches := 0
+		for _, b := range bindings {
+			if b.Run == step.ID && b.Claim == step.Agent && b.Session == step.Session && b.Given && b.ID != "" && b.Number != 0 {
+				matches++
+			}
+		}
+		if matches != 1 || !hasNamedPull || !keptNamedPull {
+			write.Session, write.Report = nil, nil
+		} else {
+			run.PRRepo, run.PRNumber = *step.Repo, number
+		}
+		write.keepResult(run)
+	}
+	return kept, nil
+}
+
+func sameLegacyTime(a, b *time.Time) bool {
+	return a == b || a != nil && b != nil && a.UnixMicro() == b.UnixMicro()
 }
 
 func sameLegacyReturn(a, b *int) bool {
@@ -519,13 +789,14 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 	}
 	live := make(map[string]LegacyTaskBinding)
 	for _, c := range s.Claims {
-		if !c.live() {
+		failedLaunch := c.failedAtItsLaunch()
+		if !c.live() && !failedLaunch {
 			continue
 		}
 		var held LegacyTaskBinding
 		var unknown []LegacyTaskRun
 		for _, run := range s.Runs {
-			if run.Claim != c.Token || !s.open(run) {
+			if run.Claim != c.Token || !s.open(run) || failedLaunch && !run.Uncounted {
 				continue
 			}
 			if run.Kind == "merge" && c.State == "queued" && c.Locator == nil {
@@ -588,7 +859,23 @@ func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (Tas
 			coalesce(pending_run::text, ''), pending_request from task_workflow_recovery where issue = $1`, issue).
 			Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload, &stage.Imported, &stage.PendingRun, &stage.PendingRequest)
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = nil
+			return stage, nil
+		}
+		if err != nil {
+			return stage, err
+		}
+		if !stage.Imported && stage.Payload == nil || stage.PendingRun != "" && stage.PendingRequest == nil {
+			stage.legacyBeforeClaimCapture = stage.Legacy
+			err = tx.QueryRow(ctx, `select case when jsonb_typeof($2::jsonb->'claims') = 'array' then
+				jsonb_set($2::jsonb, '{claims}', (
+					select coalesce(jsonb_agg(case when c.token is null then x.e
+						else x.e || jsonb_build_object('failure_cause', c.failure_cause) end order by x.o), '[]'::jsonb)
+					from jsonb_array_elements($2::jsonb->'claims') with ordinality x(e, o)
+					left join claims c on c.issue = $1 and c.token = x.e->>'token'
+						and c.session = x.e->>'session' and c.generation::text = x.e->>'generation'
+						and c.state = 'failed' and x.e->>'state' = 'failed' and c.failure_cause <> ''
+						and not (x.e ? 'failure_cause')
+				)) else $2::jsonb end`, issue, stage.Legacy).Scan(&stage.Legacy)
 		}
 		return stage, err
 	})
@@ -660,10 +947,11 @@ func KeepTaskWorkflowImport(ctx context.Context, pool TxPool, issue string, stag
 				return fmt.Errorf("%w: stale_inputs for %s", ErrTaskWorkflowImportSourceChanged, issue)
 			}
 		}
-		err := tx.QueryRow(ctx, `update task_workflow_imports set payload = coalesce(payload, $3::jsonb)
+		err := tx.QueryRow(ctx, `update task_workflow_imports set payload = coalesce(payload, $3::jsonb),
+			legacy = case when payload is null then $4::jsonb else legacy end
 			where issue = $1 and import_id = $2::uuid and
-				(payload is not null or (legacy = $4::jsonb and tasks = $5::jsonb and generation = $6))
-			returning payload`, issue, stage.ID, payload, stage.Legacy, stage.Tasks, stage.Generation).Scan(&kept)
+				(payload is not null or (legacy = $7::jsonb and tasks = $5::jsonb and generation = $6))
+			returning payload`, issue, stage.ID, payload, stage.Legacy, stage.Tasks, stage.Generation, stage.retainedLegacy()).Scan(&kept)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskWorkflowImportSourceChanged
 		}
@@ -887,13 +1175,13 @@ func (s LegacyTaskSource) WithFinishedUncountedSteps(issue string, generation in
 			if steps[i].Agent == "owner" {
 				role = "architect"
 			}
-			row, found := s.finishedPhase(task.Task, place, role)
+			row, found := s.FinishedPhase(task.Task, place, role)
 			if !found {
 				continue
 			}
 			run := LegacyTaskRun{Generation: generation, Task: task.Task, BlockID: task.BlockID, Kind: "step", Place: place,
 				Entry: row.Entry, PlanVersion: task.PlanVersion, Claim: row.Claim, Role: role, Branch: task.Branch,
-				State: "closed", StartedAt: cmp.Or(row.EntryRaisedAt, row.CompletedAt), EndCommit: row.Commit}
+				State: "closed", EnteredAt: row.EntryRaisedAt, EndCommit: row.Commit}
 			run.Record.Type = steps[i].Type
 			run.Record.Session = row.Session
 			run.Record.EndedAt = row.CompletedAt
@@ -910,36 +1198,47 @@ func (s LegacyTaskSource) WithFinishedUncountedSteps(issue string, generation in
 	return s, nil
 }
 
-func (s LegacyTaskSource) finishedPhase(task string, place int, role string) (LegacyTaskPhaseReport, bool) {
+// FinishedPhase returns the unique completed phase that still belongs to this entry of the step.
+func (s LegacyTaskSource) FinishedPhase(task string, place int, role string) (LegacyTaskPhaseReport, bool) {
+	var finished LegacyTaskPhaseReport
+	found := false
 	for _, row := range s.Phases {
-		if row.Role == role && row.Task == task && row.Place == place && row.Claim != "" && row.Verdict != "fail" &&
-			(row.Decision == nil || row.Decision.State != "changes_requested") &&
-			row.CompletedAt != nil && !row.CompletedAt.IsZero() && (row.EntryRaisedAt == nil || !row.CompletedAt.Before(*row.EntryRaisedAt)) {
-			return row, true
+		if row.Role != role || row.Task != task || row.Place != place || row.Claim == "" || row.Verdict == "fail" ||
+			row.Decision != nil && row.Decision.State == "changes_requested" ||
+			row.CompletedAt == nil || row.CompletedAt.IsZero() ||
+			row.EntryRaisedAt != nil && row.CompletedAt.Before(*row.EntryRaisedAt) {
+			continue
 		}
+		if found {
+			return LegacyTaskPhaseReport{}, false
+		}
+		finished, found = row, true
 	}
-	return LegacyTaskPhaseReport{}, false
+	return finished, found
 }
 
-// WithUncountedRunStarts gives each run the earlier release left running uncounted, and that names no
-// commit it started at, the commit at which the latest earlier step of its task ended: the head the
-// earlier release gave that step. A review then names the commit it reviews, and a step that attests
-// the work before it finds that work as its input.
+// WithUncountedRunStarts gives a running uncounted step the previous step's handoff commit when
+// the earlier release kept no start commit. Reviews need evidence of the head they entered on.
 func (s LegacyTaskSource) WithUncountedRunStarts() LegacyTaskSource {
 	var runs []LegacyTaskRun
 	for i, run := range s.Runs {
 		if !run.Uncounted || run.Kind != "step" || run.StartCommit != "" {
 			continue
 		}
+		if run.Role == string(claim.RoleReviewer) || run.Record.Type == string(plan.TypeReview) {
+			continue
+		}
 		var before *LegacyTaskRun
+		var beforeAt *time.Time
 		for j := range s.Runs {
 			earlier := &s.Runs[j]
+			at := cmp.Or(earlier.StartedAt, earlier.EnteredAt, earlier.Record.EndedAt)
 			if earlier.Kind != "step" || earlier.Generation != run.Generation || earlier.Task != run.Task || earlier.Place >= run.Place ||
-				cmp.Or(earlier.EndCommit, earlier.Record.EndCommit) == "" || earlier.StartedAt == nil {
+				cmp.Or(earlier.EndCommit, earlier.Record.EndCommit) == "" || at == nil {
 				continue
 			}
-			if before == nil || earlier.StartedAt.After(*before.StartedAt) {
-				before = earlier
+			if beforeAt == nil || at.After(*beforeAt) {
+				before, beforeAt = earlier, at
 			}
 		}
 		if before == nil {
@@ -1408,10 +1707,11 @@ func completeAssignedReviewReport(ctx context.Context, pool TxPool, issue string
 func KeepTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, request json.RawMessage) (json.RawMessage, error) {
 	var kept json.RawMessage
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `update task_workflow_continuations c set request = coalesce(c.request, $4::jsonb)
+		err := tx.QueryRow(ctx, `update task_workflow_continuations c set request = coalesce(c.request, $4::jsonb),
+			legacy = case when c.request is null then $5::jsonb else c.legacy end
 			from task_workflow_imports i where i.issue = $1 and i.import_id = $2::uuid and c.issue = i.issue
-			and c.run = $3::uuid and i.imported_at is not null and c.legacy = $5::jsonb returning c.request`,
-			issue, stage.ID, stage.PendingRun, request, stage.Legacy).Scan(&kept)
+			and c.run = $3::uuid and i.imported_at is not null and c.legacy = $6::jsonb returning c.request`,
+			issue, stage.ID, stage.PendingRun, request, stage.Legacy, stage.retainedLegacy()).Scan(&kept)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskWorkflowImportSourceChanged
 		}

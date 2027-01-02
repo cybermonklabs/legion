@@ -67,6 +67,8 @@ export interface CodexTakes {
   entry(held: InboxEntry, current: string): Promise<EntryAnswer>
   whereIsEntry(held: InboxEntry): Promise<Whereabouts>
   isLost(thread: string, identity: HandledIdentity, signal: AbortSignal): Promise<boolean>
+  takeBack(thread: string, identity: HandledIdentity, cameLate: () => void): Promise<boolean>
+  mayHaveSeen(thread: string, identity: HandledIdentity): Promise<boolean>
 }
 
 export interface CodexAdds {
@@ -89,7 +91,7 @@ export interface CodexTakeOptions {
   readonly handoffs: (identity: HandledIdentity) => Promise<readonly CodexHandoffSpot[]>
   readonly hold: (sessionId: string) => StoreHold | undefined
   readonly process: () => CodexHeldInput["process"]
-  readonly standing: () => SessionStanding
+  readonly standing: (left: string) => SessionStanding
   readonly outageOf: (thread: string) => Pick<RecordsOutage, "answered" | "refused" | "waits">
   readonly signal: AbortSignal
   readonly lookAgainMs?: number
@@ -101,6 +103,7 @@ const RECORD_RETRY_MS = 250
 const LOOK_AGAIN_MS = 1_500
 const LOOK_AGAIN_MAX_MS = 10_000
 const BEFORE_MAX_MS = 60_000
+const TAKE_BACK_MAX_MS = 4_000
 const PLACES = "its inbox or Codex's queue"
 
 interface Waits {
@@ -243,11 +246,12 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     return await reading((from) => from.remove(thread, id))
   }
 
+  const endOfAdd = (held: CodexHeldInput | undefined): Promise<HeldEnd> | undefined =>
+    held === undefined ? undefined : running.get(held.id)?.promise
   const endOf = (where: Whereabouts, help: SettleHelp): Promise<HeldEnd> | undefined => {
     if (where.kind === "in our inbox") return help.endOf(where.held)
     if (where.kind !== "with codex") return undefined
-    if (where.spot === "hook") return help.endOf(where.held)
-    return where.held === undefined ? undefined : running.get(where.held.id)?.promise
+    return where.spot === "hook" ? help.endOf(where.held) : endOfAdd(where.held)
   }
 
   const stepOf = async (
@@ -550,7 +554,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
             : own
         }
         const { cameBy } = item
-        if (own.kind === "give" && cameBy !== undefined && !options.standing().isPod) {
+        if (own.kind === "give" && cameBy !== undefined && !options.standing(sessionId).isPod) {
           await settleBefore(identity, thread, cameBy, help)
         }
         return own
@@ -565,13 +569,13 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       if (identity === undefined || identity.sessionId === options.sessionOf(thread)) {
         return undefined
       }
-      if (decideMove(options.standing()) !== "next") throw notOwn()
+      if (decideMove(options.standing(identity.sessionId)) !== "next") throw notOwn()
       return identity
     },
     async entry(held, current) {
       const where = await whereabouts.whereIsEntry(held)
       const thread = held.thread === current ? "current" : "older"
-      return decideEntry(where, { thread, ...options.standing() })
+      return decideEntry(where, { thread, ...options.standing(options.sessionOf(held.thread)) })
     },
     whereIsEntry: (held) => whereabouts.whereIsEntry(held),
     async isLost(thread, identity, signal) {
@@ -586,6 +590,41 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
           pause = Math.min(pause * 2, lookAgainMaxMs)
         }
       })
+    },
+    async takeBack(thread, identity, cameLate) {
+      const signal = AbortSignal.any([ends, AbortSignal.timeout(TAKE_BACK_MAX_MS)])
+      const take = async (): Promise<boolean> => {
+        for (;;) {
+          const where = await whereabouts.whereIs(identity, thread)
+          signal.throwIfAborted()
+          if (where.kind !== "with codex" || where.spot === "hook") return false
+          if (where.spot === "queue") {
+            const { held, input } = where
+            const isOut = await reading((from) => from.remove(where.thread, input.id))
+            if (isOut && held !== undefined) refused.add(held.id)
+            return isOut
+          }
+          const added = endOfAdd(where.held)
+          if (added === undefined) return false
+          await untilAborted(added, signal)
+        }
+      }
+      const out = looking(take)
+      try {
+        return await untilAborted(out, signal)
+      } catch (error) {
+        out.then(
+          (isOut) => {
+            if (isOut) cameLate()
+          },
+          () => undefined,
+        )
+        throw error
+      }
+    },
+    async mayHaveSeen(thread, identity) {
+      const where = await looking(() => whereabouts.whereIs(identity, thread))
+      return where.kind !== "nowhere" || where.wasGiven
     },
   }
 }

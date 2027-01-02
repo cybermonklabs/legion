@@ -14,6 +14,7 @@ export function opensAsk({
 }): boolean {
   switch (toolName) {
     case "dispatch_ask":
+      return asObject(details)?.not_asked !== true;
     case "dispatch_request_approval":
       return true;
     case "dispatch_issue":

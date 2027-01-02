@@ -69,7 +69,7 @@ func (r typedNodesReads) supertag(address string) string {
 	if !held {
 		return noDocumentNode
 	}
-	return node.Supertag
+	return node.Type.Supertag()
 }
 
 func (r typedNodesReads) ties(kind, id, tuple string) []string {
@@ -151,29 +151,19 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 		t.Fatalf("read the spec's ref_key: %v", err)
 	}
 	address := func(block string) string { return refKey + "#" + block }
-	transportAsk, storeAsk := waitForBlockAsk(t, current, issue.Key, "a1"), waitForBlockAsk(t, current, issue.Key, "a2")
+	transportAsk, storeAsk := blockAskOf(t, current, issue.Key, "a1"), blockAskOf(t, current, issue.Key, "a2")
 	if answer := current.send(t, http.MethodPost, "/api/v1/asks/"+transportAsk+"/answer",
 		`{"selected":["REST"],"text":"Plain HTTP for now.","expected_edited_at":null}`, asUser("bob")); answer.status != http.StatusOK {
 		t.Fatalf("bob answers a1: %s", answer)
 	}
 	uploadTypedSpec(t, current, issue.Key, typedNodesMarkdown(issue.Key, transportAsk, false))
-	settled := func(what string) {
-		testwait.Until(t, what, func() (string, bool) {
-			var owed bool
-			if err := builds.database.Pool.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`,
-				issue.PrimaryArtifactID).Scan(&owed); err != nil {
-				t.Fatalf("read the spec's pending settlement: %v", err)
-			}
-			return fmt.Sprintf("the spec owes a settlement %t", owed), !owed
-		})
-	}
-	settled("this build's settlement of its write of the spec")
+	waitForSettlementOwed(t, builds.database, issue.PrimaryArtifactID, false)
 	builds.startPrevious(t, nil)
 	previous := builds.previous()
 	stop(t, current)
 	t.Logf("the %s, at block schema version %d, creates decision, reading and ask's shaped: %t", builds.previousName(), manifest.Version, creates)
 	uploadTypedSpec(t, previous, issue.Key, typedNodesMarkdown(issue.Key, transportAsk, true))
-	settled("the previous build's settlement of its write of the spec")
+	waitForSettlementOwed(t, builds.database, issue.PrimaryArtifactID, false)
 	var version int
 	if err := builds.database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1::uuid`,
 		issue.PrimaryArtifactID).Scan(&version); err != nil {
@@ -198,13 +188,13 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 			}
 		}
 		read.requireTies("the previous build's write", refs.BlockNodeKind, decision, graphstore.TupleDecidedBy)
-		read.requireTies("the previous build's write", refs.BlockNodeKind, decision, refs.TupleFromAsk)
+		read.requireTies("the previous build's write", refs.BlockNodeKind, decision, graphstore.TupleFromAsk)
 		if supertag := read.supertag(reading); supertag != refs.BlockSupertag {
 			t.Errorf("the %s left the reading block %s it added with the supertag %s, want block", builds.previousName(), reading, supertag)
 		}
 		read.requireTies("the previous build's write", refs.BlockNodeKind, reading, graphstore.TupleAuthoredBy)
-		read.requireTies("the previous build's write", refs.BlockNodeKind, store, refs.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
-		read.requireTies("the previous build's write", graphstore.KindAsk, storeAsk, refs.TupleShaped)
+		read.requireTies("the previous build's write", refs.BlockNodeKind, store, graphstore.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
+		read.requireTies("the previous build's write", graphstore.KindAsk, storeAsk, graphstore.TupleShaped)
 		if owed, _ := decisionsFormsOwed(t, builds, issue.PrimaryArtifactID); !owed {
 			t.Errorf("the %s's write of version %d left no row of the live queue for the spec, which its settle of refs_forms_owed relays: this row proves nothing", builds.previousName(), version)
 		}
@@ -239,24 +229,24 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	if value := read.value(decision, refs.ValueUncertaintyReason); value != "A store that needs streams would change it." {
 		t.Errorf("%s the uncertainty_reason of %s is %q, want the one its block states", when, decision, value)
 	}
-	read.requireTies(when, refs.BlockNodeKind, decision, refs.TupleFromAsk, graphstore.KindAsk+":"+transportAsk)
-	read.requireTies(when, refs.BlockNodeKind, decision, refs.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
+	read.requireTies(when, refs.BlockNodeKind, decision, graphstore.TupleFromAsk, graphstore.KindAsk+":"+transportAsk)
+	read.requireTies(when, refs.BlockNodeKind, decision, graphstore.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
 	if supertag := read.supertag(reading); supertag != refs.ReadingSupertag {
 		t.Errorf("the reading block %s that the previous build added is not a reading node %s: its supertag is %s", reading, when, supertag)
 	}
 	read.requireTies(when, refs.BlockNodeKind, reading, graphstore.TupleAuthoredBy, session)
-	read.requireTies(when, graphstore.KindAsk, storeAsk, refs.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
-	read.requireTies(when, refs.BlockNodeKind, store, refs.TupleShaped)
+	read.requireTies(when, graphstore.KindAsk, storeAsk, graphstore.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
+	read.requireTies(when, refs.BlockNodeKind, store, graphstore.TupleShaped)
 	var nodeKind, nodeAddress string
 	if err := builds.database.Pool.QueryRow(ctx, `
 		select coalesce(node_kind, ''), coalesce(node_address, '') from block_refs
 		where artifact_id = $1::uuid and block_id = 'a2' and kind = $2 and to_kind = $3 and to_id = $4
-	`, issue.PrimaryArtifactID, refs.TupleShaped, refs.BlockNodeKind, address("r2")).Scan(&nodeKind, &nodeAddress); err != nil {
+	`, issue.PrimaryArtifactID, graphstore.TupleShaped, refs.BlockNodeKind, address("r2")).Scan(&nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read the block_refs row of a2's shaped: %v", err)
 	}
 	if nodeKind != graphstore.KindAsk || nodeAddress != storeAsk {
 		t.Errorf("%s the block_refs row of a2's shaped names the node (%s, %s), want the ask's node (%s, %s)", when, nodeKind, nodeAddress, graphstore.KindAsk, storeAsk)
 	}
 	read.requireTies(when, refs.BlockNodeKind, address("d1"), graphstore.TupleDecidedBy, session)
-	read.requireTies(when, refs.BlockNodeKind, address("d1"), refs.TupleFromAsk, graphstore.KindAsk+":"+transportAsk)
+	read.requireTies(when, refs.BlockNodeKind, address("d1"), graphstore.TupleFromAsk, graphstore.KindAsk+":"+transportAsk)
 }

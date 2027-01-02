@@ -74,7 +74,7 @@ export async function releasedPluginStop(scenarios: Scenarios, terminal: Host): 
       const copies = relay.deliveries
         .slice(floor)
         .filter((row) => row.session === host.id && row.data.includes(words));
-      const { deliveries } = (await relay.messageThread(sent.id)).message;
+      const { deliveries } = (await relay.messageThread(sent.id)).comment;
       const result = {
         round,
         id: sent.id,

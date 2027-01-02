@@ -8,12 +8,10 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/eventline",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/receiver",
-        "//packages/envoy/internal/intake/stores",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/serviceboot",
-        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
@@ -35,8 +33,7 @@ go_binary(
 
 _SHORT_BOUNDS = [
     ("main.drainLimitBuild", "1s"),
-    ("main.storeCheckBoundBuild", "2s"),
-    ("main.githubBoundBuild", "1s"),
+    ("main.githubBoundBuild", "2s"),
 ]
 
 # keep
@@ -53,9 +50,10 @@ go_test(
         "cli_test.go",
         "cloudrun_test.go",
         "contract_test.go",
+        "dependencies_test.go",
         "drain_test.go",
         "event_lines_test.go",
-        "prompt_reconnect_test.go",
+        "publish_test.go",
         "settings_test.go",
     ],
     data = [
@@ -89,20 +87,18 @@ go_test(
     })},  # keep
     deps = [
         "//packages/envoy/eventline/eventlinetest",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/intake/queue/queuetest",
         "//packages/envoy/internal/intake/receiver",
-        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
-        "//packages/envoy/natscred",
-        "//packages/envoy/natsgrant",
-        "//packages/envoy/testnatscallout",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
     ],
 )

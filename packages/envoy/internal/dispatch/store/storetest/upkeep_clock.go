@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -106,8 +106,7 @@ func WithCoverageComparison(t testing.TB, database *store.Store, upkeep bool, re
 		}
 		if _, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in share mode nowait"); err != nil {
 			_ = tx.Rollback(context.Background())
-			var pgerr *pgconn.PgError
-			if !errors.As(err, &pgerr) || pgerr.Code != "55P03" {
+			if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				t.Fatalf("hold the coverage comparison's complete table set: %v", err)
 			}
 			return err, false
@@ -145,4 +144,23 @@ func WithCoverageComparison(t testing.TB, database *store.Store, upkeep bool, re
 		t.Fatalf("commit the coverage comparison epoch: %v", err)
 	}
 	read(epoch)
+}
+
+// QueuePendingEmbeddings gives each row of embeddings that holds no vector of its own text a row of
+// embedding_queue with that text and its failures, as the older search upkeep keeps the two tables.
+// A row already queued at the same text stays as it is.
+func QueuePendingEmbeddings(t testing.TB, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(testwait.Context(t), `insert into embedding_queue as q (kind,id,text_snapshot,content_hash,covers,project_key,
+		attempt_count,confirmed_failures,next_attempt_at,dead,dead_model,pending_since)
+		select kind,id,text_snapshot,content_hash,covers,project_key,attempt_count,confirmed_failures,
+			next_attempt_at,dead,dead_model,pending_since from embeddings
+		where embedded_hash is distinct from content_hash
+		on conflict (kind,id) do update set text_snapshot=excluded.text_snapshot,content_hash=excluded.content_hash,
+			covers=excluded.covers,project_key=excluded.project_key,attempt_count=excluded.attempt_count,
+			confirmed_failures=excluded.confirmed_failures,next_attempt_at=excluded.next_attempt_at,
+			dead=excluded.dead,dead_model=excluded.dead_model,pending_since=excluded.pending_since
+		where public.search_upkeep_kept_triggers_stand() and q.content_hash is distinct from excluded.content_hash`); err != nil {
+		t.Fatalf("queue the pending rows of embeddings: %v", err)
+	}
 }

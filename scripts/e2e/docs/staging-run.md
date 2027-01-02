@@ -33,6 +33,7 @@ Use a different private directory for each issue; `create` refuses to reuse an e
 - `watch` accepts exactly one of `--until STATUS`, `--until-role ROLE`, `--until-event TYPE`, or `--until-plan`.
   `--timeout SECONDS` sets the limit (default 600).
   Event watches accept `--after-seq N`.
+  Dispatch refuses an `N` above the number of the issue's last event.
   Role watches accept `--session ID`; `--completed` requires a passed step.
   `--commit SHA`, `--fix-check ID`, and `--after-capture LABEL` select an ended step, excluding IDs in the named capture.
   `--until-plan` waits for the daemon's selected immutable version, not a draft upload.
@@ -52,7 +53,9 @@ Use a different private directory for each issue; `create` refuses to reuse an e
 
 The capture index lists saved files and errors by name.
 The run's branches and pull requests are discovered whole or not at all: a read that fails leaves the manifest as it was, records the error under `inventory.json`, and writes no `prs.json`, so a judge never takes part of the run's pull requests for the whole.
-`issue.json`, `events.json`, `steps.json`, `role-holders.json`, `board.json`, `daemon.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.
+`issue.json`, `events.json`, `steps.json`, `role-holders.json`, `issues.json`, `daemon.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.
+`events.json`, `handoffs.json`, each `sessions/ID-comments.json`, and the `checks` of `results.json` hold the rows of every page that Dispatch answered, without the page's own fields.
+`issues.json` is the first page, of at most 250, of the project's open issues; its `total` says how many there are.
 `steps.json` keeps each role's actual start and end times; for a child run, pod identity must also come from the staging receipt reader.
 The selected version's native blocks are in `plan-version.json` when the daemon recorded a selected plan; `plan-blocks.txt` is only the current document view.
 `prs.json`, `pr-N-reviews.json`, `pr-N-checks.json`, and `pushes.json` capture the tracked GitHub records.
@@ -61,7 +64,7 @@ Single-node captures also keep `repository.json` and `default-branch-rules.json`
 When supplied, `STAGING_RUN_TRANSCRIPT_READER` names an absolute executable that reads one authenticated session as JSON given `--session ID`.
 This is the evidence reader supplied by staging, including subagent records when that reader holds them.
 For a guidance case, return `{entries: [...], composed_prompt: "..."}` with the raw Oh My Pi entries and the composed prompt of that session.
-The runner writes its checked-scope output to `sessions/ID.json`; `sessions/ID-messages.json` separately holds Dispatch-targeted messages and is not a substitute for the transcript.
+The runner writes its checked-scope output to `sessions/ID.json`; `sessions/ID-comments.json` separately holds the session's Dispatch direct conversations and is not a substitute for the transcript.
 When configured, `STAGING_RUN_CONTROLLER_READER` names an absolute executable the runner calls with `--issue KEY --label LABEL`.
 Its JSON goes to `controller-receipts.json` without normalization; this allows staging to supply pod identity, raw daemon tick, outbox, and Envoy holder receipts together.
 The corresponding transcript read must retain original agent events, including `agent_end`; the runner does not infer them from step timing.

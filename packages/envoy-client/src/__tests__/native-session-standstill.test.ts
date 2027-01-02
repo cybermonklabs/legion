@@ -17,13 +17,14 @@ import {
   session,
   withOptions,
 } from "../../test/native/session-bench";
+import { SessionRecord } from "../../test/native/session-record";
 import { changed, hear, running, signIns } from "../../test/native/session-rights-bench";
 import { heartbeatFence } from "../native/session";
 
 const MINUTE = 60_000;
-const silentSince = (rig: Rig) =>
+const silentSince = (rig: Rig, silent: "mail-silent" | "receipts-silent" = "mail-silent") =>
   rig.acts.flatMap((act) =>
-    act.kind === "tell" && act.notice.kind === "mail-silent" ? [act.notice.since] : []
+    act.kind === "tell" && act.notice.kind === silent ? [act.notice.since] : []
   );
 const lines = (rig: Rig) =>
   rig.acts.flatMap((act) => (act.kind === "line" ? [{ what: act.what, moves: act.moves }] : []));
@@ -116,19 +117,21 @@ test.each([
   }
 );
 
-test("rule 12: the answer to an older try of a sign-in begins the silence anew, though the service has called the newest one wrong", () => {
+test("rule 12: the answer to an older try of a sign-in leaves the silence of the mail as it is, also where the service has called the newest one wrong", () => {
   const rig = beat(idle(), { ...known(), log_id: "l2" });
   const older = rig.last("list");
-  answerTo(rig.advance(5_000), rig.last("list"), { refusal: { code: "bad_request" } });
+  const newest = rig.advance(10_000).last("list");
+  expect(newest.call).toBeGreaterThan(older.call);
+  answerTo(rig, newest, { refusal: { code: "bad_request" } });
   const other = { ...list, log_id: "l3", list_seq: 7n };
   answerTo(rig.advance(95_000), older, {
     result: { status: "changed", context_id: "c", list: other },
   });
   saveAll(rig);
-  rig.advance(95_000 + 2 * MINUTE - 1);
+  rig.advance(2 * MINUTE - 1);
   expect(silentSince(rig)).toEqual([]);
-  rig.advance(95_000 + 2 * MINUTE);
-  expect(silentSince(rig)).toEqual([95_000]);
+  rig.advance(2 * MINUTE);
+  expect(silentSince(rig)).toEqual([0]);
 });
 
 test("rule 12: a receipt that is answered with a lower place begins the silence anew, though the service has called the newest one wrong", () => {
@@ -141,8 +144,8 @@ test("rule 12: a receipt that is answered with a lower place begins the silence 
   const places = new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l1" }]]);
   answerTo(rig.advance(50_000), older, { result: { mailbox_id: "m1", log_id: "l1", places } });
   rig.word("m2", "handled").advance(50_000 + 2 * MINUTE - 1);
-  expect(silentSince(rig)).toEqual([]);
-  expect(silentSince(rig.advance(50_000 + 2 * MINUTE))).toEqual([50_000]);
+  expect(silentSince(rig, "receipts-silent")).toEqual([]);
+  expect(silentSince(rig.advance(50_000 + 2 * MINUTE), "receipts-silent")).toEqual([50_000]);
 });
 
 test("rule 12: a closed read that a live copy has spared is no standstill, also while a sign-in is owed", () => {
@@ -218,7 +221,8 @@ test.each([
     rig.advance(20_000);
     for (const { regular, newest } of beats) {
       const fence = heartbeatFence(rig.state, rig.now);
-      rig.event({ kind: "heartbeat", fence, mail: known(newest), regular }).run();
+      if (regular) rig.event({ kind: "beat" }).run();
+      rig.event({ kind: "heartbeat", fence, mail: known(newest) }).run();
     }
     expect(rig.advance(MINUTE + 4_999).calls("mail")).toHaveLength(reads);
     expect(rig.advance(MINUTE + 5_000).calls("mail")).toHaveLength(reads + 1);
@@ -243,6 +247,44 @@ test("rule 12: it begins no sooner either where a new token was asked for before
   expect(silentSince(rig.advance(5 * MINUTE))).toEqual([3 * MINUTE]);
 });
 
+test.each<[string, string, (host: SessionRecord, rig: Rig) => void]>([
+  ["the host is asked for its topics", "after no_list", (host, rig) => host.untilAsked(rig)],
+  ["the mark before that question is saved", "after no_list", () => {}],
+])(
+  "LO16, rule 12: the mail stands still while %s %s, and the host's answer alone ends no silence",
+  (_what, _when, until) => {
+    const host = new SessionRecord({ changes: [], isNew: false });
+    const rig = host.start().answer("list", { status: "no_list", last_write: null });
+    until(host, rig);
+    rig.advance(2 * MINUTE - 1);
+    expect(silentSince(rig)).toEqual([]);
+    rig.advance(3 * MINUTE);
+    expect(silentSince(rig)).toEqual([0]);
+    expect(lines(rig)).toEqual([{ what: "host-list", moves: false }]);
+    host.whole(rig, [{ id: "t", topic: T, kind: "follow" }]);
+    host.saveAll(rig);
+    const answers = () =>
+      rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-answers").length;
+    rig.answer("list", { ...STORED, list: { ...list, list_seq: 4n, topics: [T] } });
+    expect(answers()).toBe(0);
+    rig.answer("mail", page([copy(1)]));
+    expect([answers(), silentSince(rig)]).toEqual([1, [0]]);
+  }
+);
+
+test("LO11, rule 12: while the host is asked for its topics and no sign-in is owed, the mail does not stand still", () => {
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [T] };
+  const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
+  saveAll(rig.answer("list", { ...STORED, list: { ...list, topics: [T] } }));
+  rig.answer("mail", page([], 1n));
+  ack(rig);
+  beat(rig, { ...known(1n), list_seq: 0n });
+  rig.answer("list", changed(0n, "c"));
+  expect(rig.acts.some(({ kind }) => kind === "whole")).toBe(true);
+  rig.advance(5 * MINUTE);
+  expect(silentSince(rig)).toEqual([]);
+});
+
 test("RD8: the regular heartbeat lets a refused read go at once, also where new mail had shown before the refusal", () => {
   const rig = beat(idle(), known(1n));
   saveAll(rig);
@@ -252,7 +294,8 @@ test("RD8: the regular heartbeat lets a refused read go at once, also where new 
   const reads = rig.calls("mail").length;
   expect(beat(rig.advance(1_000), known(2n)).calls("mail")).toHaveLength(reads);
   const fence = heartbeatFence(rig.advance(2_000).state, rig.now);
-  rig.event({ kind: "heartbeat", fence, mail: known(2n), regular: true }).run();
+  rig.event({ kind: "beat" }).run();
+  rig.event({ kind: "heartbeat", fence, mail: known(2n) }).run();
   expect(rig.calls("mail")).toHaveLength(reads + 1);
 });
 

@@ -20,8 +20,8 @@ body: |-
   durable's `NumPending` falling between two deliveries by more
   than one, which a purge, an expiry or a loss makes); and once an hour by the slow reconcile, so
   no lost event leaves a pull request's state wrong longer than an hour. A conflict result that
-  GitHub answers as UNKNOWN stays unread until a later read gets GitHub's answer; it owes no repair
-  and no complete read. A repair pass stamps a
+  GitHub answers as UNKNOWN stays unread until a later read gets GitHub's answer; it owes no
+  complete read, and the readiness repair asks GitHub again. A repair pass stamps a
   repository's `read_at` with its own start where the delivery durable is bound and holds no
   window event the window has not applied, by its acknowledgement floor or by holding nothing
   pending or unacknowledged, also while reads stay owed or one failed, so the window gives way

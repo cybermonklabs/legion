@@ -112,6 +112,7 @@ export class TopicJudge {
       });
       if (added.has(topic) && !this.#saved.has(topic) && (over !== "no" || !isTold))
         (over === "may" && isTold ? this.#due.mayMove : this.#due.moved).add(topic);
+      else if (added.has(topic) && this.#saved.isSilent(topic)) this.#due.mayMove.add(topic);
       this.removals.takesIn(topic, over, { holds, isNamed, place, sent });
       if (added.has(topic) && !this.removals.isTold(topic)) this.removals.isAdded(topic);
     }

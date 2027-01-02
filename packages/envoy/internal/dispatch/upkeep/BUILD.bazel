@@ -21,6 +21,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/upkeep",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
@@ -28,7 +30,6 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
@@ -40,12 +41,14 @@ go_test(
         "activation_reads_test.go",
         "batch_test.go",
         "counts_test.go",
+        "cover_nohooks_test.go",
         "coverage_test.go",
         "demoted_version_test.go",
         "export_hooks_test.go",
         "export_nohooks_test.go",
         "export_test.go",
         "fill_lock_test.go",
+        "gate_answer_test.go",
         "gate_test.go",
         "has_text_test.go",
         "issue_queue_test.go",
@@ -53,7 +56,7 @@ go_test(
         "legion_outage_test.go",
         "lock_waits_test.go",
         "mixed_test.go",
-        "reconcile_test.go",
+        "older_upkeep_test.go",
         "replay_test.go",
         "request_writer_test.go",
         "settled_row_versions_test.go",
@@ -74,10 +77,11 @@ go_test(
         }],
     })},  # keep
     services = ["postgres"],
-    shards = 12,  # keep
+    shards = 16,  # keep
     deps = [
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
@@ -95,6 +99,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
@@ -110,9 +115,9 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

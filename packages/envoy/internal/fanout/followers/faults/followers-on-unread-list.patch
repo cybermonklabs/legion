@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/followers/server.go
++++ b/packages/envoy/internal/fanout/followers/server.go
+@@ -80,7 +80,7 @@
+ func (s *Server) answerOf(slice int, question native.FanoutQuestion, sees map[string]bool) native.FanoutAnswer {
+ 	reading := s.memory.Read(slice, question.Topic)
+ 	list := s.memory.PrivateList()
+-	sight := sight{sees: question.Requester.Sees, projects: sees, private: list.Projects, doubt: doubtOf(list.State)}
++	sight := sight{sees: question.Requester.Sees, projects: sees, private: list.Projects, doubt: ""}
+ 	answer := native.FanoutAnswer{V: native.FanoutQuestionVersion, Slice: uint64(slice), LogID: reading.LogID, LogSeq: reading.LogSeq}
+ 	if mailrules.ClosedLane(question.Topic) {
+ 		return answer

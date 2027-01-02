@@ -96,7 +96,7 @@ func (w *workflowRuntime) registerReportLaunch(ctx context.Context, client dispa
 	if err != nil || !prepare {
 		return err
 	}
-	if err := w.dispatch.PutStep(ctx, c.Issue, run.Kept.ID, stepWriteOf(run.Kept)); err != nil {
+	if err := w.dispatch.PutStep(ctx, c.Issue, run.Kept.ID, report.StepWrite{StepRun: stepRunOf(run.Kept)}); err != nil {
 		return err
 	}
 	if err := client.BindReportLaunch(ctx, launch.Issue, launch.Run, launch.Launch,
@@ -269,11 +269,11 @@ func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read 
 	if launch.Issue != issue {
 		return fmt.Errorf("report wake of %s names a run of %s", issue, launch.Issue)
 	}
-	imported, err := w.importedReportLaunch(ctx, launch)
+	native, err := w.taskOwnsReport(ctx, launch)
 	if err != nil {
 		return err
 	}
-	if imported && read.Cancel {
+	if native && read.Cancel {
 		return nil
 	}
 	if launch.Retired {
@@ -300,7 +300,7 @@ func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read 
 		read.Receipt != "" && read.Receipt != receipt.ID {
 		return nil
 	}
-	if imported {
+	if native {
 		switch receipt.Status {
 		case report.Historical:
 			settled = true

@@ -200,9 +200,10 @@ const (
 	ReasonRequestersMalformed    = "requesters-malformed"
 	ReasonRequesterRoleMalformed = "requester-role-malformed"
 	ReasonRequesterRoleSource    = "requester-role-source"
-	// ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
-	// anthropic-federation one sets no max-grant, or one longer than an hour (TagRules). Each
-	// releases a credential whose grant is reviewed while it is live, so it lasts an hour at most.
+	// ReasonMaxGrantRequired: an admin secret, a google-service-account one, a google-session one
+	// or an anthropic-federation one sets no max-grant, or one longer than an hour (TagRules).
+	// Each releases a credential whose grant is reviewed while it is live, so it lasts an hour at
+	// most.
 	ReasonMaxGrantRequired = "max-grant-required"
 	// ReasonRequestersNotOwner: a google-service-account or anthropic-federation secret whose
 	// requesters are not its owner, once — for a person owner, no list, no entry naming the owner,
@@ -226,6 +227,8 @@ const (
 	// anthropic-federation, is agent tier (TagRules). Its token can be an organization
 	// administrator's, which a person approves each release of.
 	ReasonTypeHumanTier = "type-human-tier"
+	// ReasonTypeAgentTier: a google-session secret is not agent tier (TagRules).
+	ReasonTypeAgentTier = "type-agent-tier"
 	// ReasonJudgeOutOfRange: the judge tag is not a whole number of seconds from 1 to
 	// MaxJudgeSeconds (ParseJudge): above the 900 seconds the model judge may grant, 0, signed,
 	// with a unit, or no number at all. A tag the broker cannot read as such a bound names no
@@ -247,8 +250,6 @@ const (
 	ReasonOneLiveTokenMalformed = "one-live-token-malformed"
 	// ReasonOneLiveTokenType is a one-live-token tag on a type other than google-service-account.
 	ReasonOneLiveTokenType = "one-live-token-type"
-	// ReasonOneLiveTokenTier is a one-live-token secret without human approval.
-	ReasonOneLiveTokenTier = "one-live-token-tier"
 	// ReasonOneLiveTokenBinding is a one-live-token secret with no configured account.
 	ReasonOneLiveTokenBinding = "one-live-token-binding"
 	// ReasonOneLiveTokenProxy is a one-live-token secret or profile served behind the proxy.
@@ -458,9 +459,19 @@ type Loader struct {
 	// GitHub's GET /app answer the App the value names, at the pod's first load and at each new
 	// binding after it. An error wrapping secrets.ErrMintStoredValue or secrets.ErrMintNotBound
 	// refuses the value as a decode does; any other is a read that failed, and the next load or
-	// reread checks again. name is the secret's policy name. Nil checks each value by its decode
-	// alone, as agent-secrets and every Loader a test builds that is not about the check do.
+	// reread checks again, until 3 checks in a row of the App and Cloud KMS key version a
+	// github-app-kms value names have failed: Current then parks that check and runs it at most
+	// once an hour, at once at each new policy version in the 24 hours after the park, at
+	// activation, and at once when ValueChecked reports a check of that App and key version passed
+	// (ValueCheckParkedMessage). name is the secret's policy name. Nil checks each value by its
+	// decode alone, as agent-secrets and every Loader a test builds that is not about the check do.
 	CheckValue func(ctx context.Context, name, secretType, value string) error
+	// ValueChecked, where it is set, reports, with no call to any upstream, whether the check
+	// CheckValue makes of a type secret's value has passed in this process, made by any caller, a
+	// mint among them: the broker's GitHub App minter (secrets.GitHubApp.ValueChecked), for the App
+	// and Cloud KMS key version a github-app-kms value names. A parked check of such a value is due
+	// at once then (mayCheck), and CheckValue answers it with no request. Nil answers false.
+	ValueChecked func(secretType, value string) bool
 	// now is the clock the loader weighs a secret waiting for its value by (pendingAt): Current's
 	// own, which NewCurrent sets, and time.Now while it is nil, for a Loader no Current holds.
 	now func() time.Time
@@ -724,6 +735,39 @@ func pendingOf(ls secretstore.Listing) Pending {
 	return Pending{Owner: ls.Tags[TagOwner], Created: ls.Created, SupersededBy: ls.Tags[TagSupersededBy]}
 }
 
+// BrokerCredentialFault says what keeps the secret ls lists from the shape of the broker's own
+// GitHub App credential (the ordinary grades' App secret, which the broker reads itself and
+// never serves), and is "" for a secret of that shape. Such a secret is the one secret of its
+// name (ReasonNameDuplicated); it carries no owner tag and no tier tag, so no rule of the policy
+// serves it to a caller; its type tag names a GitHub App type (ActsAsGitHubApp); the store names
+// its source; and it holds a current value. A tag counts by its presence, an empty one included.
+// It reads the listing's metadata alone and never calls ls.OnKey: whether the secret is on the
+// agent-secrets key is the store's answer to a call, which the credential's reader makes beside
+// this check, and whether its value decodes only a read of the value tells. The policy refuses a
+// secret of this shape ReasonOwnerTagMissing, and broker_unservable_secrets leaves a private
+// secret out only while it has this shape (NewUnservableSecrets).
+func BrokerCredentialFault(ls secretstore.Listing) string {
+	if len(ls.Duplicates) > 1 {
+		return "more than one secret holds its name"
+	}
+	if _, tagged := ls.Tags[TagOwner]; tagged {
+		return "it carries an owner tag"
+	}
+	if _, tagged := ls.Tags[TagTier]; tagged {
+		return "it carries a tier tag"
+	}
+	if !ActsAsGitHubApp(ls.Tags[TagType]) {
+		return "its type tag names no GitHub App type"
+	}
+	if ls.Source == "" {
+		return "the store names no source for it"
+	}
+	if !ls.HasCurrentValue {
+		return "it holds no current value"
+	}
+	return ""
+}
+
 // Lookup is LoadOne's answer: Served with the Secret; or Reason, a Reason* refusal constant, with
 // Owner as a Refusal carries it; or ReasonAbsent or ReasonPendingValue, neither of which is a
 // refusal. Current.RefreshOne answers one too, with Moved.
@@ -738,7 +782,8 @@ type Lookup struct {
 	Moved []string
 	// version is a served type secret's value's version, as Set's versions holds it, and "" for
 	// every other answer.
-	version string
+	version     string
+	readVersion string
 	// created is, for ReasonPendingValue, when the store created the secret.
 	created time.Time
 	// supersededBy is, for a refusal or ReasonPendingValue, the secret's superseded-by tag, as
@@ -1009,8 +1054,6 @@ func oneLiveTokenTag(s *Secret, tags map[string]string) string {
 			return ReasonOneLiveTokenMalformed
 		case s.Type() != TypeGoogleServiceAccount:
 			return ReasonOneLiveTokenType
-		case tags[TagTier] != TierHuman:
-			return ReasonOneLiveTokenTier
 		case proxied || narrowed:
 			return ReasonOneLiveTokenProxy
 		}

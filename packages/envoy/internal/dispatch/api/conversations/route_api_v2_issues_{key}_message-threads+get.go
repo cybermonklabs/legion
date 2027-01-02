@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/message-threads", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/message-threads", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: core.ThreadLogText(
 			"List an issue's message threads by their last activity. A message thread is a root message and every message under it at "+
@@ -21,11 +23,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"one of the two.",
 			threadLogLimitText),
 		Handler:  (&Server{Server: s}).listIssueMessageThreadsV2,
-		Resource: "message-threads", Kind: core.KindLogForAPI, Position: core.ThreadPosition,
-		Query:       messageThreadsV2Query{},
-		List:        core.ThreadList,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[messageThreadLogItemV2]{}},
-		Refusals:    core.ThreadLogRefusals(),
-		RefusalForm: core.RefusalProblem,
+		Resource: "message-threads", Kind: routing.KindLog, Position: core.ThreadPosition,
+		Query:    messageThreadsV2Query{},
+		List:     core.ThreadList,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[messageThreadLogItemV2]{}},
+		Refusals: documentkit.ThreadLogRefusals(),
 	}
 })

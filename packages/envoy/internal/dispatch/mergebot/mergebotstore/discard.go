@@ -50,7 +50,7 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `update merge_bot_stagings set ended_at=coalesce(ended_at,clock_timestamp()),
-		verdict=case when ended_at is null and cooldown_count>0 then 'stalled' else 'not_ready' end where repo=$1 and id=$2`, repo, id); err != nil {
+		verdict=case when ended_at is null and unknown_reason<>'' then 'stalled' else 'not_ready' end where repo=$1 and id=$2`, repo, id); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {

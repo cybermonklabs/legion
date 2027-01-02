@@ -2,43 +2,34 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
+import { CONTROL_GAP, IconButton, PaletteScope, PickerFace } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
+import { refusedFor } from "../../components/held-press";
 import { CONTROL_NAME_ATTRIBUTE, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
 import { usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { focusOnDocument } from "../../lib/roving";
 import { badgeLow, badgePrimary, pageFailedText } from "../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { NOT_OWNER_NAME } from "../../theme/settings-classes";
+import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { PageField } from "../issue-page/PageField";
-import type { EVENT_FRESH } from "../refs/reference-target";
-import { NOT_OWNER_NAME } from "../settings/classes";
-import { focusOnDocument } from "../shell/roving";
-import {
-  badgeReachHandlers,
-  badgeSelectPageTrigger,
-  badgeSelectPageWrapper,
-  badgeSelectTruncatedBadge,
-} from "./badge-select";
+import type { EVENT_FRESH } from "../refs/reference-queries";
+import { badgeReachHandlers, badgeSelectCutBadge, badgeSelectPageWrapper } from "./badge-select";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { pickLook } from "./issue-field-looks";
 import { useIssueRepo } from "./useIssueRepo";
+import { ValueTextControl } from "./ValueTextControl";
 
 const INHERIT = "";
 
 type RepoLayoutMode = "page-details" | "page-inline";
 
 interface RepoLayout {
-  readonly clear: string;
   readonly line: string;
   readonly place: string;
   readonly placeText: string;
@@ -46,13 +37,11 @@ interface RepoLayout {
 
 const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
   "page-details": {
-    clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
     line: "w-full min-w-0 max-w-full flex-wrap",
-    place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1 md:any-pointer-coarse:gap-y-2",
+    place: "flex w-full min-w-0 max-w-full flex-wrap",
     placeText: "inline-flex min-w-0 max-w-full",
   },
   "page-inline": {
-    clear: "inline-flex min-h-11 w-8 shrink-0 md:min-h-7",
     line: "min-w-0 max-w-full flex-wrap",
     place: "inline-flex w-[200px] min-w-0 max-w-full",
     placeText: "inline-flex min-w-0 max-w-full",
@@ -60,13 +49,6 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
 };
 
 const CLEAR_EXPLAINS = "Clear it, and the issue inherits a repository again";
-
-const ON_PAGE = {
-  clear: `${pageMutedText} hover:text-page-ink`,
-  inherited: pageQuietText,
-  none: `${pageQuietText} hover:text-page-muted`,
-  own: pageInkText,
-} as const;
 
 export function repoControlName(issueKey: string): string {
   return `Repository of ${issueKey}`;
@@ -85,7 +67,7 @@ export function repoTextControlName(
 export type RepoControlFailure = {
   readonly message: string;
   readonly retry: (() => void) | undefined;
-  readonly stopped: boolean;
+  readonly stopped: Error | undefined;
 };
 
 export function RepoControl({
@@ -135,9 +117,8 @@ function RepositoryList({
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
   useDetailsRefusal(
-    write.failed && write.stopped === undefined
-      ? (write.error ?? `Could not update the repository of ${issueKey}.`)
-      : null
+    write.failed ? (write.error ?? `Could not update the repository of ${issueKey}.`) : null,
+    write.stopped
   );
   const repo = write.shown;
   const resolvedRepo =
@@ -163,8 +144,6 @@ function RepositoryList({
   const shown = resolvedRepo ?? "No repository";
   const description =
     resolvedRepo !== null && repo === null ? `${shown}, inherited or the project's default` : shown;
-  const title =
-    repo !== null ? repo : resolvedRepo !== null ? "Inherited or the project's default" : "";
   const give = (typed: string): boolean => {
     if (parseGitHubRepository(typed) === undefined) {
       setRefused(true);
@@ -177,10 +156,7 @@ function RepositoryList({
     <div
       className={`flex w-full min-w-0 flex-wrap items-center gap-2 text-sm ${textSecondaryOnSurface}`}
     >
-      <span
-        className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
-        {...badgeReachHandlers(() => setWanted(true))}
-      >
+      <span className={badgeSelectPageWrapper} {...badgeReachHandlers(() => setWanted(true))}>
         <MultiSelect
           createLabel={(typed) => `Use "${typed}"`}
           disabled={disabled}
@@ -204,16 +180,17 @@ function RepositoryList({
           searchInvalid={refused}
           searchLabel="Search repositories"
           searchPlaceholder="owner/name"
-          triggerClassName={badgeSelectPageTrigger}
           triggerDescribedBy={descriptionId}
-          triggerTitle={title}
+          triggerLook="bare"
           value={value}
         >
-          <span
-            className={`${badgeSelectTruncatedBadge} font-mono ${tone.bg} ${tone.text}`}
-            title={resolvedRepo === null ? undefined : description}
-          >
-            {shown}
+          <span className="flex min-w-0 items-center gap-1">
+            <PickerFace
+              wordsLook={`${badgeSelectCutBadge} font-mono ${tone.bg} ${tone.text}`}
+              wordsTitle={resolvedRepo === null ? undefined : description}
+            >
+              {shown}
+            </PickerFace>
           </span>
         </MultiSelect>
         <span className="sr-only" id={descriptionId}>
@@ -222,6 +199,7 @@ function RepositoryList({
       </span>
       {failure === null ? null : (
         <QueryError
+          error={projects.error}
           message={failure}
           onRetry={() => projects.refetch()}
           retrying={projects.isFetching}
@@ -265,10 +243,10 @@ function RepositoryBox({
   const write = useIssueRepo(issueKey, hostRepo);
   const refusal = refused
     ? NOT_OWNER_NAME
-    : write.failed && write.stopped === undefined
+    : write.failed
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null;
-  useDetailsRefusal(refusal);
+  useDetailsRefusal(refusal, refused ? undefined : write.stopped);
   const repo = write.shown;
   const resolvedRepo =
     repo === hostRepo
@@ -342,6 +320,7 @@ function RepositoryBox({
     },
   };
   const layout = REPO_LAYOUTS[inRow ? "page-details" : "page-inline"];
+  const closed = refusedFor(disabled ? page.STATE_LINES.closed : undefined);
   return (
     <div
       className={`flex ${layout.line} items-center gap-2 text-sm ${inRow ? pageInkText : pageMutedText}`}
@@ -352,21 +331,20 @@ function RepositoryBox({
         </span>
       )}
       {showsNone ? (
-        <button
+        <ValueTextControl
           aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-          className={`min-h-11 rounded-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${ON_PAGE.none} ${focusVisibleRing}`}
-          disabled={disabled}
           ref={noneControl}
-          type="button"
+          tone="none"
           {...opensBox}
+          {...closed}
           {...page.pageChrome}
         >
           {page.CONTROL_LABELS.none}
-        </button>
+        </ValueTextControl>
       ) : (
         // biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role.
         <span
-          className={`relative ${showsText ? layout.placeText : layout.place} items-center`}
+          className={`relative ${showsText ? layout.placeText : `${layout.place} ${CONTROL_GAP}`} items-center`}
           onKeyDown={
             showsText
               ? undefined
@@ -381,92 +359,88 @@ function RepositoryBox({
           ref={place}
         >
           {showsText && resolvedRepo !== null ? (
-            <button
+            <ValueTextControl
               aria-describedby={descriptionId}
               aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-              className={`min-h-11 min-w-0 max-w-full rounded-sm text-left font-mono text-xs [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${focusVisibleRing}`}
-              disabled={disabled}
               ref={textControl}
-              type="button"
+              tone={repo === null ? "inherited" : "own"}
               {...opensBox}
+              {...closed}
               {...page.authorText}
             >
-              {resolvedRepo}
-            </button>
+              <span className="block font-mono text-xs">{resolvedRepo}</span>
+            </ValueTextControl>
           ) : (
             <>
-              <span className="grid min-h-11 w-full min-w-0 content-center md:min-h-7">
-                <PageField
-                  autoComplete="off"
-                  describedBy={descriptionId}
-                  disabled={disabled}
-                  invalid={refused}
-                  label={repoControlName(issueKey)}
-                  list={suggestionsId}
-                  listArrowHidden
-                  mono
-                  onBlur={(event) => {
-                    if (
-                      document.hasFocus() &&
-                      place.current?.contains(event.relatedTarget) !== true
-                    ) {
-                      focusHeld.current = false;
-                      setOpened(false);
-                    }
-                    commit();
-                  }}
-                  onChange={(event) => {
-                    setDraft(event.target.value);
-                    setRefused(false);
-                  }}
-                  onFocus={() => {
-                    focusHeld.current = true;
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter" || inputMethodKey(event)) return;
-                    event.preventDefault();
-                    commit();
-                  }}
-                  onMouseDown={(event) => event.stopPropagation()}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onTouchStart={(event) => event.stopPropagation()}
-                  pattern={GITHUB_REPOSITORY_NAME_PATTERN}
-                  placeholder={resolvedRepo ?? "owner/name"}
-                  ref={box}
-                  spellCheck={false}
-                  value={draft ?? repo ?? ""}
-                  {...{ [CONTROL_NAME_ATTRIBUTE]: repoControlName(issueKey) }}
-                />
-              </span>
-              {repo === null ? null : (
-                <button
-                  aria-describedby={clearDescriptionId}
-                  aria-label={`Clear the repository of ${issueKey}`}
-                  className={`${layout.clear} items-center justify-center rounded-md text-sm outline-none focus-visible:ring-2 disabled:opacity-50 ${ON_PAGE.clear} ${focusVisibleRing}`}
-                  disabled={disabled}
-                  onBlur={(event) => {
-                    if (
-                      document.hasFocus() &&
-                      place.current?.contains(event.relatedTarget) !== true
-                    ) {
-                      focusHeld.current = false;
-                      setOpened(false);
-                    }
-                  }}
-                  onClick={() => {
-                    box.current?.focus();
-                    restore();
-                    write.submit(null);
+              <PageField
+                autoComplete="off"
+                describedBy={descriptionId}
+                disabled={disabled}
+                invalid={refused}
+                label={repoControlName(issueKey)}
+                list={suggestionsId}
+                listArrowHidden
+                mono
+                onBlur={(event) => {
+                  if (
+                    document.hasFocus() &&
+                    place.current?.contains(event.relatedTarget) !== true
+                  ) {
+                    focusHeld.current = false;
                     setOpened(false);
-                  }}
-                  onFocus={() => {
-                    focusHeld.current = true;
-                  }}
-                  onMouseDown={(event) => event.preventDefault()}
-                  type="button"
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
+                  }
+                  commit();
+                }}
+                onChange={(event) => {
+                  setDraft(event.target.value);
+                  setRefused(false);
+                }}
+                onFocus={() => {
+                  focusHeld.current = true;
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" || inputMethodKey(event)) return;
+                  event.preventDefault();
+                  commit();
+                }}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+                onTouchStart={(event) => event.stopPropagation()}
+                pattern={GITHUB_REPOSITORY_NAME_PATTERN}
+                placeholder={resolvedRepo ?? "owner/name"}
+                ref={box}
+                spellCheck={false}
+                value={draft ?? repo ?? ""}
+                {...{ [CONTROL_NAME_ATTRIBUTE]: repoControlName(issueKey) }}
+              />
+              {repo === null ? null : (
+                <PaletteScope name="page">
+                  <IconButton
+                    {...closed}
+                    aria-describedby={clearDescriptionId}
+                    icon="close"
+                    label={`Clear the repository of ${issueKey}`}
+                    onBlur={(event) => {
+                      if (
+                        document.hasFocus() &&
+                        place.current?.contains(event.relatedTarget) !== true
+                      ) {
+                        focusHeld.current = false;
+                        setOpened(false);
+                      }
+                    }}
+                    onClick={() => {
+                      box.current?.focus();
+                      restore();
+                      write.submit(null);
+                      setOpened(false);
+                    }}
+                    onFocus={() => {
+                      focusHeld.current = true;
+                    }}
+                    onMouseDown={(event) => event.preventDefault()}
+                  />
+                </PaletteScope>
               )}
               <datalist id={suggestionsId}>
                 {defaultRepo === undefined ? null : <option value={defaultRepo} />}
@@ -506,7 +480,7 @@ function RepositoryBox({
         ? sayFailure({
             message: write.error ?? `Could not update the repository of ${issueKey}.`,
             retry: write.retry,
-            stopped: write.stopped !== undefined,
+            stopped: write.stopped,
           })
         : null}
     </div>

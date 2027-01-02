@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ type FakeGitHubApp struct {
 	WorkflowStatus  int
 	workflowMessage string
 	HeadReads       []string
+	Limited         bool
 	RepositoryRead  func()
 }
 
@@ -84,6 +86,13 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 		}
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
 			t.Errorf("repository read used %q, want an installation token", r.Header.Get("Authorization"))
+		}
+		if f.Limited {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 77."}`)
+			return
 		}
 		if _, ok := f.Installations[r.PathValue("owner")+"/"+r.PathValue("repo")]; !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -251,7 +260,7 @@ func ArchFiles() map[string]string {
 	}
 }
 
-func infraFiles() map[string]string {
+func InfraFiles() map[string]string {
 	return map[string]string{"deploy.md": "---\ntitle: Deploy\n---\nShipping.\n"}
 }
 
@@ -260,7 +269,7 @@ func TwoSourceFake() *FakeGitHubApp {
 		Installations: map[string]string{"legion/arch": "read", "acme/infra": "read"},
 		Repos: map[string]*FakeArchitectureRepo{
 			"legion/arch": {Commit: ShaArch, Files: ArchFiles()},
-			"acme/infra":  {Commit: ShaInfra, Files: infraFiles()},
+			"acme/infra":  {Commit: ShaInfra, Files: InfraFiles()},
 		},
 	}
 }
@@ -301,7 +310,7 @@ func DecodeStrict[T any](t *testing.T, response *httptest.ResponseRecorder) T {
 	return value
 }
 
-func CreateTestProject(t *testing.T, handler http.Handler, keys ...string) {
+func CreateTestProject(t testing.TB, handler http.Handler, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
 		if response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -321,7 +330,15 @@ func SourceStrings(sources []ArchitectureSourceResponse) []string {
 }
 
 func SourcePath(project, repo string) string {
+	return "/api/v2/projects/" + project + "/architecture-sources/" + repo
+}
+
+func SourceV1Path(project, repo string) string {
 	return "/api/v1/projects/" + project + "/architecture-sources/" + repo
+}
+
+func SourceSyncPath(project, repo string) string {
+	return SourceV1Path(project, repo) + "/sync"
 }
 
 func ListSources(t *testing.T, handler http.Handler, project string) []ArchitectureSourceResponse {

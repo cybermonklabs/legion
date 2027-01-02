@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo } from "react";
-
-import { INBOX_PATH } from "../../app-route-paths";
+import { EVERYONE_FILTER_VALUE } from "../../api/inbox-one-read";
+import { labelKey } from "../../components/list/label-match";
+import { INBOX_PATH } from "../../lib/app-route-paths";
 import {
   addressPath,
   choiceParam,
@@ -25,7 +26,6 @@ import {
   type InboxSort,
   inboxFilterType,
 } from "../refs/routes";
-import { EVERYONE_FILTER_VALUE } from "./sections";
 
 export interface InboxRoute {
   agent?: string;
@@ -52,12 +52,13 @@ const REPEATED = repeatedParam();
 
 function chosenValues(params: URLSearchParams, field: InboxFilterField): string[] {
   const vocabulary = INBOX_FILTER_VOCABULARY[field];
+  const key = field === "label" ? labelKey : (value: string) => value;
   const chosen: string[] = [];
   for (const list of REPEATED.read(params, field)) {
-    for (const part of list.split(",")) {
+    for (const part of field === "label" ? [list] : list.split(",")) {
       const word = part.trim();
       const value = field === "type" ? inboxFilterType(word) : word;
-      if (value === "" || chosen.includes(value)) continue;
+      if (value === "" || chosen.some((one) => key(one) === key(value))) continue;
       if (vocabulary !== undefined && !vocabulary.includes(value)) continue;
       chosen.push(value);
     }
@@ -151,7 +152,9 @@ export function buildInboxPath(route: InboxRoute = {}): string {
   TEXT.write(query, "sort", route.sort ?? "");
   TEXT.write(query, "group", route.group ?? "");
   for (const field of INBOX_FILTER_FIELDS) {
-    TEXT.write(query, field, (route.filters?.[field] ?? []).join(","));
+    const chosen = route.filters?.[field] ?? [];
+    if (field === "label") REPEATED.write(query, field, chosen);
+    else TEXT.write(query, field, chosen.join(","));
   }
   return addressPath(INBOX_PATH, query);
 }

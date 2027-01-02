@@ -162,10 +162,8 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 		if strings.Contains(logged.String(), notTaken) || len(noticesOf(t, pool, "LEGION-209", "plan-not-taken")) != 0 {
 			t.Fatalf("the carry of the owner's plan logged or told a plan not taken:\n%s", logged.String())
 		}
-		started := []record.Notice{{Kind: "child-status", Role: claim.RoleArchitect,
-			Reason: "LEGION-209 starts implementing under LEGION-208: it reached the front of the waiting line and took an admission slot" + childStartedOwnership}}
-		if got := noticesOf(t, pool, "LEGION-209", "child-status"); !reflect.DeepEqual(got, started) {
-			t.Fatalf("the child-status notices = %+v, want %+v", got, started)
+		if got := noticesOf(t, pool, "LEGION-209", "child-status"); len(got) != 0 {
+			t.Fatalf("the child-status notices = %+v, want none: a child's start asks nothing of the architect above it", got)
 		}
 	})
 
@@ -193,7 +191,7 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 			t.Fatalf("the log =\n%s\nwant the one line %s", logged.String(), line)
 		}
 		want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document " +
-			planArtifact + ", given by " + string(earlier) + ". It runs " + runs + ". To run a plan it did not take, give it again with register_plan as your own."}}
+			planArtifact + ", given by " + string(earlier) + ". It runs " + runs + ". To run a plan it did not take, register it again as your own."}}
 		if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan-not-taken notices = %+v, want %+v", got, want)
 		}
@@ -211,10 +209,8 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 		if got := walkStandingOf(t, pool, engine, "LEGION-209", 1); !reflect.DeepEqual(got, want) {
 			t.Fatalf("LEGION-209 after its first step stands at %+v, want %+v", got, want)
 		}
-		started := []record.Notice{{Kind: "child-status", Role: claim.RoleArchitect,
-			Reason: "LEGION-209 starts planning under LEGION-208: it reached the front of the waiting line and took an admission slot" + childStartedOwnership}}
-		if got := noticesOf(t, pool, "LEGION-209", "child-status"); !reflect.DeepEqual(got, started) {
-			t.Fatalf("the child-status notices = %+v, want %+v", got, started)
+		if got := noticesOf(t, pool, "LEGION-209", "child-status"); len(got) != 0 {
+			t.Fatalf("the child-status notices = %+v, want none: a child's start asks nothing of the architect above it", got)
 		}
 	})
 }

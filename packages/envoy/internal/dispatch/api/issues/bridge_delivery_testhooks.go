@@ -8,5 +8,3 @@ package issues
 type DeliveryRankOrderForTest = deliveryRankOrder
 
 type DeliveryRankOrderUnreadForTest = deliveryRankOrderUnread
-
-type DeliveryRankUnreadForTest = deliveryRankUnread

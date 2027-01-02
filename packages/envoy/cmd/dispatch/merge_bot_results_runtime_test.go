@@ -160,14 +160,13 @@ func runtimeResultsReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader, err := cirecord.OpenReader(conn, js)
+		reader, err := cirecord.OpenReader(t.Context(), conn, js)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, number := range []int{gateGap, gateBranchGap} {
 			state, held, err := reader.Head(t.Context(), runtimeOwner, runtimeName, strconv.Itoa(number), h.pulls[number-1].Head)
-			if err != nil || !held || !state.RunsWhole || len(state.SuiteFacts) != 0 ||
-				state.SettledHash != "" && state.SettledHash == state.Hash() {
+			if err != nil || !held || !state.RunsWhole || len(state.SuiteFacts) != 0 || state.VerifiedSettlementStands() {
 				t.Fatalf("#%d's fixture is not a whole, unsettled record with no suite facts: held=%t state=%+v err=%v", number, held, state, err)
 			}
 		}

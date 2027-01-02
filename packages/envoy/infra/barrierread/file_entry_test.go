@@ -15,6 +15,7 @@ import (
 // carry the deny digest of the render before the component writes the name into it, so the barrier
 // read finds its pods on the file only where the name leaves that digest as it was.
 func TestFileEntryChangesNoAnswerOfTheReads(t *testing.T) {
+	t.Parallel()
 	named := func(t *testing.T, text string) string {
 		t.Helper()
 		file, err := natslayout.WithFileEntry(hubConfigMap, []byte(text))
@@ -22,7 +23,7 @@ func TestFileEntryChangesNoAnswerOfTheReads(t *testing.T) {
 		return string(file)
 	}
 	level := hubAuthorization(t)
-	level.LoginLevel = new(1)
+	level.LoginLevel = new(hubLevel)
 	for text, plain := range map[string]string{"a level": render(t, level), "accounts and a level": stepRender(t)} {
 		for _, name := range sortedRows(both) {
 			t.Run(name+" of "+text, func(t *testing.T) {
@@ -41,7 +42,7 @@ func TestFileEntryChangesNoAnswerOfTheReads(t *testing.T) {
 	require.NoError(t, err)
 	for _, name := range sortedRows(both) {
 		for _, beside := range []string{`"envoy-file": "example-nats-config"`, `"region": "` + entry + `"`} {
-			const level = `server_metadata: {"envoy-login-level": "1"`
+			level := `server_metadata: {` + levelMark(hubLevel)
 			require.Equal(t, 1, strings.Count(stepRender(t), level))
 			_, err := both[name](newRolledStack(t, strings.Replace(stepRender(t), level, level+", "+beside, 1), stepRender(t), mainRender(t)))
 			require.ErrorContains(t, err, "server_metadata", name)
@@ -53,6 +54,7 @@ func TestFileEntryChangesNoAnswerOfTheReads(t *testing.T) {
 // render is one, or both are, each read answers as it does for the same files without the name: the
 // barrier read refuses the hub's file, and the step read the expected render.
 func TestFileEntryOfAFileWithAccountsAndNoLevel(t *testing.T) {
+	t.Parallel()
 	named := func(text string) string {
 		file, err := natslayout.WithFileEntry(hubConfigMap, []byte(text))
 		require.NoError(t, err)

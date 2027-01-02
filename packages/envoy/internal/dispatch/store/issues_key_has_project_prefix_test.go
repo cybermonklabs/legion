@@ -8,11 +8,8 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-const issuesKeyHasProjectPrefixVersion = 20261225135946
-
-// TestTheDatabaseRefusesAnIssueKeyOutsideItsProject holds the key-prefix rule in the database. The
-// migration refuses to finish while a stored issue's key does not begin with its project's key.
-// Once it stands, every update that would leave such a key is refused with check_violation, in
+// TestTheDatabaseRefusesAnIssueKeyOutsideItsProject holds the key-prefix rule in the database.
+// Every update that would leave an issue's key without its project's key at its start is refused with check_violation, in
 // each form a code rule over SQL text can miss: a comment, a dollar-quoted string, a quoted table,
 // a quoted alias, the PATCH builder's quoted column, the row form and a write under
 // session_replication_role = replica. Updates that keep the rule pass: one that names both columns
@@ -22,7 +19,7 @@ const issuesKeyHasProjectPrefixVersion = 20261225135946
 func TestTheDatabaseRefusesAnIssueKeyOutsideItsProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, migrationBefore(t, issuesKeyHasProjectPrefixVersion))
+	store := openTestStore(t)
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, statement, args...); err != nil {
@@ -35,16 +32,7 @@ func TestTheDatabaseRefusesAnIssueKeyOutsideItsProject(t *testing.T) {
 	}
 	exec(`insert into projects (key, name, default_assignee, next_number) values ('KEEP', 'Keep', 'alice', 20), ('MOVE', 'Moves', 'alice', 20)`)
 	exec(`insert into issues (key, project_key, number, title, created_by, rank) values
-		('KEEP-1', 'KEEP', 1, 'Kept', '{"kind":"user","id":"alice"}', 'a'),
-		('MOVE-1', 'KEEP', 2, 'Stored under another project', '{"kind":"user","id":"alice"}', 'b')`)
-	if err := store.migrate(ctx, migrationsThrough(t, issuesKeyHasProjectPrefixVersion)); !refused(err) {
-		t.Fatalf("apply %d over a stored issue outside its project: %v, want check_violation on issues_key_has_project_prefix", issuesKeyHasProjectPrefixVersion, err)
-	}
-	exec(`delete from issues where key = 'MOVE-1'`)
-	if err := store.migrate(ctx, migrationsThrough(t, issuesKeyHasProjectPrefixVersion)); err != nil {
-		t.Fatalf("apply %d: %v", issuesKeyHasProjectPrefixVersion, err)
-	}
-
+		('KEEP-1', 'KEEP', 1, 'Kept', '{"kind":"user","id":"alice"}', 'a')`)
 	for _, write := range []struct {
 		name       string
 		statements []string

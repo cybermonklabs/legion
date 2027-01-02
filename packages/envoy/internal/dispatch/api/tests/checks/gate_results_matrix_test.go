@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -207,7 +208,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		view := mergebot.View{Bot: &mergebot.Bot{
 			Modes: mergebot.Modes{r.repo: mergebot.ModePrint},
 			Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
-				fromSnapshot = matrixReadLegacyCheck(t, ctx, r, head, legacy, &core.CiGate{})
+				fromSnapshot = matrixReadLegacyCheck(t, ctx, r, head, legacy, &checkkit.CiGate{})
 				return r.gate.ResultsAt(ctx, issue, head, repo, base, number)
 			},
 		}}
@@ -334,8 +335,8 @@ func requireMatrixGate(t *testing.T, r gateRig, head string, number int, checks 
 		result, decision = r.readinessAt(t, head, number)
 	} else {
 		var err error
-		claims := &core.GateOpenHeads{Repo: r.repo, Number: number}
-		result, err = delivery.GateReaderResultsOfChecksForTest(r.gate, t.Context(), r.issue, head, r.repo, r.base, number, core.IssueCheckResults{Checks: checks}, claims, nil, nil)
+		claims := &checkkit.GateOpenHeads{Repo: r.repo, Number: number}
+		result, err = delivery.GateReaderResultsOfChecksForTest(r.gate, t.Context(), r.issue, head, r.repo, r.base, number, checkkit.IssueCheckResults{Checks: checks}, claims, nil, nil)
 		if err != nil {
 			t.Fatalf("classify checks at #%d's head %s: %v", number, head, err)
 		}
@@ -368,9 +369,9 @@ func requireMatrixNoResult(t *testing.T, check displaymodel.CheckBlock) {
 	}
 }
 
-func matrixReadLegacyCheck(t *testing.T, ctx context.Context, r gateRig, head string, check displaymodel.CheckBlock, gate *core.CiGate) displaymodel.CheckBlock {
+func matrixReadLegacyCheck(t *testing.T, ctx context.Context, r gateRig, head string, check displaymodel.CheckBlock, gate *checkkit.CiGate) displaymodel.CheckBlock {
 	t.Helper()
-	result, heads, err := core.ReadCheckAtHeadForTest(ctx, r.served.Server, r.issue, head, check, &core.GateOpenHeads{Repo: r.repo, Number: 70}, gate)
+	result, heads, err := checkkit.ReadCheckAtHeadForTest(ctx, r.served.Server, r.issue, head, check, &checkkit.GateOpenHeads{Repo: r.repo, Number: 70}, gate)
 	if err != nil || heads != 1 || result.CI == nil {
 		t.Fatalf("read legacy ci-ok check: heads=%d ci=%+v error=%v; want one head with a CI answer", heads, result.CI, err)
 	}

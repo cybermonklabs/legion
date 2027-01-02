@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ordinarygrade",
+    srcs = [
+        "forward.go",
+        "forward_activity.go",
+        "forward_binding.go",
+        "forward_download.go",
+        "forward_jobs.go",
+        "forward_parse.go",
+        "forward_runs.go",
+        "install.go",
+        "install_evidence.go",
+        "ordinary_grade_pending.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/ordinarygrade",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/cipher/transportclass"],
+)
+
+go_test(
+    name = "ordinarygrade_test",
+    size = "small",  # keep
+    srcs = [
+        "forward_download_test.go",
+        "forward_test.go",
+        "install_test.go",
+        "ordinary_grade_producer_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":ordinarygrade"],
+    deps = ["//packages/envoy/roundtrip"],
+)

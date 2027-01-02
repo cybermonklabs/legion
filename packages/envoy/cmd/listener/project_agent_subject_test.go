@@ -27,6 +27,12 @@ const (
 // each message once, unless a project rule withholds it, and no copy of it loses the project that its
 // first subject alone names. A message there whose topic or role mark names a role is forged: that
 // subject names no role, so no pass copies it for one.
+//
+// Its two rows that hand mail to a connected session count one receipt of each message. The window is
+// bus.SessionConsumerAckWait, 60 s. The relay's own wait for a receipt, 3 s, never ends there, because
+// that wait reads a clock that the test never moves. In five runs on a build machine with 16
+// processors, each of the two rows took 0.50 s or less, with its server's start and every
+// acknowledgement in it.
 func TestAMessageOnAProjectAgentSubjectIsHandedOver(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -129,7 +135,7 @@ func projectAgentMailThroughTheSharedRelay(t *testing.T) {
 			t.Fatalf("the relay's next message is %s, want the marker %s", got, marker)
 		}
 	}
-	route.awaitWithheld(t, withheldPrivateProject)
+	route.awaitWithheld(t, withheldPrivateProject, 1)
 }
 
 func projectAgentMailThroughTheEdge(t *testing.T) {
@@ -211,12 +217,12 @@ func projectAgentMailTooLargeForItsOrigin(t *testing.T) {
 func dispatchCopiesReachTheEdgeSessionThatTakesTheRole(t *testing.T) {
 	const role = relaySocketProject + ".project-agent"
 	forward := func(t *testing.T, project string) contracts.Envelope {
-		return formsEnvelope(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")), contracts.RoleTopicPrefix+role, ""))
+		return formsEnvelope(t, dispatchComment(t, project, "The build is green.", contracts.RoleTopicPrefix+role, ""))
 	}
 	send := func(t *testing.T, project, topic string) contracts.Envelope {
-		event := apiEvent(project+"-1", "comment.created", comment(project+"-1", "Please look."))
-		mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": "role:" + role}
-		return formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, projectAgentPrevious, event, mention, id.New(), role), topic))
+		item := formsEnvelope(t, sentComment(t, projectAgentPrevious, project+"-1", "Please look.", "role:"+role, id.New()))
+		item.Role, item.Topic = role, topic
+		return item
 	}
 	own := func(project string) string { return contracts.AgentSubject(project, projectAgentPrevious) }
 	form := func(t *testing.T, project string) string { return formSubject(t, project, projectAgentPrevious) }

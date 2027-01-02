@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -30,6 +31,14 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 		return 0, "", false, false
 	}
 	c := m.Claim()
+	if c.Issue != "" {
+		if _, err := s.letPodTriesGoOn(r.Context(), c.Issue, by); err != nil {
+			s.logRequestFailure(r, err, "api: let the tries to start the pod of a retried agent's issue go on", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError,
+				fmt.Sprintf("could not let the tries to start the pod of %s go on before the retry of %s: %v", c.Issue, token, err))
+			return 0, "", false, false
+		}
+	}
 	forgot := ""
 	if supervise.RunsNothingState(c.State) {
 		launch, issues, taskHeld, err := s.taskHeldRetry(r, c)
@@ -140,16 +149,6 @@ func (s *server) endRetriedTaskWaits(ctx context.Context, launch claim.TaskLaunc
 	if !ok || s.pool == nil {
 		return nil
 	}
-	pending, err := store.ReadOnly(ctx, s.pool, "read whether a task wait of the issue is pending", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var pending bool
-		err := tx.QueryRow(ctx, `select exists (
-			select 1 from outbox o join processed_events e on e.source = 'task-wait-deadline' and e.event_id = o.payload->>'id'
-			where o.issue = $1 and o.kind = $2)`, launch.Issue, record.OutboxKindWaitDue).Scan(&pending)
-		return pending, err
-	})
-	if err != nil || !pending {
-		return err
-	}
 	saved, found, err := store.TaskWaitLaunch(ctx, s.pool, launch.Issue, launch.Task, launch.Attempt, launch.Launch)
 	if err != nil || !found {
 		return err
@@ -160,7 +159,7 @@ func (s *server) endRetriedTaskWaits(ctx context.Context, launch claim.TaskLaunc
 	}
 	for _, wait := range snapshot.TaskWaits() {
 		if wait.Current && wait.Task == launch.Task && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch {
-			if _, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, saved.TaskWaitProof()); err != nil {
+			if _, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, report.TaskWaitEnd{TaskWaitProof: saved.TaskWaitProof()}); err != nil {
 				return fmt.Errorf("end the wait %s of launch %d of %s: %w", wait.ID, launch.Launch, launch.Issue, err)
 			}
 		}
@@ -293,6 +292,23 @@ func (s *server) phaseForRetry(ctx context.Context, recorded *record.Issue, role
 		}
 		return "", nil
 	})
+}
+
+// startNeedsSlot reports whether the claim's phase runs on an admission slot that its issue does not hold.
+func (s *server) startNeedsSlot(ctx context.Context, c supervise.Claim) (bool, error) {
+	if !isPhaseWorker(c.Role) || s.pool == nil {
+		return false, nil
+	}
+	recorded, err := s.recordedIssue(ctx, c.Issue)
+	if err != nil {
+		return false, err
+	}
+	working, err := s.phaseForRetry(ctx, recorded, c.Role, c.Token)
+	if err != nil || working == "" {
+		return false, err
+	}
+	_, waits, err := s.restartedIssue(ctx, c.Issue, working)
+	return waits != nil, err
 }
 
 func (s *server) restartedIssue(ctx context.Context, issue string, working phase.Phase) (recorded *record.Issue, waits *slotWait, err error) {

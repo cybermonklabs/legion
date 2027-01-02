@@ -263,6 +263,98 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 	})
 }
 
+func TestALaneFrameWhoseReReadFailsAsItsPullsTermEndsIsLeftUnanswered(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		ends bool
+	}{
+		{"control: in a live term the relay gives the frame back", false},
+		{"once the term ended the relay leaves the frame unanswered", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			srv := startLaneServer(t)
+			rig := newRelayRigUnownedOn(t, relayRigClient(t, srv.admin), srv.admin, relayPauseFirst, relayPauseMax)
+			captureLaneSubjects(t, rig.harness.client.JS())
+			watcher := testnats.Connect(t, srv.admin)
+			answers, err := watcher.SubscribeSync("$JS.ACK.>")
+			if err != nil {
+				t.Fatalf("read the consumers' answers: %v", err)
+			}
+			if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the answer reader: %v", err)
+			}
+			term, end := context.WithCancel(context.Background())
+			t.Cleanup(end)
+			read, pastTerm := make(chan struct{}, 1), make(chan struct{}, 1)
+			rig.relays.pastTermBegins = func(string) {
+				select {
+				case pastTerm <- struct{}{}:
+				default:
+				}
+			}
+			rig.relays.cfg.storedReader = &laneReReadStandIn{answer: func(string, uint64) (bus.StoredMessage, error) {
+				if row.ends {
+					end()
+				}
+				select {
+				case read <- struct{}{}:
+				default:
+				}
+				return bus.StoredMessage{}, errors.New("the stream did not answer the read")
+			}}
+			const session = "ses_lane_reread_term"
+			rig.relays.setOwned(&relayTerm{ctx: term})
+			rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+			storer := &laneStorer{srv: srv, client: rig.harness.client}
+			wake := storer.underID(t, "a broker wake", brokerWakeOf(t, session), "", contracts.LegacyAgentSubject(session), writersID(t, native.BrokerWakeMessageID))
+			testwait.Receive(t, "the relay's re-read of the broker wake", read)
+			consumer, seq, delay := fixedConsumerName(t, session), wake.stored.Sequence, relayNakDelayFor(rig.relays.nakDelay, 1)
+			answered := func(msg *natsgo.Msg) (ackRecord, bool) {
+				answer, ok := readAck(msg)
+				return answer, ok && answer.consumer == consumer && answer.seq == seq
+			}
+			if !row.ends {
+				for {
+					msg, err := answers.NextMsgWithContext(testwait.Context(t))
+					if err != nil {
+						t.Fatalf("read the relay's answer to the broker wake at %d in a live term: %v", seq, err)
+					}
+					if answer, ours := answered(msg); ours {
+						if !answer.waited(delay) {
+							t.Fatalf("the relay sent %s in a live term, want a NAK asking the server to wait %s", answer, delay)
+						}
+						return
+					}
+				}
+			}
+			testwait.Receive(t, "the relay to find its pull's term over", pastTerm)
+			if left := rig.relays.pullBound(); left > 0 {
+				t.Fatalf("the relays' term has %s left, want it over", left)
+			}
+			if err := rig.relays.delivery.consumers.Flush(testwait.Context(t)); err != nil {
+				t.Fatalf("flush the relay's connection: %v", err)
+			}
+			if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the answer reader: %v", err)
+			}
+			for {
+				msg, err := answers.NextMsg(0)
+				if errors.Is(err, natsgo.ErrTimeout) {
+					return
+				}
+				if err != nil {
+					t.Fatalf("read the consumers' answers: %v", err)
+				}
+				if answer, ours := answered(msg); ours {
+					t.Fatalf("the relay sent %s after the term its pull was held to ended, want the message left unanswered for the next relay", answer)
+				}
+			}
+		})
+	}
+}
+
 const laneProject = "PRIV"
 
 type laneServer struct {
@@ -525,7 +617,7 @@ func laneRelayRig(t *testing.T, srv *laneServer) *relayRig {
 	t.Helper()
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, srv.admin), srv.admin, relayPauseFirst, relayPauseMax)
 	rig.relays.receiptWait = math.MaxInt64
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	captureLaneSubjects(t, rig.harness.client.JS())
 	return rig
 }
@@ -928,9 +1020,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		frames := standIn.receive(t, 1)
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, session)
 		before := rig.sessionConsumer(t, session)
-		expireReceiptWait(t, fake)
-		backoff := fake.Now().Add(relayPauseFirst)
-		fake.AwaitArmedAt(t, "the first pause backoff", backoff)
+		backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 		fake.Set(backoff)
 		probe := standIn.receive(t, 1)[0]
 		frames = append(frames, probe)

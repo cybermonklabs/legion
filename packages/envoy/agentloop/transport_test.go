@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
@@ -789,5 +791,262 @@ func TestA401IsSentOnceMoreWithTheTokenReadAgain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUnchangedRequestDoesNotCopyItsBodyForARetry(t *testing.T) {
+	payload := []byte(`{"text":"` + strings.Repeat("a", 800_000) + `"}`)
+	base := &bodyReadingBase{want: int64(len(payload))}
+	transport := &modelTransport{base: base, kind: AnthropicMessages, clock: clock.Real(), token: func(context.Context) (string, error) {
+		return "test", nil
+	}}
+	measure := testing.Benchmark(func(b *testing.B) {
+		for b.Loop() {
+			req, err := http.NewRequest(http.MethodPost, "http://example.test/messages", bytes.NewReader(payload))
+			if err != nil {
+				panic(err)
+			}
+			resp, err := transport.RoundTrip(req)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				panic(fmt.Sprintf("send and retry: %v, %v", resp, err))
+			}
+			_ = resp.Body.Close()
+		}
+	})
+	if got := measure.AllocedBytesPerOp(); got > 64<<10 {
+		t.Fatalf("passing an unchanged 800 KB request through a retry allocated %d bytes; want at most 64 KiB", got)
+	}
+}
+
+// A request the transport rewrites is read once, into a buffer of the length the SDK states.
+func TestARewrittenRequestIsReadIntoOneBuffer(t *testing.T) {
+	payload := []byte(`{"text":"` + strings.Repeat("a", 800_000) + `"}`)
+	base := &bodyReadingBase{want: int64(len(payload))}
+	transport := &modelTransport{base: base, kind: AnthropicMessages, final: json.RawMessage(`{"type":"object"}`), clock: clock.Real(),
+		log: slog.New(slog.DiscardHandler), token: func(context.Context) (string, error) { return "test", nil }}
+	measure := testing.Benchmark(func(b *testing.B) {
+		for b.Loop() {
+			req, err := http.NewRequest(http.MethodPost, "http://example.test/messages", bytes.NewReader(payload))
+			if err != nil {
+				panic(err)
+			}
+			resp, err := transport.RoundTrip(req)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				panic(fmt.Sprintf("send and retry: %v, %v", resp, err))
+			}
+			_ = resp.Body.Close()
+		}
+	})
+	if got, limit := measure.AllocedBytesPerOp(), int64(len(payload))*5/4; got > limit {
+		t.Fatalf("rewriting an 800 KB request allocated %d bytes; want at most %d", got, limit)
+	}
+}
+
+type bodyReadingBase struct {
+	want  int64
+	calls int
+}
+
+func (b *bodyReadingBase) RoundTrip(r *http.Request) (*http.Response, error) {
+	n, err := io.Copy(io.Discard, r.Body)
+	_ = r.Body.Close()
+	if err != nil || n != b.want || r.ContentLength != b.want {
+		return nil, fmt.Errorf("received %d bytes with declared length %d, want %d: %v", n, r.ContentLength, b.want, err)
+	}
+	b.calls++
+	status := http.StatusOK
+	if b.calls%2 == 1 {
+		status = http.StatusUnauthorized
+	}
+	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+}
+
+type responseWithRequest struct{ request *http.Request }
+
+func (b *responseWithRequest) RoundTrip(r *http.Request) (*http.Response, error) {
+	b.request = r
+	_, err := io.Copy(io.Discard, r.Body)
+	_ = r.Body.Close()
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, err
+}
+
+// A streamed reply can run for minutes while the HTTP transport keeps the request it sent, with
+// its Body and GetBody. Neither may hold the request bytes then, whether the SDK's own reader went
+// out or the transport rewrote the body. Not parallel: it reads the process's live heap.
+func TestAStreamingReplyDoesNotHoldTheRequestBytes(t *testing.T) {
+	const size = 16 << 20
+	for _, final := range []json.RawMessage{nil, json.RawMessage(`{"type":"object"}`)} {
+		base := &responseWithRequest{}
+		tr := &modelTransport{base: base, kind: AnthropicMessages, final: final, clock: clock.Real(), log: slog.New(slog.DiscardHandler),
+			token: func(context.Context) (string, error) { return "test", nil }}
+		before := liveHeap()
+		resp := sendBytes(t, tr, size)
+		held := liveHeap() - before
+		if resp.Request == nil || resp.Request.URL.String() != "http://example.test/messages" || base.request.GetBody == nil {
+			t.Fatal("the stream lost its request origin, or the transport edited a request its sender owns")
+		}
+		_ = resp.Body.Close()
+		if held > size/4 {
+			t.Errorf("with final schema %s, the open response and the sent request held %d bytes of a %d-byte request", final, held, size)
+		}
+	}
+}
+
+// The newest role run's long texts reach the request through spliceNewest, so they are the
+// request's bytes too: once the request is sent, nothing the call keeps holds them while its reply
+// streams. Not parallel: it reads the process's live heap.
+func TestAStreamingReplyDoesNotHoldTheSplicedTexts(t *testing.T) {
+	const size = 16 << 20
+	base := &streamingReply{
+		body:    anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 1}, anthropicText("OK")).body,
+		reading: make(chan struct{}), release: make(chan struct{}),
+	}
+	var prefix RequestPrefix
+	req := CallRequest{
+		Model: memoryRequest(AnthropicMessages, base).Model, Prefix: &prefix,
+		Input:        []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: strings.Repeat("a", size)}}}},
+		OutputTokens: 100, Time: time.Minute, base: base,
+	}
+	before := liveHeap()
+	called := make(chan error, 1)
+	go func() {
+		r, err := Call(context.Background(), req)
+		if err == nil && r.Fault != "" {
+			err = fmt.Errorf("the call ended on %s: %s", r.Fault, r.Detail)
+		}
+		called <- err
+	}()
+	testwait.Receive(t, "the reply to start streaming", base.reading)
+	held := liveHeap() - before
+	close(base.release)
+	if err := testwait.Receive(t, "the call to end", called); err != nil {
+		t.Fatal(err)
+	}
+	if prefix.spliced != 1 {
+		t.Fatalf("%d texts were spliced in, want the one", prefix.spliced)
+	}
+	if held > size/4 {
+		t.Errorf("while the reply streamed, the call held %d bytes of a %d-byte spliced text", held, size)
+	}
+}
+
+type streamingReply struct {
+	body             []byte
+	reading, release chan struct{}
+	once             sync.Once
+}
+
+func (s *streamingReply) RoundTrip(req *http.Request) (*http.Response, error) {
+	_, err := io.Copy(io.Discard, req.Body)
+	_ = req.Body.Close()
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(&waitingBody{s: s, rest: bytes.NewReader(s.body)}), Request: req}, err
+}
+
+type waitingBody struct {
+	s    *streamingReply
+	rest *bytes.Reader
+}
+
+func (b *waitingBody) Read(p []byte) (int, error) {
+	b.s.once.Do(func() {
+		close(b.s.reading)
+		<-b.s.release
+	})
+	return b.rest.Read(p)
+}
+
+func sendBytes(t *testing.T, tr *modelTransport, size int) *http.Response {
+	t.Helper()
+	payload := slices.Concat([]byte(`{"text":"`), bytes.Repeat([]byte("a"), size), []byte(`"}`))
+	req, err := http.NewRequest(http.MethodPost, "http://example.test/messages", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func liveHeap() int64 {
+	runtime.GC()
+	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(sample)
+	return int64(sample[0].Value.Uint64())
+}
+
+// Over HTTP/2 the client stops writing a request body once the server has answered, closing the
+// body from its own goroutine while the body-writing goroutine may still read it. Run under -race.
+func TestReviewHTTP2ClosesTheBodyWhileItIsRead(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := make([]byte, 4096)
+		_, _ = r.Body.Read(buf)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	payload := bytes.Repeat([]byte("a"), 8<<20)
+	for range 30 {
+		tr := &modelTransport{base: srv.Client().Transport, kind: AnthropicMessages, clock: clock.Real(), log: slog.New(slog.DiscardHandler),
+			token: func(context.Context) (string, error) { return "test", nil }}
+		req, err := http.NewRequest(http.MethodPost, srv.URL, bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.ProtoMajor != 2 {
+			t.Fatalf("protocol %s", resp.Proto)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+}
+
+type slowReader struct{}
+
+func (slowReader) Read(p []byte) (int, error) {
+	time.Sleep(10 * time.Microsecond)
+	if len(p) == 0 {
+		return 0, nil
+	}
+	p[0] = 'a'
+	return 1, nil
+}
+
+// attemptBody and sentBody used from two goroutines at once, as the HTTP transport may.
+func TestReviewLentBodiesAreSafeAcrossGoroutines(t *testing.T) {
+	for range 50 {
+		b := &attemptBody{rc: io.NopCloser(slowReader{})}
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			buf := make([]byte, 8)
+			for {
+				if _, err := b.Read(buf); err != nil {
+					return
+				}
+			}
+		})
+		time.Sleep(time.Millisecond)
+		_ = b.Close()
+		wg.Wait()
+		s := &sentBody{first: io.NopCloser(bytes.NewReader([]byte("x"))), reopen: func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader([]byte("x"))), nil
+		}}
+		wg.Go(func() {
+			for range 100 {
+				if rc, err := s.open(); err == nil {
+					_ = rc.Close()
+				}
+			}
+		})
+		s.release()
+		wg.Wait()
 	}
 }

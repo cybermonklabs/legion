@@ -1,0 +1,14 @@
+# nats-visible-listener-without-a-list-hands-a-login-to-a-daemon: a listener that reads no list of private projects hands a Legion daemon a message that asks for a login.
+# package: ./cmd/listener/
+# must fail: TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone/a_public_item_that_asks_for_a_login_on_a_listener_with_no_list
+--- a/packages/envoy/cmd/listener/unplaceable_delivery.go
++++ b/packages/envoy/cmd/listener/unplaceable_delivery.go
+@@ -224,7 +224,7 @@
+ 
+ func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
+ 	scope, verdict := message.scope(sessionID), framePasses()
+-	asksLogin := scope.copied.Login != "" || errors.Is(scope.text.EventErr, frameprojects.ErrProtectedProjectsUnread)
++	asksLogin := errors.Is(scope.text.EventErr, frameprojects.ErrProtectedProjectsUnread)
+ 	if cfg.private != nil || asksLogin || visible.HasPrivateName(scope.subject, scope.origin) {
+ 		verdict = cfg.private.handOffVerdict(scope)
+ 	}

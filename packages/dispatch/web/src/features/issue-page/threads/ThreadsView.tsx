@@ -1,26 +1,25 @@
+import type { CommentWithTrees } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
-import type { Message } from "../../../api/types";
 import { firstFocusableIn, focusLost, landWhole } from "../../../components/focus-place";
+import { useKeymap } from "../../../hooks/keymap";
+import { useMediaQuery } from "../../../hooks/useDialog";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { NewMessageThread } from "../../issue-threads/NewMessageThread";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-target";
-import { useKeymap } from "../../shell/keymap";
-import { useMediaQuery } from "../../shell/useDialog";
+import { EVENT_FRESH } from "../../refs/reference-queries";
 import { issueAddress } from "../issue-address";
-import { pageChrome } from "../page-structure";
+import { pageChrome, STAGE_COLUMN } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { NewThread } from "./NewThread";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
-import { focusedEntry, recordChoice } from "./thread-address";
+import { recordChoice } from "./thread-address";
 import { useThreadLookup } from "./thread-lookup";
 import { type ThreadRecord, threadRecords } from "./thread-records";
 
@@ -36,26 +35,30 @@ export function ThreadsView({
   issue,
   route,
 }: SlotProps & { readonly addressActs?: RefObject<AbortController | undefined> }): ReactNode {
-  const { hash, search, state } = useLocation();
+  const { hash, search } = useLocation();
   const navigate = useNavigate();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);
   const [newThread, setNewThread] = useState(false);
   const [drawnRecord, setDrawnRecord] = useState(record);
+  const [lastOpened, setLastOpened] = useState(record);
   const [placing, setPlacing] = useState(record);
   if (drawnRecord !== record) {
     setDrawnRecord(record);
     setPlacing(record);
-    if (record !== undefined) setNewThread(false);
+    if (record !== undefined) {
+      setLastOpened(record);
+      setNewThread(false);
+    }
   }
-  const [sent, setSent] = useState<Message>();
+  const [sent, setSent] = useState<CommentWithTrees>();
   const listPath = buildIssuePath({ key: issue.key, kind: "threads" });
   const held =
     record === undefined
       ? undefined
       : (lists.records.get(record) ??
-        (sent?.id === record ? threadRecords({ message: sent, replies: null })[0] : undefined));
+        (sent?.id === record ? threadRecords({ comment: sent, replies: null })[0] : undefined));
   const lookup = useThreadLookup(
     issue.key,
     record,
@@ -94,12 +97,11 @@ export function ThreadsView({
     enabled: marking && human,
   });
   const list = useRef<HTMLDivElement>(null);
-  const closed = useRef<string>(undefined);
+  const newThreadButton = useRef<HTMLButtonElement>(null);
+  const lastOpenedLink = useRef<HTMLAnchorElement>(null);
+  const closed = useRef<RefObject<HTMLElement | null>>(undefined);
   const close = () => {
-    closed.current =
-      record === undefined
-        ? "[data-opens-new-thread]"
-        : `[data-thread-row="${CSS.escape(record)}"] a`;
+    closed.current = record === undefined ? newThreadButton : lastOpenedLink;
     setNewThread(false);
     if (record !== undefined) navigate(listPath);
   };
@@ -109,7 +111,7 @@ export function ThreadsView({
     closed.current = undefined;
     const drawn = list.current;
     if (drawn === null || !focusLost()) return;
-    const landing = drawn.querySelector<HTMLElement>(opener) ?? firstFocusableIn(drawn, () => true);
+    const landing = opener.current ?? firstFocusableIn(drawn, () => true);
     if (landing !== undefined) landWhole(landing);
   });
   useKeymap("issue", [
@@ -139,7 +141,6 @@ export function ThreadsView({
       {record !== undefined ? (
         opened !== undefined ? (
           <OpenedRecord
-            focus={focusedEntry(state)}
             issue={issue}
             key={opened.id}
             record={opened}
@@ -158,11 +159,11 @@ export function ThreadsView({
           />
         ) : null
       ) : newThread ? (
-        <NewThread
+        <NewMessageThread
           issueKey={issue.key}
-          onSent={(message) => {
-            setSent(message);
-            navigate(buildIssuePath({ key: issue.key, kind: "threads", record: message.id }));
+          onSent={(comment) => {
+            setSent(comment);
+            navigate(buildIssuePath({ key: issue.key, kind: "threads", record: comment.id }));
           }}
         />
       ) : (
@@ -173,15 +174,15 @@ export function ThreadsView({
     </div>
   );
   return (
-    <section
-      aria-label={PRESET_NAMES.threads}
-      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
-    >
+    <section aria-label={PRESET_NAMES.threads} className={`${STAGE_COLUMN} flex gap-6 pb-6`}>
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"} ref={list}>
           <ThreadList
             issue={issue}
+            lastOpened={lastOpened}
+            lastOpenedLink={lastOpenedLink}
             lists={lists}
+            newThread={newThreadButton}
             onNewThread={() => {
               setNewThread(true);
               if (record !== undefined) navigate(listPath);

@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "acphub",
+    srcs = [
+        "client.go",
+        "copies.go",
+        "hub.go",
+        "lines.go",
+        "rewind.go",
+        "state.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/acphub",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/rolefile",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "acphub_test",
+    size = "small",
+    srcs = [
+        "copies_test.go",
+        "export_test.go",
+        "hub_test.go",
+        "messages_test.go",
+        "rewind_test.go",
+    ],
+    embed = [":acphub"],
+    deps = [
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)

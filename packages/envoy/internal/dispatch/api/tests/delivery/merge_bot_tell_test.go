@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newTellerCase(t *testing.T, mode string) (*delivery.MergeBotTeller, *store.Store, mergebot.StagingLeft) {
@@ -126,11 +128,13 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		{"not_ready_after_retried_build_ref", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Not ready:\n```\ndesign_gate_not_open\n```", 0},
 		{"failed alone", mergebot.ModeLand, mergebot.LeftFailedAlone, "//pkg:x_test, //z:z_test", "Reason: its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause.", "Run: https://github.com/acme/widgets/actions/runs/404\nThe merge bot holds these heads until a head of this unit changes.\nFailed tests:\n```\n//pkg:x_test\n//z:z_test\n```", 404},
 		{"layer below left", mergebot.ModeLand, mergebot.LeftLayerBelow, "#2", "Reason: the layer it stands on left this staging, and a layer cannot stay in a group without it.", "Run: https://github.com/acme/widgets/actions/runs/405\nLayer below:\n```\n#2\n```", 405},
+		{"check not proven", mergebot.ModeLand, "check_not_proven", "c-exact", "Reason: the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass.", "Run: https://github.com/acme/widgets/actions/runs/406\nThe merge bot holds this head until it changes.\nCheck:\n```\nc-exact\n```", 406},
+		{"check_not_proven_build", mergebot.ModeLand, "check_not_proven", "c-exact", "Reason: the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass.", "Run: build:<staging>/2\nThe merge bot holds this head until it changes.\nCheck:\n```\nc-exact\n```", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buildPushes, createdOnPush int
 			switch tc.name {
-			case "build_service_failure":
+			case "build_service_failure", "check_not_proven_build":
 				buildPushes, createdOnPush = 2, 2
 			case "not_ready_after_build_ref":
 				buildPushes = 1
@@ -186,6 +190,27 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 	}
 }
 
+func TestATellReturnsOnceItsHeldTreeStoreEnded(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCase(t, mergebot.ModeStage)
+	holder := apitest.LockedTable(t, database, "text_trees")
+	told := make(chan error, 1)
+	go func() {
+		_, err := teller.Tell(context.Background(), left)
+		told <- err
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	testwait.Quiet(t, "the tell's return", told, apitest.HeldTreeStoreQuiet,
+		"the tell's tree store waits on the test's lock of text_trees, and no state shows a return that the store's end did not precede")
+	apitest.ReleaseLock(t, holder)
+	if err := testwait.Receive(t, "the tell to return once its tree store ended", told); err != nil {
+		t.Fatalf("Tell: %v", err)
+	}
+	if stored := apitest.CountRows(t, database, `select count(*) from text_trees`); stored == 0 {
+		t.Fatal("the tell returned with no display tree stored, want its tree store ended before it returned")
+	}
+}
+
 func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
 	t.Parallel()
 	teller, database, left := newTellerCase(t, mergebot.ModeStage)
@@ -207,6 +232,56 @@ func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
 	}
 	if told, err := teller.Tell(t.Context(), left); told || err != nil {
 		t.Fatalf("duplicate Tell = %t %v", told, err)
+	}
+}
+
+func TestMergeBotTellerUsesTheOldProposalModeAfterPruning(t *testing.T) {
+	t.Parallel()
+	for _, deleteProposal := range []bool{true, false} {
+		t.Run(map[bool]string{true: "missing proposal control", false: "ordinary retention"}[deleteProposal], func(t *testing.T) {
+			teller, database, left := newTellerCase(t, mergebot.ModeStage)
+			ctx := t.Context()
+			now := time.Now().UTC()
+			oldAt, floorAt := now.Add(-32*24*time.Hour), now.Add(-31*24*time.Hour)
+			var proposed uuid.UUID
+			if err := database.Pool.QueryRow(ctx, `update merge_bot_groups set pass_at=$2 where repo=$1 returning id`,
+				left.Repo, oldAt).Scan(&proposed); err != nil {
+				t.Fatal(err)
+			}
+			s := mergebotstore.New(database.Pool)
+			for _, pass := range []struct {
+				at   time.Time
+				base string
+			}{{floorAt, "floor"}, {now, "new-base"}} {
+				group := mergebot.Group{Repo: left.Repo, ID: uuid.Must(uuid.NewV7()), PassAt: pass.at,
+					Judgement: storetest.Judgement(t, database.Pool, pass.at), BaseSHA: pass.base, Size: 4, Mode: mergebot.ModeLand}
+				if recorded, err := s.RecordGroup(ctx, group); err != nil || !recorded {
+					t.Fatalf("record %s: %t, %v", pass.base, recorded, err)
+				}
+			}
+			if deleteProposal {
+				if tag, err := database.Pool.Exec(ctx, `delete from merge_bot_groups where repo=$1 and id=$2`, left.Repo, proposed); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("delete the old proposal for the control: %v, %v", tag, err)
+				}
+			}
+			told, tellErr := teller.Tell(ctx, left)
+			if deleteProposal {
+				var receipts int
+				err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_tells`).Scan(&receipts)
+				if told || tellErr == nil || err != nil || receipts != 0 {
+					t.Fatalf("Tell with a missing proposal = %t %v, receipts %d %v, want rollback", told, tellErr, receipts, err)
+				}
+				return
+			}
+			if !told || tellErr != nil {
+				t.Fatalf("Tell after group pruning = %t %v", told, tellErr)
+			}
+			var body string
+			if err := database.Pool.QueryRow(ctx, `select body from comments where author->>'id'='merge-bot'`).Scan(&body); err != nil ||
+				!strings.Contains(body, "The merge bot is in stage mode:") {
+				t.Fatalf("comment = %q %v, want stage mode from the protected proposal", body, err)
+			}
+		})
 	}
 }
 

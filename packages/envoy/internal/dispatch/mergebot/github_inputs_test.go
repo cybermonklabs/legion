@@ -261,6 +261,30 @@ func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
 	}
 }
 
+// A window evaluation older than the verdict can still count a member's read from before a push to
+// the default branch. The landing compares the stored read with the head it lands on, so it posts
+// nothing and merges nothing until a read there.
+func TestLandingWaitsOnAReadFromBeforeAPushToTheDefaultBranch(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 1)
+	s := &r.readiness.Snapshot
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, $2, $3, '{}', now()) on conflict (repo) do update set default_branch = excluded.default_branch, base_sha = excluded.base_sha`,
+		stagingRepo, s.DefaultBranch, s.BaseSHA); err != nil {
+		t.Fatal(err)
+	}
+	p := &s.PullRequests[slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 1 })]
+	p.GitHubReadiness.Base, p.ReadinessBeforePush = "base-before-push", true
+	r.step(t)
+	if len(g.posts()) != 0 || len(g.merges()) != 0 || landingFailure(t, r) != "" {
+		t.Fatalf("a landing used a read from before the push, or gave up on it: calls=%v failure=%q", g.calls, landingFailure(t, r))
+	}
+	p.GitHubReadiness.Base, p.ReadinessBeforePush = s.BaseSHA, false
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+		t.Fatalf("control: a read at the head it lands on did not let the landing go: merges=%v calls=%v", got, g.calls)
+	}
+}
+
 func TestLandingKeepsTheTestedStagingWhenTheNextMemberHasNoObservation(t *testing.T) {
 	r, g := newLandingRigWithSize(t, 2)
 	staged := r.first(t)

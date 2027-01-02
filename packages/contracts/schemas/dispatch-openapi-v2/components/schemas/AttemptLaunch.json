@@ -39,7 +39,8 @@
     },
     "result": {
       "enum": [
-        "checkout_mismatch"
+        "checkout_mismatch",
+        "repository_corrected"
       ],
       "type": "string"
     },
@@ -55,6 +56,10 @@
     },
     "session": {
       "type": "string"
+    },
+    "worker_key_bound": {
+      "description": "The launch requires its original worker's key. The thumbprint is not included.",
+      "type": "boolean"
     }
   },
   "required": [

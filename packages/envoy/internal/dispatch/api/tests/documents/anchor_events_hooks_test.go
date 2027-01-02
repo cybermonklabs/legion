@@ -294,7 +294,7 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 				rig.Edit(t, "write an ask block the close withdraws and the reopen restores",
 					map[string]any{"op": "insert", "after": "end", "markdown": closingDecisionBlock})
 				peer := rig.Peer(t)
-				rig.PostPatch(t, "close the issue", "/api/v1/issues/"+rig.Key, map[string]any{"status": "done"})
+				apitest.CloseIssueThroughPatch(t, rig.Handler, rig.Database, rig.Key)
 				peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Alpha ") })
 				peer.Barrier(t)
 				after := apitest.LastEventID(t, rig.Database)
@@ -324,7 +324,7 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 				request := apitest.RequestApproval(t, rig.Handler, rig.Spec)
 				apitest.ReviseDocument(t, rig.Handler, rig.Spec, "Outro.", "Outro, revised.", 2)
 				handed := apitest.SessionRequest(t, rig.Handler, http.MethodPost,
-					"/api/v1/artifacts/"+rig.Spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+					"/api/v2/artifacts/"+rig.Spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 				if handed.Code != http.StatusCreated && handed.Code != http.StatusOK {
 					t.Fatalf("hand the approval request back: status=%d body=%s", handed.Code, handed.Body.String())
 				}
@@ -372,7 +372,7 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			writer: "the ask block's edit", event: "ask.edited", settles: true,
 			run: func(t *testing.T, rig *testserver.AnchorRig) anchoredEventWrite {
 				askID := apitest.WriteBlockAsk(t, rig.Handler, rig.Key, rig.Spec, "decision", apitest.TransportAsk, "Which transport?")
-				edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+rig.Spec+"/edits", map[string]any{
+				edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+rig.Spec+"/edits", map[string]any{
 					"ops": []map[string]string{{"op": "replace", "find": "Which transport?", "with": "Which transport ships first?"}},
 				}, "alice")
 				if edited.Code != http.StatusOK {
@@ -399,8 +399,9 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 				rig.Post(t, "answer the block ask", "/api/v1/asks/"+askID+"/answer", map[string]any{
 					"selected": []string{"REST"}, "expected_edited_at": before.EditedAt,
 				})
-				deleted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+rig.Spec+"/edits", map[string]any{
-					"ops": []map[string]string{{"op": "delete", "block": "decision"}},
+				deleted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+rig.Spec+"/edits", map[string]any{
+					"ops":          []map[string]string{{"op": "delete", "block": "decision"}},
+					"precondition": apitest.UploadBase(t, rig.Handler, rig.Spec),
 				}, "bob")
 				if deleted.Code != http.StatusOK {
 					t.Fatalf("delete the answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
@@ -427,7 +428,7 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 
 func restoreAskBlock(t *testing.T, handler http.Handler, artifactID string) {
 	t.Helper()
-	restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 	}, "alice")
 	if restored.Code != http.StatusOK {
@@ -518,10 +519,7 @@ func TestEveryWriterOfAnAnchoredCommentEventCarriesTheAnchorTheWriteLeft(t *test
 		t.Run(refusal.name+" (comment.anchor_refreshed)", func(t *testing.T) {
 			rig := peers.Rig(t, apitest.AnchorEventSpec)
 			world := rig.World()
-			apitest.WriteBrowserMark(t, rig.Database, rig.Documents, rig.Spec, docs.MarkSpec{
-				Kind: docs.MarkSuggestion, ID: "m-orphaned",
-				Attrs: apitest.BrowserSuggestionAttrs("m-orphaned", "user:alice", "replace"),
-			}, "beta")
+			apitest.WriteCraftedMark(t, rig.Database, rig.Documents, rig.Spec, apitest.BrowserSuggestion("m-orphaned", "user:alice", "replace"), "beta")
 			created := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Key+"/comments", map[string]any{
 				"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-orphaned"},
 				"actor": apitest.SessionActor(), "suggestion": map[string]string{"replace_with": "gamma"},

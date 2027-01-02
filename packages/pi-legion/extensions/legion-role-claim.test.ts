@@ -20,6 +20,12 @@ import {
 import { settled } from "@legion/test-fixtures/wait";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
+import { plainTimers } from "../../pi-envoy/src/session-timers";
+import {
+  holdPlainTimers,
+  letPlainTimersRun,
+  plainIntervals,
+} from "../../pi-envoy/test/plain-timers";
 import type legionEntryDefault from "./legion";
 
 const registered: Record<string, unknown> = JSON.parse(
@@ -32,6 +38,9 @@ const registered: Record<string, unknown> = JSON.parse(
 const natsStandInConnect = async () => ({
   isClosed: () => false,
   closed: () => new Promise<void>(() => undefined),
+  status: () => ({
+    [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => undefined) }),
+  }),
   close: async () => undefined,
   drain: async () => undefined,
   flush: async () => undefined,
@@ -133,6 +142,7 @@ const originalEnvironment = {
 } as const;
 let dispatchState = "";
 beforeEach(() => {
+  holdPlainTimers();
   process.env.HOME = "/nonexistent-home-for-legion-tests";
   Object.assign(process.env, bunCacheOff);
   delete process.env.DISPATCH_URL;
@@ -141,6 +151,7 @@ beforeEach(() => {
   process.env.DISPATCH_STATE_DIR = dispatchState;
 });
 afterEach(() => {
+  letPlainTimersRun();
   rmSync(dispatchState, { recursive: true, force: true });
   globalThis.fetch = originalFetch;
   for (const [key, value] of Object.entries(originalEnvironment)) {
@@ -153,7 +164,8 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   const handlers = new Map<string, Handler[]>();
   const intervals: { readonly callback: () => void; readonly delayMs: number }[] = [];
   const retries: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
-  const heartbeatOutage = Promise.withResolvers<string>();
+  const retryScheduled = Promise.withResolvers<void>();
+  const heartbeatWarnings: string[] = [];
   const registrations: { readonly session_id: string; readonly topics: readonly string[] }[] = [];
   const heartbeatRegistration = Promise.withResolvers<void>();
   const roleClaimed = Promise.withResolvers<void>();
@@ -252,10 +264,13 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
       getEntries: () => [],
     },
     setInterval: (callback, delayMs) => intervals.push({ callback, delayMs }),
-    setTimeout: (callback, delayMs) => retries.push({ callback, delayMs }),
+    setTimeout: (callback, delayMs) => {
+      retries.push({ callback, delayMs });
+      if (registrations.length >= 3) retryScheduled.resolve();
+    },
     ui: {
       notify: (message) => {
-        if (message.includes("registry heartbeat failed")) heartbeatOutage.resolve(message);
+        if (message.includes("registry heartbeat failed")) heartbeatWarnings.push(message);
       },
       onTerminalInput: () => () => undefined,
       getEditorText: () => "",
@@ -281,20 +296,22 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   await agentStart({}, context);
   await settled("the role claim's refreshed listener registration", roleClaimed.promise);
 
-  expect(intervals).toHaveLength(beforeClaim + 1);
+  expect(intervals).toHaveLength(beforeClaim);
   expect(registrations).toHaveLength(2);
-  const heartbeat = intervals[beforeClaim];
-  expect(heartbeat?.delayMs).toBe(SESSION_HEARTBEAT_MS);
-  heartbeat?.callback();
+  expect(plainTimers.setInterval).toHaveBeenLastCalledWith(
+    expect.any(Function),
+    SESSION_HEARTBEAT_MS
+  );
+  const [heartbeat = expect.unreachable()] = plainIntervals();
+  heartbeat();
   await settled("the heartbeat's listener registration", heartbeatRegistration.promise);
   expect(registrations).toHaveLength(3);
   expect(registrations[2]).toMatchObject({
     session_id: sessionID,
     topics: [legacyAgentSubject(sessionID)],
   });
-  expect(await settled("the failed heartbeat's warning", heartbeatOutage.promise)).toContain(
-    "retrying once in"
-  );
+  await settled("the failed heartbeat's retry", retryScheduled.promise);
+  expect(heartbeatWarnings).toEqual([]);
   const heartbeatRetries = retries.slice(bootTimers);
   expect(heartbeatRetries).toHaveLength(1);
   expect(heartbeatRetries[0]?.delayMs).toBeGreaterThanOrEqual(HEARTBEAT_RETRY_MIN_MS);

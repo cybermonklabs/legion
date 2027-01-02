@@ -95,7 +95,7 @@ func receivingWithoutALease(t *testing.T, client *bus.Client, consumer string, l
 		refused:   func(err error) { t.Errorf("the receive loop refused the durable %s: %v", consumer, err) },
 		logger:    logging.NewWithWriter("test", logs),
 		timing:    testReceiveTiming(),
-	})
+	}, nil)
 	receiver.Start(nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -120,10 +120,7 @@ func loseThenReceive(t *testing.T, hold *testnats.ReplyHold, client *bus.Client,
 	receiver := receivingWithoutALease(t, client, consumer, logs)
 	listenerAwaitWithheld(t, "the receive loop's request on "+prefix, held, false, nil)
 	hold.Cut()
-	testwait.Until(t, "the receive loop to report the lost request and try again", func() (string, bool) {
-		reason := receiver.report().FailingReason
-		return reason, strings.Contains(reason, bus.ErrRequestLostWithConnection.Error())
-	})
+	logtest.AwaitLogged(t, logs, "the receive loop to log the lost request before it tries again", bus.ErrRequestLostWithConnection.Error())
 	if client.Connection().IsConnected() {
 		t.Fatal("the client read connected again while the hold still refused every reconnect, so the row cannot tell a loss answered at the drop from one answered after it")
 	}
@@ -220,7 +217,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	t.Parallel()
 
-	t.Run("probeSessionConnection", func(t *testing.T) {
+	t.Run("probeRelaySubject", func(t *testing.T) {
 		t.Parallel()
 		const sessionID = "ses_probe_loss"
 		uri := testnats.URL(t)
@@ -243,29 +240,37 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 			t.Fatalf("connect through the hold: %v", err)
 		}
 		t.Cleanup(client.Close)
-		logs := &logtest.Buffer{}
-		logger := logging.NewWithWriter("test", logs)
 		fake := clocktest.New(time.Now())
-		var connected bool
-		if err := listenerLossAnswered(t, hold, client, "probeSessionConnection", bus.DeliverSubject(sessionID), true, func() error {
-			connected = probeSessionConnection(testwait.Context(t), fake, client, sessionID, logger)
+		var heard relayProbe
+		var probeErr error
+		if err := listenerLossAnswered(t, hold, client, "probeRelaySubject", bus.DeliverSubject(sessionID), true, func() error {
+			heard, probeErr = probeRelaySubject(testwait.Context(t), fake, client, nil, sessionID)
 			return nil
 		}); err != nil {
-			t.Fatalf("probeSessionConnection: %v", err)
+			t.Fatalf("probeRelaySubject: %v", err)
 		}
-		if !connected {
-			t.Fatal("probeSessionConnection whose reply the drop lost reported disconnected, want true (counts as connected)")
+		if heard != relayFailed || !errors.Is(probeErr, bus.ErrRequestLostWithConnection) {
+			t.Fatalf("probeRelaySubject whose reply the drop lost heard %d with %v, want the failed probe naming %v", heard, probeErr, bus.ErrRequestLostWithConnection)
 		}
-		if lines := logs.Lines("listener connection probe did not complete; the session counts as connected"); !strings.Contains(lines, `"level":"WARN"`) ||
-			!strings.Contains(lines, bus.ErrRequestLostWithConnection.Error()) {
-			t.Fatalf("probeSessionConnection logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
+		if heard, err := probeRelaySubject(testwait.Context(t), fake, client, nil, sessionID); heard != relayAnswered || err != nil {
+			t.Fatalf("probeRelaySubject once reconnected heard %d with %v, want the reply", heard, err)
 		}
-		before := logs.Len()
-		if !probeSessionConnection(testwait.Context(t), fake, client, sessionID, logger) {
-			t.Fatal("probeSessionConnection once reconnected reported disconnected, want true")
+	})
+
+	t.Run("probeRelaySubject while its connection reconnects", func(t *testing.T) {
+		t.Parallel()
+		const sessionID = "ses_probe_reconnecting"
+		proxy := testnats.StartProxy(t, testnats.URL(t))
+		client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+		if err != nil {
+			t.Fatalf("connect through the proxy: %v", err)
 		}
-		if logs.Len() != before {
-			t.Fatalf("probeSessionConnection once reconnected logged %q, want no WARN", logs.String()[before:])
+		t.Cleanup(client.Close)
+		proxy.Cut()
+		testwait.Eventually(t, "the client to lose its connection", func() bool { return !client.Connected() })
+		heard, err := probeRelaySubject(testwait.Context(t), clock.Real(), client, nil, sessionID)
+		if heard != relayFailed || !errors.Is(err, bus.ErrReconnecting) {
+			t.Fatalf("a probe made while the connection reconnects heard %d with %v, want the failed probe naming %v", heard, err, bus.ErrReconnecting)
 		}
 	})
 
@@ -357,7 +362,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		subject := contracts.AgentSubject(contracts.NoProject, "ses_role_fwd_start")
 		item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "role-fwd-start"}
 		msgID := bus.KeyedMsgID(item, subject)
-		forward := startRoleForward(client, clock.Real())
+		forward := startRoleForward(client, clock.Real(), servesEachRole)
 
 		heldFlush := hold.HoldFlush(subject)
 		hold.Hold(subject)
@@ -411,7 +416,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		subject := contracts.AgentSubject(contracts.NoProject, "ses_role_fwd_wait")
 		item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "role-fwd-wait"}
 		msgID := bus.KeyedMsgID(item, subject)
-		forward := startRoleForward(client, clock.Real())
+		forward := startRoleForward(client, clock.Real(), servesEachRole)
 
 		listenerLostWhileCut(t, hold, client, "startRoleForward's PendingForward.Wait", subject, true, func() error {
 			wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})

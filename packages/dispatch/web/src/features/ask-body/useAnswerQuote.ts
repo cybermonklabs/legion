@@ -1,8 +1,7 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type RefObject, useMemo } from "react";
-
+import { placeInView } from "../../lib/readers-place";
 import type { MentionFieldHandle } from "../conversation/MentionField";
-import { placeInView } from "../doc/readers-place";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import {
   useFieldTextarea,

@@ -21,7 +21,9 @@ import {
 import { heldPress } from "../../components/held-press";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
-import { plainWrite, pressStillReaders, writesOf } from "./write-store";
+import { writesOf } from "./useWrites";
+import { plainWrite } from "./write-kind";
+import { pressStillReaders } from "./write-store";
 
 function drawn(ui: ReactNode) {
   const client = signedInClient();
@@ -371,7 +373,7 @@ function KeptRetry(): ReactNode {
     <main>
       <button type="button">Back</button>
       {save.kept !== undefined || save.keptPending ? (
-        <button {...heldPress(save.keptPending, () => save.kept?.retry())} type="button">
+        <button {...heldPress(save.keptPending, () => save.kept?.retry?.())} type="button">
           Retry
         </button>
       ) : null}

@@ -55,18 +55,18 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	}
 	defer end()
 	public := e.public(ctx)
-	m, err := e.message(by, role, public, ask)
+	m, err := newMessage(by, role, public, ask, e.now())
 	if err != nil {
 		return SendAnswer{}, err
 	}
-	if by.Kind == rolelease.CallerSession && e.charge != nil {
+	if by.Kind == rolelease.CallerSession && e.charge != nil && by.Reaches(role.Project) {
 		if wait := e.charge(by.Session); wait > 0 {
 			return SendAnswer{SendAnswer: rolelease.SendAnswer{
 				Result: rolelease.SendUnavailable, Reason: SendRateLimited, RetryAfterMs: uint64(max(wait.Milliseconds(), 1)),
 			}}, nil
 		}
 	}
-	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, KnowsStored: ask.KnowsStored, Public: public}
+	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, Delivery: m.asks, KnowsStored: ask.KnowsStored, Public: public}
 	if in.Mailbox, err = e.mail.Identity(ctx); err != nil {
 		return SendAnswer{}, err
 	}
@@ -89,6 +89,9 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 			answer.EventID = m.eventID
 		}
 		if decision.Record == nil {
+			if ended(recorded, in.Mailbox) && answer.Result != rolelease.SendRefused && answer.Result != rolelease.SendUnavailable {
+				e.finish(ctx, role, m)
+			}
 			return answer, nil
 		}
 		landed, err := e.writeOutcome(ctx, m.id, *decision.Record, revision)
@@ -135,6 +138,16 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 	}
 	in.Found = err == nil
 	return rolelease.Send(*in), err
+}
+
+func ended(recorded *rolelease.Outcome, mailbox string) bool {
+	return recorded != nil && recorded.Mailbox == mailbox && recorded.Ended != ""
+}
+
+func (e *Engine) finish(ctx context.Context, role rolelease.Role, m message) {
+	if err := e.mail.Finish(ctx, rolemailbox.Name(role.Mailbox()), e.ender(role), rolemailbox.ID(m.id)); err != nil {
+		e.logger.WarnContext(ctx, "the end of a message waits for a later call", "role", role.Key(), "copy", m.id, "error", err)
+	}
 }
 
 func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {

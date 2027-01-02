@@ -22,7 +22,7 @@ test("FO27.3: a recovery that needs a fresh token keeps its base and its topics 
   expect(request).toMatchObject({
     request: { start: true, whole: true, base: { log_id: "l1", list_seq: 5n }, add: ["T", "U"] },
   });
-  rig.advance(rig.now + 5_000);
+  rig.advance(rig.now + 10_000);
   expect(rig.calls("list")).toHaveLength(lists + 2);
   expect(rig.last("list").request).toEqual(request);
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);

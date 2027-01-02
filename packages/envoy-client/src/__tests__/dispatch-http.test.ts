@@ -1,21 +1,27 @@
 import { describe, expect, onTestFinished, setSystemTime, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   CHECK_STATES_UNSETTLED,
   DISPATCH_ASKS_HEADER,
+  type DispatchApiMethod,
+  type GraphEdge,
+  type GraphNode,
   type IssueSummary,
   type ItemBlocks,
   type Sleep,
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
+  WRITE_CONFLICT,
 } from "@legion/contracts";
+import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
-import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
+import { hang, type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential, type RequestCredential } from "../bearer";
@@ -31,6 +37,7 @@ import {
   DispatchNoRouteError,
   DispatchServiceError,
   DispatchUnreachableError,
+  DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
   type SearchOptions,
@@ -42,6 +49,20 @@ interface RecordedRequest {
   readonly url: string;
   readonly init: RequestInit;
 }
+
+const { base: noRouteAnswers } = JSON.parse(
+  readFileSync(
+    new URL("../../../contracts/fixtures/no_route_answers.json", import.meta.url),
+    "utf8"
+  )
+) as {
+  readonly base: readonly {
+    readonly method: "GET" | DispatchApiMethod;
+    readonly path: string;
+    readonly status: number;
+    readonly body: unknown;
+  }[];
+};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -601,11 +622,15 @@ describe("DispatchClient", () => {
       read(),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-          artifact_id: "artifact-1",
-          question: "The runbook is ready for readers. How should we publish it?",
-          urgency: "med",
-        })
+        routeAnswer(
+          "POST /api/v2/artifacts/{id}/asks",
+          {
+            artifact_id: "artifact-1",
+            question: "The runbook is ready for readers. How should we publish it?",
+            urgency: "med",
+          },
+          201
+        )
       ),
       read(),
       jsonResponse(
@@ -617,7 +642,10 @@ describe("DispatchClient", () => {
       jsonResponse(
         routeAnswer("POST /api/v2/artifacts/{id}/comments", { artifact_id: "artifact-1" })
       ),
-      ...Array.from({ length: 5 }, read),
+      read(),
+      ...Array.from({ length: 3 }, () =>
+        jsonResponse({ node: { kind: "issue" }, items: [], total: 0 })
+      ),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -641,12 +669,10 @@ describe("DispatchClient", () => {
       actor,
     });
     await client.getArtifactEvents("artifact-1");
-    await client.getIssueReferences("CORE-1");
     await client.getReferences({ to: "dispatch://CORE-1/ask/ask-1" });
     await client.getReferences({
       from: "dispatch://CORE/artifact/runbook-md",
       kind: ["mentions", "attached_to"],
-      since: 918,
     });
     await client.getReferences({ to: "dispatch://CORE-1", kind: [] });
 
@@ -662,10 +688,9 @@ describe("DispatchClient", () => {
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
-      "/api/v1/issues/CORE-1/references?versions=latest",
-      "/api/v1/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1",
-      "/api/v1/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&since=918",
-      "/api/v1/references?to=dispatch%3A%2F%2FCORE-1",
+      "/api/v2/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&limit=200",
+      "/api/v2/references?to=dispatch%3A%2F%2FCORE-1&limit=200",
     ]);
     expect(requestBody(requests[1] as RecordedRequest)).toEqual({
       name: "runbook.md",
@@ -681,7 +706,9 @@ describe("DispatchClient", () => {
 
   test("getReferences writes dependency_kind only when the query names a dependency kind", async () => {
     const { fetchImpl, requests } = fakeFetch(
-      Array.from({ length: 3 }, () => jsonResponse({ node: { kind: "component" }, edges: [] }))
+      Array.from({ length: 3 }, () =>
+        jsonResponse({ node: { kind: "component" }, items: [], total: 0 })
+      )
     );
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -700,10 +727,121 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime",
-      "/api/v1/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build",
-      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on",
+      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime&limit=200",
+      "/api/v2/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build&limit=200",
+      "/api/v2/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&limit=200",
     ]);
+  });
+
+  describe("getReferences reads a list of links to its end", () => {
+    const nodeOf = (kind: GraphNode["kind"], ref: string): GraphNode => ({
+      kind,
+      id: ref,
+      ref,
+      made_by: [],
+      made_at: "2026-09-01T00:00:00Z",
+      changed_by: [],
+      changed_at: "2026-09-01T00:00:00Z",
+      parent: null,
+      parent_version: null,
+    });
+    const issue = nodeOf("issue", "dispatch://DSP-1");
+    const linked = (index: number, direction: GraphEdge["direction"] = "in"): GraphEdge => ({
+      kind: "mentions",
+      direction,
+      node: nodeOf("issue", `dispatch://DSP-${index + 2}`),
+      excerpt: { text: `Issue ${index}` },
+      created_at: new Date(Date.UTC(2026, 8, 1, 0, 0, 1000 - index)).toISOString(),
+      source_seq: index,
+    });
+    const reader = (answer: (query: URLSearchParams) => object) => {
+      const asked: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        asked.push(target.pathname + target.search);
+        return jsonResponse(answer(target.searchParams));
+      };
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl as typeof fetch
+      );
+      return { asked, client };
+    };
+    const first = "/api/v2/references?to=dispatch%3A%2F%2FDSP-1&limit=200";
+
+    test("page by page, where the server lists links", async () => {
+      const edges = Array.from({ length: 401 }, (_, index) => linked(index));
+      const { asked, client } = reader((query) => {
+        const offset = Number(query.get("offset"));
+        return { node: issue, items: edges.slice(offset, offset + 200), total: edges.length };
+      });
+
+      expect(await client.getReferences({ to: "dispatch://DSP-1" })).toEqual({
+        node: issue,
+        edges,
+      });
+      expect(asked).toEqual([first, `${first}&offset=199`, `${first}&offset=398`]);
+    });
+
+    test("again from its start when it changed between two pages, and refuses a list that keeps changing", async () => {
+      const edges = Array.from({ length: 201 }, (_, index) => linked(index));
+      let moves = 0;
+      const issueAfter = (count: number) => ({ ...issue, parent_version: count });
+      const listed = (movesAtMost: number) =>
+        reader((query) => {
+          const offset = Number(query.get("offset"));
+          if (offset > 0 && moves < movesAtMost) {
+            moves += 1;
+            edges.unshift(linked(1000 + moves));
+          }
+          return {
+            node: issueAfter(moves),
+            items: edges.slice(offset, offset + 200),
+            total: edges.length,
+          };
+        }).client.getReferences({ to: "dispatch://DSP-1" });
+
+      expect(await listed(1)).toEqual({ node: issueAfter(1), edges });
+      expect(edges).toHaveLength(202);
+      moves = 0;
+      await expect(listed(Number.POSITIVE_INFINITY)).rejects.toThrow(
+        "The list /api/v2/references changed during each of 3 readings"
+      );
+    });
+
+    test.each([
+      ["to", "in"],
+      ["from", "out"],
+    ] as const)(
+      "by its next address, newest link first, where the server lists the things that hold the links (%s)",
+      async (key, direction) => {
+        const block = nodeOf("block", "dispatch://DSP-1/spec#b-2");
+        const [twice, once] = [linked(1, direction), linked(2, direction)];
+        const older = { ...linked(3, direction), node: twice.node };
+        const linkOf = ({ direction: _, node: __, ...link }: GraphEdge) => link;
+        const head = { to: null, from: null, [key]: issue, total: null };
+        const next = `/api/v2/references?${key}=dispatch%3A%2F%2FDSP-1&limit=200&page=second`;
+        const { asked, client } = reader((query) =>
+          query.has("page")
+            ? { ...head, items: [{ node: once.node, links: [linkOf(once)] }], next: null }
+            : {
+                ...head,
+                items: [
+                  { node: twice.node, links: [linkOf(twice), { ...linkOf(older), at: block }] },
+                ],
+                next,
+              }
+        );
+        const ref = "dispatch://DSP-1";
+
+        expect(await client.getReferences(key === "to" ? { to: ref } : { from: ref })).toEqual({
+          node: issue,
+          edges: [twice, once, { ...older, block }],
+        });
+        expect(asked).toEqual([next.replace("&page=second", ""), next]);
+      }
+    );
   });
   // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
@@ -800,15 +938,19 @@ describe("DispatchClient", () => {
   test("maps dispatch operations to authenticated JSON and multipart API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(routeAnswer("POST /api/v1/issues", { key: "DSP-1", title: "Issue" }, 200)),
+      jsonResponse(routeAnswer("POST /api/v2/issues", { key: "DSP-1", title: "Issue" }, 200)),
       read(),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v2/issues/{key}/asks", {
-          issue_key: "DSP-1",
-          question: "Choose",
-          urgency: "med",
-        })
+        routeAnswer(
+          "POST /api/v2/issues/{key}/asks",
+          {
+            issue_key: "DSP-1",
+            question: "Choose",
+            urgency: "med",
+          },
+          201
+        )
       ),
       jsonResponse(
         routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Review" })
@@ -817,7 +959,7 @@ describe("DispatchClient", () => {
         routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
+        routeAnswer("POST /api/v2/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
       ),
       jsonResponse(
         routeAnswer("POST /api/v2/issues/{key}/artifacts", {
@@ -827,7 +969,7 @@ describe("DispatchClient", () => {
       read(),
       read(),
       read(),
-      jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 0 })),
+      jsonResponse(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 0 })),
       read(),
       read(),
       jsonResponse({ last_seq: 4 }),
@@ -840,7 +982,7 @@ describe("DispatchClient", () => {
     );
 
     await client.issue({ project: "DSP", title: "Issue", spec: "# Spec", actor });
-    await client.getIssue("DSP-1");
+    await client.getIssue("DSP-1", []);
     await client.getIssueEvents("DSP-1", 4, 10);
     await client.ask("DSP-1", { question: "Choose", actor });
     await client.comment("DSP-1", { body: "Review", actor });
@@ -863,26 +1005,26 @@ describe("DispatchClient", () => {
     await client.docEdit("artifact-1", { ops: [], actor });
     await client.getAsk("ask-1");
     await client.getComments("DSP-1");
-    await client.read("DSP-1");
+    await client.read("DSP-1", []);
 
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/issues",
-      "/api/v1/issues/DSP-1?referenced_by_count=none",
+      "/api/v2/issues",
+      "/api/v2/issues/DSP-1?exclude=artifacts",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
       "/api/v2/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1/messages",
+      "/api/v2/issues/DSP-1/messages",
       "/api/v2/issues/DSP-1/artifacts",
       "/api/v1/artifacts/artifact-1",
       "/api/v1/artifacts/artifact-1/text",
       "/api/v1/artifacts/artifact-1/versions/2",
-      "/api/v1/artifacts/artifact-1/edits",
+      "/api/v2/artifacts/artifact-1/edits",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1?referenced_by_count=none",
+      "/api/v2/issues/DSP-1?exclude=artifacts",
       "/api/v1/issues/DSP-1/events?after=0&limit=10",
     ]);
     expect(requests.map((request) => request.init.method)).toEqual([
@@ -906,8 +1048,8 @@ describe("DispatchClient", () => {
 
     for (const request of requests) {
       const headers = request.init.headers as Record<string, string>;
-      expect(headers.Authorization).toBe("Bearer secret");
-      expect(headers.Accept).toBe("application/json");
+      expect(headers["Authorization"]).toBe("Bearer secret");
+      expect(headers["Accept"]).toBe("application/json");
       if (request.init.method === "GET") expect(headers["Idempotency-Key"]).toBeUndefined();
       else expect(headers["Idempotency-Key"]).toBeString();
     }
@@ -1126,7 +1268,7 @@ describe("DispatchClient", () => {
       fetch: () =>
         new Response(null, {
           status: 302,
-          headers: { Location: `http://127.0.0.1:${other.port}/api/v1/issues/DSP-1` },
+          headers: { Location: `http://127.0.0.1:${other.port}/api/v2/issues/DSP-1` },
         }),
     });
     const credential: RequestCredential = {
@@ -1135,7 +1277,7 @@ describe("DispatchClient", () => {
     };
     try {
       const client = new DispatchClient(`http://127.0.0.1:${dispatch.port}`, credential, fetch);
-      const refusal = await client.getIssue("DSP-1").then(
+      const refusal = await client.getIssue("DSP-1", []).then(
         () => undefined,
         (error: unknown) => error
       );
@@ -1150,7 +1292,7 @@ describe("DispatchClient", () => {
 
   test("a refused redirect names the origin it points at, and nothing else of its target", async () => {
     const hidden = crypto.randomUUID();
-    const withUser = new URL("https://dispatch.example.com/api/v1/issues/DSP-1");
+    const withUser = new URL("https://dispatch.example.com/api/v2/issues/DSP-1");
     withUser.username = "user";
     withUser.password = hidden;
     for (const [location, origin] of [
@@ -1172,7 +1314,7 @@ describe("DispatchClient", () => {
         }
       );
       for (const call of [
-        () => client.getIssue("DSP-1"),
+        () => client.getIssue("DSP-1", []),
         () => client.comment("DSP-1", { body: "Review", actor }),
       ]) {
         const refusal = await call().then(
@@ -1477,12 +1619,11 @@ describe("DispatchClient", () => {
     ]);
     const client = new DispatchClient("http://dispatch.test", bearerCredential(token), fetchImpl);
     const refusal = (from: DispatchClient) =>
-      from.getIssue("DSP-1").then(
+      from.getIssue("DSP-1", []).then(
         () => "",
         (error: Error) => error.message
       );
-    const request =
-      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered ";
+    const request = "GET http://dispatch.test/api/v2/issues/DSP-1?exclude=artifacts answered ";
     const gateway = ", which looks like a proxy or gateway page rather than Dispatch's own answer";
 
     const unauthorized = await refusal(client);
@@ -1541,7 +1682,7 @@ describe("DispatchClient", () => {
       retryNoRoute: false,
     });
 
-    const message = await client.getIssue("DSP-1").then(
+    const message = await client.getIssue("DSP-1", []).then(
       () => "",
       (error: Error) => error.message
     );
@@ -1602,7 +1743,7 @@ describe("DispatchClient", () => {
       );
 
     const messages = [
-      await refusal(client.getIssue("DSP-1")),
+      await refusal(client.getIssue("DSP-1", [])),
       await refusal(client.listIssuePage({}, { limit: 2, offset: 0 })),
       await refusal(client.listAllIssues({})),
       await refusal(client.message("DSP-1", { body: "Shipped.", actor })),
@@ -1611,10 +1752,10 @@ describe("DispatchClient", () => {
     ];
 
     expect(requests.map((request) => request.url)).toEqual([
-      `${configured}/api/v1/issues/DSP-1?referenced_by_count=none`,
+      `${configured}/api/v2/issues/DSP-1?exclude=artifacts`,
       `${configured}/api/v1/issues?limit=2&offset=0`,
       `${configured}/api/v1/issues`,
-      `${configured}/api/v1/issues/DSP-1/messages`,
+      `${configured}/api/v2/issues/DSP-1/messages`,
       `${configured}/api/v2/artifacts/a-1/reviews`,
     ]);
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
@@ -1666,13 +1807,13 @@ describe("DispatchClient", () => {
         bearerCredential("secret"),
         fetchImpl
       );
-      const message = await client.getIssue("DSP-1").then(
+      const message = await client.getIssue("DSP-1", []).then(
         () => "",
         (error: Error) => error.message
       );
 
       expect(message).toStartWith(
-        "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered 502 with "
+        "GET http://dispatch.test/api/v2/issues/DSP-1?exclude=artifacts answered 502 with "
       );
     }
   }, 5_000);
@@ -1691,7 +1832,7 @@ describe("DispatchClient", () => {
     );
     const client = new DispatchClient("http://dispatch.test", bearerCredential(bearer), fetchImpl);
     const refusal = () =>
-      client.getIssue("DSP-1").then(
+      client.getIssue("DSP-1", []).then(
         () => "",
         (error: Error) => error.message
       );
@@ -1747,7 +1888,7 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    const message = await client.getIssue("DSP-1").then(
+    const message = await client.getIssue("DSP-1", []).then(
       () => "",
       (error: Error) => error.message
     );
@@ -1772,7 +1913,7 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    const message = await client.getIssue("DSP-1").then(
+    const message = await client.getIssue("DSP-1", []).then(
       () => "",
       (error: Error) => error.message
     );
@@ -1784,7 +1925,7 @@ describe("DispatchClient", () => {
   test("classifies a server refusal by its code, falling back to its HTTP status when absent", async () => {
     const { fetchImpl } = fakeFetch([
       jsonResponse({ code: "ISSUE_CLOSED", error: "issue is closed" }, 409),
-      jsonResponse({ error: "no route for GET /api/v1/issues/DSP-1" }, 404),
+      jsonResponse({ error: "no route for GET /api/v2/issues/DSP-1" }, 404),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -1792,10 +1933,10 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    await expect(client.getIssue("DSP-1")).rejects.toEqual(
+    await expect(client.getIssue("DSP-1", [])).rejects.toEqual(
       expect.objectContaining({ code: "ISSUE_CLOSED", status: 409 })
     );
-    await expect(client.getIssue("DSP-1")).rejects.toEqual(
+    await expect(client.getIssue("DSP-1", [])).rejects.toEqual(
       expect.objectContaining({
         code: "HTTP_404",
         status: 404,
@@ -1805,7 +1946,7 @@ describe("DispatchClient", () => {
 
   test("resolves an external issue reference once before native-key routes", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      jsonResponse({ key: "DSP-42" }),
+      jsonResponse({ items: [{ key: "DSP-42" }], total: 1, limit: 50, offset: 0 }),
       jsonResponse({ key: "DSP-42", last_seq: 3 }),
       jsonResponse([]),
     ]);
@@ -1815,13 +1956,13 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    await client.read("owner/repo#42");
+    await client.read("owner/repo#42", []);
 
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/issues/resolve?ref=owner%2Frepo%2342",
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v2/issues?ref=owner%2Frepo%2342",
+      "/api/v2/issues/DSP-42?exclude=artifacts",
       "/api/v1/issues/DSP-42/events?after=0&limit=10",
     ]);
   });
@@ -1837,13 +1978,14 @@ describe("DispatchClient", () => {
     await expect(
       new DispatchClient("http://dispatch.test", bearerCredential("secret"), stuck.fetchImpl).read(
         "DSP-1",
+        [],
         {
           events: "all",
         }
       )
     ).rejects.toThrow();
     expect(stuck.requests.map((request) => new URL(request.url).search)).toEqual([
-      "?referenced_by_count=none",
+      "?exclude=artifacts",
       "?after=0&limit=200",
       "?after=200&limit=200",
     ]);
@@ -1853,12 +1995,12 @@ describe("DispatchClient", () => {
       "http://dispatch.test",
       bearerCredential("secret"),
       last.fetchImpl
-    ).read("DSP-1");
+    ).read("DSP-1", []);
     expect(read.events.map((event) => event.seq)).toEqual(
       Array.from({ length: 10 }, (_, index) => index + 1)
     );
     expect(last.requests.map((request) => new URL(request.url).search)).toEqual([
-      "?referenced_by_count=none",
+      "?exclude=artifacts",
       "?after=40&limit=10",
     ]);
   });
@@ -1904,7 +2046,7 @@ describe("DispatchClient", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("maps a comment's and a message's blocks reads to the API", async () => {
+  test("maps a comment's blocks read to the API", async () => {
     const blocks: ItemBlocks = {
       item: {
         kind: "comment",
@@ -1922,11 +2064,7 @@ describe("DispatchClient", () => {
       indexed: true,
       blocks: [{ id: "b1", type: "paragraph", text: "Alpha.", from: 0, to: 6, embedding: "none" }],
     };
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(blocks),
-      jsonResponse({ ...blocks, item: { kind: "message", id: "message-1" } }),
-      jsonResponse({ ...blocks, item: { kind: "message", id: "message-2" } }),
-    ]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(blocks)]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -1934,15 +2072,9 @@ describe("DispatchClient", () => {
     );
 
     expect(await client.commentBlocks("comment-1")).toEqual(blocks);
-    await client.messageBlocks("message-1");
-    await client.messageBlocks("message-2", "s1");
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual([
-      "/api/v1/comments/comment-1/blocks",
-      "/api/v1/messages/message-1/blocks",
-      "/api/v1/messages/message-2/blocks?session=s1",
-    ]);
+    ).toEqual(["/api/v1/comments/comment-1/blocks"]);
   });
 });
 
@@ -2313,6 +2445,21 @@ test("a follower who leaves between two pages is not listed", async () => {
   expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(before.slice(1));
 });
 
+test("a second page of followers that is an error fails the whole list", async () => {
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input)).searchParams.get("offset"));
+    return offset === 0
+      ? jsonResponse({ items: listedRows(200), total: 201, limit: 200, offset })
+      : jsonResponse({ code: "ENVOY_UNAVAILABLE", error: "no listener" }, 503);
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  await expect(client.listIssueSubscribers("DSP-1")).rejects.toMatchObject({
+    code: "ENVOY_UNAVAILABLE",
+    status: 503,
+  });
+});
+
 test.each([
   ["leaves", (rows: ListedRow[]) => rows.slice(1)],
   [
@@ -2415,16 +2562,14 @@ describe("DispatchClient waits out Retry-After", () => {
   ] as const)("a %s answered 429 %s is sent again after its Retry-After", async (method, code) => {
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, code, "2"),
-      method === "PUT"
-        ? jsonResponse(routeAnswer("PUT /api/v2/asks/{id}/followers/{session_id}", {}))
-        : new Response(null, { status: 204 }),
+      new Response(null, { status: 204 }),
     ]);
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
 
     await (method === "PUT"
-      ? client.followAsk("ask-1", "session-1", actor)
-      : client.unfollowAsk("ask-1", "session-1", actor));
+      ? client.followCommentThread("comment-1", "session-1", actor)
+      : client.unfollowCommentThread("comment-1", "session-1", actor));
 
     expect(requests.map((request) => request.init.method)).toEqual([method, method]);
     expect(keysOf(requests)).toEqual([undefined, undefined]);
@@ -2443,8 +2588,8 @@ describe("DispatchClient waits out Retry-After", () => {
 
     const error = await unsettled(
       method === "PUT"
-        ? client.followAsk("ask-1", "session-1", actor)
-        : client.unfollowAsk("ask-1", "session-1", actor)
+        ? client.followCommentThread("comment-1", "session-1", actor)
+        : client.unfollowCommentThread("comment-1", "session-1", actor)
     );
     expect(error.attempts).toBe(1);
     expect(error.key).toBeUndefined();
@@ -2628,7 +2773,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
       const client = retryClient(fetchImpl, writeRetry);
 
-      await expect(client.getIssue("DSP-1")).rejects.toMatchObject({ status: answer.status });
+      await expect(client.getIssue("DSP-1", [])).rejects.toMatchObject({ status: answer.status });
       expect(requests).toHaveLength(1);
       expect(state.waits).toEqual([]);
     }
@@ -2639,7 +2784,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const lateClock = fakeClock();
     const lateClient = retryClient(late.fetchImpl, lateClock.writeRetry, 1_000);
 
-    await expect(lateClient.getIssue("DSP-1")).rejects.toMatchObject({
+    await expect(lateClient.getIssue("DSP-1", [])).rejects.toMatchObject({
       code: "DATABASE_BUSY",
       status: 503,
     });
@@ -2653,7 +2798,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry, 10_000);
 
-    await expect(client.getIssue("DSP-1")).rejects.toMatchObject({
+    await expect(client.getIssue("DSP-1", [])).rejects.toMatchObject({
       code: "OVERLOADED",
       status: 429,
     });
@@ -2666,7 +2811,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry, 2_000);
 
-    const error = await client.getIssue("DSP-1").catch((caught: unknown) => caught);
+    const error = await client.getIssue("DSP-1", []).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(DispatchServiceError);
     expect(error).toMatchObject({
@@ -2686,7 +2831,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry, 1_000);
 
-    const error = await client.getIssue("DSP-1").catch((caught: unknown) => caught);
+    const error = await client.getIssue("DSP-1", []).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(DispatchServiceError);
     expect(error).toMatchObject({
@@ -2720,7 +2865,7 @@ describe("DispatchClient waits out Retry-After", () => {
           },
         }
       );
-      const call = client.getIssue("DSP-1").catch((caught: unknown) => caught);
+      const call = client.getIssue("DSP-1", []).catch((caught: unknown) => caught);
       await settled("the dispatch retry pause to start", waiting.promise);
       controller.abort(reason);
       return { error: await call, requests, pauses };
@@ -2772,7 +2917,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
 
-    await expect(client.getIssue("DSP-1")).rejects.toMatchObject({
+    await expect(client.getIssue("DSP-1", [])).rejects.toMatchObject({
       name: "DispatchServiceError",
       code: "OVERLOADED",
       status: 429,
@@ -2847,13 +2992,16 @@ describe("DispatchClient waits out Retry-After", () => {
     [503, "REQUEST_TIMEOUT"],
   ] as const)("a GET answered %d %s gets its answer on the second send", async (status, code) => {
     const issue = { key: "DSP-1", title: "Issue" };
-    for (const read of [
-      (client: DispatchClient) => client.getIssue("DSP-1"),
-      async (client: DispatchClient) => {
-        const answer = await client.readRoute("/api/v1/issues/DSP-1");
-        return "payload" in answer ? answer.payload : answer;
-      },
-    ]) {
+    for (const [path, read] of [
+      ["/api/v2/issues/DSP-1", (client: DispatchClient) => client.getIssue("DSP-1", [])],
+      [
+        "/api/v1/issues/DSP-1",
+        async (client: DispatchClient) => {
+          const answer = await client.readRoute("/api/v1/issues/DSP-1");
+          return "payload" in answer ? answer.payload : answer;
+        },
+      ],
+    ] as const) {
       const { fetchImpl, requests } = fakeFetch([refusal(status, code, "2"), jsonResponse(issue)]);
       const { state, writeRetry } = fakeClock();
 
@@ -2862,8 +3010,8 @@ describe("DispatchClient waits out Retry-After", () => {
       expect(
         requests.map((request) => [request.init.method, new URL(request.url).pathname])
       ).toEqual([
-        ["GET", "/api/v1/issues/DSP-1"],
-        ["GET", "/api/v1/issues/DSP-1"],
+        ["GET", path],
+        ["GET", path],
       ]);
       expect(state.waits).toHaveLength(1);
       expect(state.waits[0]).toBeGreaterThanOrEqual(2_000);
@@ -2950,7 +3098,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
 
     const error = await retryClient(fetchImpl, writeRetry)
-      .deleteArtifact("doc-1", actor)
+      .deleteComment("comment-1", actor)
       .then(
         () => undefined,
         (caught: unknown) => caught
@@ -2973,6 +3121,11 @@ describe("DispatchClient waits out Retry-After", () => {
       code: TRANSACTION_OUTCOME_UNKNOWN,
       says: ["outcome is unknown", "is safe"],
       saysNot: ["may or may not have taken effect"],
+    },
+    {
+      code: WRITE_CONFLICT,
+      says: ["another write stopped that attempt before it finished", "is safe"],
+      saysNot: ["may or may not have taken effect", "stored"],
     },
     { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
   ])(
@@ -3005,6 +3158,11 @@ describe("DispatchClient waits out Retry-After", () => {
       says: ["outcome is unknown", "sending it again is safe"],
       saysNot: ["may or may not have taken effect", "Idempotency-Key"],
     },
+    {
+      code: WRITE_CONFLICT,
+      says: ["another write stopped this one before it finished", "sending it again is safe"],
+      saysNot: ["may or may not have taken effect", "stored", "Idempotency-Key"],
+    },
     { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
   ])(
     "a DELETE answered 503 $code is sent once and ends unsettled",
@@ -3013,7 +3171,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
 
       const error = await unsettled(
-        retryClient(fetchImpl, writeRetry).deleteArtifact("doc-1", actor)
+        retryClient(fetchImpl, writeRetry).deleteComment("comment-1", actor)
       );
 
       expect(error.attempts).toBe(1);
@@ -3027,7 +3185,10 @@ describe("DispatchClient waits out Retry-After", () => {
   );
 
   test.each([
-    ["a PUT", (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor)],
+    [
+      "a PUT",
+      (client: DispatchClient) => client.followCommentThread("comment-1", "session-1", actor),
+    ],
     [
       "sendRoute's POST",
       (client: DispatchClient) =>
@@ -3069,9 +3230,9 @@ describe("DispatchClient waits out Retry-After", () => {
         ]);
         const { state, writeRetry } = fakeClock();
 
-        await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
-          issue
-        );
+        await expect(
+          retryClient(fetchImpl, writeRetry).getIssue("DSP-1", [])
+        ).resolves.toMatchObject(issue);
 
         expect(requests).toHaveLength(2);
         expect(state.waits).toHaveLength(1);
@@ -3097,7 +3258,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
 
       const error = await retryClient(fetchImpl, writeRetry)
-        .getIssue("DSP-1")
+        .getIssue("DSP-1", [])
         .catch((caught: unknown) => caught);
 
       expect(error).toBeInstanceOf(DispatchServiceError);
@@ -3123,7 +3284,7 @@ describe("DispatchClient waits out Retry-After", () => {
       ]);
       const { writeRetry } = fakeClock();
 
-      await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).rejects.toMatchObject({
+      await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1", [])).rejects.toMatchObject({
         code: "OVERLOADED",
         status: 429,
         retryAfterMs: 300,
@@ -3215,6 +3376,73 @@ describe("a request a Dispatch process answers with no route", () => {
     }
   );
 
+  const directPost = "00000000-0000-4000-8000-000000000000";
+  for (const [name, route, ask] of [
+    ["a read", undefined, async (client) => (await client.listProjects())[0]],
+    [
+      "a direct post",
+      "POST /api/v2/agents/s-fixture/comments",
+      (client) => client.agentComment("s-fixture", { body: "Is it?", delivery: "steer" }),
+    ],
+    [
+      "a take of a direct post",
+      `PUT /api/v2/comments/${directPost}/deliveries/1/state`,
+      (client) => client.acceptCommentDelivery(directPost, 1, { actor }),
+    ],
+    [
+      "an answer to a direct post",
+      `POST /api/v1/comments/${directPost}/direct-replies`,
+      (client) => client.directReply(directPost, { actor, attempt: 1, body: "It is." }),
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    string | undefined,
+    (client: DispatchClient) => Promise<unknown>,
+  ])[]) {
+    // If this test fails because it is brittle, delete it.
+    test(`${name} waits 1, 2 and 4 s and is sent again the same on each answer the older build recorded at a path it does not serve`, async () => {
+      expect(noRouteAnswers.length).toBeGreaterThan(0);
+      if (route !== undefined) {
+        expect(noRouteAnswers.map(({ method, path }) => `${method} ${path}`)).toContain(route);
+      }
+      const served = {
+        id: directPost,
+        comment_id: directPost,
+        reply_to: directPost,
+        body: "Served.",
+        delivery: "steer",
+        attempt: 1,
+        items: [{ key: "CORE", body: "Served." }],
+        total: 1,
+      };
+      for (const { method, path, status, body } of noRouteAnswers) {
+        const recorded = `the answer recorded at ${method} ${path}`;
+        const { fetchImpl, requests } = fakeFetch([
+          jsonResponse(body, status),
+          jsonResponse(body, status),
+          jsonResponse(body, status),
+          jsonResponse(served),
+        ]);
+        const wait = recordedSleep();
+        const client = new DispatchClient(
+          "http://dispatch.test",
+          bearerCredential("secret"),
+          fetchImpl,
+          { sleep: wait.sleep }
+        );
+
+        expect(await ask(client), recorded).toMatchObject({ body: served.body });
+        const sent = requests.map(({ init, url }) => [init.method, url, init.body]);
+        expect(sent, recorded).toEqual(Array(4).fill(sent[0]));
+        expect(wait.waits, recorded).toHaveLength(3);
+        for (const [index, base] of [1_000, 2_000, 4_000].entries()) {
+          expect(wait.waits[index], recorded).toBeGreaterThanOrEqual(base * 0.75);
+          expect(wait.waits[index], recorded).toBeLessThanOrEqual(base * 1.25);
+        }
+      }
+    });
+  }
+
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
       Array.from({ length: 4 }, () => noRoute("GET", "/api/v2/issues/DSP-1/handoffs"))
@@ -3293,8 +3521,8 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 });
 
-describe("an /api/v2 refusal typed application/problem+json", () => {
-  const route = "/api/v2/merge-bot/shadow";
+describe("a refusal typed application/problem+json", () => {
+  const route = "/api/internal/merge-bot/shadow";
   const problemOf = (
     members: { readonly code: string; readonly error: string },
     status: number,
@@ -3370,7 +3598,7 @@ describe("a broker token Dispatch says is not live", () => {
   }
 
   const presented = (requests: readonly RecordedRequest[]) =>
-    requests.map((request) => (request.init.headers as Record<string, string>).Authorization);
+    requests.map((request) => (request.init.headers as Record<string, string>)["Authorization"]);
 
   test("a read is sent once more with a fresh token", async () => {
     const listed = [{ key: "DSP-1", title: "DSP-1", status: "todo" }];
@@ -3538,7 +3766,7 @@ describe("a broker token Dispatch says is not live", () => {
     await expect(
       new DispatchClient("http://dispatch.test", traded.credential, sent.fetchImpl, {
         writeRetry,
-      }).getIssue("DSP-1")
+      }).getIssue("DSP-1", [])
     ).resolves.toMatchObject(issue);
     expect(traded.stales).toEqual([undefined]);
     expect(presented(sent.requests)).toEqual(["DPoP dead", "DPoP fresh", "DPoP fresh"]);
@@ -3549,7 +3777,7 @@ describe("a broker token Dispatch says is not live", () => {
     await expect(
       new DispatchClient("http://dispatch.test", dead.credential, refused.fetchImpl, {
         writeRetry,
-      }).getIssue("DSP-1")
+      }).getIssue("DSP-1", [])
     ).rejects.toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" });
     expect(dead.stales).toHaveLength(1);
     expect(presented(refused.requests)).toEqual(["DPoP dead", "DPoP dead", "DPoP also-dead"]);
@@ -3594,8 +3822,8 @@ describe("the User-Agent", () => {
       requests.map((request) => [new URL(request.url).pathname, userAgentOf(request)])
     ).toEqual([
       ["/api/v1/issues", "example-program/1.2.3"],
-      ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
-      ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
+      ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
+      ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
     ]);
     expect(
       requests.map((request) => new Headers(request.init.headers).get("authorization"))
@@ -3743,6 +3971,211 @@ describe("write recipients negotiation", () => {
     expect(requests.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
       ["PUT", "/api/v2/asks/ask-1/followers/session-1"],
     ]);
+  });
+});
+
+describe("milestone writes", () => {
+  const path = "/api/v2/issues/DSP-1";
+  const milestone = {
+    id: "first-eval",
+    name: "First evaluation",
+    order: Number.MAX_SAFE_INTEGER + 1,
+    tasks: [] as string[],
+    issues: [],
+    issue_details: [],
+    ask_details: [],
+    omitted_issues: 0,
+    waits_for: { milestones: [], issues: [], asks: [], omitted_issues: 0, omitted_asks: 0 },
+    expected_at: null,
+    expected_first_at: null,
+    expected_set_at: null,
+    expected_set_by: null,
+    missing_tasks: [],
+    done_at: null,
+    due_date: null,
+    due_date_by: null,
+    due_date_set_at: null,
+    updated_at: "2026-12-01T00:00:00Z",
+    updated_by: actor,
+  } satisfies MilestoneRead;
+
+  function listen(reply: (attempt: number, key: string) => Response | Promise<Response>) {
+    const requests: {
+      method: string;
+      path: string;
+      key: string;
+      prefer: string | null;
+      body: unknown;
+    }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const key = request.headers.get("Idempotency-Key") ?? "";
+        requests.push({
+          method: request.method,
+          path: new URL(request.url).pathname,
+          key,
+          prefer: request.headers.get("Prefer"),
+          body: await request.json(),
+        });
+        return reply(requests.length, key);
+      },
+    });
+    onTestFinished(() => server.stop(true));
+    return { requests, url: server.url.href };
+  }
+
+  const tasks = ["T2"];
+  const writtenMilestone = { ...milestone, created: false, tasks, dropped_tasks: ["T1"] };
+  const recipients = { known: true, items: [], event_ids: [] };
+  const acknowledged = (record: typeof milestone) => ({
+    key: "DSP-1",
+    status: "in_progress",
+    due_date: null,
+    milestones: [],
+    milestones_change: { [milestone.id]: record },
+    write_recipients: recipients,
+  });
+  test("PATCH takes the stored milestone from milestones_change", async () => {
+    const { requests, url } = listen((_attempt, key) =>
+      Response.json(acknowledged(writtenMilestone), { headers: { "Idempotency-Key": key } })
+    );
+    const client = new DispatchClient(url, bearerCredential("secret"));
+    expect(
+      await client.putMilestone("DSP-1", milestone.id, { actor, name: milestone.name })
+    ).toEqual({
+      ...writtenMilestone,
+      write_recipients: recipients,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      method: "PATCH",
+      path,
+      prefer: 'return=representation; include="dispatch-recipients"',
+      body: { actor, milestones: { [milestone.id]: { name: milestone.name } } },
+    });
+  });
+
+  test.each(["other key", "wrong id"])(
+    "PATCH refuses a stored change under the %s",
+    async (problem) => {
+      const answer = acknowledged(writtenMilestone);
+      const changes =
+        problem === "other key"
+          ? { other: writtenMilestone }
+          : { [milestone.id]: { ...writtenMilestone, id: "other" } };
+      const { url } = listen((_attempt, key) =>
+        Response.json(
+          { ...answer, milestones_change: changes },
+          { headers: { "Idempotency-Key": key } }
+        )
+      );
+      const client = new DispatchClient(url, bearerCredential("secret"));
+      await expect(
+        client.putMilestone("DSP-1", milestone.id, { actor, name: milestone.name })
+      ).rejects.toBeInstanceOf(DispatchWriteLandedError);
+    }
+  );
+
+  test("PATCH refuses a stored change for another issue", async () => {
+    const { url } = listen((_attempt, key) =>
+      Response.json(
+        { ...acknowledged(writtenMilestone), key: "DSP-2" },
+        { headers: { "Idempotency-Key": key } }
+      )
+    );
+    const client = new DispatchClient(url, bearerCredential("secret"));
+    await expect(
+      client.putMilestone("DSP-1", milestone.id, { actor, name: milestone.name })
+    ).rejects.toBeInstanceOf(DispatchWriteLandedError);
+  });
+
+  test("a milestone update refuses a successful response that echoes its bearer token", async () => {
+    const token = fixtureSecret("mile");
+    const { requests, url } = listen((_attempt, key) =>
+      Response.json(acknowledged({ ...writtenMilestone, name: token }), {
+        headers: { "Idempotency-Key": key },
+      })
+    );
+    const client = new DispatchClient(url, bearerCredential(token));
+
+    await expect(
+      client.putMilestone("DSP-1", milestone.id, { actor, name: milestone.name })
+    ).rejects.toBeInstanceOf(DispatchCredentialEchoError);
+    expect(requests).toHaveLength(1);
+  });
+
+  test("a milestone removal refuses an escaped proof echoed from an earlier request", async () => {
+    const token = fixtureSecret("mile");
+    const earlierProof = fixtureSecret("earlier");
+    const laterProof = fixtureSecret("later");
+    const credential: RequestCredential = {
+      scheme: "DPoP",
+      headers: () => ({
+        Authorization: `DPoP ${token}`,
+        DPoP: requests.length === 0 ? earlierProof : laterProof,
+      }),
+      secret: () => token,
+    };
+    const escaped = `\\u${earlierProof.charCodeAt(0).toString(16).padStart(4, "0")}${earlierProof.slice(1)}`;
+    const { requests, url } = listen((attempt, key) =>
+      attempt === 1
+        ? keyInFlight()
+        : new Response(
+            JSON.stringify(acknowledged({ ...milestone, name: earlierProof })).replace(
+              earlierProof,
+              escaped
+            ),
+            { headers: { "Content-Type": "application/json", "Idempotency-Key": key } }
+          )
+    );
+    const client = new DispatchClient(url, credential, fetch, {
+      writeRetry: fakeClock().writeRetry,
+    });
+
+    await expect(client.removeMilestone("DSP-1", milestone.id, { actor })).rejects.toBeInstanceOf(
+      DispatchCredentialEchoError
+    );
+    expect(requests).toHaveLength(2);
+  });
+
+  test("removal is sent again under the same key after the first HTTP attempt times out", async () => {
+    const first = Promise.withResolvers<void>();
+    const stalled = Promise.withResolvers<Response>();
+    const { requests, url } = listen((attempt, key) => {
+      if (attempt === 1) {
+        first.resolve();
+        return stalled.promise;
+      }
+      return Response.json(acknowledged(milestone), { headers: { "Idempotency-Key": key } });
+    });
+    onTestFinished(() => stalled.resolve(new Response(null, { status: 503 })));
+    let cut: (() => void) | undefined;
+    const client = new DispatchClient(url, bearerCredential("secret"), fetch, {
+      writeRetry: {
+        ...DISPATCH_WRITE_RETRY,
+        pause: async () => {},
+        armSilence: (_ms, fire) => {
+          cut = fire;
+          return () => {
+            cut = undefined;
+          };
+        },
+      },
+    });
+    const written = settled(
+      "the removal",
+      client.removeMilestone("DSP-1", milestone.id, { actor }).catch((error: unknown) => error)
+    );
+    await settled("the first removal request", first.promise);
+    expect(cut).toBeDefined();
+    cut?.();
+
+    expect(await written).toEqual({ ...milestone, write_recipients: recipients });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.key).toBeTruthy();
+    expect(requests[1]).toEqual(requests[0]);
   });
 });
 
@@ -4042,13 +4475,14 @@ describe("a read that gets no answer is asked once more", () => {
     expect(dispatch.asks).toHaveLength(2);
   });
 
-  test("but never where the POST reserves a session's move", async () => {
+  test.each([
+    ["POST", "/api/v2/session-moves"],
+    ["PUT", "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2"],
+  ] as const)("but never where %s %s reserves a session's move", async (method, path) => {
     const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
     onTestFinished(deadlines.restore);
     const dispatch = await heldDispatch();
-    const move = dispatch.client
-      .sendRoute("POST", "/api/v2/session-moves", "{}")
-      .catch((error: unknown) => error);
+    const move = dispatch.client.sendRoute(method, path, "{}").catch((error: unknown) => error);
     await dispatch.asked(1);
     expect(dispatch.armed()).toEqual([]);
     deadlines.end();
@@ -4267,8 +4701,8 @@ describe("a write that Dispatch made just before its kept connection broke", () 
   test.each([
     ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
     [
-      "PUT /api/v2/asks/ask-1/followers/session-1",
-      (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor),
+      "PUT /api/v1/comments/c-2/followers/session-1",
+      (client: DispatchClient) => client.followCommentThread("c-2", "session-1", actor),
     ],
   ] as const)(
     "goes out once without a key, and its outcome is unknown: %s",

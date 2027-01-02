@@ -84,10 +84,3 @@ export const LINED_SQUARE = icon(
     <path d="M1.8 4.6h8.4M1.8 7.4h8.4" strokeWidth="0.8" />
   </>
 );
-
-export const SQUARE_IN_SQUARE = icon(
-  <>
-    <rect height="8.4" width="8.4" x="1.8" y="1.8" />
-    <rect fill="currentColor" height="3.6" stroke="none" width="3.6" x="4.2" y="4.2" />
-  </>
-);

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -48,9 +50,17 @@ func set(t *testing.T, variable *time.Duration, value time.Duration) {
 type Helper struct {
 	Switch paneuser.Switch
 	pids   string
+	sudos  string
 }
 
 const endEnv = "LEGION_PANEUSERTEST_END"
+
+const (
+	sudoEnv     = "LEGION_PANEUSERTEST_SUDO"
+	sudoUserEnv = "LEGION_PANEUSERTEST_SUDO_USER"
+	sudoPIDs    = "sudo"
+	childPIDs   = "child"
+)
 
 const (
 	graceEnv = "LEGION_PANEUSERTEST_GRACE"
@@ -59,36 +69,74 @@ const (
 
 func StandIn(t *testing.T, account paneuser.Account, body string) *Helper {
 	t.Helper()
-	return standIn(t, account, realEnd(t, procgroup.StopGraceNow(), procgroup.WaitDelayNow()), body, 0, 0)
+	return standIn(t, account, "", realEnd(t, procgroup.StopGraceNow(), procgroup.WaitDelayNow()), body, 0, 0)
 }
 
 func StandInStopping(t *testing.T, account paneuser.Account, body string) *Helper {
 	t.Helper()
-	return standIn(t, account, realEnd(t, RowGrace, RowDelay), body, RowGrace, RowDelay)
+	return standIn(t, account, "", realEnd(t, RowGrace, RowDelay), body, RowGrace, RowDelay)
 }
 
 func StandInWithEnd(t *testing.T, account paneuser.Account, end, body string) *Helper {
 	t.Helper()
-	return standIn(t, account, end, body, 0, 0)
+	return standIn(t, account, "", end, body, 0, 0)
 }
 
-func realEnd(t *testing.T, grace, delay time.Duration) string {
+// StandInWithEndUnderSudo is StandInWithEnd with a stand-in sudo in front of each helper.
+// The switch starts the stand-in sudo as it starts the real one.
+// The stand-in sudo refuses any argument shape but the switch's own.
+// It writes its pid to SudoPIDs(op), starts the helper as its child, waits for it to exit,
+// and exits with the helper's status.
+// At the end of the test, each helper still in the session of its stand-in sudo is killed.
+func StandInWithEndUnderSudo(t *testing.T, account paneuser.Account, end, body string) *Helper {
+	t.Helper()
+	sudos := t.TempDir()
+	for _, kind := range []string{sudoPIDs, childPIDs} {
+		if err := os.Mkdir(filepath.Join(sudos, kind), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sudo := filepath.Join(t.TempDir(), "sudo")
+	script := "#!/bin/sh\n" +
+		"export " + sudoEnv + "=" + shellprefix.Literal(sudos) + " " + sudoUserEnv + "=" + shellprefix.Literal(account.Name) + "\n" +
+		"exec " + shellprefix.Literal(testBinary(t)) + " \"$@\"\n"
+	if err := execfile.Write(sudo, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h := standIn(t, account, sudo, end, body, 0, 0)
+	h.sudos = sudos
+	t.Cleanup(func() { killChildrenOfSudo(sudos) })
+	return h
+}
+
+// SudoPIDs is the file where the stand-in sudo of op writes its own pid.
+// It is the pid of the process the switch started for op.
+func (h *Helper) SudoPIDs(op string) string {
+	return filepath.Join(h.sudos, sudoPIDs, op)
+}
+
+func testBinary(t *testing.T) string {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatalf("this test binary: %v", err)
 	}
-	return "export " + endEnv + "=1 " + graceEnv + "=" + grace.String() + " " + delayEnv + "=" + delay.String() + "\n" +
-		"exec " + shellprefix.Literal(self) + "\n"
+	return self
 }
 
-func standIn(t *testing.T, account paneuser.Account, end, body string, grace, delay time.Duration) *Helper {
+func realEnd(t *testing.T, grace, delay time.Duration) string {
+	t.Helper()
+	return "export " + endEnv + "=1 " + graceEnv + "=" + grace.String() + " " + delayEnv + "=" + delay.String() + "\n" +
+		"exec " + shellprefix.Literal(testBinary(t)) + "\n"
+}
+
+func standIn(t *testing.T, account paneuser.Account, sudo, end, body string, grace, delay time.Duration) *Helper {
 	t.Helper()
 	dir := t.TempDir()
 	h := &Helper{pids: filepath.Join(dir, "pid")}
 	legion := filepath.Join(dir, "legion")
 	script := "#!/bin/sh\n" +
-		"if [ \"$3\" = " + paneuser.OpEnd + " ]; then\n" +
+		"if [ \"$2\" = " + paneuser.OpEnd + " ]; then\n" +
 		end +
 		"exit\n" +
 		"fi\n" +
@@ -100,27 +148,121 @@ func standIn(t *testing.T, account paneuser.Account, end, body string, grace, de
 	var host paneuser.Switch
 	var err error
 	if grace > 0 && delay > 0 {
-		host, err = paneuser.NewSwitchStopping(account, environ, "", legion, grace, delay)
+		host, err = paneuser.NewSwitchStopping(account, environ, sudo, legion, grace, delay)
 	} else {
-		host, err = paneuser.NewSwitch(account, environ, "", legion)
+		host, err = paneuser.NewSwitch(account, environ, sudo, legion)
 	}
 	if err != nil {
 		t.Fatalf("the stand-in's switch: %v", err)
 	}
 	h.Switch = host
-	t.Cleanup(func() {
-		if pid, ok := PIDIn(h.pids); ok {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
+	if sudo == "" {
+		t.Cleanup(func() {
+			if pid, ok := PIDIn(h.pids); ok {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+	}
 	return h
 }
 
+func killChildrenOfSudo(sudos string) {
+	entries, _ := os.ReadDir(filepath.Join(sudos, childPIDs))
+	for _, entry := range entries {
+		child, started := PIDIn(filepath.Join(sudos, childPIDs, entry.Name()))
+		sudo, ran := PIDIn(filepath.Join(sudos, sudoPIDs, entry.Name()))
+		if started && ran && inSession(child, sudo) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+	}
+}
+
+func inSession(pid, session int) bool {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(StateOf(stat))
+	return len(fields) > 3 && fields[3] == strconv.Itoa(session)
+}
+
 func init() {
+	if os.Getenv(sudoEnv) != "" {
+		os.Exit(serveSudo())
+	}
 	if os.Getenv(endEnv) == "" {
 		return
 	}
 	os.Exit(serveEnd())
+}
+
+func serveSudo() int {
+	sudos, user := os.Getenv(sudoEnv), os.Getenv(sudoUserEnv)
+	for _, name := range []string{sudoEnv, sudoUserEnv} {
+		if err := os.Unsetenv(name); err != nil {
+			fmt.Fprintf(os.Stderr, "the stand-in sudo could not unset %s: %v\n", name, err)
+			return 1
+		}
+	}
+	shape := []string{"-n", "-E", "-H", "-u", user, "--"}
+	args := os.Args[1:]
+	if user == "" || len(args) <= len(shape) || !slices.Equal(args[:len(shape)], shape) {
+		fmt.Fprintf(os.Stderr, "the stand-in sudo takes %q and then a command, not %q\n", shape, args)
+		return 1
+	}
+	argv := args[len(shape):]
+	op := argv[len(argv)-1]
+	if op == "" || op != filepath.Base(op) || strings.HasPrefix(op, ".") {
+		fmt.Fprintf(os.Stderr, "the stand-in sudo names its pid file after the command's last argument, and %q is no file name\n", op)
+		return 1
+	}
+	if err := writePID(filepath.Join(sudos, sudoPIDs), op, os.Getpid()); err != nil {
+		fmt.Fprintf(os.Stderr, "the stand-in sudo could not write its pid: %v\n", err)
+		return 1
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "the stand-in sudo could not start %q: %v\n", argv, err)
+		return 1
+	}
+	if err := writePID(filepath.Join(sudos, childPIDs), op, cmd.Process.Pid); err != nil {
+		fmt.Fprintf(os.Stderr, "the stand-in sudo could not write its child's pid: %v\n", err)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return 1
+	}
+	err := cmd.Wait()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit):
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return 128 + int(status.Signal())
+		}
+		return exit.ExitCode()
+	}
+	fmt.Fprintf(os.Stderr, "the stand-in sudo could not wait for %q: %v\n", argv, err)
+	return 1
+}
+
+func writePID(dir, name string, pid int) error {
+	temp, err := os.CreateTemp(dir, "."+name+"-*")
+	if err != nil {
+		return err
+	}
+	_, err = temp.WriteString(strconv.Itoa(pid) + "\n")
+	if closed := temp.Close(); err == nil {
+		err = closed
+	}
+	if err == nil {
+		err = os.Rename(temp.Name(), filepath.Join(dir, name))
+	}
+	if err != nil {
+		_ = os.Remove(temp.Name())
+	}
+	return err
 }
 
 func serveEnd() int {

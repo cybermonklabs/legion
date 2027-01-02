@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  Dispatch and its clients share all four close refusal codes. The issue update help explains when
+  the command checks a close before posting its reason.
+time: 2026-12-23T00:14:04Z
+custom:
+  Issue: INFRA-4843

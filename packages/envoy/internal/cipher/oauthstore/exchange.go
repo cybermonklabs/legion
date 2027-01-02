@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 var (
@@ -73,15 +74,14 @@ type ExchangeSession struct {
 
 	SubjectExpiresAt time.Time `json:"-"`
 
+	// Origin is the authority that the token comes from. The store keeps it beside the session's
+	// JSON, and a read answers what the row says of it.
+	Origin Origin `json:"-"`
+
 	// Decided holds the typed claims the exchange builds across its decision and issuance steps,
 	// avoiding repeated decoding of Extra between steps. It is written to Extra once before
 	// issuance (SetClaims) and is not serialized directly.
 	Decided oauthwire.Claims `json:"-"`
-
-	// RequestedProjects is the request's projects parameter as the exchange's decision parsed it,
-	// sorted, or nil when the request named none. The actor pilot's bootstrap holds it to the
-	// binding's grant, since the pilot's Google decision is made without it.
-	RequestedProjects []string `json:"-"`
 
 	// actorErr records a failure of SetClaimActor, whose library interface returns no error:
 	// ErrUnsupportedActorClaim for an act claim the typed schema cannot hold, or the failure to
@@ -195,6 +195,7 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		AccessDeadline:      s.AccessDeadline,
 		SubjectSignature:    s.SubjectSignature,
 		SubjectExpiresAt:    s.SubjectExpiresAt,
+		Origin:              s.Origin,
 		Decided:             s.Decided,
 		actorErr:            s.actorErr,
 	}
@@ -248,6 +249,22 @@ func (e *PodSessionNotThisRegistrarsError) Error() string {
 
 func (e *PodSessionNotThisRegistrarsError) Unwrap() error { return ErrPodSessionNotThisRegistrars }
 
+var ErrPodSessionSuperseded = errors.New("a later generation registered the session for another instance")
+
+// PodSessionSupersededError refuses a write of session for Instance at Generation while the
+// registrar's live registration of the session for another instance has the later generation
+// Later: the session moved on from the write's instance, so the write would move it back.
+type PodSessionSupersededError struct {
+	Session, Instance string
+	Generation, Later int64
+}
+
+func (e *PodSessionSupersededError) Error() string {
+	return fmt.Sprintf("%s: %s registers %s at generation %d, and the registration of another instance has %d", ErrPodSessionSuperseded, e.Instance, e.Session, e.Generation, e.Later)
+}
+
+func (e *PodSessionSupersededError) Unwrap() error { return ErrPodSessionSuperseded }
+
 type PodSessionRegistration struct {
 	ExpiresAt  time.Time
 	JKT        string
@@ -260,7 +277,22 @@ type PodEvidence struct {
 	Account, Issuer string
 }
 
-func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
+// RegisterPodSession writes the registrar's registration of session for the instance podUID in one
+// read-committed transaction. from is the platform token of the registrar: the write is refused,
+// serviceends.ErrEnded, once the operator has ended its pod, its account or the instance. Then it
+// takes the name's row of pod_session_registrars
+// (bindPodSessionName), so every registration of one session and its release
+// (ReleasePodSessions) take turns, and then writes the instance's row.
+//
+// A write that moves the session (movesSession) is also compared with the registrar's live
+// registrations of the session for other instances: one of a later generation refuses it,
+// PodSessionSupersededError, and it writes nothing, so a late write of the instance the session
+// left cannot move it back. Once applied, such a write fences the other instances
+// (fenceOtherInstances).
+//
+// As with a pane's (RegisterPaneSession), a stored key outlives who stored it, so the write asks
+// for the ends again right before it commits.
+func (s *Store) RegisterPodSession(ctx context.Context, registrar string, from serviceends.Origin, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
 	}
@@ -273,7 +305,15 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	txCtx := WithTx(ctx, tx)
-	err = s.bindPodSessionName(txCtx, registrar, session)
+	var prior string
+	err = serviceends.Admit(ctx, tx, from, serviceends.Origin{Pod: podUID})
+	if err == nil {
+		prior, err = s.bindPodSessionName(txCtx, registrar, session)
+	}
+	moves := movesSession(verified.Account, prior)
+	if err == nil && moves {
+		err = s.laterInstance(txCtx, registrar, podUID, session, generation)
+	}
 	var stored PodSessionRegistration
 	if err == nil {
 		stored, err = s.writePodSession(txCtx, registrar, podUID, session, jkt, generation)
@@ -286,6 +326,12 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 		_, err = s.db(txCtx).Exec(txCtx, `update pod_session_registrars set verified_account = $3, verified_issuer = $4
 			where session_name = $1 and registrar = $2`, session, registrar, account, issuer)
 	}
+	if err == nil && stored.Applied && moves {
+		err = s.fenceOtherInstances(txCtx, podUID, session, generation)
+	}
+	if err == nil {
+		err = serviceends.RefuseEnded(ctx, tx, from, serviceends.Origin{Pod: podUID})
+	}
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -295,19 +341,94 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 	return stored, nil
 }
 
-func (s *Store) bindPodSessionName(ctx context.Context, registrar, session string) error {
+// movesSession reports whether a registration of the verified account moves its session from one
+// instance to another: the account, or prior, the account the name's last applied registration
+// verified, is an OIDC workload's. A workload's session is one assignment at a time, and a move
+// between a Kubernetes pod and a workload ends the one it left. A registration between two
+// Kubernetes pods is a relaunch or a sibling role, and moves nothing.
+func movesSession(account, prior string) bool {
+	return OIDCWorkloadAccount(account) || OIDCWorkloadAccount(prior)
+}
+
+// bindPodSessionName binds session to registrar where no registrar holds it, locks the name's row
+// and answers the account the name's last applied registration verified, "" for none. A name
+// another registrar holds is PodSessionHeldError.
+func (s *Store) bindPodSessionName(ctx context.Context, registrar, session string) (prior string, err error) {
 	if _, err := s.db(ctx).Exec(ctx, `insert into pod_session_registrars (session_name, registrar) values ($1, $2) on conflict (session_name) do nothing`, session, registrar); err != nil {
-		return fmt.Errorf("bind the session name: %w", err)
+		return "", fmt.Errorf("bind the session name: %w", err)
 	}
 	var holder string
-	err := s.db(ctx).QueryRow(ctx, `select registrar from pod_session_registrars where session_name = $1 and registrar <> $2`, session, registrar).Scan(&holder)
+	if err := s.db(ctx).QueryRow(ctx, `select registrar, coalesce(verified_account, '') from pod_session_registrars
+		where session_name = $1 for update`, session).Scan(&holder, &prior); err != nil {
+		return "", fmt.Errorf("lock the registrar the session name is bound to: %w", err)
+	}
+	if holder != registrar {
+		return "", &PodSessionHeldError{Session: session, Holder: holder}
+	}
+	return prior, nil
+}
+
+// laterInstance refuses, PodSessionSupersededError, a write of session for podUID at generation
+// while the registrar's live registration of the session for another instance has a later one.
+// An equal generation is not refused: the registrar numbers its writes, and two writes of one
+// number are its own to order.
+func (s *Store) laterInstance(ctx context.Context, registrar, podUID, session string, generation int64) error {
+	var later int64
+	err := s.db(ctx).QueryRow(ctx, `select generation from oauth_pod_sessions
+		where session = $1 and pod_uid <> $2 and registrar = $3 and released_at is null and expires_at > now() and generation > $4
+		order by generation desc limit 1`, session, podUID, registrar, generation).Scan(&later)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
-		return fmt.Errorf("read the registrar the session name is bound to: %w", err)
+		return fmt.Errorf("read the session's registrations for other instances: %w", err)
 	}
-	return &PodSessionHeldError{Session: session, Holder: holder}
+	return &PodSessionSupersededError{Session: session, Instance: podUID, Generation: generation, Later: later}
+}
+
+// fenceOtherInstances moves session to the instance podUID, in the registration's transaction,
+// after the name's row is locked: it releases the session's live registrations for every other
+// instance whose generation is not above this write's, and it ends every access token, plain and
+// narrowed, that a registration of the session for another instance admitted (its
+// session_registration claim names a pod or workload other than podUID), whoever released that
+// registration and when. Each token it ends has an ended_rights row of cause session_moved, as
+// RevokeAccessToken writes, so the copies of the broker cut its connections at the hub.
+//
+// A released row refuses its instance's next exchange (PodSessionRegistered), and an ended token
+// introspects inactive, so the instance the session moved away from is refused before the new one
+// can trade. A trade of that instance still open takes its row FOR SHARE, so the release waits for
+// it and the statements after see its token. A token no registration admitted, a fixed-session
+// entry's or a pane's, is not touched. The tokens end in the order of their signatures, plain ones
+// first and then narrowed ones, as each statement does that ends several tokens (EndTokensSQL), so
+// that the fence and a loss that end the same tokens never wait for each other.
+func (s *Store) fenceOtherInstances(ctx context.Context, podUID, session string, generation int64) error {
+	db := s.db(ctx)
+	if _, err := db.Exec(ctx, `update oauth_pod_sessions set released_at = now()
+		where session = $1 and pod_uid <> $2 and released_at is null and generation <= $3`, session, podUID, generation); err != nil {
+		return fmt.Errorf("release the session's other instances: %w", err)
+	}
+	for _, table := range []string{"oauth_access_tokens", "oauth_narrowed_access_tokens"} {
+		if _, err := db.Exec(ctx, endMovedTokens(table), session, podUID); err != nil {
+			return fmt.Errorf("end the tokens of the session's other instances (%s): %w", table, err)
+		}
+	}
+	return nil
+}
+
+// otherInstanceTokens names the tokens of session $1 that a registration of the session for an
+// instance other than $2 admitted: the session_registration claim, ["pod", instance, session]
+// (oauth.registrationRecord), names another.
+const otherInstanceTokens = `request #>> '{session,extra,session}' = $1
+	and (request #>> '{session,extra,session_registration}')::jsonb ->> 0 = 'pod'
+	and (request #>> '{session,extra,session_registration}')::jsonb ->> 1 <> $2`
+
+// endMovedTokens is EndTokensSQL(otherInstanceTokens) for table, which also writes the ended_rights
+// row of each request whose token it ends.
+func endMovedTokens(table string) string {
+	return `with named as materialized (select signature from ` + table + `
+			where active and ` + otherInstanceTokens + ` order by signature for no key update),
+		ended as (update ` + table + ` t set active = false from named where t.signature = named.signature returning t.request_id)
+	insert into ended_rights (kind, record, cause) select distinct 'token', request_id, 'session_moved' from ended`
 }
 
 func (s *Store) writePodSession(ctx context.Context, registrar, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
@@ -382,12 +503,17 @@ func (s *Store) lockPodSession(ctx context.Context, podUID, session string) (loc
 	return locked, err == nil, err
 }
 
+// PodSessionRegistered reads the registration of session for podUID that a trade of podUID
+// presents, and locks its row FOR SHARE in the trade's transaction: a registration that moves the
+// session away from podUID releases the row, so it waits for the trade, and its fence then ends the
+// token the trade wrote (fenceOtherInstances).
 func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt string) (string, bool, error) {
 	var bound, registrar, holder string
 	var released bool
 	err := s.db(ctx).QueryRow(ctx, `select coalesce(p.jkt, ''), coalesce(p.registrar, ''), p.released_at is not null, coalesce(b.registrar, '')
 		from oauth_pod_sessions p left join pod_session_registrars b on b.session_name = p.session
-		where p.pod_uid = $1 and p.session = $2 and p.expires_at > now()`, podUID, session).Scan(&bound, &registrar, &released, &holder)
+		where p.pod_uid = $1 and p.session = $2 and p.expires_at > now()
+		for share of p`, podUID, session).Scan(&bound, &registrar, &released, &holder)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", false, nil
@@ -455,8 +581,11 @@ func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessio
 		return 0, fmt.Errorf("release the pod session names: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `update oauth_pod_sessions set released_at = now()
-		where registrar = $1 and session = any($2) and expires_at > now() and released_at is null`, registrar, names)
+	_, err = tx.Exec(ctx, `select 1 from pod_session_registrars where session_name = any($1) order by session_name for update`, names)
+	if err == nil {
+		_, err = tx.Exec(ctx, `update oauth_pod_sessions set released_at = now()
+			where registrar = $1 and session = any($2) and expires_at > now() and released_at is null`, registrar, names)
+	}
 	if err == nil {
 		err = tx.QueryRow(ctx, `select count(*) from oauth_pod_sessions
 			where registrar = $1 and session = any($2) and expires_at > now() and released_at is not null`, registrar, names).Scan(&released)

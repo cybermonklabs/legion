@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  The key fill gives a row the project of its parent even if the parent got its keys during the fill.
+time: 2027-01-02T02:52:00Z
+custom:
+  Issue: INFRA-10019

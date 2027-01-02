@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
 const largestAllowed = 838860
@@ -36,10 +37,10 @@ var largestSubject = answerSubject{kind: "edge-listener", step: "first-hold"}
 
 var sizedKinds = []config.NATSServiceKind{
 	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake,
-	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch,
-	config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
+	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
+	config.NATSEdgeListener, config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
-	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,
+	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWakeAdvisories, config.NATSWebhookListener,
 }
 
 func numbered(form string, n int) []string {
@@ -67,7 +68,7 @@ func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...co
 	r := &sizeRig{placementRig: newPlacementRig(t, kinds...)}
 	r.session = newSession(t, "01234567-89ab-7cde-8f01-23456789abcd", 15*time.Minute)
 	r.session.answer.Person, r.session.answer.Service = "", "example-fleet"
-	r.session.answer.Records = oauthwire.TokenRecords{Request: "request", Credential: "credential", SignIn: "sign-in", Registration: "registration", Binding: "binding"}
+	r.session.answer.Records = oauthwire.TokenRecords{Request: "request", Credential: "credential", SignIn: "sign-in", Registration: "registration", Account: "account"}
 	r.deps.Introspect = introspector(r.session)
 	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_a")}, nil, nil)
 	r.deps.Label = readLabel(newLabel(t, labelKey(1)))
@@ -151,11 +152,13 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 	}
 	var tags []string
 	if subject.step != "" {
-		tags = []string{stepTags[string(subject.step)]}
+		tags = []string{"envoy-layout-" + string(subject.step)}
 	}
 	req := r.request(t, occupant, tags)
 	req.UserNkey, req.ServerID = r.userKey, r.server
-	decision, err := Decide(t.Context(), r.deps, settings.Services, req)
+	deps := r.deps
+	deps.NeedsLayout = subject.step == natslayout.StepNative
+	decision, err := Decide(t.Context(), deps, settings.Services, req)
 	require.NoError(t, err, "%+v", subject)
 	user, refused := admit(settings.Account, settings.Protected, r.level, req, decision, nil, r.deps.now(), r.deps.LoginDraw)
 	require.Nil(t, refused, "%+v", subject)
@@ -186,6 +189,24 @@ func sizedSubjects(t *testing.T) []answerSubject {
 		}
 		for _, user := range held {
 			subjects = append(subjects, answerSubject{kind: "operator", user: user, phase: "held", step: step})
+		}
+	}
+	for _, row := range reviewed.Placements("native") {
+		kind, subject := config.NATSServiceKind(row.Kind), answerSubject{kind: row.Kind, user: row.User, step: "native"}
+		switch {
+		case row.Kind == "session":
+			subjects = append(subjects, subject)
+		case kind == config.NATSOperator:
+			for _, subject.phase = range []natsgrant.OperatorPhase{"released", "prepare", "held"} {
+				if row.User != natscred.HoldCensusUser || subject.phase == "held" {
+					subjects = append(subjects, subject)
+				}
+			}
+		case slices.Contains(sizedKinds, kind):
+			if row.User == (config.NATSService{Kind: kind}).User() {
+				subject.user = ""
+			}
+			subjects = append(subjects, subject)
 		}
 	}
 	return subjects
@@ -231,20 +252,24 @@ func TestLoginSizeOfEachAnswerIsWhatTheServiceSends(t *testing.T) {
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), sizedKinds...)
 	settings := r.listing(t, 1)
 	sent := map[answerSubject]int{}
-	for _, subject := range sizedSubjects(t) {
-		sent[subject] = r.sent(t, settings, subject)
+	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
+		for _, subject := range sizedSubjects(t) {
+			sent[subject] = max(sent[subject], r.sent(t, settings, subject))
+		}
 	}
-	measured := r.measured(t, settings)
 	r.deps.LoginDraw = func() float64 { panic("the size guard must not draw a login's length") }
-	require.Equal(t, measured, r.measured(t, settings))
+	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
+		measured := r.measured(t, settings)
+		for subject, bytes := range measured {
+			require.Equal(t, sent[subject], bytes, "%s with the streams made by the operator %t", subject, r.deps.StreamsOperatorMade)
+		}
+		require.Equal(t, atAnyStep(sent), atAnyStep(measured), "the streams made by the operator %t", r.deps.StreamsOperatorMade)
+	}
 	r.deps.LoginDraw = func() float64 { return 0 }
+	r.deps.StreamsOperatorMade = false
 	for _, subject := range sizedSubjects(t) {
 		require.Equal(t, sent[subject], r.sent(t, settings, subject), "%s with the shortest login", subject)
 	}
-	for subject, bytes := range measured {
-		require.Equal(t, sent[subject], bytes, "%s", subject)
-	}
-	require.Equal(t, atAnyStep(sent), atAnyStep(measured))
 	require.Equal(t, slices.Max(slices.Collect(maps.Values(sent))), sent[largestSubject], "another answer is the largest")
 }
 
@@ -303,6 +328,7 @@ func TestLoginSizeNamesTheClient(t *testing.T) {
 		{answerSubject{kind: "session"}, "kind session"},
 		{answerSubject{kind: "session", step: "containment"}, "kind session (layout step containment)"},
 		{answerSubject{kind: "session", path: "native", step: "containment"}, "kind session (path native, layout step containment)"},
+		{answerSubject{kind: "jsread", user: "example-user", step: "native"}, "kind jsread (user example-user, layout step native)"},
 		{answerSubject{kind: "operator", user: "example-user", phase: "held"}, "kind operator (user example-user, hold phase held)"},
 		{answerSubject{kind: "operator", user: "example-user", phase: "held", step: "containment"}, "kind operator (user example-user, hold phase held, layout step containment)"},
 	} {
@@ -332,9 +358,11 @@ func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 	service, err := start(t.Context(), r.listing(t, longest), r.deps, Decide)
 	require.NoError(t, err)
 	service.Close()
-	_, err = start(t.Context(), r.listing(t, longest+1), r.deps, Decide)
-	require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is %d bytes, and the limit is 838860 bytes; "+
-		"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", over, longest+1, listedMachines))
+	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
+		_, err = start(t.Context(), r.listing(t, longest+1), r.deps, Decide)
+		require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is %d bytes, and the limit is 838860 bytes; "+
+			"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", over, longest+1, listedMachines))
+	}
 }
 
 func TestLoginSizeOverTheLongestTokenHasNoNumber(t *testing.T) {
@@ -374,17 +402,18 @@ func TestLoginSizeCountsASessionsNativeGrant(t *testing.T) {
 	t.Parallel()
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t))
 	settings := r.listing(t, 1)
-	native := answerSubject{kind: "session", path: sessionpath.Native}
-	require.NotContains(t, atAnyStep(r.measured(t, settings)), native)
-	r.deps.NativeGrant = fixtureNativeGrant
+	require.NotContains(t, atAnyStep(r.measured(t, settings)), answerSubject{kind: "session", path: sessionpath.Native})
+	r.deps.NativeGrant = natsgrant.NativeSession
 	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Native, Link: linkOf("ses_a")}, nil, nil)
 	r.deps.Lists = listAnswer("example-list", nil, nil)
-	longest := 0
-	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
-		longest = max(longest, r.sent(t, settings, answerSubject{kind: "session", step: step}))
+	measured := r.measured(t, settings)
+	require.Equal(t, r.sent(t, settings, answerSubject{kind: "session", step: "native"}), measured[answerSubject{kind: "session", path: sessionpath.Native, step: "native"}])
+	for _, step := range []natslayout.Step{"first-hold", "containment"} {
+		require.NotContains(t, measured, answerSubject{kind: "session", path: sessionpath.Native, step: step}, "an answer that the service does not give")
+		_, err := Decide(t.Context(), r.deps, settings.Services, r.request(t, natslayout.Occupant{Kind: natslayout.KindSession}, []string{stepTags[string(step)]}))
+		requirePathRefusal(t, err, r.session.id, labelPathTryAgain)
 	}
-	require.Equal(t, longest, atAnyStep(r.measured(t, settings))[native])
-	r.deps.NativeGrant = func(string) (natsgrant.Permissions, error) {
+	r.deps.NativeGrant = func(string, string) (natsgrant.Permissions, error) {
 		return natsgrant.Permissions{Publish: numbered("example.%0100d", 6000), Subscribe: []string{"example.>"}}, nil
 	}
 	require.ErrorContains(t, r.check(settings), "kind session (path native")

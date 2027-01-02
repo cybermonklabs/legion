@@ -5,13 +5,13 @@
  *  and 1180x820 the opened card starts within 128 px of the window's top and the list's first row within 176 px,
  *  under the first band's heading; on a phone an item of an issue's Threads tab has the Inbox's one head line, and an
  *  ask's body starts as high there; a finger presses each control of the head, the asker's link and the rewrite badge
- *  under them over at least 44 by 44 px, in the split pane and on a phone, where a link at the question's start keeps
- *  its whole face; a title of 160 characters keeps at least half the head, over one line of controls, in the reading
- *  pane from 1024 to 2560 px and in the drawer, where the kind keeps its word only beside a title that leaves it the
- *  room, with no owner and with no priority too; the question keeps at least half the card's width at each width the
- *  two layouts draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the
- *  settled one, after a load and a reload, also when the decision block's own wording answers after the document's own
- *  text has landed.
+ *  under them over at least 44 by 44 px, in the split pane and on a phone, and a link at the question's start keeps
+ *  its whole face under the badge; a title of 160 characters keeps at least half the head, over one line of
+ *  controls, in the reading pane from 1024 to 2560 px and in the drawer, where the kind keeps its word only beside
+ *  a title that leaves it the room, with no owner and with no priority too; the question keeps at least half the
+ *  card's width at each width the two layouts draw; and at 1440, 1024 and 390 px nothing the card draws moves
+ *  between its first drawing and the settled one, after a load and a reload, also when the decision block's own
+ *  wording answers after the document's own text has landed.
  *  `main`'s column header (`ReadingPaneHead` in the pane's `header`) at 1440x900, read once at origin/main 807a53ea179
  *  on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an approval
  *  request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d, 2026-12-30).
@@ -38,11 +38,12 @@ import {
   seedSurface,
 } from "./ask-card";
 import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { readsTextWithBlocks } from "./document-reads";
 import { indexedBlockAsk } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
 import { recordNumbers } from "./inbox-layout-widths";
-import { inboxPane, readingView } from "./inbox-pane";
+import { inboxPane, openCardMore, readingView } from "./inbox-pane";
 import { replyRowId, seedAskThread, seedCommentThread } from "./inbox-threads";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
@@ -217,7 +218,7 @@ async function readHead(view: Locator, card: Locator): Promise<HeadReading> {
     const body = [...frame.querySelectorAll<HTMLElement>("*")]
       .filter(
         (part) =>
-          part.childElementCount === 0 &&
+          (part.childElementCount === 0 || part.matches("[data-inbox-approval-state]")) &&
           ((part.textContent ?? "").trim() !== "" || part.matches("textarea, input, button")) &&
           !heads.some((head) => head.contains(part)) &&
           part.checkVisibility() &&
@@ -578,61 +579,93 @@ for (const { where, windows } of [
   }
 }
 
-// SLOW(>=2s): one question seeded and rewritten, then its card read at 390 px with a finger.
-test("on a phone a finger presses the rewrite badge over 44 px of height under the head's controls, and a link that opens the question keeps its whole face", async ({
-  browser,
-}) => {
-  await seedProject();
-  const issue = await createIssue({
-    assignee: "alice",
-    force: true,
-    project: PROJECT,
-    title: "Lease retries",
-  });
-  const question = "https://ci.example.test/runbook says to retry. Keep retrying a refused lease?";
-  const { id } = await createAsk(issue.key, { options: OPTIONS, question }, asTester);
-  await setModelRules([rewriteRule(rewriteText(question, OPTIONS.slice(0, 1)))]);
-  const context = await asUser(browser, "alice", { hasTouch: true });
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ height: 844, width: 390 });
-    await page.goto(`/?item=${id}`);
-    const card = readingView(page).locator(`[data-ask-card="${id}"]`).first();
-    await expect(card).toBeVisible();
-    await rewriteAsk(id);
-    await expect(badgeOf(card)).toHaveText("Rewrite failed", { timeout: 20_000 });
-    await frames(page, 4);
-    const controls = await pressAreas(card, HEAD_CONTROLS);
-    const [badge] = await pressAreas(card, "[data-byline-badge] > button");
-    if (badge === undefined) throw new Error("the byline draws no rewrite badge");
-    for (const { bottom, name, top } of [...controls, badge]) {
-      expect.soft(bottom - top, `the height ${name} takes`).toBeGreaterThanOrEqual(44);
-    }
-    const link = card.locator("[data-ask-question] a").first();
-    const { bottom, left, right, top } = await link.evaluate((node) =>
-      node.getBoundingClientRect().toJSON()
-    );
-    const asker = await card.locator("[data-byline-name] a").boundingBox();
-    if (asker === null) throw new Error("the byline draws no link to its asker");
-    expect(left, "the question's link starts under the asker's").toBeLessThan(asker.x + 8);
-    expect(right, "the question's link reaches under the asker's").toBeGreaterThan(asker.x + 8);
-    const elsewhere = await link.evaluate(
-      (node, box) => {
+for (const { badgeTakes, question, size, where } of [
+  {
+    badgeTakes: 44,
+    question: "https://ci.example.test/runbook says to retry. Keep retrying a refused lease?",
+    size: { height: 844, width: 390 },
+    where: "on a phone",
+  },
+  {
+    badgeTakes: 36,
+    question:
+      "https://ci.example.test/runbooks/leases/refused-leases-and-their-retries says to retry. Keep retrying a refused lease?",
+    size: { height: 900, width: 1280 },
+    where: "at 1280 px",
+  },
+]) {
+  // SLOW(>=2s): one question seeded and rewritten, then its card read at one width with a finger.
+  test(`${where} a finger presses the rewrite badge over ${badgeTakes} px of height under the head's controls, and a link that opens the question keeps its whole face`, async ({
+    browser,
+  }) => {
+    await seedProject();
+    const issue = await createIssue({
+      assignee: "alice",
+      force: true,
+      project: PROJECT,
+      title: "Lease retries",
+    });
+    const { id } = await createAsk(issue.key, { options: OPTIONS, question }, asTester);
+    await setModelRules([rewriteRule(rewriteText(question, OPTIONS.slice(0, 1)))]);
+    const context = await asUser(browser, "alice", { hasTouch: true });
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize(size);
+      await page.goto(`/?item=${id}`);
+      const card = itemView(page).locator(`[data-ask-card="${id}"]`).first();
+      await expect(card).toBeVisible();
+      await rewriteAsk(id);
+      await expect(badgeOf(card)).toHaveText("Rewrite failed", { timeout: 20_000 });
+      await frames(page, 4);
+      for (const { bottom, name, top } of await pressAreas(card, HEAD_CONTROLS)) {
+        expect.soft(bottom - top, `the height ${name} takes`).toBeGreaterThanOrEqual(44);
+      }
+      const [badge] = await pressAreas(card, "[data-byline-badge] > button");
+      if (badge === undefined) throw new Error("the byline draws no rewrite badge");
+      expect
+        .soft(badge.bottom - badge.top, "the height the badge takes")
+        .toBeGreaterThanOrEqual(badgeTakes);
+      const link = card.locator("[data-ask-question] a").first();
+      const lines = await link.evaluate((node) =>
+        Array.from(node.getClientRects(), ({ bottom, left, right, top }) => ({
+          bottom,
+          left,
+          right,
+          top,
+        }))
+      );
+      const [first] = lines;
+      if (first === undefined) throw new Error("the question draws no link");
+      const over = await card
+        .locator(size.width < 768 ? "[data-byline-name] a" : "[data-byline-badge] > button")
+        .boundingBox();
+      if (over === null) throw new Error("the byline draws no control over the question's link");
+      expect(first.left, "the question's link starts under the byline's control").toBeLessThan(
+        over.x + 8
+      );
+      expect(first.right, "the question's link reaches under the byline's control").toBeGreaterThan(
+        over.x + 8
+      );
+      expect(first.top, "the question's link starts in the 8 px under that control").toBeLessThan(
+        over.y + over.height + 8
+      );
+      const elsewhere = await link.evaluate((node, boxes) => {
         const lost: string[] = [];
-        for (let x = Math.ceil(box.left) + 1; x < box.right - 1; x += 4) {
-          for (let y = Math.ceil(box.top) + 1; y < box.bottom - 1; y += 2) {
-            if (!node.contains(document.elementFromPoint(x, y))) lost.push(`${x},${y}`);
+        for (const { bottom, left, right, top } of boxes) {
+          for (let x = Math.ceil(left) + 1; x < right - 1; x += 4) {
+            for (let y = Math.ceil(top) + 1; y < bottom - 1; y += 2) {
+              if (!node.contains(document.elementFromPoint(x, y))) lost.push(`${x},${y}`);
+            }
           }
         }
         return lost;
-      },
-      { bottom, left, right, top }
-    );
-    expect(elsewhere, "the points of the question's link that another control takes").toEqual([]);
-  } finally {
-    await context.close();
-  }
-});
+      }, lines);
+      expect(elsewhere, "the points of the question's link that another control takes").toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 const LONG_TITLE =
   "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
@@ -722,18 +755,14 @@ interface ControlsLine {
   readonly names: readonly string[];
 }
 
-function readControlsLine(card: Locator): Promise<ControlsLine> {
-  return card.evaluate((frame) => {
+async function readControlsLine(card: Locator): Promise<ControlsLine> {
+  const line = await card.evaluate((frame) => {
     const controls = frame.querySelector<HTMLElement>("[data-ask-head-controls]");
     if (controls === null) throw new Error("the head draws no controls");
     const box = (node: Element) => node.getBoundingClientRect();
     const drawn = [...controls.querySelectorAll("a, button")].filter((control) =>
       control.checkVisibility()
     );
-    const row = controls
-      .querySelector("[data-ask-more-menu] [data-inbox-assign]")
-      ?.closest("[data-ask-more-menu] > *");
-    const inMenu = row != null && getComputedStyle(row).display !== "none";
     const inHead = drawn.some((control) => control.matches("[data-inbox-assign]"));
     const band = box(controls);
     const head = box(controls.closest("[data-ask-card-head]") ?? frame);
@@ -765,7 +794,7 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
       return clashes;
     });
     return {
-      assign: [...(inHead ? ["head"] : []), ...(inMenu ? ["More"] : [])],
+      assign: inHead ? ["head"] : [],
       clear,
       lines: new Set(
         drawn.map((control) => Math.round((box(control).top + box(control).bottom) / 2))
@@ -775,6 +804,11 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
       ),
     };
   });
+  const menu = await openCardMore(card);
+  const rows = await menu.getByRole("menuitem", { name: /^Assign / }).count();
+  await card.page().keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  return { ...line, assign: [...line.assign, ...(rows === 0 ? [] : ["More"])] };
 }
 
 interface TitledHead {
@@ -1646,7 +1680,7 @@ test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads
       for (const [width, beside, control] of [
         [1024, "Dismiss", "[data-inbox-dismiss]"],
         [1280, "Dismiss", "[data-inbox-dismiss]"],
-        [1536, "Pin", "[data-card-pin]"],
+        [1456, "Pin", "[data-card-pin]"],
       ] as const) {
         await page.setViewportSize({ height: 900, width });
         const at = `${width} px with a ${pointer}, beside ${beside}`;
@@ -1852,13 +1886,10 @@ async function holdBlockWording(page: Page): Promise<WordingHold> {
   let held = 0;
   let textLanded = 0;
   page.on("requestfinished", (request) => {
-    const url = new URL(request.url());
-    if (DOCUMENT_TEXT.test(url.pathname) && url.searchParams.get("blocks") !== "true") {
-      textLanded += 1;
-    }
+    if (DOCUMENT_TEXT.test(new URL(request.url()).pathname)) textLanded += 1;
   });
   await page.route(
-    (url) => DOCUMENT_TEXT.test(url.pathname) && url.searchParams.get("blocks") === "true",
+    (url) => readsTextWithBlocks(url),
     async (route) => {
       held += 1;
       await gate.promise;

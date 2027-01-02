@@ -3,9 +3,11 @@ import { agentRow, openAgents, plannerSession, seedAgents, setLiveSessions } fro
 import { createComment, createIssue, createProject } from "./api";
 import { pressFaults } from "./design-audits";
 import { openFromSidebar } from "./editor";
+import { expectClearPresses } from "./press-areas";
+import { refuseLabelSave } from "./refused-label-write";
 import {
   answeredPost,
-  MESSAGE_REFUSED,
+  DIRECT_POST_REFUSED,
   navigateInApp,
   refusePosts,
   WRITE_REFUSED,
@@ -68,7 +70,7 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     await openAgents(page);
     const row = agentRow(page, plannerSession.session_id);
     const field = row.getByRole("textbox", { name: "Comment" });
-    const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
+    const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
     await page.keyboard.press("j");
     await page.keyboard.press("Enter");
     await expect(field).toBeFocused();
@@ -81,15 +83,15 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     const refused = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().includes("/api/v1/agents/") &&
-        response.status() === MESSAGE_REFUSED.status
+        response.url().includes("/api/v2/agents/") &&
+        response.status() === DIRECT_POST_REFUSED.status
     );
     refuse();
     await refused;
     await openFromSidebar(page, "Agents");
     const planner = row.getByRole("button", { exact: true, name: "Planner" });
     if ((await expandedState("the Planner row", planner)) === "shut") await planner.click();
-    await expect(row.getByText(`Couldn't send — ${MESSAGE_REFUSED.error}`)).toBeVisible();
+    await expect(row.getByText(`Couldn't send — ${DIRECT_POST_REFUSED.error}`)).toBeVisible();
     await expect(field).toHaveValue("Status please");
   } finally {
     await alice.close();
@@ -177,7 +179,11 @@ test("a thread's own reply refused after the reader left it past the deadline is
     await refused;
 
     await openThread();
-    await expect(form.getByText(refusedText)).toBeVisible();
+    await expect(
+      form.getByText(
+        `Dispatch has not confirmed your comment: it may have been posted. Dispatch's last answer: "${WRITE_REFUSED.error}".`
+      )
+    ).toBeVisible();
     await expect(field).toHaveValue("Reply past the deadline");
     await expect(field).toBeEnabled();
   } finally {
@@ -186,7 +192,7 @@ test("a thread's own reply refused after the reader left it past the deadline is
 });
 
 const LONG_REFUSAL = {
-  ...MESSAGE_REFUSED,
+  ...DIRECT_POST_REFUSED,
   error:
     "the session has not answered since it was last seen, and Dispatch keeps the message until it does or until you discard it here",
 };
@@ -204,7 +210,7 @@ test("the held send's buttons keep their press areas off its words at 1280 px by
     await expect(input).toBeVisible();
     const refuse = await refusePosts(
       page,
-      `**/api/v1/agents/${plannerSession.session_id}/messages`,
+      `**/api/v2/agents/${plannerSession.session_id}/comments`,
       LONG_REFUSAL
     );
     await input.fill("and this one is refused");
@@ -229,6 +235,39 @@ test("the held send's buttons keep their press areas off its words at 1280 px by
         name
       ).toEqual([]);
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two saves refused on their pages, and a second tab that finds the session ended.
+test("on a touch screen each Discard on the sign-in page takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "SIGN", name: "Signed out" });
+  const issues = [
+    await createIssue({ project: "SIGN", title: "First refused save" }),
+    await createIssue({ project: "SIGN", title: "Second refused save" }),
+  ];
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    for (const issue of issues) await refuseLabelSave(page, issue);
+
+    await context.clearCookies();
+    const other = await context.newPage();
+    await other.goto("/");
+    await expect(other.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+
+    const discards = page
+      .getByRole("region", { name: "Kept changes" })
+      .getByRole("button", { exact: true, name: "Discard" });
+    await expect(discards).toHaveCount(issues.length);
+    await expectClearPresses(discards, "on the sign-in page");
   } finally {
     await context.close();
   }

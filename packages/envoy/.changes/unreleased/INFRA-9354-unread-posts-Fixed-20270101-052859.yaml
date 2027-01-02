@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A comment or a message that Dispatch sent to a role's holder no longer stays `sent` for good where that
+  session gave the role up before it read it. Envoy then keeps the message for the role's next holder. Where
+  no session takes it before its time runs out, the delivery line now reads `failed`, and a comment says that
+  no read of the message was recorded. A message that somebody replied to stays as it is.
+
+  Where a person's Retry of a comment or a message to a role ends undelivered, the comment about it now also
+  counts the attempts before the Retry. If one of them may have arrived, it says that Dispatch does not know
+  whether the message reached the role, and to check before the work is asked for again. Until now it could
+  say that Dispatch did not deliver the message, although a session had it.
+
+  A comment or a message that is deleted while Dispatch waits to send it no longer goes out.
+
+  While a mention of a role can still be sent, the comment's other copies wait for it. They now wait as long
+  as Dispatch sends the mention, which is counted from its first try. Before, they counted from when the
+  mention was written, and could go out while Dispatch was still sending it.
+time: 2027-01-01T05:28:59Z
+custom:
+  Issue: INFRA-9354

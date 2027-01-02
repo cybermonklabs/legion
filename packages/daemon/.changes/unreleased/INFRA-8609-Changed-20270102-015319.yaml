@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  An agent that takes its tasks by command hears of its next task at once, also in the turn in which it reported the task before.
+  Until now the daemon gave it the next task only after that turn.
+  A task that needs another checkout, another model or a new process still waits for the end of the turn.
+time: 2027-01-02T01:53:19Z
+custom:
+  Issue: INFRA-8609

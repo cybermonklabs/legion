@@ -5,12 +5,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/access", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI},
-		Sight: core.SightPathForAPI, AdminsReach: true,
+		Method: http.MethodPut, Pattern: "/projects/{key}/access", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, AdminsReach: true,
+		OwnerRules: []ownerrule.Rule{store.OwnerRecordsReachedProjects},
 		Description: "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator " +
 			"(DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list " +
 			"names, whatever its visibility; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. " +
@@ -23,13 +27,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A value the project has already is no change and writes nothing, except that visibility public cancels a switch " +
 			"to private that is not cancelled yet. Answers the project's access as the write left it.",
 		Handler:     (&Server{Server: s}).putProjectAccess,
-		GoingExempt: core.GoingWriteProjectAccess,
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: projectAccessInput{}},
+		GoingExempt: GoingWriteProjectAccess,
+		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: projectAccessInput{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Scope:       core.ScopeProjectForAPI,
-		ProjectOf:   core.ProjectPathProjectForAPI,
-		Resource:    "access", Kind: core.KindSingletonForAPI,
-		Refusals:    projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal, privateListRefusal),
-		RefusalForm: core.RefusalProblem,
+		Scope:       routing.ScopeProject,
+		ProjectOf:   routing.ProjectPathProject,
+		Resource:    "access", Kind: routing.KindSingleton,
+		Refusals: projectAccessWriteRefusals(core.OwnerBusyRefusal, accessOwnerRefusal, privateSwitchRefusal, privateListRefusal),
 	}
 })

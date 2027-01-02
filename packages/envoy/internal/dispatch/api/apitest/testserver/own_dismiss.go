@@ -76,7 +76,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
 				return apitest.OwnWrite{Person: "alice", RootID: ask.ID}
 			}},
-		{Name: "carried approval", Site: "docs/approval_carry.go#answerRequest asks.NowCarried", Route: "POST /api/v1/artifacts/{id}/edits",
+		{Name: "carried approval", Site: "docs/approval_carry.go#answerRequest asks.NowCarried", Route: "POST /api/v2/artifacts/{id}/edits",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				issue := apitest.CreateInteractionIssue(t, f.Handler, "OWNC", "A carried approval", "A spec")
 				apitest.AssignIssue(t, f.Handler, issue.Key, "bob")
@@ -129,7 +129,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				issue := apitest.CreateInteractionIssue(t, f.Handler, "OWNQ", "A requested spec", "A spec")
 				return apitest.OwnWrite{Person: "alice", RootID: apitest.RequestApproval(t, f.Handler, issue.PrimaryArtifactID).ID}
 			}},
-		{Name: "ask block", Site: "asks/open.go#Open insert asks", Route: "POST /api/v1/artifacts/{id}/edits",
+		{Name: "ask block", Site: "asks/open.go#Open insert asks", Route: "POST /api/v2/artifacts/{id}/edits",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				issue := apitest.CreateInteractionIssue(t, f.Handler, "OWNB", "A decision block", "Context\n")
 				asks := apitest.InsertDecisionBlocks(t, f.Handler, issue.Key, issue.PrimaryArtifactID, apitest.WaveAsk, 2,
@@ -186,30 +186,30 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 			}},
 		{Name: "session's comment reply", Site: apitest.SessionCommentSite, Route: "POST /api/v1/comments/{id}/reply", Drive: f.sessionCommentReply("v1")},
 		{Name: "session's comment reply v2", Site: apitest.SessionCommentSite, Route: "POST /api/v2/comments/{id}/replies", Drive: f.sessionCommentReply("v2")},
-		{Name: "issue message reply", Site: apitest.IssueMessageSite, Route: "POST /api/v1/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply("v1", apitest.SeededByBob)},
-		{Name: "issue message reply v2", Site: apitest.IssueMessageSite, Route: "POST /api/v2/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply("v2", apitest.SeededByBob)},
-		{Name: "issue message reply after a session's reply", Site: apitest.IssueMessageSite, Route: "POST /api/v1/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply("v1", apitest.SeededBySession)},
-		{Name: "root issue message", Site: apitest.MessageSite, Route: "POST /api/v1/issues/{key}/messages",
+		{Name: "issue message reply", Site: apitest.CommentSite, Route: "POST /api/v1/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply("v1", apitest.SeededByBob)},
+		{Name: "issue message reply v2", Site: apitest.CommentSite, Route: "POST /api/v2/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply("v2", apitest.SeededByBob)},
+		{Name: "issue message reply after a session's reply", Site: apitest.CommentSite, Route: "POST /api/v1/issues/{key}/messages (in_reply_to)", Keeps: true, Drive: f.issueMessageReply("v1", apitest.SeededBySession)},
+		{Name: "root issue message", Site: apitest.QueueCommentSite, Route: "POST /api/v1/issues/{key}/messages",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				root := apitest.OwnDismissMessage(t, f.Handler, "/api/v1/issues/"+f.Issue+"/messages", map[string]any{"body": "Who takes the pager tonight?"}, "alice")
 				return apitest.OwnWrite{Person: "alice", RootID: root.ID}
 			}},
-		{Name: "reply to a session's direct message", Site: apitest.AgentMessageSite, Route: "POST /api/v1/agents/{session_id}/messages (in_reply_to)", Keeps: true, Drive: f.agentReply("v1", "")},
-		{Name: "reply to a session's direct message v2", Site: apitest.AgentMessageSite, Route: "POST /api/v2/agents/{session_id}/messages (in_reply_to)", Keeps: true, Drive: f.agentReply("v2", "")},
-		{Name: "root direct message", Site: apitest.AgentMessageSite, Route: "POST /api/v1/agents/{session_id}/messages",
+		{Name: "reply to a session's direct message", Site: apitest.CommentSite, Route: "POST /api/v1/agents/{session_id}/messages (in_reply_to)", Keeps: true, Drive: f.agentReply("v1", "")},
+		{Name: "reply to a session's direct message v2", Site: apitest.CommentSite, Route: "POST /api/v2/agents/{session_id}/messages (in_reply_to)", Keeps: true, Drive: f.agentReply("v2", "")},
+		{Name: "root direct message", Site: apitest.CommentSite, Route: "POST /api/v1/agents/{session_id}/messages",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				response := apitest.PostAgentMessage(t, f.Handler, "s1", map[string]any{"body": "Start the canary.", "delivery": "btw"}, "alice")
 				apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
 				return apitest.OwnWrite{Person: "alice", RootID: apitest.DecodeBody[model.Message](t, response).ID, Agent: true}
 			}},
-		{Name: "reply through a personal token", Site: apitest.AgentMessageSite, Route: "POST /api/v1/agents/{session_id}/messages (in_reply_to), as an agent acting for alice", Drive: f.agentReply("v1", f.token)},
-		{Name: "session's message reply", Site: apitest.SessionMessageSite, Route: "POST /api/v1/messages/{id}/reply",
+		{Name: "reply through a personal token", Site: apitest.CommentSite, Route: "POST /api/v1/agents/{session_id}/messages (in_reply_to), as an agent acting for alice", Drive: f.agentReply("v1", f.token)},
+		{Name: "session's message reply", Site: apitest.SessionCommentSite, Route: "POST /api/v1/messages/{id}/reply",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				root, _ := apitest.AgentThread(t, f.Handler, "btw", "Did the migration run?", "It ran.")
 				f.RequireInboxThread(t, root.ID)
 				return apitest.OwnWrite{Person: "alice", RootID: root.ID, Agent: true}
 			}},
-		{Name: "session's message reply v2", Site: apitest.SessionMessageSite, Route: "POST /api/v2/messages/{id}/replies",
+		{Name: "session's message reply v2", Site: apitest.SessionCommentSite, Route: "POST /api/v2/messages/{id}/replies",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				response := apitest.PostAgentMessage(t, f.Handler, "s1", map[string]any{"body": "Did the migration run?", "delivery": "btw"}, "alice")
 				apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
@@ -221,7 +221,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				f.RequireInboxThread(t, root.ID)
 				return apitest.OwnWrite{Person: "alice", RootID: root.ID, Agent: true}
 			}},
-		{Name: "broadcast message", Site: apitest.BroadcastSite, Route: "POST /api/v1/broadcasts and POST /api/v2/broadcasts",
+		{Name: "broadcast copy", Site: apitest.OwnDirectPostSite, Route: "POST /api/v2/broadcasts",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				response := apitest.PostBroadcast(t, f.Handler, map[string]any{"body": "Status?", "delivery": "btw", "session_ids": []string{"s1"}}, "alice")
 				apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
@@ -245,21 +245,20 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				}
 				return apitest.OwnWrite{Person: "alice", RootID: id}
 			}},
-		{Name: "plan dependency notice", Site: "api/plan_dependencies.go#queuePlanTaskNotice queueCommentRow",
+		{Name: "plan dependency notice", Site: "api/issues/plan_dependencies.go#queuePlanTaskNotice QueueCommentRow",
 			Route:  "PUT /api/v1/issues/{key}/plans/{id} and PUT /api/v2/issues/{key}/plans/{id}",
 			Reason: "Dispatch starts a comment thread as a system actor when a selected plan removes a task an issue awaits"},
-		{Name: "task workflow notice", Site: "api/task_dependent_notices.go#appendTaskNoticeMessages insert messages",
+		{Name: "task workflow notice", Site: "api/core/legionkit/task_dependent_notices.go#AppendTaskNoticeMessages QueueCommentRow",
 			Route:  "PUT /api/v1/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/runs/{run}/reports, or check-state settlement",
-			Reason: "Dispatch starts a message thread addressed to the affected session as a system actor"},
-		{Name: "system message", Site: apitest.SystemMessageSite, Route: "no HTTP route",
+			Reason: "Dispatch starts a comment thread on the issue, addressed to the affected session, as a system actor"},
+		{Name: "cancelled worker's notice", Site: "api/core/legionkit/task_dependent_notices.go#AppendTaskNoticeMessages QueueCommentRow",
+			Route:  "PUT /api/v1/issues/{key}/plans/{id} and PUT /api/v2/issues/{key}/plans/{id}",
+			Reason: "Dispatch starts a direct conversation with the session whose task the plan cancelled as a system actor"},
+		{Name: "system note", Site: apitest.SystemCommentSite, Route: "no HTTP route",
 			Reason: "the internal system-message publisher starts a thread as a system actor"},
-		{Name: "rewrite's side question", Site: "api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
-			Route:  "POST /api/v1/asks/{id}/rewrites and POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
+		{Name: "rewrite's side question", Site: apitest.OwnDirectPostSite,
+			Route:  "PUT /api/v2/asks/{id}/rewrite, in the background run the route starts",
 			Reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
-		{Name: "ask catch-up", Site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", Route: "no HTTP route",
-			Reason: "the boot step replays another build's settled ask rather than accepting an answer"},
-		{Name: "previous release's Send", Site: "store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages", Route: "no HTTP route (storetest)",
-			Reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},
@@ -267,21 +266,33 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 		{"seed's decline", "cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Resolved"},
 		{"seed's answer facts", "cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts"},
 		{"seed's comment", "cmd/dispatch-seed/write_items.go#writeComments insert comments"},
-		{"seed's message", "cmd/dispatch-seed/write_items.go#writeMessages insert messages"},
-		{"seed's inbox reader conversation", "cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert messages"},
+		{"seed's thread post", "cmd/dispatch-seed/write_items.go#writeMessages insert comments"},
+		{"seed's inbox reader conversation", "cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert comments"},
 	} {
 		rows = append(rows, apitest.OwnDismissRow{Name: seed.name, Site: seed.site, Route: "no HTTP route (dispatch-seed)",
 			Reason: "the seed inserts generated history, not a person's own write"})
 	}
+	for _, shape := range []struct{ name, site string }{
+		{"moved posts' fixture ask", "store/storetest/message_shapes.go#unrequestedShapes insert asks"},
+		{"moved posts' fixture cited message", "store/storetest/message_shapes.go#requestedShapes insert messages"},
+		{"moved posts' fixture message", "store/storetest/message_shapes.go#message insert messages"},
+	} {
+		rows = append(rows, apitest.OwnDismissRow{Name: shape.name, Site: shape.site, Route: "no HTTP route (storetest)",
+			Reason: "a test writes the posts a release before this one stored as messages, to carry them; it is no person's write"})
+	}
+	rows = append(rows, apitest.OwnDismissRow{Name: "moved posts' copy of a message",
+		Site:   "store/migrations/20261230200104_message_bridge.up.sql#message_comments_make insert comments",
+		Route:  "no HTTP route (the release pass moved-posts-copy)",
+		Reason: "the copy carries each post a release before this one stored as a message to its comment; it is no person's write"})
 	for _, seed := range []struct{ name, site string }{
 		{"list seed's asks", "store/storetest/listseed/listseed.go#asksStatement insert asks"},
 		{"list seed's thread asks", "store/storetest/listseed/listseed.go#threadAsksStatement insert asks"},
 		{"list seed's issue comments", "store/storetest/listseed/listseed.go#issueCommentsStatement insert comments"},
 		{"list seed's document comments", "store/storetest/listseed/listseed.go#documentCommentsStatement insert comments"},
-		{"list seed's direct messages", "store/storetest/listseed/listseed.go#rootsStatement insert messages"},
-		{"list seed's sessions' answers", "store/storetest/listseed/listseed.go#answersStatement insert messages"},
-		{"list seed's answers to answers", "store/storetest/listseed/listseed.go#answersAgainStatement insert messages"},
-		{"list seed's own replies", "store/storetest/listseed/listseed.go#ownRepliesStatement insert messages"},
+		{"list seed's direct posts", "store/storetest/listseed/listseed.go#rootsStatement insert comments"},
+		{"list seed's sessions' answers", "store/storetest/listseed/listseed.go#answersStatement insert comments"},
+		{"list seed's answers to answers", "store/storetest/listseed/listseed.go#answersAgainStatement insert comments"},
+		{"list seed's own replies", "store/storetest/listseed/listseed.go#ownRepliesStatement insert comments"},
 	} {
 		rows = append(rows, apitest.OwnDismissRow{Name: seed.name, Site: seed.site, Route: "no HTTP route (storetest)",
 			Reason: "the list seed inserts generated history into a list-page test's or the load stack's database before the reads they measure, not a person's own write"})

@@ -672,6 +672,7 @@
           "items": {
             "$ref": "#/definitions/ApiCloseWaitHeadView"
           },
+          "minItems": 1,
           "type": "array"
         }
       },
@@ -1570,6 +1571,9 @@
         "mergeWait": {
           "$ref": "#/definitions/ApiMergeWaitView"
         },
+        "noPlanSelected": {
+          "type": "boolean"
+        },
         "phase": {
           "type": "string"
         },
@@ -1578,6 +1582,9 @@
         },
         "phaseEntryRole": {
           "type": "string"
+        },
+        "plan": {
+          "$ref": "#/definitions/ApiPlanView"
         },
         "podHold": {
           "$ref": "#/definitions/ApiPodHoldView"
@@ -1704,6 +1711,25 @@
         },
         "role": {
           "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiKeptVolumesView": {
+      "required": [
+        "claims",
+        "refusals"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "claims": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "refusals": {
+          "type": "integer"
         }
       },
       "type": "object"
@@ -1944,6 +1970,9 @@
         },
         "keep_volume": {
           "type": "boolean"
+        },
+        "keep_volume_limit": {
+          "type": "integer"
         },
         "metadata": {
           "$ref": "#/definitions/ApiMetadataSettings"
@@ -2228,7 +2257,25 @@
           "type": "integer"
         },
         "rounds": {
-          "const": 0,
+          "const": 0
+        }
+      },
+      "type": "object"
+    },
+    "ApiPlanView": {
+      "required": [
+        "version",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "version": {
           "type": "integer"
         }
       },
@@ -2910,8 +2957,7 @@
           "type": "string"
         },
         "blocker_merge_ends_wait": {
-          "const": true,
-          "type": "boolean"
+          "const": true
         },
         "capabilities": {
           "$ref": "#/definitions/ApiCapabilitiesSettings"
@@ -2973,6 +3019,12 @@
           },
           "type": "array"
         },
+        "native_nats_urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "nats_urls": {
           "items": {
             "type": "string"
@@ -3014,9 +3066,6 @@
         },
         "port": {
           "type": "integer"
-        },
-        "private_name_rules_file": {
-          "type": "string"
         },
         "probe_interval_seconds": {
           "type": "integer"
@@ -3061,8 +3110,7 @@
           ]
         },
         "review_round_cap": {
-          "const": 3,
-          "type": "integer"
+          "const": 3
         },
         "role_config_files": {
           "additionalProperties": {
@@ -3238,6 +3286,9 @@
           },
           "type": "object"
         },
+        "keptVolumes": {
+          "$ref": "#/definitions/ApiKeptVolumesView"
+        },
         "lastPause": {
           "$ref": "#/definitions/ApiPauseView"
         },
@@ -3360,8 +3411,7 @@
           "type": "integer"
         },
         "rounds": {
-          "const": 0,
-          "type": "integer"
+          "const": 0
         }
       },
       "type": "object"
@@ -3398,6 +3448,10 @@
         },
         "kind": {
           "type": "string"
+        },
+        "lastMovedAt": {
+          "type": "string",
+          "format": "date-time"
         },
         "mergeWait": {
           "$ref": "#/definitions/ApiMergeWaitView"
@@ -3440,6 +3494,12 @@
         },
         "waitsFor": {
           "$ref": "#/definitions/ApiAgentStepView"
+        },
+        "workerInTurn": {
+          "type": "boolean"
+        },
+        "workerState": {
+          "type": "string"
         }
       },
       "type": "object"
@@ -4056,6 +4116,26 @@
       },
       "type": "object"
     },
+    "RuntimeLauncherConnection": {
+      "required": [
+        "launcherId",
+        "connectionId"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "connectionId": {
+          "type": "string"
+        },
+        "launcherId": {
+          "type": "string"
+        },
+        "preparedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
     "RuntimeLocator": {
       "required": [
         "runtime",
@@ -4072,6 +4152,9 @@
         },
         "outsideTask": {
           "type": "boolean"
+        },
+        "preparedOn": {
+          "$ref": "#/definitions/RuntimeLauncherConnection"
         },
         "runtime": {
           "type": "string"
@@ -4124,6 +4207,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "generation": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "pane": {
           "type": "string"
         },

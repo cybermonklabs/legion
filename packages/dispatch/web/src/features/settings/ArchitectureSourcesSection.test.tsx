@@ -1,8 +1,8 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { ArchitectureSource, Project } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
@@ -13,7 +13,6 @@ import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
-import type { ArchitectureSource, Project } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -595,6 +594,56 @@ test("a source save the reader stopped says Retry sends it again, not that it fa
         stopped: new SendStoppedError(),
       })
     );
+  } finally {
+    realClock();
+    page.restore();
+  }
+});
+
+test("Retry of a stopped source save goes under its key, and a save of another branch under a key of its own", async () => {
+  const saves: { branch: string; key: string }[] = [];
+  const server = sourceServer([]);
+  const page = await sourcesOf(
+    server.list,
+    (project, repo, { branch }, bounds) => {
+      const path = `/api/v2/projects/${project}/architecture-sources/${repo}`;
+      bounds.sent?.({ body: { branch }, method: "PUT", path });
+      saves.push({ branch, key: bounds.key });
+      return dropped();
+    },
+    server.remove
+  );
+  const add = () => page.section.getByRole("button", { name: "Add source" });
+  const keysOf = (from: number) => [...new Set(saves.slice(from).map(({ key }) => key))];
+  try {
+    await pickFromLabelled(userEvent.setup(), "Source project", "CORE · Core");
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    await user.click(page.section.getByLabelText("Source repository"));
+    await user.paste("legion/arch");
+    await user.click(add());
+    await stopTheLateWrite(page.queryClient);
+    const first = saves[0]?.key ?? "";
+    expect(page.section.getByRole("alert").querySelector("p")?.textContent).toBe(
+      "Dispatch has not confirmed the architecture source: it may have been saved. Retry sends " +
+        "it again. If you retry within 24 hours of the first try, Dispatch makes this change " +
+        "only once. After 24 hours, a Retry is a new write, so check first that nobody has made " +
+        "a newer change."
+    );
+
+    const retried = saves.length;
+    await user.click(page.section.getByRole("button", { name: "Retry" }));
+    await stopTheLateWrite(page.queryClient);
+    expect(keysOf(retried)).toEqual([first]);
+
+    const changed = saves.length;
+    await user.clear(page.section.getByLabelText("Branch"));
+    await user.type(page.section.getByLabelText("Branch"), "next");
+    await user.click(add());
+    await stopTheLateWrite(page.queryClient);
+    expect(new Set(saves.slice(changed).map(({ branch }) => branch))).toEqual(new Set(["next"]));
+    expect(keysOf(changed)).toHaveLength(1);
+    expect(keysOf(changed)).not.toEqual([first]);
   } finally {
     realClock();
     page.restore();

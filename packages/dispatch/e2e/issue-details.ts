@@ -17,6 +17,10 @@ export async function openIssueDetails(
   return panel;
 }
 
+export function issueFootReferences(page: Page): Locator {
+  return page.getByTestId("issue-foot-references");
+}
+
 export function issueDetailsRow(page: Page, id: string): Locator {
   return page.getByTestId("issue-header").getByTestId(`issue-details-${id}`);
 }

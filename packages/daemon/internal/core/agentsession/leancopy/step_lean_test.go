@@ -59,6 +59,9 @@ func firstDifference(t testing.TB, step stepFunc, r run, seen map[string]int) (i
 			}
 			if seen != nil {
 				seen[fmt.Sprintf("%T", e)]++
+				if cf, ok := e.(agentsession.CompactFailed); ok && cf.HistoryRefused && len(effects) > 0 {
+					seen[stoppedByRefusedRepair]++
+				}
 				for _, effect := range effects {
 					seen[fmt.Sprintf("%T", effect)]++
 				}
@@ -143,6 +146,8 @@ var stepTypes = []any{
 	agentsession.EndTurn{}, agentsession.Compact{}, agentsession.EndSession{}, agentsession.PublishChildEnd{},
 }
 
+const stoppedByRefusedRepair = "CompactFailed{HistoryRefused} stopping a turn"
+
 // The Go step and its Lean copy (Cores/AgentSession/Step.lean) agree on the whole next state and
 // every effect after each event of the fixed seeds' runs and of each saved schedule, which between
 // them reach every event and effect type; the planted fault in the Go step makes them differ first
@@ -172,6 +177,9 @@ func TestStepAgreesWithLean(t *testing.T) {
 		if name := fmt.Sprintf("%T", typ); seen[name] == 0 {
 			t.Errorf("no run or schedule reached %s, so the comparison says nothing of it", name)
 		}
+	}
+	if seen[stoppedByRefusedRepair] == 0 {
+		t.Errorf("no run or schedule reached %s, so the comparison says nothing of its code", stoppedByRefusedRepair)
 	}
 	t.Logf("compared %d runs and %d saved schedules; events and effects answered alike: %v", len(all), len(saved), seen)
 	for _, f := range plantedFaults() {

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestAShortGraphQLReadWaitsForOneWindowQuery(t *testing.T) {
@@ -126,11 +126,7 @@ func TestGraphQLWaitersOnOneInstallationDoNotFillItsLanePool(t *testing.T) {
 	}
 	testwait.Until(t, "the second A reader to wait at this process's guard, or to queue in Postgres", func() (int, bool) {
 		waiting := queuedInPostgres()
-		return waiting, waiting == 2 || slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-			header, stack, _ := strings.Cut(trace, "\n")
-			frame, _, _ := strings.Cut(stack, "\n")
-			return strings.Contains(header, "[select") && strings.Contains(frame, takeSlotFrame)
-		})
+		return waiting, waiting == 2 || len(goroutinetest.AllParkedAt("select", takeSlotFrame)) > 0
 	})
 	waiting := queuedInPostgres()
 	bCtx, stopB := context.WithTimeout(gate.ctx, 2*time.Second)
@@ -205,7 +201,7 @@ func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 				t.Fatal(err)
 			}
 			fake := clocktest.New(time.Now())
-			short, cancel := fake.WithTimeout(ctx, time.Hour)
+			bounded, cancel := fake.WithTimeout(ctx, time.Hour)
 			defer cancel()
 			type answer struct {
 				sent bool
@@ -213,7 +209,7 @@ func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 			}
 			answered := make(chan answer, 1)
 			go func() {
-				_, _, _, times, err := client.GraphQLTimed(short, token, "query Other { viewer { login } }", nil, row.lane)
+				_, _, _, times, err := client.GraphQLTimed(bounded, token, "query Other { viewer { login } }", nil, row.lane)
 				answered <- answer{times.Sent, err}
 			}()
 			awaitFullLane(t, &logs, "the fifth installation's read", answered)
@@ -282,11 +278,11 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 	testwait.Receive(t, "the fourth connection waiting to send its unlock", unlocking)
 
 	fake := clocktest.New(time.Now())
-	short, cancel := fake.WithTimeout(ctx, time.Hour)
+	bounded, cancel := fake.WithTimeout(ctx, time.Hour)
 	defer cancel()
 	taken := make(chan error, 1)
 	go func() {
-		release, err := pool.TakeGraphQLSlot(short, 11, false)
+		release, err := pool.TakeGraphQLSlot(bounded, 11, false)
 		if release != nil {
 			release()
 		}
@@ -487,7 +483,7 @@ func TestGraphQLSlotReturnsWhenTheHTTPTransportFails(t *testing.T) {
 		t.Run(fmt.Sprintf("panic=%t", panicTransport), func(t *testing.T) {
 			gate := newGraphQLSlotRig(t, false)
 			failure := errors.New("the HTTP transport failed")
-			gate.window.http = &http.Client{Transport: slotRoundTripper(func(*http.Request) (*http.Response, error) {
+			gate.window.http = &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				gate.slotHolderPID(t)
 				if panicTransport {
 					panic(failure)
@@ -538,10 +534,6 @@ func TestGraphQLSlotReturnsWhenItsPostgresSessionEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-type slotRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f slotRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // slotHolderPID names the one session our fixture is holding, not another test's backend.
 func (g *graphQLSlotRig) slotHolderPID(t *testing.T) int32 {

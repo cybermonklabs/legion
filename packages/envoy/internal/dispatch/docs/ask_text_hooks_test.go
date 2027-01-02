@@ -20,7 +20,7 @@ import (
 // opener (storedText), and behind the head once the read takes the room (heldDocument): another
 // process stored an update between the two, which the commit armed on the read of the stored
 // text lands as (storetest.CommitBetweenReads), on a pool the service does not trace. The read
-// then takes the stored document (storedWithUpdates), whose history that update leaves undecodable
+// then takes the stored document (storedDocument), whose history that update leaves undecodable
 // (ErrDocumentUnloadable), and answers the version's stored text read back instead of the error
 // (storedAskedText). The batch reads on past it to the second document, a cold read, rather than
 // ending its texts there with no error, which would leave a list a text short of its rows.

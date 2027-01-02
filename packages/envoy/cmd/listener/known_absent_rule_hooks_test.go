@@ -9,18 +9,27 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // beside answers another listener on c's bus, with its own stores and locks, that takes c's tokens.
@@ -63,7 +72,7 @@ func TestAStrangersRequestThatPassedItsCheckChangesNothing(t *testing.T) {
 	withoutAKey := func(t *testing.T, c, _ *accessCase, s storelessSession, _ keyHolder) {
 		t.Helper()
 		entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Title: s.id, Projects: []string{}, AdmissionToken: session.NewAdmissionToken("", "")}
-		if _, _, err := c.rig.deps.sessions.PutWithin(testwait.Context(t), s.id, entry, nil); err != nil {
+		if _, err := c.rig.deps.sessions.PutWithin(testwait.Context(t), s.id, entry, nil); err != nil {
 			t.Fatalf("store the entry of a registration without a key: %v", err)
 		}
 		if _, err := c.rig.deps.registry.Upsert(store.Interest{SessionID: s.id, MachineID: "test-machine"}, []string{contracts.LegacyAgentSubject(s.id)}); err != nil {
@@ -116,6 +125,7 @@ func TestAStrangersRequestThatPassedItsCheckChangesNothing(t *testing.T) {
 					}
 				})
 				before, _ := c.rig.relays.delivery.admissions.of(s.id)
+				counted := countsRefusals(c.rig.deps)
 				answer := row.request.send(t, c, stranger, strangersToken, s, projects)
 				if !overtaken.Load() {
 					t.Fatalf("UNKNOWN: the stranger's request sent no write of the session's entry, so nothing overtook it: status %d (%s)", answer.Code, answer.Body.String())
@@ -126,6 +136,9 @@ func TestAStrangersRequestThatPassedItsCheckChangesNothing(t *testing.T) {
 				}
 
 				requireStoreMissing(t, answer, row.name)
+				if row.request.name == registrationRequest.name {
+					counted(t, refusal.KnownRecordUnreadable, 1)
+				}
 				role := s.askedRole(projects)
 				after := s.state(t, c, role)
 				if !after.Found || !slices.Equal(after.Projects, s.projects) || after.AdmissionToken != registered.AdmissionToken || after.UpdatedAt != registered.UpdatedAt {
@@ -301,8 +314,8 @@ func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead
 				renews, missed bool
 			}{
 				{"a stranger's registration", stranger, 0, false, false},
-				{"the session's own registration", owner, 0, true, false},
 				{"the session's own registration, with its entry unread", owner, math.MaxInt, false, true},
+				{"the session's own registration", owner, 0, true, false},
 				{"a stranger's registration, with the first read of the entry failed", stranger, 1, false, true},
 			} {
 				if registration.unread > 0 {
@@ -323,6 +336,7 @@ func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead
 					fake.Advance(c.rig.deps.registrationBudgetOr() / outageReadShare)
 				}
 				requireStatus(t, testwait.Receive(t, "the answer to "+registration.name, answered), http.StatusServiceUnavailable, registration.name)
+				entries.disarm()
 				after := s.state(t, c)
 				if renewed := after.UpdatedAt > before.UpdatedAt && after.Presence > before.Presence; renewed != registration.renews {
 					t.Errorf("%s moved the entry's time from %d to %d and the presence record from %d to %d, want both renewed: %t",
@@ -408,16 +422,21 @@ func refusedAfterANewerOne(t *testing.T, newer []string, unread bool, answer int
 // TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile: acme/two leaves PRIV and is INFRA's now.
 // An edge listener's pass judges that it leaves a session of PRIV, and before the pass removes the
 // topic, the session registers with INFRA as well. The topic stays, and an event stored before the
-// pass ends arrives. Where the entry cannot be read after the removal, the pass stores the
-// topic again, and a later one removes it. In the control no registration comes, and the topic leaves.
+// pass ends arrives. Where the entry cannot be read after the removal, the pass stores the topic
+// again, and a later one removes it from a session that did not register. In the control no registration
+// comes, and the topic leaves. The known-session record is completed from the row while the topic is out
+// of it, and names the topic after the pass only where the record's own projects hold the repository,
+// with the point from which the session follows it.
 func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name              string
-		registers, unread bool
+		name                      string
+		registers, unread, behind bool
 	}{
 		{name: "the session registers with the repository's project", registers: true},
+		{name: "the session registers with the repository's project, and another listener has just recorded where it began to follow the topic", registers: true, behind: true},
 		{name: "the leader refuses to read the entry", unread: true},
+		{name: "the session registers with the repository's project, and the leader refuses to read the entry", registers: true, unread: true},
 		{name: "control: no registration"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -433,17 +452,25 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 			t.Cleanup(registry.StopWatch)
 			waitForRegistry(t, registry)
 			c.rig.deps.registry = registry
-			reads := &knownLeaderReads{}
+			reads, recordCopy := &knownLeaderReads{}, &entryCopy{}
 			reads.openBucket(t, c.rig.url, bus.SessionBucket)
 			c.reopenSessions(t, reads.wrap)
+			if row.behind {
+				c.rig.deps.known = openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(recordCopy.wrap))
+			}
 			c.rig.tick(t)
 			c.register(t, http.StatusOK, c.token("PRIV"), append(c.topics("PRIV"), edgeRowTwo)...)
 			c.requireNone(t)
 			c.rig.repositories.answer("PRIV", "acme/pub")
 			c.rig.repositories.answer("INFRA", "acme/priv", "acme/two")
 			c.rig.tick(t)
+			if row.behind {
+				c.followedElsewhereAfter(t, recordCopy, edgeRowTwo, 41)
+			} else {
+				c.followedAfter(t, c.rig.deps.known, edgeRowTwo, 41)
+			}
 
-			var held atomic.Bool
+			var held, released, completed atomic.Bool
 			removing, letGo := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(letGo) })
 			t.Cleanup(release)
@@ -452,6 +479,14 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 					if key == accessSession && held.CompareAndSwap(false, true) {
 						close(removing)
 						<-letGo
+					}
+				}
+				rows.after = func(write observedBucketWrite) {
+					if write.key != accessSession || !released.Load() || !completed.CompareAndSwap(false, true) {
+						return
+					}
+					if err := reconcileFollowedTopics(testwait.Context(t), c.rig.deps, accessSession, nil, true, nil); err != nil {
+						t.Errorf("complete the session's record from the row without the topic: %v", err)
 					}
 				}
 			})
@@ -467,22 +502,193 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 			if row.unread {
 				reads.arm(accessSession, refusedRead, nil)
 			}
+			released.Store(true)
 			release()
 			testwait.Eventually(t, "the pass to end", func() bool { return c.rig.reader.passes.Load() > passes })
+			if !completed.Load() {
+				t.Fatal("the pass removed no topic")
+			}
 
 			if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; slices.Contains(topics, edgeRowTwo) != (row.registers || row.unread) {
 				t.Fatalf("the session follows %v after the pass; want %s among them: %t", topics, edgeRowTwo, row.registers || row.unread)
 			}
+			record, found, err := c.rig.deps.known.Read(testwait.Context(t), accessSession)
+			if err != nil || !found || slices.Contains(record.Topics, edgeRowTwo) != row.registers {
+				t.Fatalf("the known-session record holds topics %v after the pass (found %t, %v); want %s among them: %t", record.Topics, found, err, edgeRowTwo, row.registers)
+			}
 			if row.unread {
 				reads.disarm()
 				c.rig.tick(t)
-				if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; slices.Contains(topics, edgeRowTwo) {
-					t.Errorf("the session still follows %v once a pass could read its entry", topics)
+				if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; slices.Contains(topics, edgeRowTwo) != row.registers {
+					t.Errorf("the session follows %v once a pass could read its entry; want %s among them: %t", topics, edgeRowTwo, row.registers)
 				}
 			}
 			if row.registers {
+				c.requireFollowedAfter(t, edgeRowTwo, 41)
 				requireFrames(t, c.standIn.receive(t, 1), stored)
 			}
 		})
+	}
+}
+
+func TestARegistrationHeldBehindAnEdgesPassIsSentAgain(t *testing.T) {
+	t.Parallel()
+	c, _ := newClaimCase(t, true)
+	c.rig.repositories.serve("INFRA", "PRIV")
+	var armed, started atomic.Bool
+	atRecord, ended := stopsAWrite(t), make(chan *httptest.ResponseRecorder, 1)
+	register := func() *httptest.ResponseRecorder {
+		return c.rig.subscribe(t, c.token("INFRA", "PRIV"), accessSession, c.topics("INFRA", "PRIV")...)
+	}
+	records := &bucketWriteProbe{beforeSend: func(_, key string) error {
+		if started.Load() {
+			atRecord.stop(key)
+		}
+		return nil
+	}}
+	rows := &bucketWriteProbe{after: func(write observedBucketWrite) {
+		if write.key != accessSession || !armed.Load() || !started.CompareAndSwap(false, true) {
+			return
+		}
+		go func() { ended <- register() }()
+		testwait.Receive(t, "the registration with INFRA to reach the write of its record", atRecord.at)
+	}}
+	c.openBuckets(t, rows.wrap, asOpened, records.wrap)
+	waitForRegistry(t, c.rig.deps.registry)
+	waitForSessions(t, c.rig.deps.sessions)
+	c.rig.tick(t)
+	c.register(t, http.StatusOK, c.token("PRIV"), append(c.topics("PRIV"), edgeRowTwo)...)
+	c.rig.repositories.answer("PRIV", "acme/pub")
+	c.rig.repositories.answer("INFRA", "acme/priv", "acme/two")
+	c.rig.tick(t)
+
+	armed.Store(true)
+	c.rig.tick(t)
+	if !atRecord.reached.Load() {
+		t.Fatal("UNKNOWN: the registration with INFRA did not reach the write of its record during the pass")
+	}
+	if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; !slices.Contains(topics, edgeRowTwo) {
+		t.Fatalf("the session follows %v after the pass, want %s among them", topics, edgeRowTwo)
+	}
+
+	atRecord.release()
+	first := testwait.Receive(t, "the registration with INFRA to end", ended)
+	requireStatus(t, first, http.StatusServiceUnavailable, "the registration with INFRA")
+	if after := first.Header().Get("Retry-After"); after != "1" || !strings.Contains(first.Body.String(), listenerwire.CodeAnswerUnrecorded) {
+		t.Errorf("the registration with INFRA is answered %s with Retry-After %q, want %s with Retry-After 1", first.Body.String(), after, listenerwire.CodeAnswerUnrecorded)
+	}
+	requireStatus(t, register(), http.StatusOK, "the retry of the registration with INFRA")
+	record, found, err := c.rig.deps.known.Read(testwait.Context(t), accessSession)
+	if err != nil || !found || !slices.Contains(record.Topics, edgeRowTwo) {
+		t.Errorf("the known-session record holds topics %v after the retry (found %t, %v), want %s among them", record.Topics, found, err, edgeRowTwo)
+	}
+}
+
+func TestRegistryPreservesAProbeLostBeforeItsBound(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []bool{true, false} {
+		name := "connection_lost_before_probe_bound"
+		if !cut {
+			name = "published_unanswered_control"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := keyedRig(t)
+			const target = "ses_registry_probe_facts"
+			rig.register(t, target, deliveryModes(nil))
+			rig.stop(t, target)
+			probeClient := bustest.HeldClient(t, rig.url)
+			receiver := testnats.Connect(t, rig.url)
+			requests := make(chan *natsgo.Msg, 1)
+			if _, err := receiver.ChanSubscribe(bus.DeliverSubject(target), requests); err != nil {
+				t.Fatalf("subscribe the silent probe receiver: %v", err)
+			}
+			if err := receiver.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("flush the silent receiver: %v", err)
+			}
+			fake := clocktest.New(time.Now())
+			rig.deps.clock = fake
+			rig.deps.probeRequest = probeClient.RequestCore
+			captured := make(chan context.Context, 1)
+			before := func(ctx context.Context) { captured <- ctx }
+			beforeField := reflect.ValueOf(probeClient).Elem().FieldByName("beforeConfirmedPublish")
+			beforeHook := reflect.NewAt(beforeField.Type(), unsafe.Pointer(beforeField.UnsafeAddr())).Elem().Addr().Interface().(*atomic.Pointer[func(context.Context)])
+			previousBefore := beforeHook.Swap(&before)
+			waiting, goOn := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(goOn) })
+			wait := func() {
+				close(waiting)
+				<-goOn
+			}
+			waitField := reflect.ValueOf(probeClient).Elem().FieldByName("replyWaitBegins")
+			waitHook := reflect.NewAt(waitField.Type(), unsafe.Pointer(waitField.UnsafeAddr())).Elem().Addr().Interface().(*atomic.Pointer[func()])
+			previousWait := waitHook.Swap(&wait)
+			requestCtx, cancelRequest := context.WithCancel(testwait.Context(t))
+			request := httptest.NewRequest(http.MethodGet, "/v1/registry/"+target+"?include=unresponsive", nil).WithContext(requestCtx)
+			answers := serveInBackground(rig.mux, request)
+			t.Cleanup(func() {
+				release()
+				cancelRequest()
+				beforeHook.Store(previousBefore)
+				waitHook.Store(previousWait)
+			})
+			watched := testwait.Receive(t, "the probe's connection-bound context", captured)
+			testwait.Receive(t, "the confirmed probe to reach its reply wait", waiting)
+			testwait.Receive(t, "the silent receiver to receive the probe", requests)
+			if cut {
+				if err := probeClient.Connection().ForceReconnect(); err != nil {
+					t.Fatalf("cut the probe's connection: %v", err)
+				}
+				testwait.Receive(t, "connection loss to cancel the probe", watched.Done())
+				if !errors.Is(context.Cause(watched), bus.ErrRequestLostWithConnection) || requestCtx.Err() != nil {
+					t.Fatalf("before the probe's bound: cause %v, route error %v; want connection loss with the route still open", context.Cause(watched), requestCtx.Err())
+				}
+			}
+			fake.Advance(connectionProbeTimeout)
+			release()
+			answer := testwait.Receive(t, "the registry route to answer", answers)
+			if requestCtx.Err() != nil {
+				t.Fatalf("the route's own context ended: %v", requestCtx.Err())
+			}
+			if cut {
+				if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
+					t.Fatalf("the registry read after a lost probe answered %d with Retry-After %q, body %s; want retryable 503, not an absent session", answer.Code, answer.Header().Get("Retry-After"), answer.Body.String())
+				}
+			} else {
+				requireStatus(t, answer, http.StatusNotFound, "the registry read after a published unanswered probe")
+			}
+		})
+	}
+}
+
+func TestAStrangerIsJudgedByTheStoredEntryWhileTheListenersCopyIsBehind(t *testing.T) {
+	t.Parallel()
+	for _, listener := range storelessListeners {
+		for _, request := range []sessionRequest{interestDeletionRequest, unsubscribeRequest} {
+			t.Run(listener.String()+"/"+request.name, func(t *testing.T) {
+				t.Parallel()
+				c := listener.start(t)
+				other := listener.beside(t, c)
+				c.reopenSessions(t, func(kv bus.KeyValue) bus.KeyValue { return kv })
+				owner, stranger := ownerOf(c), strangerTo(t)
+				s, projects := storelessSession{"ses_storeless_behind", []string{"OSS", "PRIV"}}, []string{"OSS"}
+				ownToken := owner.token(c, s.id, s.projects...)
+				s.startWith(t, c, ownToken)
+				keyless := session.NewAdmissionToken("", "")
+				s.admittedAs(t, c, keyless)
+				copied := func() string {
+					entry, _ := c.rig.deps.sessions.Get(s.id)
+					return entry.AdmissionToken
+				}
+				testwait.Until(t, "the entry without a key to reach the listener's copy", func() (string, bool) { return copied(), copied() == keyless })
+				c.rig.deps.sessions.StopWatch()
+				listener.lose(t, c, other)
+				requireStatus(t, s.registers(t, other, owner, ownToken, s.projects...), http.StatusOK, "the session's registration through the other listener")
+				if held := copied(); held != keyless {
+					t.Fatalf("UNKNOWN: the listener's copy holds the session's entry under %q, want the earlier one under %q", held, keyless)
+				}
+				request.requireRefused(t, c, stranger, stranger.token(c, s.id, projects...), s, projects)
+			})
+		}
 	}
 }

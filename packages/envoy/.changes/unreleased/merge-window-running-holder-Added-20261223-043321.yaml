@@ -36,8 +36,9 @@ body: |-
   The gate's results (`api.GateReader.ResultsAt`) name each failing `before_merge` check whose run
   at the head has not concluded, with no failure standing for it there
   (`mergebot.IssueResults.NotCompleted`, with the checks they wait for in `NotCompletedRuns`). A
-  checks settlement now carries each run's status while it has not completed
-  (`cistore.CheckRunRef.Status`), and the window's snapshot keeps each run's state and each commit
+  head's CI record now gives the status of each run that the head still waits for
+  (`cistore.CheckRunRef.Status`), a published checks settlement gives none, and the window's
+  snapshot keeps each run's state and each commit
   status's state, so a neutral run beside a pending status of the same name no longer reads as
   running. The merge bot's cached answer of a pull request is keyed by the Apps the rules take each
   required check from too.

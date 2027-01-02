@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -129,6 +130,19 @@ func TestASignInTakesOneTripForEachStatement(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+	ended, err := login.OpenPool("the ended pods", 1, ends.Store{Schema: login.Schema}.PrepareIsEnded)
+	require.NoError(t, err)
+	t.Cleanup(ended.Close)
+	unused(ended)
+	isEnded, readHold := ends.Store{Pool: ended, Schema: login.Schema}.IsEndedTogether(1), natshold.ReadTogether(holds, login.Schema, 1)
+	for n := range 2 {
+		requireTrips(fmt.Sprintf("read %d that logins may share", n+1), 2, func() {
+			_, err := isEnded(t.Context(), "", "", time.Now())
+			require.NoError(t, err)
+			_, _, err = readHold(t.Context())
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestAPoolIsWholeAgainAfterTheServerEndedItsConnections(t *testing.T) {
@@ -156,6 +170,16 @@ func TestAPoolOpensAllItsConnectionsAtTheStart(t *testing.T) {
 	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "a pool that nobody used to open its 3 connections", func() bool {
 		return pool.Stat().IdleConns() == 3
 	})
+}
+
+func TestTheLoginsPoolsRunWithoutJIT(t *testing.T) {
+	t.Parallel()
+	login := open(t, storetest.DatabaseURL(t)+"&jit=on")
+	for name, pool := range map[string]*pgxpool.Pool{"the login's pool": login.Pool, "a pool of OpenPool": pathPool(t, login, 1)} {
+		var jit string
+		require.NoError(t, pool.QueryRow(t.Context(), `show jit`).Scan(&jit))
+		require.Equal(t, "off", jit, name)
+	}
 }
 
 func TestAPoolKeepsAConnectionFromBeforeTheTablesAreMade(t *testing.T) {

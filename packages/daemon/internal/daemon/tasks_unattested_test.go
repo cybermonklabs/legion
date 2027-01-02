@@ -3,11 +3,15 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -68,7 +72,22 @@ Check the implementation.
 	})
 	launches := r.launchesOfRole(claim.RoleArchitect)
 	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"a.txt": "implemented a\n"}, "implement a")
-	submitTypedPlanReport(t, client, agent, start, report.Facts{Summary: "Implemented a.", Commit: head, Body: `{"summary":"Implemented a."}`})
+	facts := report.Facts{Summary: "Implemented a.", Commit: head, Body: `{"summary":"Implemented a."}`}
+	before := readTypedPlan(t, client, r.key)
+	missing := uuid.NewString()
+	_, err := client.SubmitRunReport(t.Context(), r.key, missing, report.Submission{
+		Launch: start.Launch, BindingID: start.BindingID, Session: agent.session, Facts: facts,
+	})
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound || refusal.Code != "RUN_REPORT_NOT_FOUND" {
+		t.Fatalf("report for missing attempt %s: got %v, want 404 RUN_REPORT_NOT_FOUND", missing, err)
+	}
+	after := readTypedPlan(t, client, r.key)
+	if !reflect.DeepEqual(after.Plan, before.Plan) || !reflect.DeepEqual(after.Attempts, before.Attempts) ||
+		!reflect.DeepEqual(after.Tasks, before.Tasks) || !reflect.DeepEqual(after.PullRequests, before.PullRequests) {
+		t.Fatalf("refused report for %s changed the selected plan, attempts, task slots or pull requests", missing)
+	}
+	submitTypedPlanReport(t, client, agent, start, facts)
 	testwait.Eventually(t, "the tester of the ready task c to start", func() bool {
 		return typedPlanSlot(t, readTypedPlan(t, client, r.key), "c").Attempt != "" &&
 			slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {

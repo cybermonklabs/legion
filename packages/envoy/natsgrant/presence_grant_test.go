@@ -21,17 +21,18 @@ func TestEveryListenerPutsAndStopsPresenceAndHostAndDispatchCannotPut(t *testing
 	t.Parallel()
 	const machine = "example-host-a"
 	users := []struct {
-		name, prefix string
-		grant        natsgrant.Permissions
-		writes       bool
+		name, prefix  string
+		grant         natsgrant.Permissions
+		reads, writes bool
 	}{
-		{"Listener", "_INBOX", natsgrant.Listener(machine, storeWords), true},
-		{"ListenerHost", "_INBOX", natsgrant.ListenerHost(machine, storeWords), true},
-		{"WebhookListener", "_INBOX", natsgrant.WebhookListener(machine, storeWords), true},
-		{"WebhookListenerHost", "_INBOX", natsgrant.WebhookListenerHost(machine, storeWords), true},
-		{"Edge", natsgrant.EdgeInboxPrefix(machine), edge(t, machine, "PRIV"), true},
-		{"Host", "_INBOX", natsgrant.Host(machine), false},
-		{"Dispatch", "_INBOX", natsgrant.Dispatch(machine, storeWords), false},
+		{"Listener", "_INBOX", natsgrant.Listener(machine, storeWords), true, true},
+		{"ListenerHost", "_INBOX", natsgrant.ListenerHost(machine, storeWords), true, true},
+		{"WebhookListener", "_INBOX", natsgrant.WebhookListener(machine, storeWords), true, true},
+		{"WebhookListenerHost", "_INBOX", natsgrant.WebhookListenerHost(machine, storeWords), true, true},
+		{"Edge", natsgrant.EdgeInboxPrefix(machine), edge(t, machine, "PRIV"), true, true},
+		{"Host", "_INBOX", natsgrant.Host(machine), false, false},
+		{"Dispatch", "_INBOX", natsgrant.Dispatch(machine, storeWords), true, false},
+		{"DispatchListener", "_INBOX", natsgrant.DispatchListener(machine, storeWords), true, false},
 	}
 	seeds := make([]string, len(users))
 	granted := make([]testnats.GrantedUser, len(users))
@@ -60,12 +61,45 @@ func TestEveryListenerPutsAndStopsPresenceAndHostAndDispatchCannotPut(t *testing
 			})
 			requirePublishRefused(t, refusal, "$JS.API.STREAM.CREATE.KV_"+native.PresenceBucket)
 
+			for _, own := range []struct {
+				key    string
+				writes bool
+			}{{native.ListenersKey, user.writes}, {native.ReadServiceKey, false}} {
+				err, refusal := answerOrRefusal(t, errs, func(ctx context.Context) error {
+					var last presence.ServiceRecord
+					if user.writes {
+						var err error
+						if last, err = presence.ReadServiceRecord(ctx, js, own.key); err != nil {
+							return err
+						}
+					}
+					_, err := presence.WriteServiceRecord(ctx, conn, own.key, last)
+					return err
+				})
+				if !own.writes {
+					requirePublishRefused(t, refusal, "$KV."+native.PresenceBucket+"."+own.key)
+					continue
+				}
+				require.NoError(t, refusal, "the server refused the record under %s", own.key)
+				require.NoError(t, err, "the record under %s", own.key)
+			}
+
 			err, refusal = answerOrRefusal(t, errs, func(ctx context.Context) error {
 				_, err := presence.Write(ctx, conn, record.SessionID, record)
 				return err
 			})
 			if !user.writes {
 				requirePublishRefused(t, refusal, key)
+				err, refusal = answerOrRefusal(t, errs, func(ctx context.Context) error {
+					_, err := presence.ReadSession(ctx, js, record.SessionID)
+					return err
+				})
+				if !user.reads {
+					require.ErrorIs(t, refusal, natsgo.ErrPermissionViolation, "the server did not refuse the read")
+					return
+				}
+				require.NoError(t, refusal, "the server refused the read")
+				require.NoError(t, err, "the read")
 				return
 			}
 			require.NoError(t, refusal, "the server refused the put")

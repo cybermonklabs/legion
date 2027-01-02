@@ -1,6 +1,5 @@
+import type { TmuxPlace } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-
-import type { TmuxPlace } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 
 export interface Cell {

@@ -3,14 +3,17 @@ package delivery
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 )
 
 type mergeBotDayQuery struct {
@@ -117,22 +120,41 @@ var mergeBotDayRefusals = []apicode.Refusal{
 	{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff},
 }
 
+var mergeBotGroupDayRefusals = append(slices.Clone(mergeBotDayRefusals),
+	apicode.Refusal{Condition: apicode.MergeBotDayBeforeRetention, Code: apicode.MergeBotDayNotKept})
+
 func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, ok bool) {
 	return parseMergeBotDayQuery(w, r, core.V2Query[mergeBotDayQuery](r))
 }
 
-func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
-	owner, name, err := core.ParseSourceRepo(query.Repo)
+func parseReportRepo(w http.ResponseWriter, r *http.Request, raw string) (repo string, ok bool) {
+	owner, name, err := reponame.Key(raw)
 	if err != nil {
-		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
+		core.WriteError(w, r, apicode.InvalidRepository, err.Error())
+		return "", false
+	}
+	return owner + "/" + name, true
+}
+
+func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
+	repo, ok = parseReportRepo(w, r, query.Repo)
+	if !ok {
 		return "", time.Time{}, false
 	}
-	day, err = time.Parse(time.DateOnly, query.Day)
+	day, err := time.Parse(time.DateOnly, query.Day)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
 		return "", time.Time{}, false
 	}
-	return owner + "/" + name, day, true
+	return repo, day, true
+}
+
+func mergeBotKeepsDay(w http.ResponseWriter, r *http.Request, day, now time.Time) bool {
+	if !day.AddDate(0, 0, 1).After(now.UTC().Add(-delivery.MergeBotRecordRetention)) {
+		core.WriteError(w, r, apicode.MergeBotDayNotKept, fmt.Sprintf("merge bot groups for %s are not kept", day.Format(time.DateOnly)))
+		return false
+	}
+	return true
 }
 
 func mergeBotGroupV2Of(group mergebot.Group, sight mergeBotSight) mergeBotGroupV2 {

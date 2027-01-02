@@ -6,16 +6,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues",
-	Caller:  core.CallerRule{Kind: core.CallerIssueCreatorForAPI},
-	Sight:   core.SightOpenOnlyForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerIssueCreator},
+	Sight:   routing.SightOpenOnly,
 	Description: fmt.Sprintf("Create an issue (native, or from a GitHub owner/repo#n ref); assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day in the past is taken; any other value is 400 DUE_DATE_INPUT). Every create names its project, a create from a ref included: external with no project, or an empty one, is 400 INVALID_ISSUE. A title over %d characters is 400 CAP_EXCEEDED. "+
 		"unassigned true leaves the assignee null. Combining it with a signed-in person's assignee is "+
 		"400 INVALID_ISSUE and creates nothing. A null assignee is allowed; an unknown person is "+
@@ -61,17 +64,19 @@ var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 		"an import.",
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, core.ParentDepthCap,
 		core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
-	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).createIssue(arg0, arg1)
+	) + " " + core.PointerIndexOwedDescription,
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).createIssue(arg0, arg1)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/issues"),
-	WriteClass: core.ScopeProjectInBodyForAPI,
+	OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+	AuthorizeStoredSuccess: (*core.Server).AuthorizeStoredIssue,
+	Successor:              core.SuccessorIs(http.MethodPost, "/issues"),
+	WriteClass:             routing.ScopeProjectInBody,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: model.Issue{}, Request: core.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
-		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: model.Issue{}}},
-		Refusals: []core.RouteAnswer{
-			{Status: http.StatusConflict, Body: core.IssueDuplicateError{}},
+		Status: http.StatusCreated, Response: model.Issue{}, Request: issuekit.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
+		Also: []routing.StatusBody{{Status: http.StatusOK, Body: model.Issue{}}},
+		Refusals: []routing.StatusBody{
+			{Status: http.StatusConflict, Body: issuekit.IssueDuplicateError{}},
 			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 		},
 	},

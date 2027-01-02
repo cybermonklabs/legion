@@ -1,6 +1,11 @@
-import type { SessionMailPageGap, SessionTopicGap } from "@legion/contracts/envoy-native";
+import {
+  AGENT_INPUT_IN_FAMILY,
+  parseAgentInputSubject,
+  type SessionMailPageGap,
+  type SessionTopicGap,
+} from "@legion/contracts/envoy-native";
 import { inboundTimestamp as at } from "../delivery";
-import type { RoleName, RoleNotice } from "../native/host";
+import type { CiWithoutText, RoleName, RoleNotice } from "../native/host";
 import type { SessionMailNotice } from "../native/session-state";
 import type { MissingSince, ReplacedAnswer } from "./records-native";
 import type { SessionItem, SessionNews, SessionWord } from "./session-mail";
@@ -18,6 +23,13 @@ export const HANDLED_ELSEWHERE =
 export const GIVEN_AGAIN = "An operator gives this message again. You may have handled it before.";
 export const COMMAND_NOT_RUN =
   "This command did not run now. It may have run before. Send it again to run it.";
+
+export function daemonLines(verifiedSubject: string): readonly string[] {
+  const parsed = parseAgentInputSubject(verifiedSubject);
+  return parsed.class === AGENT_INPUT_IN_FAMILY
+    ? [`Legion's daemon for ${parsed.input.project} sent this, and Envoy confirms it.`]
+    : [];
+}
 
 const REFUSED_BECAUSE: Readonly<Record<string, string>> = {
   not_a_topic: "it is not written as a topic",
@@ -41,6 +53,8 @@ const NOT_BROUGHT: Readonly<Record<string, string>> = {
     "messages outside this session's projects (another public project, teams, meetings, a Slack channel)",
   ci_events: "the CI events of a repository",
   direct_mail: "messages addressed to one session, to a role or to Envoy itself",
+  not_stored:
+    "any message, because Envoy stores none under a name that it matches. Agents publish under notifications.team.<name>, which a session gets only if it works for a full member",
 };
 
 type SignInDiffers = NonNullable<
@@ -156,17 +170,6 @@ export function unreadableWords({
   return `This program cannot read message ${messageId}${format}. Its sender was told. Update this program.`;
 }
 
-export interface CiWithoutText {
-  readonly reason: "ended" | "too_large" | "unavailable";
-  readonly kind: string;
-  readonly action: string;
-  readonly repository: string;
-  readonly commit: string;
-  readonly check?: string;
-  readonly id?: number;
-  readonly attempt?: number;
-}
-
 export function ciEventWords(event: CiWithoutText): string {
   const { kind, action, check, id, attempt, repository, commit, reason } = event;
   const named = check ?? id;
@@ -182,6 +185,10 @@ export function refusedWords({ topic, reason, instead }: SessionNews["refused"][
     return `This session no longer follows ${topic}. ${LIST_CHANGED} Messages of this topic may be missing. Follow it again if you need it.`;
   const because = said(REFUSED_BECAUSE, reason);
   return `This session does not follow ${topic}: ${because}.${instead === undefined ? "" : ` Follow ${instead} instead.`}`;
+}
+
+export function keptBackWords(topic: string): string {
+  return `This session does not follow ${topic}: Envoy's old path does not bring a topic that reaches messages addressed to another session, to a role or to Envoy itself.`;
 }
 
 export function leavesOutWords({ topic, what }: SessionTopicGap): string {
@@ -293,6 +300,10 @@ export function statusWords(
     }
     case "no-rights":
       return "No messages arrive now: Envoy's sign-in does not say what this session may see. The session asks again by itself.";
+    case "path-unknown":
+      return `No messages arrive now: Envoy's sign-in does not say on which path this session is (${notice.reason}). The session asks again by itself.`;
+    case "old-path":
+      return "This session is on Envoy's old path now, so no messages arrive on the new one.";
     case "presence-refused":
       return `No messages arrive now: Envoy refused this session (${notice.code}). The session asks again by itself.`;
     case "presence-unfit":
@@ -302,6 +313,10 @@ export function statusWords(
     default:
       return asItCame(notice);
   }
+}
+
+export function claimedAgainWords({ role }: RoleName): string {
+  return `This session lost role ${role} and claims it again. Envoy has not granted the role yet.`;
 }
 
 export function roleWords(

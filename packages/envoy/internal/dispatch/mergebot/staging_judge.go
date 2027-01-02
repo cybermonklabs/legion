@@ -74,9 +74,6 @@ func judgeRun(jobs []RunJob, head string) RunState {
 		if verdict == CIOKCheck && (job.Name == CICheck || job.Name == preparePackagesJob || job.Name == packagePartJob) {
 			return RunIncomplete
 		}
-		if job.Name == PrivateNamesCheck {
-			continue
-		}
 		class := cievidence.Conclusion(job.Conclusion).Class()
 		switch class {
 		case cievidence.ClassPass, cievidence.ClassNoResult:
@@ -103,6 +100,7 @@ type causeCache struct {
 	failures map[stagingEvidenceKey]RunFailures
 	changes  map[headKey]MemberChange
 	change   func(context.Context, QueueEntry) (MemberChange, error)
+	pushRuns *stagingPushListing
 }
 
 func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {

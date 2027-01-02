@@ -42,7 +42,7 @@ import { outage } from "./http-status";
  *  access, a document review, a decision's Keep, the
  *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
  *  sign-in revoke, and minting, changing or revoking a personal token. `p0` lets a credential make
- *  work P0 (`POST /api/v1/issues` and `PATCH /api/v1/issues/{key}`). It sets an issue's own
+ *  work P0 (`POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`). It sets an issue's own
  *  priority 0. It moves an issue under a parent, or clears an issue's own priority, where that
  *  makes the issue, or an issue under it that takes its priority from it, P0 by the priority it
  *  takes from an issue above it (`resolved_priority`). It also files a new issue with no priority
@@ -145,8 +145,8 @@ export const DISPATCH_TOKEN_SCOPES = [
 export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
 
 /**
- * The longest issue title, in UTF-16 units, counted after the trim `POST /api/v1/issues` and
- * `PATCH /api/v1/issues/{key}` apply; a longer one is `400 CAP_EXCEEDED`. Production's longest
+ * The longest issue title, in UTF-16 units, counted after the trim `POST /api/v2/issues` and
+ * `PATCH /api/v2/issues/{key}` apply; a longer one is `400 CAP_EXCEEDED`. Production's longest
  * title was 326 characters when this was set. It bounds the `POSSIBLE_DUPLICATE` message, which
  * quotes a candidate's whole title. Generated into Go as
  * `contracts.IssueTitleMax`, which the server enforces, and the dashboard's title fields take it as
@@ -162,7 +162,7 @@ export const MAX_ISSUE_BLOCKERS = 20;
  * priorities one issue states it advances. It counts the issue's own relations alone, never what
  * a child inherits from the issues above it, which is read-side: an issue five deep would
  * otherwise pass the cap without writing anything. Generated into Go as
- * `contracts.MaxIssueAdvances`, which `POST /api/v1/issues` and `PATCH /api/v1/issues/{key}`
+ * `contracts.MaxIssueAdvances`, which `POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`
  * enforce as `400 ADVANCES_INPUT` naming the limit.
  */
 export const MAX_ISSUE_ADVANCES = 20;
@@ -172,9 +172,11 @@ export const MAX_ISSUE_ADVANCES = 20;
  * the most one `labels_add` input names, before duplicates, which differ in case alone,
  * are removed. `labels_add` is held to it twice: the input alone, and the issue's labels with the
  * input added. Generated into Go as
- * `contracts.MaxIssueLabels`, which `POST /api/v1/issues`, `PATCH /api/v1/issues/{key}` and the
- * `label` filter of `GET /api/v1/issues` enforce as `400 LABELS_INPUT` naming the limit, and the
- * issue tools' `labels` and `labels_add` take it as their bound.
+ * `contracts.MaxIssueLabels`, which `POST /api/v2/issues`, `PATCH /api/v2/issues/{key}` and the
+ * `label` filter of `GET /api/v1/issues` enforce as `400 LABELS_INPUT` naming the limit. A create's
+ * `labels` and `labels_add` take it as their bound. An update's `labels` has no bound of its own,
+ * since only the issue tells which `repo:` label is exempt: `dispatch issue-update` reads the issue
+ * and compares, and Going's plan check holds every label to it.
  */
 export const MAX_ISSUE_LABELS = 20;
 
@@ -184,14 +186,15 @@ export const MAX_ISSUE_LABELS = 20;
  * counted after the trim the issue routes apply; a blank or longer one is `400 LABELS_INPUT`.
  * Generated into Go as `contracts.IssueLabelMax`, which those routes enforce, and which the label
  * the dashboard gives an issue it files from a person's typed words (`DISPATCH_NEW_ISSUE_LABEL`) is
- * held to at boot and in the settings; the issue tools' labels take it as each item's bound.
+ * held to at boot and in the settings; the issue tools' labels take it as each item's bound, except
+ * an update's `labels`, as `MAX_ISSUE_LABELS` says.
  */
 export const ISSUE_LABEL_MAX = 40;
 
 /**
  * The most component ids one `components` input of mode `explicit` names, before duplicates are
- * removed. Generated into Go as `contracts.MaxIssueComponents`, which `POST /api/v1/issues` and
- * `PATCH /api/v1/issues/{key}` enforce as `400 COMPONENTS_INPUT` naming the limit, and the issue
+ * removed. Generated into Go as `contracts.MaxIssueComponents`, which `POST /api/v2/issues` and
+ * `PATCH /api/v2/issues/{key}` enforce as `400 COMPONENTS_INPUT` naming the limit, and the issue
  * tools' `components.ids` take it as its bound.
  */
 export const MAX_ISSUE_COMPONENTS = 50;
@@ -274,7 +277,7 @@ export const POST_HISTORY_PAGE_LIMIT = 200;
 
 /**
  * The longest priority id, in characters: an id is ASCII, so in bytes too. Two readers take it,
- * so they hold one number. `POST /api/v1/priorities` refuses an `id` the caller names that is
+ * so they hold one number. `POST /api/v2/priorities` refuses an `id` the caller names that is
  * longer, as `400 PRIORITY_INPUT` naming this bound. The same route cuts the id it derives from
  * the title, when the body names none, to fit it. The cut keeps a slug of at most this many
  * characters whole; it cuts a longer one to its longest start that fits and ends at the end of a
@@ -366,13 +369,15 @@ export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
 /** The types the Inbox draws a thread row as, which `POST /api/v1/me/inbox/read-by-type` and
  *  `POST /api/v1/me/inbox/dismiss-by-type` narrow by in `type`: the thread of an ask is its ask's
  *  type (`MyReplyRow.ask_type`: a question, a decision block's ask or an approval request), a
- *  comment thread and an issue message thread are their kinds, and an Agent row is `agent`. Every
- *  type but `agent` is a Reply row's. */
+ *  comment thread with a check-in that is not removed (`MyReplyRow.check_in`) is `check-in`, any
+ *  other comment thread and an issue message thread are their kinds, and an Agent row is `agent`.
+ *  Every type but `agent` is a Reply row's. */
 export const INBOX_THREAD_TYPES = [
   "question",
   "decision",
   "approval",
   "comment",
+  "check-in",
   "message",
   "agent",
 ] as const;
@@ -407,8 +412,8 @@ export const SHELL_INPUT_CAPABILITY = "shell-input";
  * running now, and a queued one waits in the consumer of a session the listener knows and that is
  * not running, for the `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it, or, sent to a role
  * nobody holds, stays with the listener for the role's next holder, for a shorter time. `failed` is
- * everything else. A queued attempt is already stored, so a message's repeat in another mode can
- * store a second copy.
+ * everything else, and the dashboard offers a Retry in an attempt's own mode on a failed one alone:
+ * a queued attempt is already stored, so a Retry would store a second copy.
  */
 export const DELIVERY_ATTEMPT_STATES = ["pending", "sent", "queued", "failed"] as const;
 
@@ -439,7 +444,7 @@ export const SETTLED_DELIVERY_STATES = [
 export type SettledDeliveryState = (typeof SETTLED_DELIVERY_STATES)[number];
 
 /**
- * The most sessions one broadcast sends to (`POST /api/v1/broadcasts`'s `session_ids`, after the
+ * The most sessions one broadcast sends to (`POST /api/v2/broadcasts`'s `session_ids`, after the
  * duplicates are dropped). A runaway guard, not a product limit: selection is a human ticking
  * boxes, but select-all makes a large send one click. Generated into Go as
  * `contracts.MaxBroadcastRecipients`, which the server enforces, so the dashboard's refusal and
@@ -471,7 +476,7 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it on the routes that take a key (`KeyedMethod`
- * in `packages/envoy/internal/dispatch/api/core/request_keys.go`): most `POST` and `PATCH` routes,
+ * in `packages/envoy/internal/dispatch/api/usecases/request_keys.go`): most `POST` and `PATCH` routes,
  * and most `PUT` and `DELETE` routes of `/api/v2`. `PUT /api/v2/issues/{key}/runs/{run}/reports`
  * requires one. `PUT /api/v2/issues/{key}/plans/{id}` keeps none where its body names
  * `previous_version`, so a repeat of that write runs again. Without a key, each `DELETE` of
@@ -496,14 +501,14 @@ export const REFERENCE_TARGETS_MAX = 256;
  * failed sync of a project's architecture sources imports what the first attempt did not, and is
  * never `409 IDEMPOTENCY_KEY_COMMITTED`. Some routes answer a repeat from the record they made
  * rather than the stored body: `POST /api/v1/agents/{session_id}/messages`,
- * `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`,
+ * `POST /api/v2/broadcasts`, `POST /api/v1/issues/{key}/messages`,
  * `POST /api/v1/issues/{key}/comments` and `POST /api/v1/artifacts/{id}/comments` answer `201` with
  * `IDEMPOTENCY_REPLAYED_HEADER` and the resource read afresh in the first answer's shape (a
  * broadcast with the first answer's `excluded`), so a recipient whose attempt a live sender holds
  * can still read `pending`, and a repeat after a lost answer is that replay, never
  * `409 IDEMPOTENCY_KEY_COMMITTED`. An upload's route (`POST` to `/artifacts` of a session, an issue
  * or a project) does the same from the file it stored, where the first answer was lost, was too
- * large to keep or was ended by a delete. `POST /api/v1/issues/{key}/status-change` keeps a
+ * large to keep or was ended by a delete. `PATCH /api/v2/issues/{key}` as a status change keeps a
  * recovery point too: a repeat of a finished call answers its `200` from what its steps stored,
  * each issue as its step's write answered it, and a repeat that takes the key of a call that
  * stopped runs only the steps the point does not hold. A stored 4xx that stops it part way is never
@@ -519,7 +524,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of these routes answers a
  * repeat of an answer a delete so ended from what it made, that replay keeps none of the first
  * answer's other members, such as its `advice`. A post named only in a text, a citation, holds no
- * part of it and ends nothing, and a stored refusal is replayed with its first status and code. A
+ * part of it and ends nothing, and a stored refusal is replayed with its first status and code.
+ * Dispatch stores an `/api/v2` refusal as its plain `{code, error}` form, which a build that
+ * answers no problems can repeat, and repeats it as the problem (RFC 9457) that it first was. A
  * replay leaves out each issue that the caller may not read now, and the stored
  * `Dispatch-Token-Expires`: the answer names the expiry of the personal token that sent the repeat,
  * or none for another credential. Without the header there
@@ -529,6 +536,29 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `/api/v1` retains its existing quote and whitespace normalization.
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
+export const UNKEYED_V2_ROUTES: readonly string[] = [
+  "/api/v2/issues/{key}/runs/{run}/launches/{number}",
+  "/api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
+  "/api/v2/issues/{key}/runs/{run}/report-applications/{receipt}",
+  "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}",
+  "/api/v2/projects/{key}/legion/daemon",
+  "/api/v2/projects/{key}/privacy-state/acks/{store}",
+  "/api/v2/settings/delivery",
+];
+
+export function putOrDeleteReadsKey(path: string): boolean {
+  if (!path.startsWith("/api/v2/")) return false;
+  const [route = ""] = path.split("?");
+  const sent = route.split("/");
+  return !UNKEYED_V2_ROUTES.some((pattern) => {
+    const segments = pattern.split("/");
+    return (
+      segments.length === sent.length &&
+      segments.every((segment, at) => segment.startsWith("{") || segment === sent[at])
+    );
+  });
+}
 
 /** The invocation a write belongs to: opaque, case-sensitive text of 1 to 128 key characters. */
 export const DISPATCH_INVOCATION_ID_HEADER = "Dispatch-Invocation-Id";
@@ -586,6 +616,19 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
+export const ISSUE_CHECKS_CHANGED = "ISSUE_CHECKS_CHANGED";
+export const ISSUE_CHECKS_NOT_PASSING = "ISSUE_CHECKS_NOT_PASSING";
+export const ISSUE_CHECKS_UNREADABLE = "ISSUE_CHECKS_UNREADABLE";
+export const ISSUE_CLOSE_BASIS_CHANGED = "ISSUE_CLOSE_BASIS_CHANGED";
+
+/** Whether Dispatch's status and code identify an attempt that refused to close the issue. */
+export function isIssueCloseRefusal(status: number, code: string | undefined): boolean {
+  return (
+    (status === 409 && (code === ISSUE_CHECKS_NOT_PASSING || code === ISSUE_CLOSE_BASIS_CHANGED)) ||
+    (status === 503 && (code === ISSUE_CHECKS_CHANGED || code === ISSUE_CHECKS_UNREADABLE))
+  );
+}
+
 export const CARRY_SOURCE_HAS_NO_PASS = "CARRY_SOURCE_HAS_NO_PASS";
 export const CARRY_SOURCE_NOT_IN_PULL_REQUEST = "CARRY_SOURCE_NOT_IN_PULL_REQUEST";
 export const CHECK_CANNOT_BE_CARRIED = "CHECK_CANNOT_BE_CARRIED";
@@ -603,9 +646,12 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
  * Dispatch's verdict, which this rule does not retry, also where the key keeps no answer, as for a
  * 401 and for `403 ISSUE_CREATE_SCOPE_REQUIRED`, which wrote nothing and whose missing grant can be
- * turned on. The page and the `dispatch` command both retry by this rule. The page
- * first takes a Define's 5xx that names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`) as
- * Dispatch's refusal, before consulting this rule.
+ * turned on. The page and the `dispatch` command both retry by this rule, and each first takes
+ * some answers as Dispatch's refusal, before consulting it. The page takes a Define's 5xx that
+ * names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`), a Rewrite's
+ * `503 REWRITE_NO_MODEL` (the deployment configures no model for it; a model busy or down for a
+ * moment never answers it), and a close's `503 ISSUE_CHECKS_UNREADABLE` (the reads of the issue's
+ * checks failed). The command takes an answer that carries `TEXT_REFUSAL_HEADER`.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
@@ -634,18 +680,19 @@ export function answerNotKept(status: number, replayed: boolean, body: unknown):
 export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
- * How long a repeated delivery is recognised, in milliseconds: the window behind the dashboard's
- * promise that a same-mode Retry of a message "won't deliver it twice". This comment is where that
- * promise is stated; every other place that relies on it points here.
+ * How long a repeated delivery is recognised, in milliseconds: the window in which a sender's
+ * resend of one delivery attempt reaches its recipient once.
  *
- * Dispatch keys a targeted message's send by message and mode (`<message>:<mode>`) and a comment
- * mention's by comment, target, the mode the comment recorded on that mention and, from the
- * second attempt on, the attempt's number (`<comment>:<target>:<the mention's mode>[:<attempt>]`,
- * whatever mode the attempt went in), and the listener makes that key, scoped to the recipient
- * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a message in the mode of a
- * send that already landed, and a resend of any one attempt, therefore repeat that frame's dedupe
- * key, and only that: the listener mints a new `event_id` for every send. A Retry of a mention
- * has a key of its own and reaches the session again. Two things recognise the repeat inside this window. The notification
+ * Dispatch keys a comment mention's send by comment, target, the mode the comment recorded on that
+ * mention and, from the second attempt on, the attempt's number
+ * (`<comment>:<target>:<the mention's mode>[:<attempt>]`, whatever mode the attempt went in). An
+ * attempt that a build before release 1 opened of a message keeps the message's key,
+ * `<message>:<mode>`. The listener makes that key, scoped to the recipient
+ * (`agent.<session>.<key>`), the envelope's `dedupe_key`. When Dispatch sends an attempt again
+ * because it did not learn what became of the first send, the resend repeats that frame's dedupe
+ * key, and only that: the listener mints a new `event_id` for every send. A Retry, by a person or a
+ * session and in any mode, opens an attempt with a key of its own, so it reaches the session again.
+ * Two things recognise the repeat inside this window. The notification
  * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
  * listener's routes, whatever the key's form, and of every key that names its event
  * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
@@ -661,37 +708,28 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *   in `@legion/envoy-client/host/identity`), and a Claude Code session that has none, since its
  *   Envoy id is not its transcript's, by `createDeliveryDedupe` in `@legion/envoy-client/delivery`.
  *   A frame the host answered with an error instead (under Oh My Pi, a BTW whose side turn failed)
- *   was never handed over, so it makes no later frame a repeat, though the stream still suppresses a
- *   re-send under that key inside its window.
+ *   was never handed over, so it makes no later frame a repeat.
  *
- * It fails in three places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
- * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
+ * It fails in two places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
+ * that keeps nothing else and restarts after the first frame landed has forgotten it, and a resend
  * reaches that agent a second time; that is ordinary, not rare: `claude --resume` starts a new
  * channel process on the same conversation, and a Sandbox pod resumes its session in a new process.
  * Two plugins remember past a restart. From the releases that carry
  * `@legion/envoy-client/host/records`, pi-envoy records each frame in the session's journal, and
- * claude-envoy in a file of the session, for as long as the conversation lasts. Both drop a Retry
+ * claude-envoy in a file of the session, for as long as the conversation lasts. Both drop a resend
  * for 72 hours after the agent saw the message, unless the words were corrected since. For a Claude
  * Code session without host records, claude-envoy, from the releases that carry
  * `@legion/envoy-client/delivery-ledger`, keeps a ledger of the frames its session was handed, in a
  * file per session id, for 72 hours and up to 20,000 frames. Only a crash between the hand-over and
- * that save still lets that Retry through. Older plugins still forget, and the dashboard cannot
- * tell which one a session runs. The stream stores a re-send of an attempt the session answered
- * with an error no more than any other repeat, so the session never receives it, and its attempt
- * reads as a duplicate. The dashboard therefore offers no same-mode Retry for such an attempt. For
- * a targeted message it points at a mode change, which is a new key for a person's or an agent's
- * message, and for a mention at a new comment. A Retry of a comment's mention is an attempt with a
- * key of its own in every mode, so it reaches the session again. And `createDeliveryDedupe` keeps at
- * most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest past it, so a re-send of a key that a
- * host using it was handed before that many later ones reaches the agent again. The limit is two and
- * a half times what the whole stream stored in one window when it was set, so a host reaches it only
+ * that save still lets that resend through. And `createDeliveryDedupe` keeps at most
+ * `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest past it, so a re-send of a key that a host
+ * using it was handed before that many later ones reaches the agent again. The limit is two and a
+ * half times what the whole stream stored in one window when it was set, so a host reaches it only
  * once traffic grows past that or a producer floods a topic it follows.
  *
- * Past the window neither takes the key for a repeat, and a same-mode retry is a second delivery. A
- * repeat under a key of the caller's own form is recognised by the stream alone, so after this
- * window it is stored and delivered again. The dashboard makes the promise only inside the window,
- * counted from the latest attempt where there is one, and names the restart
- * (`packages/dispatch/web/src/features/conversation/delivery.ts`).
+ * Past the window neither takes the key for a repeat, and a resend is a second delivery. A repeat
+ * under a key of the caller's own form is recognised by the stream alone, so after this window it
+ * is stored and delivered again.
  * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
  * uses for both the stream's duplicate window and its retention.
  *
@@ -699,7 +737,7 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * of its delivery id, and GitHub redelivers deliveries up to three days old, so a window shorter
  * than that lets a GitHub redelivery be stored, and handed to a host, twice.
  *
- * This window bounds a *delivery* retry, not a repeated *write*: a write's `Idempotency-Key`
+ * This window bounds a *delivery's* resend, not a repeated *write*: a write's `Idempotency-Key`
  * (`IDEMPOTENCY_KEY_HEADER`) is recognised for `IDEMPOTENCY_KEY_TTL_MS`, however late within
  * that the repeat arrives.
  */
@@ -711,13 +749,11 @@ export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_
 /**
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
- * the recipient — which is what makes re-sending a person's or an agent's targeted message in
- * another mode a genuine second delivery, and what the dashboard keys that wording on
- * (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as `contracts.ReceiptTimeoutCause`, so the
- * string the server writes and the string the dashboard recognises are one literal.
+ * the recipient, and a Retry may show it the post a second time. Generated into Go as
+ * `contracts.ReceiptTimeoutCause`, so the string the server writes and the string the dashboard
+ * reads are one literal.
  *
- * It is the CAUSE only: the advice that follows from it expires with
- * `DELIVERY_DUPLICATE_WINDOW_MS`, so it is composed at render time and never stored.
+ * It is the CAUSE only: the dashboard composes the words about a Retry as it renders.
  */
 export const RECEIPT_TIMEOUT_CAUSE =
   "The listener didn't answer within the send window; the message may already have been delivered.";
@@ -777,9 +813,8 @@ export function failedSendText(
  * says the message may be stored (`maybe_stored`): the listener published it and the message bus
  * never acknowledged the publish, so it may already have reached the recipient, as a receipt
  * timeout may. It is a cause of its own so the attempt's record names what happened - the listener
- * answered, and could not confirm the store - and the dashboard words it as such while giving it
- * the receipt timeout's possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated
- * into Go as `contracts.StoreUnconfirmedCause`.
+ * answered, and could not confirm the store. Generated into Go as
+ * `contracts.StoreUnconfirmedCause`.
  *
  * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
  */
@@ -792,8 +827,7 @@ export const STORE_UNCONFIRMED_CAUSE =
  * (the expiry notice's `forward_unconfirmed`): the stream may hold that forward, so the holder may
  * already have the message, as a receipt timeout's recipient may. Dispatch settles such an
  * attempt `failed` with it (`model.KeptDeliveryExpiredError` in
- * packages/envoy/internal/dispatch/model), and the dashboard gives it the receipt timeout's
- * possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
+ * packages/envoy/internal/dispatch/model). Generated into Go as
  * `contracts.KeptForwardUnconfirmedCause`.
  *
  * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
@@ -804,9 +838,8 @@ export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
 /**
  * The cause a send to a role records when Envoy's role service did not say what became of it
  * (`maybe_stored`): its answer was lost, or the service itself could not tell, so the message may
- * already have reached the role's holder, as a receipt timeout's recipient may. The dashboard gives
- * it the receipt timeout's possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`).
- * Generated into Go as `rolesend.UnconfirmedCause`.
+ * already have reached the role's holder, as a receipt timeout's recipient may
+ * (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as `rolesend.UnconfirmedCause`.
  *
  * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
  */
@@ -816,8 +849,7 @@ export const ROLE_SEND_UNCONFIRMED_CAUSE =
 /**
  * The cause a send to a role records when Envoy's role service ended it because no session confirmed
  * the message in time (`ended` with the reason `expired`): an agent can have read the message, and
- * acted on it, without a receipt. The dashboard gives it the receipt timeout's
- * possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
+ * acted on it, without a receipt (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
  * `rolesend.UnreadCause`.
  *
  * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
@@ -825,9 +857,13 @@ export const ROLE_SEND_UNCONFIRMED_CAUSE =
 export const ROLE_SEND_UNREAD_CAUSE =
   "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
 
-/** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
- * as `rolesend.PossiblyDeliveredCauses`. */
+/** The cause of a failed delivery for a reader who may not see the agent: it stands in the place of
+ * every stored cause, so a send with it may have reached the agent. Generated into Go as
+ * `contracts.HiddenDeliveryCause`. */
+export const HIDDEN_DELIVERY_CAUSE = "the delivery failed";
+
+/** The causes whose send may already have reached the recipient. Generated into Go as
+ * `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
@@ -888,6 +924,13 @@ export const SEARCH_OPERATORS = [
  *  the `dispatch_search` tool's description word it once, here. */
 export const SEARCH_BROADENED_NOTICE =
   "No item met the phrase, -word or OR as written, so those conditions were dropped.";
+
+/** The line a client shows beside the hits of an answer whose keyword half left words out
+ *  (`query.words_left_out`). The dashboard and `dispatch search` word it once, here. */
+export function searchWordsLeftOutNotice(count: number): string {
+  const left = count === 1 ? "1 word was" : `${count} words were`;
+  return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
+}
 
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because every build's search accepts it, so a request carrying it is one
@@ -970,8 +1013,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
- * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
- * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut.
+ * `GET /api/v2/me` name the cut; the caller-introspection routes, `GET /api/v2/openapi` and
+ * `GET /api/v2/me/invocations/{id}`, answer with no cut.
  * Dispatch refuses the request and names the cut rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
@@ -1025,6 +1068,16 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 /** The reason the document websocket closes with `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`.
  *  Generated into Go as `contracts.DocumentAdmissionRevokedCloseReason`. */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
+
+/**
+ * The attributes of an image that `schema_creatable` leaves out, although a build creates them: the
+ * link around a picture and its title. An editor built before them drops them from its copy of a
+ * document and takes no text with them, so it is judged by the document: it is read-only where one
+ * held a linked picture when its page connected, and writes everywhere else. This is an exception
+ * for these two. The number guards every other element, and an attribute whose loss costs text does
+ * not belong here. Generated into Go as `contracts.UncountedImageAttributes`.
+ */
+export const UNCOUNTED_IMAGE_ATTRIBUTES = ["link", "linkTitle"] as const;
 
 /**
  * The code of the `409` Dispatch answers an id written as a prefix two items or more carry, such as
@@ -1118,6 +1171,16 @@ export function jitteredDelay(ms: number): number {
 export const NO_ROUTE_RETRY_LONGEST_MS =
   NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) * (1 + JITTER);
 
+const ACCEPT_TIMEOUT_MS = 10_000;
+
+/** How long a session's take of a post waits on Dispatch before the post arrives as a card. A
+ *  comment's take alone can reach a process of a build without its route, so it alone has time for
+ *  the waits between sends. */
+export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<"message" | "comment", number>> = {
+  message: ACCEPT_TIMEOUT_MS,
+  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
+};
+
 /**
  * Runs `attempt` until a Dispatch process that serves the route answers. An attempt `isNoRoute`
  * recognises is made again after each of `NO_ROUTE_RETRY_DELAYS_MS`, jittered (`jitteredDelay`)
@@ -1170,6 +1233,8 @@ export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
 export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
 }
+
+export const WITHHELD_EVENT_TYPE = "event.withheld";
 
 /** The known causes of an HTTP Stop refusal with code `AGENT_NO_ANSWER`. */
 export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;

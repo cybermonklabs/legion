@@ -29,11 +29,15 @@ import {
   type ComposerRecovery,
   HOST_STOPPED,
   isRecoveryMarker,
+  MOD_ANSWER_MS,
   MOD_APPEND_DOORS,
+  MOD_EVENT_QUEUE_MAX,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
+  MOD_NUMBER_HEADER,
   MOD_PLUGIN_NAME,
+  MOD_POLL_ANSWER_MS,
   MOD_POST_CHARS_MAX,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
@@ -41,6 +45,7 @@ import {
   MOD_ROUTE_RESULTS,
   MOD_ROUTE_ROW_ATTRIBUTION,
   MOD_STATUS_TAKEN,
+  MOD_STATUS_UNNAMED,
   MOD_URL_BASE,
   type ModAppendDoor,
   type ModAppendMessage,
@@ -50,6 +55,7 @@ import {
   type ModEvent,
   type ModEventsBody,
   type ModRequest,
+  type ModRequestsBody,
   type ModResult,
   type ModResultsBody,
   type ModResultValue,
@@ -64,6 +70,7 @@ import {
   RECOVERY_MARKER_PREFIX,
 } from "./mod-protocol"
 import { createMessageWriter, type RowClaim, type RowStamp, type WriterHost } from "./mod-writer"
+import { cutText, tailStart } from "./text-cut"
 
 function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
   const watched: readonly string[] = MOD_APPEND_DOORS
@@ -80,7 +87,7 @@ const UNSENT_STEP_MS = 250
 
 const POLL_FLOOR_MS = 250
 const FOREIGN_ROW =
-  "A message for the session before this one was taken back. That session gets it when it is resumed."
+  "A message for the session before this one stood here. It comes again here, or in that session when it is resumed."
 const READ_ROW = "A message from Envoy stood here. You already have it."
 const STOPPED_ROW = "A person took back the message that stood here."
 const UNSAVED_ROW =
@@ -89,8 +96,7 @@ const UNTAKEN_ROW = "A message from Dispatch stood here. The session could not t
 
 const SESSION_ID_WAIT_MS = 30
 const SESSION_ID_FOLLOW_MS = 5_000
-
-const EVENT_QUEUE_MAX = 2048
+const SESSION_ID_LATE_WAIT_MS = 1_000
 
 const LONG_TEXT_HEAD_CHARS = 65_536
 
@@ -104,8 +110,9 @@ function withoutBytes(block: ModContentBlock): ModContentBlock {
   if (typeof source !== "object" || source === null || !("data" in source)) return block
   const { data } = source
   if (typeof data !== "string") return block
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
-  const bytes = Math.floor((data.length * 3) / 4) - padding
+  const encoded = data.replace(/\s+/g, "")
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0
+  const bytes = Math.floor((encoded.length * 3) / 4) - padding
   return { ...block, source: { ...source, data: undefined, bytes } }
 }
 
@@ -115,7 +122,10 @@ function shortened(_key: string, value: unknown): unknown {
   if (typeof value !== "string") return value
   const cut = value.length - LONG_TEXT_HEAD_CHARS - LONG_TEXT_TAIL_CHARS
   if (cut <= 0) return value
-  return `${value.slice(0, LONG_TEXT_HEAD_CHARS)}\n${leftOut(cut)}\n${value.slice(-LONG_TEXT_TAIL_CHARS)}`
+  const head = cutText(value, LONG_TEXT_HEAD_CHARS)
+  const tailFrom = tailStart(value, value.length - LONG_TEXT_TAIL_CHARS)
+  const tail = value.slice(tailFrom)
+  return `${head}\n${leftOut(value.length - head.length - tail.length)}\n${tail}`
 }
 
 function smallerForms(event: ModEvent, chars: number): readonly ModEvent[] {
@@ -186,31 +196,32 @@ interface SessionLink {
     next: (row: SessionAppendInput) => Promise<SessionAppendResult>,
   ) => Promise<SessionAppendResult>
   readonly followSessionId: () => Promise<void>
-  readonly sessionEnded: (reason: ModSessionEndReason) => void
+  readonly sessionEnded: (reason: ModSessionEndReason, sessionId: string) => void
   readonly endsForeignTurn: () => boolean
   readonly effortNow: () => ModEffort | null
 }
 
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
-  return message.slice(0, 500)
+  return cutText(message, 500)
 }
 
-function readRequests(text: string): readonly ModRequest[] {
+function readPoll(text: string): ModRequestsBody {
   let body: unknown
   try {
     body = JSON.parse(text)
   } catch {
-    return []
+    return { requests: [] }
   }
-  if (typeof body !== "object" || body === null || !("requests" in body)) return []
-  const requests = body.requests
-  if (!Array.isArray(requests)) return []
-  return requests.filter((request: unknown): request is ModRequest => {
+  if (typeof body !== "object" || body === null || !("requests" in body)) return { requests: [] }
+  const listed: readonly unknown[] = Array.isArray(body.requests) ? body.requests : []
+  const requests = listed.filter((request): request is ModRequest => {
     if (typeof request !== "object" || request === null) return false
     if (!("id" in request) || !("call" in request)) return false
     return typeof request.id === "string" && typeof request.call === "string"
   })
+  const { socketPath } = "socketPath" in body ? body : { socketPath: undefined }
+  return { requests, ...(typeof socketPath === "string" ? { socketPath } : {}) }
 }
 
 function readAttributionAnswer(text: string): ModRowAttributionAnswer {
@@ -307,6 +318,16 @@ function isOwnPrompt(door: string, origin: ModAppendOrigin): boolean {
   return (door === "prompt" || door === "delivery") && isOwn(origin)
 }
 
+interface ModServer {
+  path: string
+}
+
+interface ServerAnswer {
+  readonly text?: string
+  readonly isRefused?: true
+  readonly late?: Promise<ServerAnswer>
+}
+
 function createLink(): SessionLink {
   const instance = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   let host: ModHost | undefined
@@ -314,6 +335,8 @@ function createLink(): SessionLink {
   let ownSocket: string | undefined
   const sockets = new Set<string>()
   let socketPath: string | undefined
+  let server: ModServer | undefined
+  const running = new Set<Promise<unknown>>()
   let connected = false
   let isAway = false
   const sessionOver = new AbortController()
@@ -327,21 +350,31 @@ function createLink(): SessionLink {
   let submitting: string | undefined
   let currentSessionId: string | undefined
   let lastEnded:
-    | { readonly sessionId: string | undefined; readonly followed: PromiseWithResolvers<void> }
+    | {
+        readonly sessionId: string
+        readonly waited: PromiseWithResolvers<void>
+        readonly followed: PromiseWithResolvers<void>
+      }
     | undefined
   const endedSessions = new Set<string>()
   let claudeVersion: string | undefined
   let startsForeignTurn = false
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
+  let batches = 0
+  let answeredPolls = 0
+  let posting: Promise<unknown> = Promise.resolve()
   let oldestSessionId = ""
   let nextEvent = Promise.withResolvers<void>()
   let connecting: Promise<boolean> | undefined
 
   const enterSession = (sessionId: string): void => {
+    if (ownSocket !== undefined) sockets.add(ownSocket)
     currentSessionId = sessionId
     ownSocket = modSocketPath(sessionId, environment)
-    if (ownSocket !== undefined) sockets.add(ownSocket)
+    if (ownSocket === undefined) return
+    sockets.delete(ownSocket)
+    sockets.add(ownSocket)
   }
 
   const announce = (): void => {
@@ -373,34 +406,92 @@ function createLink(): SessionLink {
     return false
   }
 
-  const fetch = async (
+  const passes = async (engine: ModHost, ms: number, signal: AbortSignal): Promise<boolean> => {
+    const dueAt = Date.now() + ms
+    while (true) {
+      const at = Date.now()
+      try {
+        await engine.sleep(dueAt - at, signal)
+      } catch {}
+      if (signal.aborted) return false
+      const now = Date.now()
+      if (now >= dueAt) return true
+      if (now === at) return false
+    }
+  }
+
+  const ask = async (
+    engine: ModHost,
     route: string,
     body: string | undefined,
-    path = socketPath,
-  ): Promise<string | undefined> => {
-    if (host === undefined || path === undefined) return undefined
+    path: string,
+    number?: number,
+  ): Promise<ServerAnswer> => {
     try {
-      const response = await host.fetch(
+      const response = await engine.fetch(
         `${MOD_URL_BASE}${route}`,
         body === undefined
           ? { socketPath: path }
           : {
               method: "POST",
-              headers: { "content-type": "application/json", [MOD_INSTANCE_HEADER]: instance },
+              headers: {
+                "content-type": "application/json",
+                [MOD_INSTANCE_HEADER]: instance,
+                ...(number === undefined ? {} : { [MOD_NUMBER_HEADER]: String(number) }),
+              },
               body,
               socketPath: path,
             },
       )
-      if (response.status === MOD_STATUS_TAKEN) {
-        sockets.delete(path)
+      const isTaken = response.status === MOD_STATUS_TAKEN
+      if (isTaken || response.status === MOD_STATUS_UNNAMED) {
+        if (isTaken) {
+          sockets.delete(path)
+          if (path !== ownSocket) sockets.add(path)
+        }
         connected = false
-        return undefined
+        return { isRefused: true }
       }
-      return response.ok ? response.text : undefined
+      return response.ok ? { text: response.text } : {}
     } catch {
-      return undefined
+      return {}
     }
   }
+
+  const exchange = async (
+    route: string,
+    body: string | undefined,
+    path: string | undefined,
+    number?: number,
+  ): Promise<ServerAnswer> => {
+    if (host === undefined || path === undefined) return {}
+    const answered = ask(host, route, body, path, number)
+    const over = new AbortController()
+    const ms = route === MOD_ROUTE_REQUESTS ? MOD_POLL_ANSWER_MS : MOD_ANSWER_MS
+    const limited = passes(host, ms, over.signal).then((isLate) =>
+      isLate ? { late: answered } : answered,
+    )
+    const reply = await Promise.race([answered, limited])
+    over.abort()
+    return reply
+  }
+
+  const post = (
+    route: string,
+    body: string | undefined,
+    path = socketPath,
+    number?: number,
+  ): Promise<ServerAnswer> => {
+    const sent = exchange(route, body, path, number)
+    running.add(sent)
+    return sent.finally(() => running.delete(sent))
+  }
+
+  const fetch = async (
+    route: string,
+    body: string | undefined,
+    path?: string,
+  ): Promise<string | undefined> => (await post(route, body, path)).text
 
   const probe = async (path?: string): Promise<{ readonly sessionId: unknown } | undefined> => {
     const text = await fetch(MOD_ROUTE_HEALTH, undefined, path)
@@ -434,7 +525,7 @@ function createLink(): SessionLink {
     return sessionId === oldestSessionId || (await tellsSession(path))
   }
 
-  const postBatch = async (): Promise<number> => {
+  const sendBatch = async (): Promise<number> => {
     const texts: string[] = []
     let chars = EVENTS_BODY_CHARS
     for (const event of queued) {
@@ -443,11 +534,27 @@ function createLink(): SessionLink {
       if (texts.length > 0 && chars > MOD_POST_CHARS_MAX) break
       texts.push(text)
     }
+    const before = oldestSessionId
+    const batch = queued.slice(0, texts.length)
     leaveQueue(texts.length)
-    if ((await fetch(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)) === undefined) {
-      connected = false
+    const body = `{"events":[${texts.join(",")}]}`
+    batches += 1
+    let reply: ServerAnswer
+    do {
+      reply = await post(MOD_ROUTE_EVENTS, body, socketPath, batches)
+    } while (reply.late !== undefined && !finished)
+    if (reply.text === undefined) connected = false
+    if (reply.isRefused === true) {
+      queued.unshift(...batch)
+      oldestSessionId = before
     }
     return texts.length
+  }
+
+  const postBatch = (): Promise<number> => {
+    const sent = posting.then(sendBatch)
+    posting = sent.catch(() => undefined)
+    return sent
   }
 
   const connect = (): Promise<boolean> => {
@@ -462,8 +569,11 @@ function createLink(): SessionLink {
       const isReady = isSearching() && (!isAway || path === seen)
       seen = path
       if (path === undefined || !isReady || sessionId !== currentSessionId) return false
-      if (!(await tellsSession(path)) || sessionId !== currentSessionId) return false
+      const isTold = await tellsSession(path)
+      if (!sockets.has(path)) seen = undefined
+      if (!isTold || sessionId !== currentSessionId) return false
       socketPath = path
+      server = { path }
       connected = true
       let kept = queued.length
       while (connected && kept > 0) kept -= await postBatch()
@@ -481,10 +591,7 @@ function createLink(): SessionLink {
       isAway = true
       let isCutOff = false
       while (!connected && isSearching()) {
-        if (sockets.size === 0) {
-          await nextEvent.promise
-          continue
-        }
+        if (ownSocket !== undefined) sockets.add(ownSocket)
         const hasWaited = await sleep(AWAY_PROBE_MS, signal)
         if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
         isCutOff = !hasWaited
@@ -521,9 +628,9 @@ function createLink(): SessionLink {
 
   const attribute = async (row: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
     while (!finished && (connected || !isAway)) {
-      const text = connected
-        ? await fetch(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row))
-        : undefined
+      const { text }: ServerAnswer = connected
+        ? await exchange(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row), socketPath)
+        : {}
       if (text !== undefined) return readAttributionAnswer(text)
       await sleep(POLL_FLOOR_MS)
     }
@@ -541,7 +648,7 @@ function createLink(): SessionLink {
       last.index === event.index
     if (isNewerSnapshot) queued.pop()
     queued.push(event)
-    if (queued.length > EVENT_QUEUE_MAX) leaveQueue(queued.length - EVENT_QUEUE_MAX)
+    if (queued.length > MOD_EVENT_QUEUE_MAX) leaveQueue(queued.length - MOD_EVENT_QUEUE_MAX)
     announce()
   }
 
@@ -555,8 +662,9 @@ function createLink(): SessionLink {
     sessionId: () => currentSessionId,
     attribute,
     isSessionOver: async (sessionId) => {
-      if (!endedSessions.has(sessionId)) return false
-      await lastEnded?.followed.promise
+      if (lastEnded === undefined || !endedSessions.has(sessionId)) return false
+      const { followed, sessionId: left, waited } = lastEnded
+      await (sessionId === left ? waited : followed).promise
       return sessionId !== currentSessionId
     },
   })
@@ -773,6 +881,8 @@ function createLink(): SessionLink {
         return { armed: isInteractive && writer.withdraw(request.args) }
       case "session.withdraw-cancel":
         return await writer.cancelWithdrawal(request.args.token)
+      case "session.take-back":
+        return { end: writer.takeBack(request.args) }
       case "composer.prepare":
         return await prepareComposer(engine, request.args)
       case "composer.ready": {
@@ -846,7 +956,7 @@ function createLink(): SessionLink {
     }
   }
 
-  const answer = async (request: ModRequest): Promise<void> => {
+  const answer = async (request: ModRequest, from: ModServer | undefined): Promise<void> => {
     let result: ModResult
     try {
       if (host === undefined) throw new Error("the session is gone")
@@ -854,23 +964,55 @@ function createLink(): SessionLink {
     } catch (error) {
       result = { id: request.id, ok: false, error: errorText(error) }
     }
-    const body = { results: [result] } satisfies ModResultsBody
+    const body = JSON.stringify({ results: [result] } satisfies ModResultsBody)
+    const isAskedHere = from === undefined || from.path === socketPath
+    if (isAskedHere && !isLinked() && !(await connect())) return
+    if ((await fetch(MOD_ROUTE_RESULTS, body, from?.path)) !== undefined) return
     if (!isLinked() && !(await connect())) return
-    await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
+    await fetch(MOD_ROUTE_RESULTS, body)
+  }
+
+  const run = (
+    requests: readonly ModRequest[],
+    from: ModServer | undefined,
+    begun: Set<string>,
+  ): void => {
+    for (const request of requests) {
+      if (begun.has(request.id)) continue
+      begun.add(request.id)
+      void answer(request, from).catch(() => undefined)
+    }
   }
 
   const pump = async (): Promise<void> => {
+    let begun = new Set<string>()
     while (!finished) {
       if (!isLinked() && !(await connect())) return
       if (finished) return
       const pollStartedAt = Date.now()
-      const text = await fetch(MOD_ROUTE_REQUESTS, "{}")
+      const from = server
+      const begunHere = begun
+      const { text, late } = await post(MOD_ROUTE_REQUESTS, "{}", socketPath, answeredPolls + 1)
+      if (late !== undefined) {
+        void late.then((reply) => {
+          if (reply.text !== undefined) run(readPoll(reply.text).requests, from, begunHere)
+        })
+        continue
+      }
       if (text === undefined) {
         connected = false
         continue
       }
-      const requests = readRequests(text)
-      for (const request of requests) void answer(request).catch(() => undefined)
+      answeredPolls += 1
+      begun = new Set()
+      const { requests, socketPath: moved } = readPoll(text)
+      if (from !== undefined && moved !== undefined) from.path = moved
+      run(requests, from, begunHere)
+      if (moved !== undefined && moved === ownSocket) {
+        socketPath = moved
+        await Promise.allSettled(running)
+        continue
+      }
       if (requests.length === 0 && Date.now() - pollStartedAt < POLL_FLOOR_MS) {
         await sleep(POLL_FLOOR_MS)
       }
@@ -886,21 +1028,32 @@ function createLink(): SessionLink {
   const followSessionId = async (): Promise<void> => {
     const ended = lastEnded
     if (ended === undefined) return
-    const until = Date.now() + SESSION_ID_FOLLOW_MS
-    const isFollowed = (): boolean => ended === lastEnded && !sessionOver.signal.aborted
-    try {
-      while (host !== undefined && isFollowed() && Date.now() < until) {
-        await sleep(SESSION_ID_WAIT_MS)
-        const id = await host.sessionId()
-        if (id === ended.sessionId || ended !== lastEnded) continue
+    const lateAt = Date.now() + SESSION_ID_FOLLOW_MS
+    const search = new AbortController()
+    const isSearching = (): boolean => ended === lastEnded && !sessionOver.signal.aborted
+    if (isSearching()) {
+      void sleep(SESSION_ID_FOLLOW_MS, search.signal).then(() => ended.waited.resolve())
+    }
+    let isCutOff = false
+    while (host !== undefined && isSearching()) {
+      const isLate = Date.now() >= lateAt
+      const hasWaited = await sleep(isLate ? SESSION_ID_LATE_WAIT_MS : SESSION_ID_WAIT_MS)
+      if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
+      isCutOff = !hasWaited
+      let id: string | undefined
+      try {
+        id = await host.sessionId()
+      } catch {}
+      if (id === undefined || !isSearching()) continue
+      if (id !== currentSessionId) {
         enterSession(id)
         send({ kind: "session-id", sessionId: id })
-        return
       }
-    } catch {
-    } finally {
-      ended.followed.resolve()
+      if (id !== ended.sessionId) break
     }
+    search.abort()
+    ended.waited.resolve()
+    ended.followed.resolve()
   }
 
   const begin = async (engine: ModHost, interactive: boolean): Promise<void> => {
@@ -1079,7 +1232,13 @@ function createLink(): SessionLink {
     }
     if (claim !== undefined && token !== undefined) {
       const submitted = wasSubmitted(arrived)
-      const answer = await attribute({ token, uuid: e.uuid, door, submitted, phase: "before-next" })
+      const answer = await writer.attributeLine(claim, {
+        token,
+        uuid: e.uuid,
+        door,
+        submitted,
+        phase: "before-next",
+      })
       if (!answer.saved || (armed !== undefined && isOver(armed))) {
         writer.rowRefused(claim, "unsaved")
         if (armed !== undefined) refuseSend(armed)
@@ -1124,13 +1283,19 @@ function createLink(): SessionLink {
     },
     appended,
     followSessionId,
-    sessionEnded(reason) {
+    sessionEnded(reason, sessionId) {
+      const socket = modSocketPath(sessionId, environment)
+      if (socket !== undefined) sockets.add(socket)
       send({ kind: "session-end", reason })
       if (reason !== "clear" && reason !== "resume") sessionOver.abort()
       writer.sessionEnded()
-      if (currentSessionId !== undefined) endedSessions.add(currentSessionId)
+      endedSessions.add(sessionId)
       lastEnded?.followed.resolve()
-      lastEnded = { sessionId: currentSessionId, followed: Promise.withResolvers<void>() }
+      lastEnded = {
+        sessionId,
+        waited: Promise.withResolvers<void>(),
+        followed: Promise.withResolvers<void>(),
+      }
     },
     endsForeignTurn() {
       const ends = startsForeignTurn
@@ -1238,7 +1403,7 @@ export function register(on: On): void {
   })
 
   on("session.end", async (_, e, next) => {
-    link.sessionEnded(e.reason)
+    link.sessionEnded(e.reason, e.sessionId)
     const result = await next(e)
     void link.followSessionId().catch(() => undefined)
     return result

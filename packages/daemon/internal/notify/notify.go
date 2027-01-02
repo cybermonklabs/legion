@@ -33,6 +33,14 @@ var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 
 var ErrPublishRefused = errors.New("the listener refused the publish")
 
+// ErrRequestTooLarge marks a publish answered 413 with no reason of the listener's in its body:
+// something on the way to the listener refused the request for its size. The listener has not
+// refused the message itself (ErrMessageRefused), so the message may be sent again, but the same
+// bytes are refused again, while a smaller message goes. A request that the NATS server of the
+// daemon's connection does not take for its length, on the way to the role service, carries it
+// too (tooLargeForTheWay).
+var ErrRequestTooLarge = errors.New("the request is too large for the way to the listener")
+
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
 	StateLive          = "live"
@@ -264,7 +272,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	}
 	answer := publishRefusal(op, response.StatusCode, answered,
 		fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut)))
-	if errors.Is(answer, ErrPublishRefused) {
+	if errors.Is(answer, ErrPublishRefused) || errors.As(answer, new(*EndedError)) {
 		return Published{}, answer
 	}
 	word := errorAnswer(response.StatusCode)
@@ -298,6 +306,9 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 func typedPublishError(failure fault.EnvoyDelivery, status int, refusal error) error {
 	switch failure.Class {
 	case fault.Gone:
+		if failure.Code == fault.EnvoyMessageEndedCode {
+			return fmt.Errorf("%w: %w", refusal, &EndedError{Reason: failure.Message})
+		}
 		return fmt.Errorf("%w: %w", refusal, ErrNoHolder)
 	case fault.CallerFault:
 		return fmt.Errorf("%w: %w", refusal, ErrRefusedByHolder{Holder: failure.Holder})
@@ -313,6 +324,9 @@ func typedPublishError(failure fault.EnvoyDelivery, status int, refusal error) e
 		case fault.EnvoyReceiptTimeout, fault.EnvoyDeliveryFailed:
 			return fmt.Errorf("%w: %w", refusal, ErrNotDelivered{Reason: failure.Code, Holder: failure.Holder, EventID: failure.EventID})
 		}
+	}
+	if status == http.StatusRequestEntityTooLarge {
+		return fmt.Errorf("%w: %w", refusal, ErrRequestTooLarge)
 	}
 	return refusal
 }
@@ -330,6 +344,7 @@ type SessionDeleted struct {
 
 type SessionRegistration struct {
 	Registered       bool
+	Gone             bool
 	ClientInstanceID string
 	LastSeen         int64
 }
@@ -360,7 +375,7 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 		if err := json.Unmarshal(body, &entry); err != nil {
 			return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, err)
 		}
-		return SessionRegistration{Registered: true, ClientInstanceID: entry.ClientInstanceID, LastSeen: entry.LastSeen}, nil
+		return SessionRegistration{Registered: true, Gone: entry.State == listenerwire.SessionGone, ClientInstanceID: entry.ClientInstanceID, LastSeen: entry.LastSeen}, nil
 	}
 	if failure.Class == fault.Gone {
 		return SessionRegistration{}, nil
@@ -513,6 +528,7 @@ type Message struct {
 	InReplyTo      string
 	IdempotencyKey string
 	LiveOnly       bool
+	ConnectedOnly  bool
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
@@ -523,7 +539,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
-		TargetSession: m.Target,
+		TargetSession: m.Target, ConnectedOnly: m.ConnectedOnly,
 	}
 	if m.Payload != "" {
 		send.Payload = &m.Payload
@@ -534,11 +550,11 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	if m.LiveOnly {
 		send.Handoff = new(false)
 	}
+	route := p.baseURL + "/v1/messages/send"
 	body, err := json.Marshal(send)
 	if err != nil {
 		return fmt.Errorf("encode the message to %s: %w", m.Target, err)
 	}
-	route := p.baseURL + "/v1/messages/send"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build the message to %s: %w", m.Target, redact.RequestError(listenerServer, route, err))
@@ -554,8 +570,19 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	defer response.Body.Close()
 	answer, failure := fault.EnvoyStatus(fault.EnvoyMessageSend, response.StatusCode)
 	if answer != fault.EnvoyWithBody {
-		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
+		refusal, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
+		if m.ConnectedOnly {
+			if readErr == nil && cut {
+				_, readErr = io.Copy(io.Discard, response.Body)
+			}
+			if readErr != nil {
+				return unreadAnswer("send the message to "+m.Target, response.Status, readErr)
+			}
+		}
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
+		if m.ConnectedOnly && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusConflict) {
+			return fmt.Errorf("%w: %w", ErrNoHolder, err)
+		}
 		if failure.Class == fault.Permanent {
 			if refused, ok := messageRefusal(response.StatusCode, refusal, err); ok {
 				return fmt.Errorf("%w: %w: %w", err, ErrRefused, refused)
@@ -564,7 +591,9 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		}
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
+	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit)); err != nil && m.ConnectedOnly {
+		return unreadAnswer("send the message to "+m.Target, response.Status, err)
+	}
 	return nil
 }
 

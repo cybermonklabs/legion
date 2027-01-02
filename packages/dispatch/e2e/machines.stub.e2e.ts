@@ -1,13 +1,16 @@
 /** @stack stub
  *  The machine pages draw server, window and pane layouts from a fixed session roster. The
- *  list row and the read-only row use one machine, and the other six rows use a roster with
- *  several machines. The rows that test pane state, drawing age and the `iphone` project stay
- *  on the real stack in `machines.e2e.ts`.
+ *  read-only row uses one machine, and the other rows use a roster with several machines. The
+ *  rows that test pane state, drawing age and the `iphone` project stay on the real stack in
+ *  `machines.e2e.ts`.
  */
-import { expect, type Page } from "@playwright/test";
 
-import type { TmuxPlace } from "../web/src/api/types";
+import type { TmuxPlace } from "@legion/contracts";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { agentFilter, openAgentFilters } from "./agents";
+import { agentEndpoints } from "./fake/endpoints/agents";
+import { shellEndpoints } from "./fake/endpoints/shell";
+import { agentSession } from "./fake/world";
 import {
   assertPaneProportions,
   DAEMON_SOCKET,
@@ -30,15 +33,15 @@ import {
   WIDTH_HOST,
   widthMachineSessions,
 } from "./machines";
-import { agentEndpoints } from "./stub/fixtures/endpoints/agents";
-import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
+import { expectClearPresses } from "./press-areas";
 import { fixtured } from "./stub/fixtures/fixtured";
-import { agentSession } from "./stub/fixtures/world";
 
 const CLUSTER_HOST = "cluster-pool";
 const SHARED_NAME_HOST = "legion-infra";
 const UNDRAWN_HOST = "example-host-split";
 const REPEATED_HOST = "sand-twoservers";
+const LONG_HOST = "agent-session-01a2b4e5-cb63-7cad-a644-8d8b84b78535";
+const LONG_HOST_SESSION = "01a2b4e5-cb63-7cad-a644-8d8b84b78535";
 
 const FIVE_PANE_LAYOUT =
   "c8d2,200x50,0,0[200x24,0,0{100x24,0,0,0,99x24,101,0,1}," +
@@ -197,40 +200,142 @@ const test = fixtured(endpoints, () => {
     ...widthMachineSessions(now),
     ...undrawnMachineSessions(now),
     ...twoServerSessions(now),
+    machineSession(LONG_HOST_SESSION, "Lone pod", { host: LONG_HOST, lastSeen: now - 30_000 }),
   ];
-  return { agentSessions: sessions.map(agentSession) };
+  const needsReader = (session_id: string) => ({
+    issue_keys: ["CORE-1"],
+    session_id,
+    waiting_on_agent: 0,
+    waiting_on_you: 1,
+  });
+  return {
+    agentSessions: sessions.map(agentSession),
+    asksBySession: [needsReader(LONG_HOST_SESSION), needsReader(repeatedIds.editor)],
+  };
 });
+
+const MACHINE_COUNTS = [
+  [LONG_HOST, "1 session · 0 in a pane 1 needs you"],
+  [CLUSTER_HOST, "2 sessions · 0 in a pane"],
+  [UNDRAWN_HOST, "5 sessions · 5 in a pane"],
+  [SHARED_NAME_HOST, "2 sessions · 2 in a pane"],
+  [WIDTH_HOST, "8 sessions · 8 in a pane"],
+  [REPEATED_HOST, "4 sessions · 4 in a pane 1 needs you"],
+  ["some-devbox", "1 session · 0 in a pane"],
+] as const;
 
 const oneMachine = fixtured(endpoints, () => ({
   agentSessions: drawnMachineSessions(Date.now()).map(agentSession),
 }));
 
-test.describe("@machines-draw", () => {
-  oneMachine(
-    "the machines list names the machine with its session count and how many of those are in a pane",
-    async ({ page }) => {
+async function headingForm(heading: Locator) {
+  const edges = async (part: Locator) => {
+    const box = await part.boundingBox();
+    if (box === null) throw new Error(`${part} is not drawn`);
+    return { ...box, middle: box.y + box.height / 2, right: box.x + box.width };
+  };
+  const name = heading.getByRole("link").locator("span");
+  const nameAt = await edges(name);
+  const countsAt = await edges(heading.getByText(/ in a pane$/));
+  const triangleAt = await edges(heading.locator("svg"));
+  const badge = heading.getByText(/^\d+ needs? you$/);
+  const beside = (one: { middle: number }, other: { middle: number }) =>
+    Math.abs(one.middle - other.middle) <= 1;
+  return {
+    badgeBesideCounts: (await badge.count()) === 0 || beside(await edges(badge), countsAt),
+    countsBelowName: Math.round(countsAt.y - nameAt.y),
+    height: Math.round((await edges(heading)).height),
+    nameCut: await name.evaluate((text) => text.scrollWidth > text.clientWidth),
+    triangleBeforeCounts: triangleAt.right <= countsAt.x && beside(triangleAt, countsAt),
+  };
+}
+
+test.describe("@machines-in-agents", () => {
+  // SLOW(>=2s): Opens the page, searches it and follows a link at each of two widths.
+  test("/machines opens Agents grouped by machine at 1440 and 390 px, each machine in one form with its two counts and a link to its page, and a search opens the machine with the match", async ({
+    page,
+  }) => {
+    const machines = page.getByTestId("agents-machine-heading");
+    const fold = (machine: string, counts: string) =>
+      page.getByRole("button", { exact: true, name: `${machine} ${counts}` });
+    for (const { form, ...viewport } of [
+      {
+        form: { countsBelowName: 0, height: 44 },
+        height: 900,
+        width: 1440,
+      },
+      {
+        form: { countsBelowName: 32, height: 88 },
+        height: 844,
+        width: 390,
+      },
+    ]) {
+      await page.setViewportSize(viewport);
       await page.goto("/machines");
-      await expect(page.locator('[data-testid="machines-page"]')).toBeVisible();
-
-      const rows = page.locator('[data-testid="machine-row"]');
-      await expect(rows).toHaveCount(1);
-      const row = rows.first();
-      await expect(row).toHaveAttribute("data-machine", DRAW_HOST);
-      await expect(row).toHaveAttribute("data-sessions", "7");
-      await expect(row).toHaveAttribute("data-in-tmux", "6");
-      await expect(row).toContainText("7 sessions · 6 in a pane");
-      await expect(row.getByRole("link", { name: DRAW_HOST })).toHaveAttribute(
-        "href",
-        `/machines/${DRAW_HOST}`
+      await expect(page).toHaveURL(/\/agents\?by=machine$/);
+      await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+      await expect(machines.getByRole("link")).toHaveText(MACHINE_COUNTS.map(([name]) => name));
+      for (const [name, counts] of MACHINE_COUNTS) {
+        await expect(fold(name, counts)).toHaveAttribute("aria-expanded", "false");
+      }
+      await expect(page.locator("[data-agent-row]")).toHaveCount(0);
+      expect(await Promise.all((await machines.all()).map(headingForm))).toEqual(
+        MACHINE_COUNTS.map(([name]) => ({
+          ...form,
+          badgeBesideCounts: true,
+          nameCut: name === LONG_HOST,
+          triangleBeforeCounts: true,
+        }))
       );
+      await expect(machines.first().getByTitle(LONG_HOST, { exact: true })).toBeVisible();
+      await machines.first().locator("svg").click();
+      await expect(machines.first().getByRole("button")).toHaveAttribute("aria-expanded", "true");
 
-      await row.getByRole("link", { name: DRAW_HOST }).click();
-      await expect(page.locator('[data-testid="machine-page"]')).toHaveAttribute(
-        "data-machine",
-        DRAW_HOST
-      );
+      await page.getByRole("searchbox", { name: "Search agents" }).fill("runner one");
+      const matched = fold(CLUSTER_HOST, "2 sessions · 0 in a pane · 1 matching");
+      await expect(matched).toHaveAttribute("aria-expanded", "true");
+      await expect(machines).toHaveCount(1);
+      await expect(page.locator("[data-agent-row]")).toHaveCount(1);
+      await expect(page.locator(`[data-agent-row="${scene.kubeOne}"]`)).toBeVisible();
+
+      await machines.getByRole("link", { exact: true, name: CLUSTER_HOST }).click();
+      await expect(page.getByTestId("machine-page")).toHaveAttribute("data-machine", CLUSTER_HOST);
     }
-  );
+  });
+
+  test.describe("by touch", () => {
+    test.use({ hasTouch: true });
+    // SLOW(>=2s): Opens the page at each of two widths and reads the press of every name and fold there.
+    test("at 1440 and 390 px, the name of each machine and its fold take a 44 px press that covers no words and meets no other control", async ({
+      page,
+    }) => {
+      const presses = page.getByTestId("agents-machine-heading").locator("a, button");
+      for (const viewport of [
+        { height: 900, width: 1440 },
+        { height: 844, width: 390 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await page.goto("/agents?by=machine");
+        await expect(presses).toHaveCount(2 * MACHINE_COUNTS.length);
+        await expectClearPresses(presses, `at ${viewport.width} px`);
+      }
+    });
+  });
+
+  test("in a low phone window, k brings the name of each machine into sight with its counts", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 400, width: 390 });
+    await page.goto("/machines");
+    await expect(page.getByRole("link", { exact: true, name: LONG_HOST })).toBeVisible();
+    for (const [name, counts] of [...MACHINE_COUNTS].reverse()) {
+      await page.keyboard.press("k");
+      await expect(
+        page.getByRole("button", { exact: true, name: `${name} ${counts}` })
+      ).toBeFocused();
+      await expect(page.getByRole("link", { exact: true, name })).toBeInViewport({ ratio: 1 });
+    }
+  });
 });
 
 test.describe("@machines-honesty", () => {
@@ -258,7 +363,7 @@ test.describe("@machines-honesty", () => {
     await toAgents.click();
     await expect(page).toHaveURL(/\/agents\?machine=cluster-pool$/);
     await openAgentFilters(page);
-    await expect(agentFilter(page, "machine")).toContainText("1");
+    await expect(agentFilter(page, "machine")).toHaveText(`Machine${host}`);
     await expect(page.locator(`[data-agent-row="${scene.elsewhere}"]`)).toBeHidden();
     await expect(page.locator(`[data-agent-row="${scene.kubeOne}"]`)).toBeAttached();
   });
@@ -289,7 +394,7 @@ function recordRequests(page: Page): Recorded[] {
   return made;
 }
 
-const APP_PAGE_PATH = /^\/machines(\/[^/]+)?$|^\/agents$|^\/agents\/[^/]+\/live$/;
+const APP_PAGE_PATH = /^\/machines\/[^/]+$|^\/agents$|^\/agents\/[^/]+\/live$/;
 
 const OWN_ROUTE = /machine|tmux|pane|window/i;
 

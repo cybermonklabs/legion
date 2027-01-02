@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -7,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 )
 
 // reserveLeaseCallers reserves count callers of the lease pool, each under a name of its own, and
@@ -48,7 +51,7 @@ func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
 
 func TestCompleteRefusesReservationsThatDifferFromTheDeclaredCallers(t *testing.T) {
 	t.Parallel()
-	set := roles.Of(roles.API, roles.Rooms)
+	set := rolestest.Of(roles.API, roles.Rooms)
 	for _, tc := range []struct {
 		name               string
 		reserved, declared []string

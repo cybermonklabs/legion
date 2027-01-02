@@ -51,13 +51,24 @@ function declaredTextFlags(spec: DispatchToolSpec): Set<string> {
   return new Set(texts.map(([field]) => `--${field.replaceAll("_", "-")}`));
 }
 
+function commandWords(spec: DispatchToolSpec): string[] {
+  const words = commandName(spec.name).split(" ");
+  if (spec.name === "dispatch_milestone") words.push("set");
+  return words;
+}
+
+function textArgs(pair: Pair, text: string): Record<string, string> {
+  const field = pair.flag.slice(2).replaceAll("-", "_");
+  return pair.words[0] === "milestone" ? { action: "set", [field]: text } : { [field]: text };
+}
+
 function population(): { readonly rule: Pair[]; readonly others: string[][] } {
   const rule: Pair[] = [];
   const others: string[][] = [];
   for (const spec of dispatchToolSpecs) {
     const flags = commandFlags(spec.name);
-    const words = commandName(spec.name).split(" ");
-    const command = words.join(" ");
+    const words = commandWords(spec);
+    const command = commandName(spec.name);
     const texts = declaredTextFlags(spec);
     for (const flag of flags) {
       const twin = `${flag}-file`;
@@ -199,7 +210,7 @@ describe("a text flag whose whole value is a stdin path", () => {
     let pointed = 0;
     for (const spec of dispatchToolSpecs) {
       const flags = commandFlags(spec.name);
-      const words = commandName(spec.name).split(" ");
+      const words = commandWords(spec);
       for (const flag of declaredTextFlags(spec)) {
         if (!flags.includes(flag)) continue;
         const parsed = parseCommand([...words, flag, "-"], noFiles);
@@ -329,7 +340,7 @@ describe("a planted spec built from fresh schemas, parsed by the real parser in 
       process.stdout.write(JSON.stringify(cases));
     `;
     const child = Bun.spawnSync([process.execPath, "-e", script], {
-      env: { PATH: process.env.PATH ?? "", ...bunCacheOff },
+      env: { PATH: process.env["PATH"] ?? "", ...bunCacheOff },
       timeout: 30_000,
     });
     expect(child.stderr.toString()).toBe("");
@@ -338,7 +349,7 @@ describe("a planted spec built from fresh schemas, parsed by the real parser in 
       string,
       { parsed: ParsedCommand; reads: string[] }
     >;
-    expect(cases.valid?.parsed).toEqual({
+    expect(cases["valid"]?.parsed).toEqual({
       kind: "call",
       tool: "dispatch_planted",
       args: { shape: { quote: "x" }, tags: ["x"], count: 1 },
@@ -406,10 +417,9 @@ describe("values that still pass", () => {
           [...pair.words, `${pair.flag}=${text}`],
         ]) {
           const parsed = parseCommand(argv, noFiles);
-          expect(
-            parsed.kind === "call" ? Object.values(parsed.args) : parsed,
-            argv.join(" ")
-          ).toEqual([text]);
+          expect(parsed.kind === "call" ? parsed.args : parsed, argv.join(" ")).toEqual(
+            textArgs(pair, text)
+          );
         }
       }
     }
@@ -425,10 +435,9 @@ describe("values that still pass", () => {
           [...pair.words, `${pair.flag}=${text}`],
         ]) {
           const parsed = parseCommand(argv, noFiles);
-          expect(
-            parsed.kind === "call" ? Object.values(parsed.args) : parsed,
-            JSON.stringify(argv)
-          ).toEqual([text]);
+          expect(parsed.kind === "call" ? parsed.args : parsed, JSON.stringify(argv)).toEqual(
+            textArgs(pair, text)
+          );
         }
       }
     }
@@ -449,10 +458,9 @@ describe("values that still pass", () => {
             },
           });
           expect(reads, argv.join(" ")).toEqual([value]);
-          expect(
-            parsed.kind === "call" ? Object.values(parsed.args) : parsed,
-            argv.join(" ")
-          ).toEqual(["/dev/stdin"]);
+          expect(parsed.kind === "call" ? parsed.args : parsed, argv.join(" ")).toEqual(
+            textArgs(pair, "/dev/stdin")
+          );
         }
       }
     }
@@ -461,7 +469,7 @@ describe("values that still pass", () => {
   test("every -file flag reads each stdin spelling as it reads -, and keeps what it read", () => {
     let flags = 0;
     for (const spec of dispatchToolSpecs) {
-      const words = commandName(spec.name).split(" ");
+      const words = commandWords(spec);
       for (const flag of commandFlags(spec.name).filter((name) => name.endsWith("-file"))) {
         flags += 1;
         const given = (value: string) => {
@@ -499,7 +507,7 @@ const lookups: Record<string, unknown> = {
     answers: [],
     followers: [],
   },
-  "/api/v1/issues/INFRA-6037": {
+  "/api/v2/issues/INFRA-6037": {
     key: "INFRA-6037",
     primary_artifact_id: ARTIFACT_ID,
     artifacts: [{ id: ARTIFACT_ID, name: "spec.md", slug: "spec", kind: "doc", primary: true }],
@@ -599,31 +607,31 @@ describe("the command against a server that records every request", () => {
     }
   });
 
-  test("prose that mentions a stdin path reaches the server once, in the field of the request that carries it, and the same command with only a stdin path sends nothing, as a separate value and after =", async () => {
-    for (const [target, field, argv] of [
+  test("prose that mentions a stdin path reaches the server once in each request that carries it, in its field, and the same command with only a stdin path sends nothing, as a separate value and after =", async () => {
+    for (const [targets, field, argv] of [
       [
-        "POST /api/v2/issues/INFRA-6037/asks",
+        ["POST /api/v2/issues/INFRA-6037/asks", "POST /api/v2/issues/INFRA-6037/asks"],
         "question",
         ["ask", "--issue", "INFRA-6037", "--question", prose, "--option", "A", "--option", "B"],
       ],
       [
-        `PATCH /api/v2/asks/${ASK_ID}`,
+        [`PATCH /api/v2/asks/${ASK_ID}`],
         "question",
         ["edit-ask", "--ask", ASK_ID, "--question", prose],
       ],
       [
-        "POST /api/v1/issues/INFRA-6037/comments",
+        ["POST /api/v1/issues/INFRA-6037/comments"],
         "body",
         ["comment", "--issue", "INFRA-6037", "--body", prose],
       ],
       [
-        "POST /api/v1/issues/INFRA-6037/messages",
+        ["POST /api/v2/issues/INFRA-6037/messages"],
         "body",
         ["message", "--issue", "INFRA-6037", "--body", prose],
       ],
-      ["GET /api/v1/search", "q", ["search", "--query", prose]],
+      [["GET /api/v1/search"], "q", ["search", "--query", prose]],
       [
-        `POST /api/v1/artifacts/${ARTIFACT_ID}/approval-requests`,
+        [`POST /api/v2/artifacts/${ARTIFACT_ID}/approval-requests`],
         "summary",
         ["request-approval", "--issue", "INFRA-6037", "--summary", prose],
       ],
@@ -649,7 +657,7 @@ describe("the command against a server that records every request", () => {
               }`
           ),
           given
-        ).toEqual([`${target} ${field}`]);
+        ).toEqual(targets.map((target) => `${target} ${field}`));
         for (const path of STDIN_SPELLINGS) {
           requests.length = 0;
           const refused = await run(form(path));

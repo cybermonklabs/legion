@@ -9,9 +9,9 @@ const InboxDismissAskPrefixForTest = inboxDismissAskPrefix
 
 const InboxDismissLockAgentRootsForTest = inboxDismissLockAgentRoots
 
-type InboxDismissResponseForTest = inboxDismissResponse
+const InboxDismissLockAgentThreadsForTest = inboxDismissLockAgentThreads
 
-type InboxReadResponseForTest = inboxReadResponse
+type InboxDismissResponseForTest = inboxDismissResponse
 
 var MyRepliesCursorOfForTest = myRepliesCursorOf
 
@@ -24,3 +24,8 @@ type SessionAskCountForTest = sessionAskCount
 var SessionAskCountsForTest = sessionAskCounts
 
 type SessionAskCountsReadForTest = sessionAskCountsRead
+
+// What the tests of inbox alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var AsksWaitingOnForTest = asksWaitingOn

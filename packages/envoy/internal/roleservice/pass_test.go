@@ -211,6 +211,31 @@ func TestThePassesReadEachCopyOnce(t *testing.T) {
 	}
 }
 
+func TestAPassPushesACopyOnlyIfTheHoldersLoginNamesAProjectThatItAsksFor(t *testing.T) {
+	s := newPassScene(t)
+	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+	for _, row := range []struct {
+		login  native.LoginEntry
+		pushes int
+	}{{"login:", 0}, {"login:CORE", 0}, {"login:ACME,CORE", 1}} {
+		id := string(row.login)
+		record, err := rolelease.DecodeCopy([]byte(s.recordOf("reviewer", id)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.Login = row.login
+		text, err := rolelease.EncodeCopy(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.storesAs(acme("reviewer").Mailbox()+"."+rolelease.CopyID(storedSender, id, acme("reviewer")), string(text))
+		s.pass()
+		if got := len(s.world.Pushes()); got != row.pushes {
+			t.Errorf("%d pushes to a holder whose login names ACME after a copy that asks %q, want %d", got, row.login, row.pushes)
+		}
+	}
+}
+
 func TestALaterMessageMakesNoSecondWakeInTheSameHour(t *testing.T) {
 	s := newPassScene(t)
 	for i := range 10 {
@@ -234,6 +259,457 @@ func TestAMessageWhoseSenderCannotBeToldStaysAndStopsNoPush(t *testing.T) {
 	}
 	if s.waiting("reviewer") != 2 || len(s.world.Pushes()) != 1 {
 		t.Errorf("%d copies wait and %d pushes went out, want 2 and 1", s.waiting("reviewer"), len(s.world.Pushes()))
+	}
+}
+
+// The pass reads a copy that has come of age, and the receipt of its holder lands before the pass ends it.
+// The receipt decides: its sender hears of no expiry, and the copy ends once.
+func TestAReceiptThatLandsWhileThePassEndsItsCopyDecidesHowTheCopyEnds(t *testing.T) {
+	s := newPassScene(t)
+	a := agent("ses_a")
+	s.stores("reviewer", "m1")
+	s.world.Pass(72*time.Hour - 30*time.Second)
+	held := native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: s.claims("reviewer", a.Session, native.RoleClaimModeSoft)}
+	page := s.engine.Page(t.Context(), a, native.RoleCatchupRequest{HeldRole: held})
+	if len(page.Copies) != 1 {
+		t.Fatalf("the page = %+v, want one copy", page)
+	}
+	taken := native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq}
+	s.world.Pass(30 * time.Second)
+	s.world.Seen(a.Session, "p")
+	var mu sync.Mutex
+	var receipt *native.RoleEndAnswer
+	listed := false
+	replica := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		err := do()
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case call.Name == "Mail.Subjects" && call.Key == acme("reviewer").Mailbox():
+			listed = true
+		case call.Name == "Mail.Read" && listed && receipt == nil:
+			answer := s.engine.Receipt(t.Context(), a, taken)
+			receipt = &answer
+		}
+		return err
+	}))
+	if err := replica.Pass(t.Context()); err != nil {
+		t.Errorf("Pass = %v", err)
+	}
+	if receipt == nil {
+		t.Fatal("no receipt landed between the read of the copy by the pass and its end")
+	}
+	if told := s.stored(senderNotice, ""); told != 0 {
+		t.Errorf("the sender heard %d times that a message expired whose receipt landed first, want never", told)
+	}
+	if receipt.Result != native.RoleEndResultDone {
+		t.Errorf("the receipt = %+v, want done", *receipt)
+	}
+	s.wants(endedSeries+`{how="age"}`, 0)
+	s.wants(endedSeries+`{how="receipt"}`, 1)
+	if left := s.waiting("reviewer"); left != 0 {
+		t.Errorf("%d copies are left, want none", left)
+	}
+	if next := s.engine.Page(t.Context(), a, native.RoleCatchupRequest{HeldRole: held}); next.GapAt != 0 || len(next.Copies) != 0 {
+		t.Errorf("the next page = %+v, want no gap and no copy", next)
+	}
+}
+
+// Two copies wait, and the outcome of the first cannot be read: the release before this one wrote it, without
+// the sequence and the time of the end. A page passes over that copy, whose end nobody can know, and hands out
+// the second one.
+func TestAnOutcomeThatCannotBeReadHidesOnlyItsOwnCopy(t *testing.T) {
+	s := newPassScene(t)
+	a := agent("ses_a")
+	s.stores("reviewer", "m1")
+	s.stores("reviewer", "m2")
+	first := rolelease.CopyID(storedSender, "m1", acme("reviewer"))
+	record, err := s.world.Outcomes.Read(t.Context(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := []byte(`{"v":1,"result":"stored","reason":null,"holder":null,"mailbox":"mailbox-1","ended":null}`)
+	if _, err := s.world.Outcomes.Write(t.Context(), first, earlier, record.Revision); err != nil {
+		t.Fatal(err)
+	}
+	held := native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: s.claims("reviewer", a.Session, native.RoleClaimModeSoft)}
+	page := s.engine.Page(t.Context(), a, native.RoleCatchupRequest{HeldRole: held})
+	if second := rolelease.CopyID(storedSender, "m2", acme("reviewer")); len(page.Copies) != 1 || string(page.Copies[0].Copy) != second {
+		t.Fatalf("the page = %+v, want only the copy of m2", page)
+	}
+}
+
+// A send stores its copy and loses its outcome, so its sender hears that the service is unavailable. The
+// holder takes the copy and confirms it before the sender sends again. The repeat stores no second copy.
+func TestARepeatOfASendWhoseCopyWasConfirmedStoresNoSecondCopy(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.holds(a)
+	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), refuses("Outcomes.Write")))
+	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendUnavailable {
+		t.Fatalf("a send whose outcome is lost = %+v, want unavailable", got)
+	}
+	s.engine = s.world.Engine()
+	s.read(a)
+	if len(s.copies) != 1 {
+		t.Fatalf("the holder is handed %d copies, want the one that was stored", len(s.copies))
+	}
+	if got := s.receipt(a); got.Result != native.RoleEndResultDone {
+		t.Fatalf("the receipt = %+v, want done", got)
+	}
+	repeat := s.send(sender, "m-1", nil)
+	s.read(a)
+	if len(s.copies) != 0 {
+		t.Errorf("the holder is handed %d copies of a message that it confirmed, want none", len(s.copies))
+	}
+	if repeat.Result != rolelease.SendStored {
+		t.Errorf("the repeat = %+v, want stored", repeat)
+	}
+}
+
+// The pass tells the sender that a message expired and cannot delete its copy. The sender sends the message
+// again under a new id. A page hands out the new copy and not the old one.
+func TestAPageHandsOutNoCopyWhoseSenderMayHearItExpired(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	first := s.send(sender, "m-1", nil)
+	if first.EventID == "" {
+		t.Fatalf("the send of m-1 = %+v, want it stored", first)
+	}
+	s.world.Pass(72 * time.Hour)
+	s.holds(a)
+	if err := s.world.EngineOn(storetest.Around(s.world.Stores(), refuses("Mail.End"))).Pass(t.Context()); err == nil {
+		t.Error("a pass that cannot delete a copy is whole")
+	}
+	if told, expired := s.told(first.EventID); !told || !expired {
+		t.Fatalf("the sender of m-1 heard %t that it expired, want true", told && expired)
+	}
+	if waiting(t, s) != 1 {
+		t.Fatalf("%d copies wait, want the one that the pass could not delete", waiting(t, s))
+	}
+	again := s.send(sender, "m-1:r1", nil)
+	s.read(a)
+	var events []string
+	for _, c := range s.copies {
+		events = append(events, eventOf(t, c.Body))
+	}
+	if !slices.Equal(events, []string{again.EventID}) {
+		t.Errorf("the holder is handed the events %q, want only %q, the new publication", events, again.EventID)
+	}
+}
+
+func (s *passScene) holder() (rolelease.Caller, native.HeldRole) {
+	s.Helper()
+	a := agent("ses_a")
+	return a, native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: s.claims("reviewer", a.Session, native.RoleClaimModeSoft)}
+}
+
+func (s *passScene) page(e *roleservice.Engine, a rolelease.Caller, held native.HeldRole) native.RoleCatchupAnswer {
+	s.world.Seen(a.Session, "p")
+	return e.Page(s.Context(), a, native.RoleCatchupRequest{HeldRole: held})
+}
+
+func (s *passScene) passAt(d time.Duration) {
+	s.Helper()
+	s.world.Pass(d)
+	s.world.Seen("ses_a", "p")
+	if err := s.engine.Pass(s.Context()); err != nil {
+		s.Errorf("Pass = %v", err)
+	}
+}
+
+// A send stores its copy and loses its outcome. The holder confirms the copy while the sender's repeat is
+// about to store it, so the repeat stores it again. No page hands out that second copy, and the repeat
+// deletes it.
+func TestARepeatThatStoresItsCopyAgainAfterTheReceiptLeavesNoCopyToHandOut(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.holds(a)
+	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), refuses("Outcomes.Write")))
+	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendUnavailable {
+		t.Fatalf("a send whose outcome is lost = %+v, want unavailable", got)
+	}
+	plain := s.world.Engine()
+	s.engine = plain
+	s.read(a)
+	if len(s.copies) != 1 {
+		t.Fatalf("the holder is handed %d copies, want the one that was stored", len(s.copies))
+	}
+	taken := s.ref(a)
+	var receipt native.RoleEndAnswer
+	var between native.RoleCatchupAnswer
+	held := false
+	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name != "Mail.Put" || held {
+			return do()
+		}
+		held = true
+		receipt = plain.Receipt(t.Context(), a, taken)
+		err := do()
+		between = plain.Page(t.Context(), a, native.RoleCatchupRequest{HeldRole: s.epochOf(a)})
+		return err
+	}))
+	repeat := s.send(sender, "m-1", nil)
+	s.engine = plain
+	if !held {
+		t.Fatal("the repeat stored no copy")
+	}
+	if receipt.Result != native.RoleEndResultDone {
+		t.Errorf("the receipt = %+v, want done", receipt)
+	}
+	if len(between.Copies) != 0 {
+		t.Errorf("a page after the repeat stored its copy again hands out %d copies of a confirmed message, want none", len(between.Copies))
+	}
+	if repeat.Result != rolelease.SendStored {
+		t.Errorf("the repeat = %+v, want stored", repeat)
+	}
+	if n := waiting(t, s); n != 0 {
+		t.Errorf("%d copies of a confirmed message wait after its repeat, want none", n)
+	}
+	s.read(a)
+	if len(s.copies) != 0 {
+		t.Errorf("the holder is handed %d copies of a message that it confirmed, want none", len(s.copies))
+	}
+}
+
+// A receipt records its end, and its service stops before it deletes the copy. Nobody sends that receipt
+// again. No page hands the copy out, and the pass finishes the receipt in the copy's last hour, before the
+// outcome that records the receipt goes: the sender hears of no expiry.
+func TestAReceiptWhoseServiceStopsBeforeTheDeleteIsFinishedBeforeItsOutcomeGoes(t *testing.T) {
+	s := newPassScene(t)
+	a, held := s.holder()
+	s.stores("reviewer", "m1")
+	s.pass()
+	page := s.page(s.engine, a, held)
+	if len(page.Copies) != 1 {
+		t.Fatalf("the page = %+v, want one copy", page)
+	}
+	s.world.Pass(time.Second)
+	taken := native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq}
+	if got := s.on(storetest.Around(s.world.Stores(), refuses("Mail.End"))).Receipt(t.Context(), a, taken); got.Result != native.RoleEndResultUnavailable {
+		t.Fatalf("a receipt that cannot delete its copy = %+v, want unavailable", got)
+	}
+	if again := s.page(s.engine, a, held); len(again.Copies) != 0 {
+		t.Errorf("a page after the receipt was recorded hands out %d copies, want none", len(again.Copies))
+	}
+	s.passAt(time.Hour)
+	s.passAt(70*time.Hour + 30*time.Minute)
+	s.passAt(30*time.Minute + 30*time.Second)
+	if told := s.stored(senderNotice, ""); told != 0 {
+		t.Errorf("the sender heard %d times of the end of a message that its holder confirmed, want never", told)
+	}
+	s.wants(endedSeries+`{how="receipt"}`, 1)
+	s.wants(endedSeries+`{how="age"}`, 0)
+	if left := s.waiting("reviewer"); left != 0 {
+		t.Errorf("%d copies are left, want none", left)
+	}
+}
+
+// A refusal records its end, and its service stops before it tells the sender. An engine that starts later
+// finishes the refusal at its first pass: the sender hears that the holder refused the message, once.
+func TestAnEngineThatStartsFinishesARefusalThatAnotherLeftUndone(t *testing.T) {
+	s := newPassScene(t)
+	a, held := s.holder()
+	s.stores("reviewer", "m1")
+	page := s.page(s.engine, a, held)
+	if len(page.Copies) != 1 {
+		t.Fatalf("the page = %+v, want one copy", page)
+	}
+	s.world.Pass(time.Second)
+	refusal := native.RoleRefuseRequest{
+		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq},
+		Reason:             native.DeadLetterReason{Kind: "unreadable"},
+	}
+	if got := s.on(storetest.Around(s.world.Stores(), refuses("Notices.Store"))).Refuse(t.Context(), a, refusal); got.Result != native.RoleEndResultUnavailable {
+		t.Fatalf("a refusal that cannot tell its sender = %+v, want unavailable", got)
+	}
+	s.engine = s.on(s.world.Stores())
+	s.passAt(time.Hour)
+	if left := s.waiting("reviewer"); left != 0 {
+		t.Errorf("%d copies are left after the first pass of the new engine, want none", left)
+	}
+	s.passAt(71*time.Hour + 30*time.Second)
+	if told, expired := s.stored(senderNotice, ""), s.stored(senderNotice, "expired"); told != 1 || expired != 0 {
+		t.Errorf("the sender heard %d times of the end, %d of them that it expired, want once that its holder refused it", told, expired)
+	}
+	s.wants(endedSeries+`{how="refusal"}`, 1)
+	s.wants(endedSeries+`{how="age"}`, 0)
+}
+
+// A receipt of the first copy of a message waits while that copy is confirmed and deleted, its outcome goes,
+// and the message is sent again. The late receipt ends nothing of the second copy: the pass tells the
+// sender that the second one expired.
+func TestAReceiptOfAnOldCopyDecidesNothingForTheNextOne(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.holds(a)
+	if first := s.send(sender, "m-1", nil); first.EventID == "" {
+		t.Fatalf("the send of m-1 = %+v, want it stored", first)
+	}
+	s.read(a)
+	old, plain := s.ref(a), s.engine
+	var second roleservice.SendAnswer
+	waited := false
+	late := s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		err := do()
+		if call.Name != "Mail.Read" || waited {
+			return err
+		}
+		waited = true
+		if got := plain.Receipt(t.Context(), a, old); got.Result != native.RoleEndResultDone {
+			t.Errorf("the first receipt = %+v, want done", got)
+		}
+		s.world.Pass(rolelease.CopyAge + time.Minute)
+		s.world.Seen(a.Session, "p")
+		delete(s.sent, "m-1")
+		second = s.send(sender, "m-1", nil)
+		s.world.Pass(time.Minute)
+		return err
+	}))
+	if got := late.Receipt(t.Context(), a, old); got.Result != native.RoleEndResultDone {
+		t.Errorf("the late receipt = %+v, want done", got)
+	}
+	if !waited || second.EventID == "" {
+		t.Fatalf("the message was not stored again while the late receipt waited: %+v", second)
+	}
+	s.world.Seen(a.Session, "p")
+	s.read(a)
+	if len(s.copies) != 1 || s.copies[0].Seq == old.Seq {
+		t.Fatalf("the holder is handed %+v, want the second copy", s.copies)
+	}
+	s.world.Pass(rolelease.CopyAge - time.Minute)
+	if err := s.engine.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if told, expired := s.told(second.EventID); !told || !expired {
+		t.Errorf("the sender of the second copy heard %t that it expired, want true", told && expired)
+	}
+}
+
+// Two passes end one copy at once: both record and tell its end before either deletes it. The copy counts
+// once, and the gap keeps the time of the end that was recorded.
+func TestTwoPassesThatEndOneCopyCountItOnceAndNoteOneGap(t *testing.T) {
+	s := newPassScene(t)
+	a, held := s.holder()
+	s.stores("reviewer", "m1")
+	s.world.Pass(rolelease.CopyAge)
+	var gap uint64
+	helped := false
+	first := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Mail.End" && !helped {
+			helped = true
+			gap = s.page(s.engine, a, held).GapAt
+			s.passAt(time.Second)
+		}
+		return do()
+	}))
+	if err := first.Pass(t.Context()); err != nil {
+		t.Errorf("Pass = %v", err)
+	}
+	if !helped {
+		t.Fatal("no second pass ran while the first one ended the copy")
+	}
+	s.wants(endedSeries+`{how="age"}`, 1)
+	if told := s.stored(senderNotice, ""); told != 1 {
+		t.Errorf("the sender heard %d times that the message expired, want once", told)
+	}
+	if next := s.page(s.engine, a, held); gap == 0 || next.GapAt != gap {
+		t.Errorf("the gap moved from %d to %d, want it at the time of the end that was recorded", gap, next.GapAt)
+	}
+}
+
+// Two receipts of one copy land at once: both find its end recorded before either deletes it. The copy
+// counts once.
+func TestTwoReceiptsOfOneCopyCountItOnce(t *testing.T) {
+	s := newPassScene(t)
+	a, held := s.holder()
+	s.stores("reviewer", "m1")
+	page := s.page(s.engine, a, held)
+	if len(page.Copies) != 1 {
+		t.Fatalf("the page = %+v, want one copy", page)
+	}
+	taken := native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq}
+	var second native.RoleEndAnswer
+	first := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Mail.End" && second.Result == "" {
+			second = s.engine.Receipt(t.Context(), a, taken)
+		}
+		return do()
+	})).Receipt(t.Context(), a, taken)
+	if first.Result != native.RoleEndResultDone || second.Result != native.RoleEndResultDone {
+		t.Errorf("the receipts = %+v and %+v, want both done", first, second)
+	}
+	s.wants(endedSeries+`{how="receipt"}`, 1)
+}
+
+// The pass cannot delete a copy that expired. While the outcome that records its end is kept, each pass
+// finishes that end again and the sender hears of it once, with one gap. Once the outcome goes, the pass
+// records the end again, and the sender can hear of it a second time: 72 hours have passed, and the stream
+// of notices keeps no id that long.
+func TestAnEndThatCannotDeleteItsCopyIsToldAgainOnlyAfterItsOutcomeGoes(t *testing.T) {
+	s := newPassScene(t)
+	a, held := s.holder()
+	s.stores("reviewer", "m1")
+	s.world.Pass(rolelease.CopyAge)
+	stuck := s.on(storetest.Around(s.world.Stores(), refuses("Mail.End")))
+	passes := func(d time.Duration) {
+		s.world.Pass(d)
+		s.world.Seen(a.Session, "p")
+		if err := stuck.Pass(t.Context()); err == nil {
+			t.Error("a pass that cannot delete a copy is whole")
+		}
+	}
+	passes(0)
+	gap := s.page(s.engine, a, held).GapAt
+	passes(time.Minute)
+	passes(rolelease.CopyAge - 2*time.Minute)
+	if told := s.stored(senderNotice, ""); told != 1 {
+		t.Errorf("the sender heard %d times that the message expired while its end was kept, want once", told)
+	}
+	if next := s.page(s.engine, a, held).GapAt; gap == 0 || next != gap {
+		t.Errorf("the gap moved from %d to %d while the end was kept, want it to stay", gap, next)
+	}
+	passes(2 * time.Minute)
+	if told := s.stored(senderNotice, ""); told != 2 {
+		t.Errorf("the sender heard %d times that the message expired after its outcome went, want twice", told)
+	}
+}
+
+// A replica whose clock is 30 seconds behind answers no page: by its clock, a copy whose age another
+// replica ends now is younger than the cutoff of a page.
+func TestAReplicaWhoseClockIsOffAnswersNoPage(t *testing.T) {
+	s := newPassScene(t)
+	a, held := s.holder()
+	s.stores("reviewer", "m1")
+	s.world.Pass(rolelease.CopyAge)
+	slow := roleservice.New(s.world.Stores(), roleservice.Options{
+		Now: func() time.Time { return s.world.Now().Add(-30 * time.Second) }, Logger: slog.New(slog.DiscardHandler), Signals: s.signals,
+	})
+	if page := s.page(slow, a, held); page.Result != native.RoleCatchupResultUnavailable || len(page.Copies) != 0 {
+		t.Errorf("the page of a replica whose clock is 30 seconds behind = %+v, want unavailable", page)
+	}
+}
+
+// The pass ends a copy by its age after a page has judged the copy's age and before the page answers. The
+// page hands out nothing of the copy.
+func TestAPageThatThePassOvertakesHandsOutNoCopyThatExpired(t *testing.T) {
+	s := newPassScene(t)
+	a, held := s.holder()
+	s.stores("reviewer", "m1", "OTHER")
+	s.world.Pass(rolelease.CopyAge - 2*roleservice.ClockLimit - time.Second)
+	var read atomic.Bool
+	overtaken := false
+	page := s.page(s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		switch {
+		case call.Name == "Mail.Read":
+			read.Store(true)
+		case call.Name == "Projects.Public" && read.Load() && !overtaken:
+			overtaken = true
+			s.passAt(2*roleservice.ClockLimit + time.Second)
+		}
+		return do()
+	})), a, held)
+	if !overtaken || s.stored(senderNotice, "") != 1 {
+		t.Fatalf("the pass did not end the copy while the page judged it: %t, %d notices", overtaken, s.stored(senderNotice, ""))
+	}
+	if len(page.Copies) != 0 {
+		t.Errorf("the page hands out %d copies whose sender heard that they expired, want none", len(page.Copies))
 	}
 }
 

@@ -82,6 +82,8 @@ func passSession(sessionID string, projects ...string) native.VerifiedDelegatedC
 		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: slices.Sorted(slices.Values(projects)), OnBehalfOf: "person:outside@example.com"}}
 }
 
+const passDispatchSends = "envoy.roles.v1.send.dispatch.example-dispatch"
+
 func passDispatch() native.VerifiedDelegatedCaller {
 	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "example-dispatch",
 		Scope: native.CanonicalScope{Scope: native.RoleScopeAll, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerDispatch, "example-dispatch")}}
@@ -454,9 +456,7 @@ func (r *passRig) holderReads(t *testing.T) (everything func()) {
 func (r *passRig) forgetsItsForwards(t *testing.T) {
 	t.Helper()
 	delivery := *r.deps.delivery
-	delivery.dedupeCache, delivery.attemptCache = dedupe.New[bus.MsgKey](time.Minute), dedupe.New[bus.MsgKey](time.Minute)
-	t.Cleanup(delivery.dedupeCache.Stop)
-	t.Cleanup(delivery.attemptCache.Stop)
+	delivery.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 	r.deps.delivery = &delivery
 }
 

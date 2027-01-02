@@ -13,15 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const issueOpenNotifyChannel = "dispatch_issue_open_changed"
-
-// Postgres folds repeated notifications of one key within a transaction, even when a close writes
-// closed_at twice. The subtest's server must stop before the recorder is read because stopping it
-// flushes the bus.
-func TestEachCloseAndReopenWakesTheTriggerAndTheBus(t *testing.T) {
+// The subtest's server must stop before the recorder is read because stopping it flushes the bus.
+func TestEachCommittedCloseAndReopenHasOneSignal(t *testing.T) {
 	t.Parallel()
 	rooms := docstest.NewSignalRecorder()
 	names, want := map[string]string{}, map[string]int{}
@@ -31,10 +26,6 @@ func TestEachCloseAndReopenWakesTheTriggerAndTheBus(t *testing.T) {
 		})
 		apitest.CreateTestProject(t, handler, apitest.RuleProject)
 		rig := testserver.RuleRig{Handler: handler, Database: database, Deps: deps}
-		notices := listenDocChannels(t, database)
-		if _, err := notices.conn.Exec(testwait.Context(t), "listen "+issueOpenNotifyChannel); err != nil {
-			t.Fatalf("listen %s: %v", issueOpenNotifyChannel, err)
-		}
 		file := func(title, status, parent string, signals int) string {
 			key := rig.File(t, title, status, parent)
 			names[key] = title
@@ -46,11 +37,8 @@ func TestEachCloseAndReopenWakesTheTriggerAndTheBus(t *testing.T) {
 
 		file("closed", "done", "", 1)
 		apitest.SetIssueStatus(t, handler, file("closed and reopened", "done", "", 2), "backlog")
-		again := file("closed timestamp changed", "done", "", 1)
+		again := file("closed, with a second close refused", "done", "", 1)
 		apitest.AssertRefusedOnClosedIssue(t, "a repeated close", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+again, map[string]string{"status": "done"}, "alice"))
-		apitest.SeedExec(t, database, "a closed timestamp change without an application bus publish", `
-			update issues set closed_at = closed_at + interval '1 second' where key = $1
-		`, again)
 
 		upper := file("closed upper", "in_progress", file("open top", "in_progress", "", 0), 2)
 		lower := file("closed lower", "in_progress", upper, 2)
@@ -58,6 +46,13 @@ func TestEachCloseAndReopenWakesTheTriggerAndTheBus(t *testing.T) {
 		apitest.SetIssueStatus(t, handler, lower, "done")
 		apitest.SetIssueStatus(t, handler, upper, "done")
 		apitest.SetIssueStatus(t, handler, leaf, "backlog")
+
+		bySQL := file("closed by SQL alone", "in_progress", "", 1)
+		below := file("closed below it", "done", bySQL, 2)
+		apitest.SeedExec(t, database, "a close without an application bus publish", `
+			update issues set status = 'done', closed_at = clock_timestamp() where key = $1
+		`, bySQL)
+		apitest.SetIssueStatus(t, handler, below, "backlog")
 
 		refused := file("refused at its commit", "in_progress", "", 0)
 		apitest.SeedExec(t, database, "the refusal of a close at its commit", `
@@ -75,18 +70,6 @@ func TestEachCloseAndReopenWakesTheTriggerAndTheBus(t *testing.T) {
 			t.Fatalf("the close refused at its commit answered %d %s, want a server error", response.Code, response.Body.String())
 		}
 		rig.RequireIssue(t, refused, "in_progress", "")
-
-		noticed := map[string]int{}
-		for _, notice := range notices.collect(t) {
-			if notice.channel == issueOpenNotifyChannel {
-				noticed[notice.payload]++
-			}
-		}
-		wantNotices := maps.Clone(want)
-		wantNotices[again] = 2
-		if !maps.Equal(noticed, wantNotices) {
-			t.Fatalf("the trigger named %v, want %v; the issues are %v", noticed, wantNotices, names)
-		}
 	}) {
 		return
 	}

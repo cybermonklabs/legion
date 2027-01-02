@@ -186,22 +186,22 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       shape: new RegExp(`^dispatch://${target}/comment/[\\w-]+#b-[\\w-]+$`),
     },
     {
-      kind: "message of an issue",
-      opens: (address) => `/issues/${target}/messages/${address.split("/message/")[1]}`,
+      kind: "post written as a message",
+      opens: (address) => `/issues/${target}/comments/${address.split("/comment/")[1]}`,
       query: "[[noon",
-      reads: `${target} · message by ${REFERENCE_AGENT_TITLE}`,
+      reads: `${target} · comment by ${REFERENCE_AGENT_TITLE}`,
       row: /^The rollout finished at noon/,
-      shape: new RegExp(`^dispatch://${target}/message/[\\w-]+$`),
+      shape: new RegExp(`^dispatch://${target}/comment/[\\w-]+$`),
     },
     {
-      holder: { blocks: "Message blocks", row: /^The rollout finished at noon/ },
-      kind: "block of a message",
+      holder: { blocks: "Comment blocks", row: /^The rollout finished at noon/ },
+      kind: "block of a post written as a message",
       opens: (address) =>
-        `/issues/${target}/messages/${address.slice(`dispatch://${target}/message/`.length).split("#b-")[0]}#b-${blockOf(address)}`,
+        `/issues/${target}/comments/${address.slice(`dispatch://${target}/comment/`.length).split("#b-")[0]}#b-${blockOf(address)}`,
       query: "[[noon",
-      reads: `${target} · block of a message by ${REFERENCE_AGENT_TITLE}`,
+      reads: `${target} · block of a comment by ${REFERENCE_AGENT_TITLE}`,
       row: /^The rollout finished at noon\./,
-      shape: new RegExp(`^dispatch://${target}/message/[\\w-]+#b-[\\w-]+$`),
+      shape: new RegExp(`^dispatch://${target}/comment/[\\w-]+#b-[\\w-]+$`),
     },
     {
       kind: "component",
@@ -335,7 +335,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
     await again.locator(`a[data-dispatch-ref="${ROLE_REFERENCE}"]`).click();
     await expect(page).toHaveURL(`/agents?role=${ROLE_TOKEN}`);
     await openAgentFilter(page, "role");
-    await expect(agentFilter(page, "role")).toHaveText("Role · 1");
+    await expect(agentFilter(page, "role")).toHaveText(`Role${ROLE_TOKEN}`);
     await expect(page.getByRole("option", { exact: true, name: ROLE_TOKEN })).toHaveAttribute(
       "aria-selected",
       "true"
@@ -390,12 +390,12 @@ test("the live conversation offers an issue's message, and opens each holder's p
       shape: new RegExp(`^dispatch://${target}/comment/[\\w-]+#b-[\\w-]+ $`),
     },
     {
-      blocks: "Message blocks",
-      kind: "a message",
+      blocks: "Comment blocks",
+      kind: "a post written as a message",
       part: /^The rollout finished at noon\./,
       query: "[[noon",
       row: /^The rollout finished at noon/,
-      shape: new RegExp(`^dispatch://${target}/message/[\\w-]+#b-[\\w-]+ $`),
+      shape: new RegExp(`^dispatch://${target}/comment/[\\w-]+#b-[\\w-]+ $`),
     },
   ] as const;
 
@@ -413,11 +413,11 @@ test("the live conversation offers an issue's message, and opens each holder's p
     };
 
     await open("[[noon");
-    await rowsOfKind(list, "Messages")
+    await rowsOfKind(list, "Comments")
       .and(list.getByRole("option", { name: /^The rollout finished at noon/ }))
       .first()
       .click();
-    await expect(field).toHaveValue(new RegExp(`^dispatch://${target}/message/[\\w-]+ $`));
+    await expect(field).toHaveValue(new RegExp(`^dispatch://${target}/comment/[\\w-]+ $`));
 
     for (const holder of holders) {
       for (const way of ["its control", "ArrowRight"] as const) {

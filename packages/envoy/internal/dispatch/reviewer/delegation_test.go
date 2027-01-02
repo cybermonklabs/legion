@@ -1,12 +1,12 @@
 package reviewer
 
 import (
-	"encoding/json"
 	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestDelegatedSessionRemainsTheReviewerWriter(t *testing.T) {
@@ -14,13 +14,7 @@ func TestDelegatedSessionRemainsTheReviewerWriter(t *testing.T) {
 	seeded := seedRecords(t, database)
 	actor := model.Actor{Kind: "session", ID: "s-writer", Proven: true,
 		Act: &model.ActorAct{Session: "legion-daemon:PRJ", SessionProven: true}}
-	encoded, err := json.Marshal(actor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `update asks set author = $1 where id = $2`, encoded, seeded.ask); err != nil {
-		t.Fatal(err)
-	}
+	facts.SetAuthor(t, database.Pool, "ask", seeded.ask, actor)
 	subject, err := AskSubject(t.Context(), database, seeded.ask)
 	if err != nil {
 		t.Fatal(err)
@@ -46,9 +40,7 @@ func TestDelegatedSessionRemainsTheReviewerWriter(t *testing.T) {
 	}
 
 	for _, table := range []string{"comments", "messages"} {
-		if _, err := database.Pool.Exec(t.Context(), `update `+table+` set author = author || '{"act":{"session":"legion-daemon:PRJ","session_proven":true},"proven":true}'::jsonb where author->>'kind' = 'session'`); err != nil {
-			t.Fatal(err)
-		}
+		facts.ExecItems(t, database.Pool, `update `+table+` set author = author || '{"act":{"session":"legion-daemon:PRJ","session_proven":true},"proven":true}'::jsonb where author->>'kind' = 'session'`)
 	}
 	for _, test := range []struct {
 		writer string
@@ -57,7 +49,7 @@ func TestDelegatedSessionRemainsTheReviewerWriter(t *testing.T) {
 		{"s-writer", []string{
 			"comment, the writer agent: It has the least load.",
 			"comment, the writer agent: I moved the store.",
-			"message, the writer agent: Status: the tests pass.",
+			"comment, the writer agent: Status: the tests pass.",
 			"comment, the writer agent: The store is the database.",
 		}},
 		{"s-other", []string{"comment, the writer agent: Another agent's comment."}},
