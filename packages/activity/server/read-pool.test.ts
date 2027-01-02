@@ -1,6 +1,6 @@
-import { expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { afterAll, expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -11,7 +11,7 @@ import { type ServiceEntry, start } from "./index";
 import { openModel } from "./model";
 import { holdIssueTimelineVisibility } from "./model/issue-timeline";
 import { processRow, processRowWithSetup } from "./process-row";
-import { startReadPool } from "./read-pool";
+import { type ReadPool, startReadPool } from "./read-pool";
 import {
   type FixtureConfig,
   fixtureMainRoutes,
@@ -103,8 +103,57 @@ async function serveFixture(mode: "pool" | "inline", config: FixtureConfig) {
   };
 }
 
-async function fetchJson(url: URL) {
-  const response = await fetch(url, { headers });
+// The routing rows (main-process state, a worker's request and response, a published generation)
+// read through one pool of fixture workers. The first of them to run starts it and it closes after
+// the last row: each row started a pool of its own, and the state row a fixture server besides,
+// three to five processes a row that its assertions did not need. Its workers open the pool's
+// database, so the generation row reads what the pool's writer publishes; the other rows' routes
+// read no database.
+type RoutingPool = {
+  config: FixtureConfig;
+  pool: ReadPool;
+  writer: ReturnType<typeof openModel>;
+  /** The generation the workers loaded last, and the next refresh window's start. */
+  saved: string;
+  window: number;
+};
+let routingPool: Promise<RoutingPool> | undefined;
+async function startRoutingPool(): Promise<RoutingPool> {
+  const directory = temp();
+  const database = join(directory, "model.sqlite");
+  const writer = openModel(database);
+  try {
+    const signal = new AbortController().signal;
+    const first = await writer.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal);
+    const config = { directory, database };
+    const pool = await startReadPool({ size: 2, spawn: fixtureReader(config) });
+    try {
+      await until("every worker to load", () => pool.health().state === "ready");
+    } catch (cause) {
+      await pool.close();
+      throw cause;
+    }
+    return { config, pool, writer, saved: first.id, window: 2 };
+  } catch (cause) {
+    writer.close();
+    throw cause;
+  }
+}
+function sharedRoutingPool() {
+  routingPool ??= startRoutingPool().catch((cause: unknown) => {
+    routingPool = undefined;
+    throw cause;
+  });
+  return routingPool;
+}
+afterAll(async () => {
+  const shared = await routingPool?.catch(() => undefined);
+  await shared?.pool.close();
+  shared?.writer.close();
+});
+
+async function answerJson(handle: (request: Request) => Promise<Response>, path: string) {
+  const response = await handle(new Request(new URL(path, "http://localhost"), { headers }));
   return { status: response.status, body: await response.json() };
 }
 
@@ -169,19 +218,17 @@ processRow(
 processRow(
   "a route that keeps state runs in the service's main process, so every request reaches that state",
   async () => {
-    const server = await serveFixture("pool", { directory: temp() });
-    try {
-      const calls = [];
-      for (let call = 0; call < 4; call++)
-        calls.push((await fetchJson(new URL("/api/fixture/main", server.url))).body);
-      expect(calls).toEqual([1, 2, 3, 4].map((count) => ({ pid: server.pid, calls: count })));
-      const worker = await fetchJson(new URL("/api/fixture/fast", server.url));
-      expect(worker.body.pid).not.toBe(server.pid);
-      const openApi = await fetchJson(new URL(apiRoutes.openapi, server.url));
-      expect(Object.keys(openApi.body.paths)).toContain("/api/fixture/main");
-    } finally {
-      await server.stop();
-    }
+    const { pool } = await sharedRoutingPool();
+    // The handler a service's main process serves, as the fixture server's pool mode builds it.
+    const handle = createHandler([routeRunner(fixtureMainRoutes()), pool]);
+    const calls = [];
+    for (let call = 0; call < 4; call++)
+      calls.push((await answerJson(handle, "/api/fixture/main")).body);
+    expect(calls).toEqual([1, 2, 3, 4].map((count) => ({ pid: process.pid, calls: count })));
+    const worker = await answerJson(handle, "/api/fixture/fast");
+    expect(worker.body.pid).not.toBe(process.pid);
+    const openApi = await answerJson(handle, apiRoutes.openapi);
+    expect(Object.keys(openApi.body.paths)).toContain("/api/fixture/main");
   }
 );
 
@@ -396,73 +443,75 @@ processRowWithSetup(
 processRow(
   "a worker receives the request body and headers and returns the response the in-process route gives",
   async () => {
-    const config = { directory: temp() };
-    const pool = await startReadPool({ size: 1, spawn: fixtureReader(config) });
-    try {
-      const requests = () => [
-        new Request("http://localhost/api/fixture/echo", {
-          method: "POST",
-          headers: { ...headers, "Content-Type": "application/json", "X-Fixture": "kept" },
-          body: JSON.stringify({ changeAt: "2026-01-01T00:00:00.000Z" }),
-        }),
-        new Request("http://localhost/api/fixture/fast?unknown=1", { headers }),
-        new Request(`http://localhost${apiRoutes.openapi}`, { headers }),
+    const { config, pool } = await sharedRoutingPool();
+    const requests = () => [
+      new Request("http://localhost/api/fixture/echo", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json", "X-Fixture": "kept" },
+        body: JSON.stringify({ changeAt: "2026-01-01T00:00:00.000Z" }),
+      }),
+      new Request("http://localhost/api/fixture/fast?unknown=1", { headers }),
+      new Request(`http://localhost${apiRoutes.openapi}`, { headers }),
+    ];
+    const viaPool = createHandler([routeRunner(fixtureMainRoutes()), pool]);
+    const inProcess = createHandler([...fixtureMainRoutes(), ...fixtureRoutes(config)]);
+    const expected = requests();
+    for (const [index, request] of requests().entries()) {
+      const [actual, wanted] = [
+        await viaPool(request),
+        await inProcess(expected[index] as Request),
       ];
-      const viaPool = createHandler([routeRunner(fixtureMainRoutes()), pool]);
-      const inProcess = createHandler([...fixtureMainRoutes(), ...fixtureRoutes(config)]);
-      const expected = requests();
-      for (const [index, request] of requests().entries()) {
-        const [actual, wanted] = [
-          await viaPool(request),
-          await inProcess(expected[index] as Request),
-        ];
-        expect(actual.status).toBe(wanted.status);
-        expect([...actual.headers]).toEqual([...wanted.headers]);
-        expect(await actual.text()).toBe(await wanted.text());
-      }
-      const echoed = await viaPool(requests()[0] as Request);
-      expect(await echoed.json()).toEqual({
-        body: { changeAt: "2026-01-01T00:00:00.000Z" },
-        header: "kept",
-      });
-    } finally {
-      await pool.close();
+      expect(actual.status).toBe(wanted.status);
+      expect([...actual.headers]).toEqual([...wanted.headers]);
+      expect(await actual.text()).toBe(await wanted.text());
     }
+    const echoed = await viaPool(requests()[0] as Request);
+    expect(await echoed.json()).toEqual({
+      body: { changeAt: "2026-01-01T00:00:00.000Z" },
+      header: "kept",
+    });
   }
 );
 
 processRow(
   "every worker reads a generation the writer publishes after the worker loaded the saved one",
   async () => {
-    const directory = temp();
-    const database = join(directory, "model.sqlite");
-    const writer = openModel(database);
-    const signal = new AbortController().signal;
-    const first = await writer.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal);
-    const pool = await startReadPool({ size: 2, spawn: fixtureReader({ directory, database }) });
-    await until("every worker to load", () => pool.health().state === "ready");
+    const shared = await sharedRoutingPool();
+    const { pool, writer } = shared;
     const handle = createHandler(pool);
     const round = async (name: string) => {
-      mkdirSync(join(directory, name));
-      const responses = await Promise.all(
-        [0, 1].map(() =>
-          handle(new Request(`http://localhost/api/fixture/generation?round=${name}`, { headers }))
-        )
-      );
-      return Promise.all(responses.map((response) => response.json()));
+      // A folder of the round's own, so the row reads two workers again when it runs again, and
+      // the round removes it: the pool's folder stays until the last row of the file.
+      const path = mkdtempSync(join(shared.config.directory, `${name}-`));
+      try {
+        const responses = await Promise.all(
+          [0, 1].map(() =>
+            handle(
+              new Request(`http://localhost/api/fixture/generation?round=${basename(path)}`, {
+                headers,
+              })
+            )
+          )
+        );
+        return await Promise.all(responses.map((response) => response.json()));
+      } finally {
+        rmSync(path, { recursive: true, force: true });
+      }
     };
-    try {
-      const before = await round("before");
-      expect(new Set(before.map(({ pid }) => pid)).size).toBe(2);
-      expect(before.map(({ generation }) => generation)).toEqual([first.id, first.id]);
-      const second = await writer.refresh(empty, { from: 2, to: 3, observedAt: 4 }, signal);
-      const after = await round("after");
-      expect(new Set(after.map(({ pid }) => pid))).toEqual(new Set(before.map(({ pid }) => pid)));
-      expect(after.map(({ generation }) => generation)).toEqual([second.id, second.id]);
-    } finally {
-      await pool.close();
-      writer.close();
-    }
+    const before = await round("before");
+    expect(new Set(before.map(({ pid }) => pid)).size).toBe(2);
+    expect(before.map(({ generation }) => generation)).toEqual([shared.saved, shared.saved]);
+    const { window } = shared;
+    const second = await writer.refresh(
+      empty,
+      { from: window, to: window + 1, observedAt: window + 2 },
+      new AbortController().signal
+    );
+    shared.saved = second.id;
+    shared.window = window + 1;
+    const after = await round("after");
+    expect(new Set(after.map(({ pid }) => pid))).toEqual(new Set(before.map(({ pid }) => pid)));
+    expect(after.map(({ generation }) => generation)).toEqual([second.id, second.id]);
   }
 );
 
