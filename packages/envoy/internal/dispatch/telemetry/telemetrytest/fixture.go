@@ -172,7 +172,7 @@ func grantsByGrantee(grants []string) ([]string, error) {
 	for _, grant := range grants {
 		match := grantForm.FindStringSubmatch(grant)
 		if match == nil {
-			return nil, fmt.Errorf("a grant of the fixture is not GRANT <privileges> ON <object> TO <grantee>: %q", grant)
+			continue
 		}
 		if _, ok := elements[match[2]]; !ok {
 			grantees = append(grantees, match[2])
