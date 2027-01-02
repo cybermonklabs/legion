@@ -175,8 +175,9 @@ func TestAnAgentFailureOfABusyIssueIsToldToTryAgain(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	limits := database.Pool.TurnLimits()
-	limits.Wait = 200 * time.Millisecond
-	database.Pool.SetTurnLimitsForTest(limits)
+	brief := limits
+	brief.Wait = 200 * time.Millisecond
+	database.Pool.SetTurnLimitsForTest(brief)
 	failure := map[string]any{"kind": "start_failed", "role": "implementer", "cause": "launch_refused", "launch": 1, "at": "2026-12-01T10:00:00Z"}
 
 	hold := apitest.HoldIssueElsewhere(t, database, issue)
@@ -185,6 +186,7 @@ func TestAnAgentFailureOfABusyIssueIsToldToTryAgain(t *testing.T) {
 		t.Errorf("a failure of a held issue answered %d %s, want 429 EDIT_QUEUE_FULL", refused.Code, refused.Body.String())
 	}
 	hold.Release()
+	database.Pool.SetTurnLimitsForTest(limits)
 	if failures := roleFailedEvents(t, handler, issue); len(failures) != 0 {
 		t.Errorf("the refused failure is recorded: %+v", failures)
 	}

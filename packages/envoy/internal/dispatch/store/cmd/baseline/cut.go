@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
@@ -30,6 +32,7 @@ type cutInputs struct {
 	from, release string
 	cut, version  int
 	lists         declarations
+	noWait        bool
 }
 
 func baselineName(version int) string {
@@ -54,7 +57,10 @@ func newFile(path string, write func(w io.Writer) error) error {
 	return nil
 }
 
-type undecided struct{ error }
+type undecided struct {
+	error
+	advice string
+}
 
 func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, error) {
 	from, err := commitOfMain(ctx, in.repo, "the source commit", in.from)
@@ -106,8 +112,17 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if _, err := guardStatements(whole, in.cut, in.lists.dumped); err != nil {
-		return "", err
+	var dumpedRevokes []repeat
+	for _, g := range in.lists.dumped {
+		held, err := guardStatements(whole, in.cut, []guard{g})
+		if err != nil {
+			return "", err
+		}
+		for _, statement := range held {
+			if isRevoke(statement) {
+				dumpedRevokes = append(dumpedRevokes, repeat{g.file, statement})
+			}
+		}
 	}
 	revokes, err := decidedRevokes(whole, in.cut, in.lists.all(), roles)
 	if err != nil {
@@ -122,38 +137,82 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = first.Drop(ctx, in.server) }()
+	defer dropScratch(ctx, log, in.server, first)
 	second, err := testdb.CreateScratch(ctx, in.server, "template0", "baseline_cut")
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = second.Drop(ctx, in.server) }()
-	public, err := readPublicSchema(ctx, first.URL())
+	defer dropScratch(ctx, log, in.server, second)
+	owner, err := ownerOfPublic(ctx, first.URL())
 	if err != nil {
 		return "", err
 	}
-	for _, database := range []testdb.Scratch{first, second} {
-		if err := refuseHeldObjects(ctx, database.URL()); err != nil {
+	var ended string
+	for _, database := range [][2]string{{second.URL(), secondZone}, {first.URL(), firstZone}} {
+		if err := refuseHeldObjects(ctx, database[0]); err != nil {
 			return "", err
 		}
-		if err := replay(ctx, database.URL(), os.DirFS(prefixDir)); err != nil {
+		zoned, err := inZone(database[0], database[1])
+		if err != nil {
+			return "", err
+		}
+		if ended != "" && !in.noWait {
+			_, _ = fmt.Fprintln(log, "cut: waits one minute before it replays the files again, so that a clock value that a file rounds to the minute differs too")
+			if err := waitUntil(ctx, zoned, ended+" + interval '1 minute'"); err != nil {
+				return "", err
+			}
+		}
+		if ended, err = replay(ctx, zoned, os.DirFS(prefixDir)); err != nil {
 			return "", err
 		}
 	}
 	_, _ = fmt.Fprintf(log, "cut: replayed the %d files of %s through version %d twice\n", len(prefix), from, in.cut)
-	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), atKeyOfFirst)
+	for _, place := range roundingsIn(prefix) {
+		_, _ = fmt.Fprintf(log, "cut: %s rounds a time with date_bin or date_trunc, and the command cannot judge it: two replays can round their clocks to one value. If the statement rounds a stored time, this line needs no work. If it writes a rounded clock into an empty database, the baseline holds the value of this cut, and a new migration on main must write a fixed one. This line does not stop the run\n", place)
+	}
+	firstSchema, err := dbcompare.SchemaDump(ctx, first.URL())
+	if err != nil {
+		return "", err
+	}
+	secondSchema, err := dbcompare.SchemaDump(ctx, second.URL())
+	if err != nil {
+		return "", err
+	}
+	if diff := dbcompare.SchemaDiff(firstSchema, secondSchema); diff != "" {
+		return "", undecided{fmt.Errorf("the schemas of two replays differ, one in the time zone %s and one in %s, so a statement writes a value of its own run into an object, which a baseline would hold for ever:\n%s", firstZone, secondZone, diff), ofTheSchemas}
+	}
+	sequences, err := compareSequences(ctx, "the first", first.URL(), "the second", second.URL())
+	if err != nil {
+		return "", err
+	}
+	if len(sequences) > 0 {
+		return "", undecided{fmt.Errorf("the sequences of two replays differ, one in the time zone %s and one in %s: %s", firstZone, secondZone, strings.Join(sequences, "; ")), ofASequence}
+	}
+	cells, problem, err := varyingCellsOf(ctx, first.URL(), second.URL())
 	if err != nil {
 		return "", err
 	}
 	if problem != "" {
-		return "", errors.New(problem)
+		return "", undecided{errors.New(problem), ofAVaryingColumn}
 	}
+	varying := byColumn(cells, atKeyOfFirst)
 	found, records, problems := kindsOf(prefix, varying)
 	for _, record := range records {
 		_, _ = fmt.Fprintf(log, "cut: %s\n", record)
 	}
 	if len(problems) > 0 {
 		return "", errors.Join(problems...)
+	}
+	changed, err := checkKinds(ctx, [][2]string{{"the first replay", first.URL()}}, ended, byColumn(cells, atPlace), found)
+	if err != nil {
+		return "", err
+	}
+	if len(changed) > 0 {
+		var changedTexts []string
+		for _, f := range changed {
+			changedTexts = append(changedTexts, f.text)
+		}
+		return "", undecided{fmt.Errorf("a baseline writes the plain value of a clock, and the files leave another value: %s", strings.Join(changedTexts, "; ")), ofAChangedClock}
 	}
 	if err := freezeVarying(ctx, first.URL(), varying, found); err != nil {
 		return "", err
@@ -165,14 +224,18 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err := copyFiles(files, nil, noFiles); err != nil {
 		return "", err
 	}
-	lost, err := lostWithRunnerTables(ctx, in.server, first.URL(), noFiles)
+	comments := commentsIn(firstSchema)
+	lost, err := lostOutsideTheDump(ctx, log, in.server, first.URL(), noFiles, comments)
 	if err != nil {
 		return "", err
 	}
-	if err := refuseWhatNoBaselineCarries(ctx, first.URL(), public, roles, lost); err != nil {
+	if err := refuseWhatNoBaselineCarries(ctx, first.URL(), owner, roles, lost); err != nil {
 		return "", err
 	}
-	if err := refuseUndeclaredDefaults(ctx, in.server, first.URL(), slices.Concat(making, guarded)); err != nil {
+	if err := nameLeftObjects(ctx, log, first.URL(), dumpedRevokes, whole, in.cut, slices.Concat(guarded, revokes)); err != nil {
+		return "", err
+	}
+	if err := refuseUndeclaredDefaults(ctx, log, in.server, first.URL(), slices.Concat(making, guarded)); err != nil {
 		return "", err
 	}
 	updates, err := recomputeVarying(ctx, first.URL(), varying, found)
@@ -206,7 +269,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	text.WriteString(objects)
 	text.WriteString(data)
 	text.WriteString(laterObjects)
-	for _, statement := range slices.Concat(guarded, revokes) {
+	for _, statement := range slices.Concat(comments, guarded, revokes) {
 		text.WriteString(statement + ";\n")
 	}
 	text.WriteString(joinedRights(rights + laterRights))
@@ -258,6 +321,24 @@ func replayedFiles(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.
 	return slices.DeleteFunc(slices.Clone(source), func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version > cut }), nil
 }
 
+var rounding = regexp.MustCompile(`(?i)\bdate_(?:bin|trunc)\s*\(\s*('(?:microseconds|milliseconds|second|minute)')?`)
+
+func roundingsIn(files []pgmigrate.Migration) []string {
+	newest, baselined := pgmigrate.NewestBaseline(files)
+	var places []string
+	for _, m := range files {
+		if m.Baseline != nil || baselined && coversVersion(newest, m.Version) {
+			continue
+		}
+		for i, line := range strings.Split(m.SQL, "\n") {
+			if slices.ContainsFunc(rounding.FindAllStringSubmatch(line, -1), func(call []string) bool { return call[1] == "" }) {
+				places = append(places, fmt.Sprintf("%s:%d", m.Name, i+1))
+			}
+		}
+	}
+	return places
+}
+
 func copyFiles(files fs.FS, migrations []pgmigrate.Migration, dir string) error {
 	target := filepath.Join(dir, "migrations")
 	if err := os.MkdirAll(target, 0o755); err != nil {
@@ -281,16 +362,49 @@ func copyFiles(files fs.FS, migrations []pgmigrate.Migration, dir string) error 
 	return nil
 }
 
-func replay(ctx context.Context, databaseURL string, files fs.FS) error {
+const (
+	firstZone  = "<west>+12"
+	secondZone = "<east>-14:30"
+)
+
+func inZone(databaseURL, zone string) (string, error) {
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		return "", errors.New("the URL of a replay's database does not parse (the URL is not printed)")
+	}
+	kept := slices.DeleteFunc(strings.Split(parsed.RawQuery, "&"), func(setting string) bool {
+		name, _, _ := strings.Cut(setting, "=")
+		return name == "" || strings.EqualFold(name, "timezone")
+	})
+	parsed.RawQuery = strings.Join(append(kept, "timezone="+url.QueryEscape(zone)), "&")
+	return parsed.String(), nil
+}
+
+func waitUntil(ctx context.Context, databaseURL, moment string) error {
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, "set statement_timeout = 0; select pg_sleep_until("+moment+")"); err != nil {
+		return fmt.Errorf("wait between the two replays: %w", err)
+	}
+	return nil
+}
+
+func replay(ctx context.Context, databaseURL string, files fs.FS) (end string, err error) {
 	opened, err := store.Open(ctx, databaseURL)
 	if err != nil {
-		return fmt.Errorf("open a store on a replay's database: %w", err)
+		return "", fmt.Errorf("open a store on a replay's database: %w", err)
 	}
 	defer opened.Pool.Close()
 	if err := migrateSet(ctx, opened, files, nil); err != nil {
-		return fmt.Errorf("replay the files through the cut: %w", err)
+		return "", fmt.Errorf("replay the files through the cut: %w", err)
 	}
-	return nil
+	if err := opened.Pool.QueryRow(ctx, "select quote_literal(clock_timestamp()) || '::timestamptz'").Scan(&end); err != nil {
+		return "", fmt.Errorf("read the time at which the replay ended: %w", err)
+	}
+	return end, nil
 }
 
 func varyingUpdates(ctx context.Context, q pgmigrate.Querier, varying map[column][]key, found map[column]varyingKind, value func(varyingKind) string) ([]string, error) {
@@ -400,22 +514,17 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 	return nil
 }
 
-type publicSchema struct {
-	owner, comment string
-}
-
-func readPublicSchema(ctx context.Context, databaseURL string) (publicSchema, error) {
+func ownerOfPublic(ctx context.Context, databaseURL string) (string, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
-		return publicSchema{}, err
+		return "", err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	var public publicSchema
-	if err := conn.QueryRow(ctx, `select n.nspowner::regrole::text, coalesce(obj_description(n.oid, 'pg_namespace'), 'null')
-		from pg_namespace n where n.nspname = 'public'`).Scan(&public.owner, &public.comment); err != nil {
-		return publicSchema{}, fmt.Errorf("read schema public: %w", err)
+	var owner string
+	if err := conn.QueryRow(ctx, "select nspowner::regrole::text from pg_namespace where nspname = 'public'").Scan(&owner); err != nil {
+		return "", fmt.Errorf("read the owner of schema public: %w", err)
 	}
-	return public, nil
+	return owner, nil
 }
 
 func madeObjects(class, object, schema string) string {
@@ -462,10 +571,6 @@ var rightsNoBaselineCarries = `with o as (
 		where r.oid <> 0 and pg_get_userbyid(r.oid) <> all (coalesce($1::text[], '{}'))`
 
 var whatTheDumpDrops = []string{
-	`select 'comment on ' || pg_describe_object(d.classoid, d.objoid, d.objsubid)
-		from pg_description d cross join lateral pg_identify_object(d.classoid, d.objoid, d.objsubid) i
-		where d.classoid <> 'pg_extension'::regclass and ` +
-		madeObjects("d.classoid", "d.objoid", "coalesce(i.schema, case when d.classoid = 'pg_namespace'::regclass then i.name end, '')"),
 	`select 'rights on the database: ' || d.datacl::text from pg_database d where d.datname = current_database() and d.datacl is not null`,
 	`select 'owner of ' || pg_describe_object('pg_class'::regclass, c.oid, 0) || ' is ' || c.relowner::regrole::text || ', not ' || current_user
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -479,9 +584,11 @@ var whatTheDumpDrops = []string{
 	`select 'owner of schema ' || n.nspname || ' is ' || n.nspowner::regrole::text || ', not ' || current_user
 		from pg_namespace n
 		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and n.nspowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
+	`select 'a trigger of ' || pg_describe_object('pg_constraint'::regclass, t.tgconstraint, 0) || ', on ' || t.tgrelid::regclass || ', is not enabled as PostgreSQL makes it: its state is ' || t.tgenabled::text
+		from pg_trigger t where t.tgisinternal and t.tgenabled <> 'O'`,
 }
 
-func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before publicSchema, roles, lost []string) error {
+func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL, ownerBefore string, roles, lost []string) error {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return err
@@ -508,27 +615,43 @@ func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before
 	if err := read(rightsNoBaselineCarries, roles); err != nil {
 		return err
 	}
-	after, err := readPublicSchema(ctx, databaseURL)
+	owner, err := ownerOfPublic(ctx, databaseURL)
 	if err != nil {
 		return err
 	}
-	if after != before {
-		refused = append(refused, fmt.Sprintf("schema public's owner and comment were %s and %s before the replay and are %s and %s after it",
-			before.owner, strconv.Quote(before.comment), after.owner, strconv.Quote(after.comment)))
+	if owner != ownerBefore {
+		refused = append(refused, fmt.Sprintf("the owner of schema public was %s before the replay and is %s after it", ownerBefore, owner))
 	}
 	if len(refused) > 0 {
-		return undecided{fmt.Errorf("the replay made what no baseline carries, and no proof would find: %s", strings.Join(refused, "; "))}
+		return undecided{fmt.Errorf("the replay made what no baseline carries, and no proof would find: %s", strings.Join(refused, "; ")), ofAnObject}
 	}
 	return nil
 }
 
-func lostWithRunnerTables(ctx context.Context, server, databaseURL, noFiles string) ([]string, error) {
+func nameLeftObjects(ctx context.Context, log io.Writer, databaseURL string, dumped []repeat, whole []pgmigrate.Migration, cut int, held []string) error {
+	for _, revoke := range dumped {
+		at := slices.IndexFunc(whole, func(m pgmigrate.Migration) bool { return m.Name == revoke.file })
+		rest := whole[at]
+		_, rest.SQL, _ = strings.Cut(rest.SQL, revoke.statement)
+		later := slices.DeleteFunc(slices.Clone(whole[at+1:]), func(m pgmigrate.Migration) bool { return m.Baseline != nil || m.Version > cut })
+		line, err := lineForTheReviewer(ctx, databaseURL, "dumpedBlocks", revoke.file, revoke.statement, append([]pgmigrate.Migration{rest}, later...), held)
+		if err != nil {
+			return err
+		}
+		if line != "" {
+			_, _ = fmt.Fprintf(log, "cut: %s\n", line)
+		}
+	}
+	return nil
+}
+
+func lostOutsideTheDump(ctx context.Context, log io.Writer, server, databaseURL, noFiles string, dumped []string) ([]string, error) {
 	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = scratch.Drop(ctx, server) }()
-	if err := replay(ctx, scratch.URL(), os.DirFS(noFiles)); err != nil {
+	defer dropScratch(ctx, log, server, scratch)
+	if _, err := replay(ctx, scratch.URL(), os.DirFS(noFiles)); err != nil {
 		return nil, err
 	}
 	count := func(surplus map[string]int, databaseURL string, flags []string, by int) error {
@@ -566,17 +689,90 @@ func lostWithRunnerTables(ctx context.Context, server, databaseURL, noFiles stri
 			}
 		}
 	}
+	comments, err := commentsNoDumpHolds(ctx, databaseURL, scratch.URL(), dumped)
+	if err != nil {
+		return nil, fmt.Errorf("read the comments that no dump holds: %w", err)
+	}
+	return append(lost, comments...), nil
+}
+
+const everyComment = `select pg_describe_object(classoid, objoid, objsubid) || ': ' || quote_literal(description) from pg_description
+	union all
+	select 'the database: ' || quote_literal(s.description) from pg_shdescription s join pg_database d on d.oid = s.objoid
+		where s.classoid = 'pg_database'::regclass and d.datname = current_database()`
+
+func commentsNoDumpHolds(ctx context.Context, databaseURL, bare string, dumped []string) ([]string, error) {
+	replayed, err := testdb.Connect(ctx, urlFlag, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = replayed.Close(ctx) }()
+	clean, err := testdb.Connect(ctx, urlFlag, bare)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = clean.Close(ctx) }()
+	read := func(conn *pgx.Conn, query string) ([]string, error) {
+		rows, err := conn.Query(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	extensions, err := read(replayed, `select format('create schema if not exists %I; create extension if not exists %I with schema %I version %L', n.nspname, e.extname, n.nspname, e.extversion)
+		from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname <> 'plpgsql' order by e.oid`)
+	if err != nil {
+		return nil, err
+	}
+	for _, statement := range extensions {
+		if _, err := clean.Exec(ctx, statement); err != nil {
+			return nil, fmt.Errorf("%s: %w", statement, err)
+		}
+	}
+	given, err := read(clean, everyComment)
+	if err != nil {
+		return nil, err
+	}
+	withoutDumped, err := replayed.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = withoutDumped.Rollback(ctx) }()
+	for _, statement := range dumped {
+		parsed, err := pgquery.Parse(statement)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", statement, err)
+		}
+		parsed.Stmts[0].Stmt.GetCommentStmt().Comment = ""
+		removes, err := pgquery.Deparse(parsed)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", statement, err)
+		}
+		if _, err := withoutDumped.Exec(ctx, removes); err != nil {
+			return nil, fmt.Errorf("%s: %w", removes, err)
+		}
+	}
+	left, err := read(withoutDumped.Conn(), everyComment)
+	if err != nil {
+		return nil, err
+	}
+	var lost []string
+	for _, comment := range left {
+		if !slices.Contains(given, comment) {
+			lost = append(lost, "a comment that no dump holds, on "+comment)
+		}
+	}
 	return lost, nil
 }
 
 var defaultPrivileges = regexp.MustCompile(`(?i)^alter\s+default\s+privileges\b`)
 
-func refuseUndeclaredDefaults(ctx context.Context, server, databaseURL string, repeated []string) error {
+func refuseUndeclaredDefaults(ctx context.Context, log io.Writer, server, databaseURL string, repeated []string) error {
 	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
 	if err != nil {
 		return err
 	}
-	defer func() { _ = scratch.Drop(ctx, server) }()
+	defer dropScratch(ctx, log, server, scratch)
 	read := func(databaseURL string, before ...string) (string, error) {
 		conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 		if err != nil {
@@ -603,7 +799,7 @@ func refuseUndeclaredDefaults(ctx context.Context, server, databaseURL string, r
 		return fmt.Errorf("read the default privileges of the replay: %w", err)
 	}
 	if replayed != declared {
-		return undecided{fmt.Errorf("the replay's default privileges are not the ones that the statements in guards give, and the baseline carries only those: the replay has %s; the statements give %s", replayed, declared)}
+		return undecided{fmt.Errorf("the replay's default privileges are not the ones that the statements in guards give, and the baseline carries only those: the replay has %s; the statements give %s", replayed, declared), ofAnObject}
 	}
 	return nil
 }

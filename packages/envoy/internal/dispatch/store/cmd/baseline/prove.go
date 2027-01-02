@@ -35,7 +35,7 @@ func embeddedHead() (headSet, error) {
 	return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error { return opened.Migrate(ctx) }}, nil
 }
 
-func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, error)) int {
+func runProve(ctx context.Context, args []string, stdout, stderr io.Writer, head func() (headSet, error)) int {
 	flags := flag.NewFlagSet("baseline prove", flag.ContinueOnError)
 	server := flags.String("database-url", "", "the URL of the Postgres server to make the proof's databases on (required)")
 	repo := flags.String("repo", "", "a checkout of this repository whose main holds each commit the baselines pin (required)")
@@ -66,7 +66,6 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 		return exitNoAnswer
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
-	ctx := context.Background()
 	p := &proof{log: stdout, server: *server, repo: *repo, head: set, lists: shipped, scratch: scratch}
 	baselines, err := p.baselines(ctx)
 	if errors.Is(err, errNothingCompared) {
@@ -178,11 +177,15 @@ func (p *proof) database(ctx context.Context) (testdb.Scratch, func(), error) {
 	if err != nil {
 		return testdb.Scratch{}, nil, err
 	}
-	return database, func() {
-		if err := database.Drop(ctx, p.server); err != nil {
-			_, _ = fmt.Fprintf(p.log, "prove: %v\n", err)
-		}
-	}, nil
+	return database, func() { dropScratch(ctx, p.log, p.server, database) }, nil
+}
+
+const databaseStays = "baseline: a database of this run is still on the server"
+
+func dropScratch(ctx context.Context, log io.Writer, server string, database testdb.Scratch) {
+	if err := database.Drop(ctx, server); err != nil {
+		_, _ = fmt.Fprintf(log, "%s: %v\n", databaseStays, err)
+	}
 }
 
 func (p *proof) drive(ctx context.Context, driver string, database testdb.Scratch, label string) error {

@@ -119,6 +119,8 @@ func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T
 	t.Parallel()
 	const older, kept, lost, newest, renamed, passing = "0003_baseline.up.sql", "0005_kept.up.sql", "0006_lost.up.sql", "0007_baseline.up.sql", "0008_renamed.up.sql", "0009_passing.up.sql"
 	const replaced, overwritten, restored, named = "0011_replaced.up.sql", "0012_overwritten.up.sql", "0013_restored.up.sql", "0014_baseline.up.sql"
+	const first, twin, alone, late = "0015_first.up.sql", "0015_twin.up.sql", "0016_alone.up.sql", "0016_late.up.sql"
+	const left, leftKeeper, leftTwice, leftTwiceKeeper = "0018_left.up.sql", "0018_keeper.up.sql", "0019_left_twice.up.sql", "0019_keeper.up.sql"
 	repo := newScratchRepo(t)
 	files := crafted{wholeA: "select 1;\n", wholeB: "select 2;\n"}
 	from := repo.commit(files)
@@ -126,11 +128,20 @@ func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T
 		older: baselineBetween(t, from, from, files.without(wholeB)), newest: baselineBetween(t, from, from, files),
 		kept: "select 5;\n", lost: "select 6;\n", renamed: "select 7;\n", "0006_lost.down.sql": "select 6;\n",
 		replaced: "select 11;\n", overwritten: "select 12;\n", restored: "select 14;\n", named: "select 15;\n",
+		first: "select 16;\n", alone: "select 17;\n",
 	})
 	repo.commit(full)
 	repo.commit(full.without(restored).with(crafted{"notes.up.sql": "select 9;\n"}))
 	all := repo.commit(full.with(crafted{passing: "select 8;\n"}))
-	after := full.without(wholeA, older, lost, "0006_lost.down.sql", renamed, replaced, overwritten, named).with(crafted{
+	both := full.with(crafted{
+		twin: "select 18;\n", late: "select 19;\n",
+		left: "select 20;\n", leftKeeper: "select 21;\n", leftTwice: "select 22;\n", leftTwiceKeeper: "select 23;\n",
+	})
+	repo.commit(both)
+	repo.commit(both.without(leftKeeper, leftTwiceKeeper))
+	repo.commit(both.without(leftKeeper))
+	after := full.without(wholeA, older, lost, "0006_lost.down.sql", renamed, replaced, overwritten, named, alone).with(crafted{
+		"0017_twin.up.sql": "select 18;\n", late: "select 19;\n", leftKeeper: "select 21;\n", leftTwiceKeeper: "select 23;\n",
 		"0008_another_name.up.sql": full[renamed], "0010_same_text.up.sql": full[lost], "0012_other_work.up.sql": "select 13;\n",
 		"0011_another_name.up.sql": "-- replaces: " + replaced + " sha256:" + pgmigrate.Checksum([]byte(full[replaced])) + "\n" + full[replaced],
 	})
@@ -147,7 +158,7 @@ func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T
 		want   []string
 	}{
 		{"main deleted nothing", all, full.with(crafted{passing: "select 8;\n"}), nil},
-		{"main deleted files", repo.commit(after), after, inMigrations(lost, renamed, passing, overwritten, named)},
+		{"main deleted files", repo.commit(after), after, inMigrations(lost, renamed, passing, overwritten, named, alone, left, leftTwice)},
 	} {
 		set := row.set.load(t)
 		held, _ := pgmigrate.NewestBaseline(set)
@@ -225,7 +236,7 @@ func TestACutWithoutTheCoveredFilesIsTheSame(t *testing.T) {
 	}
 	without := repo.commit(lacking)
 	repo.setMain(without)
-	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: without, release: release, cut: highestOf(t, lacking), version: cutVersion, lists: lists})
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: without, release: release, cut: highestOf(t, lacking), version: cutVersion, lists: lists})
 	if err != nil {
 		t.Fatalf("the cut without the covered files: %v", err)
 	}

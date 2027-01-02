@@ -41,13 +41,14 @@ type nextCut struct {
 	calibrate   bool
 	calibration string
 	logins      []string
+	noWait      bool
 }
 
-func runNext(args []string, stdout, stderr io.Writer) int {
-	return (&nextCut{stdout: stdout, stderr: stderr, template: "template0", now: time.Now, lookPath: exec.LookPath}).run(args)
+func runNext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return (&nextCut{stdout: stdout, stderr: stderr, template: "template0", now: time.Now, lookPath: exec.LookPath}).run(ctx, args)
 }
 
-func (c *nextCut) run(args []string) int {
+func (c *nextCut) run(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("baseline cut", flag.ContinueOnError)
 	flags.StringVar(&c.server, "database-url", "", "the URL of the Postgres server to replay the migrations on")
 	flags.Func("recorded", "`<name>=<file>`: the rows of schema_migrations of the deployed database that you call <name>; give it once for each", func(value string) error {
@@ -66,7 +67,6 @@ func (c *nextCut) run(args []string) int {
 	if c.calibrate && c.calibration != "" {
 		return c.refuse(errors.New("--calibrate prints how to make the records of a calibration, and --calibration takes them. Give one of them"))
 	}
-	ctx := context.Background()
 	calibrates := c.calibrate || c.calibration != ""
 	if len(c.logins) > 0 {
 		if calibrates {
@@ -230,7 +230,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	}
 
 	if _, err := directoryHead(c.path(migrationsPath)); err != nil {
-		return c.refuse(fmt.Errorf("the migrations of the checkout do not load: %w", err))
+		return c.refuse(stopped(fmt.Errorf("the migrations of the checkout do not load: %w", err)))
 	}
 	if err := c.refuseLostMigrations(ctx, main); err != nil {
 		return c.refuse(stopped(err))
@@ -258,11 +258,11 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 		return exitFinding
 	}
 	if err != nil {
-		return c.refuse(err)
+		return c.refuse(stopped(err))
 	}
 	tag, release, err := releaseAt(ctx, c.repo, chosen.commit)
 	if err != nil {
-		return c.refuse(fmt.Errorf("the history of the source commit %s holds no release tag (%s) of origin, and the proof upgrades from a release: %w", chosen.commit, releaseTags, err))
+		return c.refuse(stopped(fmt.Errorf("the history of the source commit %s holds no release tag (%s) of origin, and the proof upgrades from a release: %w", chosen.commit, releaseTags, err)))
 	}
 	c.printf("cut: the databases that you named: %s\n", namesOf(databases))
 	c.printf("cut: the source: %s, the newest commit of main that each of them ran in full\n", chosen.commit)
@@ -271,12 +271,12 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	already := len(main.newest.Baseline.Covers)
 	c.printf("cut: it adds %d files to the %d that the newest baseline of main covers\n", chosen.files-already, already)
 	c.printf("cut: %d files of main stay outside the new baseline, because they came to main after the source commit\n", chosen.filesOfMain-chosen.files)
-	c.printf("cut: the replays and the proof start now. In a Legion pod, they take 4 to 11 minutes. No file of the checkout changes before the proof holds\n")
+	c.printf("cut: the replays and the proof start now. In a Legion pod, they take 5 to 12 minutes. No file of the checkout changes before the proof holds\n")
 
 	version := c.version(set)
-	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, lists: shipped})
-	if errors.As(err, new(undecided)) {
-		return c.refuse(fmt.Errorf("%w\n%s", err, howToDecide(commits)))
+	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, lists: shipped, noWait: c.noWait})
+	if asks := (undecided{}); errors.As(err, &asks) {
+		return c.refuse(fmt.Errorf("%w\n%s", err, howToDecide(asks.advice, commits)))
 	}
 	if err != nil {
 		return c.refuse(stopped(err))
@@ -332,7 +332,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 type verdicts struct{ out io.Writer }
 
 func (v verdicts) Write(entry []byte) (int, error) {
-	if bytes.HasPrefix(entry, []byte("prove: ")) {
+	if bytes.HasPrefix(entry, []byte("prove: ")) || bytes.HasPrefix(entry, []byte(databaseStays)) {
 		return v.out.Write(entry)
 	}
 	return len(entry), nil
@@ -509,7 +509,7 @@ func (c *nextCut) extensionProblems(ctx context.Context, extensions []string) []
 	if err != nil {
 		return []string{err.Error()}
 	}
-	defer func() { _ = database.Drop(ctx, c.server) }()
+	defer dropScratch(ctx, c.stderr, c.server, database)
 	conn, err := testdb.Connect(ctx, urlFlag, database.URL())
 	if err != nil {
 		return []string{err.Error()}
