@@ -10,6 +10,8 @@ const (
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
 	ReasonMigrationFill = "A migration filled this value with no event. " +
 		"The records do not give it for an ask whose newest event at the cut is older than 2026-11-04T16:42Z."
+	// ReasonNoToken applies to a document version.
+	ReasonNoToken = "Dispatch stored this version with no document token. All such versions are from before 2026-11-03."
 )
 
 // DocumentFields are the fields of a document at prefix: the documents of the approval request

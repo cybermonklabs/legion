@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -118,7 +119,7 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
+	testserver.RegisterJoined(t, mux, deps)
 	if response := apitest.DispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "READ", "name": "Read project",
 	}, "alice"); response.Code != http.StatusCreated {

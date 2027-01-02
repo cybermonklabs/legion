@@ -56,7 +56,7 @@ const (
 	ReasonAnchorBlock = "A stored document version records the id of a typed block only. " +
 		"No record gives the place of this block in the document at the cut."
 	// ReasonNoToken applies to a document version.
-	ReasonNoToken         = "Dispatch stored this version with no document token. All such versions are from before 2026-11-03."
+	ReasonNoToken         = absent.ReasonNoToken
 	ReasonCheckRepository = "A migration filled each project's default repository with no event. " +
 		"So the records at a cut do not always give the repository that a check's issue resolved to."
 	// ReasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
