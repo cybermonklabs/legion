@@ -1540,34 +1540,48 @@ func TestReplayCleanupKeepsWritesThroughTheDisplacedFile(t *testing.T) {
 	if err := clearPendingStaleUpdate(jj, pending); err != nil {
 		t.Fatal(err)
 	}
+	root, err := os.OpenRoot(copy.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	relative, err := filepath.Rel(copy.ws.Dir, replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkArchive := func(want replayArchiveState, noticesFor func(string, string) ([]string, error)) {
+		t.Helper()
+		if state, err := inspectReplayArchive(root, relative); err != nil || state != want {
+			t.Errorf("archive state %d (%v), want %d", state, err, want)
+		}
+		notices, err := noticesFor(copy.ws.Dir, issue)
+		if err != nil || len(notices) != 1 || !strings.Contains(notices[0], filepath.Dir(archived)) {
+			t.Errorf("archive state %d must expose the retained path %s: %q (%v)", want, archived, notices, err)
+		}
+	}
 	if notices, err := RecoveryNotices(copy.ws.Dir, issue); err != nil || len(notices) != 0 {
 		t.Errorf("before the late write the ordinary replay reports %q (%v)", notices, err)
 	}
-	if notices, err := RecoveryPromptNotices(copy.ws.Dir, issue); err != nil || len(notices) != 1 ||
-		!strings.Contains(notices[0], filepath.Dir(archived)) || !strings.Contains(notices[0], "No difference was observed") {
-		t.Errorf("an unchanged archive needs a usable prompt path without a claim of changed contents: %q (%v)", notices, err)
-	}
+	checkArchive(archiveUnchanged, RecoveryPromptNotices)
 	extra := filepath.Join(filepath.Dir(archived), "unindexed")
 	if err := os.WriteFile(extra, []byte("unverifiable entry\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if notices, err := RecoveryNotices(copy.ws.Dir, issue); err != nil || len(notices) != 1 ||
-		!strings.Contains(notices[0], filepath.Dir(archived)) || !strings.Contains(notices[0], "could not verify") {
-		t.Errorf("an unverifiable archive needs a usable path without a claim of changed contents: %q (%v)", notices, err)
-	}
+	checkArchive(archiveUnverified, RecoveryNotices)
 	if err := os.Remove(extra); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(archived, original.Mode().Perm()^0o100); err != nil {
 		t.Fatal(err)
 	}
-	if notices, err := RecoveryNotices(copy.ws.Dir, issue); err != nil || len(notices) != 1 ||
-		!strings.Contains(notices[0], filepath.Dir(archived)) || !strings.Contains(notices[0], "contents or file metadata") {
-		t.Errorf("a permission change must not be stated as a contents change: %q (%v)", notices, err)
+	checkArchive(archiveDifferent, RecoveryNotices)
+	if body, err := os.ReadFile(archived); err != nil || string(body) != "original tracked file\n" {
+		t.Errorf("the permission-only change also changed archive bytes: %q (%v)", body, err)
 	}
 	if err := os.Chmod(archived, original.Mode().Perm()); err != nil {
 		t.Fatal(err)
 	}
+	checkArchive(archiveUnchanged, RecoveryPromptNotices)
 	const late = "the editor wrote after cleanup through its open file\n"
 	if _, err := writer.WriteAt([]byte(late), 0); err != nil {
 		t.Fatal(err)
@@ -1581,10 +1595,7 @@ func TestReplayCleanupKeepsWritesThroughTheDisplacedFile(t *testing.T) {
 	if got, err := os.ReadFile(live); err != nil || string(got) != replayed {
 		t.Errorf("the live file after the write to the original = %q (%v), want %q", got, err, replayed)
 	}
-	if notices, err := RecoveryNotices(copy.ws.Dir, issue); err != nil || len(notices) != 1 ||
-		!strings.Contains(notices[0], filepath.Dir(archived)) || !strings.Contains(notices[0], "differs from the recorded snapshot") {
-		t.Errorf("the next role cannot locate the late write in %s: %q (%v)", archived, notices, err)
-	}
+	checkArchive(archiveDifferent, RecoveryNotices)
 }
 
 func TestRecoveryNoticesFindsPinnedCommitAfterAnEmptyRecord(t *testing.T) {

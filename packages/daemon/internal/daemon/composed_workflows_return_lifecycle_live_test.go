@@ -824,13 +824,17 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	const dirty = "B's unsaved edit\n"
 	b.editCheckout(t, fileB, dirty, false)
 	git := fixturegit.Isolated(t, t.TempDir())
-	checkB := func() {
+	checkB := func(progress ...string) {
 		t.Helper()
 		dir := cwd(b)
 		body, err := os.ReadFile(filepath.Join(dir, fileB))
+		wantStatus := "M " + fileB
+		for _, path := range progress {
+			wantStatus += "\n?? " + path
+		}
 		if dir != dirB || err != nil || string(body) != dirty ||
 			git.Run(dir, "git", "rev-parse", "HEAD") != localB || git.Run(dir, "git", "rev-parse", "HEAD^") != pullB.head ||
-			git.Run(dir, "git", "show", "HEAD:"+fileB) != strings.TrimSpace(kept) || git.Run(dir, "git", "status", "--porcelain", "--", fileB) != "M "+fileB ||
+			git.Run(dir, "git", "show", "HEAD:"+fileB) != strings.TrimSpace(kept) || git.Run(dir, "git", "status", "--porcelain", "--untracked-files=all") != wantStatus ||
 			r.gitHome.Head(t, pullB.branch) != pullB.head {
 			t.Fatalf("B did not keep its unpublished commit and unsaved file: process %+v, cwd %q, file %q (%v)", b.start, dir, body, err)
 		}
@@ -849,11 +853,16 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 		t.Fatalf("A did not advance its own checkout %s to %s before replacement: %s", dirA, advanced, dir)
 	}
 	nextPull := r.observeCorrectedPull(pullA, advanced)
+	const draftA, pendingA = "a-uncommitted.txt", "A left a local edit in its original copy\n"
+	if head := returned.editCheckout(t, draftA, pendingA, false); head != nextPull.head ||
+		git.Run(dirA, "git", "status", "--porcelain", "--", draftA) != "?? "+draftA {
+		t.Fatalf("A did not leave an uncommitted file in its own copy at %s", nextPull.head)
+	}
 	const progressB, progressed = "other-work.txt", "B kept writing while A was replaced\n"
 	if got := b.editCheckout(t, progressB, progressed, false); got != localB {
 		t.Fatalf("B wrote at %s, want its unpublished %s", got, localB)
 	}
-	checkB()
+	checkB(progressB)
 
 	pods := r.workerRuntimes[r.home]
 	locator := func(w composedWorker) runtime.Locator {
@@ -913,6 +922,12 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	if dirReplacement != dirA || dirReplacement == dirB {
 		t.Fatalf("replacement must reopen A's copy %q, not B's %q or a new one: %q", dirA, dirB, dirReplacement)
 	}
+	if head := git.Run(dirReplacement, "git", "rev-parse", "--verify", "HEAD"); head != nextPull.head {
+		t.Fatalf("the observer read replacement A's actual head %s, want %s", head, nextPull.head)
+	}
+	if body, err := os.ReadFile(filepath.Join(dirReplacement, draftA)); err != nil || string(body) != pendingA {
+		t.Fatalf("A's replacement did not keep its predecessor's unpublished file: %q (%v)", body, err)
+	}
 	if body, err := os.ReadFile(filepath.Join(dirReplacement, correctionFile)); err != nil || string(body) != correction {
 		t.Fatalf("A's replacement did not open the file written by its predecessor: %q (%v)", body, err)
 	}
@@ -945,7 +960,7 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	if body, err := os.ReadFile(filepath.Join(cwd(b), progressAfter)); err != nil || string(body) != wroteAfter {
 		t.Fatalf("B's post-replacement progress = %q (%v), want %q", body, err, wroteAfter)
 	}
-	checkB()
+	checkB(progressAfter, progressB)
 
 	checkRevision := func(receipt report.Receipt, want string) error {
 		if receipt.Commit != want {
@@ -992,6 +1007,7 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 		"original_a": a.start, "replacement_a": replacement.start, "b": b.start,
 		"a_previous_report": original.ID, "a_report": changed.ID, "b_report": unchanged.ID,
 		"previous_a_checkout": dirA, "replacement_checkout": dirReplacement, "b_checkout": dirB,
+		"a_uncommitted_file_kept": true, "replacement_head_read_independently": true,
 		"b_unpushed": localB, "b_dirty": fileB, "b_progress": progressB,
 		"b_wrote_after_replacement": true,
 		"replacement_still_writes":  true, "stale_stop_refused": true,
