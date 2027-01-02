@@ -46,7 +46,7 @@ alter table people
   add column passkey_confirmed_at timestamptz;
 
 -- Every row holds null in the new columns, which both checks accept, so the checks need not read
--- the rows; 20261229190001_passkeys_validated validates them.
+-- the rows; 20270102100156_passkeys_validated validates them.
 alter table people add constraint people_passkey_handle_check
   check (octet_length(passkey_handle) = 16) not valid;
 alter table people add constraint people_passkey_signin_check
