@@ -1,6 +1,6 @@
 import type { InboxRow } from "@legion/contracts";
 import { Button, IconButton } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -11,34 +11,21 @@ import {
   useRef,
   useState,
 } from "react";
-import { flushSync } from "react-dom";
 import { useCredentialRequests } from "../../api/credential-pending";
-import { askThreadQuery, inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, inboxKey, inboxThreadsKey } from "../../api/queries";
 import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
-import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import { EmptyState } from "../../components/EmptyState";
 import { ownStopOf, pressMadeIn } from "../../components/focus-place";
 import { useHeldThroughAnswer, useReadPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { ControlRow } from "../../components/list/ControlRow";
 import { compactInboxRowAge } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
 import { withHeld } from "../../components/list-pane/hold-rows";
 import { ListPane, type PlacedRow, type Placement } from "../../components/list-pane/ListPane";
-import { BAR_STEPS_LIST_WIDTH } from "../../components/list-pane/useInboxLayout";
 import { PeopleReads } from "../../components/people-read";
-import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
-import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
-import {
-  capSearchQuery,
-  useAddressNavigate,
-  useNavigationState,
-  usePageAddress,
-} from "../../lib/page-address";
-import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
   focusVisibleRing,
@@ -46,16 +33,14 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
-import { searchWords } from "../agents/agent-search";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
+import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
-import { INBOX_ANSWERED_BY, type InboxAnsweredBy, type InboxShow } from "../refs/routes";
-import { DIALOG_SCOPE, type KeymapScope, takesText } from "../shell/keymap";
+import { type KeymapScope, takesText } from "../shell/keymap";
 import { focusIsLoose } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useThreadOrder } from "../threads/thread-order";
@@ -65,11 +50,11 @@ import { answerChangeUnderWay, changedAskOf, useAnswerChanges } from "./answer-c
 import { changeFormIn, focusChangeForm } from "./answer-place";
 import { askOrdinals } from "./ask-name";
 import { useInboxWrites } from "./ask-writes";
-import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
+import { waitingOnHuman } from "./BlockedOnYou";
 import { useBackToTheRow } from "./back-to-the-row";
 import { ComposeDialog } from "./ComposeDialog";
 import { type RowDismiss, RowDismissContext } from "./DismissControl";
-import { DoneControl, type DoneView, DoneViewContext, useDoneView } from "./DoneControls";
+import { type DoneView, DoneViewContext, useDoneView } from "./DoneControls";
 import {
   DISMISSED_CARD_ROW_PX,
   DISMISSED_SHORT_ROW_PX,
@@ -77,13 +62,10 @@ import {
   type DismissedWindowHandle,
 } from "./dismissed-window";
 import { inAnsweredByFilter } from "./done";
-import { DONE_WORDS } from "./done-words";
-import { changedInboxViewFields, inboxEntryState, inboxSignInAddress } from "./entry-state";
 import {
   ALL_GROUP_KEY,
   fieldNarrows,
   group,
-  type InboxFilters,
   type InboxGroup,
   inFieldFilter,
   sortRows,
@@ -102,6 +84,13 @@ import {
   ThreadsRefused,
 } from "./InboxEmptyState";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
+import {
+  type InboxHeader,
+  InboxHeaderLine,
+  inboxControls,
+  MarkAllFailure,
+  PAGE_HEADER,
+} from "./InboxHead";
 import { InboxNotices, rowsLeft, someLeft } from "./InboxNotices";
 import { AnsweredCardRow, InboxCardRow, InboxShortRow, ThreadCardRow } from "./InboxRows";
 import {
@@ -119,9 +108,10 @@ import {
   listRowItemQuery,
 } from "./inbox-list-pane";
 import { useInboxOpenTiming } from "./inbox-open-timing";
-import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
+import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
+import { inboxSectionSwitch } from "./inbox-section-switch";
 import { inboxViewMenu } from "./inbox-view-menu";
 import {
   type AnsweredAsk,
@@ -132,18 +122,11 @@ import {
   rowIssueKey,
   rowLastActivityAt,
 } from "./list-row";
-import { MARK_ALL_REFUSED_TEXT, useMarkAllRead } from "./mark-all";
+import { useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
-import { PhoneInboxBar } from "./PhoneInboxBar";
 import { PhoneBackButton } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
-import {
-  type InboxNarrowing,
-  narrowingOf,
-  useRememberedView,
-  withRemembered,
-} from "./remembered-view";
 import { NO_ROWS_LEFT, RowsLeftContext } from "./rows-left";
 import { BulkSnoozingContext, SnoozePick } from "./SnoozeControl";
 import {
@@ -159,16 +142,11 @@ import { AskSnoozeContext } from "./useAskSnooze";
 import { useInboxAsks } from "./useInboxAsks";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
+import { useInboxView } from "./useInboxView";
 import { useLeavingNames } from "./useLeavingNames";
 import { usePhoneBarHandOff } from "./usePhoneBarHandOff";
+import { usePhoneSearch } from "./usePhoneSearch";
 import { canListThreadRows } from "./write-scope";
-
-/** **Mark all read**'s glyph, drawn before its words where **More** lists it. */
-const MARK_ALL_GLYPH = "check";
-
-/** **New message**'s glyph, drawn before its words and alone below 640 px of the bar's width,
- *  where its words stay its name. */
-const NEW_MESSAGE_GLYPH = "pencil";
 
 const INBOX_LISTS = [inboxKey, inboxThreadsKey];
 
@@ -195,24 +173,6 @@ interface DrawnBands {
   readonly ordinals: ReturnType<typeof askOrdinals>;
   readonly sectionDrawn: (row: InboxListRow) => InboxSection;
 }
-
-/**
- * What the Inbox's header line holds around its search box, by where the Inbox stands. On the
- * page, the title is the page's `h1` and the line ends in the **Done** control (`DoneControl`).
- * In the drawer, the title heads the dialog and the line ends in the Done control and then its
- * close button, which the drawer hands `useDialog` as the dialog's first focus
- * (`initialFocusRef`), so the ref is the drawer's and the button is drawn here.
- */
-export type InboxHeader =
-  | { readonly kind: "page" }
-  | {
-      readonly closeRef: RefObject<HTMLButtonElement | null>;
-      readonly kind: "drawer";
-      readonly onClose: () => void;
-    };
-
-/** The Inbox page's header line, which an Inbox given none draws. */
-const PAGE_HEADER: InboxHeader = { kind: "page" };
 
 /**
  * `filter`/`onFilterChange`/`keymapScope` exist for `InboxDrawer` (LEGION-547): a peek
@@ -316,72 +276,38 @@ function InboxBody({
    *  hands the focus back to wherever the reader was. */
   readonly onCompose: (opener?: HTMLElement) => void;
 }): ReactNode {
-  const [addressRoute, goToRoute] = useInboxRoute();
-  const { pathname, search } = usePageAddress();
-  const entryState = useNavigationState();
-  const navigate = useAddressNavigate();
+  const view = useInboxView(filterOverride, onFilterChange);
+  const {
+    answeredByChosen,
+    changeView,
+    chooseAnsweredBy,
+    chooseAssignees,
+    chooseField,
+    chosenFilters,
+    clearAgent,
+    clearFilters,
+    done,
+    filter,
+    groupBy,
+    navigate,
+    restoredPath,
+    savedEntry,
+    selection,
+    show,
+    sort,
+    viewer,
+    whoAmI,
+    words,
+  } = view;
   const queryClient = useQueryClient();
-  const whoAmI = useQuery(whoAmIQuery());
-  const viewer = whoAmI.data?.login;
-  const [rememberedView, rememberView] = useRememberedView();
-  const savedEntry = inboxEntryState(entryState);
-  const savedBy = savedEntry.inboxRememberedFor;
-  const oldView =
-    pathname === "/" &&
-    viewer !== undefined &&
-    ((savedBy !== undefined && savedBy !== viewer) ||
-      (savedEntry.inboxDefaultPickFor !== undefined && savedEntry.inboxDefaultPickFor !== viewer));
-  const explicitSearch = oldView
-    ? inboxSignInAddress(pathname, search, entryState).slice(1)
-    : search;
-  const route = oldView ? parseInboxSearch(explicitSearch) : addressRoute;
-  const addressWithView =
-    pathname === "/" ? withRemembered(route, rememberedView, explicitSearch) : route;
-  const filter = filterOverride ?? addressWithView;
-  const restoredPath =
-    filterOverride === undefined && (oldView || addressWithView !== route)
-      ? buildInboxPath(addressWithView)
-      : undefined;
-  const restoredFor = addressWithView !== route ? viewer : undefined;
-  useEffect(() => {
-    if (restoredPath === undefined) return;
-    const state = inboxEntryState(entryState);
-    delete state.inboxRememberedFor;
-    delete state.inboxRememberedFields;
-    if (oldView) {
-      delete state.inboxDefaultPick;
-      delete state.inboxDefaultPickFor;
-    }
-    if (restoredFor !== undefined) {
-      state.inboxRememberedFor = restoredFor;
-      state.inboxRememberedFields = changedInboxViewFields(explicitSearch, restoredPath.slice(1));
-    }
-    navigate(restoredPath, { state });
-  }, [entryState, explicitSearch, navigate, oldView, restoredFor, restoredPath]);
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const [barItemControlsHost, setBarItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
-  // On a phone the search box stands in the bar while it is open, and only Close search shuts
-  // it: emptying the box keeps it, with the focus and the phone's keyboard in it. Inbox search
-  // and `f` open it, and so does a search the address brings (a link, a reload, Back), read as
-  // the address changes rather than on every render, so the empty search Close search writes
-  // does not open it again.
-  const [phoneSearching, setPhoneSearching] = useState((filter.q ?? "") !== "");
-  const [addressSearch, setAddressSearch] = useState(filter.q);
-  if (filter.q !== addressSearch) {
-    setAddressSearch(filter.q);
-    if ((filter.q ?? "") !== "") setPhoneSearching(true);
-  }
+  const phoneSearch = usePhoneSearch(filter.q);
   // The Inbox's asks for the Assignee choice, with what Blocked on you counts beside them
   // (`useInboxAsks`).
   const { askCounts, inbox, ownAsks, waitingOn } = useInboxAsks(filter.assignees, viewer);
-  /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
-   *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
-  const show: InboxShow = filter.show ?? "inbox";
-  const done = show === "done";
-  /** Done's **Answered by**: what the address chose, and nothing outside Done. */
-  const answeredByChosen: readonly InboxAnsweredBy[] = done ? (filter.answeredBy ?? []) : [];
   /** Where a row whose answer the reader changed from Done stays: the time it was placed by
    *  before the change, by ask, so the list keeps its place after a save (`doneRows`). Kept for
    *  as long as the reader stays in Done. */
@@ -430,11 +356,6 @@ function InboxBody({
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
   const credentials = useCredentialRequests();
-  // The person reading is the default when neither the address nor saved view names an assignee.
-  const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
-  const sort = filter.sort ?? "newest";
-  const groupBy = filter.group ?? "priority";
-  const chosenFilters: InboxFilters = filter.filters ?? {};
   const checkInsChosen = (chosenFilters.type ?? []).includes("check-in");
   const [threadOrder, setThreadOrder] = useThreadOrder();
   const { folded, openFoldedBand, toggleFold } = useFoldedGroups(groupBy);
@@ -450,129 +371,6 @@ function InboxBody({
   // Escape is a panel's while one stands open, never the selection's. A field's popover stands
   // open only inside the open Filter panel.
   const barOpen = filterOpen || viewOpen;
-  const changeFilter = (next: InboxRoute, remembered = false) => {
-    if (onFilterChange) {
-      onFilterChange(next);
-    } else {
-      // To the address, which `useInboxRoute` writes with `replace` rather than pushing: a
-      // reader trying filters out would otherwise have to walk Back through every pick, the
-      // rule every address-backed filter here holds to (`lib/page-address.ts`). A rewrite that
-      // keeps the row the address names keeps what its history entry says of it too: who picked
-      // the row, and whether opening it pushed over the list (`pane-selection.ts`).
-      const current = next.item === filter.item ? entryState : undefined;
-      const owner = remembered ? viewer : savedBy;
-      const fields = owner === savedBy ? (savedEntry.inboxRememberedFields ?? []) : [];
-      const changed = remembered
-        ? changedInboxViewFields(
-            buildInboxPath(narrowingOf(filter)).slice(1),
-            buildInboxPath(narrowingOf(next)).slice(1)
-          )
-        : [];
-      const state =
-        owner === undefined
-          ? current
-          : {
-              ...inboxEntryState(current),
-              inboxRememberedFor: owner,
-              inboxRememberedFields: [...new Set([...fields, ...changed])],
-            };
-      goToRoute(next, state);
-    }
-  };
-  const keepingShownView = (next: InboxRoute, saved: InboxNarrowing = rememberedView) => {
-    const bare = { ...next, item: undefined };
-    return withRemembered(bare, saved) === bare ? next : { ...next, show: "inbox" as const };
-  };
-  const changeView = (next: InboxRoute, saved: InboxNarrowing) => {
-    rememberView(saved);
-    changeFilter(keepingShownView(next, narrowingOf({ ...rememberedView, ...saved })), true);
-  };
-  /** The Done control's press: into Done, or back to the Inbox from it. The row the address
-   *  names is the other view's, so it goes, and so does a section switch Done draws none of,
-   *  and Done's own narrowing on the way out. */
-  const toggleDone = () =>
-    changeFilter(
-      done
-        ? { ...filter, answeredBy: undefined, item: undefined, show: undefined }
-        : { ...filter, item: undefined, section: undefined, show: "done" }
-    );
-  /** The search box, so `f` can land the reader's focus in it from anywhere on the page. */
-  const searchRef = useRef<HTMLInputElement>(null);
-  const words = searchWords(capSearchQuery(filter.q ?? ""));
-  const typeQuery = (typed: string) => {
-    // One cut, here as well as by the box's own `maxLength`: what the box writes and what the
-    // list filters by are then the one rule, and the cut stays provable from a browser.
-    const next = capSearchQuery(typed);
-    // A keypress on a box already at the cap produces the text the filter holds, and writing it
-    // would replace the history entry and re-render every row for nothing. React restores a
-    // controlled input's DOM value when the state does not move, so the cap still holds in the
-    // box.
-    if (next === (filter.q ?? "")) return;
-    // The typed text is a field of the route like any other, so it goes back the one way every
-    // other narrowing does: to the host that owns the filter, or to the address, replacing
-    // rather than pushing - a reader typing a word would otherwise have to walk Back through
-    // every letter of it.
-    changeFilter(keepingShownView({ ...filter, q: next === "" ? undefined : next }));
-  };
-  const pageSearch = (list: InboxListPane): SearchBoxProps => ({
-    hint: list.phonePage || list.tightHead ? undefined : "f",
-    label: "Search asks",
-    onChange: typeQuery,
-    placeholder: "Search",
-    ref: searchRef,
-    value: filter.q ?? "",
-  });
-  const doneControl = <DoneControl done={done} onPress={toggleDone} />;
-  const headerLineOf = (list: InboxListPane, controls?: ReactNode): ReactNode =>
-    header.kind === "page" ? (
-      list.columns ? (
-        <div
-          className={
-            list.tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"
-          }
-          data-inbox-head=""
-        >
-          <h1 className="sr-only">Inbox</h1>
-          {controls ?? (
-            <ControlRow search={pageSearch(list)} searchGivesWay>
-              {(place) => (place === "lead" && !list.tightHead ? doneControl : null)}
-            </ControlRow>
-          )}
-        </div>
-      ) : list.phonePage ? null : (
-        <h1 className="sr-only">Inbox</h1>
-      )
-    ) : (
-      <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
-        <h2 className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}>
-          Inbox
-        </h2>
-        <SearchBox
-          className="flex-1"
-          hint="f"
-          inBar
-          label="Search asks"
-          // `capSearchQuery` again here, over the box's own `maxLength`: a paste the box takes
-          // whole is still cut to what the address and the list agree on (`typeQuery`).
-          onChange={typeQuery}
-          placeholder="Search"
-          ref={searchRef}
-          value={filter.q ?? ""}
-        />
-        <span className="flex shrink-0 items-center gap-2">
-          <DoneControl done={done} onPress={toggleDone} />
-          <Button onClick={header.onClose} ref={header.closeRef} variant="ghost">
-            Close
-          </Button>
-        </span>
-      </div>
-    );
-  /** Opens the phone bar's search box with the focus in it: the box is drawn in this commit, so
-   *  the reader types at once. */
-  const openPhoneSearch = () => {
-    flushSync(() => setPhoneSearching(true));
-    searchRef.current?.focus();
-  };
   const agentText = useAgentText(filter.agent);
   // Every row's snooze write, held by ask around this list (`Inbox`) rather than by the control
   // that pressed, which can go while the write is out: the column's card goes when the reader
@@ -1272,11 +1070,11 @@ function InboxBody({
     sendHold,
     search: {
       available: () => inbox.isSuccess && viewer !== undefined,
-      field: () => searchRef.current,
+      field: () => phoneSearch.field.current,
       label: "Search asks",
-      open: openPhoneSearch,
-      searching: phoneSearching,
-      setSearching: setPhoneSearching,
+      open: phoneSearch.open,
+      searching: phoneSearch.searching,
+      setSearching: phoneSearch.setSearching,
     },
     split: pane,
     stillListed: inInbox,
@@ -1303,7 +1101,9 @@ function InboxBody({
         <ListPane
           {...listPane}
           around={(_list, frame) => inboxProviders(frame, NO_ROWS_LEFT, null)}
-          head={(list) => headerLineOf(list)}
+          head={(list) => (
+            <InboxHeaderLine header={header} list={list} search={phoneSearch} view={view} />
+          )}
           waiting={message}
         />
         {!pending && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
@@ -1322,57 +1122,10 @@ function InboxBody({
         ? { sessionId: agent, storedTitle: undefined }
         : { actor: agentAuthor };
   const agentTitle = agentSubject === undefined ? undefined : agentText.part(agentSubject);
-  // Taking the agent narrowing off leaves for the Inbox of the same assignees, selection and
-  // search text, with every other narrowing, the order, the banding and the view at their
-  // defaults. On the page the move pushes a history entry, as following a link does, so Back
-  // gives the agent's asks back. The entry it pushes keeps whether the column picked the row by
-  // itself, but it is no row's opening (`inboxOverList`): a row opened below the split width, the window
-  // widened and the filter cleared, the view's Inbox control still leaves in one step. A host
-  // that owns the filter (the drawer) is told of the move instead, as it is of every other
-  // chip's removal.
-  const clearAgent = () => {
-    const next = keepingShownView({
-      assignees: filter.assignees,
-      item: filter.item,
-      q: filter.q,
-    });
-    if (onFilterChange) onFilterChange(next);
-    else {
-      navigate(buildInboxPath(next), {
-        replace: false,
-        state: {
-          inboxDefaultPick: savedEntry.inboxDefaultPick,
-          inboxDefaultPickFor: savedEntry.inboxDefaultPickFor,
-          inboxRememberedFor: next.assignees === undefined ? undefined : savedBy,
-          inboxRememberedFields: savedEntry.inboxRememberedFields,
-        },
-      });
-    }
-  };
   const agentNarrowing: InboxAgentNarrowing | undefined =
     agent === undefined || agentTitle === undefined
       ? undefined
       : { id: agent, remove: clearAgent, title: agentTitle };
-
-  const chooseField = (field: InboxFilterField, chosen: readonly string[]) => {
-    const filtersFor = (source: InboxFilters | undefined): InboxFilters | undefined => {
-      const next = { ...source };
-      if (chosen.length === 0) delete next[field];
-      else next[field] = chosen;
-      return Object.keys(next).length === 0 ? undefined : next;
-    };
-    changeView(
-      { ...filter, filters: filtersFor(chosenFilters) },
-      { filters: filtersFor(rememberedView.filters) }
-    );
-  };
-  const chooseAssignees = (assignees: readonly string[] | undefined) =>
-    changeView({ ...filter, assignees }, { assignees });
-  /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
-  const chooseAnsweredBy = (next: readonly string[]) => {
-    const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
-    changeFilter({ ...filter, answeredBy: chosen.length === 0 ? undefined : chosen });
-  };
 
   const filterFields = () =>
     inboxFilterFields({
@@ -1398,103 +1151,16 @@ function InboxBody({
     assignees: filter.assignees,
     filters,
   });
-  // **Clear filters**, given while a chip is on: every narrowing of the Filter panel off at once
-  // - the four fields, who the list is for, Done's Answered by and the agent. What the reader
-  // typed, the order, the banding, which of the two lists is showing and the switch's choice are
-  // not narrowings of the panel and stay exactly as they are, so `section=needs-you` stays in the
-  // address.
-  const clearFilters =
-    filterCount === 0
-      ? undefined
-      : () =>
-          changeView(
-            {
-              ...filter,
-              agent: undefined,
-              answeredBy: undefined,
-              assignees: undefined,
-              filters: undefined,
-            },
-            { assignees: undefined, filters: undefined }
-          );
-
-  // The switch's Blocked on you: the asks waiting on the reader plus the credential requests they
-  // may decide, with the oldest one's age in its accessible name and its tooltip. Choosing it
-  // narrows the list to exactly those asks and leaves the credential requests above it: it takes
-  // off the four fields, the assignee and the search text with the section it writes, so the
-  // list holds every ask the number counts, and keeps the sort, the grouping and the view;
-  // choosing All takes the section off alone. Its number is drawn only once the credential
-  // requests and the sign-in have answered, and never at zero: until then, or while the
-  // requests' first read has failed, the part is drawn without it, since a number that counted
-  // an unread list as empty would be no number of the reader's. No switch is drawn beside an
-  // agent narrowing or in the Dismissed view, where a count over the whole inbox would
-  // contradict the list under it.
-  const counted = blockedOnYouCount({
-    asksWaiting: askCounts?.asks_waiting,
+  const clear = filterCount === 0 ? undefined : clearFilters;
+  const inboxSwitch = inboxSectionSwitch({
+    askCounts,
     credentials,
-    list: adoptedInbox ?? [],
-    ownAsks: ownAsks ?? [],
+    drawn: adoptedInbox ?? [],
+    ownAsks,
+    view,
     viewer,
     waitingOn,
   });
-  const blockedOnYou = filter.section === "needs-you";
-  const inboxSwitch: SegmentedControlProps | undefined =
-    agent !== undefined || done
-      ? undefined
-      : {
-          label: "Inbox section",
-          onChange: (value) => {
-            const chosen = value === "needs-you";
-            if (chosen === blockedOnYou) return;
-            changeFilter(
-              chosen
-                ? {
-                    ...filter,
-                    assignees: undefined,
-                    filters: undefined,
-                    q: undefined,
-                    section: "needs-you",
-                  }
-                : keepingShownView({
-                    ...filter,
-                    assignees: filter.assignees ?? rememberedView.assignees,
-                    filters: filter.filters ?? rememberedView.filters,
-                    section: undefined,
-                  }),
-              !chosen &&
-                ((filter.assignees === undefined && rememberedView.assignees !== undefined) ||
-                  (filter.filters === undefined && rememberedView.filters !== undefined))
-            );
-          },
-          parts: [
-            { label: "All", value: "all" },
-            {
-              count: counted?.count,
-              label: "Blocked on you",
-              short: "You",
-              title: blockedOnYouText(counted),
-              value: "needs-you",
-            },
-          ],
-          value: blockedOnYou ? "needs-you" : "all",
-        };
-
-  // The action kept in **More** at every width on the desktop page and in the drawer:
-  // only while the list holds an unread Reply or Agent row. It asks nothing first: the rows go,
-  // and a refusal brings them back; a press that ended in doubt may have marked them, so the
-  // list is read again rather than brought back. What either says stands under the bar.
-  const actions: readonly BarActionProps[] = markAll.offered
-    ? [{ icon: MARK_ALL_GLYPH, label: "Mark all read", more: true, onPress: markAll.markAll }]
-    : [];
-  const markAllFailure = markAll.refused ? (
-    <p className={`text-sm ${dangerText}`} data-inbox-mark-all-refused="" role="alert">
-      {MARK_ALL_REFUSED_TEXT}
-    </p>
-  ) : markAll.doubt === undefined ? null : (
-    <p className={`text-sm ${dangerText}`} data-inbox-mark-all-stopped="" role="alert">
-      {markAll.doubt}
-    </p>
-  );
   const displayMenu = inboxViewMenu({
     changeView,
     filter,
@@ -1685,102 +1351,31 @@ function InboxBody({
       )}
     </>
   );
-
-  // Everything above the list under the header line, the same whether or not any band has a row,
-  // and a sibling of the scrolling list rather than an item in it: the controls stay put while
-  // the rows move.
-  //
-  // The header line holds the search box and one bar holds the switch, the sorting and the
-  // filtering, **Mark all read** in its **More** and **New message** as its main action; nothing
-  // else between the title and the first row draws a search box, a panel trigger or a chip. The
-  // credential requests stand under the bar, above the list they wait beside, and so does what a
-  // refused or stopped **Mark all read** says. Nothing the reader can press here makes the
-  // header taller: the bar is one line that
-  // never wraps, and the filter panel, the display menu and **More** are
-  // portalled over the page (`AnchoredPanel`), and the selection bar is drawn over the list. The
-  // drawer's bar has no search box, so it takes the narrow layout at every width.
-  //
-  // On a phone the head is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the
-  // page's name with its count, Inbox search, which opens the row's search box in the bar,
-  // Inbox options, and **New message** last as its filled icon. Inbox options opens the row's
-  // panel over the list, which holds Answered by you, the switch, the Filter fields, the View
-  // fields and Mark all read. Opening it moves no row. The Options badge counts the narrowings
-  // even with the panel closed.
-  const listControls = (list: InboxListPane) => (
-    <ControlRow
-      actions={
-        list.tightHead
-          ? [{ checked: done, label: DONE_WORDS.name, onPress: toggleDone }, ...actions]
-          : actions
-      }
-      clear={clearFilters}
-      display={displayMenu}
-      filter={{
-        actionName: "Inbox filter",
-        count: filterCount,
-        fields: filterFields,
-        onOpenChange: setFilterOpen,
-        open: filterOpen,
-        switch: list.tightHead ? inboxSwitch : undefined,
-      }}
-      keyScope={keymapScope === DIALOG_SCOPE ? "dialog" : "inbox"}
-      main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
-      narrowClearInMore
-      narrowDisplayInMore
-      phone={list.phonePage ? { label: "Inbox options" } : undefined}
-      search={header.kind === "page" ? pageSearch(list) : undefined}
-      searchGivesWay={header.kind === "page"}
-      switch={list.tightHead ? undefined : inboxSwitch}
-      wrap
-    >
-      {(place) =>
-        place === "bar" ? (
-          <PhoneInboxBar
-            done={done}
-            narrowingCount={filterCount}
-            onCloseSearch={() => {
-              typeQuery("");
-              setPhoneSearching(false);
-            }}
-            onOpenSearch={openPhoneSearch}
-            searching={phoneSearching}
-          />
-        ) : list.tightHead ? (
-          <>
-            {inboxSwitch === undefined ? null : (
-              <BarAction
-                checked={blockedOnYou}
-                filled={blockedOnYou}
-                icon={{
-                  count: inboxSwitch.parts[1].count,
-                  words: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label,
-                }}
-                iconOnly
-                label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}
-                onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
-                size="compact"
-              />
-            )}
-            {list.listWidth < BAR_STEPS_LIST_WIDTH ? null : (
-              <span
-                className="flex shrink-0 items-center empty:hidden"
-                ref={setBarItemControlsHost}
-              />
-            )}
-          </>
-        ) : header.kind === "page" && !list.tightHead ? (
-          doneControl
-        ) : null
-      }
-    </ControlRow>
-  );
+  const listControls = (list: InboxListPane) =>
+    inboxControls({
+      clear,
+      displayMenu,
+      filterCount,
+      filterFields,
+      filterOpen,
+      inboxSwitch,
+      keymapScope,
+      list,
+      markAll,
+      onCompose,
+      onPage: header.kind === "page",
+      search: phoneSearch,
+      setBarItemControlsHost,
+      setFilterOpen,
+      view,
+    });
   const aboveList = (list: InboxListPane) => (
     <div className={list.phonePage ? undefined : "space-y-4"}>
       {}
       {list.columns ? null : (
         <div hidden={list.phonePage && bulkBarShown}>{listControls(list)}</div>
       )}
-      {markAllFailure}
+      <MarkAllFailure markAll={markAll} />
       <CredentialRequestsSection
         credentials={credentials}
         elementTiming={credentialElementTiming(list)}
@@ -1888,11 +1483,11 @@ function InboxBody({
             message={emptyMessage}
             tabIndex={-1}
           >
-            {emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
+            {emptyMessage === NOTHING_MATCHES_FILTERS && clear !== undefined ? (
               <Button
                 onClick={() => {
                   clearPressed.current = true;
-                  clearFilters();
+                  clear();
                 }}
                 ref={clearHandOff}
               >
@@ -2130,7 +1725,11 @@ function InboxBody({
       aboveList={aboveList}
       around={(list, frame) => inboxProviders(frame, rowsLeft(list, inInbox), selectionStatus)}
       bar={selectionBar}
-      head={(list) => headerLineOf(list, listControls(list))}
+      head={(list) => (
+        <InboxHeaderLine header={header} list={list} search={phoneSearch} view={view}>
+          {listControls(list)}
+        </InboxHeaderLine>
+      )}
       list={(list, placed) =>
         placed.bands === undefined ? (
           emptyState(list)
