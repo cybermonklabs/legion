@@ -1,11 +1,13 @@
 import { type InfiniteData, useQuery } from "@tanstack/react-query";
+import { useCallback } from "react";
 
-import { ApiError } from "../../api/client";
-import { queryRetry } from "../../api/query-client";
+import { ApiError, isInvalidQuery } from "../../api/client";
+import { queryRetry, useFailedRead } from "../../api/query-client";
+import { sameRead } from "../../api/read-purpose";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
   type ConversationPage,
-  conversationTreeKey,
   readConversationPage,
 } from "./conversation-wire";
 
@@ -19,36 +21,42 @@ export interface ConversationTreeRead {
   readonly loading: boolean;
   readonly readAt: number;
   readonly error: Error | null;
+  readonly refreshError: Error | undefined;
   readonly retrying: boolean;
   retry(): void;
 }
 
-function invalidQuery(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
+export class StalePlaceError extends ApiError {}
+
+export function treeReadError(error: Error | undefined): Error | undefined {
+  return error instanceof StalePlaceError ? undefined : error;
 }
 
 export function treeRetry(failureCount: number, error: Error): boolean {
-  return !invalidQuery(error) && queryRetry(failureCount, error);
+  return !isInvalidQuery(error) && queryRetry(failureCount, error);
 }
 
 export async function readWholeTree(
   issueKey: string,
   signal: AbortSignal
 ): Promise<ConversationPages> {
+  const same = sameRead();
+  const readPage = (at: string | null) => same(() => readConversationPage(issueKey, at, signal));
   for (let restarts = 0; ; restarts += 1) {
     const pages: ConversationPage[] = [];
     const pageParams: (string | null)[] = [];
     let cursor: string | null = null;
     try {
       do {
-        const page = await readConversationPage(issueKey, cursor, signal);
+        const page = await readPage(cursor);
         pages.push(page);
         pageParams.push(cursor);
         cursor = page.cursor ?? null;
       } while (cursor !== null);
       return { pageParams, pages };
     } catch (error) {
-      if (cursor === null || !invalidQuery(error) || restarts >= CURSOR_RESTARTS) throw error;
+      if (cursor === null || !isInvalidQuery(error)) throw error;
+      if (restarts >= CURSOR_RESTARTS) throw new StalePlaceError(error.status, error.body);
     }
   }
 }
@@ -81,13 +89,16 @@ export function useConversationTree(issueKey: string, visible: boolean): Convers
   });
   const { data, refetch } = read;
   const nodes = nodesOf(data);
+  const failed = useFailedRead(conversationTreeKey(issueKey))?.error;
+  const retry = useCallback(() => void refetch(), [refetch]);
   return {
-    error: read.error,
+    error: read.error ?? (data === undefined && read.isFetching ? (failed ?? null) : null),
     first: data?.pages[0],
     loading: read.isPending,
     nodes,
     readAt: read.dataUpdatedAt,
-    retry: () => void refetch(),
+    refreshError: data === undefined ? undefined : failed,
+    retry,
     retrying: read.isFetching,
   };
 }

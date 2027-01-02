@@ -9,12 +9,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -22,7 +24,7 @@ func (s *Server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	settings, err := delivery.GetSettings(r.Context(), s.Deps.Store.Pool)
 	if err != nil {
 		if errors.Is(err, delivery.ErrNoSettings) {
-			core.WriteJSON(w, http.StatusOK, nil)
+			routing.WriteJSON(w, http.StatusOK, nil)
 			return
 		}
 		s.WriteHandlerError(w, r, err)
@@ -38,8 +40,13 @@ func (s *Server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	settings.LastError = core.SeenDeliveryError(missesProject, settings.LastError)
-	core.WriteJSON(w, http.StatusOK, settings)
+	if missesProject {
+		settings.LastEventAt = nil
+		if settings.LastError != nil {
+			settings.LastError = new("The last delivery reconcile failed.")
+		}
+	}
+	routing.WriteJSON(w, http.StatusOK, settings)
 }
 
 type deliverySettingsInput struct {
@@ -67,7 +74,7 @@ func (s *Server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	warnDeliverySettingsLoneCR(r, &input)
-	repoOwner, repoName, err := core.ParseSourceRepo(input.DeployRepo)
+	repoOwner, repoName, err := checkkit.ParseSourceRepo(input.DeployRepo)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -162,7 +169,7 @@ func (s *Server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, settings)
+	routing.WriteJSON(w, http.StatusOK, settings)
 }
 
 func optionalJobName(name *string) *string {

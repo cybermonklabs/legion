@@ -233,11 +233,27 @@ func TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft(t *testing.T) {
 	for _, line := range logtest.JSONLines(t, log.String()) {
 		if n, ok := line["short_service_tokens"].(float64); ok {
 			counted += n
-			require.Contains(t, line["first"], "daemon/"+daemonAccount)
-			require.NotContains(t, line["first"], "operator/")
+			require.Equal(t, n, line["count"])
+			require.Contains(t, line["short_service_tokens_first"], "daemon/"+daemonAccount)
+			require.NotContains(t, line["short_service_tokens_first"], "operator/")
 		}
 	}
 	require.Equal(t, float64(2), counted, "every service token with less than two minutes left at the receipt needs its renewal warning, and no other")
+}
+
+// The role service refuses a connection that lasts longer than this limit, so no part of a second may lengthen it.
+func TestALoginThatHandsOutMailIsNeverLongerThanItsLimit(t *testing.T) {
+	t.Parallel()
+	hub := time.Unix(1_798_000_000, 0)
+	for _, part := range []time.Duration{0, time.Nanosecond, 500 * time.Millisecond, time.Second - time.Nanosecond} {
+		for name, draw := range map[string]func() float64{"no draw": nil, "the longest draw": longestLoginDraw} {
+			received := hub.Add(time.Minute + part)
+			end, live := loginEnd(hub, received, Decision{Expires: received.Add(natsgrant.MailLoginLife)}, draw)
+			if left := end.Sub(hub); !live || left != natsgrant.MailLoginLife {
+				t.Errorf("a login that is received at +%v with %s lasts %v, want %v", part, name, left, natsgrant.MailLoginLife)
+			}
+		}
+	}
 }
 
 func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {

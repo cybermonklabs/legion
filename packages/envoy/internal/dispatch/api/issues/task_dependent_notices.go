@@ -2,7 +2,6 @@ package issues
 
 import (
 	"context"
-
 	"fmt"
 	"slices"
 	"strings"
@@ -11,13 +10,13 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // Read the slot's launch before the plan sync removes its current attempt.
-func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []apiMoveCore.TaskNoticeMessage, err error) {
+func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []legionkit.TaskNoticeMessage, err error) {
 	keys := make([]string, 0, len(reasons))
 	for _, task := range previous.Tasks {
 		if _, cancelled := reasons[task.ID]; cancelled {
@@ -39,11 +38,11 @@ func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, p
 	if err != nil {
 		return nil, nil, err
 	}
-	workers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (apiMoveCore.TaskNoticeMessage, error) {
-		var notice apiMoveCore.TaskNoticeMessage
+	workers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (legionkit.TaskNoticeMessage, error) {
+		var notice legionkit.TaskNoticeMessage
 		var task string
 		if err := row.Scan(&task, &notice.Session); err != nil {
-			return apiMoveCore.TaskNoticeMessage{}, err
+			return legionkit.TaskNoticeMessage{}, err
 		}
 		notice.Body = fmt.Sprintf("Task `%s` was cancelled. Reason: %s", task, reasons[task])
 		return notice, nil
@@ -57,25 +56,25 @@ func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, p
 
 // Read obsolete open pulls before plan sync retires the original slot. The
 // owner closes them; cancellation only sends a notice to the current architect.
-func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys []string, reasons map[string]string) ([]core.TaskNoticeMessage, error) {
+func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys []string, reasons map[string]string) ([]legionkit.TaskNoticeMessage, error) {
 	type originalPull struct {
-		task string
-		ref  report.ResultPullRequest
+		task    string
+		binding taskArchivePull
 	}
 	rows, err := tx.Query(ctx, `
-		select slot.task_id, pull.repo, pull.number
+		select slot.task_id, binding.repo, binding.number, coalesce(binding.original_repository_id, 0),
+			coalesce(binding.original_pull_request_id, 0)
 		from workflow_task_slots slot
 		join workflow_task_pull_requests binding using (issue_key, task_key)
-		join pull_request_heads pull on pull.repo = binding.repo and pull.number = binding.number and pull.issue_key = slot.issue_key
-		where slot.issue_key = $1 and slot.task_key = any($2::text[]) and not slot.cancelled and pull.state = 'open'
-		order by pull.repo, pull.number
+		where slot.issue_key = $1 and slot.task_key = any($2::text[]) and not slot.cancelled
+		order by binding.repo, binding.number
 	`, issue, keys)
 	if err != nil {
 		return nil, err
 	}
 	bound, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (originalPull, error) {
 		var pull originalPull
-		err := row.Scan(&pull.task, &pull.ref.Repository, &pull.ref.Number)
+		err := row.Scan(&pull.task, &pull.binding.repository, &pull.binding.number, &pull.binding.repositoryID, &pull.binding.id)
 		return pull, err
 	})
 	if err != nil {
@@ -86,19 +85,38 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
 		return nil, err
 	}
 	seen := make(map[report.ResultPullRequest]bool, len(bound))
-	var notices []core.TaskNoticeMessage
+	var notices []legionkit.TaskNoticeMessage
 	add := func(task string, pull report.ResultPullRequest) {
 		pull.Repository = strings.ToLower(pull.Repository)
 		if seen[pull] {
 			return
 		}
 		seen[pull] = true
-		notices = append(notices, core.TaskNoticeMessage{Body: fmt.Sprintf(
+		notices = append(notices, legionkit.TaskNoticeMessage{Body: fmt.Sprintf(
 			"Task `%s` was cancelled. Its obsolete pull request https://github.com/%s/pull/%d is still open for its owner to close. Reason: %s",
 			task, pull.Repository, pull.Number, reasons[task])})
 	}
+	type boundSubject struct {
+		repo   string
+		number int
+	}
+	boundSubjects := make(map[boundSubject]bool, len(bound))
 	for _, pull := range bound {
-		add(pull.task, pull.ref)
+		b := pull.binding
+		boundSubjects[boundSubject{strings.ToLower(b.repository), b.number}] = true
+		head, err := b.readHead(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if b.repositoryID == 0 || b.id == 0 {
+			head, err = workflowstore.ReadTaskPullHead(ctx, tx, b.repository, b.number)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !head.Ambiguous && head.Issue == issue && head.State == "open" {
+			add(pull.task, report.ResultPullRequest{Repository: head.Repository, Number: b.number})
+		}
 	}
 	for index := range workflow.Attempts {
 		a := &workflow.Attempts[index]
@@ -109,7 +127,26 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
 		if slot == nil || slot.Cancelled {
 			continue
 		}
-		if pull := workflow.ReportedPull(a); pull != nil && pull.State == "open" && pull.HeadRepository != "" {
+		ref := workflow.RecordedResultPull(a)
+		if ref == nil {
+			continue
+		}
+		if ref.RepositoryID > 0 && ref.PullID > 0 {
+			head, err := workflowstore.ReadTaskPullHeadByID(ctx, tx, ref.Repository, ref.Number, ref.RepositoryID, ref.PullID)
+			if err != nil {
+				return nil, err
+			}
+			if head.State == "open" && !head.Ambiguous && head.AttributionComplete && (head.Issue == issue || head.Issue == "") &&
+				head.InRepository != nil && *head.InRepository {
+				add(slot.ID, report.ResultPullRequest{Repository: head.Repository, Number: ref.Number})
+			}
+			continue
+		}
+		if boundSubjects[boundSubject{strings.ToLower(ref.Repository), ref.Number}] {
+			continue
+		}
+		if pull := workflow.ReportedPull(a); pull != nil && pull.State == "open" && pull.HeadRepository != "" &&
+			ref.MatchesIdentity(pull.RepositoryID, pull.PullID) {
 			add(slot.ID, report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number})
 		}
 	}

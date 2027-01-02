@@ -1,0 +1,14 @@
+# nats-lists-open-session-counts-as-compared: a session that the comparison has left open counts as compared, so it hears that it has no list.
+# package: ./internal/catchup/lists/
+# must fail: TestASessionThatWasLeftOpenWaitsAndANewOneDoesNot
+--- a/packages/envoy/internal/catchup/lists/last.go
++++ b/packages/envoy/internal/catchup/lists/last.go
+@@ -35,7 +35,7 @@
+ 	if at.StoreID != records {
+ 		return nil, k.failed(session, "the records have another identity", bus.ErrStreamIdentityChanged)
+ 	}
+-	open, word := slices.Contains(duty.Open, session), duty.DoneFor
++	open, word := slices.Contains(duty.Open, ""), duty.DoneFor
+ 	if open {
+ 		word = duty.OpenFrom
+ 	}

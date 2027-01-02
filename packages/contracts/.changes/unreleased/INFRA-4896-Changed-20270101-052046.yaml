@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch_search` says that a `+` after the number of matches marks a count that stopped at its cap or ran out of time.
+time: 2027-01-01T05:20:46Z
+custom:
+    Issue: INFRA-4896

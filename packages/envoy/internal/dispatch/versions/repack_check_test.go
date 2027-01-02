@@ -2,8 +2,10 @@ package versions_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -570,6 +572,44 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		}
 	})
 
+	t.Run("a version without its search words in the source gets them in the copy, so the pass ends", func(t *testing.T) {
+		t.Parallel()
+		waiting := storetest.Open(t)
+		document := seedDocument(t, waiting, "REPACK", "REPACK-1", 1, "waiting")
+		for n := 1; n <= 4; n++ {
+			insertWholeVersion(t, waiting, document, n, repackText("waiting", n), 1)
+		}
+		if _, err := waiting.Pool.Exec(ctx, `
+			alter table artifact_versions disable trigger user;
+			update artifact_versions set search = null where number in (2, 4);
+			alter table artifact_versions enable trigger user`); err != nil {
+			t.Fatalf("take the words of two versions out: %v", err)
+		}
+		lone := options
+		lone.MinVersions = 4
+		calls, without := 0, -1
+		report, err := check(t, waiting, lone, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+			return func(ctx context.Context) (versions.PassReport, error) {
+				if calls++; calls > 20 {
+					return versions.PassReport{}, errors.New("the pass still owes the document after 20 calls")
+				}
+				if err := scratch.Pool.QueryRow(ctx, `
+					select count(*) from artifact_versions
+					 where markdown is not null and search is distinct from document_version_words(markdown)`).Scan(&without); err != nil {
+					return versions.PassReport{}, err
+				}
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+			}
+		})
+		if err != nil {
+			t.Fatalf("RepackCheck: %v", err)
+		}
+		if without != 0 || report.Changed == 0 || report.OldFormAfter != 0 || len(report.Differing) != 0 {
+			t.Errorf("%d copied versions stand without their words, the pass changed %d rows and left %d, differing %v; want every version with its words, each old-form row changed and none left",
+				without, report.Changed, report.OldFormAfter, report.Differing)
+		}
+	})
+
 	t.Run("a pass that writes nothing leaves old-form rows and is an error", func(t *testing.T) {
 		t.Parallel()
 		report, err := check(t, source, options, func(*store.Store) func(context.Context) (versions.PassReport, error) {
@@ -732,4 +772,86 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			t.Fatalf("RepackCheck of a copy whose version 36 is a delta against version 37, written after the selection, answered %v, with the pass called: %t; want a refusal holding %q before any pass", err, called, want)
 		}
 	})
+}
+
+// TestTheRepackCheckRefusesASourceWhoseRowPoliciesHoldItsRole: PostgreSQL answers a role that row
+// policies hold with fewer rows and no error, so RepackCheck refuses one before any pass, naming the
+// role and the table, whether the policies held it from the start or came to hold it during the
+// copy. The tables' owner and a role with BYPASSRLS are held by none, and their copy has every
+// version.
+func TestTheRepackCheckRefusesASourceWhoseRowPoliciesHoldItsRole(t *testing.T) {
+	t.Parallel()
+	const rowVersions = 3
+	reads := "grant select on public.artifacts, public.artifact_versions, public.artifact_version_forms to %[1]s"
+	owns := "alter table public.artifacts owner to %[1]s; alter table public.artifact_versions owner to %[1]s; alter table public.artifact_version_forms owner to %[1]s"
+	const forceVersions = "alter table public.artifact_versions force row level security"
+	for _, source := range []struct{ name, attribute, setup, during, heldOn string }{
+		{name: "the tables' owner", attribute: "nobypassrls", setup: owns},
+		{name: "a role with BYPASSRLS", attribute: "bypassrls", setup: reads},
+		{name: "a role that reads under the policies", attribute: "nobypassrls", setup: reads, heldOn: "artifacts"},
+		{name: "the owner of a table that forces row security on it", attribute: "nobypassrls", setup: owns + "; " + forceVersions, heldOn: "artifact_versions"},
+		{name: "an owner on whom a table forces row security during the copy", attribute: "nobypassrls", setup: owns, during: forceVersions, heldOn: "artifact_versions"},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, scratch := storetest.Open(t), storetest.Open(t)
+			document := seedDocument(t, database, "HELD", "HELD-1", 1, "held")
+			for n := 1; n <= rowVersions; n++ {
+				insertWholeVersion(t, database, document, n, repackText("held", n), 1)
+			}
+			execute := func(statement string) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			role := fmt.Sprintf("repack_source_%x", rand.Uint64())
+			execute("create role " + role + " nologin nosuperuser " + source.attribute)
+			t.Cleanup(func() {
+				execute("reassign owned by " + role + " to session_user; drop owned by " + role + "; drop role " + role)
+			})
+			execute(fmt.Sprintf(source.setup, role))
+
+			during := &beforeSourceRead{marker: "t.number between", act: func() {
+				if source.during != "" {
+					execute(source.during)
+				}
+			}}
+			connect := func(ctx context.Context) (*pgx.Conn, error) {
+				config, err := pgx.ParseConfig(database.Pool.Config().ConnString())
+				if err != nil {
+					return nil, err
+				}
+				config.RuntimeParams["role"], config.Tracer = role, during
+				return pgx.ConnectConfig(ctx, config)
+			}
+			conn, err := pgx.Connect(ctx, scratch.Pool.Config().ConnString())
+			if err != nil {
+				t.Fatalf("connect to the scratch database: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close(context.Background()) })
+			passed := false
+			report, err := versions.RepackCheck(ctx, connect, conn, versions.RepackCheckOptions{
+				Documents: 1, MinVersions: rowVersions, MaxTextBytes: 1 << 30, BatchBytes: 1 << 20, StopAfterCalls: 1,
+			}, func(ctx context.Context) (versions.PassReport, error) {
+				passed = true
+				return versions.Pass(ctx, scratch.Pool, func(context.Context, versions.Querier) ([]string, error) { return nil, nil },
+					store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, slog.New(slog.DiscardHandler))
+			})
+			if source.heldOn == "" {
+				if err != nil || !passed || report.Versions != rowVersions || len(report.Differing) != 0 {
+					t.Fatalf("RepackCheck copied %d versions, differing %v, with the pass called: %t, and answered %v; want all %d copied and kept", report.Versions, report.Differing, passed, err, rowVersions)
+				}
+				return
+			}
+			if during.ran != (source.during != "") {
+				t.Fatalf("a batch of versions was read on the source: %t, want %t", during.ran, source.during != "")
+			}
+			want := "the row policies of the source's public." + source.heldOn + " hold the role " + role
+			if err == nil || passed || !strings.Contains(err.Error(), want) {
+				t.Fatalf("RepackCheck answered %v, with the pass called: %t; want a refusal holding %q before any pass", err, passed, want)
+			}
+		})
+	}
 }

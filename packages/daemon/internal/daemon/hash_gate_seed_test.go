@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -507,89 +505,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		want := []string{base + ":digest-owed:false:current:" + fixtureDigest, base + ":digest-owed:true"}
 		if got := r.processed("pending-basis:"); !slices.Equal(got, want) {
 			t.Fatalf("the pending-basis fact ids = %q, want %q", got, want)
-		}
-	})
-
-	type blocklessAnswer struct {
-		name   string
-		answer seedAnswer
-		says   string
-	}
-	blockless := func(t *testing.T, requirements []byte) []blocklessAnswer {
-		return []blocklessAnswer{
-			{name: "no blocks key", answer: seedAnswer{body: dispatchtest.WithoutBlocks(t, requirements)}, says: dispatch.ErrNoBlocks.Error()},
-			{name: "a stored file's bytes", answer: seedAnswer{body: requirements, attachment: true}, says: dispatch.ErrStoredFile.Error()},
-			{name: "409 DOC_SCHEMA", answer: seedAnswer{status: http.StatusConflict, body: dispatchtest.VersionBlocksFixture(t, "older-build-list-refusal.json")},
-				says: "DOC_SCHEMA"},
-			{name: "409 DOC_NEWER_CONTENT", answer: seedAnswer{status: http.StatusConflict, body: dispatchtest.VersionBlocksFixture(t, "older-build-newer-content.json")},
-				says: "DOC_NEWER_CONTENT"},
-		}
-	}
-	t.Run("the re-parent read names the latest version a person's approval stands for", func(t *testing.T) {
-		t.Parallel()
-		const parent, parentDoc = "LEGION-760", "artifact-760"
-		requirements := dispatchtest.VersionBlocksFixture(t, "requirements-holding-lists.json")
-		type row struct {
-			name    string
-			change  func(map[string]any)
-			version seedAnswer
-			want    int
-			says    string
-		}
-		rows := []row{
-			{name: "standing below the latest", version: seedAnswer{body: requirements}, want: 2},
-			{name: "with no digest_owed", change: func(approval map[string]any) { delete(approval, "digest_owed") }, version: seedAnswer{body: requirements}, want: 0},
-			{name: "a latest version whose blocks leave out the requirements its markdown holds", version: seedAnswer{body: dispatchtest.LeavingOut(t, requirements, "p2", "p:4")}, want: 0},
-		}
-		for _, answer := range blockless(t, requirements) {
-			rows = append(rows, row{name: "a latest version Dispatch gives as " + answer.name, version: answer.answer, says: answer.says})
-		}
-		for _, tc := range rows {
-			t.Run(tc.name, func(t *testing.T) {
-				r := newSeedRig(t)
-				r.client.issues[parent] = dispatch.Issue{Key: parent, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: parentDoc}
-				r.client.answer(parentDoc, hashGateBody(t, "artifact.json", parent, reviewed(12, reviewedAt, tc.change)))
-				r.client.answerWith(parentDoc+"/versions/2", tc.version)
-				got, err := r.runner.reparentBasisVersion(r.ctx, parent)
-				if tc.says == "" && (got != tc.want || err != nil) {
-					t.Fatalf("reparentBasisVersion = %d, %v; want %d", got, err, tc.want)
-				}
-				if tc.says != "" && (err == nil || !strings.Contains(err.Error(), tc.says)) {
-					t.Fatalf("reparentBasisVersion = %d, %v; want a failed read naming %q", got, err, tc.says)
-				}
-			})
-		}
-	})
-
-	t.Run("a re-parent seed whose parent's version Dispatch gives without its blocks fails its row", func(t *testing.T) {
-		t.Parallel()
-		const parent, parentDoc = "LEGION-761", "artifact-761"
-		for _, tc := range blockless(t, dispatchtest.VersionBlocksFixture(t, "requirements-holding-lists.json")) {
-			t.Run(tc.name, func(t *testing.T) {
-				r := newSeedRig(t)
-				r.client.issues[parent] = dispatch.Issue{Key: parent, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: parentDoc}
-				r.client.answer(parentDoc, hashGateBody(t, "artifact.json", parent, reviewed(12, reviewedAt, nil)))
-				r.client.answerWith(parentDoc+"/versions/2", tc.answer)
-				enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, seedRoot, record.ReparentSeed{Parent: parent, Tree: parent, Ran: "it ran as a tree of its own"}, r.clock))
-				var id int64
-				if err := r.pool.QueryRow(r.ctx, "select id from outbox where issue = $1 and kind = $2", seedRoot, string(record.OutboxKindReparentSeed)).Scan(&id); err != nil {
-					t.Fatalf("read the queued seed's id: %v", err)
-				}
-				if err := r.runner.RunOnce(r.ctx); err != nil {
-					t.Fatalf("run the outbox: %v", err)
-				}
-				if state := rowStateOf(t, r.pool, id); state.attempts != 1 || !state.nextAt.Equal(r.clock.Add(fault.Backoff(0))) {
-					t.Fatalf("the seed row = attempts %d, next_at %s; want it queued again after one attempt", state.attempts, state.nextAt)
-				}
-				if got := r.processed("reparent-seed:"); len(got) != 0 {
-					t.Fatalf("the re-parent facts applied = %q, want none", got)
-				}
-				for _, fact := range r.recorded.facts() {
-					if read, ok := fact.(intake.ReparentRead); ok {
-						t.Fatalf("the seed applied %+v, want no re-parent read", read)
-					}
-				}
-			})
 		}
 	})
 

@@ -3,7 +3,9 @@
 package conversations_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,8 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -74,7 +78,7 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 		t.Fatalf("the read answers comment %s's body %q under ETag %s, indexed %v, blocks %s; want comment %s's %q at revision 1 with its three blocks",
 			read.ID, read.Body, etag, read.Indexed, describeBodyBlocks(read.Blocks), comment.ID, first)
 	}
-	if beta := read.Blocks[1]; beta != (conversations.CommentBodyBlockV2ForTest{ID: "b2", From: 8, To: 13, Text: "Beta."}) {
+	if beta := read.Blocks[1]; describeBodyBlocks([]conversations.CommentBodyBlockV2ForTest{beta}) != "b2:8-13:Beta." {
 		t.Fatalf("the read's second block is %s, want b2 at 8-13 holding Beta.", describeBodyBlocks([]conversations.CommentBodyBlockV2ForTest{beta}))
 	}
 	withBlocks := apitest.DecodeBody[struct {
@@ -241,6 +245,66 @@ func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
 	}
 }
 
+func requireCommentBodyTrees(t *testing.T, step string, response *httptest.ResponseRecorder, body string, blocks ...string) string {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s, want 200 with the trees", step, response.Code, response.Body.String())
+	}
+	answer := apitest.DecodeBody[struct {
+		BodyTree json.RawMessage `json:"body_tree"`
+		Blocks   []struct {
+			TextTree json.RawMessage `json:"text_tree"`
+		} `json:"blocks"`
+	}](t, response)
+	texts, trees := []string{body}, []json.RawMessage{answer.BodyTree}
+	for _, block := range blocks {
+		texts = append(texts, pmdoc.PieceMarkdown(block))
+	}
+	for _, block := range answer.Blocks {
+		trees = append(trees, block.TextTree)
+	}
+	if len(trees) != len(texts) {
+		t.Fatalf("%s: the answer holds %d blocks, want %d: %s", step, len(trees)-1, len(blocks), response.Body.String())
+	}
+	for index, text := range texts {
+		if trees[index] == nil {
+			t.Errorf("%s: the answer carries no tree of %q", step, text)
+			continue
+		}
+		if got, want := apitest.SameShape(t, trees[index]), apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayBody, nil)); !bytes.Equal(got, want) {
+			t.Errorf("%s: the tree of %q is\n\t%s\nwant\n\t%s", step, text, got, want)
+		}
+	}
+	return response.Header().Get("ETag")
+}
+
+func TestCommentBodyUnderTheTreesHeaderCarriesItsTreesAndTheETagASaveTakes(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A body read with its trees", "before")
+	const first, second = "Alpha **one**.", "\uFEFF_a_ b"
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": first + "\n\n" + second}, "alice")
+	_, etag := testserver.CommentBodyRead(t, handler, comment.ID)
+	serve := func(request *http.Request) *httptest.ResponseRecorder {
+		request.Header.Set(texttrees.Header, "1")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	read := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/comments/"+comment.ID+"/body", nil, "alice")
+	read.Header.Set("If-None-Match", etag)
+	if tag := requireCommentBodyTrees(t, "the read with trees naming the bare read's ETag", serve(read), first+"\n\n"+second, first, second); tag != etag {
+		t.Fatalf("the read with trees answers ETag %s, want %s, the tag a save takes in If-Match", tag, etag)
+	}
+
+	const saved = "Alpha **one**, reworded."
+	for _, step := range []string{"the save", "the same save again"} {
+		etag = requireCommentBodyTrees(t, step,
+			serve(apitest.CommentBodyPutRequest(t, comment.ID, "alice", []string{etag}, map[string]any{"body": saved})), saved, saved)
+	}
+}
+
 func TestCommentBodyPutAtAnETagReadWhileOwedIsRefusedOnceTheIndexRuns(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -290,7 +354,11 @@ func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 		{"* beside an ETag", []string{`"1", *`}},
 	} {
 		step := "PUT with " + missing.name
-		requireBodyRefusal(t, step, apitest.PutCommentBody(t, handler, comment.ID, missing.ifMatch, map[string]any{"body": "Words read nowhere."}), apicode.PreconditionRequired)
+		refused := apitest.PutCommentBody(t, handler, comment.ID, missing.ifMatch, map[string]any{"body": "Words read nowhere."})
+		text := requireBodyRefusal(t, step, refused, apicode.PreconditionRequired)
+		if refused.Code != http.StatusPreconditionRequired || !strings.HasPrefix(text, "an edit of a comment's body requires If-Match: ") {
+			t.Fatalf("%s: status %d, error %q, want 428 and the words that name the operation", step, refused.Code, text)
+		}
 		if after := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
 			t.Fatalf("%s left the comment at\n\t%s\nwant it as it was:\n\t%s", step, after, before)
 		}
@@ -446,7 +514,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				if err := database.Pool.QueryRow(ctx, `
 					select count(*) from pg_stat_activity
 					where datname = current_database() and `+lockwaittest.Waiting+` and query = $1
-				`, conversations.ItemBlockRowsQueriesForTest[refs.ItemComment]).Scan(&waiting); err != nil {
+				`, conversations.ItemBlockRowsQueryForTest).Scan(&waiting); err != nil {
 					t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 				}
 				return waiting, waiting > 0

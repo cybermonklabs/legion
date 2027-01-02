@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
@@ -65,12 +67,15 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 		{"the shared token on GET /api/v2/search-results", searchorigin.V2SearchResults, "/api/v2/search-results",
 			accesslog.KindSharedToken, "", "Bun/1.3.0",
 			fields{"/api/v2/search-results", "shared-token", "", "", "Bun/1.3.0"}},
+		{"a session on GET /api/v2/search", searchorigin.V2Search, "/api/v2/search",
+			accesslog.KindSession, "0a1b2c3d-0000-7000-8000-000000000001", "dispatch/1.5.0 (example-plugin)",
+			fields{"/api/v2/search", "session", "0a1b2c3d-0000-7000-8000-000000000001", "0a1b2c3d-0000-7000-8000-000000000001", "dispatch/1.5.0 (example-plugin)"}},
 		{"a caller nothing noted, with no User-Agent", searchorigin.V1Search, "/api/v1/search",
 			"", "", "",
 			fields{"/api/v1/search", "anonymous", "", "", ""}},
 		{"a caller id and a User-Agent of 300 bytes", searchorigin.V2SearchResults, "/api/v2/search-results",
 			accesslog.KindSession, long, long,
-			fields{"/api/v2/search-results", "session", accesslog.Clip(long), accesslog.Clip(long), accesslog.Clip(long)}},
+			fields{"/api/v2/search-results", "session", accesslog.ClipID(long), accesslog.ClipID(long), accesslog.ClipID(long)}},
 		{"a caller id and a User-Agent that are not UTF-8", searchorigin.V1Search, "/api/v1/search",
 			accesslog.KindUser, latin1, latin1,
 			fields{"/api/v1/search", "user", keptLatin1, "", keptLatin1}},
@@ -93,13 +98,23 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 	}
 }
 
+func TestAnOriginMasksItsClientAndNeverWhoTheCallerIs(t *testing.T) {
+	token := credentialformtest.Planteds(t)[0].Text
+	for _, id := range []string{"ts" + "key-alice@example.org", "ts" + "key-bob@example.org"} {
+		origin := served(request(http.MethodGet, "/api/v2/search-results", "client/1 "+token), accesslog.KindSession, id, fromRoute(searchorigin.V2SearchResults))
+		if got, want := fieldsOf(origin), (fields{"/api/v2/search-results", "session", id, id, "client/1 " + credentialform.Mark}); got != want {
+			t.Errorf("the search of %s has the origin %+v, want %+v", id, got, want)
+		}
+	}
+}
+
 func TestFromRoutePrefersTheAnswererOriginItsContextCarries(t *testing.T) {
 	asked := served(request(http.MethodPost, "/api/v1/going/runs", "dispatch/1.4.0 (example-plugin)"),
 		accesslog.KindToken, "ada@example.com", searchorigin.ForAnswerRun)
 	if want := (fields{"answerer", "token", "ada@example.com", "", "dispatch/1.4.0 (example-plugin)"}); fieldsOf(asked) != want {
 		t.Fatalf("the asking request's origin = %+v, want %+v", fieldsOf(asked), want)
 	}
-	for _, route := range []searchorigin.Route{searchorigin.V1Search, searchorigin.V1SearchResults, searchorigin.V2SearchResults} {
+	for _, route := range []searchorigin.Route{searchorigin.V1Search, searchorigin.V1SearchResults, searchorigin.V2SearchResults, searchorigin.V2Search} {
 		t.Run(route.String(), func(t *testing.T) {
 			inProcess := request(http.MethodGet, route.String(), "").WithContext(searchorigin.WithAnswerer(context.Background(), asked))
 			if got := served(inProcess, accesslog.KindUser, "bob@example.com", fromRoute(route)); got != asked {
@@ -131,7 +146,7 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 			fields{"answerer", "anonymous", "", "", ""}},
 		{"a caller id and a User-Agent of 300 bytes", "/api/v2/going-requests",
 			accesslog.KindSession, long, long,
-			fields{"answerer", "session", accesslog.Clip(long), accesslog.Clip(long), accesslog.Clip(long)}},
+			fields{"answerer", "session", accesslog.ClipID(long), accesslog.ClipID(long), accesslog.ClipID(long)}},
 		{"a caller id and a User-Agent that are not UTF-8", "/api/v2/going-requests",
 			accesslog.KindUser, latin1, latin1,
 			fields{"answerer", "user", keptLatin1, "", keptLatin1}},
@@ -154,15 +169,28 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 	}
 }
 
-// A search by a broker token names the person it acts for and, beside them, the session it proved.
+// A search by a broker token names the person it acts for and, beside them, the session it proved,
+// also where a delegated token's request is charged to the daemon that sends it.
 // The origin of a stored answer run holds what the run stored of its asker, which names no session.
 func TestAnOriginNamesTheSessionOfABrokerTokenBesideItsPerson(t *testing.T) {
 	origin := served(request(http.MethodGet, "/api/v1/search", "pi-envoy/1.4.0"), "", "", func(r *http.Request) searchorigin.Origin {
-		accesslog.NoteBrokerToken(r.Context(), "ada@example.com", "ses_b1c2d3e4f5a6")
+		accesslog.NoteBrokerToken(r.Context(), "ada@example.com", "ses_b1c2d3e4f5a6", "ses_b1c2d3e4f5a6")
 		return searchorigin.FromRoute(r, searchorigin.V1Search)
 	})
 	if got, want := fieldsOf(origin), (fields{"/api/v1/search", "broker-token", "ada@example.com", "ses_b1c2d3e4f5a6", "pi-envoy/1.4.0"}); got != want {
 		t.Errorf("a broker token's search has the origin %+v, want %+v", got, want)
+	}
+	var charged string
+	delegated := served(request(http.MethodGet, "/api/v2/search-results", "legion-daemon/1.4.0"), "", "", func(r *http.Request) searchorigin.Origin {
+		accesslog.NoteBrokerToken(r.Context(), "ada@example.com", "ses_b1c2d3e4f5a6", "legion-daemon:ACME")
+		charged = accesslog.ChargedSession(r.Context())
+		return searchorigin.FromRoute(r, searchorigin.V2SearchResults)
+	})
+	if got, want := fieldsOf(delegated), (fields{"/api/v2/search-results", "broker-token", "ada@example.com", "ses_b1c2d3e4f5a6", "legion-daemon/1.4.0"}); got != want {
+		t.Errorf("a delegated token's search has the origin %+v, want %+v: the session the token proved, not the daemon's", got, want)
+	}
+	if charged != "legion-daemon:ACME" {
+		t.Errorf("a delegated token's request is charged to %q, want the daemon that sends it", charged)
 	}
 	stored := searchorigin.ForStoredRun(accesslog.KindBrokerToken, "ada@example.com", "pi-envoy/1.4.0")
 	if got, want := fieldsOf(stored), (fields{"answerer", "broker-token", "ada@example.com", "", "pi-envoy/1.4.0"}); got != want {

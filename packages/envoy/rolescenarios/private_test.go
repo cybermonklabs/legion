@@ -3,34 +3,45 @@ package rolescenarios
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func issueEvent(t *testing.T, project, title string, blockedBy ...string) string {
 	t.Helper()
-	key := project + "-1"
-	event := model.Event{
-		ID: 41, IssueKey: &key, Project: project, Seq: 7, Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, CreatedAt: time.Now().UTC(),
-		Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: title, Status: "todo", BlockedBy: blockedBy}},
+	data, err := os.ReadFile("../cmd/listener/testdata/dispatch-frames.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	payload, err := json.Marshal(struct {
-		model.Event
-		Quiet bool `json:"quiet"`
-	}{Event: event})
+	var written struct {
+		Events map[string]string `json:"events"`
+	}
+	if err := json.Unmarshal(data, &written); err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	if err := json.Unmarshal([]byte(written.Events["an issue's change, as the outbox publishes it"]), &event); err != nil {
+		t.Fatal(err)
+	}
+	key, issue := project+"-1", event["payload"].(map[string]any)
+	event["project"], event["issue_key"] = project, key
+	issue["key"], issue["title"], issue["blocked_by"] = key, title, blockedBy
+	payload, err := json.Marshal(event)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +61,49 @@ func holdsWord(copies []native.RoleMailCopy, word string) []bool {
 		holds = append(holds, strings.Contains(c.Body, word))
 	}
 	return holds
+}
+
+// TestALimitedMemberSeesTheProjectsOfItsTokenAlone has no private project: what a limited member does not see here,
+// a full one does.
+func TestALimitedMemberSeesTheProjectsOfItsTokenAlone(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	a := r.agentOfMember(native.TokenMemberLimited, lovelace, "ses_a", "ACME").holds()
+	pushed := r.pushesTo(a)
+
+	r.dispatches("event-1", issueEvent(t, "CORE", "of another project"))
+	r.dispatches("event-2", issueEvent(t, "ACME", "of its own", "CORE-2", "ACME-3"))
+	testwait.Receive(t, "the push of its own project's event", pushed)
+	copies := a.reads()
+	if len(copies) != 1 || !strings.Contains(copies[0].Body, "of its own") || !strings.Contains(copies[0].Body, "ACME-3") || strings.Contains(copies[0].Body, "CORE") {
+		t.Errorf("a limited holder reads %+v, want the event of its own project without the issue of the other", copies)
+	}
+	for _, c := range copies {
+		a.receipt(c)
+	}
+	a.takes(pushed)
+	r.pass()
+	if n := a.takes(pushed); n != 0 {
+		t.Errorf("%d more pushes tell the holder of a message that it does not see", n)
+	}
+
+	for member, want := range map[string]native.LeaseResult{native.TokenMemberLimited: native.LeaseResultNotAllowed, native.TokenMemberFull: native.LeaseResultLease} {
+		wantSent := native.RoleSendAnswer{Outcome: rolelease.SendRefused, Reason: rolelease.SendNotInProject}
+		if member == native.TokenMemberFull {
+			wantSent = native.RoleSendAnswer{Outcome: rolelease.SendDelivered}
+		}
+		outsider := r.agentOfMember(member, lovelace, "ses_"+member, "CORE")
+		outsider.beat()
+		if got := outsider.asks(); got.Result != want || (got.Holder != nil) != (want == native.LeaseResultLease) {
+			t.Errorf("a %s member of another project asks who holds the role and hears %+v, want %s", member, got, want)
+		}
+		if got := outsider.claim(native.RoleClaimModeSoft); (got.Reason == native.RoleClaimRefusalNotAllowed) != (member == native.TokenMemberLimited) {
+			t.Errorf("a %s member of another project claims the role and hears %+v", member, got)
+		}
+		if got := r.send(outsider.by, reviewer, "of-a-"+member+"-member", "a word"); got.Outcome != wantSent.Outcome || got.Reason != wantSent.Reason {
+			t.Errorf("a %s member of another project writes to the role and hears %+v, want %+v", member, got, wantSent)
+		}
+	}
 }
 
 func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
@@ -108,10 +162,15 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 			ask.Envelope = fmt.Appendf(nil, `{"event_id":%q,"source":"dispatch","source_event_id":"41","topic":"notifications.role.ACME.reviewer","dedupe_key":%[1]q,"issued_at":1,"payload_summary":"s","trace_id":"t","payload":%q%s}`, ask.PublicationID, event, role)
 		}
 	}
-	r.sent(r.dispatch, "the lane is public and the mark is not", marked(`,"role":"PRIV.reviewer"`))
-	r.sent(r.dispatch, "nobody can say", marked(`,"role":"ACME.reviewer","role":"PRIV.reviewer"`))
-	if got := a.reads(); len(got) != 0 {
-		t.Errorf("a holder outside PRIV reads %+v", got)
+	for _, row := range []struct{ id, marks, hears string }{
+		{"the lane is public and the mark is not", `,"role":"PRIV.reviewer"`, "the envelope's role is not role"},
+		{"the mark stands twice, the private one last", `,"role":"ACME.reviewer","role":"PRIV.reviewer"`, "the envelope's role is not role"},
+		{"the mark stands twice, the private one first", `,"role":"PRIV.reviewer","role":"ACME.reviewer"`, "the envelope states a field in two ways"},
+	} {
+		refused := r.asksToSend(r.dispatch, r.request(r.dispatch, reviewer, row.id, row.id, marked(row.marks)))
+		if refused.Header.Get(micro.ErrorCodeHeader) != "400" || !strings.HasPrefix(refused.Header.Get(micro.ErrorHeader), row.hears) || r.inMailbox() != 2 {
+			t.Errorf("a send whose envelope names another project's role (%s) hears %v %q and leaves %d copies, want a 400 with %q and 2", row.id, refused.Header, refused.Data, r.inMailbox(), row.hears)
+		}
 	}
 
 	outsider := r.agent("ses_outsider", "CORE")
@@ -139,8 +198,8 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := insider.page(0); got.Result != native.RoleCatchupResultSuperseded {
 		t.Errorf("a session that states another one's epoch reads and hears %+v", got)
 	}
-	if got := insider.receipt(native.RoleMailCopy{Copy: hidden[0], Seq: copies[0].Seq + 1}); got != native.RoleEndResultSuperseded || r.inMailbox() != 4 {
-		t.Errorf("its receipt hears %s and leaves %d copies, want 4", got, r.inMailbox())
+	if got := insider.receipt(native.RoleMailCopy{Copy: hidden[0], Seq: copies[0].Seq + 1}); got != native.RoleEndResultSuperseded || r.inMailbox() != 2 {
+		t.Errorf("its receipt hears %s and leaves %d copies, want 2", got, r.inMailbox())
 	}
 	if got, err := insider.asksForAll(); err == nil {
 		t.Errorf("a session asks for the list of all holders and hears %s", got.Data)
@@ -148,7 +207,7 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := insider.claim(native.RoleClaimModeHard); got.Result != native.RoleClaimResultHeld {
 		t.Fatalf("a session of both projects claims the role and hears %+v", got)
 	}
-	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true, true, true}) || r.inMailbox() != 4 {
+	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true, true}) || r.inMailbox() != 2 {
 		t.Errorf("a holder that sees PRIV reads %v, and the mailbox holds %d copies", got, r.inMailbox())
 	}
 
@@ -210,8 +269,11 @@ func TestAMessageWaitsUntilSomebodyKnowsItsProject(t *testing.T) {
 	rolestoretest.Drop(t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
 	r.forgetProjects()
 	page := a.page(0)
-	if len(page.Copies) != 1 || page.More || !strings.Contains(page.Copies[0].Body, "first") {
+	if len(page.Copies) != 1 || !page.More || !strings.Contains(page.Copies[0].Body, "first") {
 		t.Fatalf("without the list of private projects the holder reads %+v", page)
+	}
+	if got := a.triesToRead(page.Next); got.Result != native.RoleCatchupResultUnavailable {
+		t.Errorf("the holder reads on and hears %+v, want unavailable", got)
 	}
 	stranger := r.agent("ses_a", "CORE")
 	stranger.epoch = a.epoch
@@ -219,6 +281,9 @@ func TestAMessageWaitsUntilSomebodyKnowsItsProject(t *testing.T) {
 		t.Errorf("a holder whose own project needs the list hears %+v", got)
 	}
 	r.privateProjects()
+	if rest := a.readsAfter(page.Next); len(rest) != 2 || !strings.Contains(rest[0].Body, "second") || !strings.Contains(rest[1].Body, "third") {
+		t.Errorf("then the holder reads on and gets %+v, want the second message and the third", rest)
+	}
 	for _, holder := range []*agent{a, stranger} {
 		if got := holder.reads(); len(got) != 3 {
 			t.Errorf("then a session of %s reads %d copies, want 3", holder.by.scope.Projects, len(got))
@@ -248,13 +313,15 @@ func (r *rig) copyIDs() []string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	info, err := js.StreamInfo(native.RoleMailboxStream, &nats.StreamInfoRequest{SubjectsFilter: ">"})
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	var ids []string
-	for subject := range info.State.Subjects {
-		ids = append(ids, subject[strings.LastIndex(subject, ".")+1:])
+	for n := range topology.RoleMailStreams {
+		info, err := js.StreamInfo(n.Name(), &nats.StreamInfoRequest{SubjectsFilter: ">"})
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for subject := range info.State.Subjects {
+			ids = append(ids, subject[strings.LastIndex(subject, ".")+1:])
+		}
 	}
 	return ids
 }

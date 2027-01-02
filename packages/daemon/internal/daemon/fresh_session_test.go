@@ -53,6 +53,17 @@ const (
 
 func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig {
 	t.Helper()
+	rig := newQueuedSessionRig(t, claimWrites, nil)
+	rig.conn = fake.NewConn()
+	rig.sup.deps.Conns.(*fake.Conns).Register(rig.implementer, rig.conn)
+	rig.must(supervise.RequestSpawn{Claim: rig.implementer})
+	rig.register(oldSession, oldSessionFile)
+	rig.must(supervise.RequestDeliver{Claim: rig.implementer, Task: phaseTask, ID: "outbox:7", Phase: phase.Implementing, Generation: rig.issue.Generation})
+	return rig
+}
+
+func newQueuedSessionRig(t *testing.T, claimWrites *switchStore, prepare func(*supervisor, *store.Store, *supervise.Claim)) *freshSessionRig {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -87,19 +98,16 @@ func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig
 		Handlers: []intake.Handler{engine}, Log: quietLogger(),
 	}).Handler
 	rig.implementer = mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued})
+	implementer := supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleImplementer, State: supervise.StateQueued}
+	if prepare != nil {
+		prepare(sup, trees, &implementer)
+	}
+	machine, _, err := createPinnedForTest(t, sup, ctx, implementer)
 	if err != nil {
 		t.Fatalf("create the implementer: %v", err)
 	}
 	rig.machine = machine
-	rig.conn = fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(rig.implementer, rig.conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.implementer}); err != nil {
-		t.Fatalf("spawn the implementer: %v", err)
-	}
-	rig.register(oldSession, oldSessionFile)
-	rig.must(supervise.RequestDeliver{Claim: rig.implementer, Task: phaseTask, ID: "outbox:7", Phase: phase.Implementing, Generation: issue.Generation})
 	return rig
 }
 

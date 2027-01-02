@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // Sight is whether the caller of a request may read what its path names.
@@ -76,17 +77,13 @@ func answeredSightOfNumber(ctx context.Context, reader Reader, repository string
 	return reader.Titled(ctx, named.Title, named.Head.Ref)
 }
 
-func answerNamesNoTitle(context.Context, Reader, string, proxyResponse) (Sight, error) {
-	return Seen, nil
-}
-
 func answeredUnseen(w http.ResponseWriter, r *http.Request, read kind, repository string, match []string, sight Sight, err error) bool {
 	if err != nil {
 		if !accesslog.ClosedByClient(w, err) {
 			slog.Error("dispatch: the GitHub proxy could not read whether its caller sees what a path names",
 				append([]any{"path", "/" + match[0]}, apirefusal.LogFields(err)...)...)
 		}
-		apirefusal.Write(w, r, apirefusal.V1, apicode.InternalError, "the GitHub proxy could not read whether its caller sees what the path names")
+		apirefusal.Write(w, r, refusalform.V1, apicode.InternalError, "the GitHub proxy could not read whether its caller sees what the path names")
 		return true
 	}
 	switch sight {

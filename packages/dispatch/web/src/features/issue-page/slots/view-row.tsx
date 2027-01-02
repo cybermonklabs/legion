@@ -7,17 +7,22 @@ import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder } from "../../../theme/shell-classes";
 import { parseIssuePath } from "../../refs/page-routes";
-import { OutlineSheet, PAGE_INSET } from "../contents-frame";
+import { OutlineSheet } from "../contents-frame";
+import { standingDetailsControl } from "../DetailsControl";
+import { type FocusFallback, useFocusKeeper } from "../focus-keeper";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
+import { PAGE_INSET } from "../page-inset";
 import { type Filter, filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useFollowing } from "./following";
 import { useTakeViewPress, useViewPress } from "./view-press";
+
+const VIEW_ROW_FOCUS_FALLBACKS: readonly FocusFallback[] = [standingDetailsControl];
 
 export function ViewRowSlot({
   contentsPaned,
@@ -74,6 +79,7 @@ function ViewRowControls({
   const route = parseIssuePath(pathname, search);
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
+  useFocusKeeper(row, VIEW_ROW_FOCUS_FALLBACKS);
   useIssueKeymap(issue.key);
   if (route === undefined) return null;
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
@@ -81,7 +87,7 @@ function ViewRowControls({
   const outlined = !contentsPaned && active === "conversation";
   return (
     <div
-      className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
+      className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-(--layer-page-bar)`}
       ref={row}
     >
       <IssuePresets

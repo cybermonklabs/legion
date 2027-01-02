@@ -8,8 +8,10 @@ import type {
   AskRewriteEventPayload,
 } from "./dispatch-api-asks";
 import type {
+  CommentAcceptedEventPayload,
   CommentDeliveryEventPayload,
   CommentEventPayload,
+  CommentWithdrawnEventPayload,
   ThreadFollowerEventPayload,
 } from "./dispatch-api-comments";
 import type {
@@ -54,6 +56,7 @@ import type {
   IssuePullRequestAttributionEventPayload,
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
+  IssueRoleFailedEventPayload,
   IssueRoleHoldersChangedEventPayload,
   IssueStoppedEventPayload,
   NodeChangedEventPayload,
@@ -149,7 +152,6 @@ export const PlanRecordSchema = /* @__PURE__ */ lazySchema("PlanRecordSchema", (
     generation: z.number().int().positive(),
     source: z.enum(["default", "owner"]),
     plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
-    production_check_role: z.string().optional(),
     artifact_id: z.string().nullable(),
     version: z.number().int().positive().nullable(),
     text_edit_base_version: z.number().int().optional(),
@@ -269,6 +271,36 @@ export const ControllerFeedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 );
 
 export type ControllerFeedEventPayload = z.output<typeof ControllerFeedEventPayloadSchema>;
+
+export interface CheckInChangedEventPayload {
+  readonly check_in_id: string;
+  readonly thread_id: string;
+  readonly previous_thread_id?: string;
+  readonly session_id: string;
+  readonly previous_session_id?: string;
+  readonly state: "active" | "paused" | "removed";
+  readonly change:
+    | "created"
+    | "moved"
+    | "agent"
+    | "paused"
+    | "resumed"
+    | "removed"
+    | "settings"
+    | "claim_takeover"
+    | "reopened";
+}
+
+export interface CheckInRemindedEventPayload {
+  readonly issue: string;
+  readonly check_in_id: string;
+  readonly thread_id: string;
+  readonly session_id: string;
+  readonly due_at: string;
+  readonly recorded_at: string;
+  readonly inserted_at: string;
+  readonly text: string;
+}
 
 interface DispatchEventBase {
   readonly id: number;
@@ -391,6 +423,10 @@ export type DispatchEvent =
       readonly payload: IssueRoleHoldersChangedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "issue.role_failed";
+      readonly payload: IssueRoleFailedEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "issue.deployed";
       readonly payload: IssueDeployedEventPayload;
     })
@@ -443,6 +479,18 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "plan.recorded";
       readonly payload: PlanRecordedPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "milestone.recorded";
+      readonly payload: {
+        readonly issue: string;
+        readonly id: string;
+        readonly removed: boolean;
+        readonly expected_change?: {
+          readonly before: string | null;
+          readonly after: string | null;
+        };
+      };
     })
   | (DispatchEventBase & {
       readonly type: "workflow.report.accepted";
@@ -554,7 +602,7 @@ export type DispatchEvent =
         readonly result_id: string;
         readonly supersedes: string;
         readonly check_block_id: string;
-        readonly commit_sha: string;
+        readonly commit_sha?: string;
       };
     })
   | (DispatchEventBase & {
@@ -588,6 +636,14 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "comment.delivery";
       readonly payload: CommentDeliveryEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "comment.accepted";
+      readonly payload: CommentAcceptedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "comment.withdrawn";
+      readonly payload: CommentWithdrawnEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.answered";
@@ -684,6 +740,14 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "thread.follower_removed";
       readonly payload: ThreadFollowerEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "check_in.changed";
+      readonly payload: CheckInChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "check_in.reminded";
+      readonly payload: CheckInRemindedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "workflow.wait.declared";

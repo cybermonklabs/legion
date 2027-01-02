@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,10 +42,10 @@ import (
 //   - of a call's line (callFields), the method of a call whose grant read did not happen and the
 //     path of a call the proxy carried, and the route of a call to the GitHub API host, which
 //     keeps each segment of the path no rule makes a placeholder (githubRoute);
-//   - of a joined connection's line (cutCarried, through callFields), the method of an upgrade
+//   - of a joined connection's line (cutLocked, through callFields), the method of an upgrade
 //     whose entry allows any method (Allow nil) and the path of one under the allowed prefix,
 //     each joined and then closed by a grant that stopped carrying it;
-//   - of a cut call's line (cutCarried, through callFields), the method and the path of a call
+//   - of a cut call's line (cutLocked, through callFields), the method and the path of a call
 //     whose answer streams, under the same two entries, each cut by a grant that stopped
 //     carrying it;
 //   - of a tunnel's line (logTunnel, through dialFields), the host of a CONNECT whose name
@@ -60,7 +62,7 @@ import (
 //     the line holds it past the peer bytes it hides (logmask.HidePeerBytes).
 //
 // The cut is for the caller's text, never for the server's own. One row more panics a handler of
-// the inner server (serveBound, through the clock the rig hands the proxy, whose first reading
+// the inner server (serveBound, through the clock the rig hands the proxy, one reading of which
 // panics: panicsOnce), which net/http recovers and logs with the stack of the goroutine that
 // panicked. That line is the one record of where the panic happened, so it holds the first line
 // of net/http's text as its error, cut as every other error is, and the stack after it whole in
@@ -393,10 +395,10 @@ func clientHelloOffering(suites []uint16) []byte {
 	return append(record, message...)
 }
 
-// panicsOnce is the panic row's clock: the clock under it, but for its first reading of the time,
-// which panics with value. On a bound call the proxy's first reading is the one valuesFor takes
-// before it locks the proxy's held values, so it is a handler of the inner server that panics,
-// and every later reading, a second call's among them, is the clock's own.
+// panicsOnce is the panic row's clock: the clock under it, but for the first reading of the time
+// that valuesFor takes, before it locks the proxy's held values, which panics with value. On a bound
+// call it is a handler of the inner server that takes that reading, and every other reading, a second
+// call's among them, is the clock's own.
 type panicsOnce struct {
 	clock.Clock
 	value    any
@@ -404,7 +406,7 @@ type panicsOnce struct {
 }
 
 func (c *panicsOnce) Now() time.Time {
-	if c.panicked.CompareAndSwap(false, true) {
+	if bytes.Contains(debug.Stack(), []byte("proxy.(*Server).valuesFor(")) && c.panicked.CompareAndSwap(false, true) {
 		panic(c.value)
 	}
 	return c.Clock.Now()

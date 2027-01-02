@@ -8,6 +8,24 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// PauseLanding makes the staging in flight end stalled, and not not_ready, when its landing is
+// discarded: its members then wait the cooldown of a stalled staging before the same heads are
+// tested again. The pause is stored before the landing fails, so a rollback that a later step ends
+// keeps it.
+func (s *Store) PauseLanding(ctx context.Context, repo string, id uuid.UUID, reason string) error {
+	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		cooldown, err := nextStagingCooldownCount(ctx, tx, repo, id)
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set cooldown_count=$3,unknown_reason=$4 where repo=$1 and id=$2 and ended_at is null`, repo, id, cooldown, reason)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = errors.New("landing is no longer in flight")
+		}
+		return err
+	})
+}
+
 func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, reason string) (bool, error) {
 	if repo == "" || id == uuid.Nil || reason == "" {
 		return false, errors.New("discard needs a repository, staging and reason")
@@ -31,7 +49,8 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 	if err := revokeStagingTx(ctx, tx, repo, id, reason); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `update merge_bot_stagings set ended_at=coalesce(ended_at,clock_timestamp()),verdict='not_ready' where repo=$1 and id=$2`, repo, id); err != nil {
+	if _, err := tx.Exec(ctx, `update merge_bot_stagings set ended_at=coalesce(ended_at,clock_timestamp()),
+		verdict=case when ended_at is null and unknown_reason<>'' then 'stalled' else 'not_ready' end where repo=$1 and id=$2`, repo, id); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {

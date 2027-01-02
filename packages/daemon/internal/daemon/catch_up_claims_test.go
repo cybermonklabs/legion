@@ -90,7 +90,7 @@ func TestAToldDecisionThatMovedKeepsWhoHoldsItThere(t *testing.T) {
 			return rows[0].ID, record.DeliveryHold{}
 		},
 		"the task of a start in its new tree": func(c *publishedCatchUp) (int64, record.DeliveryHold) {
-			return 0, c.startHoldsInItsOwnTree(child)
+			return 0, c.startOf(child, 1, "parked_decisions")
 		},
 	} {
 		for end, unread := range map[string]func(*publishedCatchUp){
@@ -504,7 +504,7 @@ func (c *publishedCatchUp) rollsBackAndForward() {
 	}
 }
 
-// A receipt timeout queues a copy, which goes out and settles under the key of its original, twice.
+// A copy that an earlier release left goes out and settles under the key of its original, twice.
 // What it forgot comes back at the first end alone, whatever happens before the message ends again.
 func TestWhatACopyForgotComesBackWhenItsCatchUpEndsUnread(t *testing.T) {
 	t.Parallel()
@@ -544,16 +544,10 @@ func (c *publishedCatchUp) keeps(decision record.ParkedDecision) {
 func whatACopyForgotComesBack(t *testing.T, reason string, beforeTheCopy func(*publishedCatchUp) (record.ParkedDecision, int), afterTheCopy func(*publishedCatchUp)) {
 	t.Helper()
 	c := newPublishedCatchUp(t)
-	c.sends(notify.Published{}, notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_infra_architect"})
+	c.sent.key = rowKey(t, c.pool, c.row.ID)
 	copied := *c
-	rows := catchUpRows(t, c.pool, "INFRA-12")
-	if len(rows) != 1 || c.copiesOf(c.row.ID) != 1 {
-		t.Fatalf("UNKNOWN: the outbox holds %d catch-ups, %d of them copies, want the one copy", len(rows), c.copiesOf(c.row.ID))
-	}
-	copied.row = rows[0]
-	if _, err := c.pool.Exec(t.Context(), "update outbox set next_at = $2 where id = $1", copied.row.ID, c.clock); err != nil {
-		t.Fatalf("let the copy be due: %v", err)
-	}
+	copied.row.ID = earlierCopy{issue: "INFRA-12", sent: c.notice, key: c.sent.key, of: c.row.ID, due: c.clock}.
+		inPlaceOfItsNotice(t, c.pool, c.runner.records)
 	answer, untold := c.answer, 0
 	if beforeTheCopy != nil {
 		answer, untold = beforeTheCopy(c)
@@ -596,7 +590,7 @@ func TestASettledCatchUpTakesWhatItToldFromAStartThatHoldsIt(t *testing.T) {
 		"a start of the root's tree": (*publishedCatchUp).startHolds,
 		"a start of the tree that the child left and came back from": func(c *publishedCatchUp) record.DeliveryHold {
 			c.leaves(child)
-			held := c.startHoldsInItsOwnTree(child)
+			held := c.startOf(child, 1, "parked_decisions")
 			c.holds("UNKNOWN: in the child's own tree", child, 1, 0, held)
 			c.write("bring the child back under the root", func(ctx context.Context, tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, "update issues set tree = 'INFRA-12', parent = 'INFRA-12' where key = $1", child)
@@ -634,26 +628,6 @@ func TestASettledCatchUpTakesWhatItToldFromAStartThatHoldsIt(t *testing.T) {
 	}
 }
 
-func (c *publishedCatchUp) startHoldsInItsOwnTree(child string) record.DeliveryHold {
-	c.t.Helper()
-	holds := record.DeliveryHold{Claim: string(storedArchitect(c.t, child)), Delivery: "start-delivery"}
-	c.write("give the child's own architect the task of a start that names the decision", func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak, delivered_rows)
-			values ($1, 'infra', $2, $2, 'architect', 1, 'ses_infra_architect', '', 'ready', 0, 0, 0, 0, '{}')`, holds.Claim, child); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
-			values ($1, $2, 'the start names the decision', $3, 1, 'implementing')`, holds.Claim, holds.Delivery, c.clock); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "update parked_decisions set claimed_by = null, held_by_claim = $1, held_by_delivery = $2 where issue = $3",
-			holds.Claim, holds.Delivery, child)
-		return err
-	})
-	return holds
-}
-
 // An admission decides on the approval of each step that has a gate, and keeps a stale one for the new run
 // anew. Without a gate it decides nothing: what the earlier run owed goes on, and one telling ends it.
 func TestASettlementLeavesTheApprovalOfAnotherRunOrTree(t *testing.T) {
@@ -667,7 +641,7 @@ func TestASettlementLeavesTheApprovalOfAnotherRunOrTree(t *testing.T) {
 		"admitted again with a gate, then settled": {false, (*publishedCatchUp).readmit, "INFRA-12", free, free},
 		"admitted again with a gate, held by a start of the new run, then settled": {false, func(c *publishedCatchUp) {
 			c.readmit()
-			c.startOfTheNewRunHoldsTheApproval()
+			c.startOf("INFRA-12", 2, "readmitted_approvals")
 		}, "INFRA-12", "held", "held"},
 		"settled, admitted again with a gate, then told by a start of the new run": {true, func(c *publishedCatchUp) {
 			c.readmit()
@@ -845,24 +819,6 @@ func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *t
 			})
 		}
 	}
-}
-
-func (c *publishedCatchUp) startOfTheNewRunHoldsTheApproval() {
-	c.t.Helper()
-	token := string(storedArchitect(c.t, "INFRA-12"))
-	c.write("give the architect the task of a start that names the approval", func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak, delivered_rows)
-			values ($1, 'infra', 'INFRA-12', 'INFRA-12', 'architect', 2, 'ses_infra_architect', '', 'ready', 0, 0, 0, 0, '{}')`, token); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
-			values ($1, 'start-delivery', 'the start names the approval', $2, 2, 'implementing')`, token, c.clock); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "update readmitted_approvals set claimed_by = null, held_by_claim = $1, held_by_delivery = 'start-delivery' where issue = 'INFRA-12'", token)
-		return err
-	})
 }
 
 // The end of a catch-up whose forget failed gives nothing back, and still sees to it that the tree that

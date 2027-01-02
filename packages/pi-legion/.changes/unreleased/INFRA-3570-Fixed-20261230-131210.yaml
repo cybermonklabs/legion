@@ -1,0 +1,5 @@
+kind: Fixed
+body: Plan registration help explains how to cancel the last authored task and retain unmerged implementation.
+time: 2026-12-30T13:12:10.800558253Z
+custom:
+    Issue: INFRA-3570

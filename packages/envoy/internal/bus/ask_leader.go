@@ -14,10 +14,11 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-const (
-	leaderAskLimit = time.Second
-	leaderAskPause = 50 * time.Millisecond
-)
+// LeaderAskLimit is how long a read asks again for the answer of the stream's leader (LeaderAsks). A caller that
+// gives a read less time than this and its first answer take together hears that the time is up, and not why.
+const LeaderAskLimit = time.Second
+
+const leaderAskPause = 50 * time.Millisecond
 
 // ErrNoLeaderAnswered is the error of a read of a key for which a server that is not the stream's leader
 // answered each question.
@@ -55,8 +56,8 @@ func askLeader[T any](ctx context.Context, owner *Client, leaders func(T, error)
 		return first, firstErr
 	}
 	own := owner.ownClock()
-	end := own.Now().Add(leaderAskLimit)
-	within, cancel := clock.WithShownTimeout(own, ctx, leaderAskLimit)
+	end := own.Now().Add(LeaderAskLimit)
+	within, cancel := clock.WithShownTimeout(own, ctx, LeaderAskLimit)
 	defer cancel()
 	for own.Sleep(within, leaderAskPause) == nil {
 		next, err := ask(within)
@@ -80,9 +81,16 @@ func askLeader[T any](ctx context.Context, owner *Client, leaders func(T, error)
 	return first, firstErr
 }
 
+// AskLeader asks again, for up to a second (LeaderAsks), where the error of ask says that a server answered that
+// does not lead the stream, and then answers the first error. Only the first answer can say that the stream is
+// missing.
+func AskLeader[T any](ctx context.Context, ask func(ctx context.Context) (T, error)) (T, error) {
+	return askLeader(ctx, nil, leadersAnswer[T], ask)
+}
+
 func notTheLeaders(err error) bool {
 	code, _, answered := apiErrorCode(err)
-	return answered && code == int(clusterNotAvailable) || errors.Is(err, ErrNotFromLeader) || BucketMissing(err)
+	return answered && code == int(clusterNotAvailable) || errors.Is(err, ErrNotFromLeader) || errors.Is(err, ErrNoLeaderAnswer) || BucketMissing(err)
 }
 
 func leadersAnswer[T any](_ T, err error) bool { return BucketMissing(err) || !notTheLeaders(err) }

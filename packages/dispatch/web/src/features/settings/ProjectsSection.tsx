@@ -1,22 +1,19 @@
+import type { CreateProjectInput, Project } from "@legion/contracts";
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import { Button, Field, Input } from "@legion/design/ui";
 import type { Mutation, QueryKey } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
-
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
 import { projectDefaultAssigneesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  CreateProjectInput,
-  Project,
-  ProjectDefaultAssignee,
-  ProjectV2,
-} from "../../api/types";
+import type { ProjectDefaultAssignee } from "../../api/read-shapes";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { listFieldLabel } from "../../components/list-field-look";
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -30,22 +27,16 @@ import {
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import {
   borderDefault,
   dangerText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import {
-  NOT_OWNER_NAME,
-  settingsFieldLabel,
-  settingsFormListTrigger,
-  settingsListText,
-  settingsListTrigger,
-} from "./classes";
+import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
 
 export function ProjectsSection(): ReactNode {
   const queryClient = useQueryClient();
@@ -83,6 +74,12 @@ export function ProjectsSection(): ReactNode {
       })
     );
   };
+  const createFailure = writeFailure(
+    createProject,
+    "the new project",
+    "made",
+    apiErrorMessage(createProject.error, "Couldn't create the project.")
+  );
 
   return (
     <section aria-labelledby="projects-heading">
@@ -97,6 +94,7 @@ export function ProjectsSection(): ReactNode {
       {projects.isError ? (
         <div className="mt-6">
           <QueryError
+            error={projects.error}
             message="Couldn't load projects."
             onRetry={() => projects.refetch()}
             retrying={projects.isFetching}
@@ -155,6 +153,7 @@ export function ProjectsSection(): ReactNode {
           {defaults.isError ? (
             <div className="mt-4">
               <QueryError
+                error={defaults.error}
                 message="Couldn't load the default assignees."
                 onRetry={() => defaults.refetch()}
                 retrying={defaults.isFetching}
@@ -164,7 +163,7 @@ export function ProjectsSection(): ReactNode {
 
           {}
           <form
-            className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
+            className={`mt-6 grid gap-4 rounded-lg border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
             onSubmit={submitProject}
           >
             <Field label="Key">
@@ -192,15 +191,15 @@ export function ProjectsSection(): ReactNode {
                 value={projectName}
               />
             </Field>
-            <div className={settingsFieldLabel}>
+            <div className={listFieldLabel}>
               {}
               <span aria-hidden="true">Default assignee</span>
               {}
               <PersonSelect
-                className={`w-full min-w-0 ${settingsFormListTrigger}`}
                 disabled={createProject.isPending || newProjectAssignee === ""}
                 label="Default assignee"
                 onPick={setProjectAssignee}
+                sizing="fill"
                 value={newProjectAssignee === "" ? undefined : newProjectAssignee}
               />
             </div>
@@ -216,11 +215,12 @@ export function ProjectsSection(): ReactNode {
           {createProject.isError ? (
             <div className="mt-4">
               <QueryError
-                message={
-                  stoppedNote(createProject, "the new project", "made") ??
-                  apiErrorMessage(createProject.error, "Couldn't create the project.")
+                message={createFailure.message}
+                onRetry={
+                  createFailure.retryable
+                    ? () => projectSubmitGuard.retryLast(createProject)
+                    : undefined
                 }
-                onRetry={() => projectSubmitGuard.retryLast(createProject)}
                 retrying={createProject.isPending}
               />
             </div>
@@ -347,9 +347,8 @@ function useProjectSettingWrite<TValue, TRows>({
     refusal:
       error === null
         ? null
-        : error instanceof SendStoppedError
-          ? stoppedWriteNote(what, "saved", { method, stopped: error })
-          : apiErrorMessage(error, `Couldn't update ${what}.`),
+        : (stoppedNote({ error, method }, what, "saved") ??
+          apiErrorMessage(error, `Couldn't update ${what}.`)),
     retry: () => {
       const newestSave = findMutations(queryClient, { exact: true, mutationKey }).at(-1) as
         | SettingSave<TValue>
@@ -399,7 +398,6 @@ function DefaultAssigneeSelect({
 }): ReactNode {
   return (
     <PersonSelect
-      className={settingsListTrigger}
       disabled={unread !== null}
       label={`Default assignee of ${project}`}
       onPick={onPick}
@@ -409,16 +407,16 @@ function DefaultAssigneeSelect({
 }
 
 function PersonSelect({
-  className,
   disabled,
   label,
   onPick,
+  sizing = "content",
   value,
 }: {
-  className: string;
   disabled: boolean;
   label: string;
   onPick: (login: string) => void;
+  sizing?: "content" | "fill";
   value: string | undefined;
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -437,8 +435,7 @@ function PersonSelect({
         }}
         open={open}
         rows={(logins) => peopleWith(value, logins)}
-        triggerClassName={className}
-        triggerTextClassName={settingsListText}
+        triggerSizing={sizing}
         value={value}
         wanted={wanted}
       />

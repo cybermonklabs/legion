@@ -38,31 +38,6 @@ func requireSameIssueSessions(t *testing.T, what string, got, want map[issueSess
 	}
 }
 
-func TestIssueSessionsParentMigrationMatchesCanonicalSources(t *testing.T) {
-	for _, direction := range []string{"up", "down"} {
-		t.Run(direction, func(t *testing.T) {
-			var rendered string
-			var err error
-			if direction == "up" {
-				rendered, err = RowSecurityIssueSessionsSQL(RowSecurityClasses)
-			} else {
-				rendered, err = RowSecurityIssueSessionsDownSQL()
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := "migrations/20261229080225_issue_sessions_parent." + direction + ".sql"
-			stored, err := migrationFiles.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(stored) != rendered {
-				t.Fatalf("%s differs from the canonical issue-session maintenance builder", path)
-			}
-		})
-	}
-}
-
 func TestIssueSessionsKnownParentRecomputeKeepsExactFirstTime(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)

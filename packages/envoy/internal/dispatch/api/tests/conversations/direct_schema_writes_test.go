@@ -31,7 +31,7 @@ func TestADirectMessageAnInstallOvertakesIsValidatedAgainBeforeItStoresAnything(
 		t.Fatalf("message response=%d %s, want the installed schema's body refusal", response.Code, response.Body.String())
 	}
 	var messages, after int
-	if err := database.Pool.QueryRow(context.Background(), `select (select count(*) from messages where issue_key = $1), (select count(*) from events)`, issue.Key).Scan(&messages, &after); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select (select count(*) from comments where issue_key = $1), (select count(*) from events)`, issue.Key).Scan(&messages, &after); err != nil {
 		t.Fatal(err)
 	}
 	if messages != 0 || after != before {
@@ -40,30 +40,27 @@ func TestADirectMessageAnInstallOvertakesIsValidatedAgainBeforeItStoresAnything(
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestADirectMessageTwoInstallsOvertakeStoresNoRowsOrEvents(t *testing.T) {
+func TestADirectMessageTwoInstallsOvertakeIsStoredOnce(t *testing.T) {
 	apitest.UseServedBlockSchema(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "Direct message retry", "Plain spec.")
-	var before int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from events`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 2), pmdoctest.CalloutKindCreatableSince(t, 3))
-	input := map[string]any{"body": "A message whose first two attempts are rolled back."}
-	path := "/api/v1/issues/" + issue.Key + "/messages"
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, path, input, "alice")
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("message response=%d %s, want retryable 503", response.Code, response.Body.String())
-	}
-	var messages, after int
-	if err := database.Pool.QueryRow(context.Background(), `select (select count(*) from messages where issue_key = $1), (select count(*) from events)`, issue.Key).Scan(&messages, &after); err != nil {
-		t.Fatal(err)
-	}
-	if messages != 0 || after != before {
-		t.Fatalf("two installs stored %d messages and %d events, want 0 and %d", messages, after, before)
-	}
-	response = apitest.DispatchRequest(t, handler, http.MethodPost, path, input, "alice")
+	checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 2), pmdoctest.CalloutKindCreatableSince(t, 3))
+	const body = "A message whose first two attempts are rolled back."
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": body}, "alice")
 	if response.Code != http.StatusCreated {
-		t.Fatalf("same message sent again=%d %s, want 201", response.Code, response.Body.String())
+		t.Fatalf("message response=%d %s, want 201", response.Code, response.Body.String())
+	}
+	if got := checks.Load(); got < 3 {
+		t.Fatalf("the message reached %d commit checks, want a third attempt after its second install", got)
+	}
+	var messages, matching, events int
+	if err := database.Pool.QueryRow(context.Background(), `select
+		(select count(*) from comments where issue_key = $1),
+		(select count(*) from comments where issue_key = $1 and body = $2),
+		(select count(*) from events where issue_key = $1 and type = 'comment.created')`, issue.Key, body).Scan(&messages, &matching, &events); err != nil {
+		t.Fatal(err)
+	}
+	if messages != 1 || matching != 1 || events != 1 {
+		t.Fatalf("two installs stored %d messages, %d with the sent body, and %d events, want one of each", messages, matching, events)
 	}
 }

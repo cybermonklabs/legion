@@ -6,8 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -15,13 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type roleArtifactRead struct {
@@ -193,7 +192,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 		t.Fatalf("read the coverage: status=%d body=%s", coverageRead.Code, coverageRead.Body.String())
 	}
 	coverage := apitest.DecodeBody[displaymodel.IssueCoverage](t, coverageRead)
-	if requirement := apitest.RequirementOf(t, coverage, "r1"); !coverage.HasPlan || requirement.PlanTasks != 1 || slices.Contains(coverage.Gaps, "r1 "+core.NoPlanTaskReasonForTest) {
+	if requirement := apitest.RequirementOf(t, coverage, "r1"); !coverage.HasPlan || requirement.PlanTasks != 1 || slices.Contains(coverage.Gaps, "r1 "+documentkit.NoPlanTaskReasonForTest) {
 		t.Fatalf("the coverage reads has_plan %t, r1 %+v and gaps %q; want the plan task of the plan's Markdown counted",
 			coverage.HasPlan, requirement, coverage.Gaps)
 	}
@@ -250,7 +249,7 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps core.D
 		t.Fatalf("read the plan: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return docs.QueueReview(b, deps.Events, artifact, 1, "approved", docs.ReviewKindPlanReview,
+		return new(docs.Ledger).QueueReview(b, deps.Events, artifact, 1, "approved", docs.ReviewKindPlanReview,
 			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil, nil, func(model.ArtifactReview, model.Event) {})
 	}); err != nil {
 		t.Fatalf("record the plan review of the file: %v", err)
@@ -260,30 +259,38 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps core.D
 	}
 }
 
-func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
+func TestOnlyARoleFilesConversionNamesNoVersion(t *testing.T) {
 	t.Parallel()
-	registry := metrics.New()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), Metrics: registry})
-	issue := apitest.CreateInteractionIssue(t, handler, "ROLE", "A plan stored as a file", apitest.RoleDocumentSpec)
-	apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
-	upload := func(what, content string) {
-		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
-			map[string]string{"name": "plan.md", "content": content}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("%s: status=%d body=%s; want 201", what, response.Code, response.Body.String())
-		}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+			issue := apitest.CreateInteractionIssue(t, handler, "ROLE", "Role documents stored as files", apitest.RoleDocumentSpec)
+			requirement := "dispatch://" + issue.Key + "/spec#b-r1"
+			for _, role := range []struct{ name, markdown string }{
+				{"plan.md", "# Plan\n\n" + apitest.PlanTaskServing("t1", requirement)},
+				{"verification.md", "# Verification\n\n" + apitest.CheckServing("k1", requirement)},
+			} {
+				t.Run(role.name, func(t *testing.T) {
+					file := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, role.name, "file", "text/plain; charset=utf-8", []byte("Typed in an editor.\n"))
+					upload := func(markdown string) *httptest.ResponseRecorder {
+						t.Helper()
+						return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/artifacts",
+							map[string]any{"name": role.name, "content": markdown}, "alice")
+					}
+					converted := upload(role.markdown)
+					if converted.Code != http.StatusCreated {
+						t.Fatalf("the conversion of %s, stored as a file, into a document: status=%d body=%s; want 201", role.name, converted.Code, converted.Body.String())
+					}
+					if answer := apitest.DecodeBody[apitest.UploadedArtifact](t, converted); answer.Artifact.ID != file || answer.Artifact.Kind != "doc" || answer.Version.Number != 2 {
+						t.Fatalf("the conversion of %s answered %s; want version 2 of %s, a document", role.name, converted.Body.String(), file)
+					}
+					replaced := upload(role.markdown + "\nThe second draft.\n")
+					want := apitest.PreconditionRequiredStatus(version)
+					if code, _ := testserver.RefusalOf(t, replaced); replaced.Code != want || code != "PRECONDITION_REQUIRED" {
+						t.Fatalf("a replacement of the converted %s that names no version: status=%d body=%s; want %d PRECONDITION_REQUIRED", role.name, replaced.Code, replaced.Body.String(), want)
+					}
+				})
+			}
+		})
 	}
-	counted := func(want int, after string) {
-		t.Helper()
-		if sample, line := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), fmt.Sprintf("%s %d", documents.UnguardedReplacementsMetricForTest, want); sample != line {
-			t.Errorf("after %s the counter reads %q, want %q", after, sample, line)
-		}
-	}
-
-	markdown := "# Plan\n\n" + apitest.PlanTaskServing("t1", "dispatch://"+issue.Key+"/spec#b-r1")
-	upload("the conversion of plan.md, stored as a file, into the plan", markdown)
-	counted(0, "the conversion")
-	upload("a replacement of the converted plan that names no token", markdown+"\nThe plan's second draft.\n")
-	counted(1, "the replacement that names no token")
 }

@@ -1,12 +1,11 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-
+import { moveTheBox } from "../../lib/readers-place";
 import { BLOCK_ID_ATTRIBUTE } from "./block-id";
-import { moveTheBox } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 
 const PANE_STUCK_LINES = "[data-pane-head-line], [data-pane-stuck-line]";
 
-function stuckHeadRoom(container: HTMLElement): number {
+export function stuckHeadRoom(container: HTMLElement): number {
   return Array.from(container.querySelectorAll(PANE_STUCK_LINES)).reduce(
     (room, line) => room + line.getBoundingClientRect().height,
     Number.parseFloat(getComputedStyle(container).scrollPaddingTop) || 0

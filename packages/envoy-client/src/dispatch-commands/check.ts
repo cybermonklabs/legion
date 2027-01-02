@@ -93,7 +93,6 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_merge_bot_staging: true,
   dispatch_send_to_agent: true,
   dispatch_architecture_sync: true,
-  dispatch_lenses: true,
 };
 
 function canonicalExternalIssueRef(value: string): string {
@@ -648,8 +647,8 @@ export async function resolveOwnerArguments(
   const { reply_to: replyTo } = args;
   if (
     tool === "dispatch_comment" &&
-    isBareCommentReply(args) &&
-    normalizeUUID(replyTo as string) !== undefined
+    (typeof args["session"] === "string" ||
+      (isBareCommentReply(args) && normalizeUUID(replyTo as string) !== undefined))
   ) {
     return { args, ref, owner: null };
   }

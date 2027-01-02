@@ -1,5 +1,5 @@
-import { expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import {
   focusManager,
   InfiniteQueryObserver,
@@ -14,7 +14,10 @@ import { createElement, type ReactNode } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
+import { keepItemRefusals } from "./item-refusals";
+import { askThreadQuery } from "./queries";
 import {
+  APP_QUERY_DEFAULTS,
   askSignInAgain,
   DispatchQueryClient,
   hearLiveEvent,
@@ -27,7 +30,6 @@ import {
   replaceQueryData,
   useFailedRead,
 } from "./query-client";
-import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
 
 function heldServer(initial: string) {
@@ -63,6 +65,34 @@ async function settle(): Promise<void> {
     await Promise.resolve();
   }
 }
+
+test("the app's client remembers from its first read that a question was refused, through later failures and writes into the cache, until a read of it succeeds", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+  const answers = [
+    new ApiError(403, { error: "refused" }),
+    new ApiError(500, { error: "failed" }),
+    new ApiError(500, { error: "failed again" }),
+  ];
+  const read = (queryFn: () => Promise<never>) =>
+    client
+      .fetchQuery({ ...askThreadQuery("ask-1"), queryFn, retry: 2 })
+      .catch((error: unknown) => error);
+  expect(await read(() => Promise.reject(answers.shift()))).toMatchObject({ status: 500 });
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
+  expect(
+    await read(() => Promise.reject(new ApiError(500, { error: "still failing" })))
+  ).toMatchObject({ status: 500 });
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
+  client.setQueryData(askThreadQuery("ask-1").queryKey, { ask: { id: "ask-1" } } as never);
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
+  await client.fetchQuery({
+    ...askThreadQuery("ask-1"),
+    queryFn: async () => ({ ask: { id: "ask-1" } }) as never,
+    staleTime: 0,
+  });
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(false);
+  client.clear();
+});
 
 test("a mutation's invalidation during a fetch ends on the answer after the write, with never two requests in flight", async () => {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -403,6 +433,94 @@ test("a hold keeps back the queries it names exactly, and no query under their k
     expect(issue.requests()).toBe(2);
   } finally {
     for (const stop of unsubscribe) stop();
+  }
+});
+
+/** A drawn read under the app's own settings, and a clock that only `pass` moves. */
+async function drawnRead(answer: () => unknown) {
+  jest.useFakeTimers();
+  const start = Date.now();
+  let passed = 0;
+  let requests = 0;
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { ...APP_QUERY_DEFAULTS, retry: false } },
+  });
+  const unsubscribe = new QueryObserver(client, {
+    queryFn: async () => {
+      requests += 1;
+      return answer();
+    },
+    queryKey: ["issue", "CORE-1", "coverage"],
+  }).subscribe(() => {});
+  await settle();
+  return {
+    requests: () => requests,
+    pass: async (ms: number) => {
+      passed += ms;
+      jest.advanceTimersByTime(ms);
+      setSystemTime(start + passed);
+      await settle();
+    },
+    end: () => {
+      unsubscribe();
+      client.clear();
+      setSystemTime();
+      jest.useRealTimers();
+    },
+  };
+}
+
+test.each([
+  ["the coverage", { index_owed: { documents: [], more: 1 } }, {}],
+  ["the references", { targets: [{ index_owed: true }] }, { targets: [{}] }],
+  [
+    "the priorities",
+    { items: [{ description_references: [{ index_owed: true }] }] },
+    { items: [] },
+  ],
+])("%s is read again, after growing waits, until no index is owed", async (_name, owed, whole) => {
+  let answer: unknown = owed;
+  const read = await drawnRead(() => answer);
+  try {
+    expect(read.requests()).toBe(1);
+    for (const [wait, asked] of [
+      [2_000, 2],
+      [2_000, 3],
+      [4_000, 4],
+    ] as const) {
+      await read.pass(wait - 1);
+      expect(read.requests()).toBe(asked - 1);
+      await read.pass(1);
+      expect(read.requests()).toBe(asked);
+    }
+    answer = whole;
+    await read.pass(8_000);
+    expect(read.requests()).toBe(5);
+    await read.pass(600_000);
+    expect(read.requests()).toBe(5);
+  } finally {
+    read.end();
+  }
+});
+
+test("reads that fail while an index is owed wait longer each time, up to a minute", async () => {
+  let fails = false;
+  const read = await drawnRead(() => {
+    if (fails) throw new Error("the server is away");
+    return { index_owed: { documents: [], more: 1 } };
+  });
+  try {
+    fails = true;
+    for (const [failed, wait] of [
+      2_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000,
+    ].entries()) {
+      await read.pass(wait - 1);
+      expect(read.requests()).toBe(failed + 1);
+      await read.pass(1);
+      expect(read.requests()).toBe(failed + 2);
+    }
+  } finally {
+    read.end();
   }
 });
 
@@ -812,7 +930,7 @@ test("refetch and invalidation skip searches that timed out even if keyword fall
     await queryClient.fetchQuery({
       queryFn: async () => {
         asked.fallback += 1;
-        return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }], total: 1 };
+        return { degraded: "meaning_timeout", items: [{ id: "ACME-1" }], total: 1 };
       },
       queryKey: ["search", "navigation"],
     });
@@ -1143,7 +1261,7 @@ test("a history read the session did not answer is not asked again, since each a
 });
 
 const commentsRead = ["comments", "CORE-1"];
-const serverDown = { error: new Error("the server is down"), nextPage: false };
+const serverDown = { error: new Error("the server is down"), gone: false, nextPage: false };
 
 function failedRead(client: DispatchQueryClient, queryKey: QueryKey) {
   const { result, unmount } = renderHook(() => useFailedRead(queryKey), {
@@ -1219,6 +1337,24 @@ test("a read that succeeds ends a failed read, and a read that never failed is n
   expect(failedRead(fresh, commentsRead)).toBeUndefined();
 });
 
+test.each([403, 404])(
+  "a read answered with %i stays gone through a later failure, until a read succeeds",
+  async (status) => {
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(commentsRead, ["kept"]);
+    const read = (queryFn: () => Promise<string[]>) =>
+      client.fetchQuery({ queryFn, queryKey: commentsRead }).catch(() => undefined);
+    await read(() => Promise.reject(serverDown.error));
+    expect(failedRead(client, commentsRead)?.gone).toBe(false);
+    await read(() => Promise.reject(new ApiError(status, { error: "no" })));
+    await read(() => Promise.reject(serverDown.error));
+    expect(failedRead(client, commentsRead)).toEqual({ ...serverDown, gone: true });
+    await read(() => Promise.resolve(["read"]));
+    await read(() => Promise.reject(serverDown.error));
+    expect(failedRead(client, commentsRead)).toEqual(serverDown);
+  }
+);
+
 function pagedRead(client: DispatchQueryClient) {
   let failure: Error | undefined;
   const queryKey = ["activity", "CORE-1"];
@@ -1232,6 +1368,7 @@ function pagedRead(client: DispatchQueryClient) {
   return {
     failed: () => failedRead(client, queryKey),
     pages: () => client.getQueryData<{ pages: number[] }>(queryKey)?.pages,
+    stale: () => client.getQueryState(queryKey)?.isInvalidated,
     read: async (what: "next page" | "whole list", failsWith?: Error) => {
       failure = failsWith;
       await (what === "next page" ? list.fetchNextPage() : list.refetch());
@@ -1246,14 +1383,17 @@ test("the next page of a list, loaded or not, leaves the failure of the list's l
   const refresh = new Error("the refresh failed");
   await list.read("whole list");
   await list.read("whole list", refresh);
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toEqual({ error: refresh, gone: false, nextPage: false });
   await list.read("next page");
   expect(list.pages()).toEqual([0, 1]);
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toEqual({ error: refresh, gone: false, nextPage: false });
+  expect(list.stale(), "the page made the list read as fresh").toBe(true);
   await list.read("next page", new Error("the page failed"));
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toEqual({ error: refresh, gone: false, nextPage: false });
   await list.read("whole list");
   expect(list.failed()).toBeUndefined();
+  await list.read("next page");
+  expect(list.stale()).toBe(false);
 });
 
 test("the failure of a next page ends with that page, and gives way to the failure of a refresh", async () => {
@@ -1264,12 +1404,12 @@ test("the failure of a next page ends with that page, and gives way to the failu
   const refresh = new Error("the refresh failed");
   await list.read("whole list");
   await list.read("next page", page);
-  expect(list.failed()).toEqual({ error: page, nextPage: true });
+  expect(list.failed()).toEqual({ error: page, gone: false, nextPage: true });
   await list.read("next page");
   expect(list.failed()).toBeUndefined();
   await list.read("next page", page);
   await list.read("whole list", refresh);
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toEqual({ error: refresh, gone: false, nextPage: false });
 });
 
 test("a read asked afresh is judged by the answer of a read that started after it, not by the one already out, a write, or a read with no answer", async () => {

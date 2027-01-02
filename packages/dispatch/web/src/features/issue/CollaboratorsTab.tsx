@@ -1,15 +1,15 @@
-import type { LegionStepRole } from "@legion/contracts";
+import type {
+  IssueCollaboratorAgent,
+  IssueCollaboratorPerson,
+  IssueCollaborators,
+  LegionStepRole,
+} from "@legion/contracts";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
-import type {
-  IssueCollaboratorAgent,
-  IssueCollaboratorLegionAgent,
-  IssueCollaboratorPerson,
-  IssueCollaborators,
-} from "../../api/types";
+import type { IssueCollaboratorLegionAgent } from "../../api/read-shapes";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -110,6 +110,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
   if (query.isError) {
     return (
       <QueryError
+        error={query.error}
         message="Couldn't load who worked this issue."
         onRetry={() => query.refetch()}
         retrying={query.isFetching}

@@ -2,143 +2,63 @@ package architecture
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-const (
-	pushAfterCloseMessage        = "dispatch architecture: a push reached the importer after it began to close; this process imports nothing for it, and a source on that repository and branch, if any, is imported again at its next five-minute pass"
-	pushRefusedMessage           = "dispatch architecture: a push reached the importer after it began to close; this process does not import the source for it, and the source is imported again at its next five-minute pass"
-	importedAfterPushMessage     = "dispatch architecture: imported after a push"
-	importAfterPushFailedMessage = "dispatch architecture: import after a push failed"
-	pushesUncoveredMessage       = "dispatch architecture: the process stopped before an import covered these pushes; the next process's five-minute import repairs them"
-)
-
-const markDueTimeout = 5 * time.Second
-
-type pushedSource struct {
-	branch string
-	at     []time.Time
-}
-
-func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
+// Pushed marks each enabled source on repo at branch as owed a read, due at once, in tx, its
+// caller's transaction, and answers start, which wakes this process's reads. It starts nothing
+// itself. The caller runs start only once tx has committed, so a mark that did not commit reads
+// nothing, and a mark that committed leaves the source owed to a claim of any process until a read's
+// answer covers it: a process that stops before start runs leaves the source to the next process.
+// start returns without waiting for the read, and a start run once the importer has begun to close
+// (Close) reads nothing and logs so (Wake).
+//
+// The caller owns the claim of the push's delivery and the fence of the intake's hold: delivery
+// claims the push's hand-off in tx and begins tx with duty.BeginFenced, so a delivery the intake
+// receives again marks nothing and reads GitHub nothing, and a process whose hold another process
+// has since taken writes nothing.
+//
+// The mark clears a retry time GitHub's failure set and keeps the count of failed reads: main reads
+// a source at each push, so a push in a backoff waits for nothing, and a read that fails again backs
+// off from where the backoff was.
+//
+// An importer with no GitHub App (HasApp false), and a push that reaches no enabled source, mark
+// nothing and answer a nil start.
+func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (start func(), err error) {
 	if !i.HasApp() {
-		return nil
+		return nil, nil
 	}
-	sources, err := i.markDue(ctx, repo, branch)
+	marked, err := markDue(ctx, tx, repo, branch)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if i.owner.Err() != nil {
-		slog.Warn(pushAfterCloseMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
-		return nil
+	if marked == 0 {
+		return nil, nil
 	}
-	for _, source := range sources {
-		i.recordPush(source, branch)
-	}
-	return nil
+	return i.Wake, nil
 }
 
-func (i *Importer) markDue(ctx context.Context, repo, branch string) ([]EnabledSource, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markDueTimeout)
-	defer cancel()
-	rows, err := i.store.Pool.Query(ctx, `
-		update architecture_sources set succeeded_at = null
-		where enabled and lower(repo) = lower($1) and branch = $2
-		returning project_key, repo
+// markDue marks each enabled source on repo at branch as owed a read in tx and answers how many it
+// marked. It locks the rows in one order, so marks of one push in two transactions do not deadlock.
+func markDue(ctx context.Context, tx pgx.Tx, repo, branch string) (int64, error) {
+	tag, err := tx.Exec(ctx, `
+		with locked as materialized (
+			select project_key, id from architecture_sources
+			where enabled and lower(repo) = lower($1) and branch = $2
+			order by project_key, id
+			for update
+		)
+		update architecture_sources s
+		set read_owed_at = coalesce(s.read_owed_at, now()), read_marks = s.read_marks + 1, read_retry_at = null
+		from locked where s.project_key = locked.project_key and s.id = locked.id
 	`, repo, branch)
-	var sources []EnabledSource
-	if err == nil {
-		sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[EnabledSource])
-	}
 	if err != nil {
-		return nil, fmt.Errorf("mark the architecture sources on %s at branch %s for the next import: %w",
+		return 0, fmt.Errorf("mark the architecture sources on %s at branch %s for the next import: %w",
 			githubapp.ShownBody(repo), githubapp.ShownBody(branch), err)
 	}
-	return sources, nil
-}
-
-func (i *Importer) recordPush(source EnabledSource, branch string) {
-	key := syncKey(source.Project, source.Repo)
-	i.pushMu.Lock()
-	defer i.pushMu.Unlock()
-	pending, running := i.pushes[key]
-	if !running {
-		if !i.running.Begin(1) {
-			pushLogger(source, branch).Warn(pushRefusedMessage)
-			return
-		}
-		pending = &pushedSource{}
-		i.pushes[key] = pending
-		go i.importPushes(source)
-	}
-	pending.branch = branch
-	pending.at = append(pending.at, time.Now())
-}
-
-func (i *Importer) importPushes(source EnabledSource) {
-	defer i.running.Done()
-	key := syncKey(source.Project, source.Repo)
-	owner := githubrate.WithCaller(i.owner, string(githubreads.ArchitectureImport))
-	for {
-		i.pushMu.Lock()
-		pending := i.pushes[key]
-		newest, branch := pending.at[len(pending.at)-1], pending.branch
-		i.pushMu.Unlock()
-		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
-		if i.afterPushSync != nil {
-			i.afterPushSync()
-		}
-		var refused *contentFailure
-		read := err == nil || errors.Is(err, ErrNoSource) || errors.As(err, &refused)
-		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, read)
-		switch {
-		case err == nil:
-			commit := ""
-			if synced.LastCommit != nil {
-				commit = *synced.LastCommit
-			}
-			pushLogger(source, branch).Info(importedAfterPushMessage, "commit", commit, "pushes", covered)
-		case errors.Is(err, ErrNoSource), stopping:
-		default:
-			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", err)
-		}
-		if uncovered > 0 {
-			pushLogger(source, branch).Warn(pushesUncoveredMessage, "pushes", uncovered)
-		}
-		if !again {
-			return
-		}
-	}
-}
-
-func pushLogger(source EnabledSource, branch string) *slog.Logger {
-	return slog.With("project", source.Project,
-		"repo", githubapp.ShownBody(source.Repo), "branch", githubapp.ShownBody(branch))
-}
-
-func (i *Importer) coverPushes(key string, servedAt time.Time, whole bool) (covered, uncovered int, stopping, again bool) {
-	i.pushMu.Lock()
-	defer i.pushMu.Unlock()
-	pending := i.pushes[key]
-	stopping = i.owner.Err() != nil
-	if whole || !stopping {
-		for covered < len(pending.at) && !pending.at[covered].After(servedAt) {
-			covered++
-		}
-		pending.at = pending.at[covered:]
-	}
-	if !stopping && len(pending.at) > 0 {
-		return covered, 0, false, true
-	}
-	delete(i.pushes, key)
-	return covered, len(pending.at), stopping, false
+	return tag.RowsAffected(), nil
 }

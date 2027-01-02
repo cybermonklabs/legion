@@ -9,12 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -51,7 +53,7 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	answered := make(chan answer, 1)
 	go func() {
 		var tick BlockIndexTick
-		_, _, err := service.readEventsAfterCursor(ctx, &tick)
+		_, err := service.readEventsAfterCursor(ctx, &tick)
 		answered <- answer{tick, err}
 	}()
 	testwait.Eventually(t, "the tick's read of the events after its build's cursor to answer or to wait on an owner lock", func() bool {

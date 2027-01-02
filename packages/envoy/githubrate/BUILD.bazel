@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 exports_files(
     ["native-cost.receipt.schema.json"],
     visibility = ["//packages/envoy/githubreceipts:__pkg__"],
@@ -17,6 +19,9 @@ go_library(
         "process.go",
         "quota.go",
         "refusal.go",
+        "repair.go",
+        "repair_nohooks.go",
+        "repair_testhooks.go",
         "untagged.go",
     ],
     importpath = "github.com/sjawhar/envoy/githubrate",
@@ -27,6 +32,8 @@ go_test(
     name = "githubrate_test",
     size = "small",
     srcs = [
+        "admit_hooks_test.go",
+        "admit_test.go",
         "counting_test.go",
         "events_test.go",
         "gitanswer_test.go",
@@ -49,5 +56,6 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
     ],
 )

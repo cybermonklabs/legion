@@ -11,6 +11,8 @@ _GO_WRAPPER = "//bazel/go:wrapper.sh"
 _CASE_CHECKER = "//bazel/casecap:check"
 _CASE_ENV = ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET", "LEGION_CASE_CAP_CHECK"]
 
+PART_OF = "part-of:"
+
 def go_case_cap(name, env, data, case_caps, mixed = False):
     """Declare the checker and target-local cap for a public Go action."""
     prefix = "LEGION_GO_RIG_CASE_" if mixed else "LEGION_CASE_"
@@ -23,17 +25,59 @@ def go_case_cap(name, env, data, case_caps, mixed = False):
         data = merge_data(data, [_CASE_CHECKER] + ([case_caps] if case_caps else [])),
     )
 
+def _part_name(name, number):
+    return "%s_shard_%d" % (name, number)
+
+def part_names(name, parts):
+    """The names of the public tests of a group of `parts` parts.
+
+    `name` itself is none of them: it is the suite of them all, so that a pass of `name` is a pass of
+    the whole group.
+    """
+    return [_part_name(name, number) for number in range(1, parts + 1)]
+
+def first_part(test):
+    """The rule of the Go test `test`, or of its first part where `test` has shards; None before it is written."""
+    return native.existing_rule(_part_name(test, 1)) or native.existing_rule(test)
+
+def part_of(test):
+    """The tags of a target that is made from the Go test `test`, or that runs tests which `test` skips.
+
+    They put the target in the suite `test`, or, where `test` is itself made from a Go test, in the
+    suite that `test` is in.
+    """
+    rule = first_part(test)
+    if not rule:
+        fail("no Go test %s is written before the target that is a part of it in //%s" % (test, native.package_name()))
+    tags = [tag for tag in rule["tags"] if tag.startswith(PART_OF)]
+    if not tags:
+        fail("//%s:%s has parts, so it needs shards: without them its name runs its own tests alone. Write shards = 1 where one target runs them" % (native.package_name(), test))
+    return tags
+
+def parts_suite(name, parts):
+    """Declare `name`, the suite of a group of `parts` tests (part_names), none of them a Go test's shard."""
+    native.test_suite(
+        name = name,
+        tags = ["manual"],
+        tests = [":" + part for part in part_names(name, parts)],
+    )
+
 def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
     """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment."""
     tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
-    names = [name] + ["%s_shard_%d" % (name, n) for n in range(2, (shards or 1) + 1)]
-    for index, public_name in enumerate(names):
+    if shards:
+        # Bazel fills a suite without `tests` by its tags once it has read the whole BUILD file, so a part
+        # written later is in it. The suite's `manual` keeps it out of wildcard patterns, and Bazel
+        # leaves a `manual` part out of the suite.
+        native.test_suite(name = name, tags = ["manual", PART_OF + name])
+        tags.append(PART_OF + name)
+    for index, public_name in enumerate([_part_name(name, number) for number in range(1, shards + 1)] if shards else [name]):
         runner_args = []
         runner_data = []
         if tagged:
             runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tagged, native.package_name() or "."]
             runner_data.append(_TAGGED_TESTS)
-        if shards:
+        if shards and shards > 1:
             runner_args += ["--shard", str(index), str(shards)]
         if check:
             runner_args += ["--check", "$(rootpath %s)" % check]
@@ -42,7 +86,7 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
         run_data = merge_data([":" + inner], merge_data(runner_data, data))
         args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
         declared = go_case_cap(public_name, public.get("env") or {}, run_data, case_caps)
-        if shards:
+        if shards and shards > 1:
             declared.env["LEGION_GO_TARGET_ARG_COUNT"] = str(len(inner_args))
         run_attrs = dict(public, env = declared.env, env_inherit = [key for key in public.get("env_inherit") or [] if key not in _CASE_ENV])
         if services:

@@ -12,20 +12,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request) {
+func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueAdmissionRecovery]) {
 	var input core.UpdateIssueInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: input})
+	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: input, Admission: recovery})
 }
 
 func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call core.IssueWriteCall) {
@@ -33,6 +35,13 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if call.Gates != nil {
+		if err := refuseDesignGateWriter(r.Context(), s.Deps.Store.Pool, writer, r.PathValue("key")); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		core.MarkReadCheckPassed(r.Context())
 	}
 	if call.Fields.Labels != nil {
 		apiform.WarnLoneCR(r.Context(), "labels", (*call.Fields.Labels)...)
@@ -47,17 +56,17 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 	}
 	call.Writer, call.Key = writer, r.PathValue("key")
 	call.Outliving, call.AdviceRoute = core.OutlivingTheClient(r), core.RouteName(r.Context())
-	written, err := s.WriteIssue(r.Context(), call)
+	written, err := issuekit.Of(s.Server).WriteIssue(r.Context(), call)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if written.AdmissionReply != nil {
-		core.WriteJSON(w, http.StatusOK, written.AdmissionReply)
+		routing.WriteJSON(w, http.StatusOK, written.AdmissionReply)
 		return
 	}
-	core.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &written.Issue)
-	core.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(core.IssuePatchAnswer{Issue: written.Issue, NeedsChange: written.NeedsChange,
+	issuekit.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &written.Issue)
+	routing.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(core.IssuePatchAnswer{Issue: written.Issue, NeedsChange: written.NeedsChange,
 		AdmissionChecked: call.Fields.CheckAdmission}, written.Advice))
 }
 
@@ -72,12 +81,7 @@ func (s *Server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, po
 		s.WriteHandlerError(w, r, core.Errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can recover its admission receipt"))
 		return
 	}
-	reply, err := core.ProjectKeptIssueAnswer(ctx, s.Deps.Store.Pool, r.PathValue("key"), http.StatusOK, []byte(point.Reply), apirefusal.V2)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reply, err = core.ProjectAdmissionLinks(ctx, s.Deps.Store.Pool, reply)
+	reply, err := core.ProjectKeptIssueAnswer(ctx, s.Deps.Store.Pool, r.PathValue("key"), http.StatusOK, []byte(point.Reply), refusalform.V2)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -87,7 +91,7 @@ func (s *Server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, po
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.RecipientJSON{Body: reply, Recipients: s.WriteRecipients(ctx, eventIDs)})
+	routing.WriteJSON(w, http.StatusOK, core.RecipientJSON{Body: reply, Recipients: s.WriteRecipients(ctx, eventIDs)})
 }
 
 func (s *Server) visibleAdmissionEventIDs(ctx context.Context, ids []int64) ([]int64, error) {

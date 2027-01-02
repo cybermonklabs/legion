@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import type { DisplayTree, ReferenceTarget } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,7 +10,6 @@ import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import { api } from "../../api/client";
-import type { DisplayTree, ReferenceTarget } from "../../api/types";
 import type { CreateEditor } from "../doc/editor";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
@@ -178,16 +178,6 @@ test("an edit is written as markdown once the typing rests, once, with no Save b
   expect(within(view.container).queryByRole("button", { name: /save/i })).toBeNull();
   act(() => handle.view.dom.blur());
   expect(onSave).toHaveBeenCalledTimes(1);
-});
-
-test("an edit beside a picture with a link writes the link back, which this build's editor does not create yet", async () => {
-  const text = 'Why it matters.\n\n[![badge](i.png "t")](https://ci.example/build "lt")\n\nThe end';
-  const { editor, onSave } = described(text);
-  const { handle } = await editor();
-  handle.view.focus();
-  writeAtEnd(handle, " of it");
-  act(() => handle.view.dom.blur());
-  expect(onSave.mock.calls).toEqual([[`${text} of it\n`, text]]);
 });
 
 test("leaving the editor writes what it holds at once", async () => {

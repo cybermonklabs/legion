@@ -1,10 +1,40 @@
-import { test as base } from "@playwright/test";
+import { test as base, type Page } from "@playwright/test";
 
+import { type Ask, type Endpoint, NO_ENDPOINT, respond } from "../../fake/endpoint";
+import { world as makeWorld, type World, type WorldInput } from "../../fake/world";
 import { requestKey } from "../known-misses";
-import { REPLAYED_ROUTES, recordable } from "../recording";
+import { REPLAYED_ROUTES } from "../recording";
 import { answerTheBuildPoll, answerTheLiveSocket } from "./browser";
-import { type Ask, type Endpoint, modelled, taken, UnmodelledRequest } from "./endpoint";
-import { world as makeWorld, type World, type WorldInput } from "./world";
+
+export async function serveEndpoints(
+  page: Pick<Page, "route">,
+  endpoints: readonly Endpoint[],
+  world: World,
+  origin: string
+): Promise<readonly string[]> {
+  const unanswered: string[] = [];
+  await page.route(REPLAYED_ROUTES, async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const url = new URL(request.url());
+    const ask: Ask = {
+      body: request.postDataBuffer(),
+      headers: new Headers(request.headers()),
+      method,
+      path: url.pathname,
+      query: url.searchParams,
+    };
+    const answer =
+      url.origin === origin ? respond(endpoints, world, ask) : { unanswered: NO_ENDPOINT };
+    if ("unanswered" in answer) {
+      const key = requestKey(method, url.href, ask.body);
+      unanswered.push(answer.unanswered === NO_ENDPOINT ? key : `${key} (${answer.unanswered})`);
+      return route.abort();
+    }
+    return route.fulfill({ headers: answer.headers, json: answer.body, status: answer.status });
+  });
+  return unanswered;
+}
 
 export function fixtured(
   endpoints: readonly Endpoint[],
@@ -14,41 +44,8 @@ export function fixtured(
     served: [
       async ({ page, world, baseURL }, use, test) => {
         const origin = new URL(baseURL ?? "").origin;
-        const unanswered: string[] = [];
         await answerTheLiveSocket(page);
-        await page.route(REPLAYED_ROUTES, async (route) => {
-          const request = route.request();
-          const method = request.method();
-          if (!recordable(method, request.url())) return route.continue();
-          const url = new URL(request.url());
-          const ask: Ask = {
-            body: request.postDataBuffer(),
-            method,
-            path: url.pathname,
-            query: url.searchParams,
-          };
-          const endpoint =
-            url.origin === origin
-              ? endpoints.find((candidate) => taken(candidate, ask))
-              : undefined;
-          if (endpoint === undefined) {
-            unanswered.push(requestKey(method, url.href, ask.body));
-            return route.abort();
-          }
-          try {
-            modelled(endpoint, ask);
-            const answer = endpoint.answer(world, ask);
-            return route.fulfill({
-              headers: answer.headers,
-              json: answer.body,
-              status: answer.status,
-            });
-          } catch (error) {
-            if (!(error instanceof UnmodelledRequest)) throw error;
-            unanswered.push(`${requestKey(method, url.href, ask.body)} (${error.message})`);
-            return route.abort();
-          }
-        });
+        const unanswered = await serveEndpoints(page, endpoints, world, origin);
         await answerTheBuildPoll(page, origin);
         await use(undefined);
         if (test.status !== "skipped" && unanswered.length > 0) {

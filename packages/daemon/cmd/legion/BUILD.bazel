@@ -1,7 +1,5 @@
 # gazelle:build_tags legion_move_fixture
-# gazelle:build_tags legion_prepush_fixture
 # gazelle:exclude move_fixture.go
-# gazelle:exclude prepush_fixture.go
 # gazelle:exclude legion_dependencies_test.go
 
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
@@ -32,6 +30,11 @@ CI_FILE_TESTS = [
     "TestCIFileRetainedFailureRedactsSplitAndTruncatedURLs",
 ]
 
+# keep
+HOST_END_TESTS = [
+    "TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession",
+]
+
 # gazelle:build_tags codex_child_sandbox,codex_guard_routing
 
 go_library(
@@ -40,7 +43,6 @@ go_library(
         ["*.go"],
         exclude = [
             "*_test.go",
-            "prepush_fixture.go",
         ],
     ),  # keep
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
@@ -83,6 +85,7 @@ go_library(
         "//packages/daemon/internal/reopenreport",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/rolerules",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -103,6 +106,8 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/subjectforms",
         "//packages/envoy/tlstimeout",
         "@com_github_google_uuid//:uuid",
         "@com_github_spf13_cobra//:cobra",
@@ -140,8 +145,6 @@ go_binary(
     embed = [":legion_lib"],
     x_defs = _TEST_NO_NETWORK_X_DEFS | {
         "main.ghRoleStateBase": "/nonexistent/legion-test-names-no-role-state",
-        "main.prepushCheckPath": "/nonexistent/legion-test-names-no-prepush-check",
-        "main.prepushRepositoriesFile": "/nonexistent/legion-test-names-no-prepush-repositories.txt",
         "github.com/sjawhar/legion/daemon/internal/clicmd.TLSTimeoutCurl": "/nonexistent/legion-test-names-no-curl",
         "github.com/sjawhar/legion/daemon/internal/clicmd.TLSTimeoutStampDir": "/nonexistent/legion-test-names-no-tls-timeout-stamps",
         "testing.testBinary": "1",
@@ -181,7 +184,7 @@ go_test(
     args = [
         "-test.parallel=4",
         "-test.skip",
-        anchored(TLS_TESTS + CI_FILE_TESTS + LEAK_CHECK_STANDIN_TESTS),
+        anchored(TLS_TESTS + CI_FILE_TESTS + HOST_END_TESTS + LEAK_CHECK_STANDIN_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + glob(
@@ -241,9 +244,12 @@ go_test(
         "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clicmd",
+        "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
+        "//packages/daemon/internal/credential",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/envlisting",
@@ -269,6 +275,7 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/projection",
+        "//packages/daemon/internal/prompts",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/redact",
@@ -307,13 +314,16 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clitest",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "//packages/envoy/topicmatch",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@in_gopkg_yaml_v3//:yaml_v3",
@@ -349,6 +359,23 @@ go_test_part(
     ],
 )
 
+# keep
+SUDO_TESTS = ["TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails"]
+
+# On demand: TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails puts a real sudo between the daemon and
+# a second Unix user, and its stopper stops every end helper of that user, so it needs a machine with
+# that user and a sudo rule for it, and LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION
+# naming them; no test target can give it those, so the case skips where legion_test selects it.
+# scripts/e2e/pane-user-sudo.sh runs it in a throwaway container it sets up so; on such a machine,
+# run `bazel run //packages/daemon/cmd/legion:legion_sudo`.
+# Its reap checks run in CI with a stand-in sudo (internal/paneuser/bound_test.go).
+# keep
+go_test_by_hand(
+    name = "legion_sudo",
+    of = "legion_test",
+    tests = SUDO_TESTS,
+)
+
 # legion ci-file's tests run in a small part for the same reason.
 go_test_part(
     name = "legion_ci_file_test",
@@ -372,7 +399,31 @@ go_test_part(
     ],
 )
 
-# The stand-in checks run in pull request CI even when the installed checker is absent.
+# The installed end's session test runs in a small part for the same reason.
+go_test_part(
+    name = "legion_host_end_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(HOST_END_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["x86_64"],
+    tools = [
+        "codex",
+        "gh",
+        "git",
+        "go",
+        "jj",
+        "tmux",
+    ],
+)
+
+# The stand-in checks run in pull request CI even when the installed checker is absent. The part
+# runs legion_test's binary (shared), so the package is compiled and linked once for both.
 go_test_part(
     name = "legion_leak_check_standin_test",
     size = "small",
@@ -383,6 +434,7 @@ go_test_part(
         anchored(LEAK_CHECK_STANDIN_TESTS),
     ],
     deadline = 60,
+    shared = True,
     tags = ["x86_64"],
     tools = [
         "codex",
@@ -396,8 +448,8 @@ go_test_part(
 
 # On demand: TestNumberedPullRequestsWithTheInstalledLeakChecker runs the shared leak checker that
 # pods install from a private repository (internal/leakguard/install.go), and that
-# LEGION_TEST_SHARED_GH_CHECK names; no test target can hold it, and this repository does not copy
-# it. Where it is installed, run
+# LEGION_TEST_SHARED_GH_CHECK names; no test target can supply it, and this repository does not
+# copy it, so the case skips where legion_test selects it. Where it is installed, run
 # `LEGION_TEST_SHARED_GH_CHECK=<its path> bazel run //packages/daemon/cmd/legion:legion_leak_check`.
 # Its rows run in CI with a stand-in checker (TestNumberedPullRequestsWithAStandInLeakChecker).
 # keep
@@ -414,6 +466,7 @@ go_tagged_test(
     of = "legion_test",
     deadline = 55,
     services = [],
+    shards = 3,
     tag = "codex_child_sandbox",
     tags = [
         "requires-userns",
@@ -439,8 +492,11 @@ go_tagged_test(
     deadline = 55,
     env = {"LEGION_TEST_CLAUDE_ENVOY_BUILT": "$(rlocationpath //packages/claude-envoy:built)"},
     services = [],
+    shards = 3,
     tag = "codex_guard_routing",
     tags = [
+        "cpu:16",
+        "exclusive-if-local",
         "requires-userns",
         "x86_64",
     ],
@@ -533,21 +589,4 @@ go_binary(
         "//packages/daemon/internal/runtime/tmux:__pkg__",
     ],
     x_defs = _TEST_NO_NETWORK_X_DEFS,
-)
-
-# keep
-go_binary(
-    name = "legion_prepush_fixture",
-    testonly = True,
-    srcs = ["prepush_fixture.go"],
-    embed = [":legion_lib"],
-    gotags = ["legion_prepush_fixture"],
-    race = "off",
-    visibility = ["//packages/daemon/internal/leakguard:__pkg__"],
-    x_defs = _TEST_NO_NETWORK_X_DEFS,
-    deps = [
-        "//packages/daemon/internal/clicmd",
-        "//packages/daemon/internal/leakguard/leakguardtest",
-        "//packages/daemon/internal/programbound",
-    ],
 )

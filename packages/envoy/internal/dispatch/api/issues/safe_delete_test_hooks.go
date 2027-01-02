@@ -3,14 +3,17 @@
 package issues
 
 import (
+	"context"
 	"encoding/json"
-
 	"net/http"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type testEventInput struct {
@@ -46,20 +49,18 @@ func (s *Server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	err = core.RefuseMissingIssue(ctx, tx, key)
-	if err == nil {
-		_, _, err = core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
-	}
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := core.RefuseMissingIssue(ctx, tx, key)
+		if err == nil {
+			_, _, err = core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
+		}
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	event, err := s.AppendEvent(ctx, tx, kind.New(core.IssueOwner(key).Event(actor), actor, payload))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -70,5 +71,5 @@ func (s *Server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, event)
-	core.WriteJSON(w, http.StatusCreated, event)
+	routing.WriteJSON(w, http.StatusCreated, event)
 }

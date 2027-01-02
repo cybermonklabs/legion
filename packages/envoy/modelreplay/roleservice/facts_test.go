@@ -2,7 +2,6 @@ package roleservice_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,12 +14,8 @@ import (
 )
 
 const (
-	nobody      = "nobody"
-	fromDaemon  = "from a daemon"
-	deleteKey   = "delete the key"
-	writeKey    = "write the key"
-	recordEnded = "record the outcome ended"
-	noteGap     = "note the gap in the lease"
+	fromDaemon = "from a daemon"
+	decideEnd  = "decide the end"
 
 	mailbox = "mailbox"
 )
@@ -46,27 +41,21 @@ type world struct {
 		Epoch        int64
 		HandedBack   bool
 	}
-	Key struct {
-		Session string
-		Epoch   int64
-		Mark    uint64
-	}
-	Mail byName[struct {
-		Copy    bool
-		Outcome string
-	}]
-	Suspended byName[struct {
-		Mark       uint64
-		Runs, Kept bool
-	}]
+	Mail   byName[message]
 	Epochs []int64
+}
+
+type message struct {
+	Copy          bool
+	Stored, EndOf int64
+	Outcome, End  string
 }
 
 type act struct {
 	Of     string
 	Number int64
-	Mark   uint64
 	Todo   []string
+	End    string
 }
 
 type byName[T any] map[string]T
@@ -123,10 +112,6 @@ func (s step) begun(was step, of string) act {
 	return found
 }
 
-func (s step) deletedTheKey(was step) bool {
-	return was.Now.Key.Session != nobody && s.Now.Key.Session == nobody
-}
-
 func at(epoch int64) time.Time { return time.Unix(1_800_000_000+epoch, 0) }
 
 func micros(epoch int64) uint64 {
@@ -141,13 +126,12 @@ func (w world) facts(silent, over bool) rolelease.Facts {
 	if n := len(w.Epochs); n > 0 {
 		now = at(w.Epochs[n-1] + 1)
 	}
-	ended := now.Add(-time.Second)
+	back := now.Add(-time.Second)
 	if over {
-		ended = now.Add(-sessiontiming.LiveWindow)
+		back = now.Add(-sessiontiming.LiveWindow)
 	}
 	f := rolelease.Facts{
 		Now: now, Lease: rolelease.Lease{Role: architect, Epoch: micros(w.Lease.Epoch)},
-		Mark:     rolelease.Mark{Stands: rolelease.No, EndedAt: ended},
 		Presence: rolelease.Presence{Read: true, Seen: now, Since: now.Add(-24 * time.Hour)},
 	}
 	if silent {
@@ -161,30 +145,16 @@ func (w world) facts(silent, over bool) rolelease.Facts {
 	case "held":
 		by := caller(w.Lease.Holder)
 		f.Lease.Holder = &rolelease.Holder{
-			Session: by.Session, Process: by.Session, Principal: by.Principal, Context: by.Context, Sees: sight, ClaimedAt: at(w.Lease.Epoch),
+			Session: by.Session, Process: by.Session, Principal: by.Principal, Context: by.Context, Sees: sight, ClaimedAt: now.Add(-time.Hour),
 		}
 		if w.Lease.HandedBack {
-			f.Lease.Holder.HandedBackAt = ended
+			f.Lease.Holder.HandedBackAt = back
 		}
-	}
-	if s := w.Key.Session; s != nobody {
-		f.Key = &rolelease.SuspendedRole{
-			Role: architect, Session: s, Process: s, Principal: caller(s).Principal, Epoch: micros(w.Key.Epoch), Sees: sight, Mark: markID(w.Key.Mark),
-		}
-	}
-	if named := f.Named(); named != nil && w.Suspended[named.Session].Mark != 0 {
-		f.Mark = standing(w.Suspended[named.Session].Mark)
 	}
 	return f
 }
 
 var sight = rolelease.Visibility{Known: true, Projects: []string{architect.Project}}
-
-func standing(mark uint64) rolelease.Mark {
-	return rolelease.Mark{Stands: rolelease.Yes, ID: markID(mark)}
-}
-
-func markID(mark uint64) string { return fmt.Sprintf("mark-%d", mark) }
 
 func private(string) rolelease.Answer { return rolelease.No }
 
@@ -200,22 +170,25 @@ func sending(f rolelease.Facts, message string) rolelease.SendInput {
 		by = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: sight.Projects}
 	}
 	return rolelease.SendInput{
-		Facts: f, By: by, Mode: rolelease.ModeOrdinary, KnowsStored: true, Mailbox: mailbox, Public: private,
+		Facts: f, By: by, Mode: rolelease.ModeOrdinary, Mailbox: mailbox, Public: private,
 		Copy: rolelease.CopyRecord{
 			Mentions: rolelease.Mentions{Projects: sight.Projects, Placed: true}, From: rolelease.Sender{Kind: by.Kind, Principal: by.Principal, Session: by.Session},
 		},
 	}
 }
 
-func recorded(outcome string) *rolelease.Outcome {
-	o := &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: mailbox}
-	switch outcome {
-	case "none":
+func recorded(x message) *rolelease.Outcome {
+	if x.Outcome == "none" {
 		return nil
-	case "refused":
+	}
+	o := &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: mailbox}
+	if x.Outcome == "refused" {
 		o.Answer = rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendUnclaimed}
-	case "ended":
-		o.Ended = rolelease.EndExpired
+	}
+	if x.End != "none" {
+		o.Ended, o.Sequence, o.EndedAt = x.End, uint64(x.EndOf), endedAt
 	}
 	return o
 }
+
+var endedAt = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)

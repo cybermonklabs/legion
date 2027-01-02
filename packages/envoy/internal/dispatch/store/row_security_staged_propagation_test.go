@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -82,7 +84,7 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 		name    string
 		classes RowSecurityList
 	}{
-		{"final_content", contentFinalRegistry()},
+		{"newest_content", contentNewestRegistry()},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
 			want := renderInRolledBackTx(t, stage.classes)
@@ -104,7 +106,7 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 	}
 
 	t.Run("control_a_table_that_is_gone_changes_its_parents_function", func(t *testing.T) {
-		classes := contentFinalRegistry()
+		classes := contentNewestRegistry()
 		delete(classes, "comment_mentions")
 		var changed []string
 		for name, definition := range renderInRolledBackTx(t, classes) {

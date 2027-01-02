@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-var noServerStderr = regexp.MustCompile(`no server running|server exited unexpectedly|error connecting to .*\(No such file or directory\)`)
+var noServerStderr = regexp.MustCompile(`no server running|no current target|server exited unexpectedly|error connecting to .*\(No such file or directory\)`)
 
 var paneGoneStderr = regexp.MustCompile(`can't find pane|` + noServerStderr.String())
 
@@ -95,6 +95,8 @@ type verdict struct {
 	observedPid   int
 	observedTicks uint64
 	detail        string
+	// launcherRuns says that the recorded launcher lives and the pane is not its own any more.
+	launcherRuns bool
 }
 
 func (v verdict) verified() bool { return v.reason == reasonVerified }
@@ -119,7 +121,26 @@ func describeVerdict(pane string, recorded incarnation, v verdict) string {
 	}
 }
 
+// verifyPane tells whether a pane runs its recorded process. A launcher outlives its pane while it ends
+// what runs below it, and the id of the pane can by then be another agent's. So only the end of the
+// recorded process shows that a launcher has ended.
 func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnation) (verdict, error) {
+	v, err := r.readPane(ctx, pane, recorded)
+	if err != nil || !recorded.launcher || v.verified() || v.reason == reasonListingFailed {
+		return v, err
+	}
+	ticks, alive, err := r.startTicks(recorded.pid)
+	if err != nil {
+		return verdict{}, err
+	}
+	if alive && ticks == recorded.ticks {
+		return verdict{reason: reasonListingFailed, launcherRuns: true,
+			detail: fmt.Sprintf("its launcher %d still runs, and %s", recorded.pid, describeVerdict(pane, recorded, v))}, nil
+	}
+	return v, nil
+}
+
+func (r *Runtime) readPane(ctx context.Context, pane string, recorded incarnation) (verdict, error) {
 	res, err := r.run(ctx, listPaneArgv(r.socket, pane))
 	if err != nil {
 		return verdict{}, err
@@ -143,6 +164,9 @@ func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnat
 	}
 	if ticks != recorded.ticks {
 		return verdict{reason: reasonStartMismatch, observedPid: lookup.pid, observedTicks: ticks}, nil
+	}
+	if recorded.launcher {
+		return verdict{reason: reasonVerified}, nil
 	}
 	agent, err := r.runsAgent(lookup.pid)
 	if err != nil {
@@ -354,6 +378,12 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 		if r.paneUserUnconfirmed(loc) {
 			obs.Kind = runtime.Uncertain
 			obs.Detail = fmt.Sprintf("pane %s runs its recorded process, and this daemon has not read that its worker shim runs as runtime.tmux.pane_user %s: the next orphan reconciliation reads it again", pane, r.pane.Account().Name)
+		}
+		if inc.launcher && r.agentEnded(loc) {
+			obs.Kind, obs.Detail = runtime.Gone, fmt.Sprintf("the agent of pane %s ended", pane)
+			if err := r.stop(ctx, loc); err != nil {
+				obs.Kind, obs.Detail = runtime.Uncertain, err.Error()
+			}
 		}
 	case reasonPaneGone:
 		obs.Kind = runtime.Gone

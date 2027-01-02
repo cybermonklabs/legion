@@ -92,6 +92,15 @@ func (s *session) authorize(t testing.TB, authority native.TokenAnswer) {
 	require.NoError(t, err)
 }
 
+func (s *session) saysMember(t testing.TB, word string) *session {
+	t.Helper()
+	stated, err := native.DecodeTokenAnswer(s.answer.Authority)
+	require.NoError(t, err)
+	stated.Member = word
+	s.authorize(t, stated)
+	return s
+}
+
 const jobService = "system:serviceaccount:example-ns:example-job"
 
 func newJobSession(t testing.TB, id string, life time.Duration, scope string, projects ...string) *session {
@@ -320,7 +329,7 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
 	for raw, want := range map[string]Decision{
-		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(dispatchAnswer("example-dispatch")), Owner: natsgrant.DispatchOwner("example-dispatch"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
+		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(dispatchAnswer("example-dispatch")), Owner: natsgrant.DispatchOwner("example-dispatch"), Families: natsgrant.FamilyGrantDispatch, Expires: now.Add(time.Hour), Drawn: true},
 		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
 		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.ForCallout(webhookListenerAnswer("example-webhook")), Owner: natsgrant.WebhookListenerOwner("example-webhook"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
 		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.ForCallout(natsgrant.Daemon()), Owner: natsgrant.DaemonOwner(), Expires: now.Add(30 * time.Minute), Drawn: true},
@@ -479,28 +488,32 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 
 // No answer of the auth service whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is on can make,
 // change or remove a stream, but the topology service's, which keeps the create and update of its
-// table's streams and nothing else: a session's and every other service kind's grant holds no
-// publish entry that reaches a stream create, update, delete or restore, by nats-server's own
-// reading of two subjects (server.SubjectsCollide), except that the two audit drills keep the delete
-// of audit/drill, a stream that cannot exist. A create or an update carries a configuration of the
-// caller's choosing, and a source or a republish in it reads every stream of the account. The
-// operator's answer is TestTheOperatorsAnswerKeepsItsStreamCalls'.
+// table's streams, the update of the log, the delete of the leftover one and nothing else: a
+// session's and every other service kind's grant holds no publish entry that reaches a stream
+// create, update, delete or restore, by nats-server's own reading of two subjects
+// (server.SubjectsCollide), except that the two audit drills keep the delete of audit/drill, a
+// stream that cannot exist. A create or an update carries a configuration of the caller's choosing,
+// and a source or a republish in it reads every stream of the account. The operator's answer is
+// TestTheOperatorsAnswerKeepsItsStreamCalls'.
 func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
 	const topologyAccount = "system:serviceaccount:example-ns:example-topology"
 	roleLogins, err := config.ParseNATSServices("role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
 	require.NoError(t, err)
-	services := slices.Concat(exampleServices, []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true}}, roleLogins, catchupLogins(t))
+	dispatchListener, err := config.ParseNATSServices("dispatch-listener/example-dispatch/*="+dispatchListenerAccount, boot.Settings{})
+	require.NoError(t, err)
+	services := slices.Concat(exampleServices, dispatchListener, []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true}}, roleLogins, catchupLogins(t))
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	tokens := map[string]platformToken{
-		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
-		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
-		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
-		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
-		"topology-token":         {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
+		"dispatch-token":          {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":          {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"webhook-listener-token":  {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"dispatch-listener-token": {account: dispatchListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"daemon-token":            {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+		"measure-token":           {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"jsread-token":            {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"topology-token":          {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
 	requests := map[string]Request{"session": a.request(t, "nonce")}
 	for raw := range tokens {
@@ -536,7 +549,10 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 			}
 		}
 	}
-	var kept []string
+	kept := []string{
+		"topology/" + topologyAccount + ": $JS.API.STREAM.UPDATE." + bus.Stream,
+		"topology/" + topologyAccount + ": $JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS",
+	}
 	for _, store := range topology.Declared() {
 		for _, verb := range []string{"CREATE", "UPDATE"} {
 			kept = append(kept, "topology/"+topologyAccount+": $JS.API.STREAM."+verb+"."+store.Name())
@@ -935,7 +951,52 @@ func TestASessionMoveServiceIsAnsweredWithTheMoveGrant(t *testing.T) {
 	})}
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("move-token"))
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "session-move/" + account, Grant: natsgrant.SessionMove(), Expires: expires, Drawn: true}, decision)
+	require.Equal(t, Decision{Name: "session-move/" + account, Grant: natsgrant.SessionMove(), Families: natsgrant.FamilyGrantSessionMove, Expires: expires, Drawn: true}, decision)
+}
+
+// The session watch is answered with natsgrant.SessionWatch, its owner and nothing broader: from a
+// server of each step this release carries, in CLIENTS, where the step places it; from a server that
+// names no step, in the account that BROKER_NATS_ACCOUNT names, as the other services there are.
+// The protected list takes none of the watch's calls away from it at any of them.
+func TestASessionWatchServiceIsAnsweredWithTheWatchGrantAndNothingBroader(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-sessions:example-watch"
+	services, err := config.ParseNATSServices("session-watch/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"watch-token": {account: account, issued: now, expiry: expires},
+	})}
+	_, userKey := testnats.User(t)
+	inventory := protectedInventory(t, []string{"INFRA", "AB2"}, []string{"example-machine"})
+	steps := map[string][]string{"no-step": nil}
+	for step, tag := range stepTags {
+		steps[step] = []string{tag}
+	}
+	for step, tags := range steps {
+		t.Run(step, func(t *testing.T) {
+			req := serviceRequest("watch-token")
+			req.ServerTags = tags
+			placed, audience := natslayout.ClientsAccount, natslayout.ClientsAccount
+			if tags == nil {
+				placed, audience = "", config.GlobalNATSAccount
+			}
+			decision, err := Decide(t.Context(), deps, services, req)
+			require.NoError(t, err)
+			require.Equal(t, Decision{Name: "session-watch/" + account, Grant: natsgrant.SessionWatch(), Owner: natsgrant.SessionWatchOwner(), Expires: expires, Drawn: true, Account: placed}, decision)
+
+			signed := req
+			signed.UserNkey, signed.Received = userKey, now
+			user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), signed, decision, nil, now, nil)
+			require.Nil(t, refused)
+			require.Equal(t, audience, user.Audience)
+			require.Equal(t, natsgrant.SessionWatch().Publish, []string(user.Pub.Allow))
+			require.Equal(t, natsgrant.SessionWatch().Subscribe, []string(user.Sub.Allow))
+			require.Empty(t, user.Pub.Deny, "the protected list takes none of the watch's calls away from it")
+			require.Empty(t, user.Sub.Deny)
+		})
+	}
 }
 
 func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.T) {
@@ -954,7 +1015,7 @@ func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.
 		storage.ServerTags = []string{tag}
 		decision, err := Decide(t.Context(), deps, services, storage)
 		require.NoError(t, err)
-		require.Equal(t, Decision{Name: "role-storage/" + account, Grant: natsgrant.RoleStorage(), Expires: expires, Drawn: true, Account: natslayout.RoleAccount}, decision, step)
+		require.Equal(t, Decision{Name: "role-storage/" + account, Grant: natsgrant.RoleStorage(), Families: natsgrant.FamilyGrantRoleStorage, Expires: expires, Drawn: true, Account: natslayout.RoleAccount}, decision, step)
 	}
 	_, err = Decide(t.Context(), deps, services[:1], storage)
 	requireNotListed(t, err, "service not listed: "+account+" as user role-storage")
@@ -1026,7 +1087,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
-	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch} {
+	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener} {
 		t.Run(string(kind), func(t *testing.T) {
 			text := string(kind) + "/" + machineID + "/*=" + listenerAccount
 			services, err := config.ParseNATSServices(text, boot.Settings{})
@@ -1064,9 +1125,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			require.NoError(t, err)
 			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
 			require.NoError(t, err)
-			want, err := natsgrant.Edge("edge-a", test.projects)
-			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour), Drawn: true}, decision)
+			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: edgeAnswer(t, "edge-a", test.projects...), Owner: natsgrant.ListenerPairOwner("edge-a"), Families: natsgrant.FamilyGrantEdge, Expires: now.Add(time.Hour), Drawn: true}, decision)
 			for _, project := range test.projects {
 				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
 				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
@@ -1088,10 +1147,8 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
-	want, err := natsgrant.Edge(machineID, services[0].Projects)
-	require.NoError(t, err)
-	require.Equal(t, want, grant)
-	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
+	require.Equal(t, edgeAnswer(t, machineID, services[0].Projects...), grant)
+	require.Contains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
@@ -1109,8 +1166,17 @@ func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
 	require.Equal(t, labelOpenDirection, refused.Label)
 }
 
-func TestRefusals(t *testing.T) {
-	t.Parallel()
+type refusalRow struct {
+	name   string
+	deps   Deps
+	ctx    context.Context
+	req    Request
+	label  string
+	reason string
+}
+
+func refusals(t *testing.T) []refusalRow {
+	t.Helper()
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	expired := newSession(t, "ses_expired", 15*time.Minute)
@@ -1188,14 +1254,6 @@ func TestRefusals(t *testing.T) {
 	cancel()
 	badSig := a.request(t, "nonce")
 	badSig.Sig = "%%%"
-	type refusalRow struct {
-		name   string
-		deps   Deps
-		ctx    context.Context
-		req    Request
-		label  string
-		reason string
-	}
 	rows := []refusalRow{
 		{"no credential", deps, nil, Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, labelNoCredential, "no credential this hub admits"},
 		{"a user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.ServiceUser, Received: now}, labelNoCredential, "no credential this hub admits"},
@@ -1231,7 +1289,12 @@ func TestRefusals(t *testing.T) {
 	for i, s := range narrowed {
 		rows = append(rows, refusalRow{"a token narrowed from a " + kinds[i], deps, nil, s.request(t, "nonce"), labelNotASession, "token is no session's credential"})
 	}
-	for _, row := range rows {
+	return rows
+}
+
+func TestRefusals(t *testing.T) {
+	t.Parallel()
+	for _, row := range refusals(t) {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := row.ctx
 			if ctx == nil {

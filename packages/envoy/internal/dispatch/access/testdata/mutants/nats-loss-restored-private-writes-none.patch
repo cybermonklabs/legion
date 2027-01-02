@@ -1,0 +1,42 @@
+# nats-loss-restored-private-writes-none: only a person's switch to private is noted, and not a project that the pass over the bucket makes private again
+# package: ./internal/dispatch/access/
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_public_project_is_restored_as_private
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_lost_project_is_restored_as_private
+--- a/packages/envoy/internal/dispatch/access/store.go
++++ b/packages/envoy/internal/dispatch/access/store.go
+@@ -345,6 +345,11 @@
+ 	}
+ 	state := switchCancelled
+ 	if visibility == model.ProjectPrivate {
++		if event.ID != 0 {
++			if err := noteTurnedPrivate(ctx, tx, key); err != nil {
++				return model.ProjectAccess{}, model.Event{}, err
++			}
++		}
+ 		state = switchCommitted
+ 	}
+ 	if event.ID == 0 {
+@@ -371,11 +376,6 @@
+ 	if err != nil || access.Visibility == visibility {
+ 		return access, model.Event{}, err
+ 	}
+-	if visibility == model.ProjectPrivate {
+-		if err := noteTurnedPrivate(ctx, tx, key); err != nil {
+-			return model.ProjectAccess{}, model.Event{}, err
+-		}
+-	}
+ 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
+ 		return model.ProjectAccess{}, model.Event{}, err
+ 	}
+--- a/packages/envoy/internal/dispatch/access/privacy.go
++++ b/packages/envoy/internal/dispatch/access/privacy.go
+@@ -197,9 +197,6 @@
+ 			err = lost.restoreSwitches(ctx, tx, ProjectPrivacy{Lost: true})
+ 		}
+ 		if err == nil {
+-			err = noteTurnedPrivate(ctx, tx, lost.Project)
+-		}
+-		if err == nil {
+ 			err = store.AnnounceAccessChange(ctx, tx)
+ 		}
+ 		if err != nil {

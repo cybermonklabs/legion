@@ -1,0 +1,23 @@
+# nats-barrier-session-consumers-bucket-dropped: the store of session consumers loses the denies of its barrier key.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestEarlyFamilyServer
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -5,7 +5,6 @@
+ 	"strings"
+ 	"sync"
+ 
+-	"github.com/sjawhar/envoy/consumernames"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+@@ -209,7 +208,7 @@
+ 
+ // holdMarkedBuckets are the stores that a hold marks, but for those whose keys are a family of their own.
+ func holdMarkedBuckets() []string {
+-	return append(bus.ListenerBuckets(), consumernames.SessionBucket, bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, contextRecordsBucket)
++	return append(bus.ListenerBuckets(), bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, contextRecordsBucket)
+ }
+ 
+ type FamilyGrant uint8

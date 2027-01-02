@@ -19,8 +19,8 @@ import (
 const KeptCountsChannel = "dispatch_backlink_marks"
 
 var keptCountedRelations = []string{
-	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks",
-	"document_blocks", "graph_nodes", "graph_tuples", "message_block_refs", "message_blocks", "refs",
+	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks", "comments",
+	"document_blocks", "graph_nodes", "graph_tuples", "refs",
 }
 
 var keptCountTables = []string{"backlink_counts", "backlink_marks", "backlink_pending", "backlink_count_epochs"}
@@ -61,7 +61,7 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
-const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
+const keptCountManifest = "ee715ccdb17ddfa9b3d95ca6b1071105"
 
 var keptCountManifestSQL = func() string {
 	var triggers []string
@@ -113,10 +113,6 @@ func keptReaderCount(row string) string {
 		part(`'c' || (`+graphstore.BoundCredentialKeySQL(backlinkSeen)+`)::text`)
 }
 
-func keptAskCountStatement(ctx context.Context, who model.Actor, ids []string) (string, []any, error) {
-	return keptAskCountStatementWith(ctx, who, ids, keptChecks{})
-}
-
 const keptPendingReadLimit = keptCountFillList
 
 var keptPendingRead = `pending_rows as materialized (
@@ -124,16 +120,22 @@ var keptPendingRead = `pending_rows as materialized (
 	), ` + keptPendingReach(`select p.kind, p.key from pending_rows p
 			where (select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit))
 
-type keptChecks struct {
-	noMarkCheck, noPendingCheck, noStorageCheck, noDefinitionCheck bool
-}
+const keptMarkCheck = `not exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = c.target_id)`
 
-func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []string, skip keptChecks) (string, []any, error) {
+var keptStorageCheck = `c.storage = ` + keptCountStorage
+
+var keptPendingCheck = `(select count(*) from pending_rows) <= ` + strconv.Itoa(keptPendingReadLimit) + `
+			and not exists (select 1 from pending_rows p where p.kind = 'everything')
+			and not exists (select 1 from pending_reached r where r.ask = c.target_id)`
+
+func keptDefinitionCheck() string { return `c.definition = '` + keptAskCountDefinition() + `'` }
+
+func keptAskCountStatement(ctx context.Context, who model.Actor, ids []string) (string, []any, error) {
 	live, args, err := backlinkCountStatement(ctx, who, "ask", ids, AskBacklinkExclusions)
 	if err != nil {
 		return "", nil, err
 	}
-	return keptAskCountSQL(live, len(ids) == 1, skip), args, nil
+	return keptAskCountSQL(live, len(ids) == 1), args, nil
 }
 
 // AskBacklinkCountRead is the statement QueueAskBacklinkCounts sends for two or more asks, with
@@ -142,10 +144,10 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 // which may be one ask or none, so it takes the array form whatever the count.
 func AskBacklinkCountRead() (statement string, kinds, excluded []string) {
 	live, _ := backlinkCountSQL("ask", AskBacklinkExclusions, false)
-	return keptAskCountSQL(live, false, keptChecks{}), nodeKinds, AskBacklinkExclusions
+	return keptAskCountSQL(live, false), nodeKinds, AskBacklinkExclusions
 }
 
-func keptAskCountSQL(live string, one bool, skip keptChecks) string {
+func keptAskCountSQL(live string, one bool) string {
 	keyed, missing, gate := `c.target_id = $1`, ``, `not exists (select 1 from stored)`
 	if !one {
 		keyed = `c.target_id = any($1)`
@@ -157,21 +159,7 @@ func keptAskCountSQL(live string, one bool, skip keptChecks) string {
 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
 			and cardinality((select missing.ids from missing)) > 0`
 	}
-	checks := []string{`c.target_kind = 'ask'`, keyed}
-	if !skip.noDefinitionCheck {
-		checks = append(checks, `c.definition = '`+keptAskCountDefinition()+`'`)
-	}
-	if !skip.noStorageCheck {
-		checks = append(checks, `c.storage = `+keptCountStorage)
-	}
-	if !skip.noMarkCheck {
-		checks = append(checks, `not exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = c.target_id)`)
-	}
-	if !skip.noPendingCheck {
-		checks = append(checks, `(select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit),
-			`not exists (select 1 from pending_rows p where p.kind = 'everything')`,
-			`not exists (select 1 from pending_reached r where r.ask = c.target_id)`)
-	}
+	checks := []string{`c.target_kind = 'ask'`, keyed, keptDefinitionCheck(), keptStorageCheck, keptMarkCheck, keptPendingCheck}
 	return `with ` + keptPendingRead + `, stored as materialized (
 		select c.target_id as id, ` + keptReaderCount("c") + ` as count
 		from backlink_counts c
@@ -191,10 +179,6 @@ func QueueAskBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	if err != nil {
 		return err
 	}
-	restore := store.QueueStatementTimeout(b, backlinkCountStatementTimeout)
-	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
-		return scanBacklinkCounts(rows, "ask", counts)
-	})
-	restore()
+	queueCountStatement(b, "ask", statement, args, counts)
 	return nil
 }

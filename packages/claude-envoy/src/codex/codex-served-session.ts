@@ -1,6 +1,11 @@
 import { rm } from "node:fs/promises"
 import { messageFor } from "@legion/envoy-client/errors"
-import { readSessionHandoff, sessionHandoffFile, writeSessionHandoff } from "../session-identity"
+import {
+  noteLeftSession,
+  readSessionHandoff,
+  sessionHandoffFile,
+  writeSessionHandoff,
+} from "../session-identity"
 import { codexInboxDirectory, discardStatusLines } from "./codex-inbox"
 import {
   type CodexSessionRecord,
@@ -59,6 +64,9 @@ export async function serveCodexSession(
   const served = await readCodexSessionRecord(file, () => undefined)
   if (served?.session_id !== record.session_id) {
     await discardStatusLines(codexInboxDirectory(stateDirectory, record.session_id))
+    if (served !== undefined && served.codex_started === record.codex_started) {
+      await noteLeftSession(stateDirectory, record.session_id, served.session_id)
+    }
   }
   await rm(codexEndedFile(stateDirectory, pid, record.session_id), { force: true })
   await writeCodexSessionRecord(file, record)

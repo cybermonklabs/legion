@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Artifact, ArtifactBlock, CheckBlock, IssueDetails } from "../../../api/types";
+import type { Artifact, ArtifactBlock, CheckBlock, IssueDetails } from "@legion/contracts";
 import { COMMIT_CHARACTERS, shortCommit } from "../../../lib/commits";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { NODE_STATE_WORDS, RESULT_STANDS_WORDS } from "../page-words";
@@ -511,6 +511,86 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
     count: 2,
     flag: { count: 1, word: "failing" },
   });
+});
+
+test("a current result on the merge base leaves the requirement unknown", () => {
+  const intermediate = result({
+    commit_sha: OTHER_COMMIT,
+    commit_stands: {
+      answer: "at_basis",
+      basis: { branch: "maintenance", kind: "branch", merge_commit: OTHER_COMMIT },
+    },
+    id: "pass-on-base",
+  });
+  const pending = check({
+    block_id: "c-one",
+    compared_nothing: "not_merged",
+    compared_with: [],
+    pass_stands: { answer: "no", reason: "no_result" },
+    results: [intermediate],
+    when: "after_merge",
+  });
+  const tree = issueTree([pending]);
+  const statement = blockNodeId(SPEC_SLUG, "r1");
+  expect(tree.children.find((child) => child.id === statement)?.children[0]?.state).toBe(
+    "no-result"
+  );
+  const read = verificationReading({ checks: [pending], view: tree });
+  const shown = read.statements[0]?.checks[0];
+  expect(shown?.latest?.id).toBe("pass-on-base");
+  expect(shown?.standsOn).toBeUndefined();
+  expect(statementStandings(tree, [pending]).get(statement)?.state).toBe("unknown");
+});
+
+test("a pass whose branch could not be read does not read as a failure", () => {
+  const unplaced = result({
+    commit_sha: OTHER_COMMIT,
+    commit_stands: { answer: "unknown", reason: "read_failed" },
+    id: "pass-unplaced",
+  });
+  const pending = check({
+    block_id: "c-one",
+    compared_nothing: "not_merged",
+    compared_with: [],
+    pass_stands: { answer: "no", reason: "no_result" },
+    results: [unplaced],
+    when: "after_merge",
+  });
+  const tree = issueTree([pending]);
+  const statement = blockNodeId(SPEC_SLUG, "r1");
+  expect(tree.children.find((child) => child.id === statement)?.children[0]?.state).toBe(
+    "no-result"
+  );
+  expect(statementStandings(tree, [pending]).get(statement)?.state).toBe("unknown");
+});
+
+test("a newer current failure on the intermediate base leaves the requirement met on main", () => {
+  const delivered = result({ created_at: "2026-11-13T09:00:00Z", id: "pass-on-main" });
+  const other = result({
+    commit_sha: OTHER_COMMIT,
+    commit_stands: {
+      answer: "at_basis",
+      basis: { branch: "maintenance", kind: "branch", merge_commit: OTHER_COMMIT },
+    },
+    failed: 1,
+    id: "fail-elsewhere",
+    verdict: "fail",
+  });
+  const passed = check({
+    block_id: "c-one",
+    compared_with: [{ branch: "main", kind: "branch", merge_commit: COMMIT }],
+    pass_stands: { answer: "yes", commit: COMMIT, results: ["pass-on-main"] },
+    results: [other, delivered],
+    when: "after_merge",
+  });
+  const tree = issueTree([passed]);
+  const statement = blockNodeId(SPEC_SLUG, "r1");
+  expect(namedCommit([passed])).toBe(COMMIT);
+  expect(statementStandings(tree, [passed]).get(statement)?.state).toBe("met");
+  const read = verificationReading({ checks: [passed], view: tree });
+  const drawn = read.statements[0]?.checks[0];
+  expect(drawn?.latest?.id).toBe("pass-on-main");
+  expect(drawn?.earlier.map((row) => row.id)).toEqual(["fail-elsewhere"]);
 });
 
 test("a before_merge pass at the head reads Passed beside another check's newer result elsewhere", () => {

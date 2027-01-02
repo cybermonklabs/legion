@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -32,9 +34,9 @@ const kvOperationHeader = "KV-Operation"
 // marker up to the list's last sequence calls for no new list, since the stream's info takes that
 // sequence before it takes the keys. It answers the entries that it read beside an error about another
 // key, since a stop needs the stopped process's own record alone.
-func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([]PresenceEntry, error) {
+func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) (entries []PresenceEntry, last time.Time, err error) {
 	if !native.ValidNativeSessionID(sid) {
-		return nil, &Refused{Op: op, Err: fmt.Errorf("%q is not a session id of the native path", sid)}
+		return nil, last, &Refused{Op: op, Err: fmt.Errorf("%q is not a session id of the native path", sid)}
 	}
 	ctx, cancel := withinDefault(bus.ShareLeaderAsks(ctx), js)
 	defer cancel()
@@ -42,41 +44,50 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
 	info := prefix + "STREAM.INFO." + presenceStream
-	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
 	if err != nil {
-		return nil, failure(op, err, nil, nil)
+		return nil, last, failure(op, err, nil, nil)
 	}
-	entries := []PresenceEntry{}
+	entries = []PresenceEntry{}
 	var unread []string
 	for {
 		subjects, listedTo, err := processSubjects(ctx, conn, info, keyPrefix+sid+".*")
 		if err != nil {
-			return entries, failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
+			return entries, last, failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
 		}
 		for _, subject := range unread {
 			if slices.Contains(subjects, subject) {
-				return entries, &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
+				return entries, last, listedUnread(op, subject)
 			}
 		}
 		messages, err := leaderMessages(ctx, legacy, subjects)
 		if err != nil {
-			return entries, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
+			return entries, last, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 		}
-		entries, unread = []PresenceEntry{}, nil
+		entries, last, unread = []PresenceEntry{}, time.Time{}, nil
 		stoppedSince := false
 		for i, message := range messages {
 			if message == nil {
 				unread = append(unread, subjects[i])
-			} else if entry, ok := entryOf(message); ok {
+				continue
+			}
+			if message.Time.After(last) {
+				last = message.Time
+			}
+			if entry, ok := entryOf(message); ok {
 				entries = append(entries, entry)
 			} else if message.Sequence > listedTo {
 				stoppedSince = true
 			}
 		}
 		if !stoppedSince && len(unread) == 0 {
-			return entries, nil
+			return entries, last, nil
 		}
 	}
+}
+
+func listedUnread(op, subject string) error {
+	return &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
 }
 
 func entryOf(message *nats.RawStreamMsg) (entry PresenceEntry, ok bool) {
@@ -126,8 +137,16 @@ func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects 
 		go func() {
 			defer gets.Done()
 			for i := range next {
-				message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
-				eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
+				message, err := bus.AskLeader(ctx, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+					return bus.AskTwice(func() (*nats.RawStreamMsg, error) {
+						message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
+						eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
+						if err != nil {
+							return nil, err
+						}
+						return message, bus.RefuseOutside(subjects[i], message.Subject)
+					})
+				})
 				switch {
 				case errors.Is(err, nats.ErrMsgNotFound):
 				case err != nil:
@@ -166,12 +185,14 @@ func apiPrefix(options jetstream.JetStreamOptions) string {
 }
 
 type streamInfoPage struct {
+	Type   string              `json:"type"`
 	Error  *jetstream.APIError `json:"error"`
 	Total  int                 `json:"total"`
 	Offset int                 `json:"offset"`
 	Limit  int                 `json:"limit"`
 	Config struct {
-		Replicas int `json:"num_replicas"`
+		Name     string `json:"name"`
+		Replicas int    `json:"num_replicas"`
 	} `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	State   struct {
@@ -185,21 +206,26 @@ type streamState struct {
 	LastSeq  uint64 `json:"last_seq"`
 }
 
-func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byte) (streamInfoPage, error) {
+func leaderPage(ctx context.Context, conn *nats.Conn, request, filter string, body []byte) (streamInfoPage, error) {
 	return bus.AskStreamLeader(ctx, conn, func(ctx context.Context) (streamInfoPage, error) {
-		reply, err := conn.RequestWithContext(ctx, request, body)
-		if err != nil {
-			return streamInfoPage{}, err
-		}
-		var page streamInfoPage
-		if err := json.Unmarshal(reply.Data, &page); err != nil {
-			return streamInfoPage{}, fmt.Errorf("decode a page of the presence stream's info: %w", err)
-		}
-		if page.Error != nil {
-			eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
-			return streamInfoPage{}, page.Error
-		}
-		return page, nil
+		return bus.AskTwice(func() (streamInfoPage, error) {
+			reply, err := conn.RequestWithContext(ctx, request, body)
+			if err != nil {
+				return streamInfoPage{}, err
+			}
+			var page streamInfoPage
+			if err := json.Unmarshal(reply.Data, &page); err != nil {
+				return streamInfoPage{}, fmt.Errorf("decode a page of the presence stream's info: %w", err)
+			}
+			if err := bus.RefuseOtherStreamInfo(presenceStream, page.Type, page.Config.Name, page.Error != nil); err != nil {
+				return streamInfoPage{}, err
+			}
+			if page.Error != nil {
+				eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
+				return streamInfoPage{}, page.Error
+			}
+			return page, bus.RefuseCrossed(filter, slices.Collect(maps.Keys(page.State.Subjects))...)
+		})
 	}, func(page streamInfoPage) (*jetstream.ClusterInfo, int) { return page.Cluster, page.Config.Replicas })
 }
 
@@ -215,7 +241,7 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 		if err != nil {
 			return nil, 0, err
 		}
-		page, err := leaderPage(ctx, conn, request, body)
+		page, err := leaderPage(ctx, conn, request, filter, body)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -242,7 +268,7 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 		return nil, 0, fmt.Errorf("the presence stream's info named %d distinct subjects of the %d it counts", len(seen), total)
 	}
 	if pages > 1 {
-		after, err := leaderPage(ctx, conn, request, nil)
+		after, err := leaderPage(ctx, conn, request, filter, nil)
 		if err != nil {
 			return nil, 0, err
 		}

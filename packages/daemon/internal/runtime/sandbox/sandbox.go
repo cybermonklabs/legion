@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -48,6 +47,9 @@ import (
 
 var _ runtime.Runtime = (*Runtime)(nil)
 var _ runtime.RepositoryCacheSweeper = (*Runtime)(nil)
+
+// SupportsTaskWorktrees reports that this runtime can ask its launchers to open task working copies.
+func (*Runtime) SupportsTaskWorktrees() bool { return true }
 
 const apiTimeout = 30 * time.Second
 
@@ -73,10 +75,11 @@ type Runtime struct {
 	dispatchURL                              string
 	dispatch                                 DispatchCredential
 	listenerBroker                           bool
-	natsURLs                                 []string
+	natsURLs, nativeNATSURLs                 []string
 	tools                                    Tools
 	pod                                      Pod
 	issueRoles                               []claim.Role
+	freePlaces                               int
 	roleApps                                 appauth.RoleApps
 	roleConfigFiles                          map[claim.Role][]string
 	experimentVariants                       []runtime.Variant
@@ -115,7 +118,6 @@ type Runtime struct {
 	launchedMu                               sync.Mutex
 	slotFences                               map[slotKey]*slotFence
 	testPostgresDisk                         *resource.Quantity
-	prepushRepositories                      string
 	keptVolumeBound                          time.Duration
 	cacheStartBound                          time.Duration
 	renames                                  ghrepo.Renames
@@ -132,6 +134,7 @@ type Runtime struct {
 	launchTakes                              runtime.LaunchTakes
 	launchTook                               runtime.LaunchTook
 	launchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
+	tellPodFailed                            func(context.Context, runtime.PodFailure) error
 	launchAfterTemplate, launchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	podShapes                                map[podShapeKey]string
 	cacheConfig                              RepositoryCache
@@ -141,6 +144,7 @@ type Runtime struct {
 	gitBaseURL                               string
 	gitCA                                    []byte
 	originTips                               workspace.OriginTips
+	launchersClosed                          <-chan struct{}
 
 	lifetime                          context.Context
 	dyn                               dynamic.Interface
@@ -152,6 +156,7 @@ type Runtime struct {
 
 	mu                       sync.Mutex
 	changed                  chan struct{}
+	launcherChanged          chan struct{}
 	watch                    map[claim.Token]runtime.Locator
 	observer                 *observer
 	sessions                 map[claim.Token]launchedSession
@@ -164,6 +169,7 @@ type Runtime struct {
 	stranded                 map[string]string
 	strandedGen              uint64
 	lostCreates              map[string]bool
+	reportsUnknown           map[string]unknownReports
 	intendedEnds             map[string]intendedEnd
 	endReadings              map[string]endReading
 	taken                    map[string]sandboxTaken
@@ -174,8 +180,15 @@ type Runtime struct {
 	cacheBearers             map[string]string
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
+	callerWake               atomic.Pointer[callerWake]
 	pool                     *warmPool
 	guestBoots               guestBoots
+	keptTurn                 chan struct{}
+	keptRefusals             atomic.Int64
+	keptUnsettled            map[string]time.Time
+	keptWaits                map[string]bool
+	keptTold                 map[types.UID]bool
+	keptSettledAfter         time.Time
 }
 
 func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
@@ -269,10 +282,14 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no runtime class for the pods that run in a microVM: the RuntimeClass they run under")
 	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.DefaultMemory <= 0:
 		return refuse("no guest memory for the pods that run in a microVM: %d MiB is not a positive amount", opts.Sandbox.MicroVM.DefaultMemory)
+	case opts.Sandbox.MicroVM != nil && opts.Sandbox.MicroVM.KeepVolumeLimit != nil && (*opts.Sandbox.MicroVM.KeepVolumeLimit < 0 || !opts.Sandbox.MicroVM.KeepVolume):
+		return refuse("kept volume limit %d: a limit is a non-negative count of kept volumes and needs KeepVolume", *opts.Sandbox.MicroVM.KeepVolumeLimit)
 	case opts.Sandbox.Virtual != nil && opts.Sandbox.Virtual.DiskSize.Sign() <= 0:
 		return refuse("no disk size for the virtual workspaces' block devices: %s is not a positive quantity", opts.Sandbox.Virtual.DiskSize.String())
 	case opts.IssueVolume.Sign() <= 0:
 		return refuse("no issue volume size: %s is not a positive quantity", opts.IssueVolume.String())
+	case opts.SessionStore.Kind == ompsessions.StoreRDSIAM:
+		return refuse("rds-iam requires the Agent Substrate runtime with a peer-admitted session proxy")
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
 	case opts.CaptureSessionEvidence && (opts.SessionStore.Kind != ompsessions.StorePostgres ||
@@ -384,8 +401,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		namespace: opts.Namespace, project: opts.Project, dispatchProject: opts.DispatchProject, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, nativeNATSURLs: opts.NativeNATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		pod: opts.Pod, issueRoles: issueRoles, freePlaces: opts.FreePlaces, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
@@ -395,13 +412,13 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused, tellPodFailed: opts.PodFailed,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
-		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
+		store:      opts.Store, conns: opts.Conns, launchersClosed: opts.LaunchersClosed, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
+		changed: make(chan struct{}), launcherChanged: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		dispatchTokenUnread: map[claim.Token]string{},
@@ -409,7 +426,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
-		pool: newWarmPool(),
+		pool:     newWarmPool(),
+		keptTurn: make(chan struct{}, 1),
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -459,9 +477,11 @@ func checkRequirements(what string, requirements corev1.ResourceRequirements) er
 }
 
 func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
+	r.keptSettledAfter = r.clock.Now().Add(keptCreateSettles)
 	if err := r.startInformers(ctx, c); err != nil {
 		return err
 	}
+	r.logUnprobedPods()
 	go r.refreshGitHubCredentialsEvery(ctx, r.clock.NewTimer(r.gitHubRefresh), r.gitHubRefresh)
 	go r.keepWarmPoolEvery(ctx, warmPoolInterval)
 	return nil
@@ -501,6 +521,9 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 		}); err != nil {
 			return fmt.Errorf("sandbox runtime: %w", err)
 		}
+	}
+	if err := r.watchCallerChanges(); err != nil {
+		return fmt.Errorf("sandbox runtime: %w", err)
 	}
 	running, stop := context.WithCancel(ctx)
 	go r.sandboxes.RunWithContext(running)
@@ -645,11 +668,19 @@ func (r *Runtime) notify(obj any, gone bool) {
 }
 
 func (r *Runtime) await(ctx context.Context, budget time.Duration, what string, done func(context.Context) (bool, error)) error {
+	return r.awaitChange(ctx, budget, what, false, done)
+}
+
+func (r *Runtime) awaitChange(ctx context.Context, budget time.Duration, what string, launcherReports bool, done func(context.Context) (bool, error)) error {
 	bounded, cancel := r.clock.WithTimeout(ctx, budget)
 	defer cancel()
 	for {
 		r.mu.Lock()
 		changed := r.changed
+		var launcherChanged <-chan struct{}
+		if launcherReports {
+			launcherChanged = r.launcherChanged
+		}
 		r.mu.Unlock()
 		began := r.clock.Now()
 		ok, err := done(bounded)
@@ -662,6 +693,7 @@ func (r *Runtime) await(ctx context.Context, budget time.Duration, what string, 
 		case <-bounded.Done():
 			ended = true
 		case <-changed:
+		case <-launcherChanged:
 		case <-recheck.Done():
 		}
 		stop()
@@ -825,6 +857,19 @@ func podContainer(role claim.Role) string {
 }
 
 func (r *Runtime) checkLocator(loc runtime.Locator) error {
+	if err := r.checkOwnLocator(loc); err != nil {
+		return err
+	}
+	if loc.Sandbox.Name != r.sandboxOf(loc.Claim) {
+		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, r.sandboxOf(loc.Claim))
+	}
+	return nil
+}
+
+// checkOwnLocator takes a pod of any name in this runtime's namespace: the pod of an earlier run can
+// have another name than the claim's pod of today, as after the issue's adopted warm pod is gone. What
+// becomes of its process is told by the pod's UID, not by the name.
+func (r *Runtime) checkOwnLocator(loc runtime.Locator) error {
 	if err := loc.Validate(); err != nil {
 		return err
 	}
@@ -833,8 +878,6 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 		return fmt.Errorf("sandbox runtime: locator %s is a %s locator", loc.Claim, loc.Runtime)
 	case loc.Sandbox.Namespace != r.namespace:
 		return fmt.Errorf("sandbox runtime: locator %s is in namespace %s, not %s", loc.Claim, loc.Sandbox.Namespace, r.namespace)
-	case loc.Sandbox.Name != r.sandboxOf(loc.Claim):
-		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, r.sandboxOf(loc.Claim))
 	}
 	return nil
 }
@@ -842,7 +885,7 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 
 func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return err
 	}
 	s, err := r.storedSandbox(loc.Sandbox.Name)
@@ -854,7 +897,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 		return nil
 	}
 	pod := r.storedPod(loc.Sandbox.Name)
-	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || terminal(pod) {
+	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || terminal(pod) || endAskedFor(s, loc) {
 		r.forgetIf(loc)
 		return nil
 	}
@@ -884,7 +927,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 }
 
 func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (bool, error) {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return false, err
 	}
 	if loc.Sandbox.Generation != generation {
@@ -901,8 +944,57 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	if err != nil {
 		return false, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
 	}
-	status := containerStatus(pod, loc.Sandbox.Container)
-	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
+	ended, _ := taskScopeEndedInPod(pod, loc.Sandbox.Container, time.Time{})
+	return ended, nil
+}
+
+func taskScopeEndedInPod(pod *corev1.Pod, container string, launchKnownAt time.Time) (ended, restarted bool) {
+	if pod == nil {
+		return true, false
+	}
+	if pod.UID == "" {
+		return false, false
+	}
+	if terminal(pod) {
+		if len(pod.Status.ContainerStatuses) == 0 {
+			return pod.Spec.NodeName == "", false
+		}
+		if container != "" {
+			ended := taskContainerTermination(pod, container)
+			return ended != nil && (launchKnownAt.IsZero() || ended.FinishedAt.Time.After(launchKnownAt)), false
+		}
+		for _, role := range pod.Spec.Containers {
+			if taskContainerTermination(pod, role.Name) == nil {
+				return false, false
+			}
+		}
+		return len(pod.Spec.Containers) != 0, false
+	}
+	if launchKnownAt.IsZero() || !privatePodPID(pod) {
+		return false, false
+	}
+	status := containerStatus(pod, container)
+	if status == nil {
+		return false, false
+	}
+	if running := status.State.Running; running != nil {
+		restarted := status.RestartCount > 0 && running.StartedAt.Time.After(launchKnownAt)
+		return restarted, restarted
+	}
+	termination := status.State.Terminated
+	return termination != nil && termination.FinishedAt.Time.After(launchKnownAt), false
+}
+
+func taskContainerTermination(pod *corev1.Pod, container string) *corev1.ContainerStateTerminated {
+	status := containerStatus(pod, container)
+	if status == nil || status.State.Running != nil {
+		return nil
+	}
+	return status.State.Terminated
+}
+
+func privatePodPID(pod *corev1.Pod) bool {
+	return !pod.Spec.HostPID && (pod.Spec.ShareProcessNamespace == nil || !*pod.Spec.ShareProcessNamespace)
 }
 
 // recordedPod reads the pod of the locator from the cluster itself. ErrPodGone says that the cluster no
@@ -938,7 +1030,7 @@ func (r *Runtime) NativeIssuePod(ctx context.Context, issue string) (string, err
 // The roles container runs the launcher as PID 1. A container restart ends its old scope
 // when the Pod leaves ShareProcessNamespace and HostPID disabled.
 func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64, launchRecordedAt *time.Time) (bool, error) {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return false, err
 	}
 	if loc.Sandbox.Generation != generation || loc.Sandbox.Container != runtime.IssuePodContainer {
@@ -948,13 +1040,18 @@ func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, g
 	if err != nil {
 		return false, err
 	}
-	status := containerStatus(pod, loc.Sandbox.Container)
-	if terminal(pod) && status != nil && status.State.Terminated != nil {
+	var launchedAt time.Time
+	if launchRecordedAt != nil {
+		launchedAt = *launchRecordedAt
+	}
+	running, _, _ := r.launchers.PreparedTaskStart(loc.Claim, loc.Sandbox.PodUID, generation, nil)
+	if running {
+		return false, nil
+	}
+	ended, restarted := taskScopeEndedInPod(pod, loc.Sandbox.Container, launchedAt)
+	if ended && !restarted {
 		return true, nil
 	}
-	privatePID := !pod.Spec.HostPID && (pod.Spec.ShareProcessNamespace == nil || !*pod.Spec.ShareProcessNamespace)
-	restarted := privatePID && launchRecordedAt != nil && status != nil && status.RestartCount > 0 &&
-		status.State.Running != nil && status.State.Running.StartedAt.Time.After(*launchRecordedAt)
 	return r.launchers.NativeScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation, restarted), nil
 }
 
@@ -984,17 +1081,6 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 		ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation,
 		GraceMs: int(math.Ceil(r.terminationGrace.Seconds() * 1000)),
 	}
-}
-
-const issueRoleReleaseGrace = 3 * time.Second
-
-func (r *Runtime) releaseStop(s runtime.SandboxLocator) shimwire.LauncherStop {
-	stop := r.stopFrame(s.Generation)
-	if s.Container == runtime.IssuePodContainer {
-		stop.ID = "release-" + stop.ID
-		stop.GraceMs = min(stop.GraceMs, int(issueRoleReleaseGrace.Milliseconds()))
-	}
-	return stop
 }
 
 const daemonSuspendedAct = "the daemon suspended the pod's sandbox"
@@ -1319,8 +1405,14 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		}
 		// A warm pod no issue has adopted is the pool's to keep or delete (keepWarmPool), and one
 		// an issue adopted is swept as that issue's Sandbox once its launch has labelled it with the
-		// issue's tree (ensureSandbox), which it carries from then on.
+		// issue's tree (ensureSandbox), which it carries from then on. One an issue adopted whose
+		// launch neither labelled nor settled it is settled here (settleStrandedGuest).
 		if u.GetLabels()[labelPool] != "" && u.GetLabels()[labelTree] == "" {
+			if u.GetLabels()[labelIssue] != "" && r.now().Sub(u.GetCreationTimestamp().Time) >= grace {
+				if err := r.settleStrandedGuest(ctx, u); err != nil {
+					errs = append(errs, err)
+				}
+			}
 			continue
 		}
 		r.warnPodDrift(u)
@@ -1431,25 +1523,22 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if live {
 		return nil
 	}
-	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
+	home, held, _, err := r.sandboxHome(ctx, issue, tree)
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
 	}
-	if home == tree {
+	if home != "" && (labelValue(home) == tree || held != "") {
 		return nil
-	}
-	if storedOwnsScopedVolume(u) {
-		kept, err := r.liveOtherSandboxHome(ctx, tree, home)
-		if err != nil {
-			return fmt.Errorf("reconcile orphans: %w", err)
-		}
-		if kept {
-			return nil
-		}
 	}
 	s, err := decodeSandbox(u)
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: decode Sandbox %s: %w", name, err)
+	}
+	if home != "" {
+		if err := r.relabelForHome(ctx, s, home); err != nil {
+			return fmt.Errorf("reconcile orphans: %w", err)
+		}
+		return nil
 	}
 	if err := r.deleteFenced(ctx, s, "sandbox runtime: deleted an orphaned sandbox", "tree", tree); err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)

@@ -1,5 +1,6 @@
+import type { Artifact } from "@legion/contracts";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { Artifact, SearchResult } from "../web/src/api/types";
 import type { RefPickerRow } from "../web/src/features/refs/ref-picker";
 import { searchPath } from "./search";
 
@@ -43,6 +44,25 @@ export function pickerRows(list: Locator): Promise<string[]> {
 
 export function highlightedRow(list: Locator): Locator {
   return list.locator('[role="option"][aria-selected="true"]');
+}
+
+export function hiddenParts(list: Locator): Promise<string[]> {
+  return list.evaluate((node) => {
+    const { bottom, left, right, top } = node.getBoundingClientRect();
+    const inset = 6;
+    const parts = {
+      foot: bottom - inset,
+      head: top + inset,
+      middle: (top + bottom) / 2,
+    };
+    return Object.entries(parts)
+      .filter(([, y]) =>
+        [left + inset, (left + right) / 2, right - inset].some(
+          (x) => !node.contains(document.elementFromPoint(x, y))
+        )
+      )
+      .map(([part]) => part);
+  });
 }
 
 export async function expectPickerArrowWalk(field: Locator, count: number): Promise<void> {

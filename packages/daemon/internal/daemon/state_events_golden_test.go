@@ -77,6 +77,7 @@ type stateGoldenRig struct {
 	cfg       config.Config
 	now       time.Time
 	windows   []stateGoldenWindow
+	moved     map[time.Time]time.Time
 	published int
 	seq       int64
 }
@@ -102,8 +103,7 @@ func newStateGoldenRig(t *testing.T) *stateGoldenRig {
 	r.pool, r.runner.pool = r.claims.Pool(), r.claims.Pool()
 	r.workflow = &workflowRuntime{pool: r.pool, records: r.scoped, recordStore: r.records,
 		projectID: "legion", dispatchProject: cfg.Project, now: func() time.Time { return r.now }, log: quietLogger()}
-	publication := installSelectedClaimPublication(r.claims, r.workflow.dispatchProject, r.workflow.projectID, r.workflow.clockNow)
-	publication.worker, r.workflow.selectedClaims = r.workflow, publication
+	r.workflow.selectedClaims = installSelectedClaimPublication(r.claims, r.workflow.dispatchProject, r.workflow.projectID, r.workflow.clockNow, r.workflow)
 	publishRecordStates(r.workflow, stateTestRun)
 	return r
 }
@@ -149,6 +149,24 @@ func (r *stateGoldenRig) onFixedClock(t *testing.T, at *time.Time) *time.Time {
 		}
 	}
 	fixed := r.stamped(t, *at)
+	return &fixed
+}
+
+// taskMoved gives the fixed time of a task's last move. A seeded run's start is the wall clock a
+// few minutes before its step (recordtest's SeedAt), not a time the database stamped in a window, so
+// each live time takes the fixed time of the step whose state first shows it, and keeps it after.
+func (r *stateGoldenRig) taskMoved(at *time.Time) *time.Time {
+	if at == nil {
+		return nil
+	}
+	if r.moved == nil {
+		r.moved = make(map[time.Time]time.Time)
+	}
+	fixed, seen := r.moved[at.UTC()]
+	if !seen {
+		fixed = r.now
+		r.moved[at.UTC()] = fixed
+	}
 	return &fixed
 }
 
@@ -262,6 +280,9 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 			moved := r.stamped(t, *issue.TreeMovedAt)
 			quiet := max(0, read.Sub(moved)).Hours()
 			issue.TreeMovedAt, issue.QuietHours = &moved, &quiet
+		}
+		for i := range issue.Tasks {
+			issue.Tasks[i].LastMovedAt = r.taskMoved(issue.Tasks[i].LastMovedAt)
 		}
 		state.Issues[key] = issue
 	}

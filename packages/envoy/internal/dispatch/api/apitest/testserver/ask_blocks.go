@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func DocumentTexts(t *testing.T, handler http.Handler, document string) (string, string) {
@@ -16,25 +16,20 @@ func DocumentTexts(t *testing.T, handler http.Handler, document string) (string,
 	read := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
 		Version  *int   `json:"version"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice"))
 	if read.Version == nil {
 		return read.Markdown, ""
 	}
 	version := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", document, *read.Version), nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", document, *read.Version), nil, "alice"))
 	return read.Markdown, version.Markdown
 }
 
 func AwaitVersionText(t *testing.T, handler http.Handler, document, what string, holds func(string) bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	testwait.Until(t, "the document's latest version to show "+what, func() (string, bool) {
 		_, version := DocumentTexts(t, handler, document)
-		if holds(version) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the document's latest version never showed %s:\n%s", what, version)
-		}
-	}
+		return version, holds(version)
+	})
 }

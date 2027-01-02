@@ -36,40 +36,100 @@ function declarations(
 }
 
 const ROOT = /^(:root|:root,:host)$/;
-const PAGE_PALETTE: Readonly<Record<string, string>> = {
+type Palette = Readonly<Record<string, string>>;
+const PAGE_PALETTE: Palette = {
   accent: "page-ink",
+  "attention-text": "page-waiting-text",
+  "attention-tint": "page-waiting-tint",
+  "badge-danger-ink": "page-paper",
+  "badge-danger-raised": "page-failed",
   bg: "page-paper",
   border: "page-line",
   "border-choice": "page-quiet",
   "border-strong": "page-hair",
   danger: "page-failed",
+  disclosure: "page-quiet",
   "empty-state": "page-quiet",
+  "ink-muted-strong": "page-muted",
   link: "page-ink",
   "on-primary": "page-paper",
   primary: "page-ink",
   success: "page-passed",
   surface: "page-paper",
   "surface-hover": "page-mark",
+  "surface-muted-strong": "page-mark",
   "surface-recessed": "page-paper",
   text: "page-ink",
   "text-disabled": "page-quiet",
   "text-muted": "page-muted",
+  "warning-line": "page-waiting",
 };
+const RAIL_PALETTE: Palette = {
+  accent: "rail-accent",
+  bg: "rail",
+  border: "rail-raised",
+  "border-choice": "rail-ink-muted",
+  "border-strong": "rail-raised",
+  danger: "rail-danger",
+  disclosure: "rail-ink-secondary",
+  "empty-state": "rail-ink-muted",
+  link: "rail-accent",
+  "link-hover": "rail-accent-hover",
+  "on-primary": "rail",
+  primary: "rail-badge",
+  surface: "rail",
+  "surface-hover": "rail-raised",
+  "surface-recessed": "rail",
+  text: "rail-ink",
+  "text-disabled": "rail-ink-muted",
+  "text-muted": "rail-ink-secondary",
+};
+const ICON_RAIL_PALETTE: Palette = {
+  accent: "icon-rail-accent",
+  bg: "icon-rail",
+  border: "icon-rail-active",
+  "border-choice": "icon-rail-text",
+  "border-strong": "icon-rail-active",
+  danger: "rail-danger",
+  disclosure: "icon-rail-text",
+  "empty-state": "icon-rail-text",
+  link: "icon-rail-accent",
+  "on-primary": "icon-rail",
+  primary: "icon-rail-accent",
+  surface: "icon-rail",
+  "surface-hover": "icon-rail-active",
+  "surface-recessed": "icon-rail",
+  text: "icon-rail-text",
+  "text-disabled": "icon-rail-text",
+  "text-muted": "icon-rail-text",
+};
+const LIST_ROW_PALETTE: Palette = {
+  "block-meta-ink": "ink-muted-strong",
+  "ink-muted": "ink-muted-strong",
+};
+const POINTED_ROW_PALETTE: Palette = { "surface-hover": "surface-muted-strong" };
+const OPEN_IN_ROW_PALETTE: Palette = { "ink-muted": "ink-muted", "surface-hover": "surface-hover" };
 const APP_ROLES = "the app's colours, kept for the parts inside the page";
-const PALETTE_RULES: Readonly<
-  Record<string, (role: string, colour: string) => readonly [property: string, value: string]>
-> = {
-  "[data-palette=page]": (role, colour) => [`--color-${role}`, `var(--color-${colour})`],
-  "[data-palette=page]>:not([data-palette=page])": (role) => [
-    `--color-${role}`,
-    `var(--app-${role})`,
+type Expect = (role: string, colour: string) => readonly [property: string, value: string];
+const ownColour: Expect = (role, colour) => [`--color-${role}`, `var(--color-${colour})`];
+const appColour: Expect = (role) => [`--color-${role}`, `var(--app-${role})`];
+const PALETTE_RULES: Readonly<Record<string, readonly [palette: Palette, expect: Expect]>> = {
+  "[data-palette=page]": [PAGE_PALETTE, ownColour],
+  "[data-palette=page]>:not([data-palette=page])": [PAGE_PALETTE, appColour],
+  "[data-palette=rail]": [RAIL_PALETTE, ownColour],
+  "[data-palette=icon-rail]": [ICON_RAIL_PALETTE, ownColour],
+  "[data-list-row]": [LIST_ROW_PALETTE, ownColour],
+  "@media(hover:hover){[data-list-row]:hover": [POINTED_ROW_PALETTE, ownColour],
+  "[data-list-row][role=listbox]": [OPEN_IN_ROW_PALETTE, appColour],
+  [APP_ROLES]: [
+    { ...PAGE_PALETTE, ...OPEN_IN_ROW_PALETTE },
+    (role) => [`--app-${role}`, `var(--color-${role})`],
   ],
-  [APP_ROLES]: (role) => [`--app-${role}`, `var(--color-${role})`],
 };
 
 function paletteRule(path: readonly string[]): string | undefined {
-  const [rule = "", ...inner] = path.map((prelude) => prelude.replace(/[\s"]/g, ""));
-  return inner.length === 0 && rule in PALETTE_RULES ? rule : undefined;
+  const rule = path.map((prelude) => prelude.replace(/[\s"]/g, "")).join("{");
+  return rule in PALETTE_RULES ? rule : undefined;
 }
 
 function paletteDifferences(css: string): string[] {
@@ -92,11 +152,9 @@ function paletteDifferences(css: string): string[] {
     }
   }
   read(css, []);
-  return Object.entries(PALETTE_RULES).flatMap(([rule, expect]) => {
+  return Object.entries(PALETTE_RULES).flatMap(([rule, [palette, expect]]) => {
     const values = declared.get(rule) ?? new Map<string, string>();
-    const expected = new Map(
-      Object.entries(PAGE_PALETTE).map(([role, colour]) => expect(role, colour))
-    );
+    const expected = new Map(Object.entries(palette).map(([role, colour]) => expect(role, colour)));
     return [...new Set([...expected.keys(), ...values.keys()])]
       .filter((property) => values.get(property) !== expected.get(property))
       .map(
@@ -168,8 +226,8 @@ const modernValues = declarations(css, true);
 const fallbackValues = declarations(css, false);
 
 const names = Object.keys(frozen);
-if (names.length !== 200)
-  throw new Error(`Expected 200 preserved colour roles, got ${names.length}`);
+if (names.length !== 196)
+  throw new Error(`Expected 196 preserved colour roles, got ${names.length}`);
 const differences = [
   ...strayColours(withoutComments(css)),
   ...paletteDifferences(withoutComments(css)),
@@ -205,6 +263,9 @@ for (const [index, scheme] of (["light", "dark"] as const).entries()) {
 }
 if (differences.length === 0) {
   console.log(`the new issue page: ${Object.keys(PAGE_PALETTE).length} of its own roles match`);
+  console.log(`the navigation column: ${Object.keys(RAIL_PALETTE).length} of its own roles match`);
+  console.log(`the icon rail: ${Object.keys(ICON_RAIL_PALETTE).length} of its own roles match`);
+  console.log("a list's row: its quiet inks and its hover ground match");
 } else {
   console.error(differences.join("\n"));
   process.exitCode = 1;

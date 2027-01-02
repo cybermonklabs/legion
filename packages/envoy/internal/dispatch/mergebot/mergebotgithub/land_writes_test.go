@@ -73,7 +73,7 @@ func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
 			`{"id":703,"head_sha":%[2]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","run_attempt":1,"actor":{"login":"merge-bot-tests[bot]"}},`+
 			`{"id":704,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"octocat"}}]}`, head, other)
 	})
-	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
+	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent, "automation/merge-bot/x/1")
 	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Branch != "automation/merge-bot/x/1" || runs[0].Conclusion != "success" {
 		t.Fatalf("runs=%+v err=%v; want run 701 alone, the App's push run", runs, err)
 	}
@@ -89,7 +89,7 @@ func TestEventRunsKeepsTheWriterAppsRunsWhereItIsNotTheReadsApp(t *testing.T) {
 			`{"id":702,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"legion-implementer[bot]"}},`+
 			`{"id":703,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"octocat"}}]}`, head)
 	})
-	runs, err := mergebotgithub.New(main).WithWriterApp(5341240, "legion-implementer").EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
+	runs, err := mergebotgithub.New(main).WithWriterApp(5341240, "legion-implementer").EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent, "automation/merge-bot/x/1")
 	if err != nil || len(runs) != 1 || runs[0].ID != 702 {
 		t.Fatalf("runs=%+v err=%v; want run 702 alone, the writer App's", runs, err)
 	}
@@ -99,7 +99,7 @@ func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
-			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"event":"push","status":"in_progress","run_attempt":2,"actor":{"login":"merge-bot-tests[bot]"}}]}`, head)
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"in_progress","run_attempt":2,"actor":{"login":"merge-bot-tests[bot]"}}]}`, head)
 		case "/repos/acme/widgets/actions/runs/701/attempts/1":
 			_, _ = fmt.Fprintf(w, `{"id":701,"head_sha":%q,"status":"completed","conclusion":"failure","run_attempt":1}`, head)
 		default:
@@ -107,9 +107,26 @@ func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	})
-	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
+	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent, "automation/merge-bot/x/1")
 	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Attempt != 1 || runs[0].Conclusion != "failure" {
 		t.Fatalf("runs=%+v err=%v", runs, err)
+	}
+}
+
+func TestEventRunsReadsNoAttemptOfARunOnAnotherRef(t *testing.T) {
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/runs" {
+			t.Errorf("read %s, want the runs listing alone", r.URL)
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"total_count":2,"workflow_runs":[`+
+			`{"id":701,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"in_progress","run_attempt":1,"actor":{"login":"merge-bot-tests[bot]"}},`+
+			`{"id":401,"head_sha":%[1]q,"head_branch":"automation/merge-bot/y/1","event":"push","status":"completed","conclusion":"success","run_attempt":2,"actor":{"login":"merge-bot-tests[bot]"}}]}`, head)
+	})
+	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent, "automation/merge-bot/x/1")
+	if err != nil || len(runs) != 1 || runs[0].ID != 701 {
+		t.Fatalf("runs=%+v err=%v; want run 701 alone, the run on the staging's ref, and no attempt read of run 401", runs, err)
 	}
 }
 
@@ -126,6 +143,29 @@ func TestLandReadsTheCommitsTreeParentsCommitterDateAndMessage(t *testing.T) {
 	commit, err := mergebotgithub.New(client).Commit(t.Context(), repo, head)
 	if err != nil || commit.Tree != other || !reflect.DeepEqual(commit.Parents, []string{other}) || !commit.CommittedAt.Equal(time.Date(2026, 12, 7, 9, 0, 5, 0, time.UTC)) || commit.Message != message {
 		t.Fatalf("commit=%+v err=%v", commit, err)
+	}
+}
+
+func TestMainFailureOwnerReadsThePackageAtTheLandedCommit(t *testing.T) {
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.URL.Path != "/repos/acme/widgets/commits" || query.Get("sha") != head ||
+			query.Get("path") != "some/package" || query.Get("per_page") != "1" {
+			t.Errorf("commit history request = %s", r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `[{"sha":%q}]`, other)
+	})
+	reads, ok := any(mergebotgithub.New(client)).(interface {
+		LastPackageCommit(context.Context, string, string, string) (string, error)
+	})
+	if !ok {
+		t.Fatal("the merge bot cannot identify the last change to a failed target's package")
+	}
+	got, err := reads.LastPackageCommit(t.Context(), repo, head, "some/package")
+	if err != nil || got != other {
+		t.Fatalf("last package commit = %q, %v; want %q", got, err, other)
 	}
 }
 
@@ -164,7 +204,8 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	if commit, err := writes.SquashMerge(t.Context(), repo, 7, head, message, false); err != nil || commit != other {
 		t.Fatalf("squash merge = %q, %v", commit, err)
 	}
-	request, err := writes.MergeStack(t.Context(), repo, 8, head, false)
+	stackMessage := "Train-Run: build:01940000-0000-7000-8000-000000000001/1\nTrain-Member: #7 " + head + "\nTrain-Member: #8 " + other
+	request, err := writes.MergeStack(t.Context(), repo, 8, head, stackMessage, false)
 	if err != nil || request != "request-1" {
 		t.Fatalf("stack merge = %q, %v", request, err)
 	}
@@ -175,19 +216,17 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 		t.Fatalf("merge request bodies %v, want the squash merge's and the stack merge's", bodies)
 	}
 	for i, body := range bodies {
-		keys := 2
-		if i == 0 {
-			keys = 3
-			if body["commit_message"] != message {
-				t.Fatalf("squash merge body %v, want commit_message %q", body, message)
-			}
+		wantMessage := []string{message, stackMessage}[i]
+		if body["commit_message"] != wantMessage {
+			t.Fatalf("merge body %v, want commit_message %q", body, wantMessage)
 		}
-		if _, action := body["merge_action"]; action || body["merge_method"] != "squash" || body["sha"] != head || len(body) != keys {
-			t.Fatalf("merge request body %v, want squash pinned to %s, %d keys and no merge_action", body, head, keys)
+		if _, action := body["merge_action"]; action || body["merge_method"] != "squash" || body["sha"] != head || len(body) != 3 {
+			t.Fatalf("merge request body %v, want squash pinned to %s, three keys and no merge_action", body, head)
 		}
 	}
 	status = http.StatusMethodNotAllowed
 	var refusal *mergebot.MergeRefusal
+	var notSent *mergebot.MergeNotSent
 	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); !errors.As(err, &refusal) {
 		t.Fatalf("a 405 = %v, want a refusal", err)
 	}
@@ -195,17 +234,27 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 		t.Fatalf("a squash merge with no message sent %v, want no commit_message", bodies[len(bodies)-1])
 	}
 	status = http.StatusBadGateway
-	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); err == nil || errors.As(err, &refusal) {
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); err == nil || errors.As(err, &refusal) || errors.As(err, &notSent) {
 		t.Fatalf("a 502 = %v, want an error of unknown outcome", err)
 	}
 }
 
-func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
+// TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent: an answer the secrets broker's proxy
+// wrote itself (Cipher-Proxy-Forwarded false or unknown) is never GitHub's refusal, at any status.
+// With false the call never left the proxy, so it was not sent; with unknown it may have reached
+// GitHub, so its outcome is unknown. Either way the proxy's words are in no refusal. Control: a 405
+// and a 403 that GitHub gave (no header, or true) are refusals that hold GitHub's message.
+func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
+	const proxyWords = "airlock: the broker released no value for PROBE_NAME (answer 1)"
 	status := http.StatusProxyAuthRequired
+	forwarded := "false"
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if forwarded != "" {
+			w.Header().Set("Cipher-Proxy-Forwarded", forwarded)
+		}
 		w.WriteHeader(status)
-		if status == http.StatusProxyAuthRequired {
-			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
+		if forwarded == "false" || forwarded == "unknown" {
+			_, _ = fmt.Fprint(w, proxyWords)
 			return
 		}
 		_, _ = fmt.Fprint(w, `{"message":"Required status check \"merge-bot\" is expected."}`)
@@ -213,17 +262,48 @@ func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
 	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
 	merges := map[string]func() error{
 		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
-		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, false); return err },
+		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
+	}
+	const (
+		refused = "a refusal"
+		unsent  = "a request never sent"
+		unknown = "an unknown outcome"
+	)
+	rows := []struct {
+		status          int
+		forwarded, want string
+	}{
+		{http.StatusProxyAuthRequired, "false", unsent},
+		{http.StatusForbidden, "false", unsent},
+		{http.StatusConflict, "false", unsent},
+		{http.StatusForbidden, "unknown", unknown},
+		{http.StatusProxyAuthRequired, "unknown", unknown},
+		{http.StatusProxyAuthRequired, "true", unknown},
+		{http.StatusProxyAuthRequired, "", unknown},
+		{http.StatusMethodNotAllowed, "", refused},
+		{http.StatusForbidden, "true", refused},
 	}
 	for name, merge := range merges {
-		var refusal *mergebot.MergeRefusal
-		status = http.StatusProxyAuthRequired
-		if err := merge(); err == nil || errors.As(err, &refusal) {
-			t.Fatalf("%s answered 407 GRANT_NOT_LIVE = %v; want an error of unknown outcome", name, err)
-		}
-		status = http.StatusMethodNotAllowed
-		if err := merge(); !errors.As(err, &refusal) {
-			t.Fatalf("%s answered 405 = %v; want a refusal", name, err)
+		for _, row := range rows {
+			status, forwarded = row.status, row.forwarded
+			err := merge()
+			var refusal *mergebot.MergeRefusal
+			var notSent *mergebot.MergeNotSent
+			got := unknown
+			switch {
+			case err == nil:
+				got = "no error"
+			case errors.As(err, &refusal):
+				got = refused
+			case errors.As(err, &notSent):
+				got = unsent
+			}
+			if got != row.want {
+				t.Errorf("%s answered %d with Cipher-Proxy-Forwarded %q = %v (%s); want %s", name, row.status, row.forwarded, err, got, row.want)
+			}
+			if refusal != nil && strings.Contains(refusal.Reason, "airlock") {
+				t.Errorf("%s answered %d with Cipher-Proxy-Forwarded %q: the refusal %q holds the proxy's words", name, row.status, row.forwarded, refusal.Reason)
+			}
 		}
 	}
 }
@@ -246,6 +326,9 @@ func (d dialRefused) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 	status := http.StatusProxyAuthRequired
 	handle := func(w http.ResponseWriter, r *http.Request) {
+		if status == http.StatusProxyAuthRequired {
+			w.Header().Set("Cipher-Proxy-Forwarded", "false")
+		}
 		w.WriteHeader(status)
 		if status == http.StatusProxyAuthRequired {
 			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
@@ -254,7 +337,7 @@ func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"message":"Required status check \"merge-bot\" is expected."}`)
 	}
 	stack := func(writes mergebotgithub.LandWrites) error {
-		_, err := writes.MergeStack(t.Context(), repo, 8, head, false)
+		_, err := writes.MergeStack(t.Context(), repo, 8, head, "", false)
 		return err
 	}
 	var notSent *mergebot.MergeNotSent

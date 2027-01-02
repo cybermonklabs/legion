@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type treeOrderRig struct {
@@ -26,6 +27,11 @@ type treeOrderRig struct {
 func newTreeOrderRig(t *testing.T) treeOrderRig {
 	t.Helper()
 	return treeOrderRig{newNodeOperationsRig(t)}
+}
+
+func (r treeOrderRig) source() string {
+	r.t.Helper()
+	return strings.Replace(r.nodeOperationsRig.source(), "/message/", "/comment/", 1)
 }
 
 func (r treeOrderRig) placed(body map[string]any, under, after string) map[string]any {
@@ -67,10 +73,8 @@ func (r treeOrderRig) held(address string) nodeOperationAnswer {
 
 func (r treeOrderRig) madeAt(address, at string, arg any) {
 	r.t.Helper()
-	if _, err := r.database.Pool.Exec(context.Background(), `update comments set created_at = `+at+` where id = $1::uuid`,
-		address[strings.LastIndex(address, "/")+1:], arg); err != nil {
-		r.t.Fatalf("set the time %s was made to %s: %v", address, at, err)
-	}
+	facts.ExecItems(r.t, r.database.Pool, `update comments set created_at = `+at+` where id = $1::uuid`,
+		address[strings.LastIndex(address, "/")+1:], arg)
 }
 
 func treeKeyOf(issue, address string) (kind, id string) {

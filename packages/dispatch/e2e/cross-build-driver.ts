@@ -2,7 +2,9 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { constants } from "node:os";
+import type { JSONReport } from "@playwright/test/reporter";
 import {
+  browserExitCode,
   previousPgDigestVariable,
   previousPgKeyVariable,
   previousPgTemplateVariable,
@@ -14,14 +16,17 @@ import type { Stack } from "./harness-pool";
 import {
   directoryKey,
   groupKey,
+  procStat,
   reaperStarted,
   reapIfAbandoned,
   startTimeOf,
   stopReaping,
 } from "./harness-reaper";
+import { tearDown, withTeardown } from "./teardown-errors";
 
 const signals = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const;
 const browserStopGraceMs = 2_000;
+const browserCloseGraceMs = 2_000;
 const cleanupGraceMs = 8_000;
 const deadlineCleanupGraceMs = 4_000;
 
@@ -35,7 +40,12 @@ export async function runWithPrivateStack(
     detached: true,
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
-  const exit = once(browser, "close") as Promise<[number | null, NodeJS.Signals | null]>;
+  const reportedExit = Promise.withResolvers<[number, null]>();
+  let closeTimer: NodeJS.Timeout | undefined;
+  const exit = Promise.race([
+    once(browser, "close") as Promise<[number | null, NodeJS.Signals | null]>,
+    reportedExit.promise,
+  ]).finally(() => clearTimeout(closeTimer));
   // The child can fail first, including before Playwright sends its request.
   void exit.catch(() => {});
   const pid = browser.pid;
@@ -75,7 +85,10 @@ export async function runWithPrivateStack(
     try {
       return await start(cancellation.signal);
     } catch (error) {
-      if (!cancellation.signal.aborted) {
+      if (cancellation.signal.aborted) {
+        // The run fails already: its browser command ended, or a signal came, before the stack did.
+        console.error(`cross-build private stack start ended after the run was canceled: ${error}`);
+      } else {
         stackFailed = true;
         console.error(`cross-build private stack failed: ${error}`);
         terminate();
@@ -104,9 +117,25 @@ export async function runWithPrivateStack(
     handOffOnTimeout(deadlineCleanupGraceMs, 128 + constants.signals[externalSignal]);
     void stopStack(true);
   };
+  const endUnlessClosed = (code: number): void => {
+    closeTimer ??= setTimeout(() => {
+      const state = pid === undefined || procStat(pid)?.ended !== false ? "had ended" : "still ran";
+      console.error(
+        `cross-build-run: Playwright exited ${code}, and its process ${state} ` +
+          `${browserCloseGraceMs} ms later without closing; the run ends with that code`
+      );
+      signalGroup("SIGKILL");
+      reportedExit.resolve([code, null]);
+    }, browserCloseGraceMs);
+  };
   browser.on("message", (value) => {
     if (value === privateStackAccepted && offered) {
       accepted = true;
+      return;
+    }
+    const code = browserExitCode(value);
+    if (code !== undefined) {
+      endUnlessClosed(code);
       return;
     }
     if (value !== privateStackRequest || requested) return;
@@ -126,6 +155,7 @@ export async function runWithPrivateStack(
     });
   });
   for (const signal of signals) process.on(signal, shutdown);
+  let failure: { readonly error: unknown } | undefined;
   try {
     if (tracked !== undefined) {
       reapIfAbandoned(tracked, { group: pid, start: birth, reapGroupAfterLeaderExit: true });
@@ -137,22 +167,92 @@ export async function runWithPrivateStack(
     } else {
       status = code ?? (signal === null ? 1 : 128 + constants.signals[signal]);
     }
-  } finally {
-    terminate();
-    if (externalSignal === undefined) handOffOnTimeout(cleanupGraceMs, status || 1);
-    const stoppedBrowser = Promise.allSettled([exit]).then(() => {
-      clearTimeout(killTimer);
-      signalGroup("SIGKILL");
-    });
-    try {
-      await Promise.all([stoppedBrowser, stopStack(status !== 0)]);
-    } finally {
-      clearTimeout(cleanupTimer);
-      if (tracked !== undefined) stopReaping(tracked);
-      for (const signal of signals) process.off(signal, shutdown);
-    }
+  } catch (error) {
+    failure = { error };
   }
+  terminate();
+  if (externalSignal === undefined) handOffOnTimeout(cleanupGraceMs, status || 1);
+  // The browser command and the stack stop side by side; the steps below wait for each.
+  const browserStopped = Promise.allSettled([exit]).then(() => {
+    clearTimeout(killTimer);
+    signalGroup("SIGKILL");
+    // Only after the group is gone: the reaper ends a group this process could not.
+    if (tracked !== undefined) stopReaping(tracked);
+  });
+  const stackStopped = stopStack(status !== 0);
+  await tearDown(
+    failure,
+    [
+      ["the stop of the browser command", () => browserStopped],
+      ["the stop of the private stack", () => stackStopped],
+      [
+        "the removal of the cleanup deadline and the signal handlers",
+        () => {
+          clearTimeout(cleanupTimer);
+          for (const signal of signals) process.off(signal, shutdown);
+        },
+      ],
+    ],
+    "cross-build-run"
+  );
   return externalSignal === undefined ? status : 128 + constants.signals[externalSignal];
+}
+
+// Runs `run` with Playwright's transform cache in `cache`, then removes the cache, also after `run`
+// failed, and throws each failure, the run's own first. The reaper removes a cache left behind.
+export function withTransformCache<T>(
+  cache: string,
+  run: () => Promise<T>,
+  remove: (path: string) => void = (path) => rmSync(path, { force: true, recursive: true })
+): Promise<T> {
+  const key = directoryKey(cache);
+  return withTeardown("cross-build-run", async () => {
+    reapIfAbandoned(key, { commands: [["rm", "-rf", "--", cache]] });
+    return await run();
+  }, [
+    [
+      `the removal of Playwright's transform cache ${cache}`,
+      () => {
+        remove(cache);
+        // Only after the removal: the reaper removes a cache that is left.
+        stopReaping(key);
+      },
+    ],
+  ]);
+}
+
+export function requireExecutedCases(
+  stats: Pick<JSONReport["stats"], "expected" | "skipped">
+): void {
+  if (!(stats.expected > 0 && stats.skipped === 0)) {
+    throw new Error(`cross-build-run: every selected case must run: ${JSON.stringify(stats)}`);
+  }
+}
+
+interface ReportSuite {
+  readonly specs: readonly {
+    readonly title: string;
+    readonly tests: readonly { readonly results: readonly unknown[] }[];
+  }[];
+  readonly suites?: readonly ReportSuite[];
+}
+
+// A target that runs one case per stack (DISPATCH_E2E_TERMINAL_CASE=1) leaves a Dispatch process
+// stopped after that case, so no second case and no retry may run on the stack.
+export function requireOneTerminalCase(suites: readonly ReportSuite[]): void {
+  const runs: string[] = [];
+  const walk = (suite: ReportSuite): void => {
+    for (const spec of suite.specs) {
+      for (const run of spec.tests) runs.push(`${spec.title} (${run.results.length} results)`);
+    }
+    for (const inner of suite.suites ?? []) walk(inner);
+  };
+  for (const suite of suites) walk(suite);
+  if (runs.length !== 1 || !runs[0]?.endsWith(" (1 results)")) {
+    throw new Error(
+      `cross-build-run: a terminal-case target runs exactly one case once, not ${JSON.stringify(runs)}`
+    );
+  }
 }
 
 if (import.meta.main) {
@@ -218,13 +318,11 @@ if (import.meta.main) {
     // Bazel's Bun runner removes its TMPDIR at exit, possibly before the reaper reads its list.
     void reaperStarted("/tmp");
     const cache = mkdtempSync("/dev/shm/dispatch-e2e-pw-cache-");
-    const cacheKey = directoryKey(cache);
-    try {
-      reapIfAbandoned(cacheKey, { commands: [["rm", "-rf", "--", cache]] });
+    process.exitCode = await withTransformCache(cache, async () => {
       process.env.PWTEST_CACHE_DIR = cache;
       console.error(`startup phase ${Date.now() / 1000} Playwright transform cache ${cache}`);
       let stopPool: ((keepLogs: boolean) => Promise<void>) | undefined;
-      process.exitCode = await runWithPrivateStack(
+      return await runWithPrivateStack(
         command,
         async (signal) => {
           console.error(`startup phase ${Date.now() / 1000} private stack boot begin`);
@@ -233,6 +331,8 @@ if (import.meta.main) {
           const [stack] = await startStacks(1, {
             databaseTemplate: mode === "binary" ? archive : undefined,
             signal,
+            // requireOneTerminalCase below holds such a run to one case.
+            terminalCase: process.env.DISPATCH_E2E_TERMINAL_CASE === "1",
           });
           if (stack === undefined)
             throw new Error("The cross-build supervisor did not start a stack");
@@ -243,9 +343,19 @@ if (import.meta.main) {
           await stopPool?.(keepLogs);
         }
       );
-    } finally {
-      rmSync(cache, { force: true, recursive: true });
-      stopReaping(cacheKey);
+    });
+    if (process.exitCode === 0 && process.env.DISPATCH_E2E_REQUIRE_ALL_CASES === "1") {
+      const report: JSONReport = await Bun.file(
+        `${process.env.TEST_UNDECLARED_OUTPUTS_DIR}/playwright-report.json`
+      ).json();
+      requireExecutedCases(report.stats);
+    }
+    if (process.env.DISPATCH_E2E_TERMINAL_CASE === "1") {
+      const report = Bun.file(`${process.env.TEST_UNDECLARED_OUTPUTS_DIR}/playwright-report.json`);
+      // A failed run that wrote no report fails already; any report it wrote is checked too.
+      if (process.exitCode === 0 || (await report.exists())) {
+        requireOneTerminalCase(((await report.json()) as JSONReport).suites);
+      }
     }
   }
 }

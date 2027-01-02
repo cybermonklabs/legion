@@ -1,11 +1,13 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { createIssue, createProject, patchIssue } from "./api";
-import { type AuditOptions, expectDesignAudits } from "./design-audits";
+import { expectDesignAudits } from "./design-audits";
 import { filterPicker } from "./filters";
 import { withIssuePage } from "./issue-page-option";
 
 const LONG_LABEL = "release-blocker-for-the-quarterly-review";
+
+const WORDS_COLUMN = 32;
 
 export async function seedCompactPopover(): Promise<PopoverScene> {
   await createProject({ key: "POP", name: "Popover" });
@@ -54,20 +56,10 @@ export type PopoverScene = {
   readonly project: string;
 };
 
-async function listPopovers(
-  page: Page,
-  project: string,
-  where: string,
-  controlBar: AuditOptions
-): Promise<void> {
+async function listPopovers(page: Page, project: string, where: string): Promise<void> {
   await page.goto(`/projects/${project}/issues`);
   await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-  await expectDesignAudits(
-    page,
-    '[data-control="control-row"]',
-    "the Issues list's control bar",
-    controlBar
-  );
+  await expectDesignAudits(page, '[data-control="control-row"]', "the Issues list's control bar");
   const trigger = filterPicker(page, "Status");
   await trigger.click();
   await expect(page.getByRole("option", { name: /^Todo/ })).toBeVisible();
@@ -88,14 +80,14 @@ async function listPopovers(
 async function auditsWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   for (const width of [1440, 1024] as const) {
     await page.setViewportSize({ height: 900, width });
-    await listPopovers(page, scene.project, `${width} px`, { nothingToRead: ["icons"] });
+    await listPopovers(page, scene.project, `${width} px`);
     const labels = await openLabelPicker(page, scene.issue);
     await expectDesignAudits(page, labels, "the issue page's label picker");
   }
 }
 
 async function auditsWithFinger(page: Page, scene: PopoverScene): Promise<void> {
-  await listPopovers(page, scene.project, "390 px", {});
+  await listPopovers(page, scene.project, "390 px");
   const labels = await openLabelPicker(page, scene.issue);
   await expectDesignAudits(page, labels, "the issue page's label picker");
 }
@@ -269,7 +261,8 @@ export async function expectLongChoiceWraps(
   issue: string,
   line: number
 ): Promise<void> {
-  const choices = await choicesOf(page, await openPageLabelPicker(page, issue));
+  const panel = await openPageLabelPicker(page, issue);
+  const choices = await choicesOf(page, panel);
   const long = choices.find(({ words }) => words === LONG_LABEL);
   expect(long, "the picker draws the long label").toBeDefined();
   expect(
@@ -286,13 +279,80 @@ export async function expectLongChoiceWraps(
         `"${choice.words}" draws its words inside its box (words ${choice.wordsTop} to ${choice.wordsBottom}, box ${choice.top} to ${choice.bottom})`
       )
       .toBe(true);
-    expect.soft(choice.wordsIn, `"${choice.words}" starts on the words column`).toBe(40);
+    expect.soft(choice.wordsIn, `"${choice.words}" starts on the words column`).toBe(WORDS_COLUMN);
     const next = choices[index + 1];
     if (next !== undefined) {
       expect
         .soft(choice.bottom, `"${choice.words}" runs over "${next.words}" under it`)
         .toBeLessThanOrEqual(next.top + 0.5);
     }
+  }
+  const clear = page.locator(panel).getByRole("button", { name: "Clear labels" });
+  expect
+    .soft(
+      await clear.evaluate((button) => {
+        const words = document.createRange();
+        if (button.lastChild !== null) words.selectNodeContents(button.lastChild);
+        return Math.round(words.getBoundingClientRect().left - button.getBoundingClientRect().left);
+      }),
+      "Clear starts on the words column"
+    )
+    .toBe(WORDS_COLUMN);
+}
+
+async function partColours(page: Page, panel: string) {
+  return page.locator(panel).evaluate((element) => {
+    const probe = document.createElement("span");
+    document.body.append(probe);
+    const resolved = (colour: string) => {
+      probe.style.color = `var(--color-${colour})`;
+      return getComputedStyle(probe).color;
+    };
+    const named = {
+      app: { ground: resolved("surface"), ink: resolved("text") },
+      page: { ground: resolved("page-paper"), ink: resolved("page-ink") },
+    };
+    probe.remove();
+    const row = element.querySelector('[role="option"]:not([data-active])');
+    const clear = [...element.querySelectorAll("button")].find((button) =>
+      (button.textContent ?? "").trim().startsWith("Clear")
+    );
+    const head = element.querySelector("label");
+    const search = element.querySelector("input");
+    const foot = clear?.parentElement;
+    if (row === null || head === null || search === null || clear === undefined || foot == null) {
+      throw new Error("the open picker draws no row, head, search box or Clear");
+    }
+    const ground = (part: Element) => getComputedStyle(part).backgroundColor;
+    const ink = (part: Element) => getComputedStyle(part).color;
+    return {
+      drawn: {
+        grounds: { foot: ground(foot), head: ground(head), panel: ground(element) },
+        inks: { clear: ink(clear), row: ink(row), search: ink(search) },
+      },
+      named,
+    };
+  });
+}
+
+export async function expectPickerInPageColours(page: Page, issue: string): Promise<void> {
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    const { drawn, named } = await partColours(page, await openPageLabelPicker(page, issue));
+    expect(named.page.ink, `SETUP: ${colorScheme}, the page's ink is not the app's`).not.toBe(
+      named.app.ink
+    );
+    const { ground, ink } = named.page;
+    expect.soft(drawn.grounds, `${colorScheme}: what the picker stands on`).toEqual({
+      foot: ground,
+      head: ground,
+      panel: ground,
+    });
+    expect.soft(drawn.inks, `${colorScheme}: the picker's words`).toEqual({
+      clear: ink,
+      row: ink,
+      search: ink,
+    });
   }
 }
 
