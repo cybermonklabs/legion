@@ -109,6 +109,8 @@ export function env(extra = {}) {
     CODEGRAPH_BASES_BACKEND: `file://${path.join(home, "buckets")}`,
     CODEGRAPH_BASES_BUCKETS: "us-west1=west,us-central1=central",
     CODEGRAPH_BASES_METADATA: "off",
+    // No detached gc loop per row; the gc rows turn it on where they test it.
+    CODEGRAPH_BASES_GC_LOOP: "off",
     CODEGRAPH_BASE_CONFIG: writeConfig(home, LISTED),
     ...GIT_ENV,
     ...extra,
