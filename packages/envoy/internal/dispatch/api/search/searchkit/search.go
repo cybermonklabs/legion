@@ -592,6 +592,15 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	if meaning && queue != nil {
 		arguments = searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue))
+	} else if meaning && shared == nil && parameters.Versions == nil {
+		var answers []any
+		query := searchMeaningQueryArguments(ctx, parameters, vector, identity)
+		if statement, answers, err = s.meaningArmsForCaller(ctx, tx, parameters, statement, query, deadline); err != nil {
+			return searchPage{}, SearchEndedAt(err, bound)
+		}
+		if answers != nil {
+			arguments = searchMeaningUnreadBound(statement, meaningArmsBindings(arguments, answers))
+		}
 	}
 	if meaning && shared != nil {
 		if tx, err = shared.join(ctx, tx); err != nil {

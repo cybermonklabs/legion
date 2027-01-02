@@ -45,7 +45,11 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 }
 
 func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds SearchKinds) string {
-	issue := searchMeaningIssueArm(scope, window, seen)
+	return searchMeaningArmsLeaving(seen, scope, window, kinds, meaningLeft{})
+}
+
+func searchMeaningArmsLeaving(seen int, scope meaningProjectScope, window searchWindow, kinds SearchKinds, left meaningLeft) string {
+	issue := searchMeaningIssueArm(scope, window, seen, left)
 	document := `meaning_document_candidates as (
   select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, ds.created_at) as updated_at,
@@ -59,13 +63,13 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and ` + searchJoinedReadable("p.key") + `
      and ` + refs.VisibleKindGated("artifact", "a.ref_key", searchParam(seen)) +
-		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
+		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + left.of(searchDocumentKind, "a.id::text") + `
    order by distance
    ` + searchWindowLimit + `
 ),
 ` + searchMeaningDocumentProjection
-	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
-	ask := searchMeaningAskArm(scope, window, seen)
+	comment := searchMeaningCommentArm(scope, window, seen, left) + ",\n"
+	ask := searchMeaningAskArm(scope, window, seen, left)
 	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask})
 }
 
@@ -288,9 +292,9 @@ func extraLegColumns(alias string, extra []string) string {
 	return columns.String()
 }
 
-func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, seen int) string {
+func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, seen int, left meaningLeft) string {
 	if scope.joined() {
-		return searchMeaningCommentArmJoined(scope, window, seen)
+		return searchMeaningCommentArmJoined(scope, window, seen, left)
 	}
 	return `meaning_comment_candidates as (
   select e.id as window_id, e.covers, ` + windowItemUUID + ` as comment_id,
@@ -299,7 +303,7 @@ func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, see
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + searchLabelReadable("e.project_key", true) + `
-     and ` + refs.VisibleKindGated("comment", windowItemUUID+`::text`, searchParam(seen)) + `
+     and ` + refs.VisibleKindGated("comment", windowItemUUID+`::text`, searchParam(seen)) + left.of(SearchCommentKind, windowItemUUID+"::text") + `
    order by distance
    ` + searchWindowLimit + `
 ),
@@ -322,7 +326,7 @@ meaning_comment as (
 
 const searchMeaningCommentProject = `coalesce(i.project_key, p.key)`
 
-func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
+func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int, left meaningLeft) string {
 	return `meaning_comment_candidates as (
   select c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at,
@@ -336,7 +340,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + core.SearchCommentOwned("c") + ` and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
      and ` + refs.VisibleKindGated("comment", "c.id::text", searchParam(seen)) +
-		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
+		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + left.of(SearchCommentKind, "c.id::text") + `
    order by distance
    ` + searchWindowLimit + `
 ),
