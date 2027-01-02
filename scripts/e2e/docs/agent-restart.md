@@ -64,7 +64,7 @@ The same agent process must work on in the same pod with the same launch, its co
 In `daemon-stops` and `daemon-cut` the message must reach it before the fault ends.
 In `pod-ends` the pod is deleted.
 The agent must go on with the same task in the same conversation on a new pod, and the first request to its model must say that a turn was interrupted and name the command that had no result.
-The case does not show the other groups of the check `c-daemon-restart`: a daemon that is down for an hour, a lost acknowledgement, a lost disk, a process that is killed after each write, and a suspended pod.
+The case does not show the other groups of the check `c-daemon-restart`; [`agent-recovery.sh`](agent-recovery.md) does, and its guide names those that have no script yet.
 
 `hung-call` and `daemon-restart` need `--program omp` or `--program claude-code`, because only their conversations can be read.
 `frozen-pod` needs `--program claude-code`, because it has no texts for Oh My Pi.
