@@ -19,9 +19,9 @@ var movedItemKinds = KindsOf(graphstore.KindAsk, graphstore.KindComment, graphst
 // credential is bound at param (VisibilityArg), and viewer binds the projects they see
 // (readerArgument), nil for a reader who sees every row. The last item is an ask, a comment, a
 // requirement or a check, none of them a standing kind, so the test is its own kind's predicate
-// over its row (VisibleEnd), with no test of staleness, and the rule of its project: an ask's or a
-// comment's item rule (access.ItemClause), and a requirement's or a check's node rule
-// (access.StoreNodeClause), since each of those is in its issue's project.
+// over its row (VisibleEnd), with no test of staleness, and the rule of its project: the rule an
+// ask's or a comment's own loader holds its row to (itemAccess), and a requirement's or a check's
+// node rule (access.StoreNodeClause), since each of those is in its issue's project.
 func ItemMovedToSQL(kind, id, param string, viewer func() string) string {
 	return graphstore.ItemMovedToSQL(kind, id, func(kindExpr, idExpr string) string {
 		return VisibleEnd(movedItemKinds, kindExpr, idExpr, true, param) + movedItemReadable(kindExpr, idExpr, viewer)
@@ -34,10 +34,10 @@ func movedItemReadable(kindExpr, idExpr string, viewer func() string) string {
 	}
 	item := store.CastableUUID(idExpr)
 	return ` and (case ` + kindExpr + `
-		when '` + graphstore.KindAsk + `' then exists (select 1 from asks moved_ask where moved_ask.id = ` + item + `
-			and ` + access.ItemClause("moved_ask", viewer()) + ` offset 0)
-		when '` + graphstore.KindComment + `' then exists (select 1 from comments moved_comment where moved_comment.id = ` + item + `
-			and ` + access.ItemClause("moved_comment", viewer()) + ` offset 0)
+		when '` + graphstore.KindAsk + `' then exists (select 1 from asks moved_ask where moved_ask.id = ` + item +
+		itemAccess(ItemAsk, "moved_ask", viewer) + ` offset 0)
+		when '` + graphstore.KindComment + `' then exists (select 1 from comments moved_comment where moved_comment.id = ` + item +
+		itemAccess(ItemComment, "moved_comment", viewer) + ` offset 0)
 		else exists (select 1 from graph_nodes moved_node where moved_node.kind = ` + kindExpr + ` and moved_node.id = ` + idExpr + `
 			and ` + access.StoreNodeClause("moved_node", viewer()) + ` offset 0) end)`
 }
