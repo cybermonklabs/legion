@@ -2400,6 +2400,10 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "github_graphql_share", line: "github_graphql_share: 0.5", class: warned},
 		{key: "blocker_merge_ends_wait", line: "blocker_merge_ends_wait: true", class: warned},
 		{
+			key: "acp_roles", line: "acp_roles: [architect, tester]", class: warned,
+			want: "setting acp_roles changes nothing: the launcher runs the agent of every role, and every role reads its task from Dispatch; an earlier release still reads the key, so remove acp_roles from legion.yaml only when you no longer go back to one",
+		},
+		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker anything; remove pod_update_retask_hours from legion.yaml",
 		},
