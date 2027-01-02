@@ -390,10 +390,10 @@ func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, at Item,
 		if err != nil {
 			return nil, err
 		}
-		item, send := at, b.sends(shop, left)
+		item, ready, send := at, readies(left), b.sends(shop, left)
 		item.Subject, item.Write, item.Limit = string(write.Name), true, writeLimits.P95
 		turns = append(turns, &Turn{item: item, group: group, sent: sent, plans: byID(explained), run: func(ctx context.Context, _ *Turn, runs int) (part, error) {
-			return b.counts(ctx, runs, send)
+			return b.counts(ctx, runs, ready, send)
 		}})
 	}
 	return turns, nil
@@ -410,7 +410,17 @@ func (b *Bench) sends(shop *Shop, calls []Call) func(context.Context) error {
 	}
 }
 
-func (b *Bench) counts(ctx context.Context, runs int, do func(context.Context) error) (part, error) {
+func readies(calls []Call) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (made bool, err error) {
+		one := calls[0]
+		if calls[0], err = one.now(ctx); err == nil {
+			calls = calls[1:]
+		}
+		return one.Ready != nil, err
+	}
+}
+
+func (b *Bench) counts(ctx context.Context, runs int, ready func(context.Context) (bool, error), do func(context.Context) error) (part, error) {
 	before, err := everyCount(ctx, b.DB)
 	if err != nil {
 		return part{}, err
@@ -421,6 +431,23 @@ func (b *Bench) counts(ctx context.Context, runs int, do func(context.Context) e
 	}
 	var got part
 	for range runs {
+		if ready != nil {
+			made, err := ready(ctx)
+			if err != nil {
+				return part{}, err
+			}
+			if made {
+				if err := b.calm(ctx); err != nil {
+					return part{}, err
+				}
+				if before, err = everyCount(ctx, b.DB); err != nil {
+					return part{}, err
+				}
+				if within, err = countedAt(ctx, b.DB, false); err != nil {
+					return part{}, err
+				}
+			}
+		}
 		var now map[entry]counter
 		sent := b.Tap.During(func() {
 			began := time.Now()

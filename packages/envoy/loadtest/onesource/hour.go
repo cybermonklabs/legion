@@ -106,7 +106,7 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 		taken.Route = all[0].Route
 		k.takes[name] = taken
 	}
-	for _, write := range Writes() {
+	for _, write := range besideLoad(Writes()) {
 		sent, explained, left, err := o.look(ctx, o.shop, write)
 		if err != nil {
 			return nil, err
@@ -404,7 +404,7 @@ func (s *Station) paces(k *known, client *Client, shop *Shop, direct lending, st
 		}})
 	}
 	paces = append(paces, k.newer.pace(shop, direct, pacing.Write))
-	for _, write := range Writes() {
+	for _, write := range besideLoad(Writes()) {
 		paces = append(paces, Pace{Name: write.Name, Limits: writeLimits, Every: pacing.Write, Ready: func(ctx context.Context) (Timed, error) { return shop.beside(ctx, write) }})
 	}
 	return paces

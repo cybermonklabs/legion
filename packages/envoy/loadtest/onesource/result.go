@@ -403,6 +403,7 @@ func (r *run) judgeTwo(h *Half) {
 	result.fetched(first.Answers[Original], h.Answers)
 	result.lacks(before, after)
 	result.PartTwo = append(result.PartTwo, r.byAge(result, original, ours, before, after)...)
+	result.PartTwo = append(result.PartTwo, JudgeSingles(result.same(before), result.same(after))...)
 	result.returned(before, after)
 	for _, subject := range slices.Sorted(maps.Keys(result.Returned)) {
 		rows := result.Returned[subject]

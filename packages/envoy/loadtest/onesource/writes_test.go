@@ -33,6 +33,8 @@ type board struct {
 	going    func(id string)
 	stored   *pgx.Conn
 	names    []string
+	messages map[string]string
+	replies  int
 }
 
 func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +53,9 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	who := r.Header.Get("X-Dispatch-User") + body.Actor.ID
+	if r.Header.Get("DPoP") != "" {
+		who = r.Header.Get("Authorization")
+	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	kind, id, last := parts[2], parts[min(3, len(parts)-1)], parts[len(parts)-1]
 	made := func() string { return uuid.NewString() }
@@ -63,6 +68,18 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusInternalServerError, "")
 	case kind == "issues" && r.Method == http.MethodPatch && body.Status == "todo":
 		b.opened = append(b.opened, id)
+		answer(http.StatusOK, id)
+	case kind == "issues" && last == "messages", kind == "messages" && last == "reply" && b.messages[id] != "" && r.Header.Get("DPoP") != "":
+		if last == "reply" {
+			b.replies++
+		}
+		id := made()
+		b.messages[id] = who
+		answer(http.StatusCreated, id)
+	case kind == "messages" && b.messages[id] == who && r.Method == http.MethodDelete:
+		delete(b.messages, id)
+		w.WriteHeader(http.StatusNoContent)
+	case kind == "messages" && b.messages[id] == who && r.Method == http.MethodPatch:
 		answer(http.StatusOK, id)
 	case kind == "issues" && last == "comments", kind == "artifacts" && last == "comments":
 		id := made()
@@ -98,7 +115,7 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case kind == "comments" && b.comments[id] != "" && r.Method != http.MethodDelete:
 		answer(http.StatusOK, id)
-	case kind == "asks" && b.open[id] && slices.Contains([]string{"resolve", "answer"}, last):
+	case kind == "asks" && b.open[id] && slices.Contains([]string{"resolve", "answer", "decline"}, last):
 		delete(b.open, id)
 		answer(http.StatusOK, id)
 	case kind == "asks" && b.open[id] && r.Method == http.MethodPatch:
@@ -134,7 +151,7 @@ func TestTheWritesAnswerAndLeaveNothingBehind(t *testing.T) {
 	ctx := context.Background()
 	b := &board{}
 	shop := shopOn(t, b)
-	writes := onesource.Writes()
+	writes := onesource.BesideLoad(onesource.Writes())
 	if len(writes) != 20 {
 		t.Errorf("%d writes; want the 20 of the program", len(writes))
 	}
@@ -172,7 +189,7 @@ func placed(t *testing.T) *pgx.Conn {
 	conn := connected(t)
 	mustExec(t, conn, `alter table public.comments rename to gone_1; alter table public.asks rename to gone_2; alter table public.issues rename to gone_3; alter table public.artifacts rename to gone_4; alter table public.projects rename to gone_5;
 		create table public.projects (key text, visibility text); create table public.issues (key text, project_key text, status text);
-		create table public.comments (issue_key text, artifact_id uuid); create table public.asks (issue_key text, artifact_id uuid);
+		create table public.comments (issue_key text, artifact_id uuid); create table public.asks (issue_key text, artifact_id uuid, id uuid default gen_random_uuid());
 		create table public.artifacts (id uuid, issue_key text, project_key text, name text, created_at timestamptz default now());
 		insert into public.projects values ('ONE', 'public'), ('HID', 'private');
 		insert into public.issues values ('ONE-1', 'ONE', 'todo'), ('ONE-2', 'ONE', 'in_progress'), ('ONE-3', 'ONE', 'done'), ('ONE-4', 'ONE', 'todo'), ('ONE-5', 'ONE', 'todo'), ('HID-1', 'HID', 'todo');
@@ -225,6 +242,17 @@ func TestTheWritesGoToTheLargestPlacesThatNoListTakes(t *testing.T) {
 	stock, err := onesource.Stocked(t.Context(), conn, nil)
 	if err != nil || len(stock.Documents.IDs) != 10 || !slices.Equal(stock.Documents.IDs[:2], []string{loose, another}) {
 		t.Errorf("of 14 documents it takes %q, %v; want ten, and the two largest first", stock.Documents.IDs, err)
+	}
+	if stock.Follower != (onesource.Follower{}) {
+		t.Errorf("without a fact it takes %+v; want no session", stock.Follower)
+	}
+	mustExec(t, conn, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select 'ask', id::text, 'followed_by', f.kind, f.who, now(), '{}'::jsonb, 0 from (select id, row_number() over (order by id) as n from public.asks) a
+			join (values ('session', 'follows few', 1, 3), ('session', 'follows many', 4, 8), ('session', 'measures-10253-of-a-run', 1, 14), ('person', 'somebody', 1, 14)) f(kind, who, first, last) on a.n between f.first and f.last
+		union all select 'comment', gen_random_uuid()::text, 'followed_by', 'session', 'follows few', now(), '{}'::jsonb, 0 from generate_series(1, 9)`)
+	stock, err = onesource.Stocked(t.Context(), conn, nil)
+	if want := (onesource.Follower{Session: "follows many", Facts: 5}); err != nil || stock.Follower != want {
+		t.Errorf("the session with the most follows is %+v, %v; want %+v", stock.Follower, err, want)
 	}
 }
 
@@ -509,7 +537,7 @@ func TestAWriteWithNoIssueRunsOnce(t *testing.T) {
 	ctx := context.Background()
 	b := &board{}
 	shop := shopOn(t, b)
-	for _, write := range onesource.Writes() {
+	for _, write := range onesource.BesideLoad(onesource.Writes()) {
 		b.touched = nil
 		calls, err := write.Make(ctx, shop, 1)
 		if err != nil {
@@ -530,7 +558,7 @@ func TestACleanSaysHowMuchItLeaves(t *testing.T) {
 	ctx := context.Background()
 	b := &board{}
 	shop := shopOn(t, b)
-	for _, write := range onesource.Writes() {
+	for _, write := range onesource.BesideLoad(onesource.Writes()) {
 		if _, err := write.Make(ctx, shop, 2); err != nil {
 			t.Fatal(err)
 		}

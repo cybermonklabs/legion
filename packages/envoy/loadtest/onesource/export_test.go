@@ -14,6 +14,9 @@ import (
 // Pattern lets a test see which item each request of a list asks for.
 var Pattern = pattern
 
+// BesideLoad gives the writes that the hours of the load send.
+var BesideLoad = besideLoad
+
 // EveryStatement gives what the database has counted so far of each statement.
 func EveryStatement(ctx context.Context, db *pgx.Conn) (map[string]Statement, error) {
 	entries, err := everyCount(ctx, db)

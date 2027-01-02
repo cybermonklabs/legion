@@ -110,8 +110,8 @@ type Serving struct {
 }
 
 // Serve starts a server of the build in this role, for the database at dsn, and waits until it
-// answers.
-func (s *Station) Serve(ctx context.Context, build Build, role, dsn string) (*Serving, error) {
+// answers. More are settings beyond those of the station.
+func (s *Station) Serve(ctx context.Context, build Build, role, dsn string, more ...string) (*Serving, error) {
 	port, err := freePort(ctx)
 	if err != nil {
 		return nil, err
@@ -121,7 +121,7 @@ func (s *Station) Serve(ctx context.Context, build Build, role, dsn string) (*Se
 	from := s.logSize(name)
 	said := func(words string) [][]byte { return s.logged(name, from, words) }
 	process, err := Start(name, s.Dir, s.Program(build), slices.Concat(s.Settings, []string{"DATABASE_URL=" + dsn, "DISPATCH_LISTEN_HOST=127.0.0.1",
-		fmt.Sprintf("DISPATCH_PORT=%d", port), "DISPATCH_SERVER_URL=" + base, "DISPATCH_ROLES=" + role, "DISPATCH_MIGRATE_STEP=on", "DISPATCH_VERSION_PASS=off", "DISPATCH_TABLE_COPIES=off"}))
+		fmt.Sprintf("DISPATCH_PORT=%d", port), "DISPATCH_SERVER_URL=" + base, "DISPATCH_ROLES=" + role, "DISPATCH_MIGRATE_STEP=on", "DISPATCH_VERSION_PASS=off", "DISPATCH_TABLE_COPIES=off"}, more))
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func (s *Station) Serve(ctx context.Context, build Build, role, dsn string) (*Se
 		s.unready(build, name, from)
 		return nil, errors.Join(err, stopped)
 	}
-	if role != "api" {
+	if role == "worker" {
 		deferred := func(context.Context) bool { return len(said(passDeferred)) > 0 }
 		if err := process.Until(ctx, s.Deferred, deferred); err != nil {
 			return nil, errors.Join(Fail("the server did not say that it leaves the old versions of documents alone", err), process.Stop())
@@ -265,6 +265,7 @@ type opened struct {
 	tap    *Tap
 	shop   *Shop
 	like   Sent
+	more   []string
 }
 
 func (o *opened) close(ctx context.Context) error {
@@ -304,7 +305,7 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 				return err
 			}
 		}
-		server, err := s.Serve(ctx, build, "api", tap.DSN())
+		server, err := s.Serve(ctx, build, "api", tap.DSN(), o.more...)
 		o.server = server
 		if err != nil {
 			return err
@@ -563,7 +564,11 @@ func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) 
 	if err != nil {
 		s.Log.Say("some of what the writes made is left", Failure("why", err), Count("left", left))
 	}
-	return append(append(without, items...), ends), onDatabase(ctx, s.Database, func(db *pgx.Conn) error { return Untaken(ctx, s.Log, db) })
+	single, err := s.single(ctx, build, o, pass)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(without, items, []Item{ends}, single), onDatabase(ctx, s.Database, func(db *pgx.Conn) error { return Untaken(ctx, s.Log, db) })
 }
 
 func (s *Station) writesOf(ctx context.Context, o *opened, group int) ([]*Turn, error) {
@@ -572,7 +577,7 @@ func (s *Station) writesOf(ctx context.Context, o *opened, group int) ([]*Turn, 
 	if err != nil {
 		return nil, err
 	}
-	writes := Writes()
+	writes := besideLoad(Writes())
 	if group > 0 {
 		writes = slices.DeleteFunc(writes, func(w Write) bool { return w.Once })
 	}

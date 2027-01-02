@@ -19,11 +19,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Write is one write of the check.
+// Write is one write of the check. Alone names the place of a request that no hour of the load sends: a stage of its
+// own measures it, after all others, so it changes neither a counted hour nor what the other writes find.
 type Write struct {
 	Name  Word
 	Once  bool
 	Table string
+	Alone string
 	Make  func(ctx context.Context, shop *Shop, n int) ([]Call, error)
 }
 
@@ -37,6 +39,8 @@ type Shop struct {
 	People    []string
 	Session   string
 	Marked    string
+
+	Single
 
 	of     *Shop
 	mu     sync.Mutex
@@ -130,6 +134,7 @@ type Stock struct {
 	Issues, Documents Places
 	Alone             []Alike
 	Most              Stand
+	Follower          Follower
 }
 
 // Stand is an issue with the comments and questions that it holds.
@@ -215,6 +220,9 @@ func Stocked(ctx context.Context, db *pgx.Conn, taken []string) (stock Stock, er
 	taken = append([]string{""}, taken...)
 	if err = stock.forThePasses(ctx, db, taken); err != nil {
 		return stock, Fail("the issues for the writes alone", err)
+	}
+	if stock.Follower, err = mostFollows(ctx, db); err != nil {
+		return stock, err
 	}
 	for _, group := range stock.Alone {
 		taken = append(taken, group.IDs...)
@@ -482,7 +490,7 @@ func (s *Shop) made(ctx context.Context, call Call) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return idIn(answer.Body)
+	return idOf(answer.Body)
 }
 
 func idIn(raw []byte) (string, error) {
@@ -527,16 +535,19 @@ func (s *Shop) closing(ask string) Call {
 
 // Made takes note of what a measured request made, so that Clean takes it away.
 func (s *Shop) Made(call Call, answer Answer) {
-	id, err := idIn(answer.Body)
+	id, err := idOf(answer.Body)
 	if err != nil {
 		return
 	}
 	switch {
 	case call.Method != http.MethodPost:
+	case strings.HasSuffix(call.Path, "/reply"):
+		s.later(Call{Method: http.MethodDelete, Path: onMessage(id), Token: call.Token, By: call.By})
 	case strings.HasSuffix(call.Path, "/comments") && call.Person != "":
 		s.later(s.gone(id))
 	case strings.HasSuffix(call.Path, "/comments"):
-		s.later(Call{Method: http.MethodDelete, Path: onComment(id), Body: s.agent(map[string]any{})})
+		said, _ := call.Body.(map[string]any)
+		s.later(Call{Method: http.MethodDelete, Path: onComment(id), Body: map[string]any{"actor": said["actor"]}})
 	case strings.HasSuffix(call.Path, "/asks"):
 		s.later(s.closing(id))
 	case strings.HasSuffix(call.Path, "/going-runs"):
@@ -614,46 +625,46 @@ func Writes() []Write {
 	follow := func(s *Shop, id string) Call {
 		return Call{Method: http.MethodPut, Path: onAsk(id, "followers", url.PathEscape(s.Session+"-follows")), Person: s.Person}
 	}
-	return []Write{
-		{"a comment by a person", false, "", always(func(s *Shop) Call { return post(s.Person, onIssue(s.issue(), "comments"), body()) })},
-		{"a comment by an agent", false, "", always(func(s *Shop) Call { return post("", onIssue(s.issue(), "comments"), s.agent(body())) })},
-		{writeOnDocument, true, "", always(func(s *Shop) Call { return post(s.Person, onDocument(s.document(), "comments"), body()) })},
-		{"an uploaded document", false, "", always(func(s *Shop) Call {
+	return append([]Write{
+		{"a comment by a person", false, "", "", always(func(s *Shop) Call { return post(s.Person, onIssue(s.issue(), "comments"), body()) })},
+		{"a comment by an agent", false, "", "", always(func(s *Shop) Call { return post("", onIssue(s.issue(), "comments"), s.agent(body())) })},
+		{writeOnDocument, true, "", "", always(func(s *Shop) Call { return post(s.Person, onDocument(s.document(), "comments"), body()) })},
+		{"an uploaded document", false, "", "", always(func(s *Shop) Call {
 			return post(s.Person, onIssue(s.issue(), "artifacts"), map[string]string{"name": "measures-10253-" + uuid.NewString() + ".md", "content": markedText(uploaded)})
 		})},
-		{"a reply to a comment", false, "", each(func(ctx context.Context, s *Shop) (Call, error) {
+		{"a reply to a comment", false, "", "", each(func(ctx context.Context, s *Shop) (Call, error) {
 			key := s.issue()
 			id, err := s.made(ctx, post(s.Person, onIssue(key, "comments"), body()))
 			s.later(s.gone(id))
 			return post(s.Person, onIssue(key, "comments"), body("reply_to", id)), err
 		})},
-		{"a reply to a question", false, "", each(func(ctx context.Context, s *Shop) (Call, error) {
+		{"a reply to a question", false, "", "", each(func(ctx context.Context, s *Shop) (Call, error) {
 			key := s.issue()
 			id, err := s.made(ctx, post("", onIssue(key, "asks"), s.agent(map[string]any{"question": plainWords})))
 			s.later(s.closing(id))
 			return post(s.Person, onIssue(key, "comments"), body("ask_id", id)), err
 		})},
-		{"a changed comment", false, "", onOne((*Shop).comment, func(s *Shop, id string) Call {
+		{"a changed comment", false, "", "", onOne((*Shop).comment, func(s *Shop, id string) Call {
 			return Call{Method: http.MethodPatch, Path: onComment(id), Person: s.Person, Body: map[string]string{"body": undone}}
 		})},
-		{"a resolved comment", false, "", onOne((*Shop).comment, resolve)},
-		{"a reopened comment", false, "", after((*Shop).comment, resolve, func(s *Shop, id string) Call { return post(s.Person, onComment(id, "reopen"), nil) })},
-		{"a deleted comment", false, "", onOne((*Shop).comment, (*Shop).gone)},
-		{"a question by an agent", false, "", always(func(s *Shop) Call {
+		{"a resolved comment", false, "", "", onOne((*Shop).comment, resolve)},
+		{"a reopened comment", false, "", "", after((*Shop).comment, resolve, func(s *Shop, id string) Call { return post(s.Person, onComment(id, "reopen"), nil) })},
+		{"a deleted comment", false, "", "", onOne((*Shop).comment, (*Shop).gone)},
+		{"a question by an agent", false, "", "", always(func(s *Shop) Call {
 			return post("", onIssue(s.issue(), "asks"), s.agent(map[string]any{"question": plainWords}))
 		})},
-		{"an answered question", false, "", onOne((*Shop).question, func(s *Shop, id string) Call {
+		{"an answered question", false, "", "", onOne((*Shop).question, func(s *Shop, id string) Call {
 			return post(s.Person, onAsk(id, "answer"), map[string]any{"text": plainWords, "expected_edited_at": nil})
 		})},
-		{"a changed question", false, "", onOne((*Shop).question, func(s *Shop, id string) Call {
+		{"a changed question", false, "", "", onOne((*Shop).question, func(s *Shop, id string) Call {
 			return Call{Method: http.MethodPatch, Path: onAsk(id), Body: s.agent(map[string]any{"question": undone})}
 		})},
-		{"a closed question", false, "", onOne((*Shop).question, (*Shop).closing)},
-		{"a follow", false, "", each(func(ctx context.Context, s *Shop) (Call, error) {
+		{"a closed question", false, "", "", onOne((*Shop).question, (*Shop).closing)},
+		{"a follow", false, "", "", each(func(ctx context.Context, s *Shop) (Call, error) {
 			id, err := s.question(ctx)
 			return follow(s, id), err
 		})},
-		{"an unfollow", false, "", each(func(ctx context.Context, s *Shop) (Call, error) {
+		{"an unfollow", false, "", "", each(func(ctx context.Context, s *Shop) (Call, error) {
 			id, err := s.question(ctx)
 			if err == nil {
 				_, err = s.Client.Do(ctx, follow(s, id))
@@ -662,18 +673,18 @@ func Writes() []Write {
 			call.Method = http.MethodDelete
 			return call, err
 		})},
-		{writeShortAnswer, true, runsTable, always(func(s *Shop) Call {
+		{writeShortAnswer, true, runsTable, "", always(func(s *Shop) Call {
 			return post(s.someone(), "/api/v2/going-requests", map[string]string{"words": plainWords})
 		})},
-		{"a queued run", true, queueTable, always(func(s *Shop) Call {
+		{"a queued run", true, queueTable, "", always(func(s *Shop) Call {
 			return post(s.someone(), "/api/v2/going-runs", map[string]string{"words": plainWords})
 		})},
-		{"a stopped run", true, queueTable, each(func(ctx context.Context, s *Shop) (Call, error) {
+		{"a stopped run", true, queueTable, "", each(func(ctx context.Context, s *Shop) (Call, error) {
 			person := s.someone()
 			id, err := s.made(ctx, post(person, "/api/v2/going-runs", map[string]string{"words": plainWords}))
 			return stopped(person, id), err
 		})},
-		{writeSave, true, "", func(ctx context.Context, s *Shop, n int) ([]Call, error) {
+		{writeSave, true, "", "", func(ctx context.Context, s *Shop, n int) ([]Call, error) {
 			calls := make([]Call, n)
 			for i := range calls {
 				if calls[i] = s.replacing(markWord, otherWord); i%2 == 1 {
@@ -685,7 +696,11 @@ func Writes() []Write {
 			_, err := s.Client.Do(ctx, back)
 			return calls, err
 		}},
-	}
+	}, requestsAlone()...)
+}
+
+func besideLoad(writes []Write) []Write {
+	return slices.DeleteFunc(writes, func(w Write) bool { return w.Alone != "" })
 }
 
 func markedLine(i int) string { return fmt.Sprintf("Paragraph %04d has a mark on these words.", i) }

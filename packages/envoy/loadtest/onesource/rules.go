@@ -161,6 +161,7 @@ const (
 	byAlone        Word = "no run is held to this limit, so what the statements of one request take together where it runs alone"
 	byNobodySends  Word = "no run is held to this limit, and the program cannot send nine tenths of its requests alone: a person decides"
 	byOverBesides  Word = "no run is held to this limit, and the head is over it where the original build is not: a person decides"
+	bySingle       Word = "no load sends it, so what each build takes for it where it runs alone"
 	byConfirmed    Word = "no run can judge it, and a person has confirmed before that it touches no table of ours"
 	fiveMinutes         = 5
 	countedRuns         = 3
@@ -700,6 +701,34 @@ func Compare(before, after []Item) (found Comparison) {
 		found.Losses = append(found.Losses, loss)
 	}
 	return found
+}
+
+// JudgeSingles judges each request that no load sends by its own numbers, as Compare does, so that no family hides
+// one. Where the builds cannot be compared, a person decides.
+func JudgeSingles(before, after []Item) (out []Verdict) {
+	for _, write := range Writes() {
+		others := func(item Item) bool { return item.Subject != string(write.Name) }
+		was, is := slices.DeleteFunc(slices.Clone(before), others), slices.DeleteFunc(slices.Clone(after), others)
+		if write.Alone == "" || len(was)+len(is) == 0 {
+			continue
+		}
+		one := Request{Of: write.Name, Pass: true}
+		for _, item := range was {
+			one.PagesOriginal, one.WorkOriginalMs, one.RequestOriginalMs = item.Pages, item.Median, item.Request
+		}
+		for _, item := range is {
+			one.PagesHead, one.WorkHeadMs, one.RequestHeadMs = item.Pages, item.Median, item.Request
+		}
+		v := Verdict{Number: string(write.Name) + ", alone", By: bySingle, Pass: true, Timed: true, Original: one.RequestOriginalMs, Head: one.RequestHeadMs}
+		found := Compare(was, is)
+		for _, loss := range slices.Concat(found.Losses, found.Longer, found.LeftOut) {
+			one.Pass, one.PagesOriginal, one.PagesHead = false, loss.Before, loss.After
+			v.Pass, v.Why, v.Timed, v.Open = false, loss.Why, loss.Why != morePages, loss.Why == missing || len(found.LeftOut) > 0
+		}
+		v.Requests = []Request{one}
+		out = append(out, v)
+	}
+	return out
 }
 
 func readsMore(loss *Loss, before, after Item, pages func(Sends) float64) (more bool) {

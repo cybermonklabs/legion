@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,7 +17,9 @@ import (
 )
 
 // Call is one request. Its path and its body can hold a login or a text, so it is never printed.
-// Renamed is its path for a build that has another name for the route or for a key of the query.
+// Renamed is its path for a build that has another name for the route or for a key of the query. By signs for a Token
+// that names a session. Ready makes the call right before it is sent, where an earlier one would not hold any more, and
+// Act sends what is no single request.
 type Call struct {
 	Method  string
 	Path    string
@@ -24,7 +27,30 @@ type Call struct {
 	Body    any
 	Person  string
 	Token   string
+	By      *Tokens
 	Wants   []int
+	Ready   func(context.Context) (Call, error)
+	Act     func(context.Context) (Answer, error)
+}
+
+func (c Call) now(ctx context.Context) (Call, error) {
+	if c.Ready == nil {
+		return c, nil
+	}
+	return c.Ready(ctx)
+}
+
+type attached struct{ name, text string }
+
+func (a attached) form() (io.Reader, string) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	_ = form.WriteField("name", a.name)
+	if file, err := form.CreateFormFile("file", a.name); err == nil {
+		_, _ = io.WriteString(file, a.text)
+	}
+	_ = form.Close()
+	return &body, form.FormDataContentType()
 }
 
 // Answer is what the server said.
@@ -81,6 +107,9 @@ func (c *Client) Again(ctx context.Context, call Call) (answer Answer, err error
 // Do sends the request and reads its whole answer. It remembers which of the two paths the server
 // knows, so that a later call of the same route is one request.
 func (c *Client) Do(ctx context.Context, call Call) (Answer, error) {
+	if call.Act != nil {
+		return call.Act(ctx)
+	}
 	if call.Renamed == "" {
 		return c.send(ctx, call)
 	}
@@ -108,7 +137,10 @@ func (c *Client) Do(ctx context.Context, call Call) (Answer, error) {
 
 func (c *Client) send(ctx context.Context, call Call) (Answer, error) {
 	var body io.Reader
-	if call.Body != nil {
+	kind := "application/json"
+	if file, is := call.Body.(attached); is {
+		body, kind = file.form()
+	} else if call.Body != nil {
 		raw, err := json.Marshal(call.Body)
 		if err != nil {
 			return Answer{}, Fail("the body of a request", err)
@@ -120,9 +152,13 @@ func (c *Client) send(ctx context.Context, call Call) (Answer, error) {
 		return Answer{}, Fail("a request", err)
 	}
 	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Content-Type", kind)
 	}
-	if call.Token != "" {
+	if call.By != nil {
+		if err := call.By.sign(request, call.Token); err != nil {
+			return Answer{}, Fail("the proof of a session", err)
+		}
+	} else if call.Token != "" {
 		request.Header.Set("Authorization", "Bearer "+call.Token)
 	} else if call.Person == "" {
 		request.Header.Set("Authorization", "Bearer "+c.Agent)

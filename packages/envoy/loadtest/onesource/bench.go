@@ -218,7 +218,7 @@ func (n Node) mostRows(table string) (most float64) {
 // each statement that the server did not send as often: a trigger that waits for the end of its transaction runs those.
 // What the server sends besides, by itself or only after an answer, is no part of it and stands aside.
 func (b *Bench) Takes(ctx context.Context, plans map[string]Plan, do func(context.Context) error) (Taken, error) {
-	got, err := b.counts(ctx, b.Runs, do)
+	got, err := b.counts(ctx, b.Runs, nil, do)
 	if err != nil {
 		return Taken{}, err
 	}
@@ -262,7 +262,7 @@ func (b *Bench) taken(plans map[string]Plan, texts map[string]string, runs part)
 		_, own := plans[id]
 		switch {
 		case own || commit:
-		case strings.Contains(text, "pg_stat_statements"):
+		case strings.Contains(text, "pg_stat_statements"), text == versionOf:
 			continue
 		case b.Tap.sends(text):
 			more := use.Calls - runs.sentEach(text)
@@ -378,6 +378,9 @@ func (b *Bench) calm(ctx context.Context) error {
 func (b *Bench) SeeWrite(ctx context.Context, shop *Shop, write Write, calls []Call) (sent []Sent, explained []Explained, err error) {
 	seen := map[string]int{}
 	for i, call := range calls {
+		if call, err = call.now(ctx); err != nil {
+			return nil, nil, Fail("getting ready for "+write.Name, err)
+		}
 		if err := b.calm(ctx); err != nil {
 			return nil, nil, Fail("waiting for the server before "+write.Name, err)
 		}
