@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1816,5 +1819,424 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestLargePositionSnapshot compares the one-statement cursor with the split cursor on one
+// synthetic history. The large population sits outside the supported floor so that a lost range
+// cannot disappear into the cost of reading the recent candidates.
+func TestLargePositionSnapshot(t *testing.T) {
+	const history = 120_000
+	const recent = 10
+	const publicationBound = 64 // the existing narrow publication bound, including this probe's queue
+	f := limitedMemberFixture(t)
+	ctx := t.Context()
+	pool := f.database.Pool
+	floor := f.now.Add(-7 * 24 * time.Hour)
+	ago := func(minutes int) time.Time { return f.now.Add(-time.Duration(minutes) * time.Minute) }
+	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('HID', 'Hidden', 'alice', 'private')`)
+	const historyBatch = 5_000
+	for first := 1; first <= history; first += historyBatch {
+		f.exec(`
+			with written as (
+				insert into events (project_key, seq, type, actor, payload, notify, created_at)
+				select 'AN', n, case when n % 10 = 0 then 'comment.created' else 'test.unnamed' end,
+				       '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid(), 'large_position', 'history'),
+				       false, $1::timestamptz - interval '8 days' - make_interval(secs => n)
+				from generate_series($2::int, $3::int) n
+				returning id, created_at
+			)
+			insert into event_delivery_state (id, published_at) select id, created_at from written
+		`, f.now, first, min(first+historyBatch-1, history))
+	}
+	for _, batch := range []struct {
+		name                  string
+		seq                   int
+		hidden, limited, open time.Time
+	}{
+		{"published", history, ago(100), ago(90), ago(80)},
+		{"queued", history + recent, ago(200), ago(190), ago(70)},
+	} {
+		f.exec(`
+			with written as (
+				insert into events (project_key, seq, type, actor, payload, notify, created_at)
+				select case when n < 9 then 'HID' else 'AN' end, $1::int + n, 'comment.created',
+				       jsonb_build_object('kind', 'user', 'id', case when n = 9 then 'bob' else 'alice' end),
+				       jsonb_build_object('id', gen_random_uuid(), 'large_position', $2::text), false,
+				       case when n = 9 then $4::timestamptz when n = 10 then $5::timestamptz
+				            else $3::timestamptz + make_interval(secs => n - 1) end
+				from generate_series(1, 10) n order by n
+				returning id, created_at
+			)
+			insert into event_delivery_state (id, published_at) select id, created_at from written where $2 = 'published'
+		`, batch.seq, batch.name, batch.hidden, batch.limited, batch.open)
+	}
+	f.send()
+	if _, err := pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications`); err != nil {
+		t.Fatalf("analyze large position fixture: %v", err)
+	}
+
+	find := func(batch string, at time.Time) Position {
+		t.Helper()
+		var p Position
+		if err := pool.QueryRow(ctx, `select id, created_at from events where created_at = $1 and payload->>'large_position' = $2`, at, batch).Scan(&p.ID, &p.CreatedAt); err != nil {
+			t.Fatalf("find %s event at %s: %v", batch, at, err)
+		}
+		if p.ID <= 0 || !p.CreatedAt.Equal(at) {
+			t.Fatalf("find %s at %s: invalid event %+v", batch, at, p)
+		}
+		return p
+	}
+	oldest := find("history", f.now.Add(-8*24*time.Hour-time.Duration(history)*time.Second))
+	hiddenHorizon, publishedHorizon, queuedHorizon := find("published", ago(90)), find("published", ago(80)), find("queued", ago(70))
+	if !(oldest.ID < hiddenHorizon.ID && hiddenHorizon.ID < publishedHorizon.ID && publishedHorizon.ID < queuedHorizon.ID) {
+		t.Fatalf("unexpected fixture ordering: %d %d %d %d", oldest.ID, hiddenHorizon.ID, publishedHorizon.ID, queuedHorizon.ID)
+	}
+	var oldRows, oldWords, published, queued, publishedHidden, queuedHidden, publishedLimited, queuedLimited int
+	if err := pool.QueryRow(ctx, `
+		select count(*) filter (where s.published_at is not null and e.created_at < $1),
+		       count(*) filter (where p.id is not null and e.created_at < $1 and e.type = 'comment.created'),
+		       count(*) filter (where p.id is not null and e.created_at >= $1),
+		       count(*) filter (where q.id is not null),
+		       count(*) filter (where p.id is not null and e.project_key = 'HID'),
+		       count(*) filter (where q.id is not null and e.project_key = 'HID'),
+		       count(*) filter (where p.id is not null and e.actor->>'id' = 'bob'),
+		       count(*) filter (where q.id is not null and e.actor->>'id' = 'bob')
+		from events e left join event_delivery_publications p on p.id = e.id
+		left join event_delivery_state s on s.id = e.id
+		left join event_delivery_outstanding q on q.id = e.id
+		where e.payload ? 'large_position'
+	`, floor).Scan(&oldRows, &oldWords, &published, &queued, &publishedHidden, &queuedHidden, &publishedLimited, &queuedLimited); err != nil {
+		t.Fatalf("count the synthetic history and recent delivery populations: %v", err)
+	}
+	if oldRows != history || oldWords != history/10 || published != recent || queued != recent ||
+		publishedHidden != 8 || queuedHidden != 8 || publishedLimited != 1 || queuedLimited != 1 {
+		t.Fatalf("unexpected population old=%d old_words=%d published=%d queued=%d published_hidden=%d queued_hidden=%d published_limited=%d queued_limited=%d",
+			oldRows, oldWords, published, queued, publishedHidden, queuedHidden, publishedLimited, queuedLimited)
+	}
+	t.Logf("large_position_corpus test=%s old=%d old_words=%d published=%d queued=%d published_hidden=%d queued_hidden=%d published_limited=%d queued_limited=%d",
+		t.Name(), oldRows, oldWords, published, queued, publishedHidden, queuedHidden, publishedLimited, queuedLimited)
+
+	for _, group := range []struct {
+		name                 string
+		horizon, catchUp     Position
+		mask, queueRows      int
+		wantWithout, wantFor time.Time
+	}{
+		{"absent_hidden", hiddenHorizon, Position{}, 4, 0, time.Time{}, ago(90)},
+		{"absent_published", publishedHorizon, Position{}, 4, 0, ago(80), ago(90)},
+		{"lagging_published", publishedHorizon, oldest, 2, 0, ago(80), ago(90)},
+		{"caught_up", publishedHorizon, publishedHorizon, 0, 0, time.Time{}, time.Time{}},
+		{"caught_up_queue", queuedHorizon, publishedHorizon, 1, recent, ago(70), ago(190)},
+		{"absent_mixed", queuedHorizon, Position{}, 5, recent, ago(80), ago(190)},
+		{"lagging_mixed", queuedHorizon, oldest, 3, recent, ago(80), ago(190)},
+	} {
+		t.Run(group.name, func(t *testing.T) {
+			ctx := t.Context()
+			if _, err := pool.Exec(ctx, `delete from event_recipients_catch_up`); err != nil {
+				t.Fatalf("clear catch-up cursor: %v", err)
+			}
+			if group.catchUp.ID != 0 {
+				if _, err := pool.Exec(ctx, `insert into event_recipients_catch_up (published_at, event_id) values ($1, $2)`, group.catchUp.CreatedAt, group.catchUp.ID); err != nil {
+					t.Fatalf("write catch-up cursor: %v", err)
+				}
+			}
+			if _, err := pool.Exec(ctx, `analyze event_recipients_catch_up`); err != nil {
+				t.Fatalf("analyze catch-up cursor: %v", err)
+			}
+			tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatalf("begin cursor comparison snapshot: %v", err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			var catchUpRows, queueRows int
+			var catchUpID int64
+			var publishedAt *time.Time
+			if err := tx.QueryRow(ctx, `select count(*), coalesce(max(event_id), 0), max(published_at) from event_recipients_catch_up`).Scan(&catchUpRows, &catchUpID, &publishedAt); err != nil {
+				t.Fatalf("read catch-up cursor: %v", err)
+			}
+			if err := tx.QueryRow(ctx, `select count(*) from event_delivery_outstanding where id <= $1`, group.horizon.ID).Scan(&queueRows); err != nil {
+				t.Fatalf("read queue population: %v", err)
+			}
+			wantCatchUpRows := 0
+			var catchUpAt time.Time
+			if publishedAt != nil {
+				catchUpAt = *publishedAt
+			}
+			if group.catchUp.ID != 0 {
+				wantCatchUpRows = 1
+			}
+			if catchUpID != group.catchUp.ID || !catchUpAt.Equal(group.catchUp.CreatedAt) || catchUpRows != wantCatchUpRows || queueRows != group.queueRows {
+				t.Fatalf("snapshot populations catch_up=(%d,%d,%s) queued=%d, want (%d,%d,%s) and %d",
+					catchUpRows, catchUpID, catchUpAt, queueRows, wantCatchUpRows, group.catchUp.ID, group.catchUp.CreatedAt, group.queueRows)
+			}
+			for _, mode := range explaintest.PlanCacheModes {
+				if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
+					t.Fatalf("set planner mode %s: %v", mode, err)
+				}
+				args := []any{group.horizon.ID, floor}
+				var id int64
+				var created time.Time
+				var unpublished, lagging, absent bool
+				if err := tx.QueryRow(ctx, positionCandidates, args...).Scan(&id, &created, &unpublished, &lagging, &absent); err != nil {
+					t.Fatalf("%s: read actual cursor candidates: %v", mode, err)
+				}
+				mask := 0
+				for bit, found := range []bool{unpublished, lagging, absent} {
+					if found {
+						mask |= 1 << bit
+					}
+				}
+				t.Logf("large_position_mask test=%s mode=%s actual=%d expected=%d horizon=%d catch_up_rows=%d catch_up_id=%d catch_up_us=%d queue_rows=%d",
+					t.Name(), mode, mask, group.mask, id, catchUpRows, catchUpID, microseconds(catchUpAt), queueRows)
+				if mask != group.mask || id != group.horizon.ID || !created.Equal(group.horizon.CreatedAt) {
+					t.Fatalf("%s: candidate returned mask %d and event %d at %s, want %d and %+v", mode, mask, id, created, group.mask, group.horizon)
+				}
+
+				readers := []struct {
+					name   string
+					viewer model.Viewer
+					want   time.Time
+				}{
+					{"empty", model.Viewer{Open: true, Sees: []string{"AN", "OTHER"}, LoginProjects: []string{}}, group.wantWithout},
+					{"other", model.Viewer{Open: true, Sees: []string{"AN", "OTHER"}, LoginProjects: []string{"OTHER"}}, group.wantWithout},
+					{"matching", model.Viewer{Open: true, Sees: []string{"AN", "OTHER"}, LoginProjects: []string{"AN"}}, group.wantFor},
+				}
+				for _, reader := range readers {
+					want := group.horizon
+					want.Unsettled = reader.want
+					checkLargePositionPair(t, tx, reader.viewer, floor, want, mask, mode, reader.name)
+				}
+
+				candidate := explainLargePosition(t, tx, positionCandidates, args, mode, "candidate", "all", mask)
+				checkLargePositionPlan(t, candidate, mode+" candidate", mask, queueRows, publicationBound, true)
+				for _, reader := range readers {
+					visibilityArgs := []any{group.horizon.ID, floor, string(access.VisibilityArgument(reader.viewer))}
+					if group.name == "absent_published" && mode == "force_generic_plan" && reader.name == "empty" {
+						// The control changes a copy of the explained SQL. The product queries and the fixture stay intact.
+						bound := "and d.created_at >= f.event_from"
+						if strings.Count(positionQueries[mask], bound) != 1 {
+							t.Fatalf("the range control cannot find exactly one publication floor")
+						}
+						withoutFloor := strings.Replace(positionQueries[mask], bound, "", 1)
+						control := explainLargePosition(t, tx, withoutFloor, visibilityArgs, mode, "missing_floor_control", reader.name, mask)
+						explaintest.RequireControlFails(t, "large position", "missing publication floor", "an unbounded publication read from a range",
+							control, func(tb testing.TB) {
+								checkLargePositionPlan(tb, control, "missing publication floor", mask, queueRows, publicationBound, false)
+							})
+					}
+					original := explainLargePosition(t, tx, positionQuery, visibilityArgs, mode, "original", reader.name, mask)
+					checkLargePositionPlan(t, original, mode+" "+reader.name+" original", mask, queueRows, publicationBound, false)
+					if mask != 0 {
+						selected := explainLargePosition(t, tx, positionQueries[mask], visibilityArgs, mode, "selected", reader.name, mask)
+						checkLargePositionPlan(t, selected, mode+" "+reader.name+" selected", mask, queueRows, publicationBound, false)
+					}
+				}
+			}
+		})
+	}
+}
+
+// largePositionTrace forwards the production split read and records which statement it ran.
+type largePositionTrace struct {
+	pgx.Tx
+	statements []string
+}
+
+func (tx *largePositionTrace) QueryRow(ctx context.Context, statement string, args ...any) pgx.Row {
+	tx.statements = append(tx.statements, statement)
+	return tx.Tx.QueryRow(ctx, statement, args...)
+}
+
+func checkLargePositionPair(t *testing.T, tx pgx.Tx, viewer model.Viewer, floor time.Time, want Position, mask int, mode, reader string) {
+	t.Helper()
+	ctx := t.Context()
+	trace := &largePositionTrace{Tx: tx}
+	warm, err := positionInSnapshot(ctx, trace, viewer, want.ID, floor)
+	if err != nil || warm.Cursor() != want.Cursor() {
+		t.Fatalf("%s %s: split warm-up cursor=%s, want=%s, err=%v", mode, reader, warm.Cursor(), want.Cursor(), err)
+	}
+	statements := []string{positionCandidates}
+	if mask != 0 {
+		statements = append(statements, positionQueries[mask])
+	}
+	if !slices.Equal(trace.statements, statements) {
+		t.Fatalf("%s %s: split did not execute the observed mask %d's statements in order, got %d statements, want %d",
+			mode, reader, mask, len(trace.statements), len(statements))
+	}
+	warm, err = PositionAt(ctx, tx, viewer, want.ID, floor)
+	if err != nil || warm.Cursor() != want.Cursor() {
+		t.Fatalf("%s %s: original warm-up cursor=%s, want=%s, err=%v", mode, reader, warm.Cursor(), want.Cursor(), err)
+	}
+	for pair := range 4 {
+		var cursor [2]Position
+		var ns [2]int64
+		for i := range 2 {
+			side := (i + pair) % 2
+			start := time.Now()
+			if side == 0 {
+				cursor[side], err = PositionAt(ctx, tx, viewer, want.ID, floor)
+			} else {
+				cursor[side], err = positionInSnapshot(ctx, tx, viewer, want.ID, floor)
+			}
+			ns[side] = time.Since(start).Nanoseconds()
+			if err != nil {
+				t.Fatalf("%s %s: read cursor side %d in pair %d: %v", mode, reader, side, pair, err)
+			}
+		}
+		if cursor[0].Cursor() != want.Cursor() || cursor[1].Cursor() != want.Cursor() || ns[0] <= 0 || ns[1] <= 0 {
+			t.Fatalf("%s %s: pair %d original=%s split=%s want=%s elapsed_ns=%v",
+				mode, reader, pair, cursor[0].Cursor(), cursor[1].Cursor(), want.Cursor(), ns)
+		}
+		t.Logf("large_position_pair test=%s mode=%s viewer=%s mask=%d pair=%d first=%s original_ns=%d split_ns=%d original_cursor=%s split_cursor=%s expected_cursor=%s",
+			t.Name(), mode, reader, mask, pair, [2]string{"original", "split"}[pair%2], ns[0], ns[1], cursor[0].Cursor(), cursor[1].Cursor(), want.Cursor())
+	}
+}
+
+// Prepare afresh for each EXPLAIN. The reused Explaintest JSON checker sees the inner Plan,
+// while the envelope retains PostgreSQL's measured planning and execution times.
+func explainLargePosition(t *testing.T, tx pgx.Tx, statement string, args []any, mode, kind, reader string, mask int) json.RawMessage {
+	t.Helper()
+	ctx := t.Context()
+	const name = "large_position_explain"
+	// PREPARE infers parameter types from the actual statement, including the visibility JSON.
+	_, literals := benchtime.PreparedArguments(t, kind, args...)
+	explainTx, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatalf("%s %s %s: begin explain savepoint: %v", mode, reader, kind, err)
+	}
+	prepared := false
+	defer func() {
+		cleanup := context.WithoutCancel(ctx)
+		if err := explainTx.Rollback(cleanup); err != nil {
+			t.Errorf("roll back large cursor explain: %v", err)
+			return
+		}
+		if prepared {
+			if _, err := tx.Exec(cleanup, "deallocate "+name); err != nil {
+				t.Errorf("deallocate large cursor explain: %v", err)
+			}
+		}
+	}()
+	if _, err := explainTx.Exec(ctx, "prepare "+name+" as "+statement); err != nil {
+		t.Fatalf("%s %s %s: prepare: %v", mode, reader, kind, err)
+	}
+	prepared = true
+	var raw []byte
+	if err := explainTx.QueryRow(ctx, "explain (analyze, buffers, format json) execute "+name+"("+strings.Join(literals, ", ")+")").Scan(&raw); err != nil {
+		t.Fatalf("%s %s %s: explain: %v", mode, reader, kind, err)
+	}
+	var plans []struct {
+		Planning  *float64 `json:"Planning Time"`
+		Execution *float64 `json:"Execution Time"`
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 || plans[0].Planning == nil || plans[0].Execution == nil ||
+		*plans[0].Planning < 0 || *plans[0].Execution <= 0 {
+		t.Fatalf("%s %s %s: missing actual planning/execution time: %v: %s", mode, reader, kind, err, raw)
+	}
+	var custom, generic int64
+	if err := explainTx.QueryRow(ctx, `select custom_plans, generic_plans from pg_prepared_statements where name = $1`, name).Scan(&custom, &generic); err != nil {
+		t.Fatalf("%s %s %s: read actual plan counts: %v", mode, reader, kind, err)
+	}
+	if custom+generic != 1 || (mode == "force_custom_plan" && custom != 1) || (mode == "force_generic_plan" && generic != 1) {
+		t.Fatalf("%s %s %s: expected one plan in the requested mode, got custom=%d generic=%d", mode, reader, kind, custom, generic)
+	}
+	plan := explaintest.OnePlan(t, raw)
+	nodes := explaintest.Nodes(t, plan)
+	if len(nodes) == 0 || nodes[0].Rows != 1 || nodes[0].Loops != 1 {
+		t.Fatalf("%s %s %s: actual plan did not return the position row once: %s", mode, reader, kind, plan)
+	}
+	type scan struct {
+		Relation string  `json:"relation"`
+		Node     string  `json:"node"`
+		Alias    string  `json:"alias"`
+		Index    string  `json:"index"`
+		Cond     string  `json:"cond"`
+		Loops    float64 `json:"loops"`
+		RowsRead float64 `json:"rows_read"`
+	}
+	var scans []scan
+	for _, read := range explaintest.ScanReads(t, plan) {
+		switch read.Relation {
+		case "events", "event_delivery_state", "event_delivery_publications", "event_delivery_queue":
+			scans = append(scans, scan{read.Relation, read.Node.Type, read.Node.Alias, read.Node.Index, read.Node.IndexCond, read.Node.Loops, read.RowsRead})
+		}
+	}
+	encoded, err := json.Marshal(scans)
+	if err != nil || len(scans) == 0 {
+		t.Fatalf("%s %s %s: missing actual cursor scans: %v", mode, reader, kind, err)
+	}
+	t.Logf("large_position_plan test=%s mode=%s viewer=%s mask=%d statement=%s custom=%d generic=%d planning_ms=%.3f execution_ms=%.3f shared_hit=%.0f shared_read=%.0f scans=%s",
+		t.Name(), mode, reader, mask, kind, custom, generic, *plans[0].Planning, *plans[0].Execution,
+		nodes[0].SharedHitBlocks, nodes[0].SharedReadBlocks, encoded)
+	return plan
+}
+
+func checkLargePositionPlan(t testing.TB, plan json.RawMessage, subject string, mask, queueRows, publicationBound int, candidate bool) {
+	t.Helper()
+	readsByIndexRanges(t, plan, subject)
+	nodes := explaintest.Nodes(t, plan)
+	var events, state, publications, queueEvents, queueState float64
+	queueRead := false
+	for _, read := range explaintest.ScanReads(t, plan) {
+		if read.Node.Loops == 0 {
+			continue
+		}
+		switch read.Relation {
+		case "events", "event_delivery_state":
+			inQueue := read.Node.SubplanName == "CTE unsent"
+			for parent := read.Node.Parent; parent >= 0 && !inQueue; parent = nodes[parent].Parent {
+				inQueue = nodes[parent].SubplanName == "CTE unsent"
+			}
+			index := "events_pkey"
+			if read.Relation == "events" {
+				events += read.RowsRead
+				if inQueue {
+					queueEvents += read.RowsRead
+				}
+			} else {
+				index = "event_delivery_state_pkey"
+				state += read.RowsRead
+				if inQueue {
+					queueState += read.RowsRead
+				}
+			}
+			if read.Node.Index != index || !explaintest.CondNamesFirstKey(read.Node.IndexCond, "id") {
+				t.Errorf("%s reads %s without an ID condition on %s:\n%s", subject, read, index, plan)
+			}
+		case "event_delivery_publications":
+			publications += read.RowsRead
+			if mask&6 == 0 && read.Node.Type != "Bitmap Heap Scan" &&
+				(read.Node.Index != "event_delivery_publications_time" || !strings.Contains(read.Node.IndexCond, "published_at >=") ||
+					!strings.Contains(read.Node.IndexCond, "> ROW(") || !strings.Contains(read.Node.IndexCond, "event_id")) {
+				t.Errorf("%s probes the caught-up publication range without both index bounds: %s under %q:\n%s",
+					subject, read.Node, read.Node.IndexCond, plan)
+			}
+		case "event_delivery_queue":
+			queueRead = queueRead || read.RowsRead > 0
+			if read.Node.Loops != 1 {
+				t.Errorf("%s runs the queue scan %.0f times, want once:\n%s", subject, read.Node.Loops, plan)
+			}
+		}
+	}
+	if events < 1 {
+		t.Errorf("%s read no event rows for a positive horizon:\n%s", subject, plan)
+	}
+	if (queueRows > 0 && (!queueRead || queueEvents < 1 || queueState < 1)) ||
+		queueEvents > float64(queueRows) || queueState > float64(queueRows) ||
+		(!candidate && (queueEvents != float64(queueRows) || queueState != float64(queueRows))) {
+		t.Errorf("%s had queue scan=%t and read %.0f events and %.0f delivery-state rows under the queue CTE for %d queued:\n%s",
+			subject, queueRead, queueEvents, queueState, queueRows, plan)
+	}
+	if mask&6 != 0 {
+		readsPublishedEventsThroughBoundedIndexes(t, plan, subject, mask&2 != 0, publicationBound)
+		return
+	}
+	// A caught-up cursor gives the publication ranges zero rows. The positive-row premise
+	// of the publication checker does not apply. Keep the queue-test bounds on the actual reads.
+	if publications != 0 || events > float64(queueRows+1) || state > float64(queueRows) ||
+		(!candidate && (events != float64(queueRows+1) || state != float64(queueRows))) {
+		t.Errorf("%s read %.0f events, %.0f delivery-state rows and %.0f publications with %d queued:\n%s",
+			subject, events, state, publications, queueRows, plan)
 	}
 }
