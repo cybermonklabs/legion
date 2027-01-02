@@ -12,7 +12,11 @@ dispatch-exit 0 __complete read --as-of
 stdout --as-of
 dispatch-exit 2 read DSP-5 --as-ofz
 ! stdout .
-stderr 'unknown flag|did you mean'
+stderr '(?i)unknown flag'
+dispatch-exit 2 raed DSP-5
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'read'
 fake-idle dispatch
 
 # leaf: read output
@@ -43,7 +47,6 @@ dispatch-exit 1 read DSP-5 --json
 stderr 'FORBIDDEN'
 fake-fed dispatch stderr
 fake-expect dispatch requests.json
-
 -- schema.route --
 [{"body_file": "schema.json"}]
 
@@ -54,7 +57,7 @@ fake-expect dispatch requests.json
 [{"body_file": "reply.json"}]
 
 -- reply.json --
-{"key": "DSP-5", "title": "Ready after verification", "status": "todo", "parent": "DSP-1", "start_wait": "held", "start_hold_reason": "Build pool busy"}
+{"key": "DSP-5", "title": "Ready after verification", "status": "todo", "parent": "DSP-1", "start_wait": "held", "start_hold_reason": "Build pool busy", "claim": null, "advances": [], "resolved_repo": null, "due_date": null}
 
 -- refused.route --
 [{"status": 403, "body_file": "refused.json"}]
@@ -63,7 +66,7 @@ fake-expect dispatch requests.json
 {"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
 
 -- cold.json --
-[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["legion"]}}]
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion"]}, "authorization": true}]
 
 -- requests.json --
-[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["legion"]}}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["legion"]}}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["legion"]}}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["legion"]}}]
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion"]}, "authorization": true}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion"]}, "authorization": true}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion"]}, "authorization": true}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion"]}, "authorization": true}]

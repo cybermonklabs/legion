@@ -1,12 +1,10 @@
 package displaymodel
 
-import (
-	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
-)
+import wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 
 type TextAskWithTrees = wiredoc.TextAskWithTrees[DisplayTree]
 
-func TextAsksWithTrees(asks []model.TextAsk) []TextAskWithTrees {
+func TextAsksWithTrees(asks []wiredoc.TextAsk) []TextAskWithTrees {
 	if asks == nil {
 		return nil
 	}
