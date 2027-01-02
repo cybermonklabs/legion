@@ -1151,7 +1151,9 @@ async function readTalks(wanted: Wanted[]) {
         const id =
           one.uuid ??
           (one.type === "session" ? undefined : one.id) ??
-          (one.type === "response_item" ? (one.payload?.id ?? `${one.timestamp}#${ids.size}`) : undefined);
+          (one.type === "response_item"
+            ? (one.payload?.id ?? `${one.timestamp}#${ids.size}`)
+            : undefined);
         if (typeof id === "string") ids.add(id);
       } catch {}
     const [first] = ids;
@@ -1463,6 +1465,19 @@ function commandIn(words: unknown): string | undefined {
   const wrapped = words.length === 3 && /(^|\/)(ba|z)?sh$/.test(shell) && /^-l?c$/.test(flag);
   return wrapped ? script : words.join(" ");
 }
+function scriptCommandsIn(script: unknown): string | undefined {
+  if (typeof script !== "string") return;
+  const found = [
+    ...script.matchAll(/tools\.exec_command\(\s*\{[^\n]*?\bcmd"?\s*:\s*("(?:[^"\\\n]|\\.)*")/g),
+  ].flatMap(([, words]) => {
+    try {
+      return [JSON.parse(words) as string];
+    } catch {
+      return [];
+    }
+  });
+  return found.length > 0 ? found.join("\n") : undefined;
+}
 function rolloutIn(text: string): Line[] {
   const tools = new Map<string, string>();
   return text.split("\n").flatMap((line, row): Line[] => {
@@ -1476,7 +1491,9 @@ function rolloutIn(text: string): Line[] {
     if (item.type === "message") {
       const text = wordsIn(item.content);
       if (item.role === "assistant") return [{ at, id, kind: "answer", name: "", text }];
-      return [{ at, id, kind: "message", name: item.role === "user" ? "" : (item.role ?? ""), text }];
+      return [
+        { at, id, kind: "message", name: item.role === "user" ? "" : (item.role ?? ""), text },
+      ];
     }
     if (item.type === "function_call_output" || item.type === "custom_tool_call_output")
       return [{ at, id, kind: "result", name: tools.get(id) ?? "", text: wordsIn(item.output) }];
@@ -1492,7 +1509,7 @@ function rolloutIn(text: string): Line[] {
       } catch {
         given = { arguments: item.arguments };
       }
-    const command = commandIn(given.cmd ?? given.command);
+    const command = commandIn(given.cmd ?? given.command) ?? scriptCommandsIn(given.input);
     const said = command === undefined ? given : { ...given, command };
     return [{ at, id, kind: "call", name, text: JSON.stringify(said) }];
   });
@@ -3063,36 +3080,77 @@ async function selfTest() {
   );
   rmSync(volume, { recursive: true });
 
-  const rows = [
+  const codexRows = [
     { type: "session_meta", payload: { id: "th" } },
-    { type: "response_item", payload: { type: "message", role: "developer", content: [{ text: "rules" }] } },
-    { type: "response_item", payload: { type: "message", role: "user", content: [{ text: "do it" }] } },
+    {
+      type: "response_item",
+      payload: { type: "message", role: "developer", content: [{ text: "rules" }] },
+    },
+    {
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ text: "do it" }] },
+    },
     { type: "event_msg", payload: { type: "user_message", message: "do it" } },
     { type: "response_item", payload: { type: "reasoning", summary: [] } },
     {
       type: "response_item",
-      payload: { type: "function_call", name: "exec_command", call_id: "c1", arguments: '{"cmd":"sleep 100"}' },
+      payload: {
+        type: "function_call",
+        name: "exec_command",
+        call_id: "c1",
+        arguments: '{"cmd":"sleep 100"}',
+      },
     },
-    { type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: "slept" } },
     {
       type: "response_item",
-      payload: { type: "local_shell_call", call_id: "c2", action: { command: ["bash", "-lc", "ls"] } },
+      payload: { type: "function_call_output", call_id: "c1", output: "slept" },
     },
-    { type: "response_item", payload: { type: "function_call_output", call_id: "c2", output: [{ text: "a" }] } },
-    { type: "response_item", payload: { type: "message", role: "assistant", content: [{ text: "done" }] } },
+    {
+      type: "response_item",
+      payload: {
+        type: "local_shell_call",
+        call_id: "c2",
+        action: { command: ["bash", "-lc", "ls"] },
+      },
+    },
+    {
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "c2", output: [{ text: "a" }] },
+    },
+    {
+      type: "response_item",
+      payload: { type: "message", role: "assistant", content: [{ text: "done" }] },
+    },
     { type: "event_msg", payload: { type: "error", message: "429 quota" } },
     { type: "compacted", payload: { message: "summary" } },
   ].map((row) => JSON.stringify({ timestamp: "1970-01-01T00:00:09.500Z", ...row }));
-  same("a conversation of Codex", rolloutIn([...rows, "{"].join("\n")), [
+  same("a conversation of Codex", rolloutIn([...codexRows, "{"].join("\n")), [
     { at: 9.5, id: "row-1", kind: "message", name: "developer", text: "rules" },
     { at: 9.5, id: "row-2", kind: "message", name: "", text: "do it" },
-    { at: 9.5, id: "c1", kind: "call", name: "exec_command", text: '{"cmd":"sleep 100","command":"sleep 100"}' },
+    {
+      at: 9.5,
+      id: "c1",
+      kind: "call",
+      name: "exec_command",
+      text: '{"cmd":"sleep 100","command":"sleep 100"}',
+    },
     { at: 9.5, id: "c1", kind: "result", name: "exec_command", text: "slept" },
     { at: 9.5, id: "c2", kind: "call", name: "local_shell", text: '{"command":"ls"}' },
     { at: 9.5, id: "c2", kind: "result", name: "local_shell", text: "a" },
     { at: 9.5, id: "row-9", kind: "answer", name: "", text: "done" },
     { at: 9.5, id: "row-10", kind: "answer", name: "", text: "API Error: 429 quota" },
   ]);
+  const script = [
+    '// @exec: {"yield_time_ms":600000}',
+    'let r = await tools.exec_command({"cmd":"dispatch task start \\"X\\"","yield_time_ms":30000});',
+    'text(await tools.exec_command({cmd:"git push"}));',
+  ].join("\n");
+  const exec = { type: "custom_tool_call", name: "exec", call_id: "e1", input: script };
+  same(
+    "the commands in a script of Codex",
+    JSON.parse(rolloutIn(JSON.stringify({ type: "response_item", payload: exec }))[0].text).command,
+    'dispatch task start "X"\ngit push'
+  );
   same("a conversation", conversationIn(files), [
     { at: 9.5, id: "1", kind: "message", name: "", text: "do it" },
     { at: 9.5, id: "3", kind: "answer", name: "", text: "I do." },
@@ -3154,12 +3212,20 @@ async function selfTest() {
   ];
   same(
     "an agent of Codex in the launcher",
-    startedIn(codexStarted).map(({ agent, way, claude, codex, pids }) => [agent, way, claude, codex, pids]),
+    startedIn(codexStarted).map(({ agent, way, claude, codex, pids }) => [
+      agent,
+      way,
+      claude,
+      codex,
+      pids,
+    ]),
     [["task-1f", "v2", false, true, [21, 22]]]
   );
-  same("the program of an agent of Codex", programsIn(codexStarted.slice(1)).map(({ program }) => program), [
-    "codex",
-  ]);
+  same(
+    "the program of an agent of Codex",
+    programsIn(codexStarted.slice(1)).map(({ program }) => program),
+    ["codex"]
+  );
   same(
     "how each agent was started",
     startedIn([
