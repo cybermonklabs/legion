@@ -3,14 +3,21 @@
 package editorengine
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	v8 "github.com/tommie/v8go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/editorengine/bundle"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -22,9 +29,26 @@ const greedyCode = `
   const { call } = dispatchEngine;
   let calls = 0;
   let list = [];
+  const empty = () => [];
+  const warmed = (run) => { for (let at = 0; at < 20000; at++) run(empty(), [at]); };
+  const compiledInTheNextCall = (run) => {
+    new Function("run", "%PrepareFunctionForOptimization(run)")(run);
+    for (let at = 0; at < 20; at++) run(empty(), [at]);
+    new Function("run", "%OptimizeMaglevOnNextCall(run, 'concurrent')")(run);
+  };
+  const hot = (body, most, warm = warmed) => {
+    const run = new Function("held", "over", body);
+    warm(run);
+    list = empty();
+    run(list, Array.from({ length: most }, (_, at) => at));
+    return most + " entries";
+  };
   const acts = {
     "a list that grows": () => { const held = []; for (;;) held.push(Array(1000).fill(held.length)); },
     "a list of 800 MB": () => { list = []; while (list.length < 200000) list.push(Array(1000).fill(list.length)); return "800 MB"; },
+    "a list of 800 MB in a hot forEach": () => hot("over.forEach((at) => { held.push(Array(1000).fill(at)); });", 200000),
+    "a list of 800 MB in a hot loop that calls nothing": () => hot("for (let at = 0; at < over.length; at++) held[at] = new Array(1000);", 200000),
+    "a list of 800 MB in the call that starts its compile": () => hot("for (let at = 0; at < over.length; at++) held[at] = new Array(1000);", 200000, compiledInTheNextCall),
     "how long the list is": () => list.length + "",
     "a list that grows in a function called 20,000 times before": () => {
       const grow = new Function("most", "const held = []; for (let at = 0; at < most; at++) held.push(Array(1000).fill(at)); return held.length;");
@@ -109,13 +133,13 @@ func TestEveryInstancePassesItsMemoryLimitAtOneTime(t *testing.T) {
 	}
 }
 
-func TestAHeapStaysInItsRoomUntilItsCallEnds(t *testing.T) {
-	// Not parallel: the engines of one process share the room of heaps.
+func endsInItsRoom(t *testing.T, request string) {
+	t.Helper()
 	engine := greedyEngine(t, Config{Instances: 1})
 	inst := <-engine.idle
 	defer engine.put(inst)
-	if answer, err := inst.call(t.Context(), DefaultCPULimit, "a list of 800 MB"); !errors.Is(err, ErrMemoryLimit) {
-		t.Fatalf("a list of 800 MB answers %q, %v", answer, err)
+	if answer, err := inst.call(t.Context(), DefaultCPULimit, request); !errors.Is(err, ErrMemoryLimit) {
+		t.Fatalf("%s answers %q, %v", request, answer, err)
 	}
 	answer, err := inst.call(t.Context(), DefaultCPULimit, "how long the list is")
 	if err != nil {
@@ -128,6 +152,149 @@ func TestAHeapStaysInItsRoomUntilItsCallEnds(t *testing.T) {
 	if held := uint64(length) * 4000; held < DefaultHeapLimit/2 || held > HeapGrowth*DefaultHeapLimit {
 		t.Errorf("a call ends when its list holds %d MiB, and its memory limit is %d MiB", held>>20, DefaultHeapLimit>>20)
 	}
+}
+
+func TestAHeapStaysInItsRoomUntilItsCallEnds(t *testing.T) {
+	// Not parallel: the engines of one process share the room of heaps.
+	for _, request := range []string{
+		"a list of 800 MB",
+		"a list of 800 MB in a hot forEach",
+		"a list of 800 MB in a hot loop that calls nothing",
+	} {
+		t.Run(request, func(t *testing.T) { endsInItsRoom(t, request) })
+	}
+}
+
+func largestAccepted(t *testing.T, head, unit string) (string, int) {
+	t.Helper()
+	const sample = 500
+	text := func(times, words int) string {
+		return head + strings.Repeat(strings.ReplaceAll(unit, "WORDS", strings.Repeat("some words ", words/11)+"end"), times)
+	}
+	bare := len(text(1, 0)) - len(head)
+	times := min(pmdoc.MaxDocumentElements*sample/pmdoc.MeasureDocument(text(sample, 0)).Elements, pmdoc.MaxDocumentBytes/bare)
+	for ; times > 0; times -= times/100 + 1 {
+		candidate := text(times, max(0, pmdoc.MaxDocumentBytes*99/100/times-bare))
+		size := pmdoc.MeasureDocument(candidate)
+		if !size.Counted || size.Bytes > pmdoc.MaxDocumentBytes || size.Elements > pmdoc.MaxDocumentElements {
+			continue
+		}
+		if size.Bytes < pmdoc.MaxDocumentBytes*9/10 && size.Elements < pmdoc.MaxDocumentElements*9/10 {
+			t.Fatalf("a text of %+v is far from the largest that Dispatch accepts", size)
+		}
+		return candidate, size.Elements
+	}
+	t.Fatalf("Dispatch accepts no text of %q", unit)
+	return "", 0
+}
+
+func TestTheLargestAcceptedTextsFitInEveryInstanceAtOneTime(t *testing.T) {
+	// Not parallel: the engines of one process share the room of heaps.
+	kinds := map[string]struct{ head, unit string }{
+		"links":                {unit: "[WORDS](https://example.com/a)\n\n"},
+		"table cells":          {head: "| a | b | c | d |\n| - | - | - | - |\n", unit: "| WORDS | b | c | d |\n"},
+		"one long paragraph":   {unit: "WORDS "},
+		"code blocks":          {unit: "```\nWORDS\n```\n\n"},
+		"callouts":             {unit: ":::callout{}\nWORDS\n:::\n\n"},
+		"escapes in one block": {unit: `a\*\_\[`},
+	}
+	engine, err := newEngine(Config{Instances: len(kinds)}, bundle.Code, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(engine.Close)
+	if err := errors.Join(engine.Install(pmdoc.SchemaJSON()), engine.Warm(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(request any, answer any) error {
+		body, err := json.Marshal(request)
+		if err != nil {
+			return err
+		}
+		given, err := engine.Call(t.Context(), body)
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(given, `{"error"`) {
+			return fmt.Errorf("%.300s", given)
+		}
+		return json.Unmarshal([]byte(given), answer)
+	}
+	t.Run("at one time", func(t *testing.T) {
+		for kind, of := range kinds {
+			t.Run(kind, func(t *testing.T) {
+				t.Parallel()
+				text, elements := largestAccepted(t, of.head, of.unit)
+				ids := make([]string, elements)
+				for at := range ids {
+					ids[at] = fmt.Sprintf("b-%d", at)
+				}
+				var read struct {
+					Doc json.RawMessage `json:"doc"`
+				}
+				if err := ask(map[string]any{"op": "read", "markdown": text, "ids": ids}, &read); err != nil {
+					t.Fatalf("reading %d bytes: %v", len(text), err)
+				}
+				var written struct {
+					Markdown string `json:"markdown"`
+				}
+				if err := ask(map[string]any{"op": "write", "doc": read.Doc}, &written); err != nil {
+					t.Fatalf("writing %d bytes: %v", len(text), err)
+				}
+				if len(written.Markdown) < len(text)*9/10 {
+					t.Errorf("a text of %d bytes is written with %d", len(text), len(written.Markdown))
+				}
+			})
+		}
+	})
+}
+
+const ownProcess = "EDITORENGINE_TEST_OWN_PROCESS"
+
+func inAProcessOfItsOwn(t *testing.T, env ...string) bool {
+	t.Helper()
+	if os.Getenv(ownProcess) == t.Name() {
+		return true
+	}
+	out, errs, err := testwait.RunChild(t, os.Args[0], 50*time.Second, "^"+t.Name()+"$", append(env, ownProcess+"="+t.Name())...)
+	if err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errs)
+	}
+	return false
+}
+
+func TestAHeapStaysInItsRoomInTheCallThatStartsACompile(t *testing.T) {
+	t.Parallel()
+	if inAProcessOfItsOwn(t) {
+		v8.SetFlags("--allow-natives-syntax")
+		endsInItsRoom(t, "a list of 800 MB in the call that starts its compile")
+	}
+}
+
+func TestGreedyRequestsOfTheLargestSizeStayInTheirRoomAtOneTime(t *testing.T) {
+	// Not parallel: the engines of one process share the room of heaps.
+	units := []string{`\n`, `\t`, `a\n`, `a\n\n`, "a*b ", "> "}
+	engine := greedyEngine(t, Config{Instances: len(units)})
+	var calls sync.WaitGroup
+	for _, unit := range units {
+		calls.Go(func() {
+			request := `{"op":"read","ids":["b-1"],"markdown":"`
+			request += strings.Repeat(unit, (DefaultRequestLimit-len(request)-2)/len(unit)) + `"}`
+			inst, err := engine.acquire(t.Context())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer engine.replace(inst)
+			if _, err := inst.call(t.Context(), 5*time.Second, request); err != nil && !errors.Is(err, ErrMemoryLimit) && !errors.Is(err, ErrCPULimit) {
+				t.Errorf("a request of %q ends with %v", unit, err)
+			}
+			if held := inst.iso.GetHeapStatistics().TotalHeapSize; held > HeapGrowth*DefaultHeapLimit {
+				t.Errorf("a request of %q leaves a heap of %d MiB", unit, held>>20)
+			}
+		})
+	}
+	calls.Wait()
 }
 
 func TestAStopThatComesBeforeTheCallIsKept(t *testing.T) {
@@ -241,15 +408,72 @@ func TestACallAfterCloseIsRefused(t *testing.T) {
 	}
 }
 
-const withoutLimit = "EDITORENGINE_TEST_WITHOUT_LIMIT"
+const (
+	codeLog         = "EDITORENGINE_TEST_CODE_LOG"
+	largestFunction = 4 << 10
+	bytecode        = "~"
+)
+
+func TestNoFunctionThatACallRunsIsLarge(t *testing.T) {
+	t.Parallel()
+	log := cmp.Or(os.Getenv(codeLog), filepath.Join(t.TempDir(), "code.log"))
+	if inAProcessOfItsOwn(t, codeLog+"="+log) {
+		v8.SetFlags("--no-lazy", "--log-code", "--no-log-source-code", "--no-logfile-per-isolate", "--logfile="+log)
+		engine, err := New(Config{Instances: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer engine.Close()
+		if err := engine.Install(pmdoc.SchemaJSON()); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	written, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outermost, others := 0, 0
+	for line := range strings.Lines(string(written)) {
+		fields := strings.Split(strings.TrimSpace(line), ",")
+		if len(fields) < 9 || fields[0] != "code-creation" || fields[8] != bytecode || !strings.Contains(fields[6], " engine.js:") {
+			continue
+		}
+		size, err := strconv.Atoi(fields[5])
+		if err != nil {
+			t.Fatalf("%v in %q", err, line)
+		}
+		if fields[6] == " engine.js:1:2" {
+			outermost = max(outermost, size)
+			continue
+		}
+		others++
+		if size > largestFunction {
+			t.Errorf("the function %q has %d bytes of bytecode, more than %d: V8 looks for a stop less often in the loops of a larger function", fields[6], size, largestFunction)
+		}
+	}
+	if outermost <= largestFunction || others < 500 {
+		t.Errorf("V8's log names %d functions, and %d bytes for the outermost one, which runs only when the code loads", others, outermost)
+	}
+}
+
+const (
+	withoutLimit         = "EDITORENGINE_TEST_WITHOUT_LIMIT"
+	noCoreNotEvenToAPipe = 1
+)
 
 func TestWithoutALimit(t *testing.T) {
 	// Not parallel: the engines of one process share the room of heaps.
 	switch os.Getenv(withoutLimit) {
 	case "memory":
+		noCore := syscall.Rlimit{Cur: noCoreNotEvenToAPipe, Max: noCoreNotEvenToAPipe}
+		if err := syscall.Setrlimit(syscall.RLIMIT_CORE, &noCore); err != nil {
+			t.Fatal(err)
+		}
 		heaps.bytes = 1 << 40
-		engine := greedyEngine(t, Config{Instances: 5, HeapLimit: 934 << 20})
-		ofEveryInstance(engine, "a list that grows")
+		engine := greedyEngine(t, Config{Instances: 5, HeapLimit: 3 << 30})
+		_, failures := ofEveryInstance(engine, "a list that grows")
+		t.Log(failures)
 		everyInstanceStillAnswers(t, engine)
 	case "time":
 		ofEveryInstance(greedyEngine(t, Config{Instances: 1, CPULimit: 24 * time.Hour}), "a call that never ends")
@@ -259,12 +483,18 @@ func TestWithoutALimit(t *testing.T) {
 }
 
 func TestEachLimitIsNeeded(t *testing.T) {
-	for limit, wait := range map[string]time.Duration{"memory": 50 * time.Second, "time": 5 * time.Second} {
+	for limit, without := range map[string]struct {
+		wait time.Duration
+		end  string
+	}{
+		"memory": {wait: 50 * time.Second, end: "JavaScript out of memory"},
+		"time":   {wait: 5 * time.Second, end: "test timed out after 5s"},
+	} {
 		t.Run(limit, func(t *testing.T) {
 			t.Parallel()
-			out, errs, err := testwait.RunChild(t, os.Args[0], wait, "^TestWithoutALimit$", withoutLimit+"="+limit)
-			if err == nil {
-				t.Fatalf("without its limit of %s the process answers as with it:\n%s%s", limit, out, errs)
+			out, errs, err := testwait.RunChild(t, os.Args[0], without.wait, "^TestWithoutALimit$", withoutLimit+"="+limit)
+			if err == nil || !strings.Contains(out+errs, without.end) {
+				t.Fatalf("without its limit of %s the process ends with %v, and not with %q:\n%s%s", limit, err, without.end, out, errs)
 			}
 			t.Logf("without its limit of %s: %v\n%.600s", limit, err, out+errs)
 		})

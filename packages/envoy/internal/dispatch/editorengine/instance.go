@@ -15,7 +15,7 @@ import (
 )
 
 var keepTheStopCheckOfEachLoop = sync.OnceFunc(func() {
-	v8.SetFlags("--no-turbofan")
+	v8.SetFlags("--no-turbofan", "--no-maglev-inlining")
 })
 
 const askCode = `(host, name) => {

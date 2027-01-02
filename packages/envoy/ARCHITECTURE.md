@@ -689,8 +689,9 @@ The six share one module, which pins their dependency versions, and one image; t
   V8 keeps the heaps of a process in one reservation of 4 GiB and ends the process when that is full, and it doubles an instance's limit each time the heap reaches it, so that the call can end.
   So each instance counts four times with its limit, the engines of a process take at most 3 GiB together, and the server starts as many instances as fit between Go's memory limit and the container's.
   V8 does not stop work of its own, such as `JSON.parse`, at a limit: a request has a greatest size, and each call ends with a step at which V8 takes a stop that is still open, because the next call would drop it and the passed limit would count as an answer.
-  V8 runs without TurboFan, its top compiler, because TurboFan can leave a hot loop with no check for a stop, and a call in such a loop fills its heap until V8 ends the process.
-  Without TurboFan the highest heap measured for a call past its limit is 519 MB, and six of those fit in the 4 GiB, so an engine with the default limit has at most six instances.
+  V8 runs without TurboFan, its top compiler, and Maglev, the one below it, puts no function into the code of another, because either can leave a hot loop with no check for a stop, and a call in such a loop fills its heap until V8 ends the process.
+  In a loop that calls nothing V8 still looks for a stop only once in so many rounds, more in a larger function, so a test keeps the functions of the editor's code small, and the request limit bounds what such a loop can go through.
+  The highest heap measured for a call past its limit is 519 MB, and six of those fit in the 4 GiB, so an engine with the default limit has at most six instances.
   A call past a limit ends with an error that names the limit, its instance is thrown away, and another starts in the background.
   Each instance first answers a fixed text whose answers Bun gave when the code was built, so a server with the switch on starts only where V8 answers as Bun does.
 

@@ -74,10 +74,7 @@ const scope = globalThis as unknown as {
 scope.engineClock = () => 0;
 await import(resolve(values.engine));
 const engine = scope.dispatchEngine;
-const schema = resolve(
-  import.meta.dir,
-  "../../envoy/internal/dispatch/pmdoc/schema/blocks.json"
-);
+const schema = resolve(import.meta.dir, "../../envoy/internal/dispatch/pmdoc/schema/blocks.json");
 engine.install(await Bun.file(schema).text());
 await Bun.sleep(0);
 if (!engine.ready()) throw new Error("the engine waits for more than its own promises");
@@ -126,7 +123,9 @@ if (positionals.length === 0) {
   }
 }
 for (const path of positionals) {
-  const file = (await Bun.file(path).json()) as readonly Given[] | { readonly cases: readonly Given[] };
+  const file = (await Bun.file(path).json()) as
+    | readonly Given[]
+    | { readonly cases: readonly Given[] };
   for (const given of "cases" in file ? file.cases : file) exercise(given);
 }
 await Bun.write(values.out, `${JSON.stringify(exchanges)}\n`);
