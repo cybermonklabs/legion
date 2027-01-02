@@ -13,12 +13,12 @@ function claims(bench: Bench): { readonly at: number; readonly body: string }[] 
 }
 
 function expectPutOff(bench: Bench): void {
+  expect(bench.said).toEqual(["reviewer silent"]);
   const sent = claims(bench);
   expect(sent.length).toBeGreaterThanOrEqual(8);
   const gaps = sent.slice(1).map(({ at }, i) => at - (sent[i]?.at ?? at));
   expect(Math.min(...gaps)).toBeGreaterThanOrEqual(MINUTE_MS);
   expect(new Set(sent.map(({ body }) => body)).size).toBe(1);
-  expect(bench.said).toEqual(["reviewer silent"]);
 }
 
 test("a claim that the service puts off a minute goes again unchanged a minute later, and the host hears of no grant until one comes", async () => {
