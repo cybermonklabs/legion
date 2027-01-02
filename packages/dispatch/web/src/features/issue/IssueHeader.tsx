@@ -62,6 +62,7 @@ import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import { IssueLabels } from "../refs/IssueLabels";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -82,7 +83,6 @@ import {
 } from "./HeaderDetails";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
-import { IssueLabels } from "./IssueLabels";
 import { ProgressChips } from "./ProgressChips";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";

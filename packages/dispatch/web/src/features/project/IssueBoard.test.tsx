@@ -59,12 +59,12 @@ import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { issuePriority } from "../../components/list/issue-priority";
 import { appKeymap } from "../../hooks/keymap";
 import { useDialog } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { issueStatuses } from "../../lib/issue-status";
 import { runningAgent } from "../credentials/agent-fixture";
-import { issuePriority } from "../issue/issue-priority";
 import {
   answerStatusChanges,
   fixtureAnswer,

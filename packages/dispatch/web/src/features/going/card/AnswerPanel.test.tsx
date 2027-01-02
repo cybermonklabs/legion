@@ -24,7 +24,7 @@ import { clockWords } from "../../../lib/clock-words";
 import { artifactVersionUrl } from "../../artifacts/version-address";
 import { LinkClickHost } from "../../refs/link-open";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { AnswerBlock } from "../../search/blocks/AnswerBlock";
+import { AnswerBlock } from "../blocks/AnswerBlock";
 import { AnswerPanel } from "./AnswerPanel";
 import { freshAnswer, type GoingAnswer, type ShortGoingEvent, withFrame } from "./useGoingAnswer";
 
@@ -268,8 +268,8 @@ test("an answer the server replaced shows only the answer that took its place, a
   );
 });
 
-test("an answer whose links the server took out keeps their words and says that the answer changed", () => {
-  draw(
+test("an answer whose links the server took out shows their words, and says nothing of how the server checked it", () => {
+  const card = draw(
     answerOf([
       text("DEMO\\-7 is blocked by DEMO\\-3."),
       { data: { dropped: 1 }, event: GOING_EVENT_CHANGED },
@@ -277,9 +277,8 @@ test("an answer whose links the server took out keeps their words and says that 
     ])
   );
   expect(screen.getByTestId("going-answer-text").textContent).toBe("DEMO-7 is blocked by DEMO-3.");
-  expect(screen.getByTestId("going-answer-changed").textContent).toBe(
-    "the answer changed: a link was dropped"
-  );
+  expect(screen.queryByTestId("going-answer-changed")).toBeNull();
+  expect(card.textContent).not.toContain("dropped");
 });
 
 test("an answer the person stopped keeps what it drew, settled, and says they stopped it", () => {
@@ -400,29 +399,48 @@ test("a supplied table shows a row for each result, with its issues as chips", a
   summaries.mockRestore();
 });
 
-test("an answer that ended citing nothing and drawing no block says it rests on no source", () => {
+test("an answer that ended citing nothing and drawing no block says it names no source", () => {
   draw(answerOf([text("Nothing cites this"), end(0)]));
   expect(screen.getByTestId("going-answer-no-source").textContent).toBe(
-    "This answer rests on no source."
+    "This answer names no source."
   );
 });
 
-test("an ended short answer says in its foot how many items it was given, whatever it linked", () => {
+test("an answer that says it answers from general knowledge keeps that one line and adds no no-source note", () => {
+  for (const [sent, said] of [
+    [
+      "Dispatch holds nothing about this\\. Press Enter for an answer from general knowledge\\.",
+      "Dispatch holds nothing about this. Press Enter for an answer from general knowledge.",
+    ],
+    [
+      "Two are open\\: DEMO\\-12 and DEMO\\-13\\. Press Enter for the rest, from general knowledge\\.",
+      "Two are open: DEMO-12 and DEMO-13. Press Enter for the rest, from general knowledge.",
+    ],
+  ]) {
+    draw(answerOf([text(sent), end(0)]));
+    expect(screen.getByTestId("going-answer-text").textContent).toBe(said);
+    expect(screen.queryByTestId("going-answer-no-source")).toBeNull();
+    cleanup();
+  }
+});
+
+test("an ended short answer says in its foot how many items it was given, whatever it linked, and how long it took", () => {
   const given = (count: number | undefined, items: number): ShortGoingEvent => ({
     data: count === undefined ? { items, words: 4 } : { given: count, items, words: 4 },
     event: GOING_EVENT_END,
   });
   const foot = () => screen.queryByTestId("going-answer-foot")?.textContent;
-  draw(answerOf([text("Two are open."), given(12, 2)]), {
-    onOpenInPanel: () => undefined,
-  });
-  expect(foot()).toBe("Short answer · read 12 items");
+  draw(
+    { ...answerOf([text("Two are open."), given(12, 2)]), tookMs: 4_200 },
+    { onOpenInPanel: () => undefined }
+  );
+  expect(foot()).toBe("Short answer · read 12 items · in 4 s");
   cleanup();
   draw(answerOf([text("One is open."), given(1, 0)]));
   expect(foot()).toBe("Short answer · read 1 item");
   cleanup();
-  draw(answerOf([text("None is open."), given(0, 0)]));
-  expect(foot()).toBe("Short answer");
+  draw({ ...answerOf([text("None is open."), given(0, 0)]), tookMs: 2_000 });
+  expect(foot()).toBe("Short answer · in 2 s");
   cleanup();
   draw(answerOf([text("Three are open."), given(undefined, 3)]));
   expect(foot()).toBe("Short answer");
@@ -445,4 +463,20 @@ test("an answer waiting on the model service says until when, and its next text 
   unmount();
   draw(withFrame(waiting, text("Here")));
   expect(screen.queryByTestId("going-answer-wait")).toBeNull();
+});
+
+test("a table between two paragraphs of the answer draws as a table in the bar's card", () => {
+  draw(
+    answerOf([
+      text(
+        "Three are open in Core, and two of them wait for a reviewer.\n\n" +
+          "| Issue | State | Priority |\n| --- | --- | --- |\n| CORE-1 | In review | P1 |\n\n" +
+          "CORE-1 is the oldest of the three."
+      ),
+      end(0),
+    ])
+  );
+  expect(screen.getAllByRole("table").length).toBe(1);
+  expect(screen.getAllByRole("row").length).toBe(2);
+  expect(screen.getAllByRole("paragraph").length).toBeGreaterThanOrEqual(2);
 });

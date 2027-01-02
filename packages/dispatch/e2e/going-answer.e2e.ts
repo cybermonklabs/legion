@@ -1,5 +1,4 @@
 /** @stack real The browser asks Dispatch, which searches and calls the stand-in Anthropic model. */
-import { withAnswerCard } from "./answer-card-option";
 import { createIssue, createProject } from "./api";
 import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { modKey } from "./keyboard-palette";
@@ -37,7 +36,6 @@ test("a pause asks once and the stop button cancels the real server request", as
     },
   ]);
   const context = await asUser(browser, "alice");
-  await withAnswerCard(context, "alice");
   try {
     const page = await context.newPage();
     const bar = await openBar(page);
@@ -71,7 +69,6 @@ test("without an answer model the bar explains why and keeps matching search hit
   const issue = await createIssue({ project: "CORE", title: "Quasar sightings log" });
   await searchable(question, "issue", issue.key);
   const context = await asUser(browser, "alice");
-  await withAnswerCard(context, "alice");
   try {
     const page = await context.newPage();
     const bar = await openBar(page);

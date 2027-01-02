@@ -306,7 +306,7 @@ describe("the pills", () => {
     return [...screen.getByTestId("agent-activity-pills").querySelectorAll("button")].map(
       (pill) => {
         const mark = pill.querySelector("svg");
-        return mark?.dataset["pillMark"] ?? mark?.dataset["statusGlyph"];
+        return mark?.dataset.pillMark ?? mark?.dataset.statusGlyph;
       }
     );
   }
