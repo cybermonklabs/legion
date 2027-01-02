@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/program"
 )
 
 const answerLimit = 838_860
@@ -190,6 +191,15 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		clients = append(clients, admittedClient{answerSubject{kind: credentialClickHouse}, labels(clickHouseRecord), func(layout natslayout.Layout) (Decision, bool, error) {
 			decision, placed := clickHouseDecision(userKey, layout)
 			return decision, placed, nil
+		}})
+	}
+	if settings.Programs != nil {
+		clients = append(clients, admittedClient{answerSubject{kind: credentialProgram}, labels(serviceRecords(measuredID, measuredID)...), func(layout natslayout.Layout) (Decision, bool, error) {
+			name, err := program.Name(measuredID, longestProgramAccount)
+			if err != nil {
+				return Decision{}, false, err
+			}
+			return programDecision(name, layout)
 		}})
 	}
 	for _, entry := range settings.Services {
