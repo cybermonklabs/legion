@@ -10,6 +10,7 @@
 package topology
 
 import (
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -377,7 +378,7 @@ func Declared() []Store {
 			}},
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
-	}, append(fanoutStores(), mailboxes())...)
+	}, slices.Concat(fanoutStores(), []Store{mailboxes()}, roleServiceStores())...)
 }
 
 func presenceStream() *nats.StreamConfig {
@@ -418,7 +419,7 @@ func (s Store) CarriesStreamID() bool {
 		"KV_" + native.FanoutBucket:
 		return true
 	}
-	return false
+	return holdsRoleMail(s.Name())
 }
 
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {

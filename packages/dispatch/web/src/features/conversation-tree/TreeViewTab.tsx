@@ -3,7 +3,7 @@ import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 import { PageError } from "../../components/PageError";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
-import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
+import { TreeTitlesProvider, useTreeNames } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 import { useConversationTree } from "./useConversationTree";
 import { TreeView, type TreeViewName, type TreeViewProps, type ViewPlan } from "./views/TreeView";
@@ -78,7 +78,7 @@ export default function TreeViewTab({
   if (visible && held !== read.nodes) setHeld(read.nodes);
   const nodes = visible ? read.nodes : held;
   const tree = assembledOnce(nodes);
-  const titles = useTreeTitles(issueKey, nodes);
+  const titles = useTreeNames(issueKey, nodes);
   const drawn = read.first !== undefined;
   useLayoutEffect(() => {
     if (drawn) onDrawn?.();

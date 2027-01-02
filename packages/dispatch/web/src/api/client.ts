@@ -817,7 +817,7 @@ export function credentialDismissalRequest(recordId: string): WriteRequest<void>
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
-  return writeRequest("delete", "/api/v1/asks/{id}/followers/{session_id}", {
+  return writeRequest("delete", "/api/v2/asks/{id}/followers/{session_id}", {
     id,
     session_id: sessionId,
   }) as WriteRequest<void>;
@@ -2369,7 +2369,7 @@ export class DispatchApiClient {
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
     return this.read(
-      "/api/v1/agents/{session_id}/stream/history",
+      "/api/v2/agents/{session_id}/stream/history",
       { session_id: sessionID },
       { before },
       { signal, ...(before === AGENT_STREAM_HISTORY_PROBE && { headers: probesHistory }) }

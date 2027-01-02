@@ -904,6 +904,19 @@ class RequiredTest(RequiredFixture):
                           '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
                          self.select(head, rows).stdout.splitlines())
 
+    def test_a_change_of_the_statements_selects_the_tests_that_compare_them(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        dispatch = 'packages/envoy/internal/dispatch'
+        names = {f'//{dispatch}/blockwire:blockwire_test', f'//{dispatch}/graphstore:graphstore_kinds_test',
+                 f'//{dispatch}/store:store_table_classes_test', f'//{dispatch}/store/storetest:storetest_kinds_test',
+                 f'//{dispatch}/toolspec:toolspec_test'}
+        definitions = {label[2:].partition(':')[0]: '100644' for label in names}
+        for package, expected in (
+            ('statements', names), ('statements/kindstest', names), ('statements-old', set()), ('store', set()), ('toolspec', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({f'{dispatch}/{package}'}, definitions, set(), False))
+
     def test_what_the_server_renders_the_documents_from_selects_the_two_tests_that_compare_them(self):
         readers = runpy.run_path(str(SCRIPT))['PATH_READERS']
         api = 'packages/envoy/internal/dispatch/api'
@@ -1209,14 +1222,25 @@ class NativeVetTest(RequiredFixture):
         self.assertIn('scripts/new-module/real.go', result.stderr)
 
     def test_a_root_module_asks_for_the_vets_of_the_go_trees_that_the_tree_holds(self):
+        def rows(*packages):
+            return ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages)
+        programs = ('dispatch/cmd/server', 'internal/shared')
         self.write('go.mod', 'module example.com/root\n')
         (self.root / 'go.work').unlink()
+        for package in programs:
+            self.write(package + '/main.go', 'package main\n')
+            self.write(package + '/BUILD.bazel')
+        without_vets = self.commit()
+        self.write('dispatch/BUILD.bazel')
+        self.write('internal/BUILD.bazel')
         head = self.commit()
-        rows = 'source file //:BUILD.bazel\n'
-        self.comparison(rows)
-        labels = self.select(head, rows).stdout.splitlines()
-        self.assertIn('//packages/envoy:go_vet_linux', labels)
-        self.assertEqual([], [label for label in labels if label.startswith('//dispatch/')])
+        self.comparison(rows(''))
+        labels = self.select(head, rows('', 'dispatch', 'internal', *programs)).stdout.splitlines()
+        self.assertLessEqual({f'//{tree}:go_vet_linux' for tree in ('dispatch', 'internal', 'packages/envoy')}, set(labels))
+        self.assertEqual([], [label for label in labels if label.startswith('//dispatch/internal')])
+        self.git('checkout', '-qf', '--detach', without_vets)
+        refused = self.select(without_vets, rows('', *programs), fails=True)
+        self.assertIn("Go module '' needs vet coverage", refused.stderr)
 
 
 class KeptGraphTest(RequiredFixture):

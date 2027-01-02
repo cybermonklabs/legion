@@ -8,7 +8,7 @@ import type {
   MyReplyThreadRow,
   OpenAskOwner,
 } from "@legion/contracts";
-import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { inboxThreadRow, type WriteReceipt } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import {
   type QueryClient,
@@ -88,11 +88,10 @@ import {
 } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import {
-  acceptedTurnText,
-  answeredTurnText,
   deliveryCapabilities,
   failedMentions,
   noDeliveryLine,
+  takenTurnText,
 } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { HeldUntilNear } from "../conversation/held-until-near";
@@ -1165,11 +1164,13 @@ const ENDED_SESSION_LINE = "Not in the live session list — it may have ended."
 
 function LiveTurnNote({
   answered,
+  receipt,
   refused,
   sessionId,
   withdrawn,
 }: {
   answered: boolean;
+  receipt: WriteReceipt | null | undefined;
   refused: string | undefined;
   sessionId: string;
   withdrawn: boolean;
@@ -1181,9 +1182,7 @@ function LiveTurnNote({
       ) : refused !== undefined ? (
         <span data-testid="agent-reply-refused">{refused}</span>
       ) : (
-        <span data-testid="agent-reply-accepted">
-          {answered ? answeredTurnText : acceptedTurnText}
-        </span>
+        <span data-testid="agent-reply-accepted">{takenTurnText(answered, receipt)}</span>
       )}
       <WorkspaceLink
         className={`${linkText} ${linkHoverText}`}
@@ -1277,7 +1276,7 @@ function AgentThreadBody({
         reads: [options.queryKey],
         thread: replies,
       },
-      noted ? { answered, refused, sessionId, withdrawn } : undefined
+      noted ? { answered, receipt: taken?.write_receipt, refused, sessionId, withdrawn } : undefined
     );
   };
   const turns = read === undefined ? [] : rowPosts(read).map(turn);

@@ -41,7 +41,7 @@ import {
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
-import { linkTitleMax } from "./reference-names";
+import { linkTitleMax, useKnownPost } from "./reference-names";
 import {
   agentArtifactQuery,
   agentReferenceArtifact,
@@ -738,28 +738,31 @@ export function useReferenceLabel(
   address: boolean
 ): ReferenceLabel {
   const cites = address && citesPost(route);
-  const cited = useCitedPost(
+  const known = useKnownPost(cites ? route : undefined);
+  const read = useCitedPost(
     useWholeRouteRead(cites ? route : undefined, REFERENCE_READ).route,
     target.cited
   );
+  const cited = known === undefined ? read : { ...known.cited, ...read };
+  const deleted = target.deleted ?? known?.deleted ?? null;
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   const agentText = useAgentText(
     cited.author,
-    target.deleted?.by,
+    deleted?.by,
     target.missing,
     target.refused,
     cites,
     kind
   );
   if (route !== undefined && cites) {
-    if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
+    if (target.missing || target.refused || (deleted !== null && kind === "block")) {
       return { deleted: false, text: undefined };
     }
     return {
-      deleted: target.deleted !== null,
+      deleted: deleted !== null,
       text: citedPostName(route, cited, agentText, {
-        deleted: target.deleted,
-        edited: target.edited !== null,
+        deleted,
+        edited: target.edited !== null || known?.edited === true,
       }),
     };
   }
