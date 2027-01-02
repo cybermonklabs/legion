@@ -26,6 +26,7 @@ import { useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
+import { StillWhile } from "../../components/StillWhile";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
@@ -348,18 +349,6 @@ const References = memo(function References({
     </div>
   );
 });
-
-function StillWhile({
-  children,
-  held,
-}: {
-  readonly children: ReactNode;
-  readonly held: boolean;
-}): ReactNode {
-  const [drawn, setDrawn] = useState(children);
-  if (!held && drawn !== children) setDrawn(children);
-  return held ? drawn : children;
-}
 
 function PagedReferences({
   direction,

@@ -983,12 +983,41 @@ for (const [width, height] of [
   });
 }
 
-for (const [view, read] of [
-  ["plan", "steps"],
-  ["artifacts", "references"],
+const PLAN_FOLDS = [
+  "Referenced by",
+  "Steps and runs",
+  "Referenced by",
+  "Steps and runs",
+  "Other task runs",
+] as const;
+
+for (const { folds: words, isRead, loads, opened, view } of [
+  {
+    folds: PLAN_FOLDS,
+    isRead: ({ pathname }: URL, key: string) => pathname === `/api/v1/issues/${key}/steps`,
+    loads: "steps",
+    opened: 1,
+    view: "plan",
+  },
+  {
+    folds: PLAN_FOLDS,
+    isRead: ({ pathname, searchParams }: URL) =>
+      pathname === "/api/v1/references" && searchParams.get("to")?.endsWith("#b-t1") === true,
+    loads: "references",
+    opened: 0,
+    view: "plan",
+  },
+  {
+    folds: ["References (1)", "Referenced by (1)"],
+    isRead: ({ pathname, searchParams }: URL, key: string) =>
+      pathname === `/api/v1/issues/${key}/references` && searchParams.get("direction") === "out",
+    loads: "references",
+    opened: 0,
+    view: "artifacts",
+  },
 ] as const) {
   // SLOW(>=2s): a plan with runs and an issue linked both ways, one read held until a finger is down.
-  test(`on ${view}, a tap opens the next fold although the ${read} of the first one arrive under the finger`, async ({
+  test(`on ${view}, a tap opens ${words[opened + 1]} although what ${words[opened]} loads arrives under the finger`, async ({
     browser,
   }) => {
     const { issue, run } = await historicalTask();
@@ -1010,15 +1039,12 @@ for (const [view, read] of [
       await page.goto(`/issues/${issue.key}/${view}`);
       const main = page.getByTestId("main-content");
       const folds = main.getByRole("button", {
-        name: /^(Steps and runs|References \(|Referenced by \()/,
+        name: /^(Steps and runs|Other task runs|References \(|Referenced by)/,
       });
-      await expect(folds).toHaveCount(2);
-      const [first, next] = [folds.first(), folds.last()];
-      const loading = main.getByText(`Loading ${read}…`, { exact: true });
-      const answer = await holdFirstRequest(
-        page,
-        ({ pathname }) => pathname === `/api/v1/issues/${issue.key}/${read}`
-      );
+      await expect(folds).toHaveText([...words]);
+      const [first, next] = [folds.nth(opened), folds.nth(opened + 1)];
+      const loading = main.getByText(`Loading ${loads}…`, { exact: true });
+      const answer = await holdFirstRequest(page, (url) => isRead(url, issue.key));
       await first.tap();
       const route = await answer.held;
       await expect(loading).toBeVisible();
