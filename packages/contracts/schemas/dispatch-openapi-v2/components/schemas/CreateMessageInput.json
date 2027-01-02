@@ -34,6 +34,10 @@
     "inherit_target": {
       "type": "boolean"
     },
+    "notify_assignee": {
+      "description": "Notify the issue assignee who can read the issue, or the project default assignee. Only the issue project's daemon can request this on a new unaddressed message.",
+      "type": "boolean"
+    },
     "occurrence": {
       "type": [
         "null",
