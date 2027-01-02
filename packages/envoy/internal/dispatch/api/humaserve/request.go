@@ -34,6 +34,7 @@ func NewRequest(server *core.Server, r *http.Request, own ...OwnWriter) *routing
 			return core.OpenPage(r, own, order, limit)
 		},
 	}
+	value.Owner = routing.OwnerIn(r.Context())
 	value.Refused = func(refusal *routing.Problem) { note(value.Writer(), r, refusal) }
 	value.Problem = func(ctx context.Context, operation string, err error) *routing.Problem {
 		return writers.problem(value.Writer(), r.WithContext(core.WithErrorSite(ctx, operation)), err)
