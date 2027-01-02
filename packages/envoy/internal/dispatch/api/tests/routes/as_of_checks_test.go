@@ -39,8 +39,7 @@ func newPastChecks(t *testing.T) pastChecks {
 	rig.Project(t, apitest.MarksProject, apitest.MarksOwnRepo)
 	rig.FileIssue(t, apitest.MarksProject, 1)
 	issue := apitest.CarryIssue
-	owner := "/api/v1/issues/" + issue
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	testserver.HoldRole(t, handler, issue, "tester", apitest.CarrySession)
 	rig.WriteHead(t, apitest.MarksOwnRepo, 70, issue, apitest.PrEventOf("opened", apitest.FormerA, 0))
 	measure := func(verdict, run string) string {
@@ -66,13 +65,13 @@ func newPastChecks(t *testing.T) pastChecks {
 		insert into check_result_supersessions (earlier_result_id, later_result_id, reason, recorded_by, earlier_context, later_context)
 		values ($1, $2, 'The second measurement repeats the first.', '{"kind":"user","id":"bob"}',
 			'{"branch":"main","environment":"one"}', '{"branch":"main","environment":"two"}')`, earlier, later)
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.TwoChecks+"\n"+apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary, "A third check."))
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks+"\n"+apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary, "A third check."))
 	replaced := testserver.SettledResultsCut(t, database, served)
 
 	measure("fail", "go test ./afterwards")
 	rig.FileIssue(t, apitest.MarksProject, 2)
 	return pastChecks{
-		issue: issue, otherIssue: apitest.MarksProject + "-2", oldList: owner + "/results", list: "/api/v2/issues/" + issue + "/checks", handler: handler,
+		issue: issue, otherIssue: apitest.MarksProject + "-2", oldList: "/api/v1/issues/" + issue + "/results", list: "/api/v2/issues/" + issue + "/checks", handler: handler,
 		moments: []pastMoment{
 			{name: "once the results are recorded", cut: recorded, checks: 2, holds: []string{earlier, wrong}, not: []string{`"carried_from"`, `"retracted"`, later}},
 			{name: "once one is carried and one retracted", cut: carried, checks: 2, holds: []string{earlier, wrong, `"carried_from"`, `"retracted"`}, not: []string{later, `"supersession"`}},
