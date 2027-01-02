@@ -11,14 +11,17 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/awsbody"
 	"github.com/sjawhar/envoy/infra/core"
@@ -30,6 +33,7 @@ const (
 	roleTokenCallTimeout     = 10 * time.Second
 	roleTokenEndpointTimeout = 8 * time.Second
 	roleTokenRetryDelay      = 2 * time.Second
+	roleSignInTimeout        = 10 * time.Second
 )
 
 // roleTokenRefreshLead is how much of a token is left when the command asks for the next one, where
@@ -49,10 +53,12 @@ const roleTokenLeast = time.Minute
 func awsRoleTokenUsage(stderr io.Writer) {
 	stderrf(stderr, "usage: envoy-infra aws-role-token --audience <audience> --file <absolute path> [--owner <user>]\n")
 	stderrf(stderr, "       envoy-infra aws-role-token --check --file <absolute path>\n")
+	stderrf(stderr, "       envoy-infra aws-role-token --sign-in --audience <audience> --role <role ARN> --nats <URL>[,<URL>...] --nats-user <user>\n")
 	stderrf(stderr, "Uses the AWS SDK region and credentials. The output directory must already exist.\n")
 	stderrf(stderr, "Requests a token of up to %d seconds, shorter only when the role session ends sooner, and starts renewal with %s left. Keeps the last file on errors.\n",
 		core.AWSRoleTokenSeconds, roleTokenRefreshLead)
 	stderrf(stderr, "--check exits 0 while the token is current and 1 otherwise. The file's modification time records its STS expiration.\n")
+	stderrf(stderr, "--sign-in checks once that the AWS credentials are a session of --role, asks STS for a token and signs in to NATS with it as --nats-user. It writes no file, and exits 0 when NATS admits the token and 1 otherwise.\n")
 }
 
 func runAWSRoleToken(ctx context.Context, args []string, stderr io.Writer) int {
@@ -63,6 +69,10 @@ func runAWSRoleToken(ctx context.Context, args []string, stderr io.Writer) int {
 	file := flags.String("file", "", "absolute path for the token file")
 	owner := flags.String("owner", "", "local user that owns the token file")
 	check := flags.Bool("check", false, "check whether the published token has expired")
+	signIn := flags.Bool("sign-in", false, "sign in to NATS once with a new token, and write no file")
+	role := flags.String("role", "", "with --sign-in, the ARN of the IAM role that the AWS credentials must be a session of")
+	natsURLs := flags.String("nats", "", "with --sign-in, the NATS servers, comma-separated")
+	natsUser := flags.String("nats-user", "", "with --sign-in, the NATS user that presents the token")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -71,6 +81,17 @@ func runAWSRoleToken(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	if flags.NArg() != 0 {
 		stderrf(stderr, "envoy-infra aws-role-token: unexpected positional arguments\n")
+		return 2
+	}
+	if *signIn {
+		if *check || *file != "" || *owner != "" {
+			stderrf(stderr, "envoy-infra aws-role-token: --sign-in writes no file: leave --check, --file and --owner off\n")
+			return 2
+		}
+		return runAWSRoleSignIn(ctx, *audience, *role, *natsURLs, *natsUser, stderr)
+	}
+	if *role != "" || *natsURLs != "" || *natsUser != "" {
+		stderrf(stderr, "envoy-infra aws-role-token: --role, --nats and --nats-user go with --sign-in\n")
 		return 2
 	}
 	if *check && (*audience != "" || *owner != "") {
@@ -148,6 +169,83 @@ func runAWSRoleToken(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
+func runAWSRoleSignIn(ctx context.Context, audience, role, urls, user string, stderr io.Writer) int {
+	if err := core.CheckAWSRoleTokenAudience("--audience", audience); err != nil {
+		stderrf(stderr, "envoy-infra aws-role-token: %v\n", err)
+		return 2
+	}
+	want, roleName, ok := roleOfARN(role)
+	if !ok {
+		stderrf(stderr, "envoy-infra aws-role-token: --role must be the ARN of an IAM role, arn:<partition>:iam::<account>:role/<name>\n")
+		return 2
+	}
+	if strings.TrimSpace(urls) == "" || strings.Contains(urls, "@") {
+		stderrf(stderr, "envoy-infra aws-role-token: --nats needs the NATS servers, comma-separated, with no user name or password, which the NATS client would present in place of the token\n")
+		return 2
+	}
+	if user == "" {
+		stderrf(stderr, "envoy-infra aws-role-token: --nats-user names the NATS user that presents the token\n")
+		return 2
+	}
+
+	loadCtx, cancelLoad := context.WithTimeout(ctx, roleTokenCallTimeout)
+	cfg, err := loadRoleTokenConfig(loadCtx, roleTokenEndpointTimeout)
+	cancelLoad()
+	if err != nil {
+		stderrf(stderr, "envoy-infra aws-role-token: %v\n", err)
+		return 1
+	}
+	if cfg.Region == "" || cfg.Region == "aws-global" {
+		stderrf(stderr, "envoy-infra aws-role-token: configure a regional STS endpoint with AWS_REGION\n")
+		return 2
+	}
+	client := roleTokenClient(cfg)
+	callCtx, cancelCall := context.WithTimeout(ctx, roleTokenCallTimeout)
+	identity, err := client.GetCallerIdentity(callCtx, &sts.GetCallerIdentityInput{})
+	cancelCall()
+	if err != nil {
+		stderrf(stderr, "envoy-infra aws-role-token: %v\n", redact.Masked(err, "STS GetCallerIdentity failed: check the AWS credentials and the regional STS endpoint"))
+		return 1
+	}
+	if caller := aws.ToString(identity.Arn); !sessionOfRole(caller, want, roleName) {
+		stderrf(stderr, "envoy-infra aws-role-token: the AWS credentials are %s, not a session of %s. A role that an instance profile takes anew reaches the instance when EC2 replaces the profile association or its credentials rotate\n", caller, role)
+		return 1
+	}
+	token, _, err := (&roleTokenWriter{client: client, credentials: cfg.Credentials, audience: audience}).mint(ctx)
+	if err != nil {
+		stderrf(stderr, "envoy-infra aws-role-token: %v\n", err)
+		return 1
+	}
+	conn, err := nats.Connect(urls, nats.UserInfo(user, token), nats.Name("envoy-infra aws-role-token --sign-in"),
+		nats.Timeout(roleSignInTimeout), nats.NoReconnect())
+	if err != nil {
+		stderrf(stderr, "envoy-infra aws-role-token: NATS did not admit the token of %s as %s: %v\n", role, user, err)
+		return 1
+	}
+	server := conn.ConnectedUrlRedacted()
+	conn.Close()
+	stderrf(stderr, "envoy-infra aws-role-token: %s admitted the token of %s as %s\n", server, role, user)
+	return 0
+}
+
+func roleOfARN(role string) (arn.ARN, string, bool) {
+	parsed, err := arn.Parse(role)
+	if err != nil || parsed.Service != "iam" || parsed.AccountID == "" || !strings.HasPrefix(parsed.Resource, "role/") {
+		return arn.ARN{}, "", false
+	}
+	name := parsed.Resource[strings.LastIndex(parsed.Resource, "/")+1:]
+	return parsed, name, name != ""
+}
+
+func sessionOfRole(caller string, role arn.ARN, name string) bool {
+	parsed, err := arn.Parse(caller)
+	if err != nil || parsed.Service != "sts" || parsed.Partition != role.Partition || parsed.AccountID != role.AccountID {
+		return false
+	}
+	parts := strings.Split(parsed.Resource, "/")
+	return len(parts) == 3 && parts[0] == "assumed-role" && parts[1] == name
+}
+
 func roleTokenFileExpiry(path string) time.Time {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
@@ -222,6 +320,18 @@ type roleTokenWriter struct {
 // refresh publishes a new token when the role session allows one that outlives the published token
 // by roleTokenLeast, and returns its expiration. It signs the request with the session it measured.
 func (w *roleTokenWriter) refresh(ctx context.Context) (time.Time, error) {
+	token, expiration, err := w.mint(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if err := writeAWSRoleToken(w.path, token, w.uid, expiration); err != nil {
+		return time.Time{}, fmt.Errorf("publish the token file: %w", err)
+	}
+	w.current = expiration
+	return w.current, nil
+}
+
+func (w *roleTokenWriter) mint(ctx context.Context) (string, time.Time, error) {
 	const unavailable = "could not read the task role's AWS credentials: check the task role and its credentials endpoint"
 	freshCtx, cancelFresh := context.WithTimeout(ctx, roleTokenReadTimeout)
 	session, readErr := w.credentials.Retrieve(freshCtx)
@@ -239,16 +349,16 @@ func (w *roleTokenWriter) refresh(ctx context.Context) (time.Time, error) {
 	} else {
 		session = w.session
 		if !session.HasKeys() || session.Expired() {
-			return time.Time{}, redact.Masked(readErr, unavailable)
+			return "", time.Time{}, redact.Masked(readErr, unavailable)
 		}
 	}
 	now := time.Now()
 	seconds := roleTokenSeconds(session, now)
 	if end := now.Add(time.Duration(seconds) * time.Second); seconds < int32(roleTokenLeast/time.Second) || !end.After(w.current.Add(roleTokenLeast)) {
 		if readErr != nil {
-			return time.Time{}, redact.Masked(readErr, unavailable)
+			return "", time.Time{}, redact.Masked(readErr, unavailable)
 		}
-		return time.Time{}, fmt.Errorf("the task role's session allows a token of %d seconds, which would not outlive the published token by %s. The command keeps the published token and reads the session again", seconds, roleTokenLeast)
+		return "", time.Time{}, fmt.Errorf("the task role's session allows a token of %d seconds, which would not outlive the published token by %s. The command keeps the published token and reads the session again", seconds, roleTokenLeast)
 	}
 	callCtx, cancelCall := context.WithTimeout(ctx, roleTokenCallTimeout)
 	defer cancelCall()
@@ -256,22 +366,18 @@ func (w *roleTokenWriter) refresh(ctx context.Context) (time.Time, error) {
 		options.Credentials = aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) { return session, nil })
 	})
 	if err != nil {
-		return time.Time{}, roleTokenCallFailure(callCtx, err)
+		return "", time.Time{}, roleTokenCallFailure(callCtx, err)
 	}
 	token := aws.ToString(out.WebIdentityToken)
 	switch {
 	case token == "" || out.Expiration == nil:
-		return time.Time{}, errors.New("STS GetWebIdentityToken returned no usable token and expiration")
+		return "", time.Time{}, errors.New("STS GetWebIdentityToken returned no usable token and expiration")
 	case !out.Expiration.After(time.Now()):
-		return time.Time{}, errors.New("STS GetWebIdentityToken returned a token that has already expired; it is not published (check the host clock)")
+		return "", time.Time{}, errors.New("STS GetWebIdentityToken returned a token that has already expired; it is not published (check the host clock)")
 	case !out.Expiration.After(w.current):
-		return time.Time{}, errors.New("STS GetWebIdentityToken returned a token that ends no later than the published one; the command keeps the published token")
+		return "", time.Time{}, errors.New("STS GetWebIdentityToken returned a token that ends no later than the published one; the command keeps the published token")
 	}
-	if err := writeAWSRoleToken(w.path, token, w.uid, *out.Expiration); err != nil {
-		return time.Time{}, fmt.Errorf("publish the token file: %w", err)
-	}
-	w.current = *out.Expiration
-	return w.current, nil
+	return token, *out.Expiration, nil
 }
 
 func roleTokenCallFailure(callCtx context.Context, err error) error {
