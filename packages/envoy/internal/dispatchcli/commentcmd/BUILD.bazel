@@ -34,6 +34,7 @@ go_library(
 go_test(
     name = "commentcmd_test",
     srcs = [
+        "add_test.go",
         "helpers_test.go",
         "message_edits_test.go",
         "message_test.go",
@@ -46,6 +47,7 @@ go_test(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/posts",
+        "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/cmdtest",
         "@com_github_spf13_cobra//:cobra",

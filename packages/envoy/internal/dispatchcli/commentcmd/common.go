@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/postref"
 	"github.com/sjawhar/envoy/internal/dispatchcli/recipients"
+	"github.com/sjawhar/envoy/internal/dispatchcli/subscribe"
 )
 
 const (
@@ -188,7 +189,9 @@ func withRecipients(text string, answers ...[]byte) string {
 	return recipients.Append(text, answers...)
 }
 
-func notSubscribed(context.Context, dispatchcli.Exec, string) string { return "" }
+func notSubscribed(ctx context.Context, x dispatchcli.Exec, issue string) string {
+	return subscribe.NotSubscribed(ctx, x, subscribe.IssueTopic(issue))
+}
 
 func readBack(id string) string {
 	return fmt.Sprintf("dispatch read %s reads the conversation back.", id)
