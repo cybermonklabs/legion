@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import type { Comment } from "@legion/contracts";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
-import { commentOf } from "../comment-forms";
+import { type CommentItem, commentOf } from "../comment-forms";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchClient } from "../dispatch-http";
 
@@ -31,37 +32,49 @@ const shared = {
   edited_at: null,
   deleted_at: null,
   deleted_by: null,
+  broadcast_id: null,
   suggestion: null,
   reply_block: null,
 };
 
-const attempt = (number: number, members: Record<string, unknown> = {}) => ({
+const attempt = (number: number) => ({
   attempt: number,
-  delivery: "steer",
+  delivery: "steer" as const,
   envelope_id: `envelope-${number}`,
   duplicate: false,
-  state: "sent",
+  state: "sent" as const,
   error: null,
   resolve_error: null,
   reply_id: null,
   created_at: "2027-01-02T08:00:00Z",
-  ...members,
 });
-const accepted = { accepted_at: "2027-01-02T08:00:05Z", accepted_as: "user_turn" };
+const accepted = { accepted_at: "2027-01-02T08:00:05Z", accepted_as: "user_turn" as const };
 const withdrawn = { withdrawn_at: "2027-01-02T08:01:00Z" };
 
-const flat = {
+const flat: Comment = {
   ...shared,
   resolved: false,
   mentions: [{ target: "role:reviewer", delivery: "steer", session_id: "ses_other" }],
   deliveries: [
     { ...attempt(1), comment_id: ID, target: `session:${SESSION}`, session_id: SESSION },
-    { ...attempt(2, accepted), comment_id: ID, target: `session:${SESSION}`, session_id: SESSION },
-    { ...attempt(3, withdrawn), comment_id: ID, target: `session:${SESSION}`, session_id: SESSION },
+    {
+      ...attempt(2),
+      ...accepted,
+      comment_id: ID,
+      target: `session:${SESSION}`,
+      session_id: SESSION,
+    },
+    {
+      ...attempt(3),
+      ...withdrawn,
+      comment_id: ID,
+      target: `session:${SESSION}`,
+      session_id: SESSION,
+    },
     { ...attempt(1), comment_id: ID, target: "role:reviewer", session_id: null },
   ],
 };
-const item = {
+const item: CommentItem = {
   ...shared,
   state: "open",
   mentions: [{ target: "role:reviewer", delivery: "steer", agent: "ses_other" }],
@@ -70,22 +83,22 @@ const item = {
       id: `${ID}:session:${SESSION}`,
       target: `session:${SESSION}`,
       attempts: [
-        attempt(1, { agent: SESSION }),
-        attempt(2, { agent: SESSION, ...accepted }),
-        attempt(3, { agent: SESSION, ...withdrawn }),
+        { ...attempt(1), agent: SESSION },
+        { ...attempt(2), agent: SESSION, ...accepted },
+        { ...attempt(3), agent: SESSION, ...withdrawn },
       ],
     },
     {
       id: `${ID}:role:reviewer`,
       target: "role:reviewer",
-      attempts: [attempt(1, { agent: null })],
+      attempts: [{ ...attempt(1), agent: null }],
     },
   ],
 };
 
 const onReply = { id: REPLY, reply_to: ID, answers: ID, mentions: [], deliveries: [] };
-const flatReply = { ...flat, ...onReply };
-const itemReply = { ...item, ...onReply, state: null };
+const flatReply: Comment = { ...flat, ...onReply };
+const itemReply: CommentItem = { ...item, ...onReply, state: null };
 
 const FORMS = [
   {
@@ -139,14 +152,14 @@ test.each([
   ["resolved", true],
   [null, false],
 ] as const)("a comment whose state is %p has resolved %p", (state, resolved) => {
-  expect(commentOf({ ...item, state } as never)).toMatchObject({ resolved });
-  expect(commentOf({ ...item, state } as never)).not.toHaveProperty("state");
+  expect(commentOf({ ...item, state })).toMatchObject({ resolved });
+  expect(commentOf({ ...item, state })).not.toHaveProperty("state");
 });
 
 test("a comment whose deliveries were not asked for has none, not an empty list", () => {
   const { deliveries: _, ...unasked } = item;
 
-  expect(commentOf(unasked as never)).not.toHaveProperty("deliveries");
+  expect(commentOf(unasked)).not.toHaveProperty("deliveries");
 });
 
 describe.each(FORMS)("a comment answered with $form", ({ comment, reply, resolved }) => {
@@ -158,9 +171,9 @@ describe.each(FORMS)("a comment answered with $form", ({ comment, reply, resolve
       comment: flat,
       replies: [flatReply],
       replaced_session: "ses_before",
-    } as never);
-    expect(await list.client.getComments("DSP-1")).toEqual([flat, flatReply] as never);
-    expect(await list.client.getArtifactComments("art-1")).toEqual([flat, flatReply] as never);
+    });
+    expect(await list.client.getComments("DSP-1")).toEqual([flat, flatReply]);
+    expect(await list.client.getArtifactComments("art-1")).toEqual([flat, flatReply]);
   });
 
   test.each<[string, (client: DispatchClient) => Promise<unknown>]>([
@@ -176,6 +189,10 @@ describe.each(FORMS)("a comment answered with $form", ({ comment, reply, resolve
     [
       "a suggestion on a document",
       (client) => client.artifactSuggest("art-1", { replace_with: "Both.", anchor: ANCHOR, actor }),
+    ],
+    [
+      "a post to a session",
+      (client) => client.agentComment(SESSION, { body: "Which?", delivery: "steer" }),
     ],
     ["a resolve", (client) => client.resolveComment(ID, actor)],
     ["a reopen", (client) => client.reopenComment(ID, actor)],
@@ -210,6 +227,21 @@ describe.each(FORMS)("a comment answered with $form", ({ comment, reply, resolve
     const sent = calls.at(-1);
     expect(sent?.method).toBe("POST");
     expect(JSON.parse(sent?.body ?? "")).toMatchObject({ attempt: 2, body: "The first." });
+  });
+
+  test("posted to a session says how its last attempt arrived", async () => {
+    const { calls, text } = await run(
+      "dispatch_comment",
+      { session: SESSION, body: "Which of the two?" },
+      () => Response.json(comment, { status: 201 })
+    );
+
+    expect(calls.map(({ method, url }) => `${method} ${url.pathname}`)).toEqual([
+      `POST /api/v2/agents/${SESSION}/comments`,
+    ]);
+    expect(text).toStartWith(
+      `Posted comment ${ID} to session ${SESSION}; it reached that session as steer.`
+    );
   });
 
   test("whose suggestion was decided before a resolve is named with its decision", async () => {

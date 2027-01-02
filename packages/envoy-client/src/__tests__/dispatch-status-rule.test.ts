@@ -215,7 +215,7 @@ const server = Bun.serve({
         }
         return answer(dry_run === true ? statusDryRun : statusChange);
       }
-      const reasons = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/comments$/);
+      const reasons = pathname.match(/^\/api\/v2\/issues\/(ACME-\d+)\/comments$/);
       if (reasons !== null && request.method === "POST") {
         return Response.json(
           {

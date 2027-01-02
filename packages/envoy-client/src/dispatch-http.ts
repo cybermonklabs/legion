@@ -2732,7 +2732,7 @@ export class DispatchClient {
       ["api", "v2", "issues", key, "comments"],
       WRITE_ROWS.comment,
       input,
-      { refusals: [...DOCUMENT_SIZE_REFUSALS, missingIssueRefusal(key, "not found")] }
+      [missingIssueRefusal(key, "not found")]
     );
   }
 
@@ -2791,7 +2791,7 @@ export class DispatchClient {
         ...comment,
         suggestion: { replace_with },
       },
-      { refusals: [...DOCUMENT_SIZE_REFUSALS, missingIssueRefusal(key, "not found")] }
+      [missingIssueRefusal(key, "not found")]
     );
   }
 
@@ -2812,8 +2812,7 @@ export class DispatchClient {
       "POST",
       ["api", "v2", "artifacts", id, "comments"],
       WRITE_ROWS.artifactComment,
-      input,
-      { refusals: DOCUMENT_SIZE_REFUSALS }
+      input
     );
   }
 
@@ -2832,8 +2831,7 @@ export class DispatchClient {
       {
         ...comment,
         suggestion: { replace_with },
-      },
-      { refusals: DOCUMENT_SIZE_REFUSALS }
+      }
     );
   }
 
@@ -2867,7 +2865,7 @@ export class DispatchClient {
     sessionId: string,
     input: DirectPostInput
   ): Promise<WithWriteRecipients<CommentWithTrees>> {
-    return this.#write(
+    return this.#writeComment(
       "POST",
       ["api", "v2", "agents", sessionId, "comments"],
       WRITE_ROWS.agentComment,
@@ -3428,46 +3426,22 @@ export class DispatchClient {
   }
 
   async resolveComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#writeComment(
-      "PUT",
-      ["api", "v2", "comments", id, "state"],
-      WRITE_ROWS.resolveComment,
-      { state: "resolved", actor },
-      { refusals: missingCommentRefusals(id) }
-    );
+    return this.#putCommentState(id, WRITE_ROWS.resolveComment, "resolved", actor);
   }
 
   async reopenComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#writeComment(
-      "PUT",
-      ["api", "v2", "comments", id, "state"],
-      WRITE_ROWS.reopenComment,
-      { state: "open", actor },
-      { refusals: missingCommentRefusals(id) }
-    );
+    return this.#putCommentState(id, WRITE_ROWS.reopenComment, "open", actor);
   }
 
   async acceptSuggestion(
     id: string,
     actor: Actor
   ): Promise<WithWriteRecipients<AcceptSuggestionResponse>> {
-    return this.#writeComment(
-      "PUT",
-      ["api", "v2", "comments", id, "state"],
-      WRITE_ROWS.acceptSuggestion,
-      { state: "accepted", actor },
-      { refusals: [...DOCUMENT_SIZE_REFUSALS, ...missingCommentRefusals(id)] }
-    );
+    return this.#putCommentState(id, WRITE_ROWS.acceptSuggestion, "accepted", actor);
   }
 
   async rejectSuggestion(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#writeComment(
-      "PUT",
-      ["api", "v2", "comments", id, "state"],
-      WRITE_ROWS.rejectSuggestion,
-      { state: "rejected", actor },
-      { refusals: missingCommentRefusals(id) }
-    );
+    return this.#putCommentState(id, WRITE_ROWS.rejectSuggestion, "rejected", actor);
   }
 
   async editComment(
@@ -3479,7 +3453,7 @@ export class DispatchClient {
       ["api", "v2", "comments", id],
       WRITE_ROWS.editComment,
       input,
-      { refusals: missingCommentRefusals(id) }
+      missingCommentRefusals(id)
     );
   }
 
@@ -3489,7 +3463,7 @@ export class DispatchClient {
       ["api", "v2", "comments", id],
       WRITE_ROWS.deleteComment,
       { actor },
-      { refusals: missingCommentRefusals(id) }
+      missingCommentRefusals(id)
     );
   }
 
@@ -3964,9 +3938,26 @@ export class DispatchClient {
     path: readonly string[],
     row: WriteRow,
     body: object,
-    options: WriteOptions
+    missing: readonly RefusalWording[] = []
   ): Promise<T> {
-    return commentOf(await this.#write<T>(method, path, row, body, options));
+    return commentOf(
+      await this.#write<T>(method, path, row, body, { refusals: [...EDIT_REFUSALS, ...missing] })
+    );
+  }
+
+  async #putCommentState<T extends Comment>(
+    id: string,
+    row: WriteRow,
+    state: "resolved" | "open" | "accepted" | "rejected",
+    actor: Actor
+  ): Promise<T> {
+    return this.#writeComment(
+      "PUT",
+      ["api", "v2", "comments", id, "state"],
+      row,
+      { state, actor },
+      missingCommentRefusals(id)
+    );
   }
 
   async #write<T>(

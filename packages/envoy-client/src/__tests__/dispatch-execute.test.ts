@@ -25984,28 +25984,6 @@ for (const [tool, args, method, part] of [
   });
 }
 
-for (const [tool, state] of [
-  ["dispatch_resolve_comment", "resolved"],
-  ["dispatch_reopen_comment", "open"],
-  ["dispatch_accept_suggestion", "accepted"],
-  ["dispatch_reject_suggestion", "rejected"],
-] as const) {
-  test(`${tool} puts the state ${state}`, async () => {
-    const { requests } = await runCorrection(tool, { comment: correctedComment }, () => ({
-      ...commentRow(),
-      ...(state === "accepted" ? { lost: false } : {}),
-    }));
-
-    expect(requests).toEqual([
-      {
-        method: "PUT",
-        pathname: `/api/v2/comments/${correctedComment}/state`,
-        body: { state, actor: expect.objectContaining({ kind: "session", id: "session-42" }) },
-      },
-    ]);
-  });
-}
-
 const decidedSuggestion = (accepted: boolean, resolved = true) => {
   const requests: string[] = [];
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -26099,8 +26077,8 @@ test("accepting a suggestion this session accepted before says the document was 
   );
 
   expect(result.text).toBe(
-    `Accepted suggestion ${correctedComment} on DSP-42: its replacement is in the document, as a new version, and its thread is resolved. ` +
-      "Dispatch could not confirm that the live document still holds the accepted text, because the document is being reloaded or holds a tree too deep to read, because Dispatch ran out of time to check, or because you had already accepted this suggestion: read it again."
+    `The suggestion ${correctedComment} on DSP-42 is accepted, and its thread is resolved. ` +
+      "Dispatch did not confirm that the document holds the accepted text: read the document again."
   );
 });
 

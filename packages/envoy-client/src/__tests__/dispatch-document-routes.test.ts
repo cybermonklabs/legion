@@ -382,7 +382,7 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
     "a suggestion": (dispatch: DispatchClient) =>
       dispatch.suggest("DSP-1", { replace_with: "It ships at noon.", actor }),
   };
-  const commentWrites = {
+  const commentChanges = {
     "a resolve of a comment": (dispatch: DispatchClient) =>
       dispatch.resolveComment(commentId, actor),
     "a reopen of a comment": (dispatch: DispatchClient) => dispatch.reopenComment(commentId, actor),
@@ -391,6 +391,9 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       dispatch.rejectSuggestion(commentId, actor),
     "an edit of a comment": editComment(commentId),
     "a delete of a comment": (dispatch: DispatchClient) => dispatch.deleteComment(commentId, actor),
+  };
+  const commentWrites = {
+    ...commentChanges,
     "a follow of a thread": (dispatch: DispatchClient) =>
       dispatch.followCommentThread(commentId, "session-1", actor),
     "an unfollow of a thread": (dispatch: DispatchClient) =>
@@ -524,15 +527,26 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       [409, "POST_DELETED", "this comment is deleted"],
       "POST_DELETED: this comment is deleted",
     ],
-    ...Object.entries({ "a comment": comment, "an accept of a suggestion": accept }).map(
-      ([name, call]) =>
-        [
-          `${name} that makes the document too large`,
-          call,
-          [413, "REQUEST_TOO_LARGE", "document too large to store"],
-          "CAP_EXCEEDED: document too large to store",
-        ] as const
-    ),
+    ...Object.entries({ ...issueComments, ...commentChanges }).flatMap(([name, call]) => [
+      [
+        `${name} in a plan whose role another session holds`,
+        call,
+        [403, "RUN_REPORT_FORBIDDEN", "another session holds the role"],
+        "ROLE_HOLDER_FORBIDDEN: another session holds the role",
+      ] as const,
+      [
+        `${name} in a plan that moved`,
+        call,
+        [409, "RUN_REPORT_CONFLICT", "the plan moved"],
+        "STATE_STALE: the plan moved",
+      ] as const,
+      [
+        `${name} that makes the document too large`,
+        call,
+        [413, "REQUEST_TOO_LARGE", "document too large to store"],
+        "CAP_EXCEEDED: document too large to store",
+      ] as const,
+    ]),
     [
       "a round trip of text",
       (dispatch) => dispatch.markdownRoundTrip("# Notes\n"),
