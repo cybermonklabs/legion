@@ -2515,6 +2515,7 @@ linters:
             - "!**/internal/dispatch/api/apitest/issuestatetest/*.go"
             - "!**/internal/dispatch/api/apitest/issuestest/*.go"
             - "!**/internal/dispatch/api/apitest/locksteps/*.go"
+            - "!**/internal/dispatch/api/apitest/resttest/*.go"
             - "!**/internal/dispatch/api/apitest/routedrives/*.go"
             - "!**/internal/dispatch/api/apitest/testserver/*.go"
             - "!**/internal/dispatch/api/asks/*.go"
@@ -3019,13 +3020,13 @@ linters:
         - name: imports-blocklist
           arguments:
             - 'github.com/sjawhar/envoy/([^"]*/)?(test[^/"]*|[^/"]*test)(/[^"]*)?'
-            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
+            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|releaseonepin|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/(fixtureenv|going/eval|linequery|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|skewpostgres|wirecheck))(/[^"]*)?'
             - 'github.com/sjawhar/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)(/[^"]*)?'
           exclude:
             - '~/packages/envoy/(.*/)?(test[^/]*|[^/]*test)/'
-            - '~/packages/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
+            - '~/packages/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|releaseonepin|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
             - '~/packages/envoy/(fixtureenv|going/eval|linequery|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|skewpostgres|wirecheck))/'
             - '~/packages/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)/'
             - '~/packages/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)/'
@@ -3100,7 +3101,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_rig_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_side_by_side_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_side_by_side_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/conversations' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/release1_race_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/outbox/role_once_dispatch_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/outbox/role_orders_world_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/outbox/role_schema_transaction_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}

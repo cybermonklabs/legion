@@ -55,32 +55,8 @@
   },
   {
     "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/conversation/MentionComposer.tsx",
-    "to": "packages/dispatch/web/src/features/refs/draft-party-reader.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/conversation/MentionField.tsx",
-    "to": "packages/dispatch/web/src/features/refs/draft-party-reader.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
     "from": "packages/dispatch/web/src/features/conversation/composer-delivery.ts",
     "to": "packages/dispatch/web/src/features/refs/draft-party-markdown.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/conversation/composer-draft.ts",
-    "to": "packages/dispatch/web/src/features/refs/draft-party-reader.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/conversation/send-request.ts",
-    "to": "packages/dispatch/web/src/features/refs/draft-party-reader.ts",
     "owner": "INFRA-7732"
   },
   {
@@ -111,12 +87,6 @@
     "rule": "feature-private",
     "from": "packages/dispatch/web/src/features/inbox/ComposeDialog.tsx",
     "to": "packages/dispatch/web/src/features/refs/draft-party-markdown.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/inbox/ComposeDialog.tsx",
-    "to": "packages/dispatch/web/src/features/refs/draft-party-reader.ts",
     "owner": "INFRA-7732"
   },
   {

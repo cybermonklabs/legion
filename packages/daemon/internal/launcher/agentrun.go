@@ -328,7 +328,7 @@ func (h *agentHost) warmCodegraph(ctx context.Context, env []string, dir string)
 	self, err := h.m.cfg.ownExecutable()
 	if err == nil {
 		err = h.m.Beside(ctx, roleCommand{
-			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, dir},
+			Argv: []string{self, paneHostArgument, shimwire.OpWarmCodegraphPodRun, dir},
 			Env:  env, Generation: h.generation, Directory: dir,
 		})
 	}

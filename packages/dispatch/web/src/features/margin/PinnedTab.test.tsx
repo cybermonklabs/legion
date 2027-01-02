@@ -11,6 +11,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+
+import { movedMessage } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -21,7 +23,7 @@ import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { messageQuery } from "../refs/reference-target";
+import { commentQuery } from "../refs/reference-target";
 import { anchoredAsk, comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
 import type { MarginAsksRead } from "./useAnsweredAsks";
@@ -445,12 +447,12 @@ function openPinnedTab(
   events: readonly DispatchEvent[] | typeof api.getIssueEvents,
   {
     asksRead,
-    getMessage,
+    getComment,
     listAsks,
     newPage = false,
   }: {
     readonly asksRead?: MarginAsksRead;
-    readonly getMessage?: typeof api.getMessage;
+    readonly getComment?: typeof api.getComment;
     readonly listAsks?: typeof api.listIssueAsks;
     readonly newPage?: boolean;
   } = {}
@@ -482,6 +484,10 @@ function openPinnedTab(
     ...pinnedComment,
     body: said(pinnedComment.body),
   });
+  const messageRead = (): CommentWithTrees => ({
+    ...movedMessage(pinnedMessage),
+    body: said(pinnedMessage.body),
+  });
   const stubs = [
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({
@@ -497,14 +503,12 @@ function openPinnedTab(
     ),
     spyOn(api, "listComments").mockImplementation(answering(() => [commentRead()])),
     spyOn(api, "getComment").mockImplementation(
-      answering(() => ({ comment: commentRead(), replies: [] }))
-    ),
-    spyOn(api, "getMessage").mockImplementation(
-      getMessage ??
-        answering(() => ({
-          message: { ...pinnedMessage, body: said(pinnedMessage.body) },
-          replies: [],
-        }))
+      getComment ??
+        ((id) =>
+          answering(() => ({
+            comment: id === PINNED_MESSAGE ? messageRead() : commentRead(),
+            replies: [],
+          }))())
     ),
     spyOn(api, "getIssueEvents").mockImplementation(
       typeof events === "function" ? events : refusing([...events])
@@ -614,18 +618,14 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
     tab.fail();
 
     await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comment", PINNED_COMMENT]]);
-    await tab.deliver(correction("message", PINNED_MESSAGE, true), [
-      messageQuery("CORE-1", PINNED_MESSAGE).queryKey,
-    ]);
+    await tab.deliver(correction("message", PINNED_MESSAGE, true), [["comment", PINNED_MESSAGE]]);
     expect(tab.cards()).toEqual([
       expect.stringMatching(/^Hold the deploy\.alice · .+ · edited$/),
       expect.stringMatching(/^Ship on Friday\.alice · .+ · edited$/),
     ]);
 
     await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comment", PINNED_COMMENT]]);
-    await tab.deliver(correction("message", PINNED_MESSAGE, false), [
-      messageQuery("CORE-1", PINNED_MESSAGE).queryKey,
-    ]);
+    await tab.deliver(correction("message", PINNED_MESSAGE, false), [["comment", PINNED_MESSAGE]]);
     await waitFor(() =>
       expect(tab.cards()).toEqual([
         expect.stringMatching(/^Deleted by alice.*alice · [^·]+$/),
@@ -894,9 +894,7 @@ test("after the connection is lost, the Pinned tab draws none of a message's wor
     await waitFor(() => expect(tab.cards()).toEqual([""]));
     await waitFor(() => expect(tab.reads.waiting()).toBe(1));
     expect(tab.cards()).toEqual([""]);
-    const kept = JSON.stringify(
-      tab.client.getQueryData(messageQuery("CORE-1", PINNED_MESSAGE).queryKey)
-    );
+    const kept = JSON.stringify(tab.client.getQueryData(commentQuery(PINNED_MESSAGE).queryKey));
     expect(kept).toContain(PINNED_WORDS.message);
     expect(kept).not.toContain("Read again.");
 
@@ -980,12 +978,12 @@ test("after the connection is lost, a pinned message whose read fails draws no w
   const again = Promise.withResolvers<void>();
   let gap = false;
   const tab = openPinnedTab([`message:${PINNED_MESSAGE}`, `message:${refused}`], [], {
-    getMessage: async (_key, id) => {
-      const message = id === refused ? refusedMessage : pinnedMessage;
-      if (!gap) return { message, replies: [] };
+    getComment: async (id) => {
+      const comment = movedMessage(id === refused ? refusedMessage : pinnedMessage);
+      if (!gap) return { comment, replies: [] };
       await again.promise;
       if (id === refused) throw new Error("the pinned message's read was refused");
-      return { message: { ...message, body: `${message.body} Read again.` }, replies: [] };
+      return { comment: { ...comment, body: `${comment.body} Read again.` }, replies: [] };
     },
   });
   try {
