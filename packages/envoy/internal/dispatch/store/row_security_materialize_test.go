@@ -3,10 +3,14 @@
 package store
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
@@ -105,12 +109,28 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	}
 }
 
+const stampGroups = 8
+
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
 // key. A new row and a changed older one get the project of their issue.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
-	const first, want = 20261229080204, "SEEDA SEEDB"
-	last := migrationBefore(t, first)
-	database := openMigratedTestStore(t, last)
+	const first = 20261229080204
+	files := shippedMigrations(t)
+	files = files[slices.IndexFunc(files, func(m pgmigrate.Migration) bool { return m.Version >= first }):]
+	for group := range stampGroups {
+		of := files[group*len(files)/stampGroups : (group+1)*len(files)/stampGroups]
+		last := migrationBefore(t, of[0].Version)
+		database := openMigratedTestStore(t, last)
+		t.Run(fmt.Sprintf("group %d of %d", group+1, stampGroups), func(t *testing.T) {
+			t.Parallel()
+			writeAfterEachFile(t, database, last, of)
+		})
+	}
+}
+
+func writeAfterEachFile(t *testing.T, database *Store, last int, files []pgmigrate.Migration) {
+	t.Helper()
+	const want = "SEEDA SEEDB"
 	seedContentProjects(t, database)
 	write := func(body string) {
 		changeRow(t, database, `insert into messages (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', $1)`, body)
@@ -126,10 +146,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		return held
 	}
 	write("older")
-	for _, migration := range shippedMigrations(t) {
-		if migration.Version < first {
-			continue
-		}
+	for _, migration := range files {
 		migrateAbove(t, database, last, migration.Version)
 		last = migration.Version
 		write(migration.Name)
