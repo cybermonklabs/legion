@@ -55,7 +55,7 @@ func resultsOnARequestPool(t *testing.T, database *store.Store, served *api.Serv
 			return func(next http.Handler) http.Handler { return chain(seen(next)) }
 		},
 		Request: background.Request, Needs: api.OperationNeeds,
-	}, checks.ResultOperations(func() *core.Server { return answering })); err != nil {
+	}, checks.ResultOperations(func() *core.Server { return answering.Server })); err != nil {
 		t.Fatal(err)
 	}
 	return mux
