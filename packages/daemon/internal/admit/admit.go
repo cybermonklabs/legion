@@ -1250,7 +1250,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
 	}
-	if NativeOrdinaryRootAdmission(*stored, summary) {
+	if startsAgain(*stored, summary) {
 		readmitted, proven := summary.ReadmissionSeq()
 		if !proven {
 			a.logUnprovenReadmission(ctx, *stored, summary)
@@ -1479,7 +1479,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	}
 	if passed {
 		status := observation.Status
-		if stored.Status == record.DoneStatus {
+		if stored.Status == record.DoneStatus || stored.Phase == phase.Verifying {
 			status = stored.Status
 		}
 		o = observed{
@@ -1512,7 +1512,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		request.Recorded = stored.Status == "todo"
 		return a.continueChange(ctx, tx, stored, o, request)
 	}
-	if NativeOrdinaryRootAdmission(stored, observation) {
+	if startsAgain(stored, observation) {
 		if !proven {
 			return a.leaveUnproven(ctx, stored, observation)
 		}
@@ -1615,14 +1615,24 @@ func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, obse
 
 // NativeOrdinaryRootAdmission is the eligibility of a native ordinary root's re-admission on a
 // todo: a verifying root, not at its verified close, whose history read (TaskRootHistory) covers
-// exactly the record up to the todo. The listing's proof of the move back to todo
-// (daemon listingReadmits) reads the same predicate.
+// exactly the record up to the todo. A root that the controller parked there
+// resumes the same run instead. The listing's proof of the move back to todo
+// (daemon listingReadmits) asks for both kinds of root.
 func NativeOrdinaryRootAdmission(stored record.Issue, observation intake.DispatchIssue) bool {
 	history := observation.TaskRootHistory
-	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() &&
+	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() && !record.VerificationParked(stored) &&
 		claim.IsTreeRoot(stored.Key, stored.Tree) && observation.HandedOver && observation.Status == "todo" &&
 		history != nil && history.After == stored.LastDispatchSeq && history.Through == observation.Seq &&
 		stored.Behind(observation.Seq)
+}
+
+func startsAgain(stored record.Issue, observation intake.DispatchIssue) bool {
+	return NativeOrdinaryRootAdmission(stored, observation) && !resumedByTodo(stored, observation)
+}
+
+func resumedByTodo(stored record.Issue, observation intake.DispatchIssue) bool {
+	move, proven := workflow.ReadmissionOf(stored, observation)
+	return proven && move <= stored.LastDispatchSeq && stored.DispatchStatus == "todo" && stored.Status != "todo"
 }
 
 func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.Handover) error {
