@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -461,6 +462,12 @@ func TestASandboxACPTaskOpensAndResumesInItsOwnWorkingCopy(t *testing.T) {
 		conversation := a.conversation(t)
 		if cwd, _ := readTaskCopyAgentSession(t, a, method); cwd != p.copyA.Dir {
 			t.Errorf("%s working directory = %q, want %s", method, cwd, p.copyA.Dir)
+		}
+		if method == "session/new" {
+			if answer, ok := a.prompt(t, order.Generation, conversation, "Remember the assigned working copy").(launcherwire.TurnStarted); !ok {
+				t.Fatalf("the adapter could not start a turn to save the conversation: %#v", answer)
+			}
+			a.turnEnd(t)
 		}
 		a.conn.stop(order.Generation)
 		a.conn.awaitExit(order.Generation)
