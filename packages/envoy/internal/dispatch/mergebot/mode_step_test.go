@@ -42,11 +42,8 @@ func (s *modeStepStore) LastGroup(context.Context, string) (mergebot.Group, bool
 	}
 	return s.groups[len(s.groups)-1], true, nil
 }
-func (*modeStepStore) IsLegionPR(context.Context, string, string, int, string) (bool, error) {
-	return true, nil
-}
-func (*modeStepStore) TaskDesignReady(context.Context, string) (bool, bool, error) {
-	return false, false, nil
+func (*modeStepStore) TaskDesignReady(context.Context, string, string, int, string) (bool, bool, bool, error) {
+	return false, true, false, nil
 }
 func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, error) {
 	return new(true), true, true, nil

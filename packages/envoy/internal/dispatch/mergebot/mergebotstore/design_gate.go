@@ -9,12 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func (s *Store) IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error) {
-	return workflowstore.IsLegionPR(ctx, s.pool, issue, repo, number, headBranch)
-}
-
-func (s *Store) TaskDesignReady(ctx context.Context, issue string) (taskForm, ready bool, err error) {
-	return workflowstore.TaskDesignReady(ctx, s.pool, issue)
+func (s *Store) TaskDesignReady(ctx context.Context, issue, repo string, number int, headBranch string) (taskForm, legion, ready bool, err error) {
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var readErr error
+		taskForm, legion, ready, readErr = workflowstore.TaskDesignReady(ctx, tx, issue, repo, number, headBranch)
+		return readErr
+	})
+	return
 }
 
 func (s *Store) DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error) {

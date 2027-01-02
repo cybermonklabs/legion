@@ -236,16 +236,12 @@ func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number in
 	if issue == "" {
 		return false, nil
 	}
-	legion, err := b.Stagings.IsLegionPR(ctx, issue, repo, number, headBranch)
+	taskForm, legion, ready, err := b.Stagings.TaskDesignReady(ctx, issue, repo, number, headBranch)
 	if err != nil {
-		return false, fmt.Errorf("classify %s#%d for its design gate: %w", repo, number, err)
+		return false, fmt.Errorf("read the design readiness of %s for %s#%d: %w", issue, repo, number, err)
 	}
 	if !legion {
 		return true, nil
-	}
-	taskForm, ready, err := b.Stagings.TaskDesignReady(ctx, issue)
-	if err != nil {
-		return false, fmt.Errorf("read the design readiness of %s: %w", issue, err)
 	}
 	if taskForm {
 		return ready, nil

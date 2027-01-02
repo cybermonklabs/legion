@@ -679,7 +679,9 @@ type taskReadinessReview struct {
 
 type taskReadinessCase struct {
 	name         string
+	pull         int
 	positional   bool
+	mergeOnly    bool
 	steps        []string
 	versions     int
 	verification bool
@@ -706,6 +708,9 @@ func TestMergeBotReadyAnswersATaskIssuesDesignReadinessFromDispatch(t *testing.T
 			reviews: []taskReadinessReview{{version: 1, state: "approved"}}, attempts: work},
 		{name: "first approval given and work started", steps: spec, versions: 1,
 			reviews: []taskReadinessReview{approvedByAPerson}, standing: new(true), attempts: work, ready: true},
+		{name: "a positional receipt does not start native work before approval", mergeOnly: true, pull: 2, steps: spec, versions: 1},
+		{name: "a positional receipt does not start native work after approval", mergeOnly: true, pull: 2, steps: spec, versions: 1,
+			reviews: []taskReadinessReview{approvedByAPerson}},
 		{name: "a newer draft after the first approval", steps: spec, versions: 2,
 			reviews: []taskReadinessReview{approvedByAPerson}, attempts: work, ready: true},
 		{name: "a newer version waiting for its approval", steps: spec, versions: 2, request: 2,
@@ -758,7 +763,38 @@ func assertTaskReadiness(t *testing.T, mode string, tc taskReadinessCase, public
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
 	linkGateToPullRequest(t, r, publication, number, 0)
 	pulls := r.readiness.Snapshot.PullRequests
-	pulls[slices.IndexFunc(pulls, func(pr mergewindow.PullRequest) bool { return pr.Number == number })].StoredHeadRef = "legion/" + issue
+	pr := &pulls[slices.IndexFunc(pulls, func(pr mergewindow.PullRequest) bool { return pr.Number == number })]
+	pr.StoredHeadRef = "legion/" + issue
+	if tc.mergeOnly {
+		const branch = "deps/existing"
+		head := strings.Repeat("a", 40)
+		pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
+		pr.HeadRef, pr.StoredHeadRef = branch, branch
+		setStagingGitHubInputs(pr, r.readiness.Snapshot.BaseSHA)
+		for i := range r.readiness.Evaluation.Admissions {
+			if r.readiness.Evaluation.Admissions[i].Number == number {
+				r.readiness.Evaluation.Admissions[i].Head = head
+			}
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), r.p, nil, delivery.PullRequestHead{
+			Repo: stagingRepo, Number: number, HeadRef: branch, HeadSHA: pr.Head, BaseRef: pr.BaseRef, State: "open",
+			IssueKey: new(issue), AttributionSource: "title", AttributionComplete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := pgx.BeginFunc(t.Context(), r.p, func(tx pgx.Tx) error {
+			_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+				ID: uuid.NewString(), Issue: issue, Task: new("review"), Place: new(1), Generation: new(int64(1)),
+				Kind: new(workflowstore.StepKindStep), Role: new(workflowstore.RoleAcceptance), StartedAt: new(botPassAt),
+				EndedAt: new(botPassAt), Result: new(workflowstore.ResultPassed), EndCommit: new(pr.Head),
+				PullRequest: &workflowstore.StepPullRequest{Repo: stagingRepo, Number: number},
+			}, model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}, botPassAt)
+			return err
+		}); err != nil {
+			t.Fatalf("record the daemon's acceptance of the existing pull at %s: %v", pr.Head, err)
+		}
+		r.b.Results = apidelivery.NewGateReader(core.Deps{Store: &store.Store{Pool: r.p}, Attributor: delivery.NewAttributor()}, nil).ResultsAt
+	}
 	seedTaskReadiness(t, r, issue, tc)
 
 	recheckGroup(t, r)
@@ -781,6 +817,9 @@ func seedTaskReadiness(t *testing.T, r *stagingRig, issue string, tc taskReadine
 	gated := append([]string{}, tc.steps...)
 	daemon := model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}
 	plans := [][]workflowstore.PlanTask{{{ID: "build", Role: "implementer"}}}
+	if tc.mergeOnly {
+		plans[0] = []workflowstore.PlanTask{{ID: "review", Role: "reviewer", Repository: stagingRepo, PullRequest: tc.pull}}
+	}
 	if tc.positional {
 		plans = append(plans, []workflowstore.PlanTask{{ID: "build", Steps: []string{"implementer"}}})
 	}

@@ -17,12 +17,8 @@ type designGateReads struct {
 	err  error
 }
 
-func (designGateReads) IsLegionPR(context.Context, string, string, int, string) (bool, error) {
-	return true, nil
-}
-
-func (designGateReads) TaskDesignReady(context.Context, string) (bool, bool, error) {
-	return false, false, nil
+func (designGateReads) TaskDesignReady(context.Context, string, string, int, string) (bool, bool, bool, error) {
+	return false, true, false, nil
 }
 
 func (s designGateReads) DesignGate(context.Context, string) (*bool, bool, bool, error) {
