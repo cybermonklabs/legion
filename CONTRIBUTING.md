@@ -256,9 +256,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
   A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Such a check does not cover the latest release, so do not deploy the worker image of such a run as a daemon.
-  Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  Among new migrations, it refuses renames of tables and views, drops of tables, views and columns that the previous build uses or that name `CASCADE`, column renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  A plain drop of a table, view or column that the previous build does not use passes: PostgreSQL refuses a plain drop of a relation while a view or a foreign key depends on it.
   It reports the migration and affected object, earlier query, or unsupported statement.
-  The static check reads SQL string literals and Go constant expressions it can resolve within each package.
+  The static check reads the SQL string literals and Go constant expressions that it can resolve within each package of the previous build's Go files other than tests, so a name in a comment or in a test file is not a use.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
   It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.

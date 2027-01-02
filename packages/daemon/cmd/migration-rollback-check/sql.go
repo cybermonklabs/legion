@@ -808,8 +808,16 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 				default:
 					return changes, false
 				}
+				// A plain drop refuses only where the previous release reads or writes the relation, as a
+				// plain DROP COLUMN does: PostgreSQL refuses the drop while a view or a foreign key depends on
+				// the relation. CASCADE also drops those, which the previous release can use under their own
+				// names, so a drop with CASCADE refuses.
 				c := column{relation: table}
-				changes = append(changes, columnChange{column: c, risk: "drops " + c.String()})
+				change := columnChange{column: c}
+				if drop.GetBehavior() == pgquery.DropBehavior_DROP_CASCADE {
+					change.risk = "drops " + c.String() + " and dependent objects"
+				}
+				changes = append(changes, change)
 			}
 			return changes, len(changes) > 0
 		}
