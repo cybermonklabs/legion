@@ -69,6 +69,9 @@ type taskStart struct {
 	reuseRoleType   string
 	// session is the session that the launch holds, in the daemon's record or in Dispatch's.
 	session string
+	// otherReservation says that Dispatch bound the number of the launch to another reservation than the daemon's,
+	// so it will refuse to confirm this one.
+	otherReservation bool
 	// seen is the process of the live session that a confirmation names, read before Dispatch confirms it. An
 	// end that clears the claim's locator while Dispatch answers leaves the launch this process to end it by.
 	seen          *runtime.Locator
@@ -222,8 +225,10 @@ func (s *taskStart) readDispatchLaunch() {
 		if prior.Number != s.launch.Launch || prior.Retired {
 			continue
 		}
+		reportRoute := prior.Placement != nil && prior.ReportWriteRoute == report.DurableWriteRoute
 		s.facts.Dispatch = taskgraph.DispatchLaunch{Session: prior.Session, Open: dispatchOpenTaskBinding(prior, s.launch),
-			ReportRoute: prior.Placement != nil && prior.ReportWriteRoute == report.DurableWriteRoute}
+			ReportRoute: reportRoute, KeyBound: reportRoute && prior.WorkerKeyBound}
+		s.otherReservation = prior.BindingID != "" && prior.BindingID != s.launch.BindingID
 		s.session = cmp.Or(prior.Session, s.session)
 		return
 	}
@@ -234,15 +239,19 @@ func (s *taskStart) readWorker() {
 	c, launch, f := s.c, s.launch, &s.facts
 	f.Worker = taskgraph.StartWorker{State: startWorkerState(c.State), Process: startProcess(c), Session: c.Session,
 		OwnsLaunch:   taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun),
-		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound() && !s.w.taskEnds.waitsForOthers(c.Issue)}
+		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound() && !s.w.taskEnds.waitsForOthers(c.Issue),
+		Generation: c.Generation, KeyRegistered: s.m.TaskWorkerKey(c) != ""}
 	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,
 		Session: launch.Session, Generation: launch.ProcessGeneration, Process: launch.ProcessLocator != nil,
 		Prepared:      launch.PreparedPod != nil,
 		NoticeDiffers: launch.RecoveryNotice != "" && c.Pending != nil && launch.RecoveryNotice != c.Pending.ID}
 	serving := s.serving()
 	f.RunsByCommand = s.w.agentRunOrdered(c.Token, c.Generation)
+	registers := s.w.outbox.supervisor.deps.Registrar != nil
+	f.RunsWithKey = registers && f.RunsByCommand && c.Locator != nil && c.Locator.Sandbox != nil
 	serving.Locator = nil
 	f.StartsByCommand = supervise.TaskByCommand(serving, s.way.program != "", false)
+	f.StartsWithKey = registers && f.StartsByCommand && s.podRuntime
 	f.StartsForMessage = configuredByCommand(s.w.agentProgramOf, c)
 	f.NeedsNewProcess = s.needsNewProcess()
 	switch p := c.Pending; {
@@ -473,6 +482,11 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		soon()
 	case taskgraph.MissingCheckout:
 		w.deferTaskLaunch(launch, s.snapshot.Revision, "its working copy lacks the commit that it starts at", s.failed)
+	case taskgraph.MissingKey:
+		// Its registration asks for this task again. The later look is for a registration that went unheard.
+		later()
+		w.log.Info("a task waits until the broker confirms the key of its agent", "issue", launch.Issue, "task", launch.Task,
+			"attempt", launch.Attempt, "launch", launch.Launch, "worker", s.c.Token, "generation", s.c.Generation)
 	case taskgraph.MissingMessageEnd:
 		if step.Reason != "" {
 			s.m.TaskMessageBlocked(step.Reason)
@@ -548,8 +562,17 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 	switch step.Way {
 	case taskgraph.AttachProcess:
 		s.binding.Session, s.seen = s.c.Session, s.c.Locator
+		if step.Keyed {
+			key := s.m.TaskWorkerKey(s.c)
+			if key == "" {
+				return true, nil
+			}
+			s.binding.WorkerKey = &key
+		}
 	case taskgraph.ResumeSession:
-		s.binding.Session = s.session
+		if !step.SessionUntold {
+			s.binding.Session = s.session
+		}
 	}
 	if free := s.facts.Worker.Process == taskgraph.ProcessRuns && s.facts.Worker.State == taskgraph.WorkerFree; step.Way == taskgraph.AttachProcess ||
 		step.Way == taskgraph.AwaitSession && free && s.facts.Place == taskgraph.PlaceMatches {
@@ -565,6 +588,11 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 	if earlier.Receipt != nil {
 		s.w.readTaskIssueAgain(s.snapshot.Issue)
 		return true, nil
+	}
+	if err == nil && step.Keyed && !s.otherReservation {
+		if holds, err := s.holdKeyedProcess(ctx); !holds || err != nil {
+			return true, err
+		}
 	}
 	if err == nil {
 		s.confirmed, err = confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, s.binding)
@@ -584,6 +612,18 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 	pull := s.reviewPull()
 	s.facts.Confirmed, s.facts.PullClosed = true, pull != nil && pull.State == "closed"
 	return false, nil
+}
+
+// holdKeyedProcess records the process of the key in the launch before Dispatch hears of the key. An answer
+// that gets lost then leaves the launch a process to end it by. It answers false when the key is no longer that
+// process's.
+func (s *taskStart) holdKeyedProcess(ctx context.Context) (bool, error) {
+	if s.launch.ProcessLocator == nil {
+		if err := s.w.bootStore.BindTaskProcessBeforeBrief(ctx, s.launch, *s.c.Locator); err != nil {
+			return false, err
+		}
+	}
+	return s.m.TaskWorkerKey(s.c) == *s.binding.WorkerKey, nil
 }
 
 func (s *taskStart) checkConfirmed(ctx context.Context) error {
@@ -707,8 +747,10 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 			}
 		}
 	}
-	if err := w.bootStore.BindTaskProcessSeen(ctx, s.launch, c.Generation, s.seen); err != nil {
-		return err
+	if !step.Keyed {
+		if err := w.bootStore.BindTaskProcessSeen(ctx, s.launch, c.Generation, s.seen); err != nil {
+			return err
+		}
 	}
 	// The recorded session opens the send of the kept message, so its text is written first.
 	adopted, err := s.adopt(ctx, step, delivery)

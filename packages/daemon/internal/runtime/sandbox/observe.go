@@ -307,8 +307,10 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if endAskedFor(v.sandbox, loc) {
 		return withEndedPod(observe(runtime.Gone, "the daemon asked for the end of pod %s (uid %s)", name, pod.UID), v.sandbox, loc)
 	}
-	if frozen(pod) {
-		r.endIf(ctx, frozen, loc)
+	if from, stopped := frozenFrom(pod); stopped && r.now().Before(from) {
+		r.lookAgainAfter(from.Sub(r.now()), loc.Claim)
+	} else if stopped {
+		r.endIf(ctx, r.frozen, loc)
 		return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
 	}
 	if blocked := r.keptPodBlocked(pod); blocked != "" {
