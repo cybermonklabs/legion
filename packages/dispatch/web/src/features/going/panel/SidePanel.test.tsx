@@ -1264,6 +1264,7 @@ test("growth while the view shows the end of the conversation draws no New reply
     await act(async () => {
       view.dispatchEvent(new Event("scroll"));
     });
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest: it has waited since May." });
     await act(async () => {
       resizes.grow();
     });
@@ -1297,6 +1298,7 @@ test("a person who scrolls back to the end of the conversation loses New reply, 
     await followUp(shell, "which waits longest");
     const view = within(panel()).getByTestId("plan-run");
     await scrollTo(view, 200);
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest." });
     await act(async () => {
       resizes.grow();
     });
@@ -1311,6 +1313,7 @@ test("a person who scrolls back to the end of the conversation loses New reply, 
     expect(view.scrollTop).toBe(2600);
     expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
     await scrollTo(view, 200);
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest: it has waited since May." });
     await act(async () => {
       resizes.grow();
     });
@@ -1338,6 +1341,7 @@ test("while the panel follows a reply, the browser's scroll anchoring cannot mov
     await act(async () => {
       view.dispatchEvent(new Event("scroll"));
     });
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest." });
     await act(async () => {
       resizes.grow();
     });
@@ -1368,6 +1372,7 @@ test("a person who scrolls back to the end after the view changed size while the
     await followUp(shell, "which waits longest");
     const view = within(panel()).getByTestId("plan-run");
     await scrollTo(view, 200);
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest." });
     await act(async () => {
       resizes.grow();
     });
@@ -1397,12 +1402,12 @@ test("New reply over a waiting plan stands above the plan's foot, so it covers n
     await askAtTheSide();
     await answered(shell, "run-1", "Two are open.");
     await followUp(shell, "set DEMO-15 to P1");
-    await planned(shell, "run-2", changePlan([planRow(0), planRow(1)], { run: "run-2" }));
     const view = within(panel()).getByTestId("plan-run");
     view.scrollTop = 200;
     await act(async () => {
       view.dispatchEvent(new Event("scroll"));
     });
+    await planned(shell, "run-2", changePlan([planRow(0), planRow(1)], { run: "run-2" }));
     await act(async () => {
       resizes.grow();
     });
@@ -1505,6 +1510,7 @@ test("new output while the person reads higher up shows New reply, which brings 
     await act(async () => {
       view.dispatchEvent(new Event("scroll"));
     });
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest." });
     await act(async () => {
       resizes.grow();
     });
@@ -1512,6 +1518,83 @@ test("new output while the person reads higher up shows New reply, which brings 
     await shell.user.click(screen.getByRole("button", { name: "New reply" }));
     expect(view.scrollTop).toBe(800);
     expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("growth while the person reads higher up in a conversation whose runs have all ended draws no New reply", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const restore = resizableView({ above: 800, high: 600, reach: 2000, wide: 400 });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    await answered(shell, "run-2", "DEMO-10 waits longest.");
+    const view = within(panel()).getByTestId("plan-run");
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(200);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("growth without new output while the person reads higher up and a run still works draws no New reply", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const restore = resizableView({ above: 800, high: 600, reach: 2000, wide: 400 });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(200);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("the last words and the run's end in one update while the person reads higher up show New reply", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const restore = resizableView({ above: 800, high: 600, reach: 2000, wide: 400 });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await answered(shell, "run-2", "DEMO-10 waits longest.");
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(200);
+    expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
   } finally {
     restore();
     resizes.restore();
