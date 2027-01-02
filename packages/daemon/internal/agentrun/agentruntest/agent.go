@@ -735,7 +735,7 @@ func (l *live) replay(row row) {
 	case row.Attachment.Type == "queued_command":
 		blocks := []acp.ContentBlock{acp.TextBlock(row.text())}
 		if l.agent.Joins {
-			blocks = row.joined()
+			blocks = []acp.ContentBlock{acp.TextBlock(row.text())}
 		}
 		l.sendAgain(row.Attachment.ID, row.At, blocks...)
 	case row.Type == "user":

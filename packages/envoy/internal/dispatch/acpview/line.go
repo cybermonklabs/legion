@@ -56,7 +56,7 @@ type update struct {
 type sending struct{ message, delivery, writer string }
 
 func (u update) sending() sending {
-	return sending{u.MessageID, u.Meta.DeliveryID, u.Meta.ActingFor}
+	return sending{u.MessageID, u.Meta.DeliveryID, ""}
 }
 
 type updateMeta struct {
