@@ -44,6 +44,7 @@ import {
   type ModHolder,
   type ModPost,
 } from "./mod-holder"
+import { hostRecordsProof } from "./host-records-proof"
 import { readSessionHandoff } from "./session-identity"
 import { shorterInterval } from "./shorter-interval"
 
@@ -580,7 +581,9 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       const post = { isPoll: route === MOD_ROUTE_REQUESTS, namesSession: namesSession === true }
       const status = refuses(mod, post, path)
       if (status !== undefined) {
-        answerJson(response, status, { error: "this link does not serve this mod" })
+        answerJson(response, status, {
+          error: `this session's link belongs to ${seat.holder.name === undefined ? "nobody" : `mod ${seat.holder.name}`}`,
+        })
         return
       }
     }
@@ -634,6 +637,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       answerJson(response, 200, { ok: true } satisfies ModAckBody)
       return
     }
+    if (path === present?.path && places.size > 1) await hostRecordsProof("mod-moves", { recordIds: [path] })
     heard()
     seat.answersPolls()
     const again = (): readonly ModRequest[] =>
