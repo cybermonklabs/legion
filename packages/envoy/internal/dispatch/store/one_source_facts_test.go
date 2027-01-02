@@ -276,52 +276,52 @@ func TestOneSourceFactsRefusedWhereOneSideChangesAlone(t *testing.T) {
 	}
 }
 
-func TestANewQueuedRunReadsTheGraphOnce(t *testing.T) {
+func TestANewRowReadsTheGraphOnce(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedCommandBar(t, database)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		reads := func() map[string]int64 {
-			t.Helper()
-			rows, err := tx.Query(t.Context(), `select relname::text, coalesce(seq_scan, 0) + coalesce(idx_scan, 0) from pg_stat_xact_user_tables
-				where schemaname = 'public' and relname in ('graph_nodes', 'graph_tuples', 'going_runs', 'going_requests')`)
+	for _, test := range []struct {
+		name, graph, row string
+		facts, runs      int64
+	}{
+		{"a queued run", runNodeSQL(factsNewRun, factsNewRun), filledRunRowSQL, 1, 1},
+		{"a short answer", requestNodeSQL(factsNewRequest), `insert into going_requests (id, words, ends_at) values ('` + factsNewRequest + `', 'w', now())`, 0, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
-			counts := map[string]int64{}
-			var table string
-			var count int64
-			if _, err := pgx.ForEachRow(rows, []any{&table, &count}, func() error { counts[table] = count; return nil }); err != nil {
-				t.Fatal(err)
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			write := func(sql string) map[string]int64 {
+				t.Helper()
+				if _, err := tx.Exec(t.Context(), sql); err != nil {
+					t.Fatal(err)
+				}
+				rows, err := tx.Query(t.Context(), `select relname::text, coalesce(seq_scan, 0) + coalesce(idx_scan, 0) from pg_stat_xact_user_tables
+					where schemaname = 'public' and relname in ('graph_nodes', 'graph_tuples', 'going_runs', 'going_requests')`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				counts := map[string]int64{}
+				var table string
+				var count int64
+				if _, err := pgx.ForEachRow(rows, []any{&table, &count}, func() error { counts[table] = count; return nil }); err != nil {
+					t.Fatal(err)
+				}
+				return counts
 			}
-			return counts
-		}
-		if _, err := tx.Exec(t.Context(), runNodeSQL(factsNewRun, factsNewRun)); err != nil {
-			return err
-		}
-		before := reads()
-		if _, err := tx.Exec(t.Context(), filledRunRowSQL); err != nil {
-			return err
-		}
-		filled := reads()
-		if nodes, facts := filled["graph_nodes"]-before["graph_nodes"], filled["graph_tuples"]-before["graph_tuples"]; nodes != 1 || facts != 0 {
-			t.Errorf("the fill reads %d nodes and %d facts, want the node alone", nodes, facts)
-		}
-		if _, err := tx.Exec(t.Context(), `set constraints all immediate`); err != nil {
-			return err
-		}
-		for table, count := range reads() {
-			want := int64(1)
-			if table == "going_requests" {
-				want = 0
+			before, filled := write(test.graph), write(test.row)
+			if nodes, facts := filled["graph_nodes"]-before["graph_nodes"], filled["graph_tuples"]-before["graph_tuples"]; nodes != 1 || facts != 0 {
+				t.Errorf("the fill reads %d nodes and %d facts, want the node alone", nodes, facts)
 			}
-			if got := count - filled[table]; got != want {
-				t.Errorf("the guards read %s %d times, want %d", table, got, want)
+			after := write(`set constraints all immediate`)
+			for table, want := range map[string]int64{"graph_nodes": 1, "graph_tuples": test.facts, "going_runs": test.runs, "going_requests": 0} {
+				if got := after[table] - filled[table]; got != want {
+					t.Errorf("the guards read %s %d times, want %d", table, got, want)
+				}
 			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+		})
 	}
 }
 
