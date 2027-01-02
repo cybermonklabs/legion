@@ -20,19 +20,11 @@ import { WINDOW_OVERSCAN } from "../../components/list/overscan";
 import type { RowWindow as ListRowWindow } from "../../components/list-pane/list-types";
 import { READER_ACTS } from "../../components/reader-acts";
 import { whereTheReaderIs } from "../../lib/readers-place";
+import { whichWayTheKeyScrolls } from "../../lib/readers-scroll";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 
 const DISMISSED_ROW_GAP = 12;
-const SCROLLING_KEYS: Record<string, true> = {
-  " ": true,
-  ArrowDown: true,
-  ArrowUp: true,
-  End: true,
-  Home: true,
-  PageDown: true,
-  PageUp: true,
-};
 
 export const DISMISSED_SHORT_ROW_PX = 58;
 export const DISMISSED_CARD_ROW_PX = 120;
@@ -107,6 +99,12 @@ function DismissedBoxWindow(
   return <DismissedRows {...props} onMargin={setMargin} virtualizer={virtualizer} />;
 }
 
+function roomForTheKey(box: HTMLElement, key: KeyboardEvent): boolean {
+  const way = whichWayTheKeyScrolls(key);
+  if (way === "up") return box.scrollTop >= 1;
+  return way === "down" && box.scrollHeight - box.clientHeight - box.scrollTop >= 1;
+}
+
 function DismissedRows({
   box,
   children,
@@ -129,7 +127,7 @@ function DismissedRows({
   } | null>(null);
   const askedCursor = useRef<string | undefined>(undefined);
   const focusedIn = useRef<RowFocus | null>(null);
-  const keyedScroll = useRef(false);
+  const keyedScroll = useRef<KeyboardEvent | null>(null);
   const drawnRow = (id: string) =>
     list.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`) ?? null;
   const ownsFocus = ({ id, origin, originId }: PendingFocus): boolean =>
@@ -224,11 +222,15 @@ function DismissedRows({
   useLayoutEffect(() => {
     const ended = new AbortController();
     const note = (event: Event) => {
+      const scroller = box?.current ?? null;
       keyedScroll.current =
         event instanceof KeyboardEvent &&
-        SCROLLING_KEYS[event.key] === true &&
+        scroller !== null &&
         event.target instanceof Node &&
-        list.current?.contains(event.target) === true;
+        list.current?.contains(event.target) === true &&
+        roomForTheKey(scroller, event)
+          ? event
+          : null;
     };
     for (const type of READER_ACTS) {
       document.addEventListener(type, note, { capture: true, passive: true, signal: ended.signal });
@@ -236,7 +238,7 @@ function DismissedRows({
     document.addEventListener(
       "scrollend",
       (event) => {
-        if (event.target === box?.current) keyedScroll.current = false;
+        if (event.target === box?.current) keyedScroll.current = null;
       },
       { capture: true, passive: true, signal: ended.signal }
     );
@@ -291,9 +293,11 @@ function DismissedRows({
     focusedIn.current = null;
     if (!focusLost() || drawnRow(noted.id) !== null || !rows.some((row) => rowId(row) === noted.id))
       return;
+    const key = keyedScroll.current;
+    const keyScrolls = key !== null && key.eventPhase === Event.NONE && !key.defaultPrevented;
     const stop =
       list.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ??
-      (keyedScroll.current ? (box?.current ?? null) : null);
+      (keyScrolls ? (box?.current ?? null) : null);
     if (stop !== null) focusOwnStop(stop);
     if (stop === null || document.activeElement === stop) {
       focusedIn.current = { fallback: stop, id: noted.id };

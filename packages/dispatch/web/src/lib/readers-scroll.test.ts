@@ -15,7 +15,13 @@ import {
   THE_READERS_CASES,
 } from "../__tests__/readers-place-harness";
 import { keepTheReadersPlace, moveTheBox } from "./readers-place";
-import { followThePress, movesTheReader, type WhatItDoes, whatItDoes } from "./readers-scroll";
+import {
+  followThePress,
+  movesTheReader,
+  type WhatItDoes,
+  whatItDoes,
+  whichWayTheKeyScrolls,
+} from "./readers-scroll";
 
 holdThePagePortForEachRow();
 afterEach(restoreTheBrowser);
@@ -410,6 +416,31 @@ test("a key typed into a field moves the reader only where it leaves the field o
         e: false,
       },
     });
+  }
+});
+
+test("a key the browser scrolls with, pressed alone or as Shift+Space, scrolls one way, and the same key held with another modifier scrolls no way", () => {
+  const ways = (keys: readonly string[], held?: KeyboardEventInit) =>
+    Object.fromEntries(keys.map((key) => [key, whichWayTheKeyScrolls(keydown(key, held))]));
+  expect(ways([" ", "ArrowDown", "End", "PageDown"])).toEqual({
+    " ": "down",
+    ArrowDown: "down",
+    End: "down",
+    PageDown: "down",
+  });
+  expect(ways(["ArrowUp", "Home", "PageUp"])).toEqual({
+    ArrowUp: "up",
+    Home: "up",
+    PageUp: "up",
+  });
+  expect(ways([" "], { shiftKey: true })).toEqual({ " ": "up" });
+  expect(ways(["ArrowLeft", "ArrowRight"])).toEqual({ ArrowLeft: "across", ArrowRight: "across" });
+  expect(ways(["Enter", "Tab", "e"])).toEqual({ Enter: undefined, Tab: undefined, e: undefined });
+  const vertical = ["ArrowDown", "ArrowUp", "End", "Home", "PageDown", "PageUp"];
+  const none = Object.fromEntries(vertical.map((key) => [key, undefined]));
+  expect(ways(vertical, { shiftKey: true })).toStrictEqual(none);
+  for (const held of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }]) {
+    expect(ways([" ", ...vertical], held)).toStrictEqual({ " ": undefined, ...none });
   }
 });
 
