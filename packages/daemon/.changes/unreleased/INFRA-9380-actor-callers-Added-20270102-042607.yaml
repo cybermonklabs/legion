@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  Under `runtime: actors` with the top-level `caller_records` block, the daemon's caller record
+  lists each live actor of the project by its actor UID, with its issue and its issue's class, and
+  the controller's actor as `high` with no issue. An actor is listed from the bind of its UID until
+  the daemon intends its delete. The daemon refuses an actors configuration whose
+  `caller_records.issuer` is none of `runtime.actors.actor_token_issuers[].url`, since no actor
+  token could match an entry of another issuer.
+time: 2027-01-02T04:26:07Z
+custom:
+    Issue: INFRA-9380

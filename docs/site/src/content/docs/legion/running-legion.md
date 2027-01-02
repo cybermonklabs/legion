@@ -718,7 +718,12 @@ Dispatch read them, delete the files, then install every App from
   `model-gateway-callers`, in the cluster where the model gateway reads it.
   It has no create, no delete, no list and no watch.
   The deployment makes the object (agent-infra cluster-grants), with `callers: []` and no `writtenAt`.
-  Without the object or the grant, the daemon still boots and runs its pods.
+  Under `runtime: kubernetes` the record lists the project's running pods, and `caller_records.issuer`
+  is the issuer of the pods' ServiceAccount tokens.
+  Under `runtime: actors` it lists the project's live actors, and `caller_records.issuer` must be one
+  of `runtime.actors.actor_token_issuers[].url`, the issuer of the actors' tokens; the daemon refuses
+  to boot with another issuer.
+  Without the object or the grant, the daemon still boots and runs its pods or actors.
   It writes nothing, logs one warning, and tries again each minute.
 
 ## The worker image

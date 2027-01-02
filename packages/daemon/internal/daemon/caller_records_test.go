@@ -382,8 +382,8 @@ func TestEachRunningPodIsListedWithItsIssuesClassAndTheControllerIsHighWithNoIss
 // the real store lists each actor whose owner record holds its UID, named by the actor issuer of
 // caller_records and that UID: a P0 issue's actor high, a P2 issue's normal, the actor of a P2 child
 // of a P0 parent high, and the controller's actor high with no issue. A record reserved with no UID
-// and a record whose delete is meant list nothing. An issue's move to P0 reaches the same actor's
-// entry through the issue's gateway-class row.
+// and a record whose delete the daemon intends list nothing. An issue's move to P0 reaches the same
+// actor's entry through the issue's gateway-class row.
 func TestUnderTheActorRuntimeEachBoundActorIsListedWithItsIssuesClassAndTheActorIssuer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

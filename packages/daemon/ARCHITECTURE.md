@@ -1126,6 +1126,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It reaches no API, tool or state projection.
 
 - The caller record (`internal/callerrecord`) is an object that the deployment makes and the model gateway reads: the daemon only updates it, never creates or deletes it, and reads it before it lists the callers, so an update at that read's version never holds an older list than another writer's.
+  Under runtime actors the callers are the owner records that hold an actor's UID and whose delete is not yet intended, read from the store and not from Agent Substrate: the record lists an actor from the bind of its UID until the daemon intends its delete, and each owner write that changes that set wakes a pass.
 
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.

@@ -326,8 +326,8 @@ var topLevelKeys = func() []keyDescriptor {
 			},
 		},
 		{
-			Name: callerRecordsKey, Default: "the daemon reads and writes no caller record, so a pod's model call takes its class from the gateway's other sources; the gateway stops counting a record 3 minutes after its `writtenAt`, so removing the block needs no other step", RequiredBy: "no",
-			Description: "Where the daemon writes its project's caller record, which the model gateway reads for a call's class: the ConfigMap `<project>-callers` in the namespace `model-gateway-callers`, which the deployment makes. The daemon's identity needs get and update on `configmaps` with `resourceNames` `<project>-callers` in that namespace, and no other verb.",
+			Name: callerRecordsKey, Default: "the daemon reads and writes no caller record, so the model call of a pod or an actor takes its class from the gateway's other sources; the gateway stops counting a record 3 minutes after its `writtenAt`, so removing the block needs no other step", RequiredBy: "no",
+			Description: "Where the daemon writes its project's caller record, which the model gateway reads for a call's class: the ConfigMap `<project>-callers` in the namespace `model-gateway-callers`, which the deployment makes. Under runtime `kubernetes` the record lists the project's running pods, each by its `metadata.uid`; under runtime `actors` it lists the project's live actors, each by its actor UID; the daemon refuses the block under runtime `tmux`. The daemon's identity needs get and update on `configmaps` with `resourceNames` `<project>-callers` in that namespace, and no other verb.",
 			Read:        reads(readCallerRecords, func(f *fileConfig, v *CallerRecordsConfig) { f.CallerRecords = v }),
 		},
 		{
@@ -1046,7 +1046,7 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: callerRecordsKey, Members: []member{
 		{Name: "issuer", Default: "none: a block that names no issuer is refused", RequiredBy: "yes",
-			Description: "The exact `iss` of the projected ServiceAccount tokens of the project's pods, an https URL that the deployment sets, such as `https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>` for a GKE cluster; the daemon does not derive it. An entry whose issuer differs from the token's `iss` counts for nothing."},
+			Description: "The exact `iss` of the callers' own tokens, an https URL that the deployment sets; the daemon does not derive it. Under runtime `kubernetes` it is the `iss` of the projected ServiceAccount tokens of the project's pods, such as `https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>` for a GKE cluster. Under runtime `actors` it is the `iss` of the actors' actor tokens, and the daemon refuses an issuer that is not one of `runtime.actors.actor_token_issuers[].url`. An entry whose issuer differs from the token's `iss` counts for nothing."},
 		{Name: "kubeconfig", Default: "the daemon's own in-cluster credentials, since the daemon runs in the cluster where the gateway reads the record, whatever cluster `runtime.kubernetes.kubeconfig` names for the pods", RequiredBy: "no",
 			Description: "The kubeconfig that reaches the record's cluster, as a path resolved against this file's directory; the daemon refuses an `exec` user, because client-go does not end its credential command when a request ends, and an `auth-provider` user, because client-go does not make an `auth-provider` plugin end its work when a request ends."},
 		{Name: "context", Default: "the kubeconfig's own current context", RequiredBy: "when the kubeconfig sets no current context",
