@@ -120,6 +120,20 @@ func rereadSince(ctx context.Context, asked uint64) bool {
 	return true
 }
 
+// ReadStopsWork reports whether the Dispatch read in ctx shows that issue is open and parked, in triage or without its
+// label, at a revision and in a state that its record does not have. A pass admits by such a read and applies no stop.
+// A close is not such a stop: only the close's own event says whether Dispatch verified it. Nor is the label taken off a
+// child that waits at todo: the issue reconcile admits that child and would record the change without the stop.
+func ReadStopsWork(ctx context.Context, issue record.Issue) bool {
+	read, found := taskAdmissionReadOf(ctx, issue.Key)
+	if !found || read.err != nil || !read.open || !issue.Behind(read.revision) {
+		return false
+	}
+	parked := dispatch.Parked(read.status) || read.status == "triage"
+	unlabeled := intake.DispatchIssue{Key: issue.Key, Status: read.status, Parent: intake.ParentKey(issue.Parent)}
+	return parked && read.status != issue.DispatchStatus || !read.labeled && issue.HandedOver && !unlabeled.AdmissionBound()
+}
+
 func (a *Admission) oweFailedReads(ctx context.Context) {
 	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
 	for key, read := range readings {
