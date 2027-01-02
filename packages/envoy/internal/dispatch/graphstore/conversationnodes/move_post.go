@@ -75,7 +75,7 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 	if err := b.refuseOldRevision(ctx, op, key); err != nil {
 		return err
 	}
-	parent, err := b.postParent(ctx, key, op.Under)
+	parent, err := b.postParent(ctx, key, op.Under, op.After)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func (b *batch) lockPost(ctx context.Context, key nodeKey, address string) error
 	return nil
 }
 
-func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (nodeKey, error) {
+func (b *batch) postParent(ctx context.Context, key nodeKey, under, after string) (nodeKey, error) {
 	if under == "" {
 		return nodeKey{}, refuse(apicode.NodeOperationInput,
 			"a move of %s needs under: dispatch://%s, the issue itself, for the top of the tree, or the address of the node it is to stand under",
@@ -175,7 +175,12 @@ func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (node
 			return nodeKey{}, err
 		}
 		if shown {
-			return parent, nil
+			if parent, err = b.criterionParent(ctx, parent, after); err != nil {
+				return nodeKey{}, err
+			}
+			if shown, err = treeParentShown(ctx, b.tx, b.issue, parent); err != nil || shown {
+				return parent, err
+			}
 		}
 	}
 	return nodeKey{}, refuse(apicode.UnderInput,
