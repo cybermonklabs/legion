@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  While the store of the agents' moves answers only some reads, a message to an agent that its sender may
+  not see is answered like one to an agent that doesn't exist: "try again". Before, the answer could be
+  `no live session`, and the difference told the sender that the agent exists.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-8537-hidden-recipients

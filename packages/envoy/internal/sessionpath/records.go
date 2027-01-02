@@ -174,6 +174,14 @@ func (r *Records) Last(sessionID string, told *Told) Answer {
 	return r.answer(sessionID, told, Read{Found: r.unlisted})
 }
 
+// Recorded reports whether a read has found a record of the session.
+func (r *Records) Recorded(sessionID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held := r.sessions[sessionID]
+	return held != nil && held.record
+}
+
 // Returned is the stay that the session has come back to, as the last read of its record found it.
 func (r *Records) Returned(sessionID string) Return {
 	r.mu.Lock()

@@ -122,9 +122,14 @@ func TestAnAnswerThatStandsFromAnEarlierReadSaysThatNothingWasReadNow(t *testing
 	h := newHub(t)
 	h.makeBucket("one")
 	h.putRecord(session)
+	require.False(t, h.Recorded(session), "before the first read")
 	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld, Moved: true}, h.Ask(h.ctx, session, nil))
 	h.fails(down)
 	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld, Lack: sessionpath.LacksRead, Unanswered: true}, h.Ask(h.ctx, session, nil))
+	require.True(t, h.Recorded(session), "after a read that found a record, and one without an answer")
+	h.fails(nil)
+	h.Ask(h.ctx, "ses_none", nil)
+	require.False(t, h.Recorded("ses_none"), "after a read that found none")
 }
 
 func TestAReadThatHangsEndsAfterTwoSeconds(t *testing.T) {

@@ -138,7 +138,7 @@ func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away
 	unread := false
 	if side := n.delivery.lastSide(nobodysSession, nil); side.Side == sessionpath.NotKnown {
 		unread = away.unread
-		if !away.asked {
+		if !away.asked || !unread && n.delivery.paths.Recorded(sessionID) {
 			unread = n.delivery.askSide(ctx, nobodysSession, nil).Unanswered
 		}
 	}
