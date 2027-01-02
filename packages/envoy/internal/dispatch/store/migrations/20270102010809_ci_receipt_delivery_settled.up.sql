@@ -47,7 +47,7 @@ end $$;
 revoke execute on function ci_receipt_debts_settle() from public;
 
 create trigger ci_receipt_debts_settle after delete on ci_receipt_debts
-    for each row when (old.raw_seq <= old.answered_through)
+    for each row
     execute function ci_receipt_debts_settle();
 
 update ci_receipt_debts d set delivery_settled_at = clock_timestamp()
