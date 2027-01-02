@@ -2170,7 +2170,7 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Reject the proposal; on any other row, write a new row under it",
         "Fold the row, or unfold it",
         "Unfold every row you folded",
-        "Next link in the row's words",
+        "Next link in the row",
         "Back to the row from a link or control in it; from the row, out of the tree",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();

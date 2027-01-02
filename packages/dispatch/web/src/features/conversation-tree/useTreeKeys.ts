@@ -279,7 +279,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       effect: "moves the reader",
       id: "tree-next-link",
       keys: "f",
-      label: "Next link in the row's words",
+      label: "Next link in the row",
       palette: false,
       run: () => {
         const row = rowHolding(keys().list);
