@@ -778,6 +778,22 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := windowStoredChecks(t, r)
+	readHistory := func() string {
+		var state string
+		if err := r.pool.QueryRow(ctx, `select jsonb_build_array(records, required_check_started_at, updated_at)::text
+			from pull_request_window_check_first_reads where repo = $1 and number = $2 and head_sha = $3`,
+			repo.full, number, head).Scan(&state); err != nil {
+			t.Fatalf("read the first-read history: %v", err)
+		}
+		return state
+	}
+	historyBefore := readHistory()
+	var updateTriggers int
+	if err := r.pool.QueryRow(ctx, `select count(*) from pg_trigger
+		where tgrelid = 'pull_request_window_check_first_reads'::regclass
+		and (tgtype::int & 16) <> 0 and (tgtype::int & 1) = 0`).Scan(&updateTriggers); err != nil {
+		t.Fatalf("inspect first-read history statement triggers: %v", err)
+	}
 
 	sent := new(storetest.SentStatements)
 	r.pool = storetest.SentStore(t, &store.Store{Pool: r.pool}, sent, storetest.SentStoreWithMaxConns(1)).Pool
@@ -793,7 +809,7 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 	if blind := sent.Blind(); len(blind) != 0 {
 		t.Fatalf("wire observer missed %v", blind)
 	}
-	var inserts, firstReadInserts int
+	var inserts, firstReadInserts, firstReadUpdates, firstReadLocks int
 	var locks, freshness []int
 	for i, exchange := range trips {
 		for _, statement := range exchange.Statements {
@@ -803,6 +819,10 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 				inserts++
 			case strings.HasPrefix(sql, "insert into pull_request_window_check_first_reads"):
 				firstReadInserts++
+			case strings.HasPrefix(sql, "update pull_request_window_check_first_reads"):
+				firstReadUpdates++
+			case strings.Contains(sql, "from pull_request_window_check_first_reads") && strings.Contains(sql, "for update"):
+				firstReadLocks++
 			case strings.Contains(sql, "from pull_request_event_window_checks") && strings.Contains(sql, "for update"):
 				locks = append(locks, i)
 			case strings.HasPrefix(sql, "select") && strings.Contains(sql, "ci_window_evidence_current("):
@@ -818,6 +838,46 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 			inserts, firstReadInserts, locks, freshness)
 	}
 	t.Logf("known settlement locked then read freshness in exchange %d without redundant inserts", locks[0])
+	if historyAfter := readHistory(); historyAfter != historyBefore {
+		t.Fatalf("an unchanged observation changed first-read history from %s to %s", historyBefore, historyAfter)
+	}
+	if firstReadLocks != 1 || updateTriggers != 0 {
+		t.Fatalf("unchanged first-read history locks=%d statement update triggers=%d, want one lock and no statement triggers", firstReadLocks, updateTriggers)
+	}
+	t.Logf("verified unchanged first-read history locks=%d statement_update_triggers=%d", firstReadLocks, updateTriggers)
+	if firstReadUpdates != 0 {
+		t.Errorf("unchanged first-read history sent %d no-op updates", firstReadUpdates)
+	}
+	t.Logf("unchanged first-read history sent %d updates", firstReadUpdates)
+
+	const extraField = "extra_history_field"
+	tag, err := r.pool.Exec(ctx, `update pull_request_window_check_first_reads
+		set records = records || jsonb_build_object($4::text, true)
+		where repo = $1 and number = $2 and head_sha = $3`, repo.full, number, head, extraField)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write the extra history field: updated %d rows, error=%v", tag.RowsAffected(), err)
+	}
+	start = sent.RoundTripCount()
+	if err := r.readChecks(ctx, repo, number, head, &windowPassCost{}); err != nil {
+		t.Fatal(err)
+	}
+	firstReadUpdates = 0
+	for _, exchange := range sent.RoundTripsSince(start) {
+		for _, statement := range exchange.Statements {
+			if strings.HasPrefix(strings.TrimSpace(statement.SQL), "update pull_request_window_check_first_reads") {
+				firstReadUpdates++
+			}
+		}
+	}
+	var hasExtraField bool
+	if err := r.pool.QueryRow(ctx, `select records ? $4 from pull_request_window_check_first_reads
+		where repo = $1 and number = $2 and head_sha = $3`, repo.full, number, head, extraField).Scan(&hasExtraField); err != nil {
+		t.Fatal(err)
+	}
+	if firstReadUpdates != 1 || hasExtraField {
+		t.Fatalf("history with an extra JSON field sent %d updates and kept the field=%t, want one update and removal", firstReadUpdates, hasExtraField)
+	}
+	t.Logf("first-read history with an extra JSON field sent %d update and removed the field", firstReadUpdates)
 }
 
 func TestWindowReconcileChecksFreshnessAfterWaitingForAnExistingSettlement(t *testing.T) {

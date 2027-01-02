@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -468,6 +469,13 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	encoded, err = json.Marshal(merged)
 	if err != nil {
 		return false, err
+	}
+	if start == nil || heldStart != nil && !start.Before(*heldStart) {
+		// Compare the stored JSON because decoding CheckReads can drop unknown fields.
+		var compact bytes.Buffer
+		if json.Compact(&compact, raw) == nil && bytes.Equal(compact.Bytes(), encoded) {
+			return false, nil
+		}
 	}
 	tag, err := tx.Exec(ctx, `update pull_request_window_check_first_reads
 		set records = $4, updated_at = now(), required_check_started_at = least(required_check_started_at, $5::timestamptz)
