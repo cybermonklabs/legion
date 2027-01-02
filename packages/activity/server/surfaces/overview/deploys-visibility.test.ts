@@ -1,8 +1,7 @@
 import { Database } from "bun:sqlite";
-import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { expect, test } from "bun:test";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { selectionFrom } from "../../../shared/contract";
 import { apiRoutes } from "../../../shared/routes";
 import { openModel } from "../../model";
@@ -103,8 +102,7 @@ function model() {
 }
 
 const noGit: Git = () => Promise.reject(new Error("no repository has a mirror here"));
-const mirrors = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "deploys-visibility-"));
-afterAll(() => rmSync(mirrors, { recursive: true, force: true }));
+const mirrors = temporaryDirectory("activity-deploys-visibility", { root: memoryRoot() });
 
 async function refresh(db: Database, world: World, cut: ReadCut, last: number | null) {
   const reads: DeployRead[] = [];

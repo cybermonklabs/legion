@@ -1,7 +1,7 @@
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { z } from "zod";
 import { serveAssets } from "../../server/assets";
@@ -44,11 +44,13 @@ const surfaces: SurfaceDescriptor[] = [
 ];
 
 // The server's own HTML answer, for a built page whose head holds a stylesheet.
-const site = await mkdtemp(join(tmpdir(), "activity-preload-"));
-await Bun.write(
-  join(site, "index.html"),
-  `<!doctype html><html><head><meta charset="UTF-8" /><link rel="stylesheet" href="/assets/index-1.css"></head><body><div id="root"></div></body></html>`
-);
+const site = temporaryDirectory("activity-preload", { root: memoryRoot() });
+beforeAll(async () => {
+  await Bun.write(
+    join(site, "index.html"),
+    `<!doctype html><html><head><meta charset="UTF-8" /><link rel="stylesheet" href="/assets/index-1.css"></head><body><div id="root"></div></body></html>`
+  );
+});
 const serve = serveAssets(site);
 
 const overview = await overviewFixture();
@@ -79,9 +81,8 @@ afterEach(() => {
   first = undefined;
   delete window[preloadGlobal];
 });
-afterAll(async () => {
+afterAll(() => {
   overview.close();
-  await rm(site, { recursive: true, force: true });
 });
 
 /** Runs the scripts of the server's HTML answer for `address`, as the browser would. */
