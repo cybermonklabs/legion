@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,12 +19,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
 
-// completePublisher takes each run the writer hands it as posted, so a pass of the writer settles
-// its marks without a GitHub of its own.
-type completePublisher struct{}
+// keptPublisher keeps each run the writer hands it and answers it posted, so a pass of the writer
+// settles its marks without a GitHub of its own.
+type keptPublisher struct {
+	mu    sync.Mutex
+	posts []mergewindow.HeadPost
+}
 
-func (completePublisher) Publish(context.Context, *pgxpool.Conn, string, []mergewindow.HeadPost) (mergewindow.PublishOutcome, error) {
+func (p *keptPublisher) Publish(_ context.Context, _ *pgxpool.Conn, _ string, posts []mergewindow.HeadPost) (mergewindow.PublishOutcome, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.posts = append(p.posts, posts...)
 	return mergewindow.PublishOutcome{Complete: true}, nil
+}
+
+// postedAt answers the last run the writer handed the publisher at head.
+func (p *keptPublisher) postedAt(t *testing.T, head string) mergewindow.HeadPost {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := len(p.posts) - 1; i >= 0; i-- {
+		if p.posts[i].Head == head {
+			return p.posts[i]
+		}
+	}
+	t.Fatalf("the writer posted no run at %s; it posted %+v", head, p.posts)
+	return mergewindow.HeadPost{}
 }
 
 // writerCarryRig is the carry rig of results_carry_test.go, #70 of apitest.CarryIssue at FormerA
@@ -30,7 +52,8 @@ func (completePublisher) Publish(context.Context, *pgxpool.Conn, string, []merge
 // server's own records through the route's reader.
 type writerCarryRig struct {
 	*testserver.MarksRig
-	writer *verification.Writer
+	writer    *verification.Writer
+	publisher *keptPublisher
 }
 
 func newWriterCarryRig(t *testing.T) writerCarryRig {
@@ -42,8 +65,9 @@ func newWriterCarryRig(t *testing.T) writerCarryRig {
 	apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+apitest.CarryIssue, "verification.md", apitest.TwoChecks)
 	testserver.HoldRole(t, r.Handler, apitest.CarryIssue, "tester", apitest.CarrySession)
 	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
-	return writerCarryRig{MarksRig: r, writer: &verification.Writer{AppID: 1, Pool: database.Pool,
-		Reader: delivery.NewVerificationReader(deps), Publisher: completePublisher{},
+	publisher := &keptPublisher{}
+	return writerCarryRig{MarksRig: r, publisher: publisher, writer: &verification.Writer{AppID: 1, Pool: database.Pool,
+		Reader: delivery.NewVerificationReader(deps), Publisher: publisher,
 		Repos: verification.RepoEntries{{Repo: apitest.MarksOwnRepo, Project: apitest.MarksProject}}}}
 }
 
@@ -96,6 +120,30 @@ func TestTheWritersDecisionNamesTheSourceCommitOfACarriedResult(t *testing.T) {
 	want := verificationCarried{From: apitest.FormerA, Answer: "agent"}
 	if len(k1) != 1 || k1[0].Commit != apitest.FormerB || k1[0].Carried == nil || *k1[0].Carried != want {
 		t.Fatalf("the writer's decision at %s counts k1 as %+v; want one result at %s carried as %+v", apitest.FormerB, k1, apitest.FormerB, want)
+	}
+}
+
+// TestTheWritersPostedRunCountsACarriedPass passes k1 at FormerA, moves #70's head to FormerB,
+// records k1's carry to FormerB with the carry route and a new pass of k2 there. The run the
+// writer posts at FormerB counts both check results and names no missing check: the carried
+// pass stands at FormerB as a result recorded there (spec R41).
+func TestTheWritersPostedRunCountsACarriedPass(t *testing.T) {
+	t.Parallel()
+	r := newWriterCarryRig(t)
+	r.CarrySourceResult(t, apitest.FormerA, "pass")
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	if res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerB)); res.Code != http.StatusCreated {
+		t.Fatalf("carry = HTTP %d %s, want 201", res.Code, res.Body)
+	}
+	apitest.RecordResultAsSession(t, r.Handler, apitest.CarryIssue, apitest.CarrySession, apitest.ResultBody("k2", "pass", apitest.FormerB, map[string]any{
+		"run": "bun test k2.test.ts", "surface": "api",
+	}))
+	if k1 := r.storedK1(t, apitest.FormerB); len(k1) != 1 || k1[0].Carried == nil {
+		t.Fatalf("the writer's decision at %s counts k1 as %+v; want the carried result", apitest.FormerB, k1)
+	}
+	posted := r.publisher.postedAt(t, apitest.FormerB)
+	if !strings.Contains(posted.Summary, "counted 2 check results") || strings.Contains(posted.Summary, "missing check") {
+		t.Fatalf("the run posted at %s reads %q; want it to count k1's carried pass and k2's pass, and name no missing check", apitest.FormerB, posted.Summary)
 	}
 }
 
