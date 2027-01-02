@@ -46,3 +46,11 @@ Order: last change -> TS half of sends -> role half. (session tests in between w
 02.04:38 api1 reds new: routes:read_class_drive_test, routes_test_shard_1 (3 tests), writes:listener_sends_test (3) -> working; role_once needs listener beside Dispatch (written in role_once_programs_test.go)
 02.04:41 red2 = scr/go-red2.txt at sess-join b5188c5947 (listener beside Dispatch, presence removed at EndSession/Crash, window, ctx ended, v1 envelope ids, moved agent words)
 02.04:43 sess-join 5f7f96ce43: going roster, issuelists stream bound, agent relay hang converted; rerun later: issuelists_test_shard_2, going tests, routes_test_shard_1 (relay)
+02.04:43 ownf starts: scr/own-final.txt (641) at 2a2761d02f
+02.04:44 PROGRAMS PART: tree own-prog (from 2a2761d02f). Design: shared src/host/own-sends.ts; before an agent send ask the listener best-effort whether recipient exists (404 -> refuse, no answer -> store anyway)
+02.04:45 ownk2 OK at 2a2761d02f: 7,530 pass 0 fail, 300 files, Biome 0, types 0 (for @@CHECK@@). #19752 still open.
+02.04:47 PROGRAMS PART decided: harness gives at stop only: Oh My Pi 2 s (handler budget), Codex 2 s, Claude Code pane 3 s -> wait what the harness gives, not 30 s, name rest (OMP: stderr at exit + log; Claude: stderr); tell INFRA-7055 architect. kept -> tool text with id, note only if refused/given-up. other topics refused with text. handoff 404 -> listener as today. subagent in process uses the parent's sends through SubagentTopicRelay.
+02.04:48 ownf did not run (orders_601 exists only with the epoch piece). ownf2 = scr/own-final2.txt (640) at 2a2761d02f starts
+02.04:51 br4: 1008 1023 1075 PASS. 1068 counts: hook decoded records without json names (fixed); 1045 fresh + 1068 roster: claim line takes newer last_seen, stand-in cannot age -> read message author instead (say in PR: changed assertion). Next: br5 = 1045 1068
+02.04:54 red2: build fault in testserver/subscribers.go fixed; also repaired conversations agents_test(stays at listener: URL token), agent_pods, answers golden ids, role_send_turn. red4 = scr/go-red4.txt + vet-w2 at 98ca7c042a
+02.04:57 own-prog pushed to scratch/INFRA-9025-own-prog (helper commit-prog.sh, own-prog.commit); wiring of Oh My Pi, Claude Code, Codex half done
