@@ -870,6 +870,33 @@ func TestThePullRequestOfAHiddenRunIsTheOneOfTheLaunchThatIsShown(t *testing.T) 
 	}
 }
 
+func TestAnImportedRunThatItsTaskLetGoBeforeAnyStartHasStopped(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	id := uuid.NewString()
+	rig.WriteStep(t, rig.Issue, id, apitest.WithFields(apitest.TourTaskStart("work", 1), map[string]any{"started_at": formDay}))
+	apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{ID: id, Issue: rig.Issue.Key, TaskKey: "default/work", Role: "implementer", Type: "implementation", Started: formDay})
+	reads := readsOfRun(t, rig, id, "alice")
+	reads["the timeline"] = func() map[string]any {
+		type answer = map[string]any
+		timeline := readAs[answer](t, rig.Handler, "/api/v2/issues/"+rig.Issue.Key+"?exclude=artifacts&include=timeline", "alice")["timeline"].(answer)
+		run := timeline["tasks"].([]any)[0].(answer)["runs"].([]any)[0].(answer)
+		run["result"] = cmp.Or(run["result"], any(""))
+		return run
+	}
+	for what, read := range reads {
+		if run := read(); run["result"] != "" || run["ended_at"] != nil {
+			t.Fatalf("%s: while its task holds it the run has the result %v and the end %v, want neither", what, run["result"], run["ended_at"])
+		}
+	}
+	apitest.SeedExec(t, rig.Database, "the task lets the run go", `update workflow_task_slots set attempt = null where attempt = $1`, id)
+	for what, read := range reads {
+		if run := read(); run["result"] != "stopped" {
+			t.Errorf("%s: after its task let it go the run has the result %v, want stopped", what, run["result"])
+		}
+	}
+}
+
 func TestAContinuedRunOfAHiddenTeamIsItsOldRecordForAReaderWhoDoesNotSeeTheTeam(t *testing.T) {
 	t.Parallel()
 	const hidden = "RUNTEAM"

@@ -355,12 +355,10 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 			}
 		}
 	}
-	for task, runs := range facts.allRuns {
+	for task, hiddenPulls := range facts.hiddenPulls {
 		if i, ok := index[task]; ok {
-			for _, run := range runs {
-				if run.Repo != nil && run.PullRequest != nil {
-					addTimelinePull(pulls, i, *run.Repo, *run.PullRequest, false)
-				}
+			for _, pull := range hiddenPulls {
+				addTimelinePull(pulls, i, pull.Repo, pull.Number, false)
 			}
 		}
 	}

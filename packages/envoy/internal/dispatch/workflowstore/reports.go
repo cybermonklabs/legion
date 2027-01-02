@@ -148,6 +148,12 @@ func LaunchEndedAt(launch string) string {
 	return `coalesce(` + launch + `.ended_at, ` + launch + `.retired_at)`
 }
 
+func shownOrNewestLaunch(columns, issue, id, reported string) string {
+	return `select ` + columns + ` from workflow_run_launches shown
+		where shown.issue_key = ` + issue + ` and shown.run_id = ` + id + `
+		order by ` + LaunchStarted("shown") + ` desc, shown.launch = ` + reported + ` desc nulls last, shown.launch desc limit 1`
+}
+
 // RunTask answers the task of the run that an attempt of the issue is. It answers "" for an attempt
 // that no session started and for a run that no attempt holds.
 func RunTask(ctx context.Context, q store.Queryer, issue, run string) (string, error) {

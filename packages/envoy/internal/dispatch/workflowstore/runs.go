@@ -103,7 +103,7 @@ func IssuesRuns(ctx context.Context, q store.Queryer, keys []string, sees func(p
 				shown = append(shown, node)
 			}
 		}
-		runs, native := OverNodes(withAttempts(shown), begunRuns(numberedRuns(attempts[issue])))
+		runs, native := OverNodes(withAttempts(shown), numberedRuns(attempts[issue]))
 		runs = append(runs, slices.DeleteFunc(native, func(run StepRead) bool { return hidden[run.ID] })...)
 		slices.SortFunc(runs, func(a, b StepRead) int { return compareRuns(a.Step, b.Step) })
 		reads[issue] = runs
@@ -116,17 +116,19 @@ func nodeRun(step Step) StepRead {
 }
 
 // OverNodes lays each attempt over the node of its id: runs holds the one run of each node, in the
-// order of nodes, and native the attempts that no node holds. An attempt that never began is not
-// one of attempts, unless it has stopped.
+// order of nodes, and native the attempts that no node holds. An attempt that no session took up is
+// not one of native, and it changes its node only if it ended.
 func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
 	runs, native = slices.Clone(nodes), slices.Clone(attempts)
 	for i := range runs {
 		if at := slices.IndexFunc(native, func(attempt StepRead) bool { return attempt.ID == runs[i].ID }); at >= 0 {
-			runs[i] = OverNode(runs[i], native[at])
+			if native[at].begun() || native[at].Ended() {
+				runs[i] = OverNode(runs[i], native[at])
+			}
 			native = slices.Delete(native, at, at+1)
 		}
 	}
-	return runs, native
+	return runs, slices.DeleteFunc(native, func(attempt StepRead) bool { return !attempt.begun() })
 }
 
 // OverNode gives the one run that a node and the attempt of its id make. The node holds until the
@@ -164,6 +166,8 @@ func OverNode(node, attempt StepRead) StepRead {
 
 // Ended answers whether the run has an end or a result.
 func (run StepRead) Ended() bool { return run.EndedAt != nil || run.Result != "" }
+
+func (run StepRead) begun() bool { return len(run.Starts) > 0 }
 
 func taskResult(decision report.TaskDecision) string {
 	switch decision {
@@ -283,6 +287,11 @@ func runGeneration(plan int64, taskKey string) int64 {
 	return duty.generation
 }
 
+const taskLetGo = `not exists (
+			select from public.workflow_task_slots s
+			where s.issue_key = a.issue_key and s.task_key = a.task_key and s.attempt = a.id and not s.cancelled
+		)`
+
 const taskRunDefinition = `jsonb_build_object('role', a.task->'role', 'type', a.task->'type', 'model', a.task->'model', 'launch_role_types', a.task->'launch_role_types')`
 
 func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...any) ([]storedTaskRun, error) {
@@ -292,7 +301,8 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 		       `+taskRunDefinition+`, a.started_at, coalesce(a.fix_check, ''),
 		       coalesce(l.launch, 0), coalesce(l.session, ''), coalesce(l.retired, false), coalesce(l.agent_key, ''), l.placement, l.execution_model, `+LaunchEndedAt("l")+`,
 		       coalesce(r.id::text, ''), coalesce(r.launch, 0), coalesce(r.summary, ''), coalesce(r.handoff_id::text, ''), coalesce(r.commit_id, ''),
-		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, ''), r.received_at
+		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, ''), r.received_at,
+		       l.launch is null and `+taskLetGo+`
 		from picked p
 		join public.issues i on i.key = p.issue
 		cross join lateral (
@@ -321,7 +331,7 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 			&definition, &attempt.StartedAt, &attempt.FixCheck,
 			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
 			&receipt.ID, &receiptLaunch, &receipt.Summary, &receipt.HandoffID, &receipt.Commit,
-			&receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &stored.decision, &stored.received); err != nil {
+			&receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &stored.decision, &stored.received, &stored.letGo); err != nil {
 			return nil, fmt.Errorf("read the attempts of tasks: %w", err)
 		}
 		launch.RoleType = definition.LaunchRoleTypes[launch.Number]
@@ -549,11 +559,7 @@ func planGenerations(plans []MadePlan) map[string]int64 {
 
 func nativeRuns(attempts []storedTaskRun, plans []MadePlan) []StepRead {
 	placeInPlans(attempts, plans)
-	return begunRuns(numberedRuns(attempts))
-}
-
-func begunRuns(runs []StepRead) []StepRead {
-	return slices.DeleteFunc(runs, func(run StepRead) bool { return len(run.Starts) == 0 })
+	return numberedRuns(attempts)
 }
 
 func placeInPlans(attempts []storedTaskRun, plans []MadePlan) {

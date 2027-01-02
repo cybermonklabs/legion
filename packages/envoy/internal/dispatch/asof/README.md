@@ -14,7 +14,7 @@ In slice order the ten statements come from:
 
 4. Issue priority standing, with `refs.IssuePriorityTerms`, `refs.IssuePriorityColumns`, and `refs.IssuePriorityJoin` expanded.
 
-5. Agent conversations, with `agentConversationRootsCTE`, `UnreadDirectRepliesCTE`, and `MessageColumns` expanded.
+5. Agent conversations, read from `messages`, the table that a server of the release before this one keeps them in.
 
 6. A message thread root with the synthetic `SEARCH` and `CYCLE` clauses from `TestBindKeepsTheStatementsOwnWithList`.
 

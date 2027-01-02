@@ -41,7 +41,7 @@ type KeyedRoute struct {
 	Refuse                 func(http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
 	Reread                 keyedReread                                                      `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                `json:"-" dispatch:"private"`
-	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)  `json:"-" dispatch:"private"`
 	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
 }
@@ -49,7 +49,7 @@ type KeyedRoute struct {
 func (row RouteRow) Keyed() KeyedRoute {
 	keyed := row.Recovery.Keyed
 	keyed.Resumes = keyed.Resumes || row.Resumes
-	keyed.Reread, keyed.authorizeStoredSuccess = row.Reread, row.AuthorizeStoredSuccess
+	keyed.Reread, keyed.AuthorizeStoredSuccess = row.Reread, row.AuthorizeStoredSuccess
 	keyed.withholdsStoredSuccess = row.WithholdsStoredSuccess
 	return keyed
 }
@@ -66,13 +66,13 @@ func (row RouteRow) ReleasesRefusals() bool {
 // JudgingKeptSuccess is route with judge deciding who gets a kept success and what, as a row's
 // AuthorizeStoredSuccess does.
 func (route KeyedRoute) JudgingKeptSuccess(judge func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)) KeyedRoute {
-	route.authorizeStoredSuccess = judge
+	route.AuthorizeStoredSuccess = judge
 	return route
 }
 
 // JudgesStoredSuccess is whether the route itself decides who gets this kept success.
 func (route KeyedRoute) JudgesStoredSuccess(held HeldRequestKey) bool {
-	return route.authorizeStoredSuccess != nil && held.Kept && held.Succeeded()
+	return route.AuthorizeStoredSuccess != nil && held.Kept && held.Succeeded()
 }
 
 func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route KeyedRoute, err error, recovery json.RawMessage) {
@@ -261,7 +261,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	if held.Kept && !ended {
 		kept := held.Response
 		if route.JudgesStoredSuccess(held) {
-			judged, allowed := route.authorizeStoredSuccess(w, r, held.Response)
+			judged, allowed := route.AuthorizeStoredSuccess(w, r, held.Response)
 			if !allowed {
 				return
 			}

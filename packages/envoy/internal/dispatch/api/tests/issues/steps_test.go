@@ -326,12 +326,52 @@ func TestStepsNameAConversationOnlyToAReaderWhoMayOpenIt(t *testing.T) {
 	})
 }
 
+// A conversation that began with a post of the comments alone is one that a reader can open: a direct
+// post to the run's session, and a comment on the issue that mentions it. A run whose session has
+// neither is not named.
+func TestStepsNameAConversationThatACommentBegan(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.CreateTestIssue(t, handler, "LEG", "Runs whose conversations are comments")
+	const direct, mentioned, silent = "ses-direct", "ses-mentioned", "ses-silent"
+	for i, session := range []string{direct, mentioned, silent} {
+		apitest.PutStepOK(t, handler, issue, uuid.NewString(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")),
+			map[string]any{"session": session, "started_at": apitest.StepStart.Add(time.Duration(i) * time.Minute)}))
+	}
+	post := func(path string, body map[string]any) string {
+		t.Helper()
+		return testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice"))
+	}
+	roots := map[string]string{
+		direct: post("/api/v2/agents/"+direct+"/comments", map[string]any{"body": "Take the run.", "delivery": "btw"}),
+		mentioned: post("/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "Take the other run.", "mentions": []map[string]any{{"target": "session:" + mentioned}}, "delivery": "btw",
+		}),
+	}
+	if _, named := readStepConversations(t, handler, "/api/v1", issue, "alice"); !slices.Equal(named, []string{direct, mentioned}) {
+		t.Errorf("conversation_sessions = %v, want %s, which a direct post was written to, and %s, which a comment mentions", named, direct, mentioned)
+	}
+	for _, session := range []string{direct, mentioned, silent} {
+		page := apitest.DecodeBody[core.PageForTest[model.Comment]](t, apitest.WantStatus(t, "read the conversation of "+session,
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/"+session+"/comments", nil, "alice"), http.StatusOK))
+		var ids []string
+		for _, comment := range page.Items {
+			ids = append(ids, comment.ID)
+		}
+		if root := roots[session]; root == "" && len(ids) != 0 || root != "" && !slices.Equal(ids, []string{root}) {
+			t.Errorf("the conversation of %s lists %v, want %q alone", session, ids, root)
+		}
+	}
+}
+
 func seedStepConversation(t *testing.T, database *store.Store, issue, session, body string) string {
 	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, database, "store the session's conversation root", `
 		insert into messages (id, issue_key, author, body, target)
 		values ($1, $2, '{"kind":"user","id":"alice"}', $3, $4)`, id, issue, body, "session:"+session)
+	apitest.SeedExec(t, database, "store the root's first delivery", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', $2, 'sent')`, id, session)
 	return id
 }
 
@@ -1905,9 +1945,7 @@ func TestStepsNameEachRunsOwnReadableConversation(t *testing.T) {
 		minute++
 	}
 	for session, began := range map[string]string{"ses-first-run": issue, "ses-second-run": issue, "ses-private-run": source} {
-		apitest.SeedExec(t, database, "begin the conversation of "+session, `
-			insert into messages (issue_key, author, body, target)
-			values ($1, '{"kind":"user","id":"alice"}', 'Take the run.', 'session:' || $2)`, began, session)
+		seedStepConversation(t, database, began, session, "Take the run.")
 		apitest.SeedExec(t, database, "record that "+session+" works where its conversation began", `
 			insert into session_projects (session_id, project_key) values ($1, split_part($2, '-', 1))
 			on conflict do nothing`, session, began)

@@ -1318,7 +1318,7 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 	first := rig.Take(t, "native", team)
 	rig.Confirm(t, first, team, rig.Worker(t, "native-full-page"))
 	var later []string
-	const copies = 4096
+	const copies, unstarted = 4096, 320
 	apitest.SeedExec(t, rig.Database, "add attempt body data", `
 		update workflow_task_attempts set task = task || jsonb_build_object('padding', (
 			select string_agg(md5(n::text), '') from generate_series(1, 128) n
@@ -1355,8 +1355,8 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 		select a.issue_key, ('00000000-0000-4001-8000-' || lpad(n::text, 12, '0'))::uuid,
 			a.task_key, a.task_id, a.team_run, a.team_project, a.plan_id, a.plan_version,
 			a.task, a.started_at - interval '1 day'
-		from workflow_task_attempts a cross join generate_series(1, 320) n
-		where a.issue_key = $1 and a.id = $2::uuid`, rig.Issue.Key, first)
+		from workflow_task_attempts a cross join generate_series(1, $3::int) n
+		where a.issue_key = $1 and a.id = $2::uuid`, rig.Issue.Key, first, unstarted)
 	apitest.SeedExec(t, rig.Database, "seed attempts of other issues without launches", `
 		with others as (
 			insert into issues (key, project_key, number, title, status, closed_at, rank, created_by)
@@ -1427,7 +1427,7 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 						t.Fatalf("dedicated steps returned %d rows of %d, want the first 200 later attempts of %d steps", len(ids), steps.Total, copies+2)
 					}
 					for index, item := range steps.Items {
-						want := index + 2
+						want := unstarted + index + 2
 						var record model.StepRecord
 						if err := json.Unmarshal(item, &record); err != nil || record.Attempt != want {
 							t.Fatalf("dedicated native record %d has attempt %d, want %d: %v", index, record.Attempt, want, err)

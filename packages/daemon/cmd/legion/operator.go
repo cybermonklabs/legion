@@ -40,6 +40,7 @@ type operatorCall struct {
 	clock               callClock
 	configuredTokenFile string
 	stateRead           string
+	words               func(string) string
 }
 
 type callClock interface {
@@ -168,7 +169,11 @@ func (c *operatorCall) requestCut(ctx context.Context, op clicmd.Operator, metho
 		return 0, nil, false, false
 	}
 	if status/100 != 2 {
-		_, _ = fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), terminalText(clicmd.Refusal(status, answer)))
+		refusal := clicmd.Refusal(status, answer)
+		if c.words != nil {
+			refusal = c.words(refusal)
+		}
+		_, _ = fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), terminalText(refusal))
 		// The daemon's own refusal has a code. An answer without one is of something before the daemon.
 		if refused := (api.Failure{}); status >= 500 && (json.Unmarshal(answer, &refused) != nil || refused.Code == "") {
 			c.mayBeDone(method, path)
