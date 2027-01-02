@@ -169,7 +169,7 @@ class DroppedRequiredTest(RequiredFixture):
             tree + '/architecture/notes': ['notes_front_matter_test'],
             tree + '/api/tests/issues': ['issue_key_census_test', 'source_guards_test'],
             tree + '/api/tests/routes': ['no_database_test'],
-            tree + '/api/tests/sight': [f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 13)],
+            tree + '/api/tests/sight': [f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 17)],
             tree + '/legion/fencemodel': ['formal_model_dispatch_fence'],
             tree + '/pgchannels': ['pgchannels_test'],
             envoy + '/checks/dead-code': ['deadcode_test', 'unused_test'],
@@ -323,7 +323,7 @@ class DroppedRequiredTest(RequiredFixture):
     def test_a_change_of_the_api_selects_each_part_of_the_sight_walk(self):
         api = 'packages/envoy/internal/dispatch/api'
         sight = api + '/tests/sight'
-        names = [f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 13)]
+        names = [f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 17)]
         parts = sorted(f'//{sight}:{name}' for name in names)
         probes = {
             f'{api}/graph/route_api_v2_references+get.go': parts,
