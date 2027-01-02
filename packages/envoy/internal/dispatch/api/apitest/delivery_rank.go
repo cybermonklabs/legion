@@ -19,6 +19,7 @@ func SetBoardRank(t *testing.T, db *store.Store, issue, rank string) {
 
 type rankOrderPublication struct {
 	Notify  bool
+	Actor   model.Actor
 	Payload struct {
 		Changed      []string               `json:"changed"`
 		RankRevision int64                  `json:"rank_revision"`
@@ -29,7 +30,7 @@ type rankOrderPublication struct {
 func RankOrderPublications(t *testing.T, database *store.Store, project string) []rankOrderPublication {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select notify, payload from events
+		select notify, actor, payload from events
 		where project_key = $1 and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object'
 		order by seq`, project)
 	if err != nil {
@@ -37,7 +38,7 @@ func RankOrderPublications(t *testing.T, database *store.Store, project string) 
 	}
 	published, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (rankOrderPublication, error) {
 		var publication rankOrderPublication
-		err := row.Scan(&publication.Notify, &publication.Payload)
+		err := row.Scan(&publication.Notify, &publication.Actor, &publication.Payload)
 		return publication, err
 	})
 	if err != nil {

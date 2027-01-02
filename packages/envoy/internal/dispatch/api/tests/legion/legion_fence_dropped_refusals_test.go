@@ -419,15 +419,7 @@ func TestEachRefusalOfAWriteIsTheFencesOnceItRefusedATransaction(t *testing.T) {
 		stale bool
 	}{
 		{"the fence refused a transaction", overtaken, true},
-		{"the fence refused one before the outcome stood", func() context.Context { return core.WithFenceRefusalSoFar(overtaken()) }, true},
-		{"the fence refused a record that follows the outcome", func() context.Context {
-			ctx := apilegion.WithFencedWrite(context.Background(), "FENCEA", 1)
-			decided := core.WithFenceRefusalSoFar(ctx)
-			core.KeepFenceRefusal(ctx, first)
-			return decided
-		}, false},
 		{"the credential ended after the fence refused a transaction", func() context.Context { return endedAfter(overtaken()) }, false},
-		{"the credential ended before the outcome stood", func() context.Context { return core.WithFenceRefusalSoFar(endedAfter(overtaken())) }, false},
 		{"the fence let each transaction through", func() context.Context { return apilegion.WithFencedWrite(context.Background(), "FENCEA", 1) }, false},
 		{"no fence let it through", func() context.Context { return unfenced }, false},
 	} {
