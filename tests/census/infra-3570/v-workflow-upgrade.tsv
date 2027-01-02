@@ -7,7 +7,6 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskCutoverImportKeepsAWaitWithoutSelectingAPlan	-	treatment	-	-
 65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskCutoverContinuesOriginalTesterOnce	-	treatment	-	-
 65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestLegacyPlanWriteCannotReplaceSelectedTaskPlan	-	treatment	-	-
-65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	none	no Bazel target found for packages/daemon/internal/daemon	TestComposedWorkflowsLive	readers	treatment	-	-
 65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	bazel	//packages/daemon/internal/daemon:daemon_test_shard_111	TestTaskWorkflowImportCarriesAnEarlierMergeOnceAndItsDeliveryAsDone	-	treatment	-	-
 65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	bazel	//packages/daemon/internal/daemon:daemon_test_shard_111	TestAConvertedCopyThatHoldsAControllersPauseLaunchesNothingUntilThePauseEnds	-	treatment	-	-
 65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskCutoverImportKeepsExactlyOneMergeOfADoneTask	-	treatment	-	-
@@ -26,3 +25,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestLegacyPlanWriteCannotReplaceSelectedTaskPlan	v1,v2	control_case	6.2	-
 65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskCutoverKeepsEarlierClientHandoffAndStepOperations	-	treatment	-	-
 65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskCutoverKeepsEarlierClientHandoffAndStepOperations	-	control	7	tests/census/infra-3570/faults/v-workflow-upgrade/7.patch
+65117b7c2b91bf4693d39d8d0dba9e754b7f51ff6b15464b98b7377195e8f0bf	bazel	//scripts:composed_workflows_test	TestComposedWorkflowsLive	readers	treatment	-	-
