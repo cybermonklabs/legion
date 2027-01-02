@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -40,8 +41,10 @@ var recordKinds = map[string]recordKind{
 	"compare":  {maxBytes: 4_096, named: comparisonName},
 }
 
-func checkRecordsSettings(config jetstream.StreamConfig) error {
-	if config.Storage != jetstream.FileStorage || config.Replicas != 3 && config.Replicas != 1 || config.MaxAge != 72*time.Hour ||
+func checkRecordsSettings(store bus.StreamInfo) error {
+	config := store.Config
+	oneCopyOfOneServer := config.Replicas == 1 && store.Cluster == ""
+	if config.Storage != jetstream.FileStorage || config.Replicas != 3 && !oneCopyOfOneServer || config.MaxAge != 72*time.Hour ||
 		config.MaxMsgsPerSubject != 1 || config.MaxMsgSize != topology.SessionRecordsMaxValueBytes || config.Discard != jetstream.DiscardNew ||
 		config.AllowRollup || config.AllowMsgTTL || config.AllowAtomicPublish || config.AllowBatchPublish || config.AllowDirect ||
 		config.Mirror != nil || len(config.Sources) != 0 || config.Retention != jetstream.LimitsPolicy || config.MaxMsgs != -1 || !config.DenyDelete {

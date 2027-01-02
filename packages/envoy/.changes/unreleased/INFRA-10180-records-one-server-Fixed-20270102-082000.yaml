@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Envoy's read service, `envoy-catchup`, and its fan-out take the store `envoy_session_records` with one copy
+  only on a NATS server that stands alone. In a cluster, where that copy would go with one of the servers,
+  both refuse it again with `the session records have unsafe settings`.
+time: 2027-01-02T08:20:00Z
+custom:
+  Issue: INFRA-10180

@@ -78,7 +78,7 @@ func (s *Store) beforeRecordsInfo(ctx context.Context) (bus.StreamInfo, error) {
 	if err != nil {
 		return bus.StreamInfo{}, err
 	}
-	if checkRecordsSettings(info.Config) != nil {
+	if checkRecordsSettings(info) != nil {
 		return s.recordsInfo(ctx)
 	}
 	return info, nil
@@ -89,7 +89,7 @@ func (s *Store) recordsInfo(ctx context.Context) (bus.StreamInfo, error) {
 	if err != nil {
 		return bus.StreamInfo{}, err
 	}
-	if err := checkRecordsSettings(info.Config); err != nil {
+	if err := checkRecordsSettings(info); err != nil {
 		return bus.StreamInfo{}, err
 	}
 	return info, nil
