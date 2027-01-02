@@ -46,9 +46,8 @@ func movedTarget(toID string) string {
 				select coalesce(probe.node_id, case when moved.kind = 'block' then moved.id end) as node_id,
 				       case when moved.kind = 'ask' then moved.id end as ask_id,
 				       case when moved.kind = 'ask' then (
-				           select asked_in.ref_key from asks moved_ask
-				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id
-				           where moved_ask.id = moved.id::uuid) end as ask_document
+				           select asked_in.ref_key from ` + store.RowByKey(`asks`, `moved_ask`, `id`, `moved.id::uuid`) + `
+				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id) end as ask_document
 				from (select (select d.node_id from document_blocks d where d.node_id = ` + toID + ` limit 1) as node_id) probe
 				left join lateral (
 					select reach.kind, reach.id from moved_to_reach(` + toID + `) reach where probe.node_id is null offset 0
@@ -359,7 +358,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 					group by l.from_kind, l.from_id, l.kind
 				) l (from_kind, from_id, kind, via, created_at)
 				left join lateral (
-					select a.ref_key from artifacts a where l.from_kind = 'artifact' and a.id::text = l.from_id` + documentAccess("a", viewer) + ` limit 1
+					select a.ref_key from ` + store.RowByKey(`artifacts`, `a`, `id`, store.CanonicalUUID(`l.from_id`)) + ` where l.from_kind = 'artifact'` + documentAccess("a", viewer) + ` limit 1
 				) src on true
 			) r (node_kind, node_id, kind, via, created_at)
 			where r.node_id is not null` + readable + `

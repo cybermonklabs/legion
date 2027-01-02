@@ -170,9 +170,9 @@ var personPageShownHidingQuery = personNodeTies("$4") + `
 		  and ` + personNodeNotGone + `
 		  and (case tie.from_kind
 		    when '` + graphstore.KindComment + `'
-		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.ItemClause("c", "$3") + `)
+		    then exists (select 1 from ` + store.RowByKey("comments", "c", "id", store.CastableUUID("tie.from_id")) + ` where ` + access.ItemClause("c", "$3") + `)
 		    when '` + graphstore.KindMessage + `'
-		    then exists (select 1 from messages m where m.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.MessageClause("m", "$3") + `)
+		    then exists (select 1 from ` + store.RowByKey("messages", "m", "id", store.CastableUUID("tie.from_id")) + ` where ` + access.MessageClause("m", "$3") + `)
 		    else exists (select 1 from graph_nodes n where n.kind = tie.from_kind and n.id = tie.from_id
 		      and ` + access.StoreNodeClause("n", "$3") + `
 		      and (` + graphstore.AddressKindSQL("n.kind", "n.id") + ` not in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
@@ -197,9 +197,9 @@ var personNodesPageColumns = `select page.total, page.kind, page.id, page.relati
 func personNodesPageTexts(body string) string {
 	return `left join lateral (
 		select ` + body + `, c.issue_key, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
-		from comments c
+		from ` + store.RowByKey("comments", "c", "id", store.CanonicalUUID("page.id")) + `
 		left join artifacts owner on owner.id = c.artifact_id
-		where page.kind = '` + graphstore.KindComment + `' and c.id::text = page.id
+		where page.kind = '` + graphstore.KindComment + `'
 		limit 1
 	) comment on true
 	left join lateral (
