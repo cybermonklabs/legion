@@ -65,3 +65,4 @@ The merge bot takes over from the train on 3 January at the earliest and does no
 
 ## The slow daemon test, for the callers' description (2 January 14:15 UTC)
 TestBlockedIssuesAreNotStartedAgainstScratchDispatch without a listener: in the failed run (fin3, ESC full.log) every other tree closed within milliseconds of "tree lingers"; the tree of -3 lingered at 13:44:39.702 and never closed, because its task-end notices (rows 356, 357) waited behind row 87, which no listener took. A notice that waits behind another keeps the close held (record/store.go taskFinishedHoldsClose; the files are those of the base). diag1: 25 of 25 passed without the listener, so the race is rare alone on a machine.
+Checked at main 32c139cd9a4 (14:20 UTC): -scope-no-refusal and -scope-skip-v1 fit; -receiver-v1-only does not (route_api_v2_issues+post.go, hunk 1 at line 18), as #22814 (head d7af274045ed) is still open. Check again with `patch`'s own exit code once it landed.
