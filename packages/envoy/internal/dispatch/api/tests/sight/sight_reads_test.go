@@ -213,7 +213,11 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			reader := readers[at]
 			w.judge.answer(route, reader.who, one.call, response)
 			if !one.atHidden {
-				w.judge.gets.gives(route, reader, one.call, one.member, response)
+				member := one.member
+				if sightIsADaemon(reader.who) {
+					member = sightAnswerOf(member.Code, w.judge.pastDirect(member.Body.String()))
+				}
+				w.judge.gets.gives(route, reader, one.call, member, response)
 			}
 			if one.nobodys[at] != nil {
 				here, there := response, *one.nobodys[at]
