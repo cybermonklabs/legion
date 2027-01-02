@@ -4,7 +4,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -228,7 +227,7 @@ func TestTheWordsOfDocumentsAreReadFromTheIndexesAlone(t *testing.T) {
 	}
 	scans := func(setting, phrase string) []explaintest.ScanRead {
 		t.Helper()
-		var plan json.RawMessage
+		var plans []byte
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 			var body string
 			if err := tx.QueryRow(ctx, `select prosrc from pg_proc where proname = 'dispatch_document_words'`).Scan(&body); err != nil {
@@ -244,11 +243,11 @@ func TestTheWordsOfDocumentsAreReadFromTheIndexesAlone(t *testing.T) {
 			return tx.QueryRow(ctx, `explain (analyze, format json) `+strings.NewReplacer(
 				"any(words)", `any(array(select 'word' || i from generate_series(1, 40) i))`, "any(phrase_words)", "any("+phraseWords+")",
 				"@@ phrase", "@@ "+phrase+"::tsquery", "phrase is null", phrase+" is null", "@@ wanted", `@@ 'astrolabium'::tsquery`,
-				"saved_until", "'infinity'::timestamptz", "project = '' or", "true or", "= project or", "= '' or").Replace(body)).Scan(&plan)
+				"saved_until", "'infinity'::timestamptz", "project = '' or", "true or", "= project or", "= '' or").Replace(body)).Scan(&plans)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		return slices.DeleteFunc(explaintest.ScanReads(t, plan), func(read explaintest.ScanRead) bool {
+		return slices.DeleteFunc(explaintest.ScanReads(t, explaintest.OnePlan(t, plans)), func(read explaintest.ScanRead) bool {
 			return read.Node.Loops == 0 || read.Relation != "document_search" && read.Relation != "document_words"
 		})
 	}

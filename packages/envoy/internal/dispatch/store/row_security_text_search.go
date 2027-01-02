@@ -101,7 +101,7 @@ func RowSecurityTextSearchDownSQL() string {
 	return sql.String()
 }
 
-const documentWordsOfRows = `string_agg(''''' || replace(replace(w.word, '', '\'), ''''', ''''''') || '''''
+const documentWordsOfRows = `string_agg('''' || replace(replace(w.word, '\', '\\'), '''', '''''') || ''''
                                 || case when w.places = '' then '' else ':' || w.places end, ' ')::tsvector`
 
 // RowSecurityDocumentWordsSQL renders the owner-run function that answers a search with the words of documents. It shows
