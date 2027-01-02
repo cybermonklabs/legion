@@ -4,6 +4,7 @@ package graph_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -18,9 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apinodes "github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -594,6 +598,73 @@ func TestANodeWriteSentTwiceIsWrittenOnceAndJudgedByItsIssue(t *testing.T) {
 		if stored, _ := before.written(t, rig.Database); len(stored) != 0 {
 			t.Errorf("%s sent again under a hidden issue stores %q, want nothing", write.name, stored)
 		}
+	}
+}
+
+// TestAKeptNodeIsJudgedByItsParent gives the judge of a kept answer each form in which a node names
+// the issue or the document that it stands under.
+func TestAKeptNodeIsJudgedByItsParent(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	open, hidden := testserver.SeedProject(t, rig, "OPN", "Open"), testserver.SeedProject(t, rig, "HID", "Hidden")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "HID")
+	server := &apinodes.Server{Server: rig.Served.Server}
+	reader := model.Viewer{Person: "reader@example.com", Open: true, AnyPrivate: true, Sees: []string{"OPN"}}
+	judge := func(viewer model.Viewer, stored string) string {
+		err := apinodes.ServerAdmitKeptParentForTest(server, core.WithHeldViewer(t.Context(), viewer), http.Header{}, model.Actor{}, []byte(stored))
+		if refused, ok := errors.AsType[*apicode.Refused](err); ok {
+			return refused.Code.Name()
+		}
+		if err != nil {
+			t.Errorf("an answer %s is refused with %v, want a refusal with a code", stored, err)
+		}
+		return ""
+	}
+	noIssue, noDocument, unplaced := apicode.IssueNotFound.Name(), apicode.ArtifactNotFound.Name(), apicode.AnswerNotKept.Name()
+	for _, row := range []struct{ name, stored, want string }{
+		{"an issue", `{"issue_key":"` + open.Issue + `"}`, ""},
+		{"a hidden issue", `{"issue_key":"` + hidden.Issue + `"}`, noIssue},
+		{"a hidden issue and a document that is seen", `{"issue_key":"` + hidden.Issue + `","document":{"artifact_id":"` + open.Document + `"}}`, noIssue},
+		{"a document", `{"issue_key":null,"document":{"artifact_id":"` + open.Document + `"}}`, ""},
+		{"a hidden document", `{"issue_key":null,"document":{"artifact_id":"` + hidden.Document + `"}}`, noDocument},
+		{"a document by no id", `{"document":{"artifact_id":"notes"}}`, unplaced},
+		{"neither", `{"id":"` + open.Issue + `"}`, unplaced},
+		{"no JSON", `{`, unplaced},
+	} {
+		if got := judge(reader, row.stored); got != row.want {
+			t.Errorf("an answer that names %s is refused with %q, want %q", row.name, got, row.want)
+		}
+		if got := judge(*model.ServerViewer, row.stored); got != "" {
+			t.Errorf("an answer that names %s is refused with %q for a reader who sees every project, want it given", row.name, got)
+		}
+	}
+}
+
+// TestALensOnADeletedDocumentIsRepeatedAsItsOwnAddressRepeatsIt sends a lens twice at the one address
+// and at its own, and deletes the document that it stands on in between: both answer the repeat alike,
+// and neither writes again.
+func TestALensOnADeletedDocumentIsRepeatedAsItsOwnAddressRepeatsIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewReasoningRig(t)
+	document := apitest.EmptyDocument(t, rig.Handler, rig.Issue, "Notes kept.md")
+	lens := nodeWrite{kind: nodes.KindLens, members: map[string]any{"on": "dispatch://" + rig.Issue + "/artifact/" + document.Slug, "lens_kind": "trade-off"}}
+	path, body := lens.atItsOwnAddress(rig.Issue)
+	send := func() (one, own *httptest.ResponseRecorder) {
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, nodesPath, lens.body(rig.Issue), "bob", "lens-on-a-document"),
+			apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path, body, "bob", "own-lens-on-a-document")
+	}
+	one, own := send()
+	apitest.RequireTaken(t, "the lens at the one address", one, http.StatusCreated)
+	apitest.RequireTaken(t, "the lens at its own address", own, http.StatusCreated)
+	apitest.MarkDeleted(t, rig.Database, document.ID, 1)
+	before := nodeRowsNow(t, rig.Database)
+	one, own = send()
+	requireLikeItsOwnAddress(t, "the lens sent again once its document is deleted", one, own)
+	if apitest.Replayed(one) != apitest.Replayed(own) {
+		t.Errorf("the repeat is replayed %t at the one address and %t at its own", apitest.Replayed(one), apitest.Replayed(own))
+	}
+	if stored, _ := before.written(t, rig.Database); len(stored) != 0 {
+		t.Errorf("the repeats store %q, want nothing", stored)
 	}
 }
 
