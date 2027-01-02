@@ -398,7 +398,14 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 // Envoy's listener, so Create takes only a name exchange.ReceiptSession takes.
 func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (Enrollment, error) {
 	if in.Kind == "tmux" {
-		return s.createTmux(ctx, cred, in)
+		for range maxAttempts {
+			result, err := s.createTmux(ctx, cred, in)
+			if errors.Is(err, errLoginMoved) {
+				continue
+			}
+			return result, err
+		}
+		return Enrollment{}, fmt.Errorf("create enrollment: exhausted retries after concurrent changes to the login of tmux launch %s", in.Claim)
 	}
 	if in.Generation != 0 {
 		return Enrollment{}, ErrInvalidTmuxLaunch
@@ -513,7 +520,9 @@ func (s *Service) ownsTmuxLaunch(cred Credential, subject *string) bool {
 }
 
 // createTmux serializes launches of a claim, including its first launch. Replacing
-// the launch ends the old key and its grants in the same transaction.
+// the launch ends the old key and its grants in the same transaction. It admits the
+// launch as createAttempt admits an enrollment: an end of its login's pod or account
+// refuses it (serviceends.ErrEnded).
 func (s *Service) createTmux(ctx context.Context, cred Credential, in Enrollment) (Enrollment, error) {
 	if !s.tmuxLauncher(cred) {
 		return Enrollment{}, ErrNotEnrollingCredential
@@ -527,11 +536,15 @@ func (s *Service) createTmux(ctx context.Context, cred Credential, in Enrollment
 	if cred.proofThumbprint == in.Thumbprint {
 		return Enrollment{}, ErrInvalidTmuxLaunch
 	}
-	tx, err := s.Store.Pool.Begin(ctx)
+	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Enrollment{}, err
 	}
 	defer tx.Rollback(ctx)
+	origins, err := s.admitCreate(ctx, tx, cred, in)
+	if err != nil {
+		return Enrollment{}, err
+	}
 	var held int
 	if err := tx.QueryRow(ctx, `select 1 from launcher_credentials where id=$1 and key_thumbprint=$2 and revoked_at is null for share`,
 		cred.ID, cred.proofThumbprint).Scan(&held); err != nil {
@@ -587,6 +600,9 @@ func (s *Service) createTmux(ctx context.Context, cred Credential, in Enrollment
 	if _, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail)
 		values ('enrollment.created',$1,$2,jsonb_build_object('kind','tmux','claim',$3::text,'generation',$4::bigint))`,
 		in.ID, actor, in.Claim, in.Generation); err != nil {
+		return Enrollment{}, err
+	}
+	if err := serviceends.RefuseEnded(ctx, tx, origins...); err != nil {
 		return Enrollment{}, err
 	}
 	return in, tx.Commit(ctx)

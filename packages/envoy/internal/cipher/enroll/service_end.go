@@ -42,20 +42,22 @@ func loginAccount(subjects identity.Subjects, subject *string) string {
 // them. The next pod only learns what a person withheld from the session (copyWithheld).
 var ofEndedPod = `(e.kind = 'pod' and ` + serviceends.EndedSQL("e.runtime_id", "null", "null::timestamptz") + `)`
 
-// ofEndedSession is the SQL condition that the enrollment e is a session that the end of its login's account takes.
-// account is the SQL expression of that account. It goes by when the session was enrolled and not by its login, whose
-// time a later login of the same machine moves on and a retirement cuts short. A pod under such a login goes on.
+// ofEndedSession is the SQL condition that the enrollment e is a session or a tmux launch that the end of its login's
+// account takes. A Legion daemon's machine login enrolls a tmux launch as a machine enrolls its session, so the end
+// takes both alike. account is the SQL expression of that account. It goes by when the enrollment was made and not by
+// its login, whose time a later login of the same machine moves on and a retirement cuts short. A pod under such a
+// login goes on.
 func ofEndedSession(account string) string {
-	return `(e.kind = 'session' and ` + serviceends.EndedSQL("null", account, "e.created_at") + `)`
+	return `(e.kind in ('session', 'tmux') and ` + serviceends.EndedSQL("null", account, "e.created_at") + `)`
 }
 
 // EndColumns are what EndTakes reads of the enrollment e and its login c: whether its pod has ended, and the subject
-// of the login of a session, whose account only identity.Subjects can read from it. A query that joins both anyway
-// takes them with it, and asks SessionEnded about that subject.
-var EndColumns = ofEndedPod + `, case when e.kind = 'session' then c.subject end`
+// of the login of a session or a tmux launch, whose account only identity.Subjects can read from it. A query that
+// joins both anyway takes them with it, and asks SessionEnded about that subject.
+var EndColumns = ofEndedPod + `, case when e.kind in ('session', 'tmux') then c.subject end`
 
 // EndTakes says whether a stored end takes the enrollment id, whose lease can still run: the end of its pod or, for a
-// session, that of its login's Google account. One that holds the enrollment or its grant asks in a statement after
+// session or a tmux launch, that of its login's Google account. One that holds the enrollment or its grant asks in a statement after
 // that lock, and so sees each end that was stored while it waited.
 func EndTakes(ctx context.Context, db oauthstore.Querier, subjects identity.Subjects, id string) (bool, error) {
 	var ended bool
@@ -143,8 +145,8 @@ func runtimeOrigin(kind, runtimeID string) serviceends.Origin {
 type Ended struct {
 	// Logins is how many live machine logins this call ended.
 	Logins int
-	// Enrollments is how many enrollments this call ended: those that run in the pod, or the sessions that the
-	// account's machine logins enrolled.
+	// Enrollments is how many enrollments this call ended: those that run in the pod, or the sessions and the tmux
+	// launches that the account's machine logins enrolled.
 	Enrollments int
 	// PanesThatGoOn are the sessions of the live pane registrations that the ended account wrote.
 	PanesThatGoOn []string
@@ -346,7 +348,7 @@ func (s *Service) endedEnrollments(ctx context.Context, end serviceends.End, at 
 	}
 	return s.ofEndedAccount(ctx, s.Store.Pool, end, at, `select e.id, c.subject, c.expires_at from enrollments e
 		join launcher_credentials c on c.id = e.launcher_credential_id
-		where e.kind = 'session' and (e.revoked_at is null or e.dormant_since is not null) and c.subject is not null and c.pod_uid is null
+		where e.kind in ('session', 'tmux') and (e.revoked_at is null or e.dormant_since is not null) and c.subject is not null and c.pod_uid is null
 		order by e.id`)
 }
 

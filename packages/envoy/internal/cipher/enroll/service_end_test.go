@@ -852,3 +852,52 @@ func TestWhatAnEndEnds(t *testing.T) {
 		require.Equal(t, tokens, r.count(t, `select count(*) from oauth_access_tokens where active`), "the end took a token of another account")
 	})
 }
+
+// A Legion daemon's machine login enrolls a tmux launch as a machine enrolls its session, so the end of that login's
+// account takes the launch: the routes that ask EndTakes refuse it from the end on, EndService ends it, and no launch
+// of the login is enrolled after the end, also before the end has come to the login itself.
+func TestAnAccountEndTakesTheTmuxLaunchesOfItsLogins(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	svc := newService(t)
+	registry := registryOf([]google.GoogleEntry{{Account: machineAccountEmail, Service: "legion-daemon"}})
+	svc.Subjects, svc.Policy = registry, registry.Policy()
+	key := newLoginKey(t)
+	box := google.Identity{Account: machineAccountEmail, Compute: google.ComputeEngine{
+		Project: "example-project", Zone: "example-zone-a", Instance: "41", InstanceID: "41",
+	}}
+	expires := time.Now().Add(59 * time.Minute)
+	id, err := svc.IssueTokenLogin(ctx, TokenLogin{
+		Subject: google.MachineSubject(box, key.thumbprint), Service: "legion-daemon", Host: "example-project/example-zone-a/41",
+		TokenExpires: expires, Thumbprint: key.thumbprint, JWK: key.jwk, Expires: expires,
+	})
+	require.NoError(t, err)
+	cred, err := svc.CredentialForKey(ctx, id.String(), key.thumbprint)
+	require.NoError(t, err)
+	svc.TmuxLauncherThumbprint = cred.proofThumbprint
+	launch := func(claim string) (Enrollment, error) {
+		return svc.Create(ctx, cred, Enrollment{Kind: "tmux", RuntimeID: claim, Claim: claim, Generation: 1, Thumbprint: newLoginKey(t).thumbprint})
+	}
+	enrolled, err := launch("legion-example-stage-41-implementer")
+	require.NoError(t, err)
+	takes := func() bool {
+		t.Helper()
+		ended, err := EndTakes(ctx, svc.Store.Pool, svc.Subjects, enrolled.ID.String())
+		require.NoError(t, err)
+		return ended
+	}
+	require.False(t, takes(), "an end takes the launch before any end is stored")
+
+	_, err = serviceends.StoreEnd(ctx, svc.Store.Pool, accountEnd())
+	require.NoError(t, err)
+	require.True(t, takes(), "the routes still serve a launch whose login's account has ended")
+	_, err = launch("legion-example-stage-42-implementer")
+	require.ErrorIs(t, err, serviceends.ErrEnded, "a launch was enrolled after the end of its login's account")
+
+	done, err := svc.EndService(ctx, accountEnd())
+	require.NoError(t, err)
+	require.Equal(t, 1, done.Enrollments, "the end of the account did not end its tmux launch")
+	var revoked bool
+	require.NoError(t, svc.Store.Pool.QueryRow(ctx, `select revoked_at is not null from enrollments where id = $1`, enrolled.ID).Scan(&revoked))
+	require.True(t, revoked, "the tmux launch of the ended account is still live")
+}
