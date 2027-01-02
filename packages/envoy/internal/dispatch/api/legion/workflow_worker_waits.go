@@ -164,7 +164,7 @@ func (s *Server) writeWorkerTaskWait(w http.ResponseWriter, r *http.Request, iss
 	reply, event, err := s.declareWorkerTaskWait(r, issue, id, writer, declaration, replayOnly)
 	if err != nil {
 		var refusal *apicode.Refused
-		if errors.As(err, &refusal) && refusal.Code == apicode.RunReportConflict {
+		if errors.As(err, &refusal) && (refusal.Code == apicode.RunReportConflict || refusal.Code == apicode.InvalidAsk) {
 			key.Echo(w)
 		}
 		s.WriteHandlerError(w, r, err)
