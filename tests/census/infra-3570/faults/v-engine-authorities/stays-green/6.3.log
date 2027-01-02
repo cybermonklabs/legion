@@ -1,0 +1,25 @@
+commit: 860521254e223cef85579900f36e471620a149b2
+fault diff: 6.3
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+command: go -C packages/daemon test -count=1 ./internal/runtime/sandbox -run '^(TestAnEvictionWhoseUIDNoLongerMatchesLeavesTheSuccessor|TestPodDriftAndReplacePodRefuseALocatorTheRuntimeDidNotMint|TestADueReplacementEvictsItsPodByUIDBeforeItSuspendsTheSandbox|TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes|TestADisruptionBudgetRefusalKeepsThePodUntilTheRetryEvictsTheSameUID)$' -v
+=== RUN   TestPodDriftAndReplacePodRefuseALocatorTheRuntimeDidNotMint
+=== RUN   TestADueReplacementEvictsItsPodByUIDBeforeItSuspendsTheSandbox
+=== RUN   TestADisruptionBudgetRefusalKeepsThePodUntilTheRetryEvictsTheSameUID
+=== RUN   TestAnEvictionWhoseUIDNoLongerMatchesLeavesTheSuccessor
+=== RUN   TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes
+=== RUN   TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes/the_same_UID
+=== RUN   TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes/a_successor_UID
+=== RUN   TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes/a_failed_read
+=== RUN   TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes/no_pod
+--- PASS: TestPodDriftAndReplacePodRefuseALocatorTheRuntimeDidNotMint (0.13s)
+--- PASS: TestAnEvictionWhoseUIDNoLongerMatchesLeavesTheSuccessor (0.18s)
+--- PASS: TestADisruptionBudgetRefusalKeepsThePodUntilTheRetryEvictsTheSameUID (0.20s)
+--- PASS: TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes (0.00s)
+    --- PASS: TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes/a_successor_UID (0.14s)
+    --- PASS: TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes/the_same_UID (0.17s)
+    --- PASS: TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes/no_pod (0.19s)
+    --- PASS: TestAForbiddenEvictionReadsThePermissionAndThePodAndNeverDeletes/a_failed_read (0.20s)
+--- PASS: TestADueReplacementEvictsItsPodByUIDBeforeItSuspendsTheSandbox (0.20s)
+PASS
+ok  	github.com/sjawhar/legion/daemon/internal/runtime/sandbox	0.714s
+exit=0
