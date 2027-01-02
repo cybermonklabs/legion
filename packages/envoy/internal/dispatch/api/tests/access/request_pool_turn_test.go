@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -13,9 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type openedAs struct{ role, project string }
@@ -86,4 +90,117 @@ func TestAWriteThatWaitsForItsTurnAsksAsItsCaller(t *testing.T) {
 		handler.ServeHTTP(answer, request())
 		apitest.WantStatus(t, "open transactions "+where, answer, http.StatusNoContent)
 	}
+}
+
+// TestAWriteThatWaitedReadsItsCallerAgain writes a constraint on an issue of a private project at once, after a wait for the
+// issue's turn, and after a wait in which the caller lost the project. A write that waited reads its caller once more, and its
+// token keeps the project that it writes to. The caller who lost the project gets the answer of an issue that does not exist,
+// and nothing is stored.
+func TestAWriteThatWaitedReadsItsCallerAgain(t *testing.T) {
+	t.Parallel()
+	var roles storetest.RequestRoles
+	counter := &apitest.StatementCounter{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Tracer:   counter,
+		Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, api.RegisterForTest),
+	})
+	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue of the private project", nil)
+	const owner = "erin@example.com"
+	testserver.SeedMember(t, rig.Database, rig.Deps, owner, "full", "")
+	testserver.MakeProjectPrivateFor(t, rig.Database, rig.Deps, apitest.PrivateTestProject, owner)
+	apitest.SeedExec(t, rig.Database, "the caller has the project", `insert into project_access (project_key, principal_kind, principal, added_by)
+		values ($1, 'person', $2, '{"kind":"user","id":"erin@example.com"}') on conflict do nothing`, apitest.PrivateTestProject, apitest.BrokerTestPerson)
+	write := func(key string) func() *httptest.ResponseRecorder {
+		request := rig.Caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+key+"/constraints", apitest.NamingToken,
+			map[string]any{"standard": "RFC 9110", "reference": "https://www.rfc-editor.org/rfc/rfc9110"})
+		return func() *httptest.ResponseRecorder {
+			answer := httptest.NewRecorder()
+			rig.Handler.ServeHTTP(answer, request)
+			return answer
+		}
+	}
+	afterWait := func(change func(other *store.Store) error) *httptest.ResponseRecorder {
+		t.Helper()
+		return storetest.AnswerAfterWait(t, rig.Database, holdIssue(issue), write(issue), change)
+	}
+	stored := func() int64 {
+		t.Helper()
+		return apitest.CountRows(t, rig.Database, `select count(*) from graph_nodes where kind = 'constraint'`)
+	}
+	requireReads := func(what string, since, want int) {
+		t.Helper()
+		if reads := counter.CountResolves(since); reads != want {
+			t.Errorf("%s reads its caller %d times, want %d", what, reads, want)
+		}
+	}
+
+	since := counter.Mark()
+	apitest.RequireTaken(t, "a write that does not wait", write(issue)(), http.StatusCreated)
+	requireReads("a write that does not wait", since, 1)
+	since = counter.Mark()
+	apitest.RequireTaken(t, "a write that waited", afterWait(func(*store.Store) error { return nil }), http.StatusCreated)
+	requireReads("a write that waited", since, 2)
+
+	before := stored()
+	lost := afterWait(func(other *store.Store) error {
+		_, err := other.Pool.Exec(context.Background(), `delete from project_access where project_key = $1 and principal = $2`,
+			apitest.PrivateTestProject, apitest.BrokerTestPerson)
+		return err
+	})
+	const none = apitest.PrivateTestProject + "-404"
+	missing := write(none)()
+	if lost.Code != http.StatusNotFound || missing.Code != lost.Code || strings.ReplaceAll(lost.Body.String(), issue, none) != missing.Body.String() {
+		t.Errorf("a write whose caller lost the project in the wait: %d %s, want the answer of an issue that does not exist: %d %s",
+			lost.Code, lost.Body, missing.Code, missing.Body)
+	}
+	if after := stored(); after != before {
+		t.Errorf("a write whose caller lost the project in the wait stored %d constraints, want none", after-before)
+	}
+}
+
+// TestTheServersOwnWriteGoesOnAfterAWait lets two writes of the server wait for an issue's turn: one without a caller, and the one
+// that settles a delivery inside its sender's request. The route takes full members alone, and the sender becomes a limited member
+// while the delivery waits. Both writes go on, and the delivery ends as sent.
+func TestTheServersOwnWriteGoesOnAfterAWait(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue with a delivery", nil)
+	if err := storetest.AnswerAfterWait(t, rig.Database, holdIssue(issue), func() error {
+		tx, err := rig.Served.BeginInTurn(store.WithTurnRequest(context.Background()), holdIssue(issue))
+		if err != nil {
+			return err
+		}
+		return tx.Rollback(context.Background())
+	}, func(*store.Store) error { return nil }); err != nil {
+		t.Errorf("a write without a caller, after its wait: %v", err)
+	}
+
+	attempt := testserver.SeedKeptAttempt(t, rig.Served, rig.Database, issue, listenerwire.DispatchPostComment, "session:s1")
+	type settled struct {
+		state string
+		err   error
+	}
+	sending := rig.Served.HoldOpenViewer("Only a full member sends this.", func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithTurnRequest(r.Context())
+		ended := storetest.AnswerAfterWait(t, rig.Database, holdIssue(issue), func() settled {
+			state, err := attempt.SettleUnder(ctx, conversations.SendOutcomeForTest{})
+			return settled{state, err}
+		}, func(other *store.Store) error {
+			_, err := other.Pool.Exec(context.Background(), `insert into people (email, member_kind) values ($1, 'restricted')
+				on conflict (email) do update set member_kind = excluded.member_kind`, apitest.BrokerTestPerson)
+			return err
+		})
+		if ended.err != nil || ended.state != model.IntentSent {
+			t.Errorf("the delivery ends as %q after its wait (%v), want %q", ended.state, ended.err, model.IntentSent)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	answer := httptest.NewRecorder()
+	sending.ServeHTTP(answer, testserver.WithAdmittedCaller(t, rig.Served,
+		rig.Caller.Presenting(t, http.MethodGet, "/api/v2/projects", apitest.ScopedToken, nil)))
+	apitest.WantStatus(t, "settle a delivery inside its sender's request", answer, http.StatusNoContent)
+}
+
+func holdIssue(key string) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, store.IssueOwner(key)) }
 }
