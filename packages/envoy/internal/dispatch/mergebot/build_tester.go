@@ -33,7 +33,7 @@ type BuildTester struct {
 
 	endedJobsPerStep int
 	endedJobsBudget  time.Duration
-	endedJobsFrom    map[string]int
+	endedJobsAfter   map[string]int64
 }
 
 func (t *BuildTester) Kind() string { return TesterBuild }

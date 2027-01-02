@@ -10,8 +10,11 @@ body: |-
   run's completion, and the extra minute covers a good read that came within a minute of the last
   stamp. A bound run that the bot's read answers without, with no error, is no
   longer lost as the work `start` while any bot stamped a good read of the run, or stored its
-  completion, within the last 30 minutes: the bot counts that pass as one whose own read of the run
-  failed, and loses the run as `start` only after those 30 minutes. The store refuses the loss where the push's journal holds a pass or a
+  completion, within the last 31 minutes: the bot counts that pass as one whose own read of the run
+  failed, the store refuses that loss where another bot stamped a read or stored the completion
+  since this bot read the push, and the run is lost as `start` only after those 31 minutes. These
+  rules hold once no bot of legion-envoy v103.0.1 or earlier runs; during a roll, such a bot still
+  loses a test at its limit as before this release. The store refuses the loss where the push's journal holds a pass or a
   failure, whatever its age: the push keeps it, and a bot with a build tester acts on it at its next
   pass. A result of none refuses it where it was written less than 30 minutes before, or before a
   good read since. The store also refuses a Job's intent and create once the staging has its

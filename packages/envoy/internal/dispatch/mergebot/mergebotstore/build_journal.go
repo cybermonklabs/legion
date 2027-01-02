@@ -161,7 +161,7 @@ func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUI
 			return false, nil
 		}
 		if build != nil {
-			rows, err := tx.Query(ctx, `select payload, recorded_at from merge_bot_build_journal where repo=$1 and staging=$2 and push=$3 order by id`, repo, id, n)
+			rows, err := tx.Query(ctx, `select payload, recorded_at, id from merge_bot_build_journal where repo=$1 and staging=$2 and push=$3 order by id`, repo, id, n)
 			if err != nil {
 				return false, err
 			}
@@ -286,7 +286,7 @@ func (s *Store) MainBuildIntents(ctx context.Context, repo string, staging uuid.
 
 // NextMainBuild gives the oldest confirmed landing still owed a main build result.
 func (s *Store) NextMainBuild(ctx context.Context, repo string) (mergebot.BuildEvent, bool, error) {
-	rows, err := s.pool.Query(ctx, `select i.payload,i.recorded_at `+mainBuildIntentFrom+`
+	rows, err := s.pool.Query(ctx, `select i.payload,i.recorded_at,i.id `+mainBuildIntentFrom+`
 		where i.repo=$1 and `+mainBuildIntentScope+`
 		and not exists (select 1 from merge_bot_build_journal r
 			where (r.repo,r.staging,r.push)=(i.repo,i.staging,i.push) and r.kind='result')
@@ -372,7 +372,7 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 }
 
 func (s *Store) buildEvents(ctx context.Context, where string, args ...any) ([]mergebot.BuildEvent, error) {
-	rows, err := s.pool.Query(ctx, `select payload, recorded_at from merge_bot_build_journal `+where, args...)
+	rows, err := s.pool.Query(ctx, `select payload, recorded_at, id from merge_bot_build_journal `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +382,8 @@ func (s *Store) buildEvents(ctx context.Context, where string, args ...any) ([]m
 func scanBuildEvent(row pgx.CollectableRow) (mergebot.BuildEvent, error) {
 	var payload []byte
 	var at time.Time
-	if err := row.Scan(&payload, &at); err != nil {
+	var id int64
+	if err := row.Scan(&payload, &at, &id); err != nil {
 		return mergebot.BuildEvent{}, err
 	}
 	var e mergebot.BuildEvent
@@ -392,6 +393,6 @@ func scanBuildEvent(row pgx.CollectableRow) (mergebot.BuildEvent, error) {
 	if e.At.IsZero() {
 		e.At = at
 	}
-	e.RecordedAt = at
+	e.RecordedAt, e.ID = at, id
 	return e, nil
 }

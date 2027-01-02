@@ -525,8 +525,8 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		if push.CompletedAt.After(evidence) {
 			evidence = push.CompletedAt
 		}
-		if push.Run != 0 && pushRun.ID == 0 && dbNow.Before(evidence.Add(StagingStallAfter)) {
-			completionErr = &testUnreadError{fmt.Errorf("GitHub answered no staging run %d on %s within 30 minutes of its last good read or stored completion", push.Run, push.Ref)}
+		if push.Run != 0 && pushRun.ID == 0 && dbNow.Before(evidence.Add(StagingStallAfter+BuildReadStampEvery)) {
+			completionErr = &testUnreadError{fmt.Errorf("GitHub answered no staging run %d on %s within 31 minutes of its last stamped good read or stored completion", push.Run, push.Ref)}
 		}
 	}
 	if push.Run != 0 && pushRun.ID != 0 && push.CompletedAt.IsZero() && dbNow.Sub(push.BuildReadAt) >= BuildReadStampEvery {

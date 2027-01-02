@@ -383,7 +383,7 @@ func mergeBotMainBuildMatches(e, intent *mergebot.BuildEvent) bool {
 
 func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent) mergeBotBuildRunV2 {
 	run := mergeBotBuildRunV2{Jobs: []mergeBotBuildJobV2{}}
-	jobs, deleted, refused := map[string]int{}, map[string]bool{}, map[string]string{}
+	jobs, deleted, refused, names := map[string]int{}, map[string]bool{}, map[string]string{}, map[string]string{}
 	resultAt := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
 	var cause *mergebot.Cause
 	var sawMainIntent bool
@@ -411,7 +411,11 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 			}
 			continue
 		}
-		i, ok := jobs[e.Job]
+		key := e.Job
+		if _, known := jobs[key]; !known && e.Kind == mergebot.BuildRefusal {
+			key = cmp.Or(names[key], key)
+		}
+		i, ok := jobs[key]
 		if !ok {
 			if e.Kind != mergebot.BuildJobIntent {
 				continue
@@ -425,6 +429,7 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 		switch e.Kind {
 		case mergebot.BuildJobCreated:
 			j.Name, j.ManagerUID = e.Name, e.UID
+			names[e.Name] = key
 		case mergebot.BuildJobAdmitted:
 			j.Worker = e.Worker
 		case mergebot.BuildJobUnknown:
@@ -437,12 +442,13 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 			}
 			if e.Kind == mergebot.BuildJobLost && j.Name == "" && e.Name != "" && e.UID != "" {
 				j.Name, j.ManagerUID = e.Name, e.UID
+				names[e.Name] = key
 			}
 		case mergebot.BuildJobDeleted:
 			deleted[e.Job] = true
 		case mergebot.BuildRefusal:
-			if _, ok := refused[e.Job]; !ok {
-				refused[e.Job] = e.Reason
+			if _, ok := refused[key]; !ok {
+				refused[key] = e.Reason
 			}
 		case mergebot.BuildEvidence:
 			j.End, j.LostReason, j.ManifestDigest, j.GroupExit, j.Objects = "complete", "", e.Digest, e.GroupExit, e.Objects

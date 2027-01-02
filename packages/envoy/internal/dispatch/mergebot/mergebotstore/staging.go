@@ -355,6 +355,10 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // A push with a stored timeout has a result, so a call for it stores nothing and answers false,
 // unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
 // goes on with that lost work, which a stop before the next push would otherwise leave standing.
+// A first lost work "start" of a bound run, which a bot stores where GitHub's answer holds no run of
+// that id on the push's ref, stores nothing and answers false while the push's stamp of a good read
+// of the run (build_read_at) or its stored completion is within mergebot.StagingStallAfter and
+// mergebot.BuildReadStampEvery: another bot read the run after this one read the push.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
@@ -369,13 +373,18 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var stored []string
-	var same, timedOut bool
+	var same, timedOut, read bool
 	if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),
- coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null
- from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
+ coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null,
+ coalesce(greatest(p.build_read_at, p.completed_at) > now() - $6::bigint * interval '1 microsecond', false)
+ from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named,
+		(mergebot.StagingStallAfter+mergebot.BuildReadStampEvery).Microseconds()).Scan(&stored, &same, &timedOut, &read); err != nil {
 		return nil, false, err
 	}
 	if timedOut && len(stored) == 0 {
+		return nil, false, nil
+	}
+	if len(stored) == 0 && run != 0 && read && slices.Equal(works, []string{"start"}) {
 		return nil, false, nil
 	}
 	slices.Sort(stored)

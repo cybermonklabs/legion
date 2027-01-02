@@ -788,11 +788,15 @@ error stamps the push, at most once a minute
 until a bot records the run's completion, so a good read that no bot stamped came within a minute of
 the last stamp, and no bot ends a run within 30 minutes of any bot's last good read of it.
 A pass whose read of the bound run gives no error but holds no run with that id on the push's ref
-is, within 30 minutes of the later of any bot's last stamp of a good read of the run and its stored
+is, within 31 minutes of the later of any bot's last stamp of a good read of the run and its stored
 completion, a pass whose own read of the run failed, so it ends nothing: GitHub's listing at the
-commit, which the bot filters, can hold no run for one bot while another bot reads it. After those
-30 minutes, or where the push holds neither a stamp nor a stored completion, the run is lost as the
-work `start` (above). A push whose run is still unbound
+commit, which the bot filters, can hold no run for one bot while another bot reads it. The store
+judges again under the staging's row, so a bot that read the push before another bot stamped a read
+or stored the completion stores no such loss. After those 31 minutes, or where the push holds
+neither a stamp nor a stored completion, the run is lost as the work `start` (above). These rules
+hold once no bot of legion-envoy v103.0.1 or earlier runs: during a roll, such a bot still loses a
+started test at its limit after any failed read of its pass, and a build whose journal holds a pass
+or a failure, as before this release. A push whose run is still unbound
 30 minutes after its send ends its staging as stalled before that. A build's limit is the latest of three
 times. The first is counted from the send: for the plan Job and then for the part Jobs, the
 admission limit, the deadline and two end graces, and then 30 minutes for the verdict,
@@ -864,8 +868,12 @@ and checks no further one 10 seconds after it began, once it checked one (`Ended
 a slow manager holds back the steps of the repositories after it by no more than that and the calls
 of one Job. The Jobs left, and a delete that failed, which it logs, wait for its next step, so a
 cleanup that keeps failing holds no push back. The next step begins after the last Job that the
-step before checked, so a Job whose check keeps failing holds back no other. A main build keeps its Jobs, and so does a run whose
-first result is a pass or a failure.
+step before checked, in the journal's order, and after the newest with the oldest, so a Job whose
+check keeps failing holds back no other. A main build keeps its Jobs, and so does a run whose first
+result is a pass or a failure. A result written after the cleanup listed the run's Jobs, as the
+read of a bot that another bot's end of the staging came before, does not keep them: the staging
+ended without it. The first step after a roll to this release reads, once, the journal of the build
+stagings that ended before it, and closes those with nothing left.
 
 For a create that got no answer (`job_create_unknown`), or whose record the bot did not write, the
 journal holds no UID from the create's answer, so the bot cannot tell which Job, if any, the create
@@ -876,7 +884,10 @@ create that names each Job it finds by its name and UID, or, where none carries 
 `end_grace` after the intent, a refusal that says so; it deletes none of them (R18). Before
 `end_grace` it waits while none carries the token, as the manager can still make the create's Job.
 Where the create's answer reaches the bot later, the journal refuses its record, and the bot
-journals the Job's name and UID as lost and deletes it as above. A Job that no step deletes stops at
+journals the Job's name and UID as lost and deletes it as above. Where the journal refuses the
+record of an answered create because its run ended and then fails to record that name and UID too,
+the bot deletes the Job at once by the name and UID of the answer, with the UID as the delete's
+precondition, as the answer shows the Job is Dispatch's and no later step could bind it. A Job that no step deletes stops at
 its own deadline (`activeDeadlineSeconds`) once it runs, and a suspended one can still run later, as
 Kubernetes counts the deadline only while the Job runs.
 
