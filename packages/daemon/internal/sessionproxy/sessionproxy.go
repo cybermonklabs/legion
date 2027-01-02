@@ -49,6 +49,19 @@ type Config struct {
 	Log                       io.Writer
 	Admit                     func(Peer) error
 	RDS                       ompsessions.Database
+	// Generation, when set, bounds the writer connections: every connection but those from the
+	// proxy's own process, the launcher, whose connections live until Close. Once it ends, no
+	// writer dial starts, a writer dial in flight is cancelled and its client closed, and a dialed
+	// writer connection that is not yet forwarding is closed before its first byte. A writer
+	// connection already forwarding drains until Close. Start's proof dial is not a writer one.
+	Generation *Generation
+	// OnStep, when set, is told of each Step a connection reaches, on that connection's own
+	// goroutine and with no lock held, before the proxy goes on.
+	OnStep func(Step, Peer)
+
+	// selfPID is the proxy's own process, whose connections no Generation bounds: os.Getpid()
+	// where 0.
+	selfPID int
 }
 
 type Signer struct {
@@ -66,6 +79,10 @@ type Proxy struct {
 	dialer     Dialer
 	connectRDS func(context.Context, net.Conn) (net.Conn, error)
 	admit      func(Peer) error
+
+	generation *Generation
+	self       int
+	onStep     func(Step, Peer)
 
 	cancel   context.CancelFunc
 	inFlight sync.WaitGroup
@@ -147,14 +164,17 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	listener.SetUnlinkOnClose(false)
 
 	p := &Proxy{
-		instance: cfg.Instance,
-		listener: listener,
-		dialer:   dialer,
-		admit:    cfg.Admit,
-		cancel:   cancel,
-		drain:    cfg.Drain,
-		conns:    make(map[net.Conn]net.Conn),
-		log:      cfg.Log,
+		instance:   cfg.Instance,
+		listener:   listener,
+		dialer:     dialer,
+		admit:      cfg.Admit,
+		generation: cfg.Generation,
+		self:       cmp.Or(cfg.selfPID, os.Getpid()),
+		onStep:     cfg.OnStep,
+		cancel:     cancel,
+		drain:      cfg.Drain,
+		conns:      make(map[net.Conn]net.Conn),
+		log:        cfg.Log,
 	}
 	switch {
 	case cfg.WriterAudience != "":
@@ -268,8 +288,20 @@ func (p *Proxy) accept(ctx context.Context) {
 }
 
 func (p *Proxy) serve(ctx context.Context, client net.Conn) {
-	if p.admit != nil && !p.admitted(client) {
+	peer, writer, ok := p.admitted(client)
+	if !ok {
 		return
+	}
+	p.step(StepAdmitted, peer)
+	var dial *reservation
+	if writer {
+		if dial = p.generation.beginDial(ctx, client); dial == nil {
+			_ = client.Close()
+			p.ended(StepEndedBeforeDial, peer, nil)
+			return
+		}
+		defer dial.cancel()
+		ctx = dial.ctx
 	}
 	var upstream net.Conn
 	var err error
@@ -277,6 +309,14 @@ func (p *Proxy) serve(ctx context.Context, client net.Conn) {
 		upstream, err = p.dialer.Dial(ctx, p.instance)
 	} else {
 		upstream, err = p.connectRDS(ctx, client)
+	}
+	if dial != nil && p.generation.endDial(dial) {
+		_ = client.Close()
+		if err == nil && upstream != nil {
+			_ = upstream.Close()
+		}
+		p.ended(StepEndedInDial, peer, err)
+		return
 	}
 	if err != nil {
 		_ = client.Close()
@@ -287,10 +327,16 @@ func (p *Proxy) serve(ctx context.Context, client net.Conn) {
 		_ = client.Close()
 		return
 	}
-	if !p.track(client, upstream) {
+	p.step(StepDialed, peer)
+	tracked, ended := p.beginForward(dial, client, upstream)
+	if ended {
+		p.ended(StepEndedBeforeForward, peer, nil)
+	}
+	if !tracked {
 		return
 	}
 	defer p.untrack(client)
+	p.step(StepForwarding, peer)
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
@@ -310,20 +356,162 @@ func (p *Proxy) serve(ctx context.Context, client net.Conn) {
 	copies.Wait()
 }
 
-func (p *Proxy) admitted(client net.Conn) bool {
+// beginForward commits a dialed connection to forwarding: it moves both ends to the set Close
+// drains, unless the proxy is closing or, for a writer connection, its generation ended after the
+// dial, and then it closes both ends and reports ended. A writer connection commits under its
+// generation's lock, so End either finds it forwarding, to drain, or keeps it from any copy.
+func (p *Proxy) beginForward(dial *reservation, client, upstream net.Conn) (tracked, ended bool) {
+	if dial == nil {
+		return p.track(client, upstream), false
+	}
+	g := p.generation
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.ended {
+		_ = client.Close()
+		_ = upstream.Close()
+		return false, true
+	}
+	return p.track(client, upstream), false
+}
+
+// admitted reads and admits the process that connected, and says whether its connection is a
+// writer one, which the generation bounds. A connection whose process cannot be read is refused
+// where Admit is set, and is a writer one where it is not.
+func (p *Proxy) admitted(client net.Conn) (peer Peer, writer, ok bool) {
+	if p.admit == nil && p.generation == nil {
+		return Peer{}, false, true
+	}
 	peer, err := readPeer(client)
-	if err != nil {
+	switch {
+	case err != nil && p.admit == nil:
+		return Peer{}, true, true
+	case err != nil:
 		_ = client.Close()
 		p.logf("sessionproxy: refused a connection to %s from a process whose pid could not be read: %v", p.instance, err)
-		return false
+		return Peer{}, false, false
 	}
-	if err := p.admit(peer); err != nil {
-		command := peerCommand(peer.PID)
-		_ = client.Close()
-		p.logf("sessionproxy: refused a connection to %s from pid %d (%s): %v", p.instance, peer.PID, command, err)
-		return false
+	if p.admit != nil {
+		if err := p.admit(peer); err != nil {
+			command := peerCommand(peer.PID)
+			_ = client.Close()
+			p.logf("sessionproxy: refused a connection to %s from pid %d (%s): %v", p.instance, peer.PID, command, err)
+			return peer, false, false
+		}
 	}
-	return true
+	return peer, p.generation != nil && peer.PID != p.self, true
+}
+
+func (p *Proxy) step(step Step, peer Peer) {
+	if p.onStep != nil {
+		p.onStep(step, peer)
+	}
+}
+
+// ended logs why a writer connection's generation stopped it, then reports that step.
+func (p *Proxy) ended(step Step, peer Peer, dialErr error) {
+	switch {
+	case step == StepEndedBeforeDial:
+		p.logf("sessionproxy: refused a connection to %s from pid %d: its generation ended before its dial", p.instance, peer.PID)
+	case step == StepEndedInDial && dialErr != nil:
+		p.logf("sessionproxy: closed a connection to %s from pid %d: its generation ended during its dial, which returned: %v", p.instance, peer.PID, dialErr)
+	case step == StepEndedInDial:
+		p.logf("sessionproxy: closed a connection to %s from pid %d and the connection its dial returned: its generation ended during that dial", p.instance, peer.PID)
+	case step == StepEndedBeforeForward:
+		p.logf("sessionproxy: closed a connection to %s from pid %d and its dialed connection: its generation ended before forwarding began", p.instance, peer.PID)
+	}
+	p.step(step, peer)
+}
+
+// Step is a point a connection reaches on its way through the proxy, which Config.OnStep is told of.
+type Step string
+
+const (
+	// StepAdmitted: Admit, where set, accepted the connection, and its dial is not yet committed.
+	StepAdmitted Step = "admitted"
+	// StepDialed: the connection's dial returned a connection, and forwarding is not yet committed.
+	StepDialed Step = "dialed"
+	// StepForwarding: both ends are in the set Close drains, and no byte has been copied yet.
+	StepForwarding Step = "forwarding"
+	// StepEndedBeforeDial: the writer connection's generation had ended, so no dial started for it.
+	StepEndedBeforeDial Step = "ended-before-dial"
+	// StepEndedInDial: the generation ended during the writer connection's dial, End cancelled that
+	// dial, and the proxy closed the client and any connection the dial still returned.
+	StepEndedInDial Step = "ended-in-dial"
+	// StepEndedBeforeForward: the generation ended after the writer connection's dial returned and
+	// before forwarding was committed, and the proxy closed both ends without a copy.
+	StepEndedBeforeForward Step = "ended-before-forward"
+)
+
+// Generation is the lifetime of one launcher generation's writer connections. The launcher makes it
+// with NewGeneration before it starts the generation's proxy, and ends it once the generation stops,
+// is replaced, is abandoned during its start or exits, before it closes the proxy.
+type Generation struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	ended   bool
+	dialing map[*reservation]struct{}
+}
+
+// reservation is one writer connection's dial, from its commit until the dial returns.
+type reservation struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	client    net.Conn
+	cancelled bool
+}
+
+func NewGeneration() *Generation {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Generation{ctx: ctx, cancel: cancel, dialing: make(map[*reservation]struct{})}
+}
+
+// Context is done once the generation ends. An admission that waits for the generation's agent
+// waits on it as well.
+func (g *Generation) Context() context.Context { return g.ctx }
+
+// End retires the generation. No writer dial starts after it. It cancels each writer dial in
+// flight and closes that dial's client, and a writer connection whose dial has returned is closed
+// before its first byte unless it is already forwarding. A writer connection already forwarding
+// drains until the proxy's Close. A second End does nothing.
+func (g *Generation) End() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.ended {
+		return
+	}
+	g.ended = true
+	g.cancel()
+	for dial := range g.dialing {
+		dial.cancelled = true
+		dial.cancel()
+		_ = dial.client.Close()
+	}
+	clear(g.dialing)
+}
+
+// beginDial commits a writer connection's dial, or returns nil once the generation has ended. The
+// dial's context is ctx's child, which End cancels while the dial is in flight.
+func (g *Generation) beginDial(ctx context.Context, client net.Conn) *reservation {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.ended {
+		return nil
+	}
+	dial := &reservation{client: client}
+	dial.ctx, dial.cancel = context.WithCancel(ctx)
+	g.dialing[dial] = struct{}{}
+	return dial
+}
+
+// endDial takes back a dial that returned, and says whether End cancelled it first.
+func (g *Generation) endDial(dial *reservation) (cancelled bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.dialing, dial)
+	return dial.cancelled
 }
 
 func peerCommand(pid int) string {
@@ -347,7 +535,12 @@ type connectorDialer struct {
 	dialer *cloudsqlconn.Dialer
 }
 
+// Dial opens no socket for a context that is already done: a writer dial that its generation's End
+// cancelled before the connector began returns at once.
 func (c connectorDialer) Dial(ctx context.Context, instance string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return c.dialer.Dial(ctx, instance)
 }
 

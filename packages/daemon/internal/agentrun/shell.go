@@ -91,15 +91,19 @@ func (r *runner) runShell(run *shellRun) {
 		}),
 		Directory: program.Directory,
 		Output:    output,
+		InHome:    true,
 	})
 	result := legionacp.ShellResult{Ended: legionacp.ShellExit}
-	exit := &ExitError{}
+	exit, ended := &ExitError{}, ctx.Err()
+	if errors.Is(err, ErrEndUnknown) {
+		ended = nil
+	}
 	switch {
 	case err == nil:
 		result.ExitCode = new(0)
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(ended, context.DeadlineExceeded):
 		result.Ended = legionacp.ShellLimit
-	case ctx.Err() != nil, errors.Is(err, context.Canceled):
+	case ended != nil, errors.Is(err, context.Canceled):
 		result.Ended = legionacp.ShellClosing
 	case errors.As(err, &exit):
 		result.ExitCode = &exit.Code

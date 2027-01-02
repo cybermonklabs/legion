@@ -5,6 +5,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"syscall"
@@ -17,6 +18,15 @@ func applyRoleNamespace(*syscall.SysProcAttr, bool) error { return errRoleNamesp
 func roleNamespaceAttr(bool) (*syscall.SysProcAttr, error) { return nil, errRoleNamespacesNeedLinux }
 
 func roleInit(context.Context, RoleInitConfig) error { return errRoleNamespacesNeedLinux }
+
+func rolePair() (*net.UnixConn, *os.File, error) { return nil, nil, errRoleNamespacesNeedLinux }
+
+func (m *manager) runInHome(context.Context, roleCommand, *child) error {
+	return errRoleNamespacesNeedLinux
+}
+
+// HomeCommand needs Linux.
+func HomeCommand() error { return errRoleNamespacesNeedLinux }
 
 func enterRoleUserNamespace(int) func(*syscall.SysProcAttr) { return func(*syscall.SysProcAttr) {} }
 
@@ -52,3 +62,18 @@ func containWorkspaceRead(RoleCover, string, bool) (string, func(), error) {
 func mountEmptyReadOnlyDir(string) error { return errRoleNamespacesNeedLinux }
 
 func nestedReadStarter(*exec.Cmd) (func(), error) { return nil, errRoleNamespacesNeedLinux }
+
+func (c Config) recordedHelper() string { return c.recordedHelperPath }
+
+var errIsolationNeedsLinux = errors.New("a controller's own user namespace needs Linux")
+
+func isolateControllerShim(*syscall.SysProcAttr, int, int) error { return errIsolationNeedsLinux }
+
+func (m *manager) holdControllerIsolation(*child) error { return errIsolationNeedsLinux }
+
+func endUnisolatedShim(cmd *exec.Cmd) {
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+}
+
+func auxiliarySession(int) error { return nil }

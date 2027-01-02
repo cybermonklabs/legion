@@ -38,6 +38,7 @@ go_test(
         "close_race_test.go",
         "connector_test.go",
         "connector_tls_timeout_test.go",
+        "generation_test.go",
         "rds_test.go",
         "sessionproxy_test.go",
         "testmain_test.go",
