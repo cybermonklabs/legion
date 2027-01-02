@@ -21,22 +21,22 @@ function open(losses: RelayLosses, world: World, opening: Partial<Opening> = {})
 }
 
 async function stateOf(world: World) {
-  await world.pass(0);
+  await world.settle();
   const { notices, pathAnswer } = (await world.view()).native;
   return { place: pathAnswer?.place, owed: notices.size, read: world.read.length };
 }
 
 test("an answer waits for the records of its own session, whichever session is open", async () => {
-  const first = new World(WAS_NATIVE);
-  const second = new NextWorld(WAS_NATIVE);
+  const first = new NextWorld(WAS_NATIVE);
+  const second = new World(WAS_NATIVE);
   const losses = createRelayLosses();
-  losses.onPath(NEXT, "relay", 0);
+  losses.onPath(SESSION, "relay", 0);
   open(losses, first);
-  losses.onPath(SESSION, "relay", 4);
+  losses.onPath(NEXT, "relay", 4);
   expect(await stateOf(first)).toEqual({ place: 4, owed: 0, read: 0 });
   expect(await stateOf(second)).toEqual({ place: undefined, owed: 0, read: 0 });
   open(losses, second);
-  losses.onPath(SESSION, "relay", 5);
+  losses.onPath(NEXT, "relay", 5);
   expect(await stateOf(second)).toEqual({ place: 0, owed: 0, read: 1 });
   expect(await stateOf(first)).toEqual({ place: 4, owed: 0, read: 0 });
   open(losses, first);

@@ -83,7 +83,10 @@ test("without one, a session that was on the native path and whose token says th
   const answer = { ...RELAY, envoy_path_place: 0 }
   await withPathsServer({ entry, answer, before }, async (session) => {
     await session.untilOnRelay()
-    await session.untilServed("the number to be saved", async () => (await savedIn(config))?.place === 0)
+    await session.untilServed(
+      "the number to be saved",
+      async () => (await savedIn(config))?.place === 0,
+    )
     await session.untilServed("Claude to hear it", () =>
       session.told().some((text) => text.includes("may be missing")),
     )

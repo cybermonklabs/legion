@@ -2780,7 +2780,10 @@ test.each([
     const envoy = new StandInEnvoy("legacy")
     envoy.place = 0
     await startSession({ envoy, machine })
-    await until("the word about the lost mail", async () => (await missingWords(machine)).length > 0)
+    await until(
+      "the word about the lost mail",
+      async () => (await missingWords(machine)).length > 0,
+    )
     expect((await missingWords(machine)).join().includes(ELSEWHERE)).toBe(isThere)
   },
 )

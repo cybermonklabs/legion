@@ -323,9 +323,12 @@ describe("the servers of each path", () => {
         await settle();
         await host.beat();
         expect(host.listed(TOPIC)).toBe(true);
-        const saved = host.journal().rows.flatMap((row) => hostRecordsFromEntry(row) ?? []);
-        const places = saved.filter(({ sessionId }) => sessionId === NEXT_SESSION);
-        expect(JSON.stringify(places)).toContain('"pathAnswer":{"path":"relay","place":3}');
+        const saved = host
+          .journal()
+          .rows.flatMap((row) => hostRecordsFromEntry(row) ?? [])
+          .map((record) => JSON.stringify(record))
+          .filter((record) => record.includes(NEXT_SESSION));
+        expect(saved.join()).toContain('"pathAnswer":{"path":"relay","place":3}');
       })()
   );
 
