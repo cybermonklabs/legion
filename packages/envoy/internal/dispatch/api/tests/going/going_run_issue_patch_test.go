@@ -120,12 +120,13 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeOfItsRow(t *testing.T) {
 	}
 
 	takeNode("before the node of its row is written")
+	var creator model.Actor
 	var createdAt time.Time
-	if err := database.Pool.QueryRow(ctx, `select created_at from issues where key = $1`, issue).Scan(&createdAt); err != nil {
-		t.Fatalf("read when the issue was created: %v", err)
+	if err := database.Pool.QueryRow(ctx, `select created_by, created_at from issues where key = $1`, issue).Scan(&creator, &createdAt); err != nil {
+		t.Fatalf("read who created the issue and when: %v", err)
 	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return graphstore.Write(ctx, tx, []graphstore.Node{graphstore.IssueNode(issue, "RON", alice, createdAt)}, nil)
+		return graphstore.Write(ctx, tx, []graphstore.Node{graphstore.IssueNode(issue, "RON", creator, createdAt)}, nil)
 	}); err != nil {
 		t.Fatalf("write the node of the issue's row: %v", err)
 	}

@@ -555,6 +555,11 @@ func createAsThePreviousRelease(t *testing.T, database *store.Store, service *Se
 	if err != nil {
 		t.Fatalf("append the creation's event of %s: %v", slug, err)
 	}
+	node := graphstore.ArtifactNode("CORE-1/"+slug, "CORE", "", model.Actor{Kind: "user", ID: "alice"}, versionAt)
+	node.SourceEvent = event
+	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
+		t.Fatalf("write the node of the created document %s under its event: %v", slug, err)
+	}
 	indexVersionAsThePreviousRelease(t, tx, document, 1, versionAt, event, markdown, blocks, nil, []blockLinkRow{link})
 	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
 		t.Fatalf("settle the re-index queue's row of %s as the previous release's upload does: %v", slug, err)
@@ -562,7 +567,6 @@ func createAsThePreviousRelease(t *testing.T, database *store.Store, service *Se
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	writeObjectNodes(t, database)
 	return document, link, event
 }
 
@@ -667,7 +671,9 @@ func requireCensusReadsZero(t *testing.T, database *store.Store, when string) {
 		}
 	}
 	if census.Refused() {
-		t.Fatalf("the census refused with %d difference(s) %s, want zero", census.Differences(), when)
+		var printed strings.Builder
+		census.Write(&printed)
+		t.Fatalf("the census refused with %d difference(s) %s, want zero:\n%s", census.Differences(), when, printed.String())
 	}
 }
 
