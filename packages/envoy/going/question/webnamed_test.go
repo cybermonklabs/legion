@@ -220,6 +220,47 @@ func TestTheWebQuestionSpeaksOfACutListOfProjectsOnlyWhenTheListIsCut(t *testing
 	}
 }
 
+// TestAProjectNameIsFoundHoweverItIsSpacedOrCased: a project's name is found in words that write it
+// with other case, spaces, hyphens or underscores, and a name written so is found in words that
+// write it plainly, but only at the borders of words. A project's key is found as a whole word, as
+// before.
+func TestAProjectNameIsFoundHoweverItIsSpacedOrCased(t *testing.T) {
+	for _, c := range []struct {
+		project projectRead
+		words   string
+		said    string
+	}{
+		{projectRead{Key: "DA", Name: "Demo app"}, "What is the newest release of demo-app?", "demo-app"},
+		{projectRead{Key: "DA", Name: "Demo app"}, "What is the newest release of DemoApp?", "DemoApp"},
+		{projectRead{Key: "DA", Name: "Demo app"}, "is demo_app down", "demo_app"},
+		{projectRead{Key: "DA", Name: "Demo app"}, "the DEMO  APP docs", "DEMO  APP"},
+		{projectRead{Key: "DA", Name: "DemoApp"}, "What is the newest release of Demo app?", "Demo app"},
+		{projectRead{Key: "DA", Name: "demo-app"}, "What is the newest release of Demo App?", "Demo App"},
+		{projectRead{Key: "DA", Name: "demo_app"}, "What is the newest release of demo-app?", "demo-app"},
+		{projectRead{Key: "BET", Name: "Bet"}, "Is Rust a good bet?", "bet"},
+		{projectRead{Key: "BET", Name: "Bet"}, "what is new in BET-4?", "BET"},
+		{projectRead{Key: "DA", Name: "Demo app"}, "the demo apps", ""},
+		{projectRead{Key: "DA", Name: "Demo app"}, "a pseudo demo apple", ""},
+		{projectRead{Key: "BET", Name: "Bet"}, "Is Rust better than Go for a new web backend?", ""},
+		{projectRead{Key: "BET", Name: "Bet"}, "the alphabet of the Greeks", ""},
+		{projectRead{Key: "BET", Name: "Bet"}, "what is new in alphaBET-4?", ""},
+		{projectRead{Key: "DEMO", Name: "Board"}, "what is new in de-mo?", ""},
+		{projectRead{Key: "DEMO", Name: "Board"}, "what is new in DEMO-7?", "DEMO"},
+	} {
+		a := newAnswer(&fakeRun{}, Request{Words: c.words})
+		a.projects = []projectRead{c.project}
+		if found := len(a.namedIn(c.words)) > 0; found != (c.said != "") {
+			t.Errorf("the project %s (%s) is found in %q %t, want %t", c.project.Key, c.project.Name, c.words, found, c.said != "")
+			continue
+		}
+		if c.said != "" {
+			if got := saidOf(c.project, []string{c.words}); got != c.said {
+				t.Errorf("the choice for the project %s (%s) in %q quotes %q, want %q", c.project.Key, c.project.Name, c.words, got, c.said)
+			}
+		}
+	}
+}
+
 func projectsPath(offset int) string {
 	return "/api/v2/projects?limit=" + strconv.Itoa(projectsPage) + "&offset=" + strconv.Itoa(offset)
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -504,13 +505,22 @@ func (a *answer) webFirst(ctx context.Context) (bool, error) {
 func (a *answer) namedIn(words string) []projectRead {
 	var named []projectRead
 	for _, project := range a.projects {
-		if slices.ContainsFunc([]string{project.Key, project.Name}, func(name string) bool {
-			return strings.TrimSpace(name) != "" && wholeWords(strings.TrimSpace(name)).MatchString(words)
-		}) {
+		if slices.ContainsFunc(projectWords(project), func(name *regexp.Regexp) bool { return name.MatchString(words) }) {
 			named = append(named, project)
 		}
 	}
 	return named
+}
+
+func projectWords(project projectRead) []*regexp.Regexp {
+	var found []*regexp.Regexp
+	if name := spelledAnyWay(project.Name); name != nil {
+		found = append(found, name)
+	}
+	if key := strings.TrimSpace(project.Key); key != "" {
+		found = append(found, wholeWords(key))
+	}
+	return found
 }
 
 func (a *answer) meantUnknown(named []projectRead) []projectRead {
@@ -532,11 +542,8 @@ func (a *answer) askMeant(questions map[string]agentloop.Question, named []proje
 
 func saidOf(project projectRead, words []string) string {
 	for _, text := range words {
-		for _, name := range []string{project.Name, project.Key} {
-			if name = strings.TrimSpace(name); name == "" {
-				continue
-			}
-			if found := wholeWords(name).FindStringSubmatch(text); found != nil {
+		for _, name := range projectWords(project) {
+			if found := name.FindStringSubmatch(text); found != nil {
 				return found[1]
 			}
 		}
@@ -654,17 +661,26 @@ func webSearchQuestion(projectsCut bool) string {
 func (a *answer) projectNames() []*regexp.Regexp {
 	var names []*regexp.Regexp
 	for _, project := range a.projects {
-		for _, name := range []string{project.Key, project.Name} {
-			if strings.TrimSpace(name) != "" {
-				names = append(names, wholeWords(strings.TrimSpace(name)))
-			}
-		}
+		names = append(names, projectWords(project)...)
 	}
 	return names
 }
 
 func wholeWords(words string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(` + regexp.QuoteMeta(words) + `)(?:$|[^\pL\pN])`)
+}
+
+func spelledAnyWay(name string) *regexp.Regexp {
+	var letters []string
+	for _, letter := range name {
+		if !unicode.IsSpace(letter) && letter != '-' && letter != '_' {
+			letters = append(letters, regexp.QuoteMeta(string(letter)))
+		}
+	}
+	if len(letters) == 0 {
+		return nil
+	}
+	return regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(` + strings.Join(letters, `[\s\p{Z}_-]*`) + `)(?:$|[^\pL\pN])`)
 }
 
 func searchOptions(words []searchWords) map[string]string {
