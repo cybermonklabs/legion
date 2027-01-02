@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "enum": [
+        "CHECK_IN_DUE_MOVED"
+      ],
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "due_at": {
+      "description": "The due time the check-in is due at now, which the present report form gives.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
+    "code",
+    "error",
+    "due_at"
+  ],
+  "type": "object"
+}

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type { GraphEdge, GraphReferences } from "@legion/contracts";
+import type { DisplayTree, GraphEdge, GraphReferences } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -658,9 +658,11 @@ test("a block of a project document's comment links to its comment, with no frag
   );
 });
 
-test("a block whose excerpt the cut left empty is linked to its block and draws no excerpt", async () => {
+async function blockExcerptPanel(text: string, tree = false) {
+  const edge = blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", text);
+  const excerpt = tree ? { ...edge.excerpt, text_tree: displayTree(text) } : edge.excerpt;
   const { getReferences, view } = renderPanel({
-    edges: [blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", "")],
+    edges: [{ ...edge, excerpt }],
     node: {
       ...graphNodeFields(),
       id: "CORE-1",
@@ -673,8 +675,14 @@ test("a block whose excerpt the cut left empty is linked to its block and draws 
     getReferences.mockRestore();
     view.unmount();
   };
+  return screen.findByRole("region", { name: "Referenced by" });
+}
 
-  const panel = await screen.findByRole("region", { name: "Referenced by" });
+test.each([
+  ["the cut left empty", ""],
+  ["the cut left inside its opening line", `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`],
+])("a block whose excerpt %s is linked to its block and draws no excerpt", async (_, text) => {
+  const panel = await blockExcerptPanel(text);
   const row = await waitFor(() => {
     const found = panel.querySelector("li li");
     expect(found).not.toBeNull();
@@ -683,6 +691,29 @@ test("a block whose excerpt the cut left empty is linked to its block and draws 
   expect(row.querySelector("p")).toBeNull();
   expect(row.querySelector("[data-markdown-preview], .dispatch-markdown")).toBeNull();
 });
+
+const TASK = ':::plan_task{#b1 serves="dispatch://CORE-2/spec#b-r1"}\nRetry the relay once';
+const CALLOUT = ':::callout{#b1 kind="note" title="Watch the relay"}\nRetry the relay once\n:::';
+const LONG = `:::callout{#b1-${"x".repeat(300)} title="Watch the relay"}\nRetry the relay once\n:::`;
+
+test.each([
+  ["a plan task", TASK, false],
+  ["a callout with a title", CALLOUT, false],
+  ["a callout with a title, with its tree", CALLOUT, true],
+  ["a callout with a long id, with its tree", LONG, true],
+  ["a callout cut inside its title", ':::callout{#b1 title="Watch the relay', false],
+] as const)(
+  "a block whose excerpt is %s draws the words a person wrote",
+  async (name, text, tree) => {
+    const panel = await blockExcerptPanel(text, tree);
+    const words = name.startsWith("a callout") ? "Watch the relay" : "Retry the relay once";
+    await waitFor(() => expect(within(panel).getByText(words, { exact: false })).toBeTruthy());
+    if (!name.endsWith("inside its title")) expect(panel.textContent).toContain("Retry the relay");
+    expect(panel.textContent).not.toContain(":::");
+    const more = within(panel).queryAllByRole("button", { name: "Show more" });
+    expect(more).toHaveLength(text === LONG ? 1 : 0);
+  }
+);
 
 test("a citing comment's excerpt is rendered, and a citing issue's title is shown as written", async () => {
   const comment = "11111111-1111-4111-8111-111111111111";
@@ -743,6 +774,134 @@ test("a citing comment's excerpt is rendered, and a citing issue's title is show
   );
   expect(fromComment.getByText("first", { selector: "strong" })).toBeDefined();
   expect(within(sources[1] as HTMLElement).getByText(written)).toBeDefined();
+});
+
+const COMMENT_ID = "11111111-1111-4111-8111-111111111111";
+
+function literalEdge(text: string, block: boolean, tree: boolean): GraphEdge {
+  const excerpt = {
+    ...(block ? { block_id: "b1" } : {}),
+    text,
+    ...(tree ? { text_tree: displayTree(text) } : {}),
+  };
+  if (block) return { ...itemBlockEdge("comment", COMMENT_ID, "b1", text), excerpt };
+  return {
+    created_at: createdAt,
+    direction: "in",
+    excerpt,
+    kind: "mentions",
+    node: {
+      ...graphNodeFields(),
+      id: COMMENT_ID,
+      issue_key: "OPS-1",
+      kind: "comment",
+      project: "OPS",
+      ref: `dispatch://OPS-1/comment/${COMMENT_ID}`,
+    },
+    source_seq: 11,
+  };
+}
+
+const LITERALS = [
+  ":::literal-probe remains visible. See dispatch://CORE-1.",
+  ':::plan_task{#t1 serves="x"} is what the Plan tab drew. See dispatch://CORE-1.',
+];
+
+test.each(
+  LITERALS.flatMap((text) =>
+    [true, false].flatMap((block) => [true, false].map((tree) => ({ block, text, tree })))
+  )
+)(
+  "a citing comment that opens with colons draws its words and link: $text, as a block $block, with a tree $tree",
+  async ({ block, text, tree }) => {
+    await warmMarkdownRenderer();
+    const { getReferences, view } = renderPanel({
+      edges: [literalEdge(text, block, tree)],
+      node: {
+        ...graphNodeFields(),
+        id: "CORE-1",
+        issue_key: "CORE-1",
+        kind: "issue",
+        ref: "dispatch://CORE-1",
+      },
+    });
+    restore = () => {
+      getReferences.mockRestore();
+      view.unmount();
+    };
+
+    const panel = await screen.findByRole("region", { name: "Referenced by" });
+    const words = text.slice(0, text.indexOf(" See"));
+    await waitFor(() => expect(panel.textContent).toContain(words));
+    expect(
+      within(panel)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href"))
+    ).toContain("/issues/CORE-1");
+  }
+);
+
+test.each([":::plan_task{#t1}", ":::plan_task{#t1} example"])(
+  "a related issue's title that opens with colons is drawn as written: %s",
+  async (title) => {
+    const { getReferences, view } = renderPanel({
+      edges: [
+        {
+          created_at: createdAt,
+          direction: "in",
+          excerpt: { text: title },
+          kind: "blocked_by",
+          node: {
+            ...graphNodeFields(),
+            id: "OPS-2",
+            issue_key: "OPS-2",
+            kind: "issue",
+            project: "OPS",
+            ref: "dispatch://OPS-2",
+          },
+          source_seq: 12,
+        },
+      ],
+      node: {
+        ...graphNodeFields(),
+        id: "CORE-1",
+        issue_key: "CORE-1",
+        kind: "issue",
+        ref: "dispatch://CORE-1",
+      },
+    });
+    restore = () => {
+      getReferences.mockRestore();
+      view.unmount();
+    };
+    const panel = await screen.findByRole("region", { name: "Referenced by" });
+    expect(await within(panel).findByText(title)).toBeDefined();
+  }
+);
+
+test("a check whose long opener is drawn from its tree is clamped with Show more", async () => {
+  await warmMarkdownRenderer();
+  const serves = Array.from({ length: 11 }, (_, n) => `dispatch://CORE-2/spec#b-r${n}`).join(" ");
+  const text = `:::check{#b1 serves="${serves}" surface="browser" run="a" when="before_merge" negative_control="c"}\nRetry the relay once.\n:::`;
+  const edge = blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", text);
+  const tree = displayTree(text);
+  expect((tree?.content as DisplayTree[] | undefined)?.[0]?.type).toBe("check");
+  const { getReferences, view } = renderPanel({
+    edges: [{ ...edge, excerpt: { ...edge.excerpt, text, text_tree: tree } }],
+    node: {
+      ...graphNodeFields(),
+      id: "CORE-1",
+      issue_key: "CORE-1",
+      kind: "issue",
+      ref: "dispatch://CORE-1",
+    },
+  });
+  restore = () => {
+    getReferences.mockRestore();
+    view.unmount();
+  };
+  const panel = await screen.findByRole("region", { name: "Referenced by" });
+  expect(await within(panel).findByRole("button", { name: "Show more" })).toBeDefined();
 });
 
 test("a document block's excerpt is drawn from its tree and reads a #id against its document", async () => {

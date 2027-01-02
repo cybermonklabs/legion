@@ -222,6 +222,7 @@ type Start struct {
 	limit       *look.Known
 	compared    []readMessage
 	logLast     uint64
+	steps       steps
 }
 
 // Counts are what a Runner has done since New. Refused are the copies that the mailboxes refused, each time
@@ -250,6 +251,8 @@ type Counts struct {
 	// FormsRefused are the rows, marks and places that could not be written because their own form refused
 	// them, each time again.
 	FormsRefused int64
+	// SetAside are the sessions that the slice set aside, each time again, by one of SetAsideCauses.
+	SetAside map[string]int64
 	// NoBorder are the daemon instructions that no session got because no border of instructions is set.
 	NoBorder int64
 }
@@ -258,7 +261,7 @@ type counters struct {
 	read, copies, covered, rows, olderRows, places, marks, marksEnded                      atomic.Int64
 	rowReads, rowsLost, passedNewer, looks, heldBack, missing, copyMissing, copyImpossible atomic.Int64
 	refused, ended, formsRefused, noBorder                                                 atomic.Int64
-	forged                                                                                 forgedCount
+	forged, setAside                                                                       countByReason
 }
 
 func (c *counters) endedByAge(first, last uint64) {
@@ -302,7 +305,7 @@ func (r *Runner) Counts() Counts {
 		RowReads: r.count.rowReads.Load(), RowsLost: r.count.rowsLost.Load(), PassedNewer: r.count.passedNewer.Load(), Looks: r.count.looks.Load(),
 		HeldBack: r.count.heldBack.Load(), CopiesMissing: r.count.copyMissing.Load(), CopiesImpossible: r.count.copyImpossible.Load(), MissingCopies: r.count.missing.Load(),
 		Refused: r.count.refused.Load(), Ended: r.count.ended.Load(), Forged: r.count.forged.all(),
-		FormsRefused: r.count.formsRefused.Load(), NoBorder: r.count.noBorder.Load(),
+		FormsRefused: r.count.formsRefused.Load(), SetAside: r.count.setAside.all(), NoBorder: r.count.noBorder.Load(),
 	}
 }
 

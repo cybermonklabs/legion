@@ -280,6 +280,7 @@ export function readContributions(
 ): Contribution[] {
   const find = kind.find;
   if (find === undefined) return [];
+  if ("call" in find && !text.includes(find.call)) return [];
   const source = ts.createSourceFile(
     file,
     text,
@@ -336,8 +337,7 @@ export function readContributions(
     }
     return contributions;
   }
-  if (!text.includes(find.call)) return [];
-  const declared = new Set<TypeScript.Node>();
+  const followed = new Set<TypeScript.Node>();
   for (const declaration of exportedConsts(ts, source)) {
     const value = declaration.initializer && unwrap(ts, declaration.initializer);
     if (
@@ -349,7 +349,7 @@ export function readContributions(
     ) {
       continue;
     }
-    declared.add(value);
+    followed.add(value.expression);
     const argument = value.arguments[0] && unwrap(ts, value.arguments[0]);
     const where = `${file}: ${declaration.name.text}`;
     if (argument === undefined || !ts.isObjectLiteralExpression(argument)) {
@@ -361,13 +361,19 @@ export function readContributions(
   }
   const visit = (node: TypeScript.Node): void => {
     if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === find.call &&
-      !declared.has(node)
+      (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
+      node.text === find.call &&
+      !followed.has(node) &&
+      !(ts.isImportSpecifier(node.parent) && node.parent.propertyName === undefined) &&
+      !(ts.isFunctionDeclaration(node.parent) && node.parent.name === node)
     ) {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-      errors.push(`${file}:${line + 1}: calls ${find.call} outside an exported top-level const`);
+      const called = ts.isCallExpression(node.parent) && node.parent.expression === node;
+      errors.push(
+        called
+          ? `${file}:${line + 1}: calls ${find.call} outside an exported top-level const`
+          : `${file}:${line + 1}: refers to ${find.call} in a way that the script cannot follow: import it by its own name, and call it in an exported top-level const`
+      );
     }
     ts.forEachChild(node, visit);
   };

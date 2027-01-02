@@ -9,6 +9,7 @@ import {
   type Cleanup,
   isSummarization,
   messageStream,
+  newestMessage,
   ompRoot,
   type Request,
   resumeId,
@@ -33,11 +34,20 @@ function copies(request: Request): number {
   return JSON.stringify(request.body).split(marker).length - 1;
 }
 
+function isHandoffRequest(request: Request): boolean {
+  return newestMessage(request.body).includes(
+    "Write a handoff document for another instance of yourself."
+  );
+}
+
 async function startRig(
   {
     overloadFirst = false,
     compactBetweenTools = false,
     refuseGoalView = false,
+    // Hold the handoff request until releaseHandoff, so a wake can start a turn while Oh My Pi
+    // writes the handoff in the background.
+    holdHandoff = false,
     // The root's plan in the goal view: a plan document, the default task, or none, which the goal
     // view says of an issue imported into Dispatch's task workflow that Dispatch selects no plan for.
     rootPlan = "document" as "document" | "default" | "unselected",
@@ -114,6 +124,8 @@ export default function (pi) {
   const dispatchSecret = fixtureSecret("dsp");
   const claimToken = () => `legion-goal-${issue.toLowerCase()}-${role}`;
   const sideCompleted = Promise.withResolvers<unknown>();
+  const handoffAsked = Promise.withResolvers<void>();
+  const handoffReleased = Promise.withResolvers<void>();
   const standin = serveStandin(dispose, (url, body, request) => {
     switch (url.pathname) {
       case "/fixture/side-completed":
@@ -121,6 +133,25 @@ export default function (pi) {
         return new Response(null, { status: 204 });
       case "/anthropic/v1/messages":
         starts += 1;
+        if (holdHandoff && isHandoffRequest({ path: url.pathname, body })) {
+          handoffAsked.resolve();
+          const id = `msg_${starts}`;
+          return handoffReleased.promise.then(
+            () =>
+              new Response(
+                messageStream(
+                  [
+                    {
+                      type: "text",
+                      text: "## Goal\nFinish the root.\n\n## Progress\nFirst task done.",
+                    },
+                  ],
+                  id
+                ),
+                { headers: { "content-type": "text/event-stream" } }
+              )
+          );
+        }
         if (compactBetweenTools && isSummarization({ path: url.pathname, body })) {
           return new Response(
             messageStream([{ type: "text", text: "Summary of the work so far." }], `msg_${starts}`),
@@ -240,32 +271,45 @@ export default function (pi) {
         );
       }
     }
-    if (url.pathname.startsWith("/api/v1/")) {
+    if (url.pathname.startsWith("/api/v2/")) {
       if (request.headers.get("Authorization") !== `Bearer ${dispatchSecret}`) {
         return new Response(null, { status: 403 });
       }
-      if (url.pathname === `/api/v1/issues/${root}`) {
+      if (url.pathname === `/api/v2/issues/${root}`) {
         return Response.json({ primary_artifact_id: "spec" });
       }
-      if (url.pathname === "/api/v1/artifacts/spec") return Response.json({ slug: "spec" });
-      if (url.pathname === "/api/v1/artifacts/plan") return Response.json({ slug: "plan" });
-      if (url.pathname === "/api/v1/artifacts/spec/reviews") {
-        return Response.json([
-          { version, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
-        ]);
-      }
-      if (url.pathname === `/api/v1/artifacts/spec/versions/${version}`) {
+      if (url.pathname === "/api/v2/artifacts/spec/reviews") {
+        const actor = { kind: "user", id: "approver" };
         return Response.json({
-          number: version,
+          items: [{ id: "review", version, state: "approved", kind: "person", actor }],
+          total: 1,
+        });
+      }
+      const asked = Number(url.searchParams.get("version"));
+      if (url.pathname === "/api/v2/artifacts/spec" && asked === version) {
+        return Response.json({
+          slug: "spec",
+          selected_version: { number: version },
           markdown: `## Summary\n\nSpec version ${version}.`,
           blocks: [],
         });
       }
-      if (url.pathname === `/api/v1/artifacts/plan/versions/${planVersion}`) {
-        return Response.json({ number: planVersion, markdown: "Private plan text.", blocks: [] });
+      if (url.pathname === "/api/v2/artifacts/plan" && asked === planVersion) {
+        return Response.json({
+          slug: "plan",
+          selected_version: { number: planVersion },
+          markdown: "Private plan text.",
+          blocks: [],
+        });
       }
-      if (url.pathname === `/api/v1/issues/${root}/artifacts/goal-check-md/text`) {
-        return Response.json({ version: 1, markdown: "## Outcome\n\nOpen tasks reviewed." });
+      if (url.pathname === `/api/v2/issues/${root}/artifacts`) {
+        const markdown = "## Outcome\n\nOpen tasks reviewed.";
+        return Response.json({
+          items: [
+            { id: "goal-check", slug: "goal-check-md", version: 1, markdown, unsettled: false },
+          ],
+          total: 1,
+        });
       }
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
@@ -286,7 +330,8 @@ export default function (pi) {
   function open(options: { role?: string; issue?: string; resume?: string } = {}) {
     role = options.role ?? "architect";
     issue = options.issue ?? root;
-    let observe: ((frame: object) => void) | undefined;
+    // A step observes frames until its own end; steps can overlap, so each adds its observer.
+    const observers = new Set<(frame: object) => void>();
     const rpc = spawnRpc(
       binary,
       {
@@ -311,7 +356,9 @@ export default function (pi) {
           "--no-context-files",
           ...(options.resume === undefined ? [] : ["--resume", options.resume]),
         ],
-        onFrame: (frame) => observe?.(frame),
+        onFrame: (frame) => {
+          for (const observe of observers) observe(frame);
+        },
       },
       dispose
     );
@@ -323,7 +370,7 @@ export default function (pi) {
       ) {
         const start = requests.length;
         const ended = Promise.withResolvers<void>();
-        observe = (frame) => {
+        const observe = (frame: object) => {
           if (!("type" in frame)) return;
           if (frame.type === "response" && "id" in frame && frame.id === label) {
             if (!("success" in frame && frame.success === true)) {
@@ -338,8 +385,13 @@ export default function (pi) {
             ended.resolve();
           }
         };
-        rpc.send({ ...command, id: label });
-        await settled(label, Promise.race([ended.promise, rpc.closed]));
+        observers.add(observe);
+        try {
+          rpc.send({ ...command, id: label });
+          await settled(label, Promise.race([ended.promise, rpc.closed]));
+        } finally {
+          observers.delete(observe);
+        }
         if (completion === "side") {
           const error = await settled(
             "the side turn to complete",
@@ -375,6 +427,9 @@ export default function (pi) {
       goalViewRefused = true;
       refusalReason = reason;
     },
+    // handoffAsked settles when the held handoff request reaches the stand-in.
+    handoffAsked: handoffAsked.promise,
+    releaseHandoff: () => handoffReleased.resolve(),
   };
 }
 
@@ -571,6 +626,46 @@ test.skipIf(skip)(
       7
     );
     expect(rig.stateReads()).toBe(2);
+  }
+);
+
+// The daemon compacts a claim's session with Oh My Pi's handoff, which writes the handoff in the
+// background and keeps taking turns. An Envoy message can start a turn before the handoff lands.
+test.skipIf(skip)(
+  "a wake whose turn starts while the handoff is written gets the goal, and so does the first request after the handoff lands",
+  async () => {
+    const rig = await startRig({ holdHandoff: true });
+    const pane = rig.open();
+    expectContext(await pane.step("first", { type: "prompt", message: "First task." }), 3, 7);
+    expect(rig.stateReads()).toBe(1);
+
+    rig.advanceSpec();
+    const handoff = pane.step(
+      "handoff",
+      { type: "handoff", customInstructions: "Keep the goal." },
+      "response"
+    );
+    // The test awaits the handoff below; this keeps an earlier failure from leaving it unhandled.
+    handoff.catch(() => undefined);
+    await settled("the handoff request", rig.handoffAsked);
+    const wake = await pane.step("phase-finished", { type: "prompt", message: "/phase-finished" });
+    expect(JSON.stringify(wake[0]?.body)).toContain("The phase finished.");
+    expectContext(wake, 4, 7);
+    expect(rig.stateReads()).toBe(2);
+
+    rig.releaseHandoff();
+    const helpers = (await handoff).filter(isHandoffRequest);
+    expect(helpers).toHaveLength(1);
+    expect(helpers.map(copies)).toEqual([0]);
+
+    const after = await pane.step("after handoff", {
+      type: "prompt",
+      message: "After the handoff.",
+    });
+    expect(JSON.stringify(after[0]?.body)).toContain("Finish the root.");
+    expectContext(after, 4, 7);
+    expectNoContext(await pane.step("next wake", { type: "prompt", message: "/phase-finished" }));
+    expect(rig.stateReads()).toBe(3);
   }
 );
 

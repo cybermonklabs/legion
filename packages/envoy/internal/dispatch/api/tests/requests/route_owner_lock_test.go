@@ -308,7 +308,7 @@ func readyNamedVersion(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 	fixture := base.Issue(t, "Named version")
 	return fixture.RouteWrite(t, "the named version",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/versions",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+fixture.ArtifactID+"/versions",
 				map[string]string{"summary": "The version the held lock delays"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -324,7 +324,7 @@ func readyDocumentEdit(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 	fixture := base.IssueWithSpec(t, "Document edit", "before\n")
 	return fixture.RouteWrite(t, "the document's edit",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
+			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
 				"ops":   []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 				"actor": apitest.SessionActor(),
 			})

@@ -5,6 +5,7 @@ package slice
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -91,6 +92,9 @@ func TestASessionWithoutAnAnswerIsBehindAloneUntilItsOwedMailIsStored(t *testing
 	}
 	if got := run.Counts().FormsRefused; got != 1 {
 		t.Errorf("the slice counts %d refused forms after its first try of the mark, want 1", got)
+	}
+	if got, want := run.Counts().SetAside, map[string]int64{"window_full": 1}; !maps.Equal(got, want) {
+		t.Errorf("the slice counts %v sessions set aside, want %v", got, want)
 	}
 	first := testwait.Receive(t, "the mark to reach the old-log pass", marks)
 	stored, _, err := rig.states.ReadBehind(rig.ctx, rig.slice, silent)
@@ -198,6 +202,9 @@ func TestAFullStoreMarksTheSessionsWithMailAndStopsNoSlice(t *testing.T) {
 		ended := run.Counts().MarksEnded
 		return ended, ended == 2
 	})
+	if got, want := run.Counts().SetAside, map[string]int64{"mailbox_refuses": 2}; !maps.Equal(got, want) {
+		t.Errorf("the slice counts %v sessions set aside, want %v", got, want)
+	}
 	for session, want := range map[string][]uint64{a: {first, owed[a]}, b: {owed[b]}} {
 		if got := sourcesOf(rig.copies(session)); !slices.Equal(got, want) {
 			t.Fatalf("%s has copies of %v after room came, want %v once each in order", session, got, want)

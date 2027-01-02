@@ -144,9 +144,7 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		return (latest == nil || latest.Retired || latest.Session == "") &&
 			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))
 	}
-	if w.returnableAttempt(a) && slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
-		return slices.Contains(round.Failed, a.ID) && w.roundInputsCurrent(round)
-	}) {
+	if w.roundReturns(a) {
 		return false
 	}
 	if a.PassStands {

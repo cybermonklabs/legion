@@ -1,8 +1,7 @@
 load("@rules_go//go:def.bzl", "nogo")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files", "go_test")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":sdk_command.bzl", "go_sdk_command")
 load(":tidy_modules.bzl", "TIDY_MODULES_OUTSIDE_WORK")
@@ -24,6 +23,7 @@ all_files()
 exports_files(
     ["by-hand.sh"],
     visibility = [
+        "//dispatch/internal:__subpackages__",
         "//packages/daemon:__subpackages__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/infra/serversbuild:__pkg__",
@@ -57,6 +57,11 @@ exports_files(
         "go_name_lists.py",
     ],
     visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["test-slices-check.sh"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
 exports_files(["legion_release_modules.BUILD"])
@@ -189,27 +194,44 @@ harness_test(
 with_tools_test(
     name = "stdlib_cache_test",
     size = "small",
+    command_case = True,
     tags = ["block-network"],
     test = "stdlib-cache.test.sh",
     tools = ["go_stdlib"],
 )
 
-sh_test(
+deadline_test(
     name = "required_cases_check_test",
     size = "small",
-    srcs = ["required-cases-check.test.sh"],
+    src = "required-cases-check.test.sh",
     args = ["$(rootpath //bazel/go/internal/requiredcases)"],
+    command_case = True,
     data = [
         "required-cases-check.sh",
         "//bazel/go/internal/requiredcases",
     ],
 )
 
-sh_test(
+deadline_test(
     name = "wrapper_test",
     size = "small",
-    srcs = ["wrapper.test.sh"],
+    src = "wrapper.test.sh",
+    command_case = True,
     data = ["wrapper.sh"],
+)
+
+# The wrapper fails a native adapter's run whose own record is missing or cut, with the real
+# case cap checker, though a complete child record sits beside it at the top of casecap.
+deadline_test(
+    name = "native_record_test",
+    size = "small",
+    src = "native-record.test.sh",
+    command_case = True,
+    data = [
+        "wrapper.sh",
+        "//bazel/casecap:check",
+    ],
+    env = {"NATIVE_RECORD_CHECKER": "$(rlocationpath //bazel/casecap:check)"},
 )
 
 go_test(
@@ -240,7 +262,7 @@ go_sdk_command(
     command = "cmd/test2json",
     visibility = [
         "//:__pkg__",
-        "//packages/daemon/internal/core/agentsession/lean:__pkg__",
+        "//packages/daemon/internal/core:__subpackages__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",

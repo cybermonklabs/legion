@@ -16,6 +16,8 @@ import (
 
 var gitWaitDelay = 10 * time.Second
 
+const gitStderrBytes = 64 << 10
+
 // GitCommand is where and how a git command runs: Config goes before the subcommand, Env is the
 // whole environment, a nil Stdin gives git none, and a non-nil Stdout takes what git writes to
 // stdout as git writes it, in place of Run's answer.
@@ -40,7 +42,8 @@ func (c GitCommand) Run(ctx context.Context, args ...string) ([]byte, error) {
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 	}
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr stderrHead
 	cmd.Stdout = &stdout
 	if c.Stdout != nil {
 		cmd.Stdout = c.Stdout
@@ -50,9 +53,28 @@ func (c GitCommand) Run(ctx context.Context, args ...string) ([]byte, error) {
 		if ctx.Err() != nil {
 			return stdout.Bytes(), ctx.Err()
 		}
-		return stdout.Bytes(), &GitError{Args: args, Cause: err, Message: strings.TrimSpace(stderr.String())}
+		return stdout.Bytes(), &GitError{Args: args, Cause: err, Message: strings.TrimSpace(stderr.text())}
 	}
 	return stdout.Bytes(), nil
+}
+
+type stderrHead struct {
+	kept []byte
+	cut  bool
+}
+
+func (h *stderrHead) Write(p []byte) (int, error) {
+	n := min(len(p), gitStderrBytes-len(h.kept))
+	h.kept = append(h.kept, p[:n]...)
+	h.cut = h.cut || n < len(p)
+	return len(p), nil
+}
+
+func (h *stderrHead) text() string {
+	if end := bytes.LastIndexByte(h.kept, '\n'); h.cut && end >= 0 {
+		return string(h.kept[:end])
+	}
+	return string(h.kept)
 }
 
 func killGroup(leader int) error {
@@ -63,7 +85,8 @@ func killGroup(leader int) error {
 }
 
 // GitError is a git command that failed. Its text names Args' subcommand, or no command where Args
-// is empty. Message is what git wrote to stderr.
+// is empty. Message is what git wrote to stderr; of more than 64 KiB, the whole lines of its first
+// 64 KiB.
 type GitError struct {
 	Args    []string
 	Cause   error
