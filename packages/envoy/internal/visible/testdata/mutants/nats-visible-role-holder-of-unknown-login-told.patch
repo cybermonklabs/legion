@@ -4,7 +4,7 @@
 --- a/packages/envoy/rolelease/see.go
 +++ b/packages/envoy/rolelease/see.go
 @@ -27,8 +27,6 @@
- 		return MaySee(m, Caller{Projects: h.Sees.Projects}, public)
+ 		return MaySee(m, Caller{Projects: h.Sees.Projects, Limited: h.Sees.Limited}, public)
  	case !m.Placed:
  		return No
 -	case m.Login != "":

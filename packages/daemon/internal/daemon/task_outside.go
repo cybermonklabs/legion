@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -409,7 +412,7 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 	}
 	if slot.ClosedAt != nil {
 		if source.Open && slot.ReleaseID == outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot) {
-			released, err := w.bootStore.OutsideTaskReleased(ctx, outsideTaskGrantOf(source.Issue, attempt), slot.ReleaseID)
+			released, err := w.outsideTaskGivenBack(ctx, outsideTaskGrantOf(source.Issue, attempt), slot.ReleaseID)
 			if err != nil {
 				return err
 			}
@@ -421,8 +424,14 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		return err
 	}
 	local, err := store.ReadTaskTeam(ctx, w.pool, w.dispatchProject, attempt.TeamIssue, attempt.TeamRun)
-	if err != nil || local.Tree == "" {
+	if err != nil {
 		return err
+	}
+	if local.Tree == "" {
+		if !source.Open || attempt.Report != nil || len(attempt.Launches) != 0 {
+			return nil
+		}
+		return w.giveBackOutsideTask(ctx, client, source, slot, attempt, outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot))
 	}
 	team, err := snapshots.WorkflowSnapshot(ctx, attempt.TeamIssue)
 	if err != nil {
@@ -442,6 +451,11 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: definition.Role,
 			LaunchReady: attempt.Report == nil && !waitingAttempts[slot.Attempt] && (slot.LaunchReady || unselectedPlan),
 		}},
+	}
+	if facts.Runnable && attempt.Report == nil && len(attempt.Launches) == 0 {
+		if kept, err := w.receiveOutsideTask(ctx, client, source, slot, attempt, local.Admitted, facts.Stopped); err != nil || !kept {
+			return err
+		}
 	}
 	fillTaskReturnFacts(source, &facts)
 	for _, action := range taskgraph.Decide(facts) {
@@ -466,8 +480,98 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 	return nil
 }
 
+func (w *workflowRuntime) receiveOutsideTask(ctx context.Context, client dispatch.TaskWorkflowClient, source dispatch.WorkflowSnapshot,
+	slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, admitted, stopped bool,
+) (bool, error) {
+	grant := outsideTaskGrantOf(source.Issue, attempt)
+	received, err := w.bootStore.OutsideTaskReceived(ctx, grant)
+	if err != nil || received {
+		return received, err
+	}
+	id := outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot)
+	returning, err := w.bootStore.OutsideTaskReleased(ctx, grant, id)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case returning:
+	case stopped:
+		if err := w.bootStore.RecordOutsideTaskRelease(ctx, grant, id); err != nil {
+			return false, err
+		}
+	default:
+		lack, err := w.outsideTaskLack(ctx, source, slot, attempt, admitted)
+		if err != nil {
+			return false, err
+		}
+		if lack == "" {
+			if err := w.tellOutsideTaskWaits(ctx, grant, func(ctx context.Context, tx pgx.Tx) error {
+				return store.ReceiveOutsideTaskIn(ctx, tx, grant, slot.ReadinessRevision)
+			}); err != nil {
+				return false, err
+			}
+			return true, w.bootStore.ReceiveOutsideTask(ctx, grant, slot.ReadinessRevision)
+		}
+		if err := w.tellArchitectOnce(ctx, grant.Team, "outside-task-given-back", grant.Attempt, fmt.Sprintf(
+			"Your team took task %s of %s, but the Legion daemon cannot start it: %s. The daemon gave the task back, so it is open again. "+
+				"Take it again when that is put right.", grant.Task, grant.Issue, lack), func(ctx context.Context, tx pgx.Tx) error {
+			return store.RecordOutsideTaskReleaseIn(ctx, tx, grant, id)
+		}); err != nil {
+			return false, err
+		}
+	}
+	return false, w.giveBackOutsideTask(ctx, client, source, slot, attempt, id)
+}
+
+func (w *workflowRuntime) outsideTaskGivenBack(ctx context.Context, grant store.OutsideTaskGrant, id string) (bool, error) {
+	released, err := w.bootStore.OutsideTaskReleased(ctx, grant, id)
+	if err != nil || released {
+		return released, err
+	}
+	local, err := store.ReadTaskTeam(ctx, w.pool, w.dispatchProject, grant.Team, grant.TeamRun)
+	return err == nil && local.Tree == "", err
+}
+
+func (w *workflowRuntime) outsideTaskLack(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot,
+	attempt dispatch.WorkflowAttempt, admitted bool,
+) (string, error) {
+	if !admitted {
+		return attempt.TeamIssue + " holds no slot of the project", nil
+	}
+	if legacyProductionTask(slot.Key) {
+		return "the daemon no longer starts a generated production task", nil
+	}
+	if w.outsideTaskFits == nil {
+		return "", nil
+	}
+	repo, err := outsideTaskRepository(source, attempt.Definition)
+	if err != nil {
+		return err.Error(), nil
+	}
+	err = w.outsideTaskFits(ctx, attempt.TeamIssue, attempt.Definition, repo)
+	if errors.Is(err, api.ErrTaskTakeRefused) {
+		return strings.TrimPrefix(err.Error(), api.ErrTaskTakeRefused.Error()+": "), nil
+	}
+	return "", err
+}
+
+func (w *workflowRuntime) tellOutsideTaskWaits(ctx context.Context, grant store.OutsideTaskGrant, with func(context.Context, pgx.Tx) error) error {
+	hold, err := w.taskWorkHold(ctx, grant.Team)
+	if err != nil || hold != taskWorkPaused {
+		return err
+	}
+	return w.tellArchitectOnce(ctx, grant.Team, "outside-task-waits", grant.Attempt, fmt.Sprintf(
+		"Your team holds task %s of %s, and %s. The task starts when the pause ends.", grant.Task, grant.Issue, hold), with)
+}
+
 func (w *workflowRuntime) openReleasedOutsideTask(ctx context.Context, client dispatch.TaskWorkflowClient, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
-	receipt, owned, err := closeOwnedOutsideTaskGrant(ctx, client, source.Issue, slot, slot.ReleaseID)
+	return w.giveBackOutsideTask(ctx, client, source, slot, attempt, slot.ReleaseID)
+}
+
+func (w *workflowRuntime) giveBackOutsideTask(ctx context.Context, client dispatch.TaskWorkflowClient, source dispatch.WorkflowSnapshot,
+	slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, id string,
+) error {
+	receipt, owned, err := closeOwnedOutsideTaskGrant(ctx, client, source.Issue, slot, id)
 	if taskCustodyRefusal(err) || err == nil && !owned {
 		return nil
 	}
