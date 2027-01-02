@@ -17,6 +17,7 @@
 # //pkg:name covers the targets //pkg:name_shard_<n> that split it. A row with case - covers the shards
 # that its target had when the row was added. A shard added later has a row of its own, which is a move.
 # label	case	seconds	note
+//packages/daemon/internal/daemon:daemon_blocked_scratch_dispatch_test	-	-	moved from //packages/daemon/internal/daemon:daemon_test_shard_110
 //packages/daemon/internal/daemon:daemon_delivered_end_timeout_test	-	-	moved from //packages/daemon/internal/daemon:daemon_test_shard_112
 //packages/daemon/internal/daemon:daemon_mark_launch_test	-	-	moved from //packages/daemon/internal/daemon:daemon_test_shard_111
 //packages/daemon/internal/daemon:daemon_project_release_restart_test	-	-	moved from //packages/daemon/internal/daemon:daemon_test_shard_110
@@ -73,8 +74,6 @@
 //packages/envoy/internal/dispatch/api/tests/issuelists:issue_list_stream_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issue_list_stream_test
 //packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_47
-//packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test	TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex
-//packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test	TestNoListingRequestReadsMoreOnTheGenericPlan	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestNoListingRequestReadsMoreOnTheGenericPlan
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_18
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_55

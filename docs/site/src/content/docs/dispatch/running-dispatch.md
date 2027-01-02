@@ -235,6 +235,11 @@ started on one server completes on whichever server the issuer sends the browser
 what it needs travels in a signed cookie, as long as every server has the same
 `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS`.
 
+Where Dispatch refuses a sign-in, or the callback of a GitHub link, a browser gets a page that says
+what happened and links to a new start: a sign-in that ends on the page the person wanted, or the
+GitHub section of Settings. The page has the status and the code of the refusal. A program, whose
+`Accept` header names no `text/html`, gets the refusal as JSON.
+
 A person is their email address, so an address that passes from one account to another is one
 person to Dispatch. With Google directly, Dispatch also records the Google account (its `sub`,
 which Google never reuses) that signed in to each address: when another account signs in to the
@@ -2030,9 +2035,9 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.3.0`.
+Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.3.0`, and step 7 runs `legion-envoy-v107.3.1`.
 Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that such a release serves while a query of step 5 still shows work.
-A database that a release from `legion-envoy-v102.0.0` to `legion-envoy-v102.2.0` serves, and that has no such work, starts at step 6.
+A database that a release from `legion-envoy-v102.0.0` to `legion-envoy-v102.2.0` serves, and that has no such work, starts at step 6, and one that a release from `legion-envoy-v102.3.0` on and before `legion-envoy-v107.3.1` serves starts at step 7.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2112,7 +2117,7 @@ A failed release pass fails `migrate` or that start in the same way, and during 
 A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 3 and 4.
 This version does none of the work that they finish, and reads what that work wrote as complete.
 
-1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 7.
+1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 8.
    Its next pass replaces an older release with the newest image, even while the work is unfinished.
 
 2. Take a backup of the database.
@@ -2224,12 +2229,16 @@ This version does none of the work that they finish, and reads what that work wr
 6. Upgrade every Dispatch process to `legion-envoy-v102.3.0`.
    Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
 
-7. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
-   This version removes the columns of `events` that held how far the delivery of an event is.
-   A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and one before `legion-envoy-v102.3.0` misses each follow and leave of a comment's thread that this version takes.
+7. Upgrade every Dispatch process to `legion-envoy-v107.3.1`.
+   That release removes the columns of `events` that held how far the delivery of an event is.
+   A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and one before `legion-envoy-v102.3.0` misses each follow and leave of a comment's thread that it takes.
    Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
 
-This version goes back to `legion-envoy-v102.3.0` with no step, and to nothing older: that needs the backup from before the upgrade.
+8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+   This version drops the table `comment_thread_follows`.
+   Beside it a process of a release before `legion-envoy-v107.3.1` fails each follow and leave of a comment's thread, or its key fill stops.
+
+This version goes back to `legion-envoy-v107.3.1` with no step, and to nothing older: that needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2652,10 +2661,10 @@ To undo it, run `alter database <database> reset max_parallel_maintenance_worker
 
 Leave the row of either migration in `schema_migrations`: no later run sets the default again while it stands, and this version refuses a database without it.
 
-Every server whose roles include `worker` starts two background repairs, and a step-on one a third; none of them holds up serving.
+Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
 The leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-`retire-plain-refresh-tokens` runs on a lease-pool reservation, under a lease of its own.
+`retire-plain-refresh-tokens` and then `rewrite-links` run on one lease-pool reservation, each under a lease of its own.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
@@ -2678,6 +2687,10 @@ What a repair committed stays written (tokens in batches of 500), so a server th
   Each `a sign-in replaced a refresh token the pool did not revoke` line names a person whose
   old token must be revoked at the issuer.
   The repair cannot revoke a token that a sign-in or logout already removed from `people`.
+- The link repair, `rewrite-links`, gives each stored link of an issue the address that Dispatch stores for it now
+  ([Links to GitHub](/legion/dispatch/issues-and-projects/#links-to-github)).
+  It waits until every live server serves one build, since an earlier one still stores a link as it was typed, and logs that it waits.
+  It changes only the address of such a link, removes none, and logs `dispatch: stored the links to GitHub by their usual address` with the count `rewritten`.
 - The third, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
@@ -2708,11 +2721,8 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v102.3.0` (`42f3fd732fbc`), the rollback floor, for two reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
-
-- A build without cybermonklabs/legion#20182 reads the follows of a comment's thread from `comment_thread_follows`, and this version stores them in `graph_tuples` alone.
-
-- A build before `legion-envoy-v102.0.0` reads or writes columns of `events` that this version has removed.
+Do not roll Dispatch back past `legion-envoy-v107.3.1` (`3dcf7b911259`), the rollback floor ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
+A build without cybermonklabs/legion#21934 and cybermonklabs/legion#22160 writes or walks `comment_thread_follows`, and this version drops that table.
 
 The migration `20270102062300_agreements_old_places_cut` removes the view `answer_agreements`, and the one after it the table `decision_keeps`.
 Where a stored agreement does not say who agreed, it fails with `decision_keeps and agreements differ for <n> decisions` and changes nothing: the warnings `decision_keeps <document>/<block>: no link and no event says who agreed` before it name the rows.

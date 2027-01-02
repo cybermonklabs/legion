@@ -113,7 +113,6 @@ comment_list_marks duty | for each comment of an issue or a document, the number
 comment_mentions link | the sessions and roles that a comment names
 comment_parties_cursor duty | how far the walk is that gives older direct comments in the graph the two sides of their conversation | until no build writes one without them, then INFRA-187 deletes it | nearest key_fills: it serves the filling of projects alone
 comment_send_request_keys link | the repeat key with which a direct comment was sent | until comments has the column, then INFRA-10507 deletes it | into comments | replaces message_send_request_keys
-comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until no release that writes it can run, then INFRA-10505 deletes it | into graph_tuples
 comment_watermarks duty | a number for each issue or document that rises with each change of its comments, so that a page can ask whether its list is current
 comments text | the comments: what was written, where it stands and what it answers
 commit_holds observation | whether a merge contains a commit
@@ -226,10 +225,10 @@ issue_components judgement | that an issue has its own list of components, or th
 issue_continuation_keys link | the issues of each long list that a caller reads page by page, in order
 issue_continuations event | each long list of issues that a caller reads page by page, kept for 15 minutes
 issue_external_links link | the web addresses that somebody attached to an issue | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
-issue_facts view | the times, rounds and hours of an issue, for the statistics | from events, issues, handoffs, legion_observations, legion_current, delivery_pull_requests, issue_sessions, session_titles, workflow_nodes, workflow_tuples
-issue_facts_computed duty | when the statistics of a project's issues were last worked out as a whole, and by which build
-issue_facts_cursor duty | how far the statistics of issues have read each of their sources: the events, the daemon's observations and the delivery changes
-issue_filings view | each issue that a Legion session filed, with the role, the issue and the phase that it was filed from, for the statistics | from events, issues, session_titles, issue_sessions, handoffs, legion_observations, legion_current, workflow_nodes, workflow_tuples
+issue_facts view | the times, rounds and hours of an issue, for the statistics | from events, issues, handoffs, legion_observations, legion_current, delivery_pull_requests, issue_sessions, session_titles, workflow_nodes, workflow_tuples | until the event store gives every number of an issue, then LINUX-2194 deletes it
+issue_facts_computed duty | when the statistics of a project's issues were last worked out as a whole, and by which build | until the event store gives every number of an issue, then LINUX-2194 deletes it
+issue_facts_cursor duty | how far the statistics of issues have read each of their sources: the events, the daemon's observations and the delivery changes | until the event store gives every number of an issue, then LINUX-2194 deletes it
+issue_filings view | each issue that a Legion session filed, with the role, the issue and the phase that it was filed from, for the statistics | from events, issues, session_titles, issue_sessions, handoffs, legion_observations, legion_current, workflow_nodes, workflow_tuples | until the event store gives every number of an issue, then LINUX-2194 deletes it
 issue_folds view | the key and title of an issue in the spelling in which a search compares them | from issues
 issue_last_event view | the newest event of an issue | from events
 issue_links link | the links that somebody set from one issue to another, such as what blocks it | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
@@ -311,12 +310,12 @@ merge_window_repairs duty | the pull requests whose merge facts have to be read 
 merge_window_repositories observation | what GitHub last said of a repository that the merge window reads: its default branch, the newest commit there, and its rules for a merge: required checks, reviews and the queue
 merge_window_stack_lending link | the issue of a pull request in a stack whose rank the pull request below it uses
 merge_window_verdicts event | the merge window's own check run on each commit, as last posted to GitHub | until check_run_verdicts holds its rows, then INFRA-10507 deletes it | into check_run_verdicts
-message_block_refs link | the links that each block of a message contains, and since when | until the messages are comments, then INFRA-187 deletes it | into comment_block_refs
-message_block_state duty | which text of a message its blocks were last made from, and whether that is owed again | until the messages are comments, then INFRA-187 deletes it | into comment_block_state
-message_blocks text | the blocks into which a message's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until the messages are comments, then INFRA-187 deletes it | into comment_blocks
-message_deliveries delivery | each sending of a message to a session or a role, and how it ended | until the messages are comments, then INFRA-187 deletes it
-message_send_request_keys link | the repeat key with which a message was sent | until the messages are comments, then INFRA-187 deletes it
-messages text | the messages to sessions and on issues, written before they become comments | until the messages are comments, then INFRA-187 deletes it | into comments
+message_block_refs link | the links that each block of a message contains, and since when | until the messages are comments, then INFRA-10495 deletes it | into comment_block_refs
+message_block_state duty | which text of a message its blocks were last made from, and whether that is owed again | until the messages are comments, then INFRA-10495 deletes it | into comment_block_state
+message_blocks text | the blocks into which a message's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until the messages are comments, then INFRA-10495 deletes it | into comment_blocks
+message_deliveries delivery | each sending of a message to a session or a role, and how it ended | until the messages are comments, then INFRA-10495 deletes it
+message_send_request_keys link | the repeat key with which a message was sent | until the messages are comments, then INFRA-10495 deletes it
+messages text | the messages to sessions and on issues, written before they become comments | until the messages are comments, then INFRA-10495 deletes it | into comments
 moved_posts_copy duty | how far the copying of the messages into comments is | until the message tables are gone and no build asks for it, then INFRA-187 deletes it | nearest release_pass_receipts: it says only that a pass is done, not where one stopped
 near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one, or a new question repeats one that a person already answered: refused, forced, warned, passed or not checked, with the issues or the questions that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
@@ -345,7 +344,7 @@ project_role_holder_marks duty | the projects that had role holders when the tab
 projects node | the projects: name, owner, who may see it, and the next issue number
 pull_request_closes duty | each closing of a pull request that a rule asks for because of its issue's state, and how far it is
 pull_request_commit_read_heads observation | the pull requests that are known only from a reading of one commit, so that nobody trusts whose they are
-pull_request_deploys link | the deploy with which a pull request's merge went live | until its values are compared with delivery_pull_requests, then INFRA-10022 deletes it | into delivery_pull_requests
+pull_request_deploys link | the deploy with which a pull request's merge went live | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 pull_request_event_window_checks view | how the checks of a pull request's commit stand | from ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, ci_commit_statuses
 pull_request_former_heads observation | the commits that an open pull request had before its present one, and when it left each | until pull_request_item_heads stands and holds its rows, then INFRA-10506 deletes it
 pull_request_heads observation | each pull request at GitHub as it stands now: its commit, branches, title, state and issue
@@ -370,7 +369,7 @@ question_version_revisions duty | a number for each version of a document that r
 reference_excerpt_backoff duty | the documents whose quoted lines could not be made, and when to try again
 reference_excerpt_freshness duty | the version of a document that its quoted lines at other items show
 reference_excerpt_owed duty | the documents whose quoted lines at other items have to be made again
-refs link | the links that a whole item's text contains, one for each item that the text names, and since when
+refs link | the links that a whole item's text contains, one for each item that the text names, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 refs_decisions_forms_owed duty | the texts that are read again in case they hold a link to a decision | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_decisions_forms_seed_owed duty | the older texts whose links to decisions are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_forms_owed duty | every text that was written or lost a link, whose links are read again under the present rules
@@ -404,9 +403,9 @@ search_items_queue duty | the items whose search text has to be made again
 search_items_unwritten duty | the items whose words the index still has only in its memory
 search_opened_hits event | which result of a search somebody opened
 search_records event | each search that somebody made: the words, the filters and what came back
-search_term_queue duty | each change of an item's text, with the words before it, that the count of words of every ten minutes has not taken in | until the ranking reads search_word_counts alone, then INFRA-7302 deletes it
-search_term_stats view | how many items of a project hold a word, counted every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until the ranking reads search_word_counts alone, then INFRA-7302 deletes it | into search_word_counts
-search_term_totals view | how many items a project has in the count of every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until the ranking reads search_word_projects alone, then INFRA-7302 deletes it | into search_word_projects
+search_term_queue duty | each change of an item's text, with the words before it, that the count of words of every ten minutes has not taken in | until the ranking reads search_word_counts alone, then INFRA-10507 deletes it
+search_term_stats view | how many items of a project hold a word, counted every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until the ranking reads search_word_counts alone, then INFRA-10507 deletes it | into search_word_counts
+search_term_totals view | how many items a project has in the count of every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until the ranking reads search_word_projects alone, then INFRA-10507 deletes it | into search_word_projects
 search_text_versions view | each text that an issue, comment, message or question has had, the present one included, for a search of what was true at a time | from events, issues, comments, messages, artifacts, artifact_versions, post_body_history, comment_blocks, comment_block_texts
 search_text_versions_fill duty | how far in the event log the earlier texts for the search are, and by which rules
 search_text_versions_spec view | whether the search words of the specification for an earlier text of an issue are stored with that text or are read from the document's version | from artifact_versions, search_text_versions

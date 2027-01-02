@@ -68,7 +68,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		t.Helper()
 		admin := adminDatabaseURL(t)
 		template := migratedTemplates.template(t, admin, migrationBefore(t, openRoleMigration))
-		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
+		database := storeWithPool(t, isolatedDatabase(t, admin, template), calls.watch)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
 			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.session_addressed_visible(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_search_items(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.dispatch_person_words_event_keys(", "public.table_copies"}, func(made string) bool {
@@ -78,8 +78,8 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 				others = append(others, migration.Version)
 			}
 		}
-		agreements := []int{20270101135900, 20270101183000, 20270101183001, 20270101183002, oldPlacesCutVersion}
-		others = slices.DeleteFunc(others, func(version int) bool { return slices.Contains(agreements, version) })
+		changeWhatItLacks := []int{20270101135900, 20270101183000, 20270101183001, 20270101183002, 20270102034217, oldPlacesCutVersion}
+		others = slices.DeleteFunc(others, func(version int) bool { return slices.Contains(changeWhatItLacks, version) })
 		if _, err := database.MigrateVersions(t.Context(), nil, others); err != nil {
 			t.Fatal(err)
 		}
