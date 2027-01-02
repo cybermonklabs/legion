@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import type { BarActionProps } from "./BarAction";
 import { MoreMenu, type MoreMenuProps } from "./MoreMenu";
 import * as loader from "./panel-parts-loader";
@@ -44,6 +45,42 @@ test("its items are menu items, a check item where the action carries a checked 
     view.unmount();
   }
 });
+
+for (const { inside, palette, surface } of [
+  { inside: (menu: ReactNode) => menu, palette: null, surface: "where tooltips are on" },
+  {
+    inside: (menu: ReactNode) => <NoTooltips>{menu}</NoTooltips>,
+    palette: "page",
+    surface: "on the new issue page",
+  },
+]) {
+  test(`${surface} a failed copy in the head's menu takes ${palette === null ? "the theme's" : "the page's"} red`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      inside(
+        <MoreMenu
+          actions={[
+            {
+              ...action("Copy ID"),
+              copied: { failedText: "planner", pending: false, status: "failed" },
+            },
+          ]}
+          place="head"
+        />
+      )
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "More" }));
+      const menu = screen.getByRole("menu", { name: "More" });
+      const note = menu.querySelector('[data-copy-status="failed"]');
+      expect(note?.textContent).toBe("Copy failed - planner");
+      expect(note).toHaveClass("text-danger");
+      expect(note?.getAttribute("data-palette")).toBe(palette);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("a press on an item shuts the menu, puts the reader back on More, and calls the page's handler; a check item leaves it open", async () => {
   const user = userEvent.setup();

@@ -96,7 +96,7 @@ function Command({ command, tabStops }: { command: string; tabStops: boolean }):
           </Button>
         </span>
       </PaletteScope>
-      {status !== "copied" && status !== "failed" ? null : (
+      {status === "idle" ? null : (
         <span
           aria-live="polite"
           className={`shrink-0 ${status === "copied" ? pageStateText.passed : pageFailedText}`}

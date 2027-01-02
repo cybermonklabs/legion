@@ -428,7 +428,7 @@ export function AgentTokensSection(): ReactNode {
               Copy token
             </Button>
           </div>
-          {copyStatus !== "copied" && copyStatus !== "failed" ? null : (
+          {copyStatus === "idle" ? null : (
             <p
               aria-live="polite"
               className={`mt-2 text-sm ${copyStatus === "copied" ? successText : dangerText}`}

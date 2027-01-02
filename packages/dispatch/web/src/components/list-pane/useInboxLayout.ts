@@ -11,6 +11,7 @@
  * `PANE_MIN_WIDTH`: the grid holds both at every width from the split (`columnTemplate`).
  */
 
+import { READER_ACTS } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import {
   INBOX_PHONE_VIEWPORT_QUERY,
@@ -188,8 +189,6 @@ function listHolding(list: HTMLElement | null): HTMLElement | null {
 }
 
 const SETTLE_MS = 1000;
-
-const READER_ACTS = ["keydown", "pointerdown", "touchstart", "wheel"] as const;
 
 function rowIn(scroller: HTMLElement, id: string | undefined): HTMLElement | null {
   return id === undefined

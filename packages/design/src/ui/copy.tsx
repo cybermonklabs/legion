@@ -1,15 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePaletteMark } from "./PaletteScope";
+import { READER_ACTS } from "./reader-acts";
 import { useTooltipsOn } from "./TooltipsOff";
 
-export interface CopyState {
-  readonly failedText: string;
-  readonly status: "idle" | "copied" | "failed";
-}
+export type CopyState = { readonly pending: boolean } & (
+  | { readonly failedText?: undefined; readonly status: "idle" | "copied" }
+  | { readonly failedText: string | undefined; readonly status: "failed" }
+);
 
 export const COPY_FALLBACK_ATTRIBUTE = "data-copy-fallback";
-
-const READER_ACTS = ["keydown", "pointerdown", "touchstart", "wheel"] as const;
+export const COPY_HEARD_ATTRIBUTE = "data-copy-heard";
 
 function keepSelection(): () => void {
   const selection = window.getSelection();
@@ -72,66 +72,91 @@ export async function copyText(text: string, pressed?: HTMLElement): Promise<boo
   }
 }
 
-const NOTHING_SAID: CopyState = { failedText: "", status: "idle" };
+const NOTHING_SAID: CopyState = { pending: false, status: "idle" };
 
 export function useCopy() {
-  const [said, setSaid] = useState(NOTHING_SAID);
-  const [pending, setPending] = useState(false);
-  const { status } = said;
+  const [state, setState] = useState(NOTHING_SAID);
+  const { status } = state;
   const newest = useRef(0);
 
   useEffect(() => {
     if (status !== "copied") return;
-    const timeout = window.setTimeout(() => setSaid(NOTHING_SAID), 1500);
+    const timeout = window.setTimeout(() => setState(NOTHING_SAID), 1500);
     return () => window.clearTimeout(timeout);
   }, [status]);
 
-  const copy = (text: string, pressed?: HTMLElement) => {
+  const copy = (text: string | undefined, press?: MouseEvent<HTMLElement>) => {
     newest.current += 1;
     const mine = newest.current;
-    setPending(true);
-    setSaid((now) => (now.status === "failed" ? now : NOTHING_SAID));
-    void copyText(text, pressed).then((copied) => {
+    const pointed = press !== undefined && press.detail > 0 ? press.currentTarget : undefined;
+    setState((now) => ({ ...(now.status === "failed" ? now : NOTHING_SAID), pending: true }));
+    const done = text === undefined ? Promise.resolve(false) : copyText(text, pointed);
+    void done.then((copied) => {
       if (mine !== newest.current) return;
-      setPending(false);
-      setSaid(
-        copied ? { failedText: "", status: "copied" } : { failedText: text, status: "failed" }
+      setState(
+        copied
+          ? { pending: false, status: "copied" }
+          : { failedText: text, pending: false, status: "failed" }
       );
     });
   };
+  const reset = () => {
+    newest.current += 1;
+    setState(NOTHING_SAID);
+  };
 
-  return { ...said, copy, pending, reset: () => setSaid(NOTHING_SAID) };
+  return { copy, reset, state, status };
+}
+
+const HEARD = { copied: "Copied to the clipboard", failed: "Copy failed" } as const;
+
+let pageLine: HTMLElement | undefined;
+
+function heardLine(): HTMLElement {
+  if (pageLine?.isConnected) return pageLine;
+  pageLine = document.createElement("div");
+  pageLine.className = "sr-only top-0";
+  pageLine.setAttribute("aria-live", "polite");
+  pageLine.setAttribute(COPY_HEARD_ATTRIBUTE, "");
+  document.body.append(pageLine);
+  return pageLine;
+}
+
+export function useCopyHeard({ pending, status }: CopyState): void {
+  useLayoutEffect(() => {
+    const line = heardLine();
+    if (pending || status === "idle") return;
+    const words = document.createTextNode(HEARD[status]);
+    line.replaceChildren(words);
+    return () => words.remove();
+  }, [pending, status]);
 }
 
 export function CopyResult({
   className = "",
-  failedText,
-  inStatus = false,
   marked = false,
-  status,
-}: CopyState & {
+  state: { failedText, status },
+}: {
   readonly className?: string;
-  readonly inStatus?: boolean;
   readonly marked?: boolean;
+  readonly state: CopyState;
 }) {
   const palette = usePaletteMark();
   const wrap = useTooltipsOn() ? "" : "max-w-full wrap-anywhere";
   const failed = status === "failed";
-  if (!failed && status !== "copied") return null;
-  const look = `text-xs font-medium ${failed ? "text-danger" : "text-success"} ${className}`;
+  if (!failed && (marked || status !== "copied")) return null;
   return (
     <span
       {...palette}
-      className={marked && !failed ? "sr-only" : look}
+      className={`text-xs font-medium ${failed ? "text-danger" : "text-success"} ${className}`}
       data-copy-status={status}
-      role={inStatus ? undefined : "status"}
     >
-      {failed ? (
+      {failed ? "Copy failed" : "Copied"}
+      {failedText === undefined ? null : (
         <>
-          Copy failed - <code className={`font-mono select-all ${wrap}`}>{failedText}</code>
+          {" - "}
+          <code className={`font-mono select-all ${wrap}`}>{failedText}</code>
         </>
-      ) : (
-        "Copied"
       )}
     </span>
   );

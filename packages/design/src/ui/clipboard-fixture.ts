@@ -14,3 +14,9 @@ export function installClipboard(writeText: Clipboard["writeText"]): () => void 
 export function installExecCommand(execCommand: Document["execCommand"]): () => void {
   return install(document, "execCommand", execCommand);
 }
+
+export function heardLine(): Element {
+  const lines = document.querySelectorAll('body > [aria-live="polite"]');
+  if (lines[0] === undefined || lines.length > 1) throw new Error(`${lines.length} heard lines`);
+  return lines[0];
+}

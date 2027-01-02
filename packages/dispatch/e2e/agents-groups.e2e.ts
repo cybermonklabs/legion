@@ -554,8 +554,8 @@ test("the note of a copy in an agent row covers no words, on a phone, on a wide 
             const button = agentRow(page, id).getByRole("button", { exact: true, name: copy });
             const part = button.locator("..");
             await button.tap();
-            const note = part.getByRole("status");
-            await expect(note).toHaveText(says === "Copied" ? says : /^Copy failed - /);
+            const note = part.getByText(says === "Copied" ? /^Copied$/ : /^Copy failed - /);
+            await expect(note).toBeVisible();
             const said = `at ${width} px with a font of ${font} px, "${says}" of "${copy}"`;
             expect.soft(await wordsUnder(note), said).toEqual([]);
             if (says === "Copied") continue;

@@ -109,9 +109,9 @@ test("of two copies that are out together, the newest press says its result", as
   act(() => result.current.copy("CORE-1"));
   act(() => result.current.copy("CORE-2"));
   await act(async () => first.resolve());
-  expect(result.current).toMatchObject({ pending: true, status: "idle" });
+  expect(result.current.state).toEqual({ pending: true, status: "idle" });
   await act(async () => second.resolve());
-  expect(result.current).toMatchObject({ pending: false, status: "copied" });
+  expect(result.current.state).toEqual({ pending: false, status: "copied" });
   unmount();
 });
 
@@ -123,16 +123,27 @@ test("the words of a failed copy stay until the next press has its result, and a
   restores.push(installClipboard(() => answers.shift() ?? Promise.resolve()));
   const { result, unmount } = renderHook(() => useCopy());
   await act(async () => result.current.copy("CORE-1"));
-  const failed = { failedText: "CORE-1", status: "failed" };
-  expect(result.current).toMatchObject({ ...failed, pending: false });
+  const failed = { failedText: "CORE-1", status: "failed" } as const;
+  expect(result.current.state).toEqual({ ...failed, pending: false });
   act(() => result.current.copy("CORE-2"));
-  expect(result.current).toMatchObject({ ...failed, pending: true });
+  expect(result.current.state).toEqual({ ...failed, pending: true });
   await act(async () => second.resolve());
-  const finished = { failedText: "", status: "copied" };
-  expect(result.current).toMatchObject({ ...finished, pending: false });
+  const finished = { pending: false, status: "copied" } as const;
+  expect(result.current.state).toEqual(finished);
   act(() => result.current.copy("CORE-3"));
-  expect(result.current).toMatchObject({ failedText: "", pending: true, status: "idle" });
+  expect(result.current.state).toEqual({ pending: true, status: "idle" });
   await act(async () => third.resolve());
-  expect(result.current).toMatchObject({ ...finished, pending: false });
+  expect(result.current.state).toEqual(finished);
+  unmount();
+});
+
+test("a control that is put back says nothing of a copy still out", async () => {
+  const held = Promise.withResolvers<void>();
+  restores.push(installClipboard(() => held.promise));
+  const { result, unmount } = renderHook(() => useCopy());
+  act(() => result.current.copy("the old token"));
+  act(() => result.current.reset());
+  await act(async () => held.resolve());
+  expect(result.current.status).toBe("idle");
   unmount();
 });
