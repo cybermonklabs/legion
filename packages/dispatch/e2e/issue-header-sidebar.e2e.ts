@@ -1103,11 +1103,9 @@ test("with the new page asked for in the address alone, Waiting on you · N over
     const page = await context.newPage();
     await openHead(page, `/issues/${key}/conversation?issue_page=new`, 1440);
     expect(
-      await page.evaluate(() =>
-        Object.keys(localStorage).filter((name) => name.startsWith("dispatch.issue.page"))
-      ),
-      "UNKNOWN: the reader holds a stored choice of page"
-    ).toEqual([]);
+      await page.evaluate(() => localStorage.getItem("dispatch.issue.page:alice")),
+      "UNKNOWN: the reader's setting is not off"
+    ).toBe("tabs");
     await expect(waitingCount(page)).toHaveText(`${PROPERTY_LABELS.waiting_on_you} · 3`);
     await expectCountOpensDashboard(page, key, "with the address's ask", "?issue_page=new");
     await expect(issuePage(page), "Dashboard left the new page").toHaveCount(1);

@@ -19,7 +19,7 @@ export function IssuePagePreference(): ReactNode {
         className={`pl-6 text-sm touch-floor:mt-1 ${textSecondaryOnCanvas}`}
         id="issue-page-preview-note"
       >
-        Shows an issue as the new page, which is not finished. Kept in this browser.
+        Shows an issue as the new page. Turn it off to go back to the old page.
       </p>
     </div>
   );

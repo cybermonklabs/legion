@@ -10,7 +10,6 @@ import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { useFailedReadLine } from "../../conversation/failed-read-line";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
-import { RowFailureReport } from "../../issue/HeaderDetails";
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
 import { buildDispatchReference } from "../../refs/routes";
 import { BlockedByControl, IssueLine } from "../BlockedByControl";
@@ -28,7 +27,7 @@ import { useIssueBlockedBy } from "../useIssueBlockedBy";
 import type { IssueHeaderWrites } from "../useIssueHeaderWrites";
 import { ChildrenRows } from "./children-progress";
 import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
-import { OpensDetailsAt } from "./refusal-opens";
+import { OpensDetailsAt, OpensDetailsOnRefusal } from "./refusal-opens";
 import { relationKeys, useRelationTitles } from "./relation-titles";
 
 export const PARENT_ERROR_ID = "issue-parent-error";
@@ -82,13 +81,13 @@ export function WhereItSitsGroup({
   reading: boolean;
   writes: IssueHeaderWrites;
 }): ReactNode {
+  const advancePages = useGroupListPages<HTMLDivElement>();
   const blockPages = useGroupListPages<HTMLDivElement>();
   const [blockedByEditing, setBlockedByEditing] = useState(false);
   const [blockedByDraft, setBlockedByDraft] = useState("");
   const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
   const blockedByFailed =
     blockedByWrite.error !== undefined || blockedByWrite.unansweredLine !== undefined;
-  const [advancesFailure, setAdvancesFailure] = useState<string | null>(null);
   const blocks = issue.blocks ?? [];
   const blocksRow = useRef<HTMLDivElement>(null);
   const parentRow = useRef<HTMLDivElement>(null);
@@ -150,12 +149,26 @@ export function WhereItSitsGroup({
         label={PROPERTY_LABELS.advances}
         marks={rowMarks(PROPERTY_LABELS.advances, "advances")}
       >
-        <div className="contents" data-testid="issue-advances">
-          <RowFailureReport onFailure={setAdvancesFailure}>
-            <IssuePriorityLine disabled={isClosed} inRow issue={issue} />
-          </RowFailureReport>
+        <div
+          className="flex w-full min-w-0 flex-col items-start gap-1"
+          data-testid="issue-advances"
+          ref={advancePages.list}
+        >
+          <OpensDetailsOnRefusal row="advances">
+            <IssuePriorityLine
+              disabled={isClosed}
+              inRow
+              issue={issue}
+              limit={advancePages.drawn}
+              onAdd={advancePages.whole}
+            />
+          </OpensDetailsOnRefusal>
+          <ListMoreControl
+            more={advancePages.more(issue.advances?.length ?? 0, {
+              entry: (index) => advancePages.list.current?.querySelectorAll("a[href]")[index],
+            })}
+          />
         </div>
-        {advancesFailure === null ? null : <OpensDetailsAt row="advances" />}
       </Property>
       <Property label={PROPERTY_LABELS.parent} marks={rowMarks(PROPERTY_LABELS.parent, "parent")}>
         <div

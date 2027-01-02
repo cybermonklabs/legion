@@ -21,8 +21,9 @@ import {
 } from "./api";
 import { openBearerContext } from "./bearer-browser";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { iconRail } from "./issue-page";
 import { answerOf, rowName, rowsStay, type StoredEditRow, storedRows } from "./kept-edits";
-import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
+import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 
 declare global {
   interface Window {
@@ -87,8 +88,16 @@ async function withAgentPage(
   }
 }
 
-function signedInAs(page: Page) {
-  return page.getByText(/^Signed in as \S+$/u);
+function signedInAs(scope: Page | Locator): Locator {
+  return scope.getByText(/^Signed in as \S+$/u);
+}
+
+async function expectSignedInAs(page: Page, login: string): Promise<void> {
+  await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
+  const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+  await expect(signedInAs(navigation)).toHaveText(`Signed in as ${login}`);
+  await page.keyboard.press("Escape");
+  await expect(navigation).toBeHidden();
 }
 
 function bearerRecord(
@@ -343,7 +352,7 @@ test("an agent's page under its person's bearer loads as that person, sends the 
   await withAgentPage(browser, token, async (page, context) => {
     const record = bearerRecord(page, token.token);
     await page.goto(document.path);
-    await expect(signedInAs(page)).toHaveText("Signed in as alice");
+    await expectSignedInAs(page, "alice");
     await expect(documentEditor(page)).toContainText(SHOWS);
     await expect(connectedDot(page)).toHaveText("connected");
     await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
@@ -424,7 +433,10 @@ test("an agent's page under a bearer without the person scope shows that nobody 
   await withAgentPage(browser, token, async (page) => {
     await page.goto(document.path);
     await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
-    await expect(signedInAs(page)).toHaveCount(0);
+    await expect(
+      iconRail(page).or(signedInAs(page)),
+      "the page draws a signed-in person's rail or account"
+    ).toHaveCount(0);
     await expect(documentEditor(page)).toHaveCount(0);
   });
 });

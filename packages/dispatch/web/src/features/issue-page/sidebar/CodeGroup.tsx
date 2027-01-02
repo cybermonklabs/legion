@@ -13,7 +13,6 @@ import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { artifactSign } from "../../artifacts/artifact-signs";
 import { GitHubLink, isPullRequestLink } from "../../issue/GitHubLink";
-import { RowFailureReport } from "../../issue/HeaderDetails";
 import {
   ADD_SOURCE_PATH,
   COMPONENT_CHIP,
@@ -30,7 +29,7 @@ import { CONTROL_LABELS, FILE_WORDS, STATE_LINES } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { firstUsable } from "../usable-control";
 import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
-import { OpensDetailsAt } from "./refusal-opens";
+import { OpensDetailsAt, OpensDetailsOnRefusal } from "./refusal-opens";
 
 function useRepoSource(issue: IssueDetails, reading: boolean): RepoSource | undefined {
   const client = useQueryClient();
@@ -83,7 +82,6 @@ export function CodeGroup({
   const componentChips = componentChipIds(issue.components).length;
   const repoValue = useRef<HTMLDivElement>(null);
   const repoSource = useRepoSource(issue, reading);
-  const [componentsFailure, setComponentsFailure] = useState<string | null>(null);
   const repoRetry = useRetryHandOff(() =>
     firstUsable(
       repoValue.current?.querySelector<HTMLElement>("input"),
@@ -196,7 +194,7 @@ export function CodeGroup({
           ref={componentPages.list}
         >
           <div className="contents" data-node-words="">
-            <RowFailureReport onFailure={setComponentsFailure}>
+            <OpensDetailsOnRefusal row="components">
               <IssueComponentsLine
                 inRow
                 issue={issue}
@@ -205,8 +203,7 @@ export function CodeGroup({
               >
                 {saySources}
               </IssueComponentsLine>
-            </RowFailureReport>
-            {componentsFailure === null ? null : <OpensDetailsAt row="components" />}
+            </OpensDetailsOnRefusal>
           </div>
           <ListMoreControl
             more={componentPages.more(componentChips, {

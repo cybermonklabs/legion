@@ -55,10 +55,14 @@ export function IssuePriorityLine({
   disabled,
   inRow = false,
   issue,
+  limit,
+  onAdd,
 }: {
   disabled: boolean;
   inRow?: boolean;
   issue: Pick<Issue, "advances" | "advances_revision" | "key">;
+  limit?: number;
+  onAdd?: (count: number) => void;
 }): ReactNode {
   const page = usePageWords();
   const inDetails = page !== null && inRow;
@@ -110,12 +114,10 @@ export function IssuePriorityLine({
     if (draft === null) return;
     setDraft(null);
     setInputError(null);
-    if (
-      draft.ids.length !== draft.from.length ||
-      draft.ids.some((id) => !draft.from.includes(id))
-    ) {
-      write.mutate({ advances: draft.ids, advances_revision: draft.revision });
-    }
+    const adds = draft.ids.some((id) => !draft.from.includes(id));
+    if (!adds && draft.ids.length === draft.from.length) return;
+    if (adds) onAdd?.(draft.ids.length + advances.length - own.length);
+    write.mutate({ advances: draft.ids, advances_revision: draft.revision });
   };
   const changeDraft = (next: string[]) => {
     if (next.length > MAX_ISSUE_ADVANCES) {
@@ -248,7 +250,7 @@ export function IssuePriorityLine({
           {page.PROPERTY_LABELS.advances}
         </span>
       )}
-      {advances.map((entry) => (
+      {advances.slice(0, limit).map((entry) => (
         <span className="flex min-w-0 items-center gap-1" key={entry.id}>
           <Link
             className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}

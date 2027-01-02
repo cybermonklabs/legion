@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { prioritiesAnswer } from "../../../__tests__/priorities-answer";
 import { api } from "../../../api/client";
 import type {
   ArchitectureSource,
@@ -11,6 +12,7 @@ import type {
 import { PHONE_VIEWPORT_QUERY } from "../../../hooks/useDialog";
 import { COMPONENT_CHIP, componentsControlName } from "../../issue/IssueComponentsLine";
 import { specArtifact } from "../../margin/margin-fixture";
+import { priorityTriggerName } from "../../priorities/IssuePriorityLine";
 import { GROUP_LIST_PAGE } from "../group-list-page";
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
@@ -33,6 +35,7 @@ function numbered(count: number): string[] {
 
 const MANY_ENTRIES: IssueDetails = {
   ...issue,
+  advances: numbered(LISTED).map((number) => ({ id: `priority-${number}`, inherited: false })),
   artifacts: [
     specArtifact,
     ...numbered(LISTED - 1).map((number) => ({
@@ -121,6 +124,7 @@ function rowLinks(box: HTMLElement): readonly Element[] {
 }
 
 const GROUP_LISTS: readonly (readonly [string, GroupList])[] = [
+  [PROPERTY_LABELS.advances, { entries: rowLinks, open: () => drawnRow(PROPERTY_LABELS.advances) }],
   [PROPERTY_LABELS.blocks, { entries: rowLinks, open: () => drawnRow(PROPERTY_LABELS.blocks) }],
   [
     PROPERTY_LABELS.blocked_by,
@@ -328,6 +332,71 @@ test("a component added as the eleventh is drawn at once, with the whole list an
   } finally {
     unmount();
     for (const stub of stubs) stub.mockRestore();
+    restore();
+  }
+});
+
+test("a priority added as the eleventh is drawn once the issue is read again, with the whole list and no Show more", async () => {
+  const user = userEvent.setup();
+  const held = numbered(GROUP_LIST_PAGE).map((number, index) => ({
+    id: `priority-${number}`,
+    inherited: index > 0,
+  }));
+  const { getIssue, patchIssue, restore } = stubIssueApi({ ...issue, advances: held });
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(
+    prioritiesAnswer([
+      {
+        description: "",
+        id: "priority-last",
+        made_at: "2026-11-01T00:00:00Z",
+        made_by: { id: "alice", kind: "user" },
+        owner: "CORE controller",
+        rank: "priority-last",
+        state: "live",
+        title: "Evals collecting data now",
+        work: {
+          by_status: {},
+          claimed: 0,
+          closed_last_7_days: 0,
+          newest_event_at: null,
+          open_asks: 0,
+        },
+      },
+    ])
+  );
+  const { unmount } = renderDetails();
+
+  try {
+    const row = await drawnRow(PROPERTY_LABELS.advances);
+    await waitFor(() => expect(rowLinks(row)).toHaveLength(GROUP_LIST_PAGE));
+    expect(
+      within(row).queryByRole("button", { name: SHOW_MORE }),
+      "a list of one page drew Show more"
+    ).toBeNull();
+
+    getIssue.mockResolvedValue({
+      ...issue,
+      advances: [...held, { id: "priority-last", inherited: false }],
+    });
+    await user.click(
+      within(row).getByRole("button", { name: priorityTriggerName("CORE-1", false) })
+    );
+    await user.click(await screen.findByRole("option", { name: /Evals collecting data now$/u }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+
+    await waitFor(() =>
+      expect(rowLinks(row), "the added priority stands behind Show more").toHaveLength(
+        GROUP_LIST_PAGE + 1
+      )
+    );
+    expect(
+      within(row).queryByRole("button", { name: SHOW_MORE }),
+      "Show more hides what the reader just added"
+    ).toBeNull();
+  } finally {
+    unmount();
+    priorities.mockRestore();
     restore();
   }
 });

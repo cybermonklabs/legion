@@ -127,6 +127,13 @@ export function writePin(
     .finally(release);
 }
 
+export function togglePinnedItem(client: QueryClient, issueKey: string, id: string): void {
+  writePin(client, issueKey, (dismissed) => ({
+    id,
+    op: dismissed.includes(pinnedItemMarker(id)) ? "unpin" : "pin",
+  }));
+}
+
 export function resetPinState(): void {
   authoritative.clear();
 }

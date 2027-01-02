@@ -1,8 +1,9 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { placeInView } from "../../../lib/readers-place";
 import type { AssigneeControlFailure } from "../../issue/AssigneeControl";
+import { RowFailureReport } from "../../issue/HeaderDetails";
 import { DetailsErrorLine } from "../details-error";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "../details-rows";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "../margin-slot";
@@ -62,5 +63,21 @@ export function useAssigneeRefusal(
         {...retry}
       />
     </>
+  );
+}
+
+export function OpensDetailsOnRefusal({
+  children,
+  row,
+}: {
+  readonly children: ReactNode;
+  readonly row: DetailsRow;
+}): ReactNode {
+  const [failure, setFailure] = useState<string | null>(null);
+  return (
+    <RowFailureReport onFailure={setFailure}>
+      {children}
+      {failure === null ? null : <OpensDetailsAt row={row} />}
+    </RowFailureReport>
   );
 }
