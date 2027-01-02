@@ -225,7 +225,7 @@ func TestOutsideTaskCredentialAuthoritySurvivesAnAdoptedLegacyProcess(t *testing
 		t.Fatal(err)
 	}
 	var reads, eligibility atomic.Int64
-	var revoked, folded, stopped atomic.Bool
+	var revoked, folded, stopped, unserved atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/internal/issues/"+source+"/workflow", func(w http.ResponseWriter, _ *http.Request) {
 		reads.Add(1)
@@ -244,11 +244,15 @@ func TestOutsideTaskCredentialAuthoritySurvivesAnAdoptedLegacyProcess(t *testing
 			t.Error(err)
 		}
 	})
-	mux.HandleFunc("GET /api/v2/issues/"+source+"/runs/"+custodyTestAttempt+"/launches/1", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/internal/issues/"+source+"/runs/"+custodyTestAttempt+"/launches/1", func(w http.ResponseWriter, r *http.Request) {
 		eligibility.Add(1)
 		if r.Header.Get("X-Dispatch-Task-Session") != held.Session || r.Header.Get("X-Dispatch-Task-Team") != team.TeamRun ||
 			r.Header.Get("X-Dispatch-Task-Binding") != saved.BindingID || r.URL.Query().Get("task") != task {
 			t.Errorf("the launch authority read names another launch: %v %s", r.Header, r.URL)
+		}
+		if unserved.Load() {
+			answerNoRoute(w, r)
+			return
 		}
 		if stopped.Load() {
 			http.Error(w, `{"code":"RUN_REPORT_STALE","error":"the launch may not work on the task any more"}`, http.StatusConflict)
@@ -286,5 +290,10 @@ func TestOutsideTaskCredentialAuthoritySurvivesAnAdoptedLegacyProcess(t *testing
 	revoked.Store(true)
 	if got, err := restarted.outsideTaskLease(ctx, *held.Locator); got != nil || !errors.Is(err, store.ErrTaskCustodyChanged) || reads.Load() != 4 {
 		t.Fatalf("after revocation: authority %+v, reads %d, err %v", got, reads.Load(), err)
+	}
+	revoked.Store(false)
+	unserved.Store(true)
+	if got, err := restarted.outsideTaskLease(ctx, *held.Locator); got != nil || !dispatch.NoRoute(err) || errors.Is(err, store.ErrTaskCustodyChanged) {
+		t.Fatalf("at a Dispatch without the read of a launch: authority %+v, %v; want its NO_ROUTE, which ends no launch's right to work", got, err)
 	}
 }
