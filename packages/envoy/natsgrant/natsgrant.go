@@ -96,7 +96,7 @@ func ConsumerRepairs() []string {
 }
 
 func Presence() []string {
-	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
+	return append(KVRead(native.PresenceBucket), jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
@@ -111,7 +111,7 @@ func Presence() []string {
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, then the repair claims' calls (ConsumerRepairs), then those of the sessions' presence
 // records and of the one record that says that the listeners run (Presence), of which Host holds none
-// and Dispatch the two reads alone: the role service judges a role's holder by its record, so a user a
+// and Dispatch the three reads alone: the role service judges a role's holder by its record, so a user a
 // host's sessions share may write none, and a listener under either set registers no session. The direct
 // Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
@@ -283,9 +283,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // background, and so is the known-session bucket's, which raises no bucket it finds. A full
 // listener must create the spent-proof and consumer repair buckets before an edge can use them.
 // An edge has neither the delivery lease nor the shared last-seen store; run one edge pod per
-// machine id. It holds the presence records' calls (Presence), for the sessions registered at the
-// edge. The selection writes cover a session's record alone, neither the record of the edge's own
-// durable nor the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
+// machine id. It holds the presence records' calls (Presence) but their direct get, for the sessions
+// registered at the edge. The selection writes cover a session's record alone, neither the record of
+// the edge's own durable nor the sentinel: the sweep on a shared listener alone may end the bucket's
+// replay mode.
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
@@ -398,6 +399,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	removed = append(removed, migrationNames, RolesTogether)
+	removed = append(removed, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	removed = append(removed, successorsRead(machineID)...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
@@ -1218,7 +1220,8 @@ const TopologyInbox = ReplyRoot + "._topology"
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
 // It updates the notification stream, whose session listener makes it, for deny_delete and deny_purge and for the lanes
 // that ENVOY_TOPOLOGY_ADD_LANES names.
-// It deletes topology.LeftoverStream, and no other stream.
+// It deletes topology.LeftoverStream, and no other stream. It reads the two stores of the role groups and writes the
+// record of each group there, since the run that makes them writes the first ones (internal/rolestore.CreateGroup).
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1229,6 +1232,10 @@ func Topology() Permissions {
 			jsAPI+"STREAM.UPDATE."+stream,
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
+	}
+	for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket,
+			kvSubjects+bucket+"."+bus.RoleGroupSmall, kvSubjects+bucket+"."+bus.RoleGroupRest)
 	}
 	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream, jsAPI+"STREAM.UPDATE."+bus.Stream)
 	for _, reader := range topology.FanoutLogReaders() {

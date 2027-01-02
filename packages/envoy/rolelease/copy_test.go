@@ -297,3 +297,43 @@ func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestAWordForWhoCanReadTheTextDecidesNothing(t *testing.T) {
+	plain, err := rolelease.EncodeCopy(copyOf(t, message(fromSession)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"full_member", "a word of a later release"} {
+		text := strings.TrimSuffix(string(plain), "}") + `,"only_for":"` + word + `"}`
+		c, err := rolelease.DecodeCopy([]byte(text))
+		if err != nil || c.OnlyFor != word {
+			t.Errorf("%s is read as %q (%v), want the word %q", text, c.OnlyFor, err, word)
+			continue
+		}
+		if again, err := rolelease.EncodeCopy(c); err != nil || string(again) != text {
+			t.Errorf("%s is written again as %s (%v)", text, again, err)
+		}
+		without := c.Mentions
+		without.OnlyFor = ""
+		for _, by := range []rolelease.Caller{session("s1", "ACME"), session("s1", "OTHER"), session("s1")} {
+			for _, public := range []rolelease.Answer{rolelease.Yes, rolelease.No, rolelease.Unknown} {
+				says := func(string) rolelease.Answer { return public }
+				if got, want := rolelease.MaySee(c.Mentions, by, says), rolelease.MaySee(without, by, says); got != want {
+					t.Errorf("with the word %q a caller of %v may see the copy: %v, and without it %v", word, by.Projects, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestAnOutcomeTellsTheSenderAsItsCopyDoes(t *testing.T) {
+	for _, from := range []rolelease.Sender{fromSession, fromDispatch, fromDaemon, fromOperator, fromUnnamed, {Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"}} {
+		for _, reason := range []string{rolelease.EndExpired, rolelease.EndRefused} {
+			c := copyOf(t, message(from))
+			want, told := rolelease.NoticeOf(c, reason)
+			if got, tells := c.Sent("key", "source").Notice(reason); got != want || tells != told {
+				t.Errorf("a %s is told %+v (%t) by the outcome, and %+v (%t) by the copy", from.Kind, got, tells, want, told)
+			}
+		}
+	}
+}

@@ -40,7 +40,7 @@ var sizedKinds = []config.NATSServiceKind{
 	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
 	config.NATSEdgeListener, config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
-	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWakeAdvisories, config.NATSWebhookListener,
+	config.NATSRoleService, config.NATSRoleStorage, config.NATSRoleMove, config.NATSSessionMove, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWakeAdvisories, config.NATSWebhookListener,
 }
 
 func numbered(form string, n int) []string {
@@ -71,7 +71,7 @@ func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...co
 	r.session.answer.Records = oauthwire.TokenRecords{Request: "request", Credential: "credential", SignIn: "sign-in", Registration: "registration", Account: "account"}
 	r.deps.Introspect = introspector(r.session)
 	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_a")}, nil, nil)
-	r.deps.Label = readLabel(newLabel(t, labelKey(1)))
+	r.deps = withReaders(t, r.deps)
 	caller := r.deps.ServiceToken
 	r.deps.ServiceToken = func(ctx context.Context, raw string) (identity.Caller, error) {
 		answer, err := caller(ctx, raw)
@@ -89,7 +89,7 @@ func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...co
 		}
 	}
 	r.settings = serviceSettings(t, url, keys)
-	r.settings.Services, r.settings.Account = r.services, config.GlobalNATSAccount
+	r.settings.Services, r.settings.Account, r.settings.Programs = r.services, config.GlobalNATSAccount, examplePrograms()
 	r.level = slices.Max(OfferedLevels(r.settings))
 	issuer, err := nkeys.FromSeed([]byte(keys.IssuerSeed))
 	require.NoError(t, err)
@@ -183,6 +183,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 		for _, phase := range []natsgrant.OperatorPhase{"released", "prepare", "held"} {
 			subjects = append(subjects, answerSubject{kind: "operator", user: natscred.ServiceUser, phase: phase, step: step})
 		}
+		subjects = append(subjects, answerSubject{kind: "role-move", user: natscred.RoleMoveCensusUser, step: step})
 		held := []string{natscred.HoldCensusUser}
 		for user := range storeOperatorUsers[string(step)] {
 			held = append(held, user)
@@ -194,7 +195,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 	for _, row := range reviewed.Placements("native") {
 		kind, subject := config.NATSServiceKind(row.Kind), answerSubject{kind: row.Kind, user: row.User, step: "native"}
 		switch {
-		case row.Kind == "session":
+		case row.Kind == "session", row.Kind == "program":
 			subjects = append(subjects, subject)
 		case kind == config.NATSOperator:
 			for _, subject.phase = range []natsgrant.OperatorPhase{"released", "prepare", "held"} {
@@ -278,6 +279,7 @@ func TestLoginSizeOfEachAnswerIsWhatTheServiceSends(t *testing.T) {
 func TestLoginSizeMeasuresTheLongestAccountName(t *testing.T) {
 	t.Parallel()
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSDaemon)
+	r.settings.Programs = nil
 	pair, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	r.settings.Account, err = pair.PublicKey()
@@ -299,6 +301,7 @@ func TestLoginSizeMeasuresADaemonHeldToItsProjects(t *testing.T) {
 	t.Parallel()
 	const projects = 8
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSDaemon)
+	r.settings.Programs = nil
 	listed := map[string]bool{"": true}
 	entry := r.holdDaemon(projects, listed)
 	settings := r.listing(t, projects)
@@ -422,7 +425,7 @@ func TestLoginSizeCountsASessionsNativeGrant(t *testing.T) {
 func TestLoginSizeCountsOnlyWhatTheDeploymentAdmits(t *testing.T) {
 	t.Parallel()
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSDaemon)
-	r.deps.ClickHouseIssuer = ""
+	r.deps.ClickHouseIssuer, r.settings.Programs = "", nil
 	kinds := func() (kinds []string) {
 		for subject := range r.measured(t, r.listing(t, 1)) {
 			if !slices.Contains(kinds, subject.kind) {

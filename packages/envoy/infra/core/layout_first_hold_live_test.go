@@ -268,8 +268,8 @@ func reviewedWriterAccount(t *testing.T, step, identity string) string {
 	t.Helper()
 	var account string
 	for _, f := range reviewed.Families() {
-		placed := slices.DeleteFunc(slices.Clone(f.Writers), func(writer string) bool { return writer == reviewed.IdentityRoleMove })
-		if !slices.Equal(placed, []string{identity}) {
+		others := slices.DeleteFunc(slices.Clone(f.Writers), func(writer string) bool { return writer == reviewed.IdentityRoleMove })
+		if !slices.Equal(others, []string{identity}) {
 			continue
 		}
 		require.Len(t, f.WriterAccounts[step], 1, "the family table puts %s's writer in more than one account", f.Pattern)
@@ -278,7 +278,7 @@ func reviewedWriterAccount(t *testing.T, step, identity string) string {
 		}
 		require.Equal(t, account, f.WriterAccounts[step][0], "the family table puts %s in two accounts", identity)
 	}
-	require.NotEmpty(t, account, "the family table names no family whose only placed writer is %s", identity)
+	require.NotEmpty(t, account, "the family table names no family whose only writer beside role-move is %s", identity)
 	return account
 }
 
@@ -378,8 +378,6 @@ func TestEachFamilysNamedWriterPublishesAndOthersAreRefused(t *testing.T) {
 		})
 	}
 }
-
-var writersWithoutALogin = []string{reviewed.IdentityRoleMove}
 
 func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	t.Helper()
@@ -494,6 +492,11 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	writers[reviewed.IdentitySessionMove] = familyWriter{map[string]*rigClient{natslayout.MoveToolAccount: mover}, func(f reviewed.Family) []string {
 		return crossingSubjects(string(step), f, []string{natsgrant.KindSessionMove})
 	}}
+	groups, err := service(t, r.s.url, natsgrant.KindRoleMove, "", "")
+	require.NoError(t, err)
+	writers[reviewed.IdentityRoleMove] = familyWriter{map[string]*rigClient{natslayout.RoleAccount: groups}, func(f reviewed.Family) []string {
+		return grantSubjects(f, natsgrant.RoleMove())
+	}}
 	held := familyWriter{clients: map[string]*rigClient{}}
 	for _, f := range reviewed.Families() {
 		if !slices.Contains(f.Writers, reviewed.IdentityHeldOperator) {
@@ -533,11 +536,7 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 			}
 			for _, identity := range f.Writers {
 				w, ok := writers[identity]
-				if !ok {
-					require.Contains(t, writersWithoutALogin, identity, "the test acts as no writer %s", identity)
-					require.False(t, slices.ContainsFunc(l.Placements, func(p natslayout.Placement) bool { return p.Kind == identity }), "the test acts as no placed writer %s", identity)
-					continue
-				}
+				require.True(t, ok, "the test acts as no writer %s", identity)
 				for _, account := range f.WriterAccounts[string(step)] {
 					c, ok := w.clients[account]
 					if !ok || (account != f.CaptureAccount[string(step)] && len(writerSubjects(t, string(step), f, account)) == 0) {
@@ -832,7 +831,7 @@ func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 		{"stream-info", "$JS.API.STREAM.INFO." + bus.Stream, ""},
 		{"msg-get", "$JS.API.STREAM.MSG.GET." + bus.Stream, `{"last_by_subj":"notifications.agent.p1.s1"}`},
 	}
-	imported := map[string][]string{natslayout.RoleAccount: {"stream-info"}, natslayout.FanoutAccount: {"stream-info", "msg-get"}}
+	imported := map[string][]string{natslayout.RoleAccount: {"stream-info", "msg-get"}, natslayout.FanoutAccount: {"stream-info", "msg-get"}}
 	for account, probe := range probes {
 		c := connectStatic(t, r.s.url, probe)
 		for _, request := range requests {

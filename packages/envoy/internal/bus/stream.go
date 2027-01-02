@@ -1547,8 +1547,8 @@ const (
 	// RepairSessionListener is a restart of the hub's session listener, envoy-nats-listener,
 	// which runs with StreamsOperatorMadeEnvVar unset and makes every other store at its start.
 	RepairSessionListener
-	// RepairRoleStoreByHand is for a store of the role service, which no program of this release makes:
-	// the role service's guide has the steps and the settings.
+	// RepairRoleStoreByHand is for a store of the role service. The topology Job makes it for a hub's first role
+	// service. Where it was lost, its loss has to be noted first: the role service's guide has the steps.
 	RepairRoleStoreByHand
 )
 
@@ -1561,7 +1561,7 @@ func (r Repair) String() string {
 	case RepairSessionListener:
 		return "restart the hub's session listener (envoy-nats-listener), whose start makes it"
 	case RepairRoleStoreByHand:
-		return "no program makes this store of the role service: where it was lost, follow \"When one store is lost\" in packages/envoy/cmd/role-service/README.md, and make it with the settings listed there"
+		return "where this store of the role service was lost, follow \"When one store is lost\" in packages/envoy/cmd/role-service/README.md before anything makes it again; for a hub's first role service the topology Job makes it"
 	default:
 		return fmt.Sprintf("Repair(%d)", int(r))
 	}
@@ -1573,13 +1573,13 @@ func MissingStoreRepair(stream string) Repair {
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok && slices.Contains(CopiedBuckets(), bucket) {
 		return RepairBucketsCreate
 	}
+	if isRoleServiceStore(stream) {
+		return RepairRoleStoreByHand
+	}
 	for _, store := range topology.Declared() {
 		if store.Name() == stream {
 			return RepairTopologyJob
 		}
-	}
-	if isRoleServiceStore(stream) {
-		return RepairRoleStoreByHand
 	}
 	return RepairSessionListener
 }

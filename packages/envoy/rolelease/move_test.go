@@ -211,6 +211,8 @@ func TestWhatASideDoesWithACall(t *testing.T) {
 		return routes
 	}
 	inStop := [7]rolelease.Route{keeps, keeps, keeps, keeps, keeps, serves, serves}
+	sideChanged := [7]rolelease.Route{changed, changed, changed, changed, changed, serves, serves}
+	readsFirst := [7]rolelease.Route{reads, reads, reads, reads, reads, serves, serves}
 	for _, row := range []struct {
 		what     string
 		own      rolelease.Side
@@ -225,13 +227,13 @@ func TestWhatASideDoesWithACall(t *testing.T) {
 		{"the listener serves what the service passed on", listener, passed, noteOf(listener), cutoffBelow, all(serves)},
 		{"the service serves without a cutoff", service, direct, noteOf(service), noCutoff, [7]rolelease.Route{serves, reads, serves, serves, reads, serves, serves}},
 
-		{"at the listener once the service serves", listener, direct, noteOf(service), cutoffBelow, [7]rolelease.Route{passes, passes, passes, passes, later, later, later}},
-		{"at the listener once the service serves, and the cutoff there is unread", listener, direct, noteOf(service), unreadCutoff, [7]rolelease.Route{passes, passes, passes, passes, later, later, later}},
-		{"at the service after a way back, from its own caller", service, direct, noteOf(listener), cutoffBelow, [7]rolelease.Route{passes, passes, later, later, later, later, later}},
-		{"at the service after a way back, from a listener", service, passed, noteOf(listener, atLeader), cutoffBelow, all(changed)},
-		{"at the service after a way back, from a listener, by a note that can be old", service, passed, noteOf(listener), cutoffBelow, all(reads)},
-		{"at the listener once the service serves, from the service", listener, passed, noteOf(service, atLeader), cutoffBelow, all(changed)},
-		{"at the listener once the service serves, from the service, by a note that can be old", listener, passed, noteOf(service), cutoffBelow, all(reads)},
+		{"at the listener once the service serves", listener, direct, noteOf(service), cutoffBelow, [7]rolelease.Route{passes, passes, passes, passes, later, serves, serves}},
+		{"at the listener once the service serves, and the cutoff there is unread", listener, direct, noteOf(service), unreadCutoff, [7]rolelease.Route{passes, passes, passes, passes, later, serves, serves}},
+		{"at the service after a way back, from its own caller", service, direct, noteOf(listener), cutoffBelow, [7]rolelease.Route{passes, passes, later, later, later, serves, serves}},
+		{"at the service after a way back, from a listener", service, passed, noteOf(listener, atLeader), cutoffBelow, sideChanged},
+		{"at the service after a way back, from a listener, by a note that can be old", service, passed, noteOf(listener), cutoffBelow, readsFirst},
+		{"at the listener once the service serves, from the service", listener, passed, noteOf(service, atLeader), cutoffBelow, sideChanged},
+		{"at the listener once the service serves, from the service, by a note that can be old", listener, passed, noteOf(service), cutoffBelow, readsFirst},
 
 		{"in a stop at the leaving side", service, direct, noteOf(service, stopped), cutoffEqual, inStop},
 		{"in a stop at the leaving side, passed on", service, passed, noteOf(service, stopped, atLeader), cutoffEqual, inStop},

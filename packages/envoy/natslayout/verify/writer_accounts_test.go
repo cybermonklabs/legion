@@ -15,17 +15,13 @@ import (
 )
 
 func TestEachRowNamesTheAccountsOfItsWriters(t *testing.T) {
-	withoutPlacement := map[string][]string{reviewed.IdentityRoleMove: {natslayout.RoleAccount}}
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		judged := newJudge(productionInput(t, step))
 		for _, family := range reviewed.Families() {
 			var want []string
 			for _, writer := range family.Writers {
 				accounts := accountsOf(judged.l, writer)
-				if known, ok := withoutPlacement[writer]; ok {
-					require.Empty(t, accounts, "%s: %s has a place now", step, writer)
-					accounts = known
-				} else if writer == reviewed.IdentityHeldOperator {
+				if writer == reviewed.IdentityHeldOperator {
 					store := storeAccount(judged, step, family.Pattern)
 					require.Contains(t, accounts, store, "%s: no operator of a hold stands beside the store of %s", step, family.Pattern)
 					require.Equal(t, store, family.CaptureAccount[string(step)], "%s: the account that captures %s", step, family.Pattern)
