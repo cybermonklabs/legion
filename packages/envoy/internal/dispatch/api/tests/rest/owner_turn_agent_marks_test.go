@@ -3,8 +3,10 @@
 package rest_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -289,4 +292,43 @@ func TestInboxAndAccessWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T
 			requireTurnScene(t, test.scene)
 		})
 	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestMarksAndAccessChangesWaitForTheirProjectsRowWithNoConnection(t *testing.T) {
+	t.Parallel()
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	projects := []string{"PIN", "READ", "SHARE"}
+	for _, project := range projects {
+		turnProject(t, process.handler, project)
+	}
+	pinned := turnIssue(t, process.handler, "PIN", "Pinned", "").Key
+	read := turnIssue(t, process.handler, "READ", "Read", "").Key
+	thread := apitest.SeedUnreadThread(t, process.handler, "/api/v1/issues/"+read+"/comments", "Read this thread")
+	other, err := process.seen.Pool.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { _ = other.Rollback(context.Background()) })
+	testcleanup.Add(t, release)
+	if err := events.LockProjectRows(testwait.Context(t), other, projects...); err != nil {
+		t.Fatal(err)
+	}
+	waiting := process.sendAll(t, []turnRequest{
+		turnIssueState(pinned, "the pin of an issue", true),
+		{name: "the read mark of a thread", method: http.MethodPut, target: "/api/v1/me/threads/" + thread + "/read",
+			body: map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}},
+		{name: "the access of a person", method: http.MethodPut, target: "/api/v2/projects/SHARE/access/persons/reader@example.com"},
+	})
+	for _, call := range waiting {
+		testwait.Until(t, call.name+" to wait with no connection while another transaction holds its project's row", func() (string, bool) {
+			if inPostgres := apitest.CountRows(t, process.seen, `
+				select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`); inPostgres != 0 {
+				t.Fatalf("%d of the writes wait in PostgreSQL for a project's row, want them all in memory", inPostgres)
+			}
+			return process.count(t, []*turnCall{call}).String(), process.observer.inMemory(call)
+		})
+	}
+	release()
+	requireTurnsSucceed(t, waiting...)
 }

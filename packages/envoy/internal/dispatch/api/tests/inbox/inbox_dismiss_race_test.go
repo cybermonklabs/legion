@@ -364,17 +364,6 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 
 func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *testing.T) {
 	t.Parallel()
-	notAnswered := func(t *testing.T, dismiss, reply <-chan *httptest.ResponseRecorder) func() {
-		return func() {
-			select {
-			case response := <-dismiss:
-				t.Fatalf("Dismiss answered %d %s before both requests queued", response.Code, response.Body.String())
-			case response := <-reply:
-				t.Fatalf("the own reply answered %d %s before it queued", response.Code, response.Body.String())
-			default:
-			}
-		}
-	}
 	t.Run("the dismiss holds the root first", func(t *testing.T) {
 		seed := testserver.SeedHeldInboxRead(t)
 		body := testserver.DismissBodyV2(t, seed.Database, "alice", apitest.ThreadV2(seed.Document), apitest.MessageV2(seed.Agent))
@@ -383,7 +372,9 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 		go func() { dismiss <- apitest.PatchMarksV2(t, seed.Handler, "alice", body) }()
 		storetest.WaitForStatementBehind(t, seed.Database, held.Tx, apiinbox.InboxReadLockThreadsForTest+" nowait")
 		reply := apitest.StartOwnAgentReply(t, seed.Handler, seed.AgentReply)
-		apitest.AwaitWaitersBehind(t, held.Tx, 2, "Dismiss and the own reply", "the Reply mark", notAnswered(t, dismiss, reply))
+		if response, early := storetest.AwaitWriterInMemory(t, seed.Database, "the own reply", reply); early {
+			t.Fatalf("the own reply answered %d %s while Dismiss held the person's marks", response.Code, response.Body.String())
+		}
 		held.Release()
 
 		response := testwait.Receive(t, "Dismiss to answer", dismiss)
@@ -404,7 +395,13 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 		held := apitest.HoldGateRow(t, seed.Database, "the session reply alice answers",
 			`select 1 from messages where id = $1 for update`, seed.AgentReply)
 		reply := apitest.StartOwnAgentReply(t, seed.Handler, seed.AgentReply)
-		apitest.AwaitWaitersBehind(t, held.Tx, 1, "the own reply", "its parent", notAnswered(t, nil, reply))
+		apitest.AwaitWaitersBehind(t, held.Tx, 1, "the own reply", "its parent", func() {
+			select {
+			case response := <-reply:
+				t.Fatalf("the own reply answered %d %s before it queued", response.Code, response.Body.String())
+			default:
+			}
+		})
 		dismiss := make(chan *httptest.ResponseRecorder, 1)
 		go func() { dismiss <- apitest.PatchMarksV2(t, seed.Handler, "alice", body) }()
 		apitest.AwaitInboxRowAttempt(t, seed.Trace, apiinbox.InboxDismissLockAgentRootsForTest)

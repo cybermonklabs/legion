@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -229,7 +230,7 @@ func (s *Server) markInboxReadUnder(
 		core.WriteError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
-	if _, err := parseAgentStateCutoff(s.Clock().Now(), "read_through", readThrough); err != nil {
+	if err := checkAgentStateCutoff(s.Clock().Now(), "read_through", readThrough); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -307,7 +308,7 @@ func (s *Server) markInboxReadUnder(
 //
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively
 // (lockThreadRead, replies.go). A PATCH of /api/v2/me/marks that names items and a PATCH of
-// /api/v2/me/marks/{kind}/{id} take steps 0 to 4 once for all the marks the request names
+// /api/v2/me/marks/{kind}/{id} take steps 0 to 5 once for all the marks the request names
 // (writeMarksIn and lockMarkTargets, mark_writes.go): step 0 exclusively (core.MarksAlone), step 1
 // exclusively where the request moves a thread's read mark, and step 2 with the projects of the
 // issues and the asks it marks as well.
@@ -483,7 +484,7 @@ func (s *Server) beginInboxMarks(
 	find func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error),
 ) (inboxReadThreads, pgx.Tx, error) {
 	var found *inboxReadThreads
-	tx, err := s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
 			return fmt.Errorf("bound the Inbox marks' statements: %w", err)
 		}
@@ -663,10 +664,7 @@ func lockInboxProjects(ctx context.Context, tx pgx.Tx, projects []string) error 
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return fmt.Errorf("lock the marks' projects: %w", err)
 	}
-	if _, err := store.LockRows(ctx, tx, `select 1 from projects where key = any($1) order by key for no key update`, projects); err != nil {
-		return fmt.Errorf("lock the rows of the marks' projects: %w", err)
-	}
-	return nil
+	return events.LockProjectRows(ctx, tx, projects...)
 }
 
 type inboxReadMarked struct {

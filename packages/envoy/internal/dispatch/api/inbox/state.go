@@ -132,12 +132,12 @@ type userStateStale struct {
 func (stale *userStateStale) Error() string { return "user state was updated by another write" }
 
 func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, error) {
-	tx, err := s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		project, err := issues.ProjectOf(ctx, tx, key)
+	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		project, err := markedIssueProject(ctx, tx, key)
 		if err != nil {
-			return core.IssueNotFoundOf(err, key)
+			return err
 		}
-		return store.LockOwner(ctx, tx, store.ProjectOwner(project))
+		return lockInboxProjects(ctx, tx, []string{project})
 	})
 	if err != nil {
 		return model.UserIssueState{}, err
@@ -157,11 +157,20 @@ func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 	return value, nil
 }
 
-func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
+func (s *Server) beginMarkInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	return s.BeginInTurn(store.WithoutTurnRequest(ctx), opening)
+}
+
+func markedIssueProject(ctx context.Context, tx pgx.Tx, key string) (string, error) {
 	project, err := issues.ProjectOf(ctx, tx, key)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !core.ProjectSeen(ctx)(project) {
-		return model.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
+		return "", core.Errorf(apicode.NotFound, "issue %s not found", key)
 	}
+	return project, err
+}
+
+func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
+	project, err := markedIssueProject(ctx, tx, key)
 	if err != nil {
 		return model.UserIssueState{}, model.Event{}, err
 	}
@@ -239,18 +248,18 @@ func (s *Server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, states)
 }
 
-func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
+func checkAgentStateCutoff(now time.Time, name string, value *string) error {
 	if value == nil {
-		return nil, nil
+		return nil
 	}
 	parsed, err := time.Parse(time.RFC3339, *value)
 	if err != nil {
-		return nil, core.Errorf(apicode.InvalidState, "%s must be an RFC3339 timestamp", name)
+		return core.Errorf(apicode.InvalidState, "%s must be an RFC3339 timestamp", name)
 	}
 	if parsed.After(now.Add(agentStateCutoffSkew)) {
-		return nil, core.Errorf(apicode.InvalidState, "%s must not be in the future", name)
+		return core.Errorf(apicode.InvalidState, "%s must not be in the future", name)
 	}
-	return &parsed, nil
+	return nil
 }
 
 func capCutoffs(ctx context.Context, tx pgx.Tx, cutoffs ...*string) error {
@@ -313,7 +322,7 @@ func (s *Server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (UserAgentState, error) {
-	tx, err := s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := capCutoffs(ctx, tx, write.clearedBefore, write.readThrough); err != nil {
 			return err
 		}
@@ -359,10 +368,10 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 		return userAgentStateWrite{}, core.Errorf(apicode.InvalidState,
 			"cleared_before, read_through, read_replies or pinned is required")
 	}
-	if _, err := parseAgentStateCutoff(now, "cleared_before", input.ClearedBefore); err != nil {
+	if err := checkAgentStateCutoff(now, "cleared_before", input.ClearedBefore); err != nil {
 		return userAgentStateWrite{}, err
 	}
-	if _, err := parseAgentStateCutoff(now, "read_through", input.ReadThrough); err != nil {
+	if err := checkAgentStateCutoff(now, "read_through", input.ReadThrough); err != nil {
 		return userAgentStateWrite{}, err
 	}
 	readReplies := make([]string, 0, len(input.ReadReplies))

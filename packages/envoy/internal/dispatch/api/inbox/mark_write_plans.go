@@ -86,7 +86,7 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		return nil, false
 	}
 	if input.ReadThrough != nil {
-		if _, err := parseAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
+		if err := checkAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
@@ -190,7 +190,7 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		return 0, false
 	}
 	checked := func(name string, mark *string) bool {
-		if _, err := parseAgentStateCutoff(s.Clock().Now(), name, mark); err != nil {
+		if err := checkAgentStateCutoff(s.Clock().Now(), name, mark); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}

@@ -807,13 +807,13 @@ func (s *Server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
-	if _, err := parseAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
+	if err := checkAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var project string
 	var moves bool
-	tx, err := s.BeginMarkInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := s.beginMarkInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if err := capCutoffs(ctx, tx, input.ReadThrough); err != nil {
 			return err
 		}
@@ -870,7 +870,7 @@ func lockThreadRead(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID,
 		[]any{login, threadID, readThrough}, &moves); err != nil || !moves {
 		return "", false, err
 	}
-	return project, true, store.LockOwner(ctx, tx, store.ProjectOwner(project))
+	return project, true, lockInboxProjects(ctx, tx, []string{project})
 }
 
 func writeThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, project, readThrough string) (*model.Event, error) {
