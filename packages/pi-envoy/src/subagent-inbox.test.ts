@@ -987,3 +987,35 @@ test("the subagents of a session read their conversations one after another", as
   expect(order).toEqual(["first-0", "first-1", "first-2", "second-0", "second-1", "second-2"]);
   await Promise.all([first.inbox.close(), second.inbox.close()]);
 });
+
+test("a message whose subagent moved to another session before it decided is refused and not handed", async () => {
+  const host = fixture(async () => undefined);
+  const delivery = host.inbox.deliver(mail("mail-a"), "mail-a").catch((error: unknown) => error);
+  host.context.sessionManager.getSessionId = () => "ses_other";
+
+  await settle();
+  expect(host.sent).toEqual([]);
+  const refused = await delivery;
+  expect(refused).toBeInstanceOf(Error);
+  expect(String(refused)).toContain("session changed");
+  await host.inbox.close();
+});
+
+test("a message decides only after the sliced read of its subagent's stored lines lets the event loop run", async () => {
+  const order: string[] = [];
+  const reads = new Map<string, number>();
+  const host = fixture(async () => undefined, {
+    sends: () => {
+      order.push("handed");
+    },
+  });
+  host.entries.push(
+    ...["one", "two", "three"].map((eventId) => currentLine(eventId, reads, spendSlice))
+  );
+  setTimeout(() => order.push("timer"), 0);
+
+  await host.inbox.deliver(mail("mail-a"), "mail-a");
+
+  expect(order).toEqual(["timer", "handed"]);
+  await host.inbox.close();
+});
