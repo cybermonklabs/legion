@@ -842,7 +842,7 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	}
 	checkB()
 	reviewer := r.startSelected("review-a", claim.RoleReviewer, false)
-	failure := r.submit(reviewer, composedWorkerReportInput{
+	failure := r.submit(reviewer, composedWorkerReportInput{AwaitNextTask: true,
 		Facts: report.Facts{Summary: "Request another revision of A only", Verdict: "fail", Commit: pullA.head, Body: `{}`}})
 	r.requireDecision(failure, "fail", 0)
 	returned := r.firstReturn("a", a, failure, 1)
@@ -992,7 +992,8 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	}
 	r.assertSingleWorkerReport("workspace-receipt-"+changed.ID, changed)
 	r.assertSingleWorkerReport("workspace-receipt-"+unchanged.ID, unchanged)
-	checker := r.startSelected("review-a", claim.RoleReviewer, false)
+	checker := r.nextWorkerDelivery(reviewer)
+	r.observeStart("review-a", checker.start)
 	r.requireChecker(checker, changed, nextPull)
 	currentReview := report.Facts{Summary: "Review the replacement's reported revision", Verdict: "pass", Commit: nextPull.head, Body: `{}`}
 	staleReview, swappedReview := currentReview, currentReview
