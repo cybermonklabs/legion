@@ -69,6 +69,9 @@ type Agent struct {
 // empty, no client can join.
 // Journal is the directory of the agent's journal, and Saved the one of its saved requests. Both
 // live as long as the conversation, and the parent of each exists and can be read.
+// Writers gives the file in which the runner keeps who wrote each message of a conversation, and the
+// runner makes its directory. The caller puts it where it lives as long as the conversation, also in
+// another pod; when Writers is nil, that file lies beside Journal.
 type Settings struct {
 	Agent          Agent
 	Run            string
@@ -86,6 +89,7 @@ type Settings struct {
 	Clients        string
 	Journal        string
 	Saved          string
+	Writers        func(conversation string) string
 	Log            *slog.Logger
 	Work           func(line string)
 }

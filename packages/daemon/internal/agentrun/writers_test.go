@@ -64,6 +64,38 @@ func (r *rig) joinsTexts() {
 	}
 }
 
+func (r *rig) keepsWriters() {
+	r.settings.Writers = func(conversation string) string {
+		return filepath.Join(r.agent.ConfigDir, "legion-writers-"+conversation+".ndjson")
+	}
+}
+
+func (r *rig) movesPod() {
+	r.t.Helper()
+	told := r.daemon.ends()
+	if err := r.end(); err != nil {
+		r.t.Fatal(err)
+	}
+	entries, err := os.ReadDir(r.dir)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	kept := []string{filepath.Base(r.agent.ConfigDir), filepath.Base(r.settings.Directory), "role.md"}
+	for _, entry := range entries {
+		if slices.Contains(kept, entry.Name()) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(r.dir, entry.Name())); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(r.settings.Journal); !errors.Is(err, os.ErrNotExist) {
+		r.t.Fatalf("the new pod has the journal of the old one: %v", err)
+	}
+	r.daemon.set(func(d *daemon) { d.got = told })
+	r.launch()
+}
+
 type renames struct {
 	agentrun.Program
 	sentAt func(conversation string) (map[string]string, error)
@@ -133,15 +165,19 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 		starts   int
 		together bool
 		joins    bool
+		pod      bool
 	}{
-		"soon after":                      {time.Second, false, 1, false, false},
-		"after eight days":                {8 * 24 * time.Hour, false, 1, false, false},
-		"after two starts":                {time.Second, false, 2, false, false},
-		"without the saved file":          {time.Second, true, 1, false, false},
-		"read together":                   {time.Second, false, 1, true, false},
-		"under new IDs":                   {time.Second, false, 1, false, true},
-		"under new IDs, after eight days": {8 * 24 * time.Hour, false, 1, false, true},
-		"under new IDs, after two starts": {time.Second, false, 2, false, true},
+		"soon after":                          {time.Second, false, 1, false, false, false},
+		"after eight days":                    {8 * 24 * time.Hour, false, 1, false, false, false},
+		"after two starts":                    {time.Second, false, 2, false, false, false},
+		"without the saved file":              {time.Second, true, 1, false, false, false},
+		"read together":                       {time.Second, false, 1, true, false, false},
+		"under new IDs":                       {time.Second, false, 1, false, true, false},
+		"under new IDs, after eight days":     {8 * 24 * time.Hour, false, 1, false, true, false},
+		"under new IDs, after two starts":     {time.Second, false, 2, false, true, false},
+		"in a new pod":                        {time.Second, false, 1, false, false, true},
+		"in a new pod, after two starts":      {time.Second, false, 2, false, false, true},
+		"in a new pod, without the kept file": {time.Second, true, 1, false, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -150,6 +186,9 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				r.wrap, r.agent.Steering, r.agent.Unshown = answersAtOnce, true, true
 				if tc.joins {
 					r.joinsTexts()
+				}
+				if tc.pod {
+					r.keepsWriters()
 				}
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
@@ -199,12 +238,20 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				saved("m-5", "From before.", "", time.Now())
 				pass(tc.later)
 				if tc.lost {
-					if err := os.Remove(filepath.Join(r.dir, "writers.jsonl")); err != nil {
+					file := filepath.Join(r.dir, "writers.jsonl")
+					if tc.pod {
+						file = r.settings.Writers(r.opened)
+					}
+					if err := os.Remove(file); err != nil {
 						t.Fatal(err)
 					}
 				}
 				for range tc.starts {
-					r.dies()
+					if tc.pod {
+						r.movesPod()
+					} else {
+						r.dies()
+					}
 				}
 				wantLines(t, r.view("watch").messages(), want...)
 			})

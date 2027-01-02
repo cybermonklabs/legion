@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A client of the launcher sees who wrote each earlier message of a Claude Code or Codex agent also when the
+  launcher starts the agent in a new pod. The launcher now keeps that list beside the conversation and saves it
+  with the conversation in the session database. Before, the list lay only beside the journal in the pod, and
+  each earlier message came back without its writer and its message ID.
+time: 2027-01-02T14:09:30Z
+custom:
+  Issue: INFRA-8609
