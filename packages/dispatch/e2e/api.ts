@@ -932,11 +932,14 @@ async function decideSuggestion(
   decision: Body<"/api/v2/comments/{id}/decision", "put">["decision"],
   options: ApiOptions
 ) {
-  const { artifact_id } = (await getComment(id, options)).comment;
-  if (artifact_id === null) throw new Error(`comment ${id} stands in no document`);
+  const { anchor } = (await getComment(id, options)).comment;
+  if (anchor === null) throw new Error(`comment ${id} stands in no document`);
   return put(
     "/api/v2/comments/{id}/decision",
-    { body: { decision, precondition: await documentBase(artifact_id, options) }, params: { id } },
+    {
+      body: { decision, precondition: await documentBase(anchor.artifact_id, options) },
+      params: { id },
+    },
     options
   );
 }
