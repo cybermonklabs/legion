@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    `envoy-infra buckets create` and `check` sign in through the auth service's NATS callout as the buckets service with `--token-file`, which reads a renewed token again at each login, or with `--google-audience`, in place of a stored nkey seed. Either flag refuses a NATS credential variable in the environment and `--break-glass`.
+time: 2027-01-02T10:35:27Z
+custom:
+    Issue: INFRA-10530

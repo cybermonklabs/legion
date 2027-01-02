@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/natscred",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -24,6 +25,7 @@ go_test(
         "main_test.go",
         "recreate_test.go",
         "restore_test.go",
+        "token_test.go",
     ],
     deadline = 60,  # keep
     embed = [":buckets"],
@@ -38,6 +40,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
         "//packages/envoy/roundtrip",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

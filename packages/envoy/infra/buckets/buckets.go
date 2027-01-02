@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -114,7 +115,13 @@ check nothing:
   --first-deployment   also require that the server holds no notification stream and no bucket
 
   --nats URL           the NATS server, as a user that may read and create the buckets'
-                       streams (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED in the environment)
+                       streams: the environment's credential (NATS_NKEY_SEED_FILE or
+                       NATS_NKEY_SEED), or the buckets service that one of the next two signs in
+  --token-file PATH    sign in through the auth service as the buckets service with the token
+                       this file holds, read again at each login, such as an AWS role token
+                       that a sidecar renews
+  --google-audience A  sign in through the auth service as the buckets service with this
+                       machine's Google identity token for the audience A
   --inbox-prefix P     the prefix of the run's reply inboxes, which its user must subscribe
                        (default _INBOX_envoy_buckets, the buckets user's; _INBOX. for a
                        listener's user, which subscribes _INBOX.>)
@@ -157,7 +164,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	flags.SetOutput(&parsed)
 	var f fence
 	var buckets stringList
-	var natsURL, operator, inboxPrefix string
+	var natsURL, operator, inboxPrefix, tokenFile, googleAudience string
 	var breakGlass bool
 	replicas := 0
 	flags.Var((*stringList)(&f.kubeContexts), "kube-context", "a Kubernetes context to check")
@@ -167,6 +174,8 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	flags.Var((*stringList)(&f.connz), "connz", "a hub server's monitoring URL")
 	flags.BoolVar(&f.firstDeployment, "first-deployment", false, "the server has never served a listener")
 	flags.StringVar(&natsURL, "nats", "", "the NATS server")
+	flags.StringVar(&tokenFile, "token-file", "", "the buckets service's token file")
+	flags.StringVar(&googleAudience, "google-audience", "", "the buckets service's Google identity token audience")
 	flags.StringVar(&inboxPrefix, "inbox-prefix", InboxPrefix, "the prefix of the run's reply inboxes")
 	flags.Var(&buckets, "bucket", "an operator-managed bucket")
 	flags.IntVar(&replicas, "replicas", 0, "the copies a bucket is created with")
@@ -225,6 +234,11 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		stderrf(stderr, "envoy-infra buckets: %s\n", refusal)
 		return 2
 	}
+	service, refusal := serviceReader(env, flags, tokenFile, googleAudience, breakGlass)
+	if refusal != "" {
+		stderrf(stderr, "envoy-infra buckets: %s\n", refusal)
+		return 2
+	}
 	if breakGlass {
 		inboxPrefix = nats.InboxPrefix
 	}
@@ -252,7 +266,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		}
 	}
 	if action == "create" {
-		return createCommand(ctx, clk, stdout, stderr, natsURL, options, breakGlass, operator, buckets, replicas)
+		return createCommand(ctx, clk, stdout, stderr, natsURL, service, options, breakGlass, operator, buckets, replicas)
 	}
 	if len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
 		stderrf(stderr, "envoy-infra buckets: name every place a writer of the deployment runs: --kube-context for each cluster, --host for each machine and --this-machine for the one the command runs on; --first-deployment proves no writer absent and needs them too\n")
@@ -261,7 +275,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	f.run, f.http, f.pid, f.clock = run, client, os.Getpid(), clk
 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
-	nc := connect(stderr, natsURL, append(options, bus.WithName(connectionName), bus.WithDialClock(clk))...)
+	nc := connect(ctx, stderr, natsURL, service, append(options, bus.WithName(connectionName), bus.WithDialClock(clk))...)
 	if nc == nil {
 		return 1
 	}
@@ -336,12 +350,12 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	return []bus.ConnectOption{bus.WithInboxPrefix(prefix)}, true
 }
 
-func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, natsURL string, options []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
+func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, natsURL string, service natscred.TokenReader, options []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
 	name := connectionName
 	if breakGlass {
 		name += "-break-glass"
 	}
-	nc := connect(stderr, natsURL, append(options, bus.WithName(name), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged())...)
+	nc := connect(ctx, stderr, natsURL, service, append(options, bus.WithName(name), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged())...)
 	if nc == nil {
 		return 1
 	}
@@ -688,10 +702,55 @@ const (
 	paddedURL     = "envoy-infra buckets: connect: the --nats URL starts or ends with white space (a space, a tab or a line break), so it is not dialed and no part of it is printed: give it with none"
 )
 
-func connect(stderr io.Writer, natsURL string, options ...bus.ConnectOption) *bus.Client {
+var credentialVariables = [...]string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar}
+
+func serviceReader(env func(string) (string, bool), flags *flag.FlagSet, tokenFile, googleAudience string, breakGlass bool) (natscred.TokenReader, string) {
+	var named []string
+	flags.Visit(func(set *flag.Flag) {
+		if set.Name == "token-file" || set.Name == "google-audience" {
+			named = append(named, "--"+set.Name)
+		}
+	})
+	switch {
+	case len(named) == 0:
+		return nil, ""
+	case len(named) > 1:
+		return nil, "--token-file and --google-audience are both set; a run connects to NATS as one identity, so give one"
+	case breakGlass:
+		return nil, named[0] + " signs in as the buckets service, and --break-glass runs as a listener's user from the environment: leave one off"
+	}
+	for _, variable := range credentialVariables {
+		if _, set := env(variable); set {
+			return nil, named[0] + " signs in as the buckets service, and " + variable + " is set in the environment; a run connects to NATS as one identity, so unset it"
+		}
+	}
+	if named[0] == "--token-file" {
+		if tokenFile == "" {
+			return nil, "--token-file is set but names no file"
+		}
+		return natscred.ServiceFile(tokenFile, "--token-file"), ""
+	}
+	audience := strings.TrimSpace(googleAudience)
+	if audience == "" {
+		return nil, "--google-audience is set but empty"
+	}
+	return natscred.ServiceGoogle(audience, "--google-audience"), ""
+}
+
+func connect(ctx context.Context, stderr io.Writer, natsURL string, service natscred.TokenReader, options ...bus.ConnectOption) *bus.Client {
 	if natsURL != strings.TrimSpace(natsURL) {
 		stderrf(stderr, "%s\n", paddedURL)
 		return nil
+	}
+	var keeper natscred.Keeper
+	if service != nil {
+		if _, err := service.Read(); err != nil {
+			stderrf(stderr, "envoy-infra buckets: connect: %v\n", err)
+			return nil
+		}
+		var credential nats.Option
+		credential, keeper = natscred.Service(service)
+		options = append(slices.Clip(options), bus.WithCredential(credential, nil))
 	}
 	nc, err := bus.Connect([]string{natsURL}, options...)
 	switch {
@@ -701,6 +760,9 @@ func connect(stderr io.Writer, natsURL string, options ...bus.ConnectOption) *bu
 	case err != nil:
 		stderrf(stderr, "envoy-infra buckets: connect to %s: %v\n", bus.NATSURLWithoutUserinfo(natsURL), err)
 		return nil
+	}
+	if keeper != nil {
+		go keeper.Keep(ctx, nc.Conn)
 	}
 	return nc
 }

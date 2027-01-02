@@ -52,6 +52,19 @@ what the command and the restore after `check` send, and nothing more (`buckets.
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
+Under the callout, the command signs in as the buckets service and holds no seed.
+`--token-file FILE` presents the token that the file holds, as user `service`, and reads the file again at each login,
+so a sidecar that renames a renewed token into place, such as an AWS role token writer, keeps it signed in.
+`--google-audience AUDIENCE` presents this machine's Google identity token for that audience instead.
+The auth service decides the grant from the token's account.
+Give one of the two flags, with no NATS credential variable in the environment
+(`NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`) and no `--break-glass`:
+the command refuses a second identity with exit 2 and reads no token.
+
+```sh
+envoy-infra buckets create --nats nats://<hub>:4222 --replicas 3 --token-file /run/envoy/nats-token
+```
+
 `create` makes every absent operator-managed bucket (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
 own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
