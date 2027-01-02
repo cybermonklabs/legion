@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 
 	legionclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
