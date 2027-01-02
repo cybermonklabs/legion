@@ -114,7 +114,13 @@ function builtOver(): Record<string, string> {
   const programs = readdirSync(join(legion, "bin"));
   const parts = readdirSync(legion).filter((name) => name !== "bin");
   const places = [...programs.map((name) => `bin/${name}`), ...parts];
-  return Object.fromEntries(places.map((place) => [`/opt/legion/${place}`, join(legion, place)]));
+  return {
+    "/opt/legion/bin/not-dumpable.ts": resolve(
+      import.meta.dir,
+      "../../packages/pi-legion/preload/not-dumpable.ts"
+    ),
+    ...Object.fromEntries(places.map((place) => [`/opt/legion/${place}`, join(legion, place)])),
+  };
 }
 
 /** With --without-plugins, no pod has the plugins for whose tools an agent has the commands dispatch and envoy. */
