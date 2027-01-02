@@ -724,7 +724,7 @@ func (s *Server) insertMessageDeliveryAttempt(
 		select
 			$1, next.attempt, $2, $3, nullif($5::bigint, 0), 'pending', now(), $4,
 			(select connected_only from message_deliveries where message_id = $1 order by attempt limit 1),
-			case when ended.attempt is not null then coalesce((
+			case when true then coalesce((case when true then next.attempt end), (
 				select publication_number from message_deliveries
 				where message_id = $1 and delivery = $2 and attempt > ended.attempt
 				order by attempt limit 1
