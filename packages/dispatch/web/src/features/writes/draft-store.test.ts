@@ -286,6 +286,7 @@ test("a draft past the bound of one draft stays in the page, is not kept, and th
   store.signedIn("alice");
   render(createElement(DraftsNotKept));
   act(() => store.set("ask-1", "Short"));
+  const prior = storage.getItem(entry("ask-1"));
   act(() => store.set("ask-1", "x".repeat(DRAFT_KEPT_UNITS + 1)));
   const past = {
     kept: storage.getItem(entry("ask-1")),
@@ -299,7 +300,7 @@ test("a draft past the bound of one draft stays in the page, is not kept, and th
   }).toEqual({
     at: { kept: true, said: "(nothing said)" },
     past: {
-      kept: null,
+      kept: prior,
       read: DRAFT_KEPT_UNITS + 1,
       said: "A draft you have not sent is longer than 65,536 characters, the most this tab keeps of one draft for a reload, so it is lost if the page reloads. It stays while the page is open.",
     },

@@ -48,17 +48,37 @@ export const shape = {
   unknown: ((_value) => true) as Shape<unknown>,
 } as const;
 
-export function entryNames(storage: Storage, prefix: string): string[] {
-  return Array.from({ length: storage.length }, (_, index) => storage.key(index)).filter(
-    (name): name is string => name?.startsWith(prefix) === true
-  );
+export function retriedOnce<T>(call: () => T): T {
+  try {
+    return call();
+  } catch {
+    return call();
+  }
 }
 
-export function readEntry(storage: Storage, name: string): unknown {
+export function entryNames(storage: Storage, prefix: string): string[] {
   try {
-    return JSON.parse(storage.getItem(name) ?? "null");
+    return retriedOnce(() =>
+      Array.from({ length: storage.length }, (_, index) => storage.key(index)).filter(
+        (name): name is string => name?.startsWith(prefix) === true
+      )
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function readEntry(storage: Storage, name: string, invalid?: null): unknown {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(name);
   } catch {
     return undefined;
+  }
+  try {
+    return JSON.parse(raw ?? "null");
+  } catch {
+    return invalid;
   }
 }
 

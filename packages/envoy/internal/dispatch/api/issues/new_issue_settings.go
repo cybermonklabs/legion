@@ -3,7 +3,6 @@ package issues
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -33,42 +32,8 @@ func NewIssueSettingsFrom(label, session string) (core.NewIssueSettings, string)
 	return set, ""
 }
 
-// LockNewIssueSettings holds the deployment's new-issue settings in share mode until tx ends.
-func LockNewIssueSettings(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, `lock table new_issue_settings in share mode`)
-}
-
 func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, error) {
-	return s.aroundNewIssueSettings(s.storedNewIssueSettings)(r)
-}
-
-func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings, error) {
-	return s.storedNewIssueSettingsIn(r.Context(), nil)
-}
-
-// ConfiguredNewIssueIn reads the deployment's new-issue settings in db, or on the ready pool when db is nil.
-func (s *Server) ConfiguredNewIssueIn(ctx context.Context, db core.Queryer) (core.NewIssueSettings, error) {
-	return s.aroundNewIssueSettings(func(*http.Request) (core.NewIssueSettings, error) {
-		return s.storedNewIssueSettingsIn(ctx, db)
-	})(nil)
-}
-
-func (s *Server) storedNewIssueSettingsIn(ctx context.Context, db core.Queryer) (core.NewIssueSettings, error) {
-	if db == nil {
-		pool, err := s.ReadyPool()
-		if err != nil {
-			return core.NewIssueSettings{}, err
-		}
-		db = pool
-	}
-	var set core.NewIssueSettings
-	err := store.AsOwnerIn(ctx, db, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return core.NewIssueSettings{Label: s.Deps.NewIssueLabel, Session: s.Deps.NewIssueSession}, nil
-	}
-	return set, err
+	return s.ConfiguredNewIssueIn(r.Context(), nil)
 }
 
 func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueSettings) (core.NewIssueSettings, error) {

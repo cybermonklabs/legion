@@ -74,7 +74,7 @@ function WaitingSearch({
   say: SayEarly;
   words: EarlyWords;
 }): ReactNode {
-  const { header } = useBarScope("", openedAt);
+  const { header } = useBarScope(openedAt);
   return (
     <EarlyDialog
       bar
