@@ -56,8 +56,7 @@ function inAnswer(): boolean {
 
 const ROW = `[${ROW_ATTRIBUTE}]`;
 
-const BODY_LINKS =
-  '[data-tree-words] a[href], [data-tree-words] [role="link"], [data-tree-fields] a[href], [data-tree-fields] [role="link"]';
+const BODY_LINKS = '[data-tree-words] a[href], [data-tree-words] [role="link"]';
 
 function rowHolding(list: HTMLElement | null): HTMLElement | null {
   const row = document.activeElement?.closest<HTMLElement>(ROW) ?? null;
