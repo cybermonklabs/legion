@@ -248,6 +248,7 @@ func (w *workflowRuntime) keepObservedTotals(ctx context.Context, key record.Lau
 		profile := ""
 		if r := w.outboxWake.Load(); r != nil && r.supervisor != nil {
 			if machine, ok := r.supervisor.supervisedMachine(key.Claim); ok {
+				key.Generation = machine.View().Generation
 				profile = machine.LaunchProfileAt(key.Generation)
 			}
 		}
