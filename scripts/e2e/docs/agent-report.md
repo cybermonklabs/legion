@@ -40,7 +40,7 @@ The plan has one task for the implementer, so a second attempt is an agent that 
 |`replaced`|Away for 15 minutes, and a planned replacement of the pod is due|The daemon holds the replacement because of the report, and replaces the pod after the answer|
 
 In the `killed` cases, `refused` and `replaced`, a report that leaves the disk of its pod without an answer is lost, and the case does not hold.
-With `--control unsaved`, `killed` shows that the script sees this.
+With `--control unsaved`, `killed` and `killed-daemon-down` show that the script sees this.
 When the agent program is dead, the run deletes the saved report from the disk (`do ISSUE lose-saved`), as if the agent had sent it without saving it first.
 Then nobody can send it, and the run passes only when the judge says so.
 

@@ -40,9 +40,6 @@ agents_in() {
   jq -r '[.attempts[] | select(.definition.role == "implementer") | .launches[].agent_key // empty] | unique | join(" ")' "$1"
 }
 
-# of_plan: gives the work of an issue without the implementer of the default plan. That one can start between the report of
-# the planner and the plan of the issue's text, and Dispatch then cancels its task.
-of_plan() { jq '.attempts |= map(select(.task_key != "default/implementer"))'; }
 works_now() { staging read "$issue" work >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
 program_now() { staging read "$issue" agents | program_in "$agents"; }
 # Before the agent program starts, other programs run in its name.

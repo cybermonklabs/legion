@@ -15,6 +15,7 @@ agent-report.sh --program omp --case lost-disk-unread --spec-file agent-report-t
 alone agent-report.sh --program omp --case no-answer --spec-file agent-report-texts/work.md
 alone agent-report.sh --program omp --case no-answer-pull --spec-file agent-report-texts/no-answer.md
 alone agent-report.sh --program omp --case killed-daemon-down --spec-file agent-report-texts/work.md
+alone agent-report.sh --program omp --case killed-daemon-down --control unsaved --spec-file agent-report-texts/work.md
 first agent-report.sh --program claude-code --case through --spec-file agent-report-texts/work.md
 first agent-report.sh --program claude-code --case other --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case lost-answer --spec-file agent-report-texts/work.md
@@ -32,3 +33,4 @@ agent-report.sh --program claude-code --case lost-disk-unread --spec-file agent-
 alone agent-report.sh --program claude-code --case no-answer --spec-file agent-report-texts/work.md
 alone agent-report.sh --program claude-code --case no-answer-pull --spec-file agent-report-texts/no-answer.md
 alone agent-report.sh --program claude-code --case killed-daemon-down --spec-file agent-report-texts/work.md
+alone agent-report.sh --program claude-code --case killed-daemon-down --control unsaved --spec-file agent-report-texts/work.md
