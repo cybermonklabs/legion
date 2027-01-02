@@ -627,7 +627,8 @@ Dispatch read them, delete the files, then install every App from
   issue has work, or a wait on another issue; and a parent in `awaiting_children`
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   An issue pod the pool cannot place stays `Pending` until
-  the daemon reads it dead and, once its launch failures run out, fails the claim.
+  the daemon reads it dead and, once its launch failures run out, ends a worker's claim
+  `exhausted` or holds an architect's next launch for the hour.
 - **A namespace and a storage class.** Each issue pod's disk (`issue_volume`, 50Gi by default,
   raised from 20Gi with the shared scratch) comes from `storage_class`, which is required. That
   disk is the pod's own: Kubernetes creates its claim with the pod, names it `<pod>-issue`, and
@@ -636,13 +637,9 @@ Dispatch read them, delete the files, then install every App from
   Claude Code agent's conversation, which the session database holds. A Codex role's session home
   is on the issue's disk, so it outlives the pod only where that disk does.
   The daemon keeps admitted issues' pods between turns.
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   Ordinary issue teardown deletes the pod without reading its workspace.
   So does the separate cleanup pass for a pod that still stands after its issue's close, once no role of it works.
-=======
-  Issue teardown and later cleanup of a departed child's pod both check the issue lifecycle,
-  role activity and the identity of the pod they are about to delete.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+  Both check the issue lifecycle, role activity and the identity of the pod they are about to delete.
   The daemon saves and restores no workspace.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
@@ -1670,11 +1667,7 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   `legion project` and `legion intake` from an operator's shell.
-=======
-  `legion project`, and `legion intake` from an operator's shell.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   Make one long random string in a file only you can read:
 
   ```sh
@@ -2484,18 +2477,13 @@ Closing the terminal leaves the project without one, and the daemon logs
   - `registrationDeadline`: when the daemon stops and relaunches the agent if it has not
     registered and said it is ready by then. The first shim hello moves the deadline from the
     launch's provisioning bound to the base registration bound.
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-  - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
-    claim was last retried.
-=======
   - `launchFailures`: how many of the claim's launches failed, the relaunch after each charged
     death among them. The agent's ready keeps the count; a failure that ends a run that stayed up
-    for an hour after its ready starts it over, and a retry of the claim starts it from none. A
-    production check's retry of a claim whose launches ran out keeps the count one short of the
-    limit, and the workflow's start of a failed root architect, or of a failed child architect at
-    the child's acceptance, after a failure that no budget counts adds one to it.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
-  - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
+    for an hour after its ready starts it over, and a retry of the claim starts it from none. The
+    workflow's start of a failed root architect, or of a failed child architect at the child's
+    acceptance, after a failure that no budget counts adds one to it.
+  - `launchFailureLimit`: `launch_failure_limit`, the count at which a worker's claim ends
+    `exhausted`; an architect and the daemon-launched controller end on no such count. That many
     failed launches within an hour also hold its next launch (`launch-held`).
 
   The three keys are absent when no deadline is armed: a launch that waits in the pacing or for
@@ -2630,7 +2618,6 @@ A root in `icebox` stops its tree: its agents stop and the slots its issues held
 `todo` admits a labelled root in `icebox` again as a new generation that starts from its architect, whether or not its work merged.
 The exceptions are a root that Dispatch closed as verified, where a person's `todo` starts one next change of it, and a root whose verification the controller paused, where a person's `todo` resumes that verification ([The close](/legion/legion/concepts/#the-close)).
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 ## Confirm the release of a pod no reader can read
 
 Legion no longer asks for or records a person's confirmation that a pod no reader can read may go, and nothing replaces it.
@@ -2679,8 +2666,6 @@ If a delete stopped after the actor went and before its volume did, run the comm
 A daemon whose runtime runs no actors answers `501 ACTOR_DELETE_UNSUPPORTED`.
 The command prints a refusal with its status and sentence, control characters escaped, and exits 1.
 
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 ## Replay or discard a message the intake gave up
 
 The daemon gives up on a message whose handling keeps failing. Of an event of an issue that no

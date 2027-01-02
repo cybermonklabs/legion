@@ -520,13 +520,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-  A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  A stopped root resumes when a person moves it to `todo`.
   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
-=======
-  A stopped root resumes when a person moves it to `todo`; answers and approvals remain in Dispatch for the architect to read after resumption.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
   A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
   On the task route, a stopped root's own `todo` whose event never arrives reaches the issue worker's custody write from the read that shows it, a snapshot reload or a listing; that write clears the stop on it only where no later stop of the root (a move to a parked status or the removal of the `legion` label) follows it in the root's own log.
@@ -971,15 +967,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So does a clone whose default branch or recorded default branch is named `legion/<KEY>-kept-*`, since git would not fetch a default branch that the exclusion matches.
   The next provision that starts with no kept ref in the clone and no such default writes the kept exclusion.
   A new clone therefore fetches no kept branch unless a default branch is named like one; the git cache can fill such a recorded default into the clone before its first provision chooses a list.
-  A kept ref that a role writes into a clone with the kept exclusion, by a fetch by name, `jj git fetch --branch` or a push to a kept name, stays until the next provision: `git fetch --prune` and `jj git fetch` with that list neither move nor delete it, so until then the pod's work reads count the commits under it as pushed, even after GitHub deletes the branch.
-
-- A workspace read excludes recorded merge heads only when the store confirms the merge and the issue's own repository identity.
-  Unconfirmed history, linked repositories and start or delivery payloads authorize no exclusion.
-  A head of another object format cannot consume the workspace's merged-head slots or reach its Git traversal.
-  A first read retries an older reader once only on its exact refusal of a supported 64-digit merged head in the read's own result frame, retaining 40-digit heads and the same reader and budget.
-  Where a read lists a commit or a changed working copy, the daemon reads `origin`'s branches, tags and notes of the pod's repository as they stand (`workspace.NewOriginTips`).
-  Where `origin` names such a commit and the read has room for more heads, the daemon reads the workspace again, leaving out each listed commit that `origin` names, and the commit of a changed working copy where `origin` names it, each with its ancestors (`leaveOutOriginHeld`): the merged heads and the origin tips share the request's limit of 100 heads.
-  A read of `origin` that fails leaves the read's count as it is, except where only the read of its notes failed: the branches and tags it read are still weighed.
+  A kept ref that a role writes into a clone with the kept exclusion, by a fetch by name, `jj git fetch --branch` or a push to a kept name, stays until the next provision: `git fetch --prune` and `jj git fetch` with that list neither move nor delete it.
 
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
@@ -1035,7 +1023,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A launch that still names the old tree is refused before it takes, makes or relabels a Sandbox (`refuseLeftTree` and `launchOfLeftTree`, `internal/runtime/sandbox/relaunch.go`).
 
 - No pod is released for idle time.
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
   A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless it keeps an agent running or a retro that has yet to start (`leave`, `beginLinger`, `internal/workflow/linger.go`).
   After any close a retro can keep its pod to finish and report, and after a verified close so can an agent still running a previously taken Dispatch production task.
@@ -1043,13 +1030,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A merged child leaving the workflow without closing can still have a worker for an open daemon check.
   A separate cleanup pass closes such a pod that still stands while the child's tree runs on, and the pod of each issue that closed in a tree that lingers, without reading its workspace either.
   It asks Dispatch whether a retro that is a task there still stands, and keeps the pod where it gets no answer.
+  Both paths check the issue's lifecycle, live role activity and the identity of the pod before they delete it.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
-=======
-  How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
-  Workflow teardown and the cleanup of a rebuilt pod for a departed child use the issue's lifecycle and the pod's identity.
-  A retro, production check, or live role activity can keep the pod while its work is still due.
-  Durable work belongs in pushed commits or Dispatch.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
   The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
@@ -1160,7 +1142,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 - A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
   It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
   A failed read fails each bundle as before, and no list is served past its five minutes, except to a relaunch of the project's controller in a launch chain, below.
@@ -1186,20 +1167,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A Dispatch failure or a refused transaction starts such a retry, not a change on GitHub, so it reads GitHub only for what the earlier attempt left unanswered.
   A retry whose issue Dispatch now resolves to another repository reads that repository fresh, and a restarted daemon reads as a first attempt.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
+- The controller is the one persistent session; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   Its own commands (`legion controller`) get that grant for the secret that the controller was started with, so a later start of the controller ends their login.
   A round its `replace_pod` opens waits for the same holds as any other round, and it reads no workspace: nobody looks for unpushed work first, so what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
+  It checks the target pod and role activity before it replaces the pod.
   A replacement check that finds the project paused holds the round.
   The sweep reads the issue's claims again before it replaces the pod, and a pause that it finds then holds the round (`readReplacement` in `internal/daemon/podupdate.go`).
   A launch into the round's pod checks the pause as well, and a pause keeps the pod (`launchRoundPodEnds`).
   Moving an issue to Backlog in Dispatch stops its local team.
   An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro keeps.
-=======
-- The controller is the one persistent session.
-  Among agents, only its grant may name an agent to stop, retry, compact, or give a fresh session.
-  A round its `replace_pod` opens checks the target pod, project pause, and role activity before replacing it.
-  An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` in `internal/daemon/notice_exceptions.go` decides whether to retry a notice, leave it waiting or end it.

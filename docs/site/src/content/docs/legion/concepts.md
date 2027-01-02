@@ -86,19 +86,12 @@ Under `controller: daemon` the daemon launches it and relaunches it when it dies
 cluster or a pane under tmux.
 A person reaches it through Dispatch.
 The daemon starts no controller turn for the project's work: no timer, free admission slot, `legion` label, escalation or failed architect wakes it.
-A person's `legion` label on a `triage` issue is queued by the daemon, and the issue moves to `todo` without the controller.
+A person's `legion` label on a `triage` issue with no parent or a parent of another project is queued by the daemon, and the issue moves to `todo` without the controller.
 Dispatch's controller feed brings the controller its only automatic work:
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-- a `triage` issue with no parent or a parent of another project, labelled `legion` by an agent
-  session, to admit, park or leave to you (a person's label on such an issue is queued by the
-  daemon: the issue moves to `todo` without the controller);
-- a tree its own architect escalated, or one whose architect ran out of launches.
-=======
 - a new issue in the project, which it triages by setting the issue's labels and priority;
 - an issue of the project closed;
 - a priority change that touches the project, after which it ranks each issue the change affects by the highest priority that Dispatch shows the issue advances.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 After a new issue or a close, it admits the highest-ranked eligible issue still waiting where an admission slot is free.
 Dispatch writes the feed only where its `DISPATCH_CONTROLLER_FEED_WRITES` is on.
@@ -301,7 +294,6 @@ At the bound, a P0 issue waits in delivery-rank order.
 The issue takes a slot at admission. Admission and task readiness are separate.
 A task waiting for an input does not serialize the issue's independent tasks.
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 A started issue keeps its admitted slot through a wait: each slot reserves capacity for one issue, including during
 waits ([INFRA-3570 R58](dispatch://INFRA-3570/spec@v196)).
 A started issue with an unfinished `blocked_by` dependency keeps the same slot, admitted at the same time, and starts
@@ -314,19 +306,8 @@ A cancellation or an ordinary manual close creates no delivery and no pass, so t
 The daemon sees a blocker close as a live event: in the same project from the blocker's own event, and in another
 project from the dependency notice that Dispatch sends to the waiting issue's project, for which the daemon's issue
 worker queues a read of the waiting issue.
-The daemon's periodic turn reads the blockers again too:
-the first turn comes about a minute after the daemon starts,
-=======
-A wait on another issue in a phase that keeps a slot is the exception: a started issue with an
-unfinished `blocked_by` dependency, or whose own first phase waits on an open child, holds no
-admission slot.
-The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
-When the daemon sees the wait end, the issue can take a free slot again.
-It waits behind earlier bands and ahead of the new starts in its own band.
-The daemon sees a blocker in the same project close as a live event.
-It sees a blocker in another project close only at its periodic pass's re-read:
+The daemon's periodic pass reads the blockers again too:
 the first pass comes about a minute after the daemon starts,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 then one every `controller_wake_interval_seconds`, an hour by default.
 
 On the task path, a phase worker's declared wait does not give the issue's slot back, and a task's start does not wait
@@ -467,14 +448,13 @@ handed to Legion takes its place through the waiting line.
 
 A parked root, one in `backlog` or `icebox`, waits on nobody, and nothing you decide on its tree
 changes its status, whoever parked it. Your answer, reply or resolution on one of its asks, and
-your approval or changes request of its spec, stay in Dispatch: the daemon writes no status for
-them, copies them to nobody, the controller included, and opens no ask about a restart. The
-controller moves no parked root back to `todo` either. To start the work again, set the root to
-`todo` with its `legion` label on. It then takes its place in the waiting line, and its architect
-starts once, with a first task that names the root but not your decision and tells the architect
-to read the tree's questions, answers and approvals in Dispatch. When the root's [design
-gate](#the-design-gate) holds your approval of an older version of the spec than its current one,
-that task names both versions, and the architect asks for approval of the current one. A reply an
+your approval or changes request of its spec, leave its status as it is: the daemon writes no
+status for them, tells no controller, and opens no ask about a restart. The controller moves no
+parked root back to `todo` either. The daemon keeps each decision for the tree's next start. To
+start the work again, set the root to `todo` with its `legion` label on. It then takes its place
+in the waiting line, and the architect of its next start is told each decision the daemon kept
+for it. When the root's [design gate](#the-design-gate) holds your approval of an older version
+of the spec than its current one, the architect asks for approval of the current one. A reply an
 agent session writes on an ask of a parked tree is no decision: it stays on the ask for the person
 who asked, and nothing wakes.
 
@@ -956,21 +936,27 @@ drops the count nor tells twice, and a notice whose write failed is told at a la
 The daemon relaunches an agent whose process died, and each relaunch the death is charged for
 counts as one failed launch, for every role. The agent's ready keeps that count: a death that
 ends a run that stayed up for an hour after its ready starts the count over, and deaths that come
-sooner end the claim once the count reaches `launch_failure_limit`, as `deaths with work
+sooner spend the budget once the count reaches `launch_failure_limit`, as `deaths with work
 outstanding ran out` where each of those deaths came with work outstanding, as in the middle of a
 turn, and no turn ended between them, and otherwise as `launch failures ran out`. Deaths with work
 outstanding count to the same limit until a turn ends, however long each run stayed up.
-Two claims are handled differently. A root's architect whose issue still has a `refresh-held`
-notice queued (a plugin refresh that waits for a turn to end) does not end when its launch
-failures run out, but its deaths with work outstanding still end it; while that notice waits, a
-relaunch waits out the hour once its failed launches since its last ready fill the limit, as
-below. The daemon-launched controller
-(`controller: daemon`) never ends on a failure budget: where its launch failures, its deaths with work
-outstanding or its prompt retirements run out, the daemon lets its process go and holds its next
-launch, until the oldest of its failed launches within the hour is an hour old where they fill
-`launch_failure_limit`, and otherwise for an hour, and then launches it again. The claim keeps its
-counts, so a failure after that launch while a count is still spent is held again.
-When a phase worker runs out of a budget, its claim fails without holding its task.
+When a worker's budget runs out, its claim ends `exhausted`; a provider error that cannot clear
+ends it `failed`. An architect, root or child, never ends on a failure budget: it keeps
+launching, spaced by the backoff and by the hour hold below, until it starts or a stop ends it.
+Each time its failed launches in a row reach a multiple of `launch_failure_limit`, its issue gets
+one `worker-died` notice that names the failure. A child architect's notice goes to its current
+parent and is dropped if the child starts first. A root architect's notice waits on its own issue
+for the architect that starts next, and the root's assignee gets one Dispatch message that says
+the root's architect cannot start and what they can do: retry it with
+`legion claims retry --claim <token>` once the cause is fixed, or park the root in `backlog` or
+`icebox`. No second message comes until that architect was ready again. The daemon-launched
+controller (`controller: daemon`) never ends on a failure budget either: where its launch
+failures, its deaths with work outstanding or its prompt retirements run out, the daemon lets its
+process go and holds its next launch, until the oldest of its failed launches within the hour is
+an hour old where they fill `launch_failure_limit`, and otherwise for an hour, and then launches
+it again. The claim keeps its counts, so a failure after that launch while a count is still spent
+is held again.
+When a phase worker runs out of a budget, its claim ends `exhausted` without holding its task.
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run. At the limit, the architect receives `worker-restarts-stopped` and diagnoses the failure.
 The architect opens a Dispatch ask if a person needs to retry the claim.
@@ -980,30 +966,31 @@ error that cannot clear, the daemon starts it again at once, wherever the root s
 addresses the failure notice to that architect. Each such
 start counts as one failed launch. The architect's ready keeps that count: only a failure that
 ends a run that stayed up for an hour after its ready starts the count over. So a cause that fails
-every start, before ready or soon after it, ends its claim as `launch failures ran out` once those
-starts spend `launch_failure_limit`.
-After a budget ran out, the daemon does not start it again automatically, in `accepting` too,
-and sends it no failure notice. It starts again only for a person's `legion claims retry`, the
-controller's retry, or a person's re-admission of the root after a park; every other start
-launches nothing, and one that carries a person's ended wait waits for a person's or the
-controller's retry, and ends if the root is parked or closed. The daemon
-asks a person one Dispatch question on the root, which Dispatch notifies to the first of the
-root's assignee and the project's default assignee who is a person that can see the project. The
-question names the claim, its failure, those ways back and two choices: retry the claim with
-`legion claims retry --claim <token>` once the cause is fixed, or park the root in `backlog` or
-`icebox`. Until then the claim stays failed. The question is asked once for each ended claim, and a
-daemon restart does not ask it again; a retried claim that runs out again asks again. Where
-Dispatch notifies no person, the daemon posts the same text on the root as a comment.
+every start, before ready or soon after it, waits out the hour once those starts fill
+`launch_failure_limit`, and is started again after it.
+A root architect's claim that a release before this one stored as failed with a budget spent is
+not started again automatically, in `accepting` too, and is sent no failure notice. It starts
+again only for a person's `legion claims retry`, the controller's retry, or a person's
+re-admission of the root after a park; every other start launches nothing, and one that carries a
+person's ended wait waits for a person's or the controller's retry, and ends if the root is parked
+or closed. For such a claim the daemon asks a person one Dispatch question on the root, which
+Dispatch notifies to the first of the root's assignee and the project's default assignee who is a
+person that can see the project. The question names the claim, its failure, those ways back and
+two choices: retry the claim with `legion claims retry --claim <token>` once the cause is fixed,
+or park the root in `backlog` or `icebox`. Until then the claim stays failed. The question is
+asked once for each such claim, and a daemon restart does not ask it again. Where Dispatch
+notifies no person, the daemon posts the same text on the root as a comment.
 No start comes, and no question is asked, while the root is done, parked or held because its task
 was stopped, or while the tree lingers; the failure notice then goes to that architect.
 A child's architect that fails holds nothing, and the architect above it takes the child's
 notices. The architect above is told of the failure while the child is in the workflow and its
 tree does not linger, unless the child's task was stopped at its acceptance. Where the child
-waits in its acceptance for that architect, the daemon starts it again at once, and each such
-start counts as one failed launch, as a root's does. After a budget ran out, the daemon does not
-start it there again, and the architect above is told to ask
-a person whether to retry it or to park the child. Elsewhere, the daemon starts the child's
-architect again, with fresh budgets, at the child's next phase start.
+waits in its acceptance for that architect, the daemon starts it again at once after a failure
+that no budget counts, and each such start counts as one failed launch, as a root's does. A
+child's architect claim that a release before this one stored as failed with a budget spent is
+not started there again, and the architect above is told to ask a person whether to retry it or
+to park the child. Elsewhere, the daemon starts the child's architect again, with fresh budgets,
+at the child's next phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 
 **A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of
@@ -1021,37 +1008,22 @@ claim's launches failed launch_failure_limit times within the hour; …`, with `
 `legion state --json` shows the claim's `wake` as `launch-held`, due at that moment, and does not
 list it under `wakesWaiting`, which holds only the wakes the pacing lets out in turn.
 Stopping the claim cancels its timer and a workflow start queued before the stop cannot set it again.
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-Only the agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
-`--fresh-session`, or the controller's retry or fresh session), a person's re-admission of the
-issue (a move of it, or of its tree's root, back to `todo`), or, for a failed or exhausted task
-claim, the first launch of a new attempt of its task clears the count: each launches the claim at
-once, a claim already held for the hour too, and a phase worker, whose retry starts its phase
-again. A re-admission clears each claim's count once, at the first of its starts to reach the
-claim, whatever the claim is doing then: a claim still running when the person moves the issue
-back takes it there. A repeat of a task's attempt that failed, the daemon's next attempt of the same
-start, every later phase's start, and the daemon's own restart of a failed architect later in the
-same run leave the failures counted since. The project controller's own claim is held the same
-way: its keeper's retry launches nothing inside the hour, and the operator's `legion claims retry`
-of the controller, which the daemon otherwise leaves to the keeper, is taken while the controller
-is held and launches it at once.
-=======
 Only the agent's ready, the drop of a death's relaunch that finds the ready agent's process still
 running, a retry by a person or the controller (`legion claims retry`, with or without
-`--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
-issue (a move of it, or of its tree's root, back to `todo`) clears the hour's count. A retry and a
-re-admission each launch the claim at once, a claim already held for the hour too, and a phase
-worker, whose retry starts its phase again. A re-admission clears each claim's count once, at
-the first of its starts to reach the claim, whatever the claim is doing then: a claim still
-running when the person moves the issue
-back takes it there. The daemon's next attempt of the same start, every later phase's start, and
-the daemon's own restart of a failed architect later in the same run leave the failures counted
-since. The daemon-launched controller's claim is held the same way: its keeper, which retries only a
-controller whose claim failed for a cause that no budget counts, launches nothing inside the hour,
-and the operator's `legion claims retry` of the controller, which the daemon otherwise leaves to
-the keeper, is taken while the controller's launch is held, for its failed launches or for a
-failure budget, and launches it at once.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+`--fresh-session`, or the controller's retry or fresh session), a person's re-admission of the
+issue (a move of it, or of its tree's root, back to `todo`), or, for a failed or exhausted task
+claim, the first launch of a new attempt of its task clears the hour's count. A retry, a
+re-admission and a new attempt's first launch each launch the claim at once, a claim already held
+for the hour too, and a phase worker, whose retry starts its phase again. A re-admission clears
+each claim's count once, at the first of its starts to reach the claim, whatever the claim is
+doing then: a claim still running when the person moves the issue
+back takes it there. A repeat of a task's attempt that failed, the daemon's next attempt of the same
+start, every later phase's start, and the daemon's own restart of a failed architect later in the
+same run leave the failures counted since. The daemon-launched controller's claim is held the same
+way: its keeper, which retries only a controller whose claim failed for a cause that no budget
+counts, launches nothing inside the hour, and the operator's `legion claims retry` of the
+controller, which the daemon otherwise leaves to the keeper, is taken while the controller's
+launch is held, for its failed launches or for a failure budget, and launches it at once.
 
 The daemon says why the claim failed rather than leaving that in its log alone. It keeps one word
 for it — the runtime refused the launch, the process died, the agent never registered, its plugin

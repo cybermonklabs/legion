@@ -462,14 +462,10 @@ claude-envoy is the same design for Claude Code.
   The warning is a line beginning `This may be a repeat` on a card or typed Retry, and a `repeat:` field with those words in an ended-subagent notice.
   The address is released only after a quiet time, within one unbroken connection, that is longer than the listener's longest wait before it sends a refused message again, because an edge listener has few messages out at once and a release drops those still behind them.
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-- A Legion controller is told every event delivered to its conversation, on the native path from the moment that the program is one (`showsEveryEvent`); a person's Dispatch post to it is first checked against Dispatch's stored copy.
-  Private record frames use the shared client's validated canonical interest matching for both the parent conversation and task subagents.
-=======
 - The controller's locally detected connection failures and recovery, rejected topics, registration gaps and session ID changes go to its pane and log.
   Failed deliveries still get their own recovery cards, and a person's Dispatch message is checked against the copy Dispatch stored.
   A controller leaves the legacy `notifications.legion.<project>.controller` subscription out when restoring interests.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+  Private record frames use the shared client's validated canonical interest matching for both the parent conversation and task subagents.
 
 - Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): a typed turn's tag and a card's details are read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
   A model request's card ages and failed replies, and a history page's handled deliveries and history start, are walked only over the entries the session gained since the last walk (pi-shared's grown fold).

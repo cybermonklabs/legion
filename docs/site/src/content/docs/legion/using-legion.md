@@ -25,24 +25,12 @@ questions, approve the spec, and review the pull request. Everything happens in
 ## Hand an issue to Legion
 
 1. Open the issue in Dispatch and add the label **`legion`** from the issue header.
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 2. For a new issue (status `triage`) with no parent or a parent of another project, that is the
    whole handover: your label is queued by the daemon, and the issue moves to `todo` itself. A new
    child under a parent of its own project needs the label and an explicit move to **`todo`** as
-   well. For a parked issue (`backlog` or `icebox`), set
-   its status to **`todo`**, or approve its spec: your approval queues it the same way when the
-   issue has no parent or a parent of another project. An approval that Dispatch carries in your
-   name from an earlier one does
-   not queue it. An approval that Legion applies after the issue's status changed again (it reached
-   Legion late, or the operator replayed it) does not queue the issue either: set its status to
-   `todo` instead.
-=======
-2. For a new issue (status `triage`), that is the whole handover: your label is queued by the
-   daemon, and the issue moves to `todo` itself. For a parked issue (`backlog` or `icebox`), set
-   its status to **`todo`**. Your approval of its spec, or your answer on its tree, while it is
-   parked changes no status: Dispatch keeps the decision, and the issue's architect reads it there
-   once the issue runs again.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+   well. For a parked issue (`backlog` or `icebox`), set its status to **`todo`**. Your approval of
+   its spec, or your answer on its tree, while it is parked changes no status: the daemon keeps the
+   decision for the tree's next start.
 
 When a slot is free the daemon admits the issue and the status changes to `in_progress`; when
 every slot is taken, the issue waits in `todo` for a free slot, in the order the line gives it ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
