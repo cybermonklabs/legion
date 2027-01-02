@@ -24,8 +24,9 @@ type stopJoinedAfter struct {
 // beneath issue after the move that stops it: Dispatch's log of each shows its creation after that
 // move, or a later change of its parent, or of a parent above it, that brought it in from outside
 // issue's subtree. Dispatch's stop reached the tree as it stood when the move committed, so none of
-// them is a recipient. Those that their log shows closed at that move and Dispatch shows open again:
-// a stop reaches no closed issue and writes it no notice. And those the records still place beneath
+// them is a recipient. Those that Dispatch shows open and that their log shows closed at that move and
+// set to todo since by anyone but a plain session: a stop reaches no closed issue and writes it no
+// notice, and an agent's own todo takes no issue past it. And those the records still place beneath
 // issue that Dispatch no longer shows there: one that left before the move is no recipient, and one
 // that left after it takes the stop from its own notice.
 func WithStopJoinedAfter(ctx context.Context, issue string, keys []string) context.Context {
@@ -74,7 +75,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 	}
 	walk := []string{source}
 	places := stopPlaces{reader: reader, project: project, source: source, move: move, parents: map[string]string{source: ""},
-		inside: map[string]bool{source: true}, closed: map[string]bool{}}
+		inside: map[string]bool{source: true}, reopened: map[string]bool{}}
 	open := map[string]bool{}
 	// The walk grows while it is read, so its length is read on each pass.
 	for i := 0; i < len(walk); i++ {
@@ -101,7 +102,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 				return nil, nil, nil, err
 			}
 		}
-		if !inside || open[key] && places.closed[key] {
+		if !inside || open[key] && places.reopened[key] {
 			joined = append(joined, key)
 			continue
 		}
@@ -119,13 +120,13 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 }
 
 type stopPlaces struct {
-	reader  StopWalkReader
-	project string
-	source  string
-	move    int64
-	parents map[string]string
-	inside  map[string]bool
-	closed  map[string]bool
+	reader   StopWalkReader
+	project  string
+	source   string
+	move     int64
+	parents  map[string]string
+	inside   map[string]bool
+	reopened map[string]bool
 }
 
 func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
@@ -140,11 +141,11 @@ func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("read the event log of %s for its place beneath %s at the stop's event %d: %w", key, p.source, p.move, err)
 	}
-	place, err := stopPlaceOf(key, log, p.move)
+	place, err := stopPlaceOf(ctx, key, log, p.move)
 	if err != nil {
 		return false, err
 	}
-	p.closed[key] = place.closed
+	p.reopened[key] = place.reopened
 	parent, walked := p.parents[key]
 	switch {
 	case place.createdAfter:
@@ -167,12 +168,12 @@ func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
 }
 
 type stopPlace struct {
-	createdAfter, movedAfter, known, closed bool
-	at                                      int64
-	parent                                  string
+	createdAfter, movedAfter, known, closed, reopened bool
+	at                                                int64
+	parent                                            string
 }
 
-func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, error) {
+func stopPlaceOf(ctx context.Context, key string, log []json.RawMessage, move int64) (stopPlace, error) {
 	var place stopPlace
 	for i, raw := range log {
 		var event dispatch.Event
@@ -190,8 +191,15 @@ func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, erro
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return stopPlace{}, fmt.Errorf("read event %d of %d of %s for its place at a stop: %w", i+1, len(log), key, err)
 		}
-		if event.ID <= move && issue.Status != "" {
-			place.closed = issue.Status == record.DoneStatus
+		switch {
+		case event.ID <= move:
+			if issue.Status != "" {
+				place.closed = issue.Status == record.DoneStatus
+			}
+		case issue.Status == record.DoneStatus:
+			place.reopened = false
+		case issue.Status == "todo" && place.closed && !place.reopened:
+			place.reopened = todoBeyondSession(ctx, event, raw)
 		}
 		switch {
 		case event.ID > move:
@@ -209,4 +217,14 @@ func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, erro
 		}
 	}
 	return place, nil
+}
+
+// todoBeyondSession says whether raw is a move to todo with more authority than a plain session's: a
+// person's, the controller's or the daemon's own. An event that cannot be read is none, so the stop
+// holds the issue and still reaches every other one.
+func todoBeyondSession(ctx context.Context, event dispatch.Event, raw json.RawMessage) bool {
+	stored := func(context.Context, string, int64) (json.RawMessage, bool, error) { return raw, true, nil }
+	_, fact, err := intake.ReadTaskIssueChange(ctx, stored,
+		intake.IssueHint{Issue: event.IssueKey, Kind: event.Type, Event: event.ID, Revision: event.Seq})
+	return err == nil && fact.StatusChanged && fact.Status == "todo" && (fact.ActorSession == "" || controllerStatusWrite(fact))
 }
