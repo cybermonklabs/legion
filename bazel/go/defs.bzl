@@ -42,7 +42,7 @@ go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.
 Tools, deadlines, checks and tags compose with services. A part inherits its base's services
 unless it selects its own; tools and checks are per target.
 
-go_test and go_test_part take `race_memory_limit_kb`, a memory cap in kB: the public test runs its
+go_test takes the memory cap `race_memory_limit_kb` in kB. The public test runs its
 inner under bazel/tools/race_memory.py, through bazel/tools/with-tools.sh after the tools are
 resolved, and fails when the largest process of the inner's tree passes the cap, also when every
 test passed (race_memory_attributes). With services, the servers are svcinit's children, outside
@@ -375,12 +375,12 @@ def _inherit(attrs, public, build, cacheable):
     tags = list(attrs.get("tags") or [])
     attrs["tags"] = tags + [tag for tag in part_of(public["name"]) if tag not in tags]
 
-def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, case_caps = None, shards = None, **kwargs):
+def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, case_caps = None, shards = None, **kwargs):
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
     attributes from its public test. A deadline is inherited unless this part gives its own.
-    Tools, check and race_memory_limit_kb are per target. A part starts
+    Tools and checks are per target. A part starts
     `of`'s images, or those `images` names, and `images = []` with no requires-docker tag
     of its own starts none.
     cacheable drops an inherited external tag, never an explicitly supplied one, nor one
@@ -389,15 +389,13 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 
     shared runs of's inner Go test itself, compiled and linked once for of and every shared part,
     under a public test of the part's own with the part's args, check, tools and images
-    (_shared_part). A shared part runs no memory cap.
+    (_shared_part).
     shared_inner, as go_test's, leaves the args off this part's own inner, on its public test
     alone, so that parts shared with this part run its binary with their own args.
     A part with its own test binary can set shards, as in go_test."""
     if shards != None and shared:
         fail("%s: shared parts cannot declare shards" % name)
     public, build = _of(name, of)
-    if race_memory_limit_kb != None and shared:
-        fail("%s: a shared part uses its base's binary; give it a part of its own for race_memory_limit_kb" % name)
     if shared:
         if shared_inner:
             fail("%s: shared runs %s's binary, so it has no inner of its own for shared_inner to keep its args off" % (name, of))
@@ -443,7 +441,6 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         shards = shards,
         attrs = common,
         keep_inner_args = not shared_inner,
-        race_memory_limit_kb = race_memory_limit_kb,
         case_caps = case_caps,
     )
 
