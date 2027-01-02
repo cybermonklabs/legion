@@ -134,24 +134,31 @@ def inspect_worker(config, container, image, revision, image_id, argv):
         init = state['Pid']
         children = Path(f'/proc/{init}/task/{init}/children')
         try:
-            for child in children.read_text().split():
-                proc = Path('/proc', child)
+            candidates = children.read_text().split()
+        except FileNotFoundError:
+            candidates = docker(config, 'top', container, '-o', 'pid').splitlines()[1:]
+        for child in candidates:
+            child = child.strip()
+            if not child.isdecimal() or int(child) == init:
+                continue
+            proc = Path('/proc', child)
+            try:
                 if (proc / 'cmdline').read_bytes().split(b'\0')[:-1] != [os.fsencode(arg) for arg in argv]:
                     continue
                 stat = (proc / 'stat').read_text().rsplit(') ', 1)[1].split()
-                if int(stat[1]) != init:
-                    continue
-                ticks = int(stat[19])
-                tick_hz = os.sysconf('SC_CLK_TCK')
-                # Use the upper edge of the kernel tick for a conservative first-work comparison.
-                boot_wall = time.time_ns() - time.clock_gettime_ns(time.CLOCK_BOOTTIME)
-                started = (boot_wall + (ticks + 1) * 10**9 // tick_hz) / 10**9
-                return dict(container=container, init_pid=init, pid=int(child), start_ticks=ticks,
-                            image=image, revision=revision, image_id=image_id, docker_started_at=state['StartedAt'],
-                            started_at=datetime.datetime.fromtimestamp(started, datetime.timezone.utc).isoformat(),
-                            shim=SHIM, omp=OMP)
-        except FileNotFoundError:
-            pass
+            except FileNotFoundError:
+                continue
+            if int(stat[1]) != init:
+                continue
+            ticks = int(stat[19])
+            tick_hz = os.sysconf('SC_CLK_TCK')
+            # Use the upper edge of the kernel tick for a conservative first-work comparison.
+            boot_wall = time.time_ns() - time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+            started = (boot_wall + (ticks + 1) * 10**9 // tick_hz) / 10**9
+            return dict(container=container, init_pid=init, pid=int(child), start_ticks=ticks,
+                        image=image, revision=revision, image_id=image_id, docker_started_at=state['StartedAt'],
+                        started_at=datetime.datetime.fromtimestamp(started, datetime.timezone.utc).isoformat(),
+                        shim=SHIM, omp=OMP)
         time.sleep(0.02)
     raise RuntimeError(f'could not find the packaged shim under Docker init for {container}')
 

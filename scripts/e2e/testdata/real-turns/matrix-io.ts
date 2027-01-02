@@ -69,9 +69,10 @@ export function startMatrixModel(): string {
     async fetch(request) {
       const path = new URL(request.url).pathname;
       const body = await request.text();
-      const route = new URL(path, `http://127.0.0.1:${model.port}`);
+      const route = new URL(`http://127.0.0.1:${model.port}`);
+      route.pathname = path;
       if (request.method !== 'POST' || !path.endsWith('/v1/messages')) {
-        return model.fetch(new Request(route, { method: request.method, body: body || undefined }));
+        return fetch(route, { method: request.method, body: body || undefined, signal: request.signal, redirect: 'error', proxy: false });
       }
       if (++requests > 250) return new Response('scripted model request bound reached', { status: 429 });
       const asked = askedOfAnthropic(body);
@@ -100,9 +101,9 @@ export function startMatrixModel(): string {
           }
         }
       }
-      const answer = await model.fetch(new Request(route, {
-        method: 'POST', body, headers: { 'content-type': 'application/json' }, signal: request.signal,
-      }));
+      const answer = await fetch(route, {
+        method: 'POST', body, headers: { 'content-type': 'application/json' }, signal: request.signal, redirect: 'error', proxy: false,
+      });
       if (active?.arm !== 'max-tokens' || !answer.ok) return answer;
       const text = await answer.text();
       if (!text.includes('SILENCE-MATRIX-MAX-TOKENS')) return new Response(text, answer);
