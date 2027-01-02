@@ -130,6 +130,13 @@ func (r *moveRecords) look(t *testing.T) {
 	waitFor(t, "the first look at the records of moves", func() bool { return !r.delivery.paths.Measure().Complete.IsZero() })
 }
 
+func (r *moveRecords) awaitReadAsOld(t *testing.T, sessionID string) {
+	t.Helper()
+	waitFor(t, "a read that finds the session on the old path", func() bool {
+		return r.delivery.paths.Ask(testwait.Context(t), sessionID, nil).Side == sessionpath.Old
+	})
+}
+
 func (r *moveRecords) write(t *testing.T, sessionID string, value []byte) {
 	t.Helper()
 	if _, err := r.js.Publish(testwait.Context(t), "$KV."+native.TransfersBucket+"."+sessionID, value); err != nil {
@@ -466,6 +473,7 @@ func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	records.reads.fail.Store(false)
 
 	records.put(t, moves, moveEnded(native.SideLegacy, true))
+	records.awaitReadAsOld(t, moves)
 	rig.openWith(t, moves, "access-token-of-"+moves).stillOpen(10*relaySocketTestCheck, "a session that is back")
 }
 
@@ -763,6 +771,7 @@ func TestALossOfMessagesIsRepairedOnceTheSideIsKnownAgain(t *testing.T) {
 			}
 
 			records.reads.fail.Store(false)
+			records.awaitReadAsOld(t, session)
 			clk.askAgain(t)
 			requireFrames(t, standIn.receive(t, len(handled)), handled...)
 			if rig.created(t, session).Equal(created) {
@@ -906,6 +915,7 @@ func TestAConsumerThatFollowsMoreServesWhileTheSideIsNotKnown(t *testing.T) {
 		t.Fatalf("the filter is %v, want the one that stood, with %s", filter(), otherTopic)
 	}
 	records.reads.fail.Store(false)
+	records.awaitReadAsOld(t, session)
 	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
 	if !slices.Equal(filter(), asked) {
 		t.Fatalf("the filter is %v once the side is known, want %v", filter(), asked)
