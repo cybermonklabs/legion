@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/acphub"
@@ -25,6 +27,27 @@ const waitingKey = "legion-task-waiting/"
 const questionKey = "task-open/"
 
 var errUnread = errors.New("a saved request cannot be read now")
+
+var callShaped = regexp.MustCompile(`<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|parameter\s+name\s*=)`)
+
+type lastMessage struct {
+	id   acp.MessageId
+	text []byte
+}
+
+func (m *lastMessage) read(update acpclient.Update) {
+	if update.Kind == "tool_call" {
+		*m = lastMessage{}
+	}
+	if update.Typed == nil || update.Typed.Update.AgentMessageChunk == nil || update.Typed.Update.AgentMessageChunk.Content.Text == nil {
+		return
+	}
+	chunk := update.Typed.Update.AgentMessageChunk
+	if chunk.MessageId != nil && *chunk.MessageId != m.id {
+		*m = lastMessage{id: *chunk.MessageId}
+	}
+	m.text = append(m.text, chunk.Content.Text.Text...)
+}
 
 func waitingLaunch(m acphub.Message) (journal.Launch, bool) {
 	_, rest, found := strings.Cut(m.Key, waitingKey)
@@ -120,6 +143,9 @@ func (r *runner) judge(t *turn, ending *journal.Ending) (question *item, waiting
 		open = waiting[0]
 	case started, state == nil && (!r.anew || done), state != nil && task.Attempt != "":
 		return nil, waiting, nil
+	}
+	if callShaped.Match(t.last.text) {
+		text = callAsText + "\n\n" + text
 	}
 	question = &item{id: r.questionID(t, open, requests), blocks: []acp.ContentBlock{acp.TextBlock(text)}}
 	if r.unasked(question.id) {

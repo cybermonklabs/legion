@@ -174,6 +174,83 @@ func TestACommandThatAsksTheModelNothingAsksNothingAboutTheTask(t *testing.T) {
 	})
 }
 
+func TestTheQuestionSaysThatACallWrittenAsTextDidNotRun(t *testing.T) {
+	t.Parallel()
+	const (
+		asText   = "Your last message holds a tool call written as text, so it did not run: make it a real tool call.\n\n"
+		question = "Your turn ended, and " + asksReport
+		call     = "court\n<invoke name=\"Bash\">\n<parameter name=\"command\">dispatch report</parameter>\n</invoke>"
+	)
+	for name, tc := range map[string]struct {
+		play func(r *rig, turn *agentruntest.Turn)
+		want []string
+	}{
+		"the last message holds one": {func(r *rig, turn *agentruntest.Turn) {
+			r.startTask(firstLaunch)
+			turn.Say(call)
+		}, []string{asText + question}},
+		"it comes in parts": {func(r *rig, _ *agentruntest.Turn) {
+			r.startTask(firstLaunch)
+			for _, part := range []string{"I report.\n<inv", "oke na", "me=\"Bash\">"} {
+				r.agent.Send(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "said-1", "content": acp.TextBlock(part)})
+			}
+		}, []string{asText + question}},
+		"the worker did not start its task": {func(r *rig, turn *agentruntest.Turn) {
+			if err := r.daemon.orders().TaskWaits(r.opened, firstLaunch); err != nil {
+				r.t.Errorf("the word that the task waits: %v", err)
+			}
+			turn.Say(call)
+		}, []string{asText + asksStart}},
+		"an earlier message holds one": {func(r *rig, turn *agentruntest.Turn) {
+			r.startTask(firstLaunch)
+			turn.Say(call)
+			turn.Say("I wait.")
+		}, []string{question}},
+		"a real call came after it": {func(r *rig, turn *agentruntest.Turn) {
+			r.startTask(firstLaunch)
+			turn.Say(call)
+			turn.Answer(turn.Call("make"))
+		}, []string{question}},
+		"the last message only names a tool": {func(r *rig, turn *agentruntest.Turn) {
+			r.startTask(firstLaunch)
+			turn.Say("I call `dispatch report` with <name> now.")
+		}, []string{question}},
+		"the worker had reported": {func(r *rig, turn *agentruntest.Turn) {
+			r.startTask(firstLaunch)
+			r.save(report())
+			turn.Say(call)
+		}, nil},
+		"the worker had declared a wait": {func(r *rig, turn *agentruntest.Turn) {
+			r.startTask(firstLaunch)
+			r.save(waitUntil(firstLaunch, time.Now().Add(time.Hour)))
+			turn.Say(call)
+		}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := worker(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do m1." {
+						tc.play(r, turn)
+					}
+					return agentruntest.Outcome{}
+				}
+				r.daemon.receipt = accepted
+				r.launch()
+				r.says("m1")
+				wantPrompts(t, r, append([]string{"Do m1."}, tc.want...)...)
+				for i, want := range tc.want {
+					if got := r.prompts()[i+1]; !strings.HasPrefix(got, want) {
+						t.Fatalf("the question is %q, want it to begin with %q", got, want)
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestAWorkerThatAnswersTheQuestionIsNotSilent(t *testing.T) {
 	t.Parallel()
 	for name, answer := range map[string]func(r *rig){
