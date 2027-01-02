@@ -100,9 +100,6 @@ func (p percentiles) cell() string {
 
 type issueListRow struct {
 	routeReport
-	ToFirstByte     int
-	FirstByteMs     percentiles
-	ElapsedMs       percentiles
 	DBMs            percentiles
 	Pager           *cursorSummary
 	PageCount       int
@@ -117,19 +114,11 @@ type issueListRow struct {
 
 func issueListRowOf(name string, lines []accessLine, offered int) issueListRow {
 	r := issueListRow{routeReport: reportRoute(name, lines, offered)}
-	var firstByte []int64
-	elapsed := make([]int64, len(lines))
 	db := make([]int64, len(lines))
 	for i, l := range lines {
-		if l.FirstByte {
-			firstByte = append(firstByte, l.FirstByteMs)
-		}
-		if l.toFirstByte() {
-			r.ToFirstByte++
-		}
-		elapsed[i], db[i] = l.ElapsedMs, l.DBMs
+		db[i] = l.DBMs
 	}
-	r.FirstByteMs, r.ElapsedMs, r.DBMs = percentilesOf(firstByte), percentilesOf(elapsed), percentilesOf(db)
+	r.DBMs = percentilesOf(db)
 	return r
 }
 
@@ -725,7 +714,7 @@ func (rep *issueListReport) rows() int {
 func writeIssueListRows(md *markdown, title, about string, rows, last []issueListRow, judged, lastJudged, pagers bool) {
 	md.line("\n## %s\n", title)
 	md.line("%s\n", about)
-	head := []string{"row", "offered", "completed", "judged ms p50 / p95 / p99", "first_byte_ms p50 / p95 / p99", "elapsed_ms p50 / p95 / p99", "db_ms p50 / p95 / p99", "to first byte / last byte", "≥ 1 s", "5xx", "4xx", "499"}
+	head := []string{"row", "offered", "completed", "judged ms p50 / p95 / p99", "db_ms p50 / p95 / p99", "≥ 1 s", "5xx", "4xx", "499"}
 	if pagers {
 		head = append(head, "pages", "last pages", "pager faults")
 	}
@@ -742,8 +731,8 @@ func writeIssueListRows(md *markdown, title, about string, rows, last []issueLis
 	md.header(head...)
 	for i, r := range rows {
 		judgedMs := percentiles{N: r.Completed, P50: r.P50Ms, P95: r.P95Ms, P99: r.P99Ms}
-		cells := []string{"`" + r.Route + "`", r.offeredCell(), strconv.Itoa(r.Completed), judgedMs.cell(), r.FirstByteMs.cell(), r.ElapsedMs.cell(), r.DBMs.cell(),
-			fmt.Sprintf("%d / %d", r.ToFirstByte, r.Completed-r.ToFirstByte), strconv.Itoa(r.Slow), strconv.Itoa(r.Faults), strconv.Itoa(r.Refused), strconv.Itoa(r.Left)}
+		cells := []string{"`" + r.Route + "`", r.offeredCell(), strconv.Itoa(r.Completed), judgedMs.cell(), r.DBMs.cell(),
+			strconv.Itoa(r.Slow), strconv.Itoa(r.Faults), strconv.Itoa(r.Refused), strconv.Itoa(r.Left)}
 		switch {
 		case pagers && r.Pager != nil:
 			cells = append(cells, strconv.Itoa(r.Pager.Pages), strconv.Itoa(r.Pager.LastPages), strconv.Itoa(r.Pager.Faults))
@@ -873,7 +862,7 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, offersKnown bool
 		if len(rep.Groups) > 0 {
 			groups = fmt.Sprintf(" Each route and filter, and each form that runs throughout, is judged over the groups' judged minutes together (%s), and each form of a group over its group's: no line of a group's warm-up counts on any row.", rep.groupSpansWords())
 		}
-		writeIssueListRows(&md, "The /api/v2 issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`."+groups+span, rep.Routes, lastRoutes, judge, true, false)
+		writeIssueListRows(&md, "The /api/v2 issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template). A line is judged on its `elapsed_ms`; `≥ 1 s` counts the times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`."+groups+span, rep.Routes, lastRoutes, judge, true, false)
 		titles := v2FormTitles{forms: "The forms", values: "The value sets", coverage: "Value paging coverage", lastCoverage: "Last five minutes: value paging coverage", subject: "Each form of the mix"}
 		if len(rep.Groups) > 0 {
 			titles.forms, titles.values, titles.subject = "The forms that run throughout", "The value sets that run throughout", "Each form that runs throughout"
@@ -886,7 +875,7 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, offersKnown bool
 				subject: fmt.Sprintf("Each form of group %d", n)}, judge)
 		}
 	} else {
-		writeIssueListRows(&md, "The issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false, false)
+		writeIssueListRows(&md, "The issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged on its `elapsed_ms`; `≥ 1 s` counts the times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false, false)
 		if len(rep.Forms) > 0 {
 			writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured.", rep.Forms, nil, judge, false, false)
 		}
@@ -927,11 +916,11 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, offersKnown bool
 		switch {
 		case len(fails) > 0:
 		case rep.V2Forms && len(rep.Groups) > 0:
-			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits over the time each is judged and over that time's last 5 minutes, judged alone: each /api/v2 route, each filter and each form that runs throughout over %s and over %s, and each form of a group over its group's judged minutes and their last 5 minutes (%s), each value set over its form's judged minutes alone (a line judged to its first byte where it carries one)", rows, rep.wholeWords(), rep.lastSpanWords(), rep.groupSpansWords())
+			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits over the time each is judged and over that time's last 5 minutes, judged alone: each /api/v2 route, each filter and each form that runs throughout over %s and over %s, and each form of a group over its group's judged minutes and their last 5 minutes (%s), each value set over its form's judged minutes alone", rows, rep.wholeWords(), rep.lastSpanWords(), rep.groupSpansWords())
 		case rep.V2Forms:
-			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits%s (each /api/v2 route, each filter and each form of the mix, a line judged to its first byte where it carries one)", rep.rows(), both)
+			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits%s (each /api/v2 route, each filter and each form of the mix)", rep.rows(), both)
 		default:
-			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route and each filter within them, a line judged to its first byte where it carries one; each form measured)", rep.rows())
+			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route and each filter within them; each form measured)", rep.rows())
 		}
 		each, it := "in the window", "in the window"
 		if len(rep.Groups) > 0 {

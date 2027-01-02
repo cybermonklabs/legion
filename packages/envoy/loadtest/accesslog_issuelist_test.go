@@ -152,95 +152,25 @@ func TestTheAccessLogJudgeGroupsByForm(t *testing.T) {
 	})
 }
 
-// TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte holds the time each line is judged to: a
-// line that carries first_byte_ms to it, which the stream writes only where a fetch after its first
-// flush returned a row (B+1 rows or more), and every other line to elapsed_ms: an empty
-// result, B-1 rows, exactly B rows (whose second fetch returns none), a route_status=unknown
-// listing of several blocks of which none matches or only the last row does, and a form that does
-// not stream. The rows are the new-shapes fixture's streamed line, its fields set to each shape.
-// The route's verdict reads the judged time: a stream whose last byte took 5 s passes on its first.
-func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
-	mix := issueListMix(t)
-	streamed := withFields(v2ListLine(fixtureText(t, "issue-list-new-shapes.txt")[0]), map[string]string{"user_agent": formAgent("v2-big-project")})
-	noFirstByte := func(fetches, bytes string, set map[string]string) string {
-		fields := map[string]string{"stream_fetches": fetches, "bytes": bytes}
-		maps.Copy(fields, set)
-		return withFields(streamed, fields, "first_byte_ms")
-	}
-	unknown := map[string]string{"query_keys": "project,route_status"}
-	cases := []struct {
-		name        string
-		line        string
-		judged      int64
-		toFirstByte int
-	}{
-		{"a line with first_byte_ms", streamed, 34, 1},
-		{"an empty result", noFirstByte("1", "3", nil), 813, 0},
-		{"B-1 rows", noFirstByte("1", "623750", nil), 813, 0},
-		{"exactly B rows, whose second fetch returns none", noFirstByte("2", "625000", nil), 813, 0},
-		{"B+1 rows", withFields(streamed, map[string]string{"stream_fetches": "2", "bytes": "626250"}), 34, 1},
-		{"route_status=unknown, several blocks of which none matches", noFirstByte("3", "3", unknown), 813, 0},
-		{"route_status=unknown, several blocks of which only the last row matches", noFirstByte("3", "1250", unknown), 813, 0},
-		{"a form that does not stream", withFields(streamed, nil, "stream_hold_start_ms", "stream_hold_ms", "stream_fetches", "first_byte_ms"), 813, 0},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			rep := reportOf(t, linesOf(t, c.line), mix, nil)
-			form := rowNamed(t, rep.Forms, "v2-big-project")
-			if toFirstByte := form.FirstByteMs.N; form.P50Ms != c.judged || toFirstByte != c.toFirstByte || form.Completed-toFirstByte != 1-c.toFirstByte {
-				t.Fatalf("the form judged %d ms, %d to its first byte and %d to its last; want %d ms, %d to its first byte", form.P50Ms, toFirstByte, form.Completed-toFirstByte, c.judged, c.toFirstByte)
-			}
-			if form.ElapsedMs.P50 != 813 {
-				t.Fatalf("the form's elapsed_ms read %+v, want 813 ms", form.ElapsedMs)
-			}
-			if route := rowNamed(t, rep.Routes, issueListV2Route); route.P50Ms != c.judged {
-				t.Fatalf("GET /api/v2/issues judged %d ms, want %d", route.P50Ms, c.judged)
-			}
-		})
-	}
-	t.Run("the verdict reads the judged time", func(t *testing.T) {
-		slow := map[string]string{"elapsed_ms": "5000", "stream_fetches": "16"}
-		for _, c := range []struct {
-			line string
-			fail string
-		}{
-			{withFields(streamed, slow), ""},
-			{withFields(streamed, slow, "first_byte_ms"), "p95 5000 ms is over 300 ms"},
-		} {
-			rep := reportOf(t, linesOf(t, slices.Repeat([]string{c.line}, 100)...), mix, nil)
-			rep.judgeRows()
-			route := rowNamed(t, rep.Routes, issueListV2Route)
-			if failures := strings.Join(route.Failures, "; "); (c.fail == "") != (failures == "") || !strings.Contains(failures, c.fail) {
-				t.Fatalf("100 streams of 5 s judged %q, want %q (first byte %t)", failures, c.fail, c.fail == "")
-			}
-			if route.ElapsedMs.P95 != 5000 {
-				t.Fatalf("the route's elapsed_ms p95 read %d, want 5000 beside its judged time", route.ElapsedMs.P95)
-			}
-		}
-	})
-}
-
 // TestTheAccessLogJudgeFailsAnIssueListRouteOverItsLimit holds each route of the issue list to the read
-// limits: a run whose 19 answers of GET /api/v2/projects/{key}/issues are streams that write their
-// first issue at 400 ms fails that route on its p95 and names it in the route's row, while every
-// other row is within the limits; its control, the same run with those first bytes at 250 ms,
-// passes, though each of those streams took 5 s to its last byte, since a streamed answer is judged
-// to its first byte. The run measures every other row of the report: its lines of GET /api/v2/issues
-// carry every filter.
+// limits: a run whose 19 answers of GET /api/v2/projects/{key}/issues take 400 ms fails that route on
+// its p95 and names it in the route's row, while every other row is within the limits; its control,
+// the same run with those answers at 250 ms, passes. The run measures every other row of the report:
+// its lines of GET /api/v2/issues carry every filter.
 func TestTheAccessLogJudgeFailsAnIssueListRouteOverItsLimit(t *testing.T) {
 	shapes := fixtureText(t, "issue-list-new-shapes.txt")
-	run := func(firstByte string) []accessLine {
-		stream := withFields(v2ProjectLine(shapes[0]), map[string]string{"elapsed_ms": "5000", "stream_fetches": "16", "first_byte_ms": firstByte})
-		return linesOf(t, append(slices.Repeat([]string{withFields(shapes[5], map[string]string{"elapsed_ms": "40"})}, 981), slices.Repeat([]string{stream}, 19)...)...)
+	run := func(elapsed string) []accessLine {
+		page := withFields(v2ProjectLine(shapes[0]), map[string]string{"elapsed_ms": elapsed}, "stream_hold_start_ms", "stream_hold_ms", "stream_fetches", "first_byte_ms")
+		return linesOf(t, append(slices.Repeat([]string{withFields(shapes[5], map[string]string{"elapsed_ms": "40"})}, 981), slices.Repeat([]string{page}, 19)...)...)
 	}
 	for _, c := range []struct {
-		name, firstByte, fail string
+		name, elapsed, fail string
 	}{
 		{"a route over its p95", "400", "p95 400 ms is over 300 ms"},
 		{"the same route within the limits", "250", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rep := reportOf(t, run(c.firstByte), nil, nil)
+			rep := reportOf(t, run(c.elapsed), nil, nil)
 			var out strings.Builder
 			err := issueListVerdict(&out, &rep, true, false)
 			text := out.String()
@@ -248,9 +178,6 @@ func TestTheAccessLogJudgeFailsAnIssueListRouteOverItsLimit(t *testing.T) {
 				want := ""
 				if route.Route == issueListProjectRoute {
 					want = c.fail
-					if route.FirstByteMs.N != 19 || route.ElapsedMs.P95 != 5000 {
-						t.Fatalf("%s read %d lines to their first byte and elapsed_ms p95 %d, want 19 and 5000", route.Route, route.FirstByteMs.N, route.ElapsedMs.P95)
-					}
 				} else if route.P95Ms != 40 {
 					t.Fatalf("%s judged p95 %d ms, want 40", route.Route, route.P95Ms)
 				}
