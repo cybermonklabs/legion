@@ -1,29 +1,43 @@
-import type { Mark, Node as ProseMirrorNode } from "@milkdown/prose/model";
+import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { type Range, type Spelling, spellsAnotherLink, spellsMark } from "./matches.js";
 import type { AgentChange, Crossing, CutSpan, NamedFind } from "./messages.js";
 import { type FoundQuote, findQuote, markerOf, occurrenceOf, textOf } from "./quotes.js";
 import { EditRefused, type Run } from "./run.js";
+import {
+  covers,
+  inlineIn,
+  isInACell,
+  keptOnSpace,
+  type MarkedSpan,
+  spansOver,
+  type Textblock,
+  type WrittenOver,
+  writtenAsItsText,
+} from "./spans.js";
 
-const ADDRESS = /^[A-Za-z][A-Za-z0-9+.-]{1,32}:[^\x00-\x20<>]*$/;
-const WEB_ADDRESS = /^www\..+$/is;
-const MAIL_ADDRESS =
-  /^[\w.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
-const BARE_MAIL_ADDRESS = /^[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[\w-]*[A-Za-z]$/;
+const NOT_KNOWN: WrittenOver = { first: [], last: [], empty: false };
+const ON_SPACE: ReadonlySet<Crossing> = new Set(["edge on space", "split on space"]);
 
-interface LinkSpan extends Range {
-  readonly mark: Mark;
-  readonly runs: readonly ProseMirrorNode[];
+export type Writes = (change: AgentChange, found: FoundQuote) => WrittenOver;
+
+interface Place extends Textblock {
+  readonly inACell: boolean;
+}
+
+interface Ranges {
+  readonly named: Range;
+  readonly removed: Range;
 }
 
 interface Crossed {
-  readonly link: LinkSpan;
+  readonly span: MarkedSpan;
   readonly crossing: Crossing;
+  readonly written?: WrittenOver;
 }
 
-type Place = Pick<FoundQuote, "block" | "start">;
-
-function covers(outer: Range, inner: Range): boolean {
-  return outer.from <= inner.from && inner.to <= outer.to;
+interface Kept {
+  readonly own?: NamedFind;
+  readonly blocked?: Crossed;
 }
 
 function around(range: Range, links: readonly Range[]): Range {
@@ -33,56 +47,53 @@ function around(range: Range, links: readonly Range[]): Range {
   };
 }
 
-function linksOver({ block, start }: Place, range: Range): readonly LinkSpan[] {
-  const links: (Range & { to: number; mark: Mark; runs: ProseMirrorNode[] })[] = [];
-  let pos = start;
-  for (const run of block.children) {
-    const from = pos;
-    pos += run.nodeSize;
-    const mark = run.marks.find(({ type }) => type.name === "link");
-    if (mark === undefined) continue;
-    const last = links.at(-1);
-    if (last !== undefined && last.to === from && last.mark.eq(mark)) {
-      last.to = pos;
-      last.runs.push(run);
-    } else {
-      links.push({ from, to: pos, mark, runs: [run] });
-    }
-  }
-  return links.filter(({ from, to }) => range.from < to && from < range.to);
-}
-
-function writtenAsItsText({ mark, runs }: LinkSpan): boolean {
-  const { href, title } = mark.attrs as { readonly href: string; readonly title?: string | null };
-  if (title || !runs.every((run) => run.isText)) return false;
-  const text = runs.map((run) => run.text).join("");
-  if (href === text) return ADDRESS.test(text);
-  if (href === `http://${text}`) return WEB_ADDRESS.test(text);
-  return href === `mailto:${text}` && (MAIL_ADDRESS.test(text) || BARE_MAIL_ADDRESS.test(text));
-}
-
-function crossedLink(
+function spanCrossed(
   place: Place,
-  named: Range,
-  removed: Range,
-  spelled: Spelling
+  { named, removed }: Ranges,
+  spelled: Spelling,
+  written?: WrittenOver
 ): Crossed | undefined {
-  for (const link of linksOver(place, named)) {
-    const whole = covers(removed, link);
-    if (!whole && writtenAsItsText(link)) return { link, crossing: "link written as its text" };
-    if (!whole || !spellsAnotherLink(spelled, link.mark, link)) continue;
-    if (!covers(named, link)) return { link, crossing: "removed link" };
-    return { link, crossing: covers(link, named) ? "another link alone" : "another link" };
+  for (const span of spansOver(place, named)) {
+    const { mark } = span;
+    const removesWhole = covers(removed, span);
+    if (!removesWhole && writtenAsItsText(span)) {
+      return { span, crossing: "link written as its text" };
+    }
+    const inside = covers(span, named);
+    if (mark.type.name === "link" && removesWhole && spellsAnotherLink(spelled, mark, span)) {
+      if (!covers(named, span)) return { span, crossing: "removed link" };
+      return { span, crossing: inside ? "another link alone" : "another link" };
+    }
+    if (written === undefined) continue;
+    const markup = spellsMark(spelled, mark.type.name, span);
+    if (inside && !markup) continue;
+    const onSpace = inside || markup;
+    if (onSpace && keptOnSpace(place, span, named, written, textOf).length === 0) continue;
+    if (covers(named, span) && writtenAsItsText(span)) continue;
+    if (!onSpace) return { span, crossing: "edge" };
+    return { span, crossing: inside ? "split on space" : "edge on space" };
   }
   return undefined;
 }
 
-function inlineIn({ block, start }: Place, { from, to }: Range): readonly ProseMirrorNode[] {
-  return block.cut(from - start, to - start).children;
+function crossedSpan(
+  place: Place,
+  ranges: Ranges,
+  spelled: Spelling,
+  writes?: () => WrittenOver
+): Crossed | undefined {
+  if (writes === undefined) return spanCrossed(place, ranges, spelled);
+  const crossed = spanCrossed(place, ranges, spelled, NOT_KNOWN);
+  if (crossed === undefined) return undefined;
+  const written = writes();
+  if (!ON_SPACE.has(crossed.crossing)) return { ...crossed, written };
+  const known = spanCrossed(place, ranges, spelled, written);
+  return known && { ...known, written };
 }
 
-function markdownOver(run: Run, place: Place, range: Range, found: FoundQuote): string {
-  let runs = inlineIn(place, range);
+function markdownOver(run: Run, { mark }: MarkedSpan, range: Range, found: FoundQuote): string {
+  if (mark.type.name === "strike_through") return "";
+  let runs = inlineIn(found, range);
   for (const name of ["strong", "emphasis"]) {
     const type = run.schema.marks[name];
     const onAll = runs.every((each) => !each.isText || type.isInSet(each.marks) !== undefined);
@@ -100,7 +111,7 @@ function markdownOver(run: Run, place: Place, range: Range, found: FoundQuote): 
   return writing.kind === "written" ? writing.markdown.replace(/\n$/, "") : "";
 }
 
-function spanOf(run: Run, { mark, runs, from, to }: LinkSpan): CutSpan {
+function spanOf(run: Run, { mark, runs, from, to }: MarkedSpan): CutSpan {
   return { mark: mark.toJSON(), text: textOf(runs), at: run.spanOf(from, to) };
 }
 
@@ -123,46 +134,60 @@ function resolvedFind(
 function findKeeping(
   run: Run,
   quote: string,
-  { occurrence }: AgentChange,
-  { named, removed, byMarker }: { named: Range; removed: Range; byMarker: boolean }
-): { readonly own?: NamedFind; readonly blocked?: Crossed } {
+  change: AgentChange,
+  { named, removed, byMarker, place, writes }: Ranges & {
+    readonly byMarker: boolean;
+    readonly place: Place;
+    readonly writes?: Writes;
+  }
+): Kept {
   const at = quote === "" ? undefined : occurrenceOf(run, quote, named, byMarker);
   if (at === undefined) return {};
-  const counted = occurrence !== undefined || at.matches > 1;
+  const counted = change.occurrence !== undefined || at.matches > 1;
   const own = { quote, ...(counted && { occurrence: at.occurrence }) };
   const found = resolvedFind(run, own, named, byMarker);
   if (found === undefined) return {};
-  const blocked = crossedLink(found, named, removed, found.spelled);
+  const asOwn = { ...change, find: quote, occurrence: own.occurrence };
+  const written = writes && (() => writes(asOwn, found));
+  const blocked = crossedSpan(place, { named, removed }, found.spelled, written);
   return blocked === undefined ? { own } : { blocked };
 }
 
-export function refuseCrossing(run: Run, change: AgentChange, found: FoundQuote): void {
-  const { block, start, byMarker, spelled } = found;
-  const removed = byMarker ? { from: start, to: start + block.content.size } : found;
-  const crossed = crossedLink(found, found, removed, spelled);
+export function refuseCrossing(
+  run: Run,
+  change: AgentChange,
+  found: FoundQuote,
+  { removed, writes }: { readonly removed: Range; readonly writes?: Writes }
+): void {
+  const { byMarker, spelled } = found;
+  const place = { ...found, inACell: isInACell(run, found.start) };
+  const written = writes && (() => writes(change, found));
+  const crossed = crossedSpan(place, { named: found, removed }, spelled, written);
   if (crossed === undefined) return;
-  const links = linksOver(found, found);
+  const links = spansOver(found, found).filter(({ mark }) => mark.type.name === "link");
   const cut = links.filter((link) => !covers(removed, link) && writtenAsItsText(link));
   const another =
     cut.length === 0
       ? undefined
       : links.find((link) => covers(removed, link) && spellsAnotherLink(spelled, link.mark, link));
-  const { link, crossing }: Crossed =
-    cut.length === 0 ? crossed : { link: cut[0], crossing: "link written as its text" };
-  const whole = { named: around(found, cut), removed: around(removed, cut), byMarker };
-  const markdown = markdownOver(run, found, whole.named, found);
-  const text = textOf(inlineIn(found, whole.named));
+  const first: Crossed =
+    cut.length === 0
+      ? crossed
+      : { ...crossed, span: cut[0], crossing: "link written as its text" };
+  const named = around(found, cut);
+  const whole = { named, removed: around(removed, cut), byMarker, place, writes };
+  const markdown = markdownOver(run, first.span, named, found);
+  const text = textOf(inlineIn(found, named));
   const asText = cut.length > 0 && another === undefined && text !== markdown;
   const quote = change.find ?? "";
   const refusal = {
     kind: "find crosses span",
     quote,
-    span: spanOf(run, link),
-    crossing,
+    span: spanOf(run, first.span),
+    crossing: first.crossing,
     cut: cut.map((each) => spanOf(run, each)),
     ...(another && { another: spanOf(run, another) }),
-    kept: [],
-    writes: false,
+    writes: writes !== undefined,
   } as const;
   let blocked: Crossed | undefined;
   for (const [index, words] of (asText ? [text, markdown] : [markdown]).entries()) {
@@ -170,15 +195,16 @@ export function refuseCrossing(run: Run, change: AgentChange, found: FoundQuote)
     const kept = findKeeping(run, proposed, change, whole);
     if (kept.own !== undefined) {
       const ownSpellsMarkup = index > 0 || another !== undefined;
-      throw new EditRefused({ ...refusal, own: kept.own, ownSpellsMarkup });
+      throw new EditRefused({ ...refusal, own: kept.own, ownSpellsMarkup, kept: [] });
     }
     blocked = kept.blocked;
   }
-  blocked ??= { link, crossing };
+  const { span, crossing, written: over } = blocked ?? first;
   throw new EditRefused({
     ...refusal,
     ownSpellsMarkup: false,
-    blocked: spanOf(run, blocked.link),
-    blocking: blocked.crossing,
+    blocked: spanOf(run, span),
+    blocking: crossing,
+    kept: over === undefined ? [] : keptOnSpace(place, span, named, over, textOf),
   });
 }

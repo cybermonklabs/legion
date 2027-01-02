@@ -3,6 +3,7 @@ import {
   type BlockPointerReading,
   blockPointerValueProblem,
   ISSUE_KEY_PATTERN,
+  itemBlockKind,
   parentProblem,
   parseBlockPointerValue,
   parseCanonicalBlockReference,
@@ -16,7 +17,6 @@ const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
 const ISSUE_KEY = ISSUE_KEY_PATTERN.source.slice(1, -1);
 const ISSUE_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}$`);
 const ASK_REFERENCE = new RegExp(`^dispatch://(${ISSUE_KEY})/ask/([^/?#\\s'"<>\`\\[\\]|]+)$`);
-const ASK_PART_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}/ask/[^/?#\\s]+#b-`);
 const TRIMMED_END = /[.,;:!?*_~]$/;
 const DOCUMENT_OWNER = new RegExp(`^dispatch://(${PROJECT_KEY}(?:-[1-9][0-9]*)?)/`);
 
@@ -38,7 +38,7 @@ export function askReferenceIssue(value: string): string | undefined {
 }
 
 function askReferenceProblem(value: string): string | undefined {
-  if (ASK_PART_REFERENCE.test(value)) {
+  if (itemBlockKind(value) === "ask") {
     return `${JSON.stringify(value)} is a part of an ask: an ask attribute names the ask itself, dispatch://<ISSUE>/ask/<id>`;
   }
   if (askReferenceIssue(value) === undefined) {
@@ -54,7 +54,7 @@ function issueReferenceProblem(value: string): string | undefined {
   return undefined;
 }
 
-function scalarReferenceProblem(kind: "ask" | "issue", value: unknown): string | undefined {
+export function scalarReferenceProblem(kind: "ask" | "issue", value: unknown): string | undefined {
   if (typeof value !== "string") return `must be an ${kind} reference`;
   return kind === "issue" ? issueReferenceProblem(value) : askReferenceProblem(value);
 }

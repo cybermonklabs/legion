@@ -2,7 +2,6 @@ import type { Ctx } from "@milkdown/kit/ctx";
 import { closeHistory } from "@milkdown/kit/prose/history";
 import {
   Fragment,
-  type Node as ProseMirrorNode,
   type ResolvedPos,
 } from "@milkdown/kit/prose/model";
 import {

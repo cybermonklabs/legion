@@ -104,7 +104,9 @@ export const deleteChange: Rule<AgentChange> = (run, change) => {
   if (block) return deleteBlock(run, change, "block", block);
   if (!find) throw invalidOp("find or block");
   const found = findQuote(run, "find", find, occurrence);
-  refuseCrossing(run, change, found);
+  const { start, block: textblock } = found;
+  const whole = { from: start, to: start + textblock.content.size };
+  refuseCrossing(run, change, found, { removed: found.byMarker ? whole : found });
   const quoteBlock = blockIdAround(run, found);
   run.guard = quoteBlock === undefined ? {} : { quoteBlock };
   return found.byMarker

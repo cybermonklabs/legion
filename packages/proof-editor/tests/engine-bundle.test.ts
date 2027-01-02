@@ -71,7 +71,9 @@ describe("the bundle's entry", () => {
     };
     expect(call(request)).toMatchObject({
       is: "settled",
-      steps: [{ guard: {}, put: [{ where: { is: "children", of: [0], from: 1, to: 2 }, nodes: [] }] }],
+      steps: [
+        { guard: {}, put: [{ where: { is: "children", of: [0], from: 1, to: 2 }, nodes: [] }] },
+      ],
       settled: [
         {
           put: { where: { is: "blocks", from: 0, to: 1 } },
@@ -116,7 +118,8 @@ describe("the built file", () => {
     });
     const loaded = Object.keys(metafile?.inputs ?? {});
     expect(loaded.some((path) => path.includes("edit-rules"))).toBeTrue();
-    const ofAPage = /\/(?:yjs|y-[a-z]+|@milkdown\/(?:core|kit|plugin-[a-z-]+|preset-[a-z]+)|prosemirror-view)\//;
+    const ofAPage =
+      /\/(?:yjs|y-[a-z]+|@milkdown\/(?:core|kit|plugin-[a-z-]+|preset-[a-z]+)|prosemirror-view)\//;
     expect(loaded.filter((path) => ofAPage.test(path))).toEqual([]);
   });
 

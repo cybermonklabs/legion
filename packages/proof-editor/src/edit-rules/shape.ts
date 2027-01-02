@@ -124,8 +124,8 @@ function isText(value: unknown): value is string {
   return typeof value === "string";
 }
 
-function inGoQuotes(sentence: string | undefined): string | undefined {
-  return sentence?.replace(JSON_STRINGS, (written) => quoted(JSON.parse(written)));
+export function inGoQuotes(sentence: string): string {
+  return sentence.replace(JSON_STRINGS, (written) => quoted(JSON.parse(written)));
 }
 
 function pointersProblem(
@@ -170,16 +170,15 @@ function valueProblem(
       if (!Array.isArray(value) || !value.every(isText)) {
         return `must be an array of block references, ${got}`;
       }
-      const asOfARole = { role: "any" };
-      return (
-        inGoQuotes(pointersProblem(type, name, attribute, asOfARole, value)) ??
-        parentProblem(name, value)
-      );
+      const problem = pointersProblem(type, name, attribute, { role: "any" }, value);
+      return problem === undefined ? parentProblem(name, value) : inGoQuotes(problem);
     }
     case "ask":
-    case "issue":
+    case "issue": {
       if (!isText(value)) return `must be an ${attribute.kind} reference, ${got}`;
-      return inGoQuotes(scalarReferenceProblem(attribute.kind, value));
+      const problem = scalarReferenceProblem(attribute.kind, value);
+      return problem === undefined ? undefined : inGoQuotes(problem);
+    }
   }
 }
 

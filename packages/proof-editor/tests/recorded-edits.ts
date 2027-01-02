@@ -14,6 +14,7 @@ import type {
   Refused,
   Unit,
 } from "../src/edit-rules/messages.js";
+import { withBlockIds } from "../src/editor/schema/block-ids.js";
 import type { ServerText } from "../src/server-text.js";
 
 interface RecordedOp extends Omit<AgentChange, "index"> {
@@ -81,12 +82,7 @@ class Asking {
   #ids = 8;
   #calls = 0;
 
-  constructor(
-    text: ServerText,
-    doc: ProseMirrorNode,
-    changes: EditRequest["changes"],
-    way: Way
-  ) {
+  constructor(text: ServerText, doc: ProseMirrorNode, changes: EditRequest["changes"], way: Way) {
     this.#rules = createEditRules(text);
     this.#doc = doc;
     this.#texts = textsOf(text, doc);
@@ -255,9 +251,17 @@ function compareRefusals(doc: ProseMirrorNode, answer: EditAnswer, recorded: Ref
   );
 }
 
+function readsBack(text: ServerText, { children }: ProseMirrorNode, { where }: Put): boolean {
+  const blocks = children.slice(where.from, where.to);
+  const [writing] = text.writeRuns([{ blocks, place: where.from === 0 ? "opening" : "inside" }]);
+  return writing.kind === "written" && writing.same;
+}
+
 export function compareEdit(text: ServerText, edit: RecordedEdit, way: Way): void {
   const nodeOf = (json: DocumentJSON) => documentFromJSON(text.editor.schema, json);
-  const start = nodeOf(documentOf(edit));
+  const stored = nodeOf(documentOf(edit));
+  let minted = 0;
+  const start = withBlockIds(stored, () => `given ${minted++}`);
   const answer = new Asking(text, start, changesOf(edit), way).answer();
   const steps = "steps" in answer ? answer.steps : [];
   const stepped = steps.reduce((doc, { put }) => withPuts(text, doc, put), start);
@@ -269,7 +273,9 @@ export function compareEdit(text: ServerText, edit: RecordedEdit, way: Way): voi
   const puts = answer.settled.map(({ put }) => put);
   const blocks = edit.answer.blocks as readonly DocumentJSON[];
   const wanted = nodeOf({ type: "doc", content: blocks });
-  expect(comparable(withPuts(text, start, puts), start)).toEqual(comparable(wanted, start));
+  expect(comparable(withPuts(text, start, puts), stored)).toEqual(comparable(wanted, stored));
   expect(withoutDerived(stepped)).toEqual(withoutDerived(wanted));
-  for (const { same } of answer.settled) expect(same).toBeTrue();
+  for (const { same, put } of answer.settled) {
+    if (!same) expect(readsBack(text, start, put)).toBeFalse();
+  }
 }

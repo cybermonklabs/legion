@@ -8,6 +8,7 @@ import {
   STEP_TASK_PATTERN,
 } from "./dispatch-tools-constants";
 import { goTrimSpace } from "./go-blank";
+import { referenceSpans } from "./reference-spans";
 
 const encoder = new TextEncoder();
 
@@ -89,23 +90,31 @@ const BLOCK_REFERENCE = new RegExp(
   `^dispatch://(?:(${ISSUE_KEY})/spec|(${ISSUE_KEY}|${PROJECT_KEY})/artifact/(${DOCUMENT_SLUG}))#b-(.*)$`,
   "s"
 );
+const STORE_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const ITEM_BLOCK_REFERENCE = new RegExp(
-  `^dispatch://(?:${ISSUE_KEY}/(ask|comment|message)|${PROJECT_KEY}/artifact/${DOCUMENT_SLUG}/(ask|comment))/([^/?#]+)#b-(.*)$`,
+  `^dispatch://(?:${ISSUE_KEY}/(ask|comment|message)|${PROJECT_KEY}/artifact/${DOCUMENT_SLUG}/(ask|comment)|(lens)(?=/${STORE_UUID}#))/([^/?#]+)#b-(.*)$`,
   "s"
 );
 
-function itemBlockKind(value: string): "ask" | "comment" | "message" | undefined {
-  const match = ITEM_BLOCK_REFERENCE.exec(value);
+type BlockItemKind = "ask" | "comment" | "message" | "lens";
+
+export function itemBlockKind(value: string): BlockItemKind | undefined {
+  const [reference, ...others] = referenceSpans(value);
+  if (reference?.start !== 0 || others.length > 0) {
+    return undefined;
+  }
+  const match = ITEM_BLOCK_REFERENCE.exec(reference.value);
   if (match === null) {
     return undefined;
   }
-  const kind = (match[1] ?? match[2]) as "ask" | "comment" | "message";
-  const id = match[3] ?? "";
+  const kind = (match[1] ?? match[2] ?? match[3]) as BlockItemKind;
+  const id = match[4] ?? "";
   if (/\s/.test(id) || decodeBlockId(id) === undefined) {
     return undefined;
   }
-  const fragment = parseBlockFragment(match[4] ?? "");
-  if (fragment === undefined || (kind === "message" && fragment.pin !== undefined)) {
+  const fragment = parseBlockFragment(match[5] ?? "");
+  const pinnable = kind === "ask" || kind === "comment";
+  if (fragment === undefined || (!pinnable && fragment.pin !== undefined)) {
     return undefined;
   }
   return kind;
@@ -169,8 +178,7 @@ function readsRolePlanNeeds(reading: BlockPointerReading | undefined): boolean {
   );
 }
 
-const REQUIREMENT_NODE_ADDRESS =
-  /^dispatch:\/\/requirement\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const REQUIREMENT_NODE_ADDRESS = new RegExp(`^dispatch://requirement/${STORE_UUID}$`);
 
 export function isRequirementNodeAddress(value: string): boolean {
   return REQUIREMENT_NODE_ADDRESS.test(value);
@@ -409,6 +417,18 @@ export const DISPATCH_BLOCK_POINTER_VALUES: readonly {
     ok: false,
     why: "a part of a revision of a project document's ask",
     problem: "is a block of an ask: a block[] attribute points only at a block of a document",
+  },
+  {
+    value: "dispatch://lens/55555555-5555-4555-8555-555555555555#b-f1",
+    ok: false,
+    why: "a finding of a lens",
+    problem: "is a block of a lens: a block[] attribute points only at a block of a document",
+  },
+  {
+    value: "dispatch://lens/55555555-5555-4555-8555-555555555555#b-f1@v1",
+    ok: false,
+    why: "a pinned finding of a lens, which records no revision",
+    problem: "is not a block reference as Dispatch writes one",
   },
   {
     value: "dispatch://CORE-1/artifact/notes-md/ask/a1#b-b2",

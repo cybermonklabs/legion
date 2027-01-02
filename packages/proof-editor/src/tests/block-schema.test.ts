@@ -1087,6 +1087,10 @@ await test("an ask attribute names one ask of an issue, and never a part of one"
   assert(decision.attrs.from_ask === askAddress, `from_ask = ${decision.attrs.from_ask}`);
   for (const [value, reason] of [
     [`${askAddress}#b-q1`, "is a part of an ask"],
+    ["dispatch://CORE/artifact/handbook-md/ask/a1#b-q1", "is a part of an ask"],
+    [`${askAddress}#b-q1 5% more`, "is a part of an ask"],
+    [`${askAddress}#b-q1 dispatch://CORE-1`, "is not an ask of an issue"],
+    [`${askAddress}#b-`, "is not an ask of an issue"],
     ["dispatch://CORE-1/spec#b-x", "is not an ask of an issue"],
     ["dispatch://CORE/artifact/handbook-md/ask/a1", "is not an ask of an issue"],
     [`${askAddress}.`, "is not an ask of an issue"],
