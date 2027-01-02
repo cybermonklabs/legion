@@ -502,9 +502,9 @@ func plainText(expression ast.Expr) (string, bool) {
 	return "", false
 }
 
-func endedNames(server apptest.Server) map[string]bool {
+func endedNames(composed []app.ComposedRoute) map[string]bool {
 	ended := map[string]bool{}
-	for _, route := range server.Composed {
+	for _, route := range composed {
 		if route.Route.Route.HasEnded() {
 			ended[route.Key()] = true
 		}
@@ -515,7 +515,7 @@ func endedNames(server apptest.Server) map[string]bool {
 func mountedRoutes(t *testing.T) []string {
 	t.Helper()
 	server := apptest.New(t, apptest.WithoutTestHooks())
-	ended := endedNames(server)
+	ended := endedNames(server.Composed)
 	var names []string
 	for _, mount := range server.Mux.Mounts {
 		names = append(names, mount.Pattern)

@@ -1833,6 +1833,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - A route ends before its code goes: `Ended` on its declaration (`routing.EndedV1`, `EndedV2` or `EndedBoth`) says at which version.
   Production's program then answers its address as that of a deleted route, `HEAD` included, and no index, OpenAPI document, refusal or successor of the API names it.
   A row that has ended at one version still serves the other, and its address under `/api/internal`.
+  The server refuses to start where a route states an end at a version that does not serve it.
   The row stays in the route table, because the server itself still reads through it: `GET /api/v2/reference-reads` answers the reads that it names, and the command bar calls its routes.
   The tests still reach the old handler ("Dispatch's server has two builds", below), so a later change can move them and then delete the code.
 

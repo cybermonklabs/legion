@@ -153,19 +153,25 @@ func (s *server) tableRoutes() []core.ApiRoute {
 }
 
 func stampRoutes(routes []core.ApiRoute) []string {
-	computations := map[string]bool{}
+	computations, atV2 := map[string]bool{}, map[string]bool{}
 	note := func(route core.ApiRoute) {
 		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
 			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
 		}
 	}
 	for _, route := range routes {
+		if route.Version == core.ApiV2 {
+			atV2[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
+		}
 		note(route)
 		for _, entry := range route.Entries {
 			note(entry.Route)
 		}
 	}
 	for route := range core.AnsweringRoutes(routes) {
+		if route.Columns && !atV2[route.Successor.Method+" "+route.Successor.Pattern] {
+			route.Successor = core.Successor{}
+		}
 		route.StoresNothing = route.Kind == routing.KindComputation ||
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		switch {

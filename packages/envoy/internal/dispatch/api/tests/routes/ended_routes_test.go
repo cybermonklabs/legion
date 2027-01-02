@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -43,6 +44,14 @@ func probeRow(path string, ended routing.Ended) func(*core.Server) core.RouteRow
 				core.WriteJSON(w, http.StatusOK, probe{Answer: "the old handler"})
 			},
 		}
+	}
+}
+
+func servedAt(versions routing.Versions, build func(*core.Server) core.RouteRow) func(*core.Server) core.RouteRow {
+	return func(s *core.Server) core.RouteRow {
+		row := build(s)
+		row.Versions = versions
+		return row
 	}
 }
 
@@ -76,7 +85,7 @@ func TestOnlyARequestThatATestWroteReachesAnEndedRoute(t *testing.T) {
 	register, _ := apptest.WithRows(
 		probeRow("/_test/probes-served", 0), probeRow("/_test/probes-ended-v1", routing.EndedV1),
 		probeRow("/_test/probes-ended-v2", routing.EndedV2), probeRow("/_test/probes-ended-both", routing.EndedBoth),
-		withInternalAddress(probeRow("/_test/probes-internal", routing.EndedV2)),
+		withInternalAddress(probeRow("/_test/probes-internal", routing.EndedV2)), servedAt(routing.OnlyV1, probeRow("/_test/probes-only-v1", 0)),
 	)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: register, TestHooks: true})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
@@ -128,8 +137,46 @@ func TestOnlyARequestThatATestWroteReachesAnEndedRoute(t *testing.T) {
 			}
 		}
 	}
+	onlyV1 := rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, "/api/v1/_test/probes-only-v1", nil), apitest.BrokerTestPerson))
+	if link := onlyV1.Header().Get("Link"); onlyV1.Code != http.StatusOK || link != apitest.SuccessorLinkOf("/api/v2") {
+		t.Errorf("a row that only /api/v1 serves answered %d with the link %q, want 200 and the index of /api/v2, since nothing serves its address there", onlyV1.Code, link)
+	}
 	if status, _ := overTheNetwork(http.MethodHead, "/api/v1/_test/probes-ended-v1", ""); status != http.StatusGone {
 		t.Errorf("a program's HEAD of an ended address answered %d, want 410", status)
+	}
+}
+
+// TestTheServerRefusesAnEndThatEndsNothing ends a route at each version in turn. An end at a version
+// that does not serve the route would leave it served in production and named by every list.
+func TestTheServerRefusesAnEndThatEndsNothing(t *testing.T) {
+	t.Parallel()
+	row := func(versions routing.Versions, ended routing.Ended) core.RouteRegistriesForTest {
+		return testserver.RegistriesWithRows(servedAt(versions, withInternalAddress(probeRow("/probes", ended))))
+	}
+	frozen := func(ended routing.Ended) core.RouteRegistriesForTest {
+		registries := testserver.RegistriesWithRows()
+		(*core.RouteRegistryDeclsForTest(registries.V1Legacy))[0].Ended = ended
+		return registries
+	}
+	for name, one := range map[string]struct {
+		registries core.RouteRegistriesForTest
+		want       string
+	}{
+		"a row of both versions at both":       {row(0, routing.EndedBoth), ""},
+		"a row of /api/v1 alone at /api/v1":    {row(routing.OnlyV1, routing.EndedV1), ""},
+		"a row of /api/v1 alone at /api/v2":    {row(routing.OnlyV1, routing.EndedV2), "GET /api/v1/probes states EndedV2"},
+		"a row of /api/v1 alone at both":       {row(routing.OnlyV1, routing.EndedBoth), "GET /api/v1/probes states EndedV2"},
+		"a row of /api/v2 alone at /api/v1":    {row(routing.OnlyV2, routing.EndedV1), "GET /api/v2/probes states EndedV1"},
+		"a row of /api/internal alone":         {row(routing.OnlyInternal, routing.EndedV2), "GET /api/internal/probes states EndedV2"},
+		"a frozen route of /api/v1 at /api/v1": {frozen(routing.EndedV1), ""},
+		"a frozen route of /api/v1 at /api/v2": {frozen(routing.EndedV2), " states EndedV2, and it is not served there"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if refusal := apptest.StartRefusal(t, app.ModulesForTest(one.registries), core.Deps{}); (refusal == "") != (one.want == "") || !strings.Contains(refusal, one.want) {
+				t.Errorf("the server's start refused %q, want %q", refusal, one.want)
+			}
+		})
 	}
 }
 
@@ -189,13 +236,14 @@ func ending(names ...string) core.RouteRegistriesForTest {
 	for _, build := range core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest) {
 		rows = append(rows, func(s *core.Server) core.RouteRow {
 			row := build(s)
-			switch v1, v2 := ends(row.Method+" /api/v1"+row.Pattern), ends(row.Method+" /api/v2"+row.Pattern); {
-			case v1 && v2:
-				row.Ended = routing.EndedBoth
-			case v1:
-				row.Ended = routing.EndedV1
-			case v2:
-				row.Ended = routing.EndedV2
+			for _, route := range requestkit.MountRowForTest(row) {
+				switch {
+				case !ends(route.Method + " " + route.Pattern):
+				case strings.HasPrefix(route.Pattern, "/api/v1"):
+					row.Ended |= routing.EndedV1
+				case strings.HasPrefix(route.Pattern, "/api/v2"):
+					row.Ended |= routing.EndedV2
+				}
 			}
 			return row
 		})
@@ -236,12 +284,7 @@ func TestTheDocumentsNameEachServedRouteAndNoEndedOne(t *testing.T) {
 // with every route of the package ended, where it names none of them.
 func TestTheAPINamesNoEndedRoute(t *testing.T) {
 	t.Parallel()
-	ended := map[string]bool{}
-	for _, route := range app.Build(app.ModulesForTest(ending()), core.Deps{}).Routes {
-		if route.Route.Route.HasEnded() {
-			ended[route.Key()] = true
-		}
-	}
+	ended := endedNames(app.Build(app.ModulesForTest(ending()), core.Deps{}).Routes)
 	left := func(name string) bool { return !ended[name] }
 	today := routesNamed(t, core.PackageRegistriesForTest())
 	for list, names := range routesNamed(t, ending()) {
@@ -254,7 +297,7 @@ func TestTheAPINamesNoEndedRoute(t *testing.T) {
 	}
 }
 
-var namedRoute = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE) (/api/v[12]/[^\s,;]*[^\s,;.])`)
+var namedRoute = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE) (/api/v[12]/[^\s,;)]*[^\s,;.)])`)
 
 func routesNamed(t *testing.T, registries core.RouteRegistriesForTest) map[string][]string {
 	t.Helper()

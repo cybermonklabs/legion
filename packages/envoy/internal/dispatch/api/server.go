@@ -782,6 +782,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 			requestkit.DefaultRefusals(registries.V1Legacy.Module, registries.V1Legacy.Defaults)))
 	refuse("api.Register: the route table holds a route whose cases the server cannot tell apart or serve: ", s.caseFaults(routes))
 	refuse("api.Register: the route table holds an internal address that breaks its row: ", requestkit.InternalAddressFaults(routes))
+	refuse("api.Register: the route table ends a route at a version that does not serve it, which ends nothing: ", requestkit.EndedFaults(routes))
 	routes = core.RoutesAndEntries(routes)
 	// A route that states no sight class is one nobody has read for what it answers a caller
 	// that does not see its rows, so the table is refused rather than mounted with such a
