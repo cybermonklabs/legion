@@ -8,7 +8,7 @@
 - **Older releases:** until a later release deletes the old pair, triggers copy each write into the other pair. So an older build beside the new one, or after a return to it, finds each run.
 - **Two builds at one attempt:** they take turns at its row, as on `main` today. A process that stops holds up only the attempts that it was writing.
 - **Budget:** one write to GitHub counts once in each build. Both builds together stop at 60 writes in a minute and 480 in an hour, as one build does.
-- **GitHub App:** each run is stored with the id of its App. A run that an older build stored gets it with the first change that this build makes to it, also where GitHub refuses that change, or once GitHub shows the run. Until then it counts as a run of the App that the server signs as.
+- **GitHub App:** each run is stored with the id of its App. A run that an older build stored has no id at first. It counts as a run of the App that the server signs as, and the next post at its head stores the id. A change of its conclusion stores the id also where GitHub refuses the change.
 - **The merge bot** reports its check as not sent where it could not reserve the write, and not as one whose end is unknown.
 
 **Proven by:** @@PROVEN@@

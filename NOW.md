@@ -44,3 +44,23 @@ Read this first. `README.md` has the commits and the tools. #20252 is no longer 
 - The join's run is on the cluster: `20270102T114547Z-8d8e0a65c379-0eb7` (log `join.log`).
 - k1 (`20270102T...-d2200eff0603`) failed as it has to: each of the 18 pairs of `TestTwoBuildsWriteOneAttemptInTurn` ends as a deadlock, the guard refuses the writes in 156 window tests, and `TestTheMigrationsFunctionListIsTheMigrations` sees another list. Read such a log with `tools/fails2.py`.
 - Launches after the join: implementer-9, implementer-8 (one more), then k4 (`ae9dd88a`).
+
+## 12:00Z
+
+- **The commit for the train is now `2e093c677b26157cf5e9abb575bd6918f48c862a`** (branch `scratch/INFRA-10507-join-10576`): `94b6cb47` on `2ebd1003`, #22458's join with the group. Sent to the architect and reviewer-4. They need both vets green there by 13:00Z. Run: `tools/run-j7.sh`, log `j7run.log`.
+- All my files are the same bytes in `8d8e0a65` and `2e093c67`. tester-4's long list runs on `8d8e0a65`.
+- The description: `tools/fill.py notes/body.m8.md <out> <head> "<final run>"`. `@@K4@@` waits for k4's run.
+- After the group is on `main`: merge `main` into `94b6cb47` with the same solution (`tools/join_g5b.sh <folder> <repository> 94b6cb47 <main>`), compare the tree with `2e093c67`, push once to `legion/INFRA-10507.check-journal`.
+
+## 12:06Z: this replaces the part of 12:00Z
+
+- **The head for #20257 is `9682c7c6a54d564496f319d2cbeb0c7b3a840ebf`** (`scratch/INFRA-10507-turn`): `94b6cb47` with one corrected test. **The commit for the train is `bc26c47231c8c09ec8405fdb654600f7467c9cb3`** (`scratch/INFRA-10507-join-10576b`). Sent to the architect, reviewer-4 and tester-4. `2e093c67` is out.
+- The run on `8d8e0a65` (`20270102T114547Z-8d8e0a65c379-0eb7`): 75 of 78, both vets green. Failed: that test (fixed), `store_test_shard_10` (one test 64 s, cap 60 s) and `store_generated_sql_test` (gave up before its deadline). The last two have to pass on `bc26c472`. If one fails there again, run only that one once more and say so.
+- Control k4 is now `0372f37f51376f3e3f8c4cd4c7be191247aa55c3` (`scratch/INFRA-10507-turn-k4b`), mode `window`, after tester-4's launch. Not launched.
+- Run on `bc26c472`: `tools/run-j8.sh`, log `j8run.log`. The architect waits for its vets by 13:00Z.
+
+## 12:14Z
+
+- **The architect needs both vets green on `bc26c472` by 12:48Z**, because the group now closes at 12:55Z. Else the group after, which closes at about 14:00Z. Run `20270102T120940Z-bc26c47231c8-8c7a`, Job `legion-rt-dgtwf` on `theorem-us-central1`, log `j8run.log`.
+- tester-4's list runs on `bc26c472` itself. Its four launches come before my k4b; it writes a line after the last.
+- The deletion builds on `9682c7c6` (`0f777b97`, not compiled, not pushed): `tools/w7b.sh <folder> <repository> <head>` with an empty or missing `w7.merge`. It renumbers the two migrations to `20270102120000` and `…120001`, after the group's newest. Look at main's newest before the last run.
