@@ -1329,8 +1329,6 @@ func TestBuildAdmissionBindsTheWorker(t *testing.T) {
 	}
 }
 
-// activeBuildParts counts the part Jobs of every run on the rig's manager that are created and
-// not ended.
 func activeBuildParts(r *buildRig) int {
 	r.t.Helper()
 	n := 0
@@ -1347,8 +1345,6 @@ func activeBuildParts(r *buildRig) int {
 	return n
 }
 
-// withBuildCap gives the rig's tester remote execution with a cap of running part Jobs, as a new
-// process's settings.
 func withBuildCap(r *buildRig, parts, running int) {
 	r.t.Helper()
 	settings := r.tester.Settings

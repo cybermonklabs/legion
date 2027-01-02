@@ -287,10 +287,6 @@ func TestBuildRunFromFile(t *testing.T) {
 		recordAppend(r, job, "push", "build", "jobs")
 		recordAppend(r, audit, "group", "audit")
 	}
-	// remoteExecution gives the planted pair the build service's command line (common.sh's
-	// mb_remote_execution): --config=remote turns local uploads off, and the executor writes the
-	// action cache of each action that it runs. ran says whether the first run executed the planted
-	// test on the executor.
 	remoteExecution := func(r map[string]any, executor string, ran bool) {
 		for _, run := range []string{"first", "second"} {
 			stackSet(r, "false", "cache", run, "options", "remote_upload_local_results")

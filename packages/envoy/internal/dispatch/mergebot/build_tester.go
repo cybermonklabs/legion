@@ -30,8 +30,6 @@ type BuildTester struct {
 
 	mu      sync.Mutex
 	watched buildWatched
-	// sending makes two runs that one process reads at once send their parts one after the other;
-	// the journal's send lease (BuildJournal.TryBuildSend) does so across processes.
 	sending sync.Mutex
 }
 
@@ -242,9 +240,6 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	readResult := func(j *buildJobState, need []string) (buildJobResult, string, error) {
 		result, why, err := t.readJobResult(ctx, s, j, need, &budget)
 		by := resultsBy
-		// Under MaxRunningParts a run with parts left to send can wait long after its last Job
-		// ended, so a refused read of its plan loses the run only end_grace after the first refused
-		// read of the plan since the last good one, as well.
 		if j.role == BuildRolePlan && t.Settings.MaxRunningParts > 0 && ctx.Err() == nil {
 			if err == nil {
 				t.planReadAnswered(key)
@@ -371,8 +366,6 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	return read, nil
 }
 
-// buildPlanRead is the plan Job's read result. lost says why the result is not the Job's, and
-// rejected says why the plan is refused.
 type buildPlanRead struct {
 	evidence  buildJobResult
 	plan      buildPlan
@@ -381,8 +374,6 @@ type buildPlanRead struct {
 	rejected  string
 }
 
-// readPlan reads the ended plan Job's result with read, with its plan and target inventory, and
-// checks the plan.
 func (t *BuildTester) readPlan(s Staging, plan *buildJobState, read func(*buildJobState, []string) (buildJobResult, string, error)) (buildPlanRead, error) {
 	var out buildPlanRead
 	var err error
@@ -413,18 +404,8 @@ func (t *BuildTester) sendBusy(key string, moved bool) BuildRead {
 	return BuildRead{Moved: moved}
 }
 
-// errBuildSendBusy is a send that found another process sending parts under MaxRunningParts.
 var errBuildSendBusy = errors.New("another process sends part Jobs")
 
-// sendParts creates the Jobs of the plan's parts that the run's journal holds no Job of, in the
-// plan's order. It renders every part it has not sent before it sends any, and a part that cannot
-// be rendered sends nothing and gives the reason the plan is refused. Where MaxRunningParts is set,
-// it sends only while fewer than that many of the tester's part Jobs run on the manager, across
-// every run and staging (BUILD's load cap, INFRA-7964), and held says that parts are left unsent.
-// It then counts and creates under the journal's send lease, after it reads the run's journal
-// again: a run that has its result or is lost sends nothing, and moved says that the journal moved
-// on, so the run is read again. Where another process holds the lease it sends nothing and gives
-// errBuildSendBusy.
 func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush, planJob string, pr buildPlanRead, parts []*buildJobState, now time.Time) (moved, held bool, rejected string, err error) {
 	created := make(map[int]bool, len(parts))
 	for _, j := range parts {
@@ -466,9 +447,6 @@ func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush
 	return moved, held, "", err
 }
 
-// sendWithinCap creates the prepared part Jobs that the run's journal, read again, holds no Job
-// of, while fewer than MaxRunningParts of the tester's part Jobs run. It creates none for a run
-// that has its result or is lost.
 func (t *BuildTester) sendWithinCap(ctx context.Context, s Staging, push StagingPush, prepared []preparedBuildJob, now time.Time) (moved, held bool, err error) {
 	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
 	if err != nil {
@@ -501,10 +479,6 @@ func (t *BuildTester) sendWithinCap(ctx context.Context, s Staging, push Staging
 	return moved || len(unsent) > 0, held, nil
 }
 
-// runningParts counts the tester's part Jobs that run on the manager, of every run and staging:
-// each Job in the namespace that carries the run-token label, has not completed or failed, and is
-// not being deleted, less the plan Jobs of the runs that have no result. A Job of the label that
-// the journal does not place, such as one of a staging that ended, counts as a part until it ends.
 func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
 	intents, err := t.Journal.UnfinishedBuildIntents(ctx)
 	if err != nil {
@@ -529,12 +503,6 @@ func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
 	return running, nil
 }
 
-// sendHeldParts sends the plan's next parts while the run waits for its Jobs, where
-// MaxRunningParts held them back. It counts from the journal and the manager's Jobs alone, so a
-// new process holds the same parts back. It reads the plan's result, which ended before any part
-// was sent, again; where that result or plan is not accepted, it sends nothing, and the read after
-// the run's Jobs end judges the plan. held says that parts are left unsent because other runs'
-// part Jobs fill MaxRunningParts.
 func (t *BuildTester) sendHeldParts(ctx context.Context, s Staging, push StagingPush, plan *buildJobState, parts []*buildJobState, seen map[string]BuildJob, now time.Time) (sent, held bool, err error) {
 	limit := t.Settings.MaxRunningParts
 	if limit == 0 || len(parts) == 0 || len(parts) > t.Settings.Parts || !t.ended(seen, plan) {

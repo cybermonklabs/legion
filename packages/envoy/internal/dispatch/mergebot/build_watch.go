@@ -26,12 +26,8 @@ type buildWatched struct {
 	retired     map[string]bool
 	restoreGone map[string]map[string]bool
 	reads       map[string]buildReadMark
-	// ends counts the versions of the manager's Jobs that the watch saw end: completed, failed,
-	// being deleted or deleted. Each frees a slot of MaxRunningParts.
-	ends int
-	// refused is, per run under MaxRunningParts, the time of the first refused read of its plan
-	// since the last good one. A new process starts with none.
-	refused map[string]time.Time
+	ends        int
+	refused     map[string]time.Time
 }
 
 type buildSeen struct {
@@ -43,11 +39,8 @@ type buildSeen struct {
 type buildReadMark struct {
 	listed int
 	again  time.Time
-	// ends is the watch's count of Job ends at the read, and held says that the read held parts
-	// back because the tester's part Jobs filled MaxRunningParts: a Job end after it makes the run
-	// due again, whichever run the Job is of.
-	ends int
-	held bool
+	ends   int
+	held   bool
 }
 
 type buildObserved struct {
@@ -501,8 +494,6 @@ func (t *BuildTester) readAgain(key string) {
 	delete(t.watchedLocked().reads, key)
 }
 
-// hold marks the run's read as one that held parts back for MaxRunningParts, so the next end of
-// any of the manager's Jobs makes the run due.
 func (t *BuildTester) hold(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -513,8 +504,6 @@ func (t *BuildTester) hold(key string) {
 	}
 }
 
-// planReadRefused records a refused read of the run's plan at now, and returns the time of the first
-// refused read of it since the last good one.
 func (t *BuildTester) planReadRefused(key string, now time.Time) time.Time {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -527,8 +516,6 @@ func (t *BuildTester) planReadRefused(key string, now time.Time) time.Time {
 	return first
 }
 
-// planReadAnswered forgets the refused reads of the run's plan after a read of it that the bucket
-// answered.
 func (t *BuildTester) planReadAnswered(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
