@@ -170,7 +170,7 @@ func searchRerankDocumentText(text string) string {
 }
 
 func searchPresentPageAndTail(seen int, rerank bool) string {
-	pageStart, pageEnd := "", "limit $3 offset $6"
+	pageStart, pageEnd := "", "limit $3 offset $6 + 1"
 	texts := searchPresentTexts
 	snippetColumns, lookup, payload, payloadInner, passagePage := "", "", "", "", ""
 	if rerank {
