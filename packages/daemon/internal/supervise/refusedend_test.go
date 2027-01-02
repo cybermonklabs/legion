@@ -14,8 +14,6 @@ func judgedRefusal() *pgconn.PgError {
 
 func (h *harness) refuseWrites(err error) {
 	h.store.fail("PutClaim", err)
-	h.store.fail("PutClaimAndDelivery", err)
-	h.store.fail("RetireDelivery", err)
 }
 
 func (h *harness) takeWrites() { h.refuseWrites(nil) }
@@ -103,7 +101,6 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 		name string
 		ev   Event
 	}{
-		{"an outbox delivery"},
 		{"the workflow's close", RequestTreeClose{Claim: testToken}},
 		{"the boot's stop of a controller an earlier boot launched, which nothing asks again", RequestStop{Claim: testToken, By: AskedByDaemon}},
 		{"the daemon's suspension", RequestEnd{Claim: testToken, Reason: "the tree lingers"}},
@@ -128,7 +125,7 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 }
 
 func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testing.T) {
-	t.Run("a stop of a claim holding an update round's ask", func(t *testing.T) {
+	t.Run("a stop of a claim in an update round", func(t *testing.T) {
 		h := updateHarness(t)
 		h.reach(StateIdle)
 		h.openUpdate(testRound, testReasons)
@@ -147,8 +144,7 @@ func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testi
 
 		h.wantRow(StateQueued, "the operator's stop asked again after its end was refused")
 		if stored := h.store.load(testToken); stored.UpdateRound != testRound {
-			t.Fatalf("the store holds round %q and delivery for the stopped claim, want the round %q and its ask kept for the round's end",
-				stored.UpdateRound, testRound)
+			t.Fatalf("the store holds round %q for the stopped claim, want the round %q kept for the round's end", stored.UpdateRound, testRound)
 		}
 	})
 }

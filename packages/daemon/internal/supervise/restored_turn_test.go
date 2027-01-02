@@ -21,16 +21,48 @@ func (c *stateAsks) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return c.Conn.GetState(ctx)
 }
 
-// TestARestoredWorkingClaimIsNotAskedWhetherItsTurnRuns: the shim numbers its turn ends and says
-// so in its hello, so the turn's end comes on its stream and the daemon never asks.
-func TestARestoredWorkingClaimIsNotAskedWhetherItsTurnRuns(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
+// workingRestored restarts the daemon over a claim whose agent is in a turn, with no shim connected: the
+// daemon start builds the claim from its working row, and its shim has not said hello to the new daemon yet.
+func workingRestored(h *harness) {
+	h.t.Helper()
+	h.conns.Remove(h.token)
+	h.restart()
 	h.wantState(StateWorking)
+}
 
+// restoredTurn is a claim built from a working row at a daemon start whose turn it has not seen end, with
+// a connection that counts the asks of its agent whether its turn runs.
+func restoredTurn(t *testing.T) (*harness, *stateAsks) {
+	t.Helper()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	workingRestored(h)
 	counted := &stateAsks{Conn: h.conn}
 	h.conns.Register(h.token, counted)
+	return h, counted
+}
+
+func TestARestoredTurnEndsAtItsHelloWhenItsAgentIsInNoTurn(t *testing.T) {
+	t.Parallel()
+	h, counted := restoredTurn(t)
+	h.conn.SetStreaming(false)
+
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+
+	h.wantState(StateIdle)
+	if asks := counted.asks.Load(); asks != 1 {
+		t.Fatalf("the agent was asked %d times whether its turn runs, want once, at the hello", asks)
+	}
+	if lines := h.logs.lines("the turn of the working row is over"); len(lines) != 1 {
+		t.Errorf("turn-over lines = %v, want one", lines)
+	}
+}
+
+func TestAnUnansweredAskOfARestoredTurnIsAskedAgainAtEachObservation(t *testing.T) {
+	t.Parallel()
+	h, counted := restoredTurn(t)
 	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
+
 	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 	for range 3 {
 		h.advance(testProbe)
@@ -38,20 +70,80 @@ func TestARestoredWorkingClaimIsNotAskedWhetherItsTurnRuns(t *testing.T) {
 	}
 
 	h.wantState(StateWorking)
-	if asks := counted.asks.Load(); asks != 0 {
-		t.Fatalf("the restored claim's agent was asked %d times whether its turn runs, want never", asks)
+	if asks := counted.asks.Load(); asks != 4 {
+		t.Fatalf("the agent was asked %d times whether its turn runs, want 4: at the hello and at each of 3 observations", asks)
+	}
+	if lines := h.logs.lines("did not say whether the turn of the working row is over"); len(lines) != 4 {
+		t.Errorf("unanswered lines = %v, want one for each ask", lines)
 	}
 
 	h.conn.FailGetState(nil)
+	h.conn.SetStreaming(false)
+	h.advance(testProbe)
+	h.observe(runtime.Alive)
+
+	h.wantState(StateIdle)
+	if asks := counted.asks.Load(); asks != 5 {
+		t.Fatalf("the agent was asked %d times whether its turn runs, want 5: the answer came at the fifth", asks)
+	}
+}
+
+func TestARestoredTurnWhoseAgentIsStreamingStaysWorkingAndIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+	h, counted := restoredTurn(t)
+	h.conn.SetStreaming(true)
+
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	for range 3 {
+		h.advance(testProbe)
+		h.observe(runtime.Alive)
+	}
+
+	h.wantState(StateWorking)
+	if asks := counted.asks.Load(); asks != 1 {
+		t.Fatalf("the agent was asked %d times whether its turn runs, want once: its answer that the turn runs settles it", asks)
+	}
+
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 }
 
-// refusedUnnumbered is restoredUnnumbered on a store that can refuse the machine's writes.
-func refusedUnnumbered(t *testing.T) (*harness, *refusingStore, *stateAsks) {
+func TestAnUnansweredAskOfARestoredTurnEndsWithItsProcess(t *testing.T) {
+	t.Parallel()
+	h, counted := restoredTurn(t)
+	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	if asks := counted.asks.Load(); asks != 1 {
+		t.Fatalf("fixture: the agent was asked %d times at the hello, want once", asks)
+	}
+
+	h.observe(runtime.Gone)
+	h.wantState(StateLaunching)
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	h.register()
+	h.ready()
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	h.conn.FailGetState(nil)
+	h.conn.SetStreaming(false)
+	asked := counted.asks.Load()
+	for range 2 {
+		h.advance(testProbe)
+		h.observe(runtime.Alive)
+	}
+
+	h.wantState(StateWorking)
+	if asks := counted.asks.Load(); asks != asked {
+		t.Fatalf("the relaunched process's agent was asked %d times whether its turn runs, want never", asks-asked)
+	}
+}
+
+// refusedRestoredTurn is restoredTurn on a store that can refuse the machine's writes.
+func refusedRestoredTurn(t *testing.T) (*harness, *refusingStore, *stateAsks) {
 	t.Helper()
 	h, s := refusingHarness(t, queuedClaim())
-	h.wantState(StateWorking)
+	h.reach(StateWorking)
+	workingRestored(h)
 	counted := &stateAsks{Conn: h.conn}
 	h.conns.Register(h.token, counted)
 	return h, s, counted
@@ -78,16 +170,19 @@ func readAgain(h *harness, s *refusingStore) {
 	s.refuseWhere(nil)
 	h.store.fail("ReadClaim", nil)
 	h.advance(testProbe)
+	if lines := h.records.of(RereadLine); len(lines) != 1 {
+		h.t.Fatalf("fixture: the read after the refused write was logged %d times, want once: the machine was not built again from the store", len(lines))
+	}
 	h.wantState(StateWorking)
 	h.conn.FailGetState(nil)
 	h.conn.SetStreaming(false)
 }
 
-// A hello that comes while the machine owes a read of its row decides nothing, but what it says
-// of the shim stays: after the read, the turn of the working row is asked about.
-func TestAHelloWhileAReadIsOwedStillSaysTheShimNumbersNoTurnEnd(t *testing.T) {
+// A hello that comes while the machine owes a read of its row decides nothing, but that it came
+// stays: after the read, the turn of the working row is asked about.
+func TestAHelloWhileAReadIsOwedStillLetsTheRestoredTurnBeAsked(t *testing.T) {
 	t.Parallel()
-	h, s, counted := refusedUnnumbered(t)
+	h, s, counted := refusedRestoredTurn(t)
 	oweARead(h, s)
 	_ = h.handle(StreamHello{Claim: h.token, Generation: h.generation()})
 	readAgain(h, s)
@@ -104,11 +199,11 @@ func TestAHelloWhileAReadIsOwedStillSaysTheShimNumbersNoTurnEnd(t *testing.T) {
 	h.wantState(StateIdle)
 }
 
-// A rebuild after a refused write reads the working row again and keeps what the connected
-// shim's hello said, so the turn is asked about again.
+// A rebuild after a refused write reads the working row again and keeps that the connected shim
+// said hello, so the turn is asked about again.
 func TestARebuildAfterARefusedWriteKeepsTheAskOfARestoredTurn(t *testing.T) {
 	t.Parallel()
-	h, s, counted := refusedUnnumbered(t)
+	h, s, counted := refusedRestoredTurn(t)
 	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
 	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 	if asks := counted.asks.Load(); asks != 1 {
@@ -131,12 +226,13 @@ func TestARebuildAfterARefusedWriteKeepsTheAskOfARestoredTurn(t *testing.T) {
 func TestATurnThatStartsWithNoOpenTurnEndsTheAskOfARestoredTurn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
+	h.reach(StateWorking)
 	row := h.store.load(h.token)
 	row.LastTurnEnd = row.LastTurnStart.Add(time.Second)
 	if _, err := h.store.PutClaim(h.ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	h.wantState(StateWorking)
+	workingRestored(h)
 	counted := &stateAsks{Conn: h.conn}
 	h.conns.Register(h.token, counted)
 	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
@@ -159,11 +255,11 @@ func TestATurnThatStartsWithNoOpenTurnEndsTheAskOfARestoredTurn(t *testing.T) {
 	}
 }
 
-// A rebuild after a refused write whose row records another process forgets what the hello of the
-// machine's process said: the shim of the row's process has not said hello to this machine.
+// A rebuild after a refused write whose row records another process forgets the hello of the
+// machine's process: the shim of the row's process has not said hello to this machine.
 func TestARebuildForgetsWhatAHelloSaidWhereTheRowRecordsAnotherProcess(t *testing.T) {
 	t.Parallel()
-	h, s, counted := refusedUnnumbered(t)
+	h, s, counted := refusedRestoredTurn(t)
 	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
 	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 	if asks := counted.asks.Load(); asks != 1 {
@@ -193,7 +289,7 @@ func TestARebuildForgetsWhatAHelloSaidWhereTheRowRecordsAnotherProcess(t *testin
 // A hello of another generation that comes while a read is owed says nothing of the claim's shim.
 func TestAHelloOfAnotherGenerationWhileAReadIsOwedSaysNothingOfTheShim(t *testing.T) {
 	t.Parallel()
-	h, s, counted := refusedUnnumbered(t)
+	h, s, counted := refusedRestoredTurn(t)
 	oweARead(h, s)
 	_ = h.handle(StreamHello{Claim: h.token, Generation: h.generation() + 1})
 	readAgain(h, s)
@@ -205,23 +301,6 @@ func TestAHelloOfAnotherGenerationWhileAReadIsOwedSaysNothingOfTheShim(t *testin
 		t.Fatalf("the agent was asked %d times after a hello of another generation, want never", asks)
 	}
 	h.wantState(StateWorking)
-}
-
-func TestAHelloBeforeReadySaysWhetherTheShimNumbersItsTurnEnds(t *testing.T) {
-	t.Parallel()
-	for _, state := range []ClaimState{StateShimConnected, StateRegistered} {
-		t.Run(string(state), func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t)
-			h.reach(state)
-			for _, turnEnds := range []bool{false, true} {
-				h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-				h.wantState(state)
-				h.m.mu.Lock()
-				h.m.mu.Unlock()
-			}
-		})
-	}
 }
 
 func TestAfterARestartATurnStillRunningStaysWorking(t *testing.T) {

@@ -2,13 +2,11 @@ package supervise
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -103,88 +101,6 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestCodexReplacementAgentKeepsItsNewHomeAcrossSupervisorRestart(t *testing.T) {
-	t.Parallel()
-	const priorThread = "01991617-91b2-7000-8000-000000000007"
-	h := newBareHarness(t)
-	h.deps.Specs = codexFreshLaunchSpecs{}
-	c := queuedClaim()
-	c.Generation, c.SessionAgent = 7, stepAgentA
-	c.Session = priorThread
-	c.SessionFile = "/claim/7/sessions/rollout-" + priorThread + ".jsonl"
-	c.SessionRun.Backend = runtime.BackendCodex
-	c.SessionRun.CodexFreshGeneration, c.SessionRun.CodexHomeGeneration = 7, 7
-	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-
-	h.must(RequestSpawn{Claim: c.Token, Start: StartWork{Agent: keyAgentB}})
-	first := h.wantCalls("Spawn", 1)[0].Spec
-	h.wantCalls("Resume", 0)
-	h.restart()
-	held := h.claim()
-	if held.SessionAgent != keyAgentB || held.Session != "" || held.Abandoned.Session != priorThread {
-		t.Fatalf("the rebuilt supervisor holds agent %q in thread %q and abandoned %+v", held.SessionAgent, held.Session, held.Abandoned)
-	}
-	h.observe(runtime.Gone)
-	retry := h.wantCalls("Spawn", 2)[1].Spec
-	h.wantCalls("Resume", 0)
-
-	for i, spec := range []runtime.SpawnSpec{first, retry} {
-		if want := uint64(8 + i); spec.Generation != want {
-			t.Fatalf("launch generation = %d, want %d", spec.Generation, want)
-		}
-		home, err := runtime.CodexHome("/claim", spec)
-		if err != nil || home != "/claim/8" {
-			t.Fatalf("launch generation %d selected home %q (%v), want /claim/8", spec.Generation, home, err)
-		}
-		for _, want := range []string{
-			"LEGION_CODEX_FRESH_GENERATION=8",
-			"LEGION_CODEX_RESUME_MARKER=",
-			"LEGION_CODEX_THREAD_FILE=/claim/8/thread-" + strconv.FormatUint(spec.Generation, 10) + ".json",
-		} {
-		}
-	}
-}
-
-func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		leave   func(h *harness)
-		another bool
-	}{
-		{name: "another agent's session", another: true, leave: func(h *harness) {
-			h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
-			h.must(RequestSpawn{Claim: testToken, Start: StartWork{Agent: keyAgentB}})
-		}},
-		{name: "control: the operator's fresh session", leave: func(h *harness) {
-			h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-			h.must(RequestRetry{Claim: testToken, FreshSession: true})
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := queuedClaim()
-			c.SessionAgent = stepAgentA
-			h := newHarnessOf(t, c)
-			h.reach(StateIdle)
-			tc.leave(h)
-			if got := h.claim(); got.Abandoned.Session != session || got.Abandoned.Agent != stepAgentA || got.Abandoned.OfAnotherAgent(got.SessionAgent) != tc.another {
-				t.Fatalf("the claim of agent %q records the abandoned session %+v, want %q left behind as %s's, another agent's = %v",
-					got.SessionAgent, got.Abandoned, session, stepAgentA, tc.another)
-			}
-			h.registerFresh()
-
-			if tc.another {
-				for _, want := range []string{"You are a new agent on this step", strconv.Quote(session), "legion/LEGION-209", "dispatch handoff-read --issue LEGION-209 --phase", handoffWordsClause()} {
-				}
-			} else {
-			}
-		})
 	}
 }
 

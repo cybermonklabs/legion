@@ -21,28 +21,6 @@ func restoredRootTask() Claim {
 	return c
 }
 
-func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
-	t.Parallel()
-	restored := restoredRootTask()
-	h := newBareHarness(t)
-	h.token = rootToken
-	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
-		t.Fatal(err)
-	}
-	h.conns.Register(rootToken, h.conn)
-	h.conn.SetStreaming(true)
-	h.start(restored)
-
-	h.must(RequestReady{Claim: rootToken, Generation: restored.Generation, Session: session})
-
-	h.must(StreamTurnStart{Claim: rootToken})
-	h.conn.SetStreaming(false)
-	h.must(StreamTurnEnd{Claim: rootToken})
-
-	hears = true
-	h.must(RequestReady{Claim: rootToken, Generation: restored.Generation, Session: session})
-}
-
 func TestAForeignTurnDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	t.Parallel()
 	restored := restoredRootTask()
