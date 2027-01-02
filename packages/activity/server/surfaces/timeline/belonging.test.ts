@@ -494,9 +494,12 @@ async function published() {
     expect(response.status).toBe(200);
     return response.json();
   };
-  // Each row of the Timeline with its roles, and each role with its sessions.
-  async function read(scope: string, window: string) {
+  // Each row of the Timeline with its roles, and each role with its sessions, as deep as `depth`
+  // asks: the lists take one read for each row and one for each role, so a row that checks only
+  // the Timeline's numbers does not read them.
+  async function read(scope: string, window: string, depth: "timeline" | "roles" | "sessions") {
     const timeline = timelineSchema.parse(await get(apiRoutes.timeline, `${scope}&${window}`));
+    if (depth === "timeline") return { timeline, rows: [] };
     const experiments = scope.startsWith("experiment=");
     const rows = await Promise.all(
       [
@@ -511,12 +514,15 @@ async function published() {
           roles: await Promise.all(
             roles.rows.map(async (role) => ({
               role,
-              sessions: sessionsSchema.parse(
-                await get(
-                  apiRoutes.timelineSessions,
-                  `${detail}&role=${encodeURIComponent(role.role)}`
-                )
-              ).sessions.rows,
+              sessions:
+                depth === "roles"
+                  ? []
+                  : sessionsSchema.parse(
+                      await get(
+                        apiRoutes.timelineSessions,
+                        `${detail}&role=${encodeURIComponent(role.role)}`
+                      )
+                    ).sessions.rows,
             }))
           ),
         };
@@ -535,7 +541,7 @@ test.each([day, shifted])(
   async ({ query, window }) => {
     const { model, read } = await published();
     try {
-      const { timeline, rows } = await read("project=DEMO", query);
+      const { timeline, rows } = await read("project=DEMO", query, "sessions");
       expect(timeline.issues.rows.map(({ key }) => key).sort()).toEqual([
         "DEMO-1",
         "DEMO-2",
@@ -572,7 +578,7 @@ test.each([day, shifted])(
         ],
         ["scope=all", ["DEMO-1", "DEMO-2", "DEMO-3", "OTHER-1"], row(() => true)],
       ] as const) {
-        const { timeline } = await read(scope, query);
+        const { timeline } = await read(scope, query, "timeline");
         const { totals, density } = timeline;
         const issueRows = keys.map((key) => {
           const found = timeline.issues.rows.find((r) => r.key === key);
@@ -606,7 +612,7 @@ test.each([day, shifted])(
 test("each session row shows the session's recorded span in the generation", async () => {
   const { model, read } = await published();
   try {
-    const { rows } = await read("project=DEMO", day.query);
+    const { rows } = await read("project=DEMO", day.query, "sessions");
     const shown = rows.flatMap(({ roles }) =>
       roles.flatMap(({ sessions: listed }) =>
         listed.map(({ sessionId, startedAt, endedAt }) => [sessionId, startedAt, endedAt])
@@ -629,7 +635,7 @@ test("each session row shows the session's recorded span in the generation", asy
 test("a session whose stored span ended before its activity counts that activity everywhere", async () => {
   const { model, read } = await published();
   try {
-    const { timeline, rows } = await read("root=DEMO-1&related=DEMO-3", day.query);
+    const { timeline, rows } = await read("root=DEMO-1&related=DEMO-3", day.query, "sessions");
     const demo1 = timeline.issues.rows.find(({ key }) => key === "DEMO-1");
     expect(demo1?.sessions).toBe(4);
     expect(demo1?.timeByState?.model).toBeGreaterThanOrEqual(10 * H);
@@ -660,7 +666,8 @@ test.each([day, shifted])(
     try {
       const { timeline, rows } = await read(
         "experiment=trial-legacy&experiment=trial-modern",
-        query
+        query,
+        "roles"
       );
       const experimentRows = timeline.experiments?.rows ?? [];
       expect(experimentRows.map(({ id }) => id)).toEqual(["trial-legacy", "trial-modern"]);
@@ -686,10 +693,12 @@ test("the read without prepared rows gives the prepared numbers", async () => {
       "scope=all",
       "experiment=trial-legacy&experiment=trial-modern",
     ]) {
-      const prepared = (await read(scope, day.query)).timeline;
+      // The live read reads every role and session list, so each of them still answers without
+      // the prepared rows; the rows above read the prepared ones with their numbers.
+      const prepared = (await read(scope, day.query, "timeline")).timeline;
       model.db.run("UPDATE timeline_work_generation SET generation_id = 'another'");
       model.db.run("UPDATE timeline_density_windows SET generation_id = 'another'");
-      const live = (await read(scope, day.query)).timeline;
+      const live = (await read(scope, day.query, "sessions")).timeline;
       const generation = model.current()?.id ?? "";
       model.db.run("UPDATE timeline_work_generation SET generation_id = ?", [generation]);
       model.db.run("UPDATE timeline_density_windows SET generation_id = ?", [generation]);
