@@ -298,6 +298,41 @@ async function firstLetterRestyle(page: Page, key: string, rows: number): Promis
   const browser = page.context().browser();
   if (browser === null) throw new Error("the page has no browser to trace");
   const buttons = await page.locator("button").count();
+  const facts = await page.evaluate(() => {
+    const selectors: string[] = [];
+    const walk = (list: CSSRuleList): void => {
+      for (const rule of list) {
+        if (rule instanceof CSSStyleRule) {
+          if (rule.selectorText.includes(":has(")) selectors.push(rule.selectorText.slice(0, 80));
+          if (rule.cssRules.length > 0) walk(rule.cssRules);
+        } else if ("cssRules" in rule) walk((rule as CSSGroupingRule).cssRules);
+      }
+    };
+    for (const sheet of document.styleSheets) walk(sheet.cssRules);
+    const chain: string[] = [];
+    for (
+      let at: Element | null = document.querySelector("[data-conversation-tree]");
+      at !== null;
+      at = at.parentElement
+    ) {
+      const marks = [...at.attributes]
+        .filter((mark) => mark.name !== "class" && mark.name !== "style")
+        .map((mark) => mark.name)
+        .join(",");
+      chain.push(`${at.tagName.toLowerCase()}[${marks}]`);
+    }
+    return {
+      chain,
+      editCue: document.querySelectorAll(".dispatch-edit-cue").length,
+      elements: document.querySelectorAll("*").length,
+      has: selectors.length,
+      hasRule0: selectors.some((text) => text.includes("dispatch-edit-cue:has")),
+      hasRule24: selectors.some((text) => text.includes("label:has(input")),
+      inputs: [...document.querySelectorAll("input")].map((input) => input.type),
+      labels: document.querySelectorAll("label").length,
+      sheets: [...document.styleSheets].map((sheet) => sheet.href?.split("/").pop() ?? "inline"),
+    };
+  });
   await browser.startTracing(page, { categories: ["devtools.timeline"] });
   await page.keyboard.type(TYPED.charAt(0));
   await expect(field).toHaveValue(TYPED.charAt(0));
@@ -316,6 +351,7 @@ async function firstLetterRestyle(page: Page, key: string, rows: number): Promis
       : styles.filter((event) => event.pid === down.pid && event.tid === down.tid && event.ts >= down.ts);
   return JSON.stringify({
     buttons,
+    facts,
     downs: downs.length,
     events: trace.traceEvents.length,
     mine: mine.map((event) => [(event as { ph?: string }).ph, event.args?.elementCount ?? null]),
