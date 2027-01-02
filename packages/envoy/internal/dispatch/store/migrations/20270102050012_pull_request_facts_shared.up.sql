@@ -53,7 +53,7 @@ begin
     where (lower(h.verified_head_repository) <> lower(h.repo)) is distinct from coalesce(f.cross_repository, lower(h.verified_head_repository) <> lower(h.repo))
         or (lower(h.verified_head_repository) <> lower(h.repo)) is distinct from coalesce(f.verified_cross_repository, lower(h.verified_head_repository) <> lower(h.repo))
         or (lower(h.verified_head_repository) <> lower(h.repo)) is distinct from coalesce(not c.head_in_repo, lower(h.verified_head_repository) <> lower(h.repo))
-        or h.closed_seen_head_sha is distinct from f.closed_head
+        or f.number is not null and h.closed_seen_head_sha is distinct from f.closed_head
         or c.number is not null and (h.named_issue_key, h.named_issue_head_sha, h.named_issue_event_at) is distinct from (c.body_issue_key, c.head_sha, c.updated_at);
     if apart is not null then
         raise exception 'the record and the merge window disagree on the repository of the branch, on a pull request seen closed or on the issue that a text names: %', apart;

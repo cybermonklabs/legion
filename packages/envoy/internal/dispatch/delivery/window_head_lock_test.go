@@ -62,6 +62,22 @@ func TestTheWindowWaitsForTheFirstWriteOfAHeadAlone(t *testing.T) {
 					if err := testwait.Receive(t, "the window to write beside the holder of the named lock", wrote); err != nil {
 						t.Fatal(err)
 					}
+					row, err := pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = row.Rollback(ctx) }()
+					if _, err := row.Exec(ctx, `select from pull_request_heads where repo = $1 and number = $2 for no key update`, repo, number); err != nil {
+						t.Fatal(err)
+					}
+					go func() { wrote <- tc.write(ctx, pool) }()
+					storetest.WaitForLockWaiters(t, row, 1)
+					if err := row.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if err := testwait.Receive(t, "the window to write after the holder of the head row", wrote); err != nil {
+						t.Fatal(err)
+					}
 				} else {
 					storetest.WaitForLockWaiters(t, tx, 1)
 					if _, err := tx.Exec(ctx, storeWindowHead, repo, number); err != nil {

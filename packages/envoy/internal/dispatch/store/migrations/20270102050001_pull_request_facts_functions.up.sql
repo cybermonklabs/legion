@@ -83,7 +83,8 @@ $$;
 -- it takes the named lock of the head, which each writer takes before it makes the row, and looks for the row again. It
 -- leaves the named lock out where the row exists, because a write of check results keeps that lock while it sends them.
 -- The read of GitHub's merge queue inserts the facts of several pull requests, without their repository or sight, and
--- another write locks several of them in another order. So that read takes neither.
+-- another write locks several of them in another order. So that read takes neither. A write of the head row does not see such
+-- an insert until it commits, so the insert gets the sight alone, and the next write of the facts brings the repository.
 create function public.pull_request_window_facts_from_head() returns trigger
     language plpgsql security definer
     set search_path to pg_catalog, public, pg_temp
@@ -106,7 +107,9 @@ begin
         return new;
     end if;
     if tg_op = 'INSERT' then
-        new.cross_repository := coalesce(new.cross_repository, from_fork);
+        if not new.queued then
+            new.cross_repository := coalesce(new.cross_repository, from_fork);
+        end if;
         new.closed_head := coalesce(new.closed_head, closed_seen);
         return new;
     end if;

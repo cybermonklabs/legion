@@ -11,7 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const pullFactsMoveVersion = 20270102050000
+const (
+	pullFactsMoveVersion   = 20270102050000
+	pullFactsSharedVersion = 20270102050012
+)
 
 const (
 	factsRepo      = "Acme/Widgets"
@@ -480,20 +483,44 @@ func TestBothBuildsShareTheFactsOfAPullRequest(t *testing.T) {
 	}
 }
 
+func TestTheMoveTakesARowThatLeftItsFactsBehind(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openMigratedTestStore(t, migrationBefore(t, pullFactsSharedVersion))
+	execFixture(t, ctx, db, "store the row", seedFactsPull, factsRepo, 1, factsPresent, "closed", factsDay(2))
+	execFixture(t, ctx, db, "store the window's sight", `insert into pull_request_window_facts (repo, number, head_sha, closed_head) values (lower($1), 1, $2, $2)`, factsRepo, factsPresent)
+	execFixture(t, ctx, db, "copy the sight", `select copy_pull_request_facts(null)`)
+	execFixture(t, ctx, db, "rename the row", `update pull_request_heads set repo = 'Acme/Gadgets' where number = 1`)
+	migrateThrough(t, db, math.MaxInt)
+	var got string
+	if err := db.Pool.QueryRow(ctx, factsOfTheRow, "Acme/Gadgets", 1).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if want := `NULL - - - -; seen closed at bbbb; names NULL - -`; got != want {
+		t.Errorf("the renamed row holds\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestAnInsertOfTheFactsHoldsTheLockOfTheirHead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := openTestStore(t)
+	const queueInsert = `insert into pull_request_window_facts (repo, number, head_sha, queued) values ($1, $2, $3, true)`
 	for number, insert := range map[int]struct {
 		name, sql    string
 		stored, free bool
+		rows         int
+		fork, closed string
 	}{
-		1: {"the older build's insert", olderWindowInsert, false, false},
-		2: {"the read of the merge queue", `insert into pull_request_window_facts (repo, number, head_sha, queued) values ($1, $2, $3, true)`, false, true},
-		3: {"the older build's insert for a stored head", olderWindowInsert, true, true},
+		1: {name: "the older build's insert", sql: olderWindowInsert, fork: "-", closed: "-"},
+		2: {name: "the read of the merge queue", sql: queueInsert, free: true, fork: "-", closed: "-"},
+		3: {name: "the older build's insert for a stored head", sql: olderWindowInsert, stored: true, free: true, fork: "true", closed: factsPresent},
+		4: {name: "the read of the merge queue for a stored head", sql: queueInsert, stored: true, free: true, rows: 1, fork: "-", closed: factsPresent},
 	} {
 		if insert.stored {
-			execFixture(t, ctx, db, "store the row", seedFactsPull, factsRepo, number, factsPresent, "open", factsDay(2))
+			execFixture(t, ctx, db, "store the row", seedFactsPull, factsRepo, number, factsPresent, "closed", factsDay(2))
+			execFixture(t, ctx, db, "name the fork and the sight", `update pull_request_heads set verified_head_repository = 'fork/w', verified_repository_head_sha = head_sha,
+				verified_repository_event_at = event_at, closed_seen_head_sha = head_sha where number = $1`, number)
 		}
 		tx, err := db.Pool.Begin(ctx)
 		if err != nil {
@@ -508,6 +535,20 @@ func TestAnInsertOfTheFactsHoldsTheLockOfTheirHead(t *testing.T) {
 		}
 		if free != insert.free {
 			t.Errorf("%s leaves the lock of the head free: %t, want %t", insert.name, free, insert.free)
+		}
+		var rows int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from (select from pull_request_heads where number = $1 for no key update skip locked) free`, number).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows != insert.rows {
+			t.Errorf("%s leaves %d rows of the head free, want %d", insert.name, rows, insert.rows)
+		}
+		var fork, closed string
+		if err := tx.QueryRow(ctx, `select coalesce(cross_repository::text, '-'), coalesce(closed_head, '-') from pull_request_window_facts where number = $1`, number).Scan(&fork, &closed); err != nil {
+			t.Fatal(err)
+		}
+		if fork != insert.fork || closed != insert.closed {
+			t.Errorf("%s stores the fork %s and the sight %s, want %s and %s", insert.name, fork, closed, insert.fork, insert.closed)
 		}
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
