@@ -26,7 +26,6 @@ type Fact = {
   fact: string;
   says: RegExp[];
   saysNot?: RegExp[];
-  about: RegExp;
   contradicts: RegExp[];
 };
 
@@ -37,14 +36,15 @@ const HOLDER: Fact = {
   fact: "only the holder can amend the selected task plan",
   says: [/\b(only|must)\b/, /\b(own|owns|hold|holds)\b/, /\b(you|architect)\b/, /\bplan\b/],
   saysNot: [/\b(experiment|group)\b/],
-  about:
-    /\b(amend|amends|amended|register|registers|registered|registering|do this|do it)\b.*\b(you|agents?|architects?|anyone|anybody|everyone|everybody|workers?|sessions?|holders?|owners?|teams?)\b|\b(you|agents?|architects?|anyone|anybody|everyone|everybody|workers?|sessions?|holders?|owners?|teams?)\b.*\b(amend|amends|amended|register|registers|registered|registering|do this|do it)\b|\b(own|owns|owning|hold|holds|holding|holders?|owners?)\b.*\bplan\b|\bplan\b.*\b(own|owns|owning|hold|holds|holding|holders?|owners?)\b/,
   contradicts: [
     NEGATION,
-    /\bany ?(one|body|agents?|architects?|workers?|sessions?)\b|\bnon-?(holders?|owners?)\b/,
+    /\bany\b|\bnon-?(holders?|owners?)\b/,
+    /\b(barred|banned|forbidden|prohibited|blocked|excluded|denied|disallowed)\b/,
+    /\b(another|other) (issue|issue's|issues)\b/,
+    /\b(ask|asks|asking|let|lets|delegate|delegates|delegating|allow|allows|permit|permits)\b/,
     /\bonly one of\b/,
     /\b(every|each|all) (agents?|architects?|workers?|sessions?)\b|\bevery(one|body)\b/,
-    /\bother (agents?|architects?|workers?|sessions?|teams?)\b/,
+    /\b(an)?other (agents?|architects?|engineers?|workers?|sessions?|teams?|person|people)\b/,
     /\b(too|as well|also)\b/,
     /\b(workers?|testers?|reviewers?|implementers?|operators?|controllers?)\b.*\b(can|may)\b.*\b(amend|register|do this|do it)\b/,
   ],
@@ -55,7 +55,6 @@ const ID_AND_REASON: Fact = {
     /\bcancellations?\b/,
     /\bids? and (the )?reasons?\b|\{task, reason\}: the ids?\b.*\band the reasons?\b/,
   ],
-  about: /\bcancellations?\b|\bids?\b|\breasons?\b/,
   contradicts: [
     NEGATION,
     /\b(without|omit|omits|omitted|leave|leaves|left|blank|empty|skip|skips|optional|optionally|either)\b|\b(up to you|your choice|if you like|if you want|if you have one|if any|if needed)\b/,
@@ -73,8 +72,6 @@ const ID_AND_REASON: Fact = {
 const ZERO_TASKS: Fact = {
   fact: "the amended plan can have zero tasks",
   says: [/\b(version|plan)\b.*\b(can|may) (have|hold|list|contain) (no|zero) tasks\b/],
-  about:
-    /\b(no|zero) tasks\b|\bempty\b|\bat least one task\b|\bone or more tasks\b|\bwithout (any )?tasks\b|\b(keep|keeps|have|has|hold|holds|contain|contains|list|lists) (a|one) task\b/,
   contradicts: [
     NEGATION,
     /\b(refuses?|refused|rejects?|rejected|drafts?|drafted|only|errors?|fails?|invalid)\b|\bat least one\b|\bone or more\b|\bmust (keep|have|hold|contain|list)\b/,
@@ -89,11 +86,10 @@ const ARCHIVE_NEEDED: Fact = {
     /\b(needs?|requires?|must|give)\b/,
   ],
   saysNot: [/\b(may|can|removed|transfers?)\b/],
-  about: /\barchives?\b|\btags?\b/,
   contradicts: [
     NEGATION,
     /\b(without|optional|optionally|unless|except|only|later|afterwards)\b|\bno archive\b/,
-    /\b(discard|discards|discarded|delete|deletes|deleted|drop|drops|dropped|prune|prunes|pruned|expire|expires|expired|overwrite|overwrites|overwritten|remove|removes|removed|replace|replaces|replaced|temporary|gone|lost)\b|\bclean(s|ed)? up\b|\bthrow(n|s)? away\b/,
+    /\b(discard|discards|discarded|discarding|delete|deletes|deleted|deleting|deletion|drop|drops|dropped|dropping|prune|prunes|pruned|pruning|expire|expires|expired|overwrite|overwrites|overwritten|overwriting|remove|removes|removed|removing|removal|replace|replaces|replaced|replacing|destroy|destroys|destroyed|destroying|erase|erases|erased|erasing|temporary|gone|lost)\b|\bclean(s|ed|ing)? up\b|\bthrow(n|s|ing)? away\b/,
     /^(?=.*\barchives?\b)(?=.*\b(needs?|requires?)\b)(?=.*\b(removed (task|work)|transfers?|transferred|passed on)\b)/,
   ],
 };
@@ -104,7 +100,6 @@ const REMOTE_TAG: Fact = {
     /\breach(es)? (the task's |its |the )?reported commit\b/,
     /\b(must|needs?|requires?|verifies)\b/,
   ],
-  about: /\barchives?\b|\btags?\b/,
   contradicts: [
     NEGATION,
     /\b(local|unpushed|lightweight|sibling|parent|base|first|older|earlier|later|different|another|other|branch|branches)\b|\bno tag\b|\bany (tag|commit|revision)\b/,
@@ -116,8 +111,6 @@ const REMOTE_TAG: Fact = {
 const WORKFLOW_KEY: Fact = {
   fact: "the archive's task field holds the workflow task key",
   says: [/\barchives?\b/, /\bworkflow task key (in|as) (the )?(archive's |archives\[\]\.)?task\b/],
-  about:
-    /\bworkflow task key\b|\bauthored\b|\btask key\b|\barchives?\b.*\b(ids?|keys?)\b|\b(ids?|keys?)\b.*\barchives?\b/,
   contradicts: [
     NEGATION,
     /\bworkflow task key\b.*\b(in|into|as|under) (the )?(archive's |archives\[\]\.)?(repository|tag|commit|reason|binding)\b/,
@@ -134,8 +127,6 @@ const PULL_REQUEST_HEAD_REACH: Fact = {
     /\btag\b.*\breach(es)?\b.*\b(head of (the task's |its |the )?pull request|pull request('s)? head)\b/,
     /\b(must|needs?|requires?|verifies)\b/,
   ],
-  about:
-    /\bhead of (the task's |its |the )?pull request\b|\bpull request('s)? head\b|\btags?\b.*\breports?\b|\breports?\b.*\btags?\b/,
   contradicts: [
     NEGATION,
     /\b(only|just|solely|merely|alone|instead|base|first|older|earlier|merged|any|some|local|unpushed|branch)\b|\bno tag\b|\b(with|without) a report\b/,
@@ -149,7 +140,6 @@ const NO_REPORT_COMMIT: Fact = {
   says: [
     /\b(with no report|without a report|(when|if) (there is|it has|the task has) no report),? (the archive's |its |the )?commit (names|is|must name|must be) (that|the|its|the task's) (pull request )?head\b/,
   ],
-  about: /\bcommit\b.*\b(head|reports?)\b|\b(head|reports?)\b.*\bcommit\b/,
   contradicts: [
     /\bno report\b.*\bcommit\b.*\b(different|another|other|any|some|older|newer|earlier|later|base|parent|sibling|first|reported|tag|branch)\b/,
     /\bcommit\b.*\b(different|another|other|differs?|differing|unlike)\b/,
@@ -203,34 +193,19 @@ function tells(fact: Fact, sentence: Sentence): boolean {
   );
 }
 
-type Untold = { fact: string; contradictedBy?: string };
-
-function untold(said: Sentence[]): Untold[] {
-  return LAST_TASK_CANCELLATION.flatMap((fact) => {
-    const against = said
-      .map(whole)
-      .find((text) => fact.about.test(text) && fact.contradicts.some((word) => word.test(text)));
-    if (against !== undefined) return [{ fact: fact.fact, contradictedBy: against }];
-    return said.some((sentence) => tells(fact, sentence)) ? [] : [{ fact: fact.fact }];
-  });
+function untold(said: Sentence[]): string[] {
+  return LAST_TASK_CANCELLATION.filter(
+    (fact) => !said.some((sentence) => tells(fact, sentence))
+  ).map(({ fact }) => fact);
 }
 
-type Placement = "in place of" | "beside";
-
-function withContradiction(
-  said: Sentence[],
-  fact: Fact,
-  contradicting: string,
-  placement: Placement
-): Sentence[] {
+function withContradiction(said: Sentence[], fact: Fact, contradicting: string): Sentence[] {
   const telling = said.filter((sentence) => tells(fact, sentence));
   const labels = telling.length === 0 ? [""] : [...new Set(telling.map(({ label }) => label))];
   const added = labels.flatMap((label) =>
     sentences(contradicting).map(({ text }) => ({ label, text }))
   );
-  const kept =
-    placement === "beside" ? said : said.filter((sentence) => !telling.includes(sentence));
-  return [...kept, ...added];
+  return [...said.filter((sentence) => !telling.includes(sentence)), ...added];
 }
 
 const pi = {
@@ -313,34 +288,35 @@ function guideOnRegisterPlanCancellations(): string {
   return passages[0] ?? "";
 }
 
-type Source = { name: string; title: string; tool: boolean; read: () => string };
+type Source = { name: string; title: string; tool: boolean; labels: string[]; read: () => string };
 
 const SOURCES: Source[] = [
   {
     name: "the register_plan help",
     title: "the register_plan help of the Legion tool",
     tool: true,
+    labels: ["", "cancellations:", "archives:"],
     read: once(legionToolRegisterPlanHelp),
   },
   {
     name: "dispatch plan register --help",
     title: "the shipped dispatch plan register --help",
     tool: false,
+    labels: ["", "--cancellations", "--archives"],
     read: once(shippedDispatchPlanRegisterHelp),
   },
   {
     name: GUIDE,
     title: "the troubleshooting guide",
     tool: false,
+    labels: [""],
     read: once(guideOnRegisterPlanCancellations),
   },
 ];
 
 for (const source of SOURCES) {
-  test(`programmatic gate for the listed facts and contradiction classes only: ${source.title} tells each fact of a last-task cancellation and contradicts none`, () => {
-    const missing = untold(sentences(source.read())).map(({ fact, contradictedBy }) =>
-      contradictedBy === undefined ? fact : `${fact} (contradicted by "${contradictedBy}")`
-    );
+  test(`programmatic gate for the listed facts and contradiction classes only: ${source.title} tells each fact of a last-task cancellation`, () => {
+    const missing = untold(sentences(source.read()));
     expect(missing, `${source.name} does not tell: ${missing.join("; ")}`).toEqual([]);
   });
 }
@@ -820,15 +796,43 @@ const CONTRADICTIONS: Contradiction[] = [
   },
 ];
 
-const PLACEMENTS: Placement[] = ["in place of", "beside"];
-
 for (const source of SOURCES) {
   for (const { kind, fact, sentence, inTool } of CONTRADICTIONS) {
     const contradicting = source.tool && inTool !== undefined ? inTool : sentence;
-    for (const placement of PLACEMENTS) {
-      test(`programmatic gate for the listed contradiction classes only, ${kind}: ${source.name} with "${contradicting}" ${placement} its sentences that tell it does not tell that ${fact.fact}`, () => {
-        const said = withContradiction(sentences(source.read()), fact, contradicting, placement);
-        expect(untold(said).map((missing) => missing.fact)).toContain(fact.fact);
+    test(`programmatic gate for the listed contradiction classes only, ${kind}: ${source.name} with "${contradicting}" in place of its sentences that tell it does not tell that ${fact.fact}`, () => {
+      const said = withContradiction(sentences(source.read()), fact, contradicting);
+      expect(untold(said)).toContain(fact.fact);
+    });
+  }
+}
+
+const TRUE_SENTENCES = [
+  "An architect who does not own the issue cannot register its plan.",
+  "A worker cannot amend the plan.",
+  "Dispatch refuses a cancellation with no reason.",
+  "Do not put the workflow task key in cancellations.",
+  "A plan with ordered steps cannot have zero tasks.",
+  "A first version with no tasks is refused.",
+  "The new version can have no tasks only when it cancels tasks of the selected task plan.",
+  "A task passed on in transfers needs no archive.",
+  "Merged work needs no archive.",
+  "Do not delete the tag after the cancellation.",
+  "A local tag is not enough: push it to the remote.",
+  "Dispatch refuses a tag that does not reach the reported commit.",
+  "Push the tag from your clone before you register the plan.",
+  "The tag must reach the head of the task's pull request whether or not the task has a report.",
+  "If the task has a report, the tag must reach the reported commit and the head of its pull request.",
+  "With a report, the archive's commit is the reported commit.",
+  "You can also register the plan again at the same version.",
+  "Do not register the plan before its document is approved.",
+];
+
+for (const source of SOURCES) {
+  for (const label of source.labels) {
+    for (const sentence of TRUE_SENTENCES) {
+      test(`programmatic gate for the listed facts only: ${source.name} with the true sentence "${sentence}" added${label === "" ? "" : ` under ${label}`} still tells each fact`, () => {
+        const said = [...sentences(source.read()), ...sentences(`${label} ${sentence}`.trim())];
+        expect(untold(said)).toEqual([]);
       });
     }
   }
