@@ -89,7 +89,7 @@ func dump(args []string) error {
 		for i, one := range entries {
 			spans[i] = [3]int{one.from, one.to, one.size}
 		}
-		line, err := json.Marshal(map[string]any{"between": c.Between, "edit": c.Edit, "near": c.Near, "request": string(sent), "entries": spans})
+		line, err := json.Marshal(map[string]any{"between": c.Between, "edit": c.Edit, "near": c.Near, "at": c.At, "request": string(sent), "entries": spans})
 		if err != nil {
 			return err
 		}

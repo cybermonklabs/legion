@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import { Step } from "@milkdown/kit/prose/transform";
 import { sound } from "../src/steps/carry";
 import { stepsOp, type StepsAnswer, type StepsRequest } from "../src/engine-steps";
+import { windowOf } from "../src/engine-window";
 import { schema } from "./texts";
 
 const read = async (path: string) => {
@@ -42,7 +43,11 @@ const rebuilt = (answer: StepsAnswer, entries: readonly [number, number, number]
             .flatMap(([from, to]) => blocks.slice(from, to).map((block) => schema.nodeFromJSON(block)))
     )
   );
+const sizes = blocks.map((block) => schema.nodeFromJSON(block).nodeSize);
 whole.forEach((one, i) => {
+  const sent = JSON.parse(part[i].request) as StepsRequest;
+  const chosen = windowOf(sizes, sent.since.map(({ map }) => map), part[i].at).map(({ from, to, size }) => [from, to, size]);
+  count(JSON.stringify(chosen) === JSON.stringify(part[i].entries) ? "Go and the proof choose the same window" : "GO CHOOSES ANOTHER WINDOW");
   const name = `${one.between} ${one.edit} ${one.near ? "near" : "far"}`;
   const full = run({ ...JSON.parse(`${one.request.slice(0, -1)}[]}`), blocks } as StepsRequest, 0);
   const all = applied(full);

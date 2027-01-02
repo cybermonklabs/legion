@@ -187,7 +187,7 @@ async function start(): Promise<void> {
   );
   const stopped = performance.now();
   while (!pages.every((page) => page.rests)) {
-    if (performance.now() - stopped > 120_000) break;
+    if (performance.now() - stopped > 30_000) break;
     await Bun.sleep(20);
   }
   const rested = pages.every((page) => page.rests);

@@ -1,6 +1,6 @@
 import type { Node as PmNode } from "@milkdown/kit/prose/model";
 import type { StepMap } from "@milkdown/kit/prose/transform";
-import { mapOf, type Went } from "./steps/carry";
+import { mapOf, runs, unrun, type Went } from "./steps/carry";
 import type { Commit, Waiting, Wire } from "./steps/side";
 
 export interface Gap {
@@ -130,4 +130,122 @@ export class Shrunk {
       return { ...wire, step: inStep(wire.step, as), map: inMap(wire.map, as) };
     });
   }
+}
+
+export interface Entry {
+  readonly from: number;
+  readonly to: number;
+  readonly size: number;
+}
+
+export function touchedBy(
+  steps: readonly Wire[],
+  mapFor: (step: unknown) => StepMap
+): [number, number][] {
+  const before: StepMap[] = [];
+  const out: [number, number][] = [];
+  for (const { step } of steps) {
+    const own = step as Partial<Record<(typeof PLACES)[number], number>>;
+    const { from, to, pos, target } = own;
+    const back = (at: number, assoc: number) => before.reduceRight((place, map) => map.map(place, assoc), at);
+    if (from !== undefined && to !== undefined) out.push([back(from, -1), back(to, 1)]);
+    for (const one of [pos, target]) if (one !== undefined) out.push([back(one, -1), back(one, 1)]);
+    before.push(mapFor(step).invert());
+  }
+  return out;
+}
+
+function changedBy(map: Went): [number, number][] {
+  if ("m" in map && map.m) {
+    const [from, to, target] = map.m;
+    const size = to - from;
+    return target >= to
+      ? [
+          [from, from],
+          [target - size, target],
+        ]
+      : [
+          [target, target + size],
+          [to, to],
+        ];
+  }
+  const out: [number, number][] = [];
+  if (!("r" in map) || !map.r) return out;
+  let diff = 0;
+  for (let i = 0; i < map.r.length; i += 3) {
+    const [start, old, size] = map.r.slice(i, i + 3) as [number, number, number];
+    out.push([start + diff, start + diff + size]);
+    diff += size - old;
+  }
+  return out;
+}
+
+export function windowOf(
+  sizes: readonly number[],
+  since: readonly Went[],
+  at: readonly (readonly [number, number])[],
+  beside = 1,
+  ownAlone = false
+): Entry[] {
+  let places: [number, number][] = at.map(([from, to]) => [from, to]);
+  for (const went of since) {
+    const map = mapOf(went);
+    places = places.map(([from, to]) => [map.map(from, -1), map.map(to, 1)]);
+    if (!ownAlone) places.push(...changedBy(went));
+  }
+  const starts = [0];
+  for (const size of sizes) starts.push((starts.at(-1) as number) + size);
+  const wanted = sizes.map((_, i) =>
+    places.some(([from, to]) => (starts[i + 1] as number) >= from && (starts[i] as number) <= to)
+  );
+  const near = wanted.map((_, i) => wanted.slice(Math.max(0, i - beside), i + beside + 1).some(Boolean));
+  const out: Entry[] = [];
+  for (let i = 0; i < sizes.length; ) {
+    let end = i;
+    while (end < sizes.length && !near[end]) end++;
+    const size = (starts[end] as number) - (starts[i] as number);
+    if (size > INNER) out.push({ from: i, to: end, size });
+    else for (; i < end; i++) out.push({ from: i, to: i + 1, size: 0 });
+    i = end;
+    if (i < sizes.length) {
+      out.push({ from: i, to: i + 1, size: 0 });
+      i++;
+    }
+  }
+  return out;
+}
+
+export function nearest(waiting: Waiting, most: number): Waiting {
+  const first = (pairs: unknown): unknown => runs(unrun(pairs as number[]).slice(0, most));
+  const spot = (given: unknown): unknown => {
+    if (!given || typeof given !== "object") return given;
+    const one = given as Record<string, unknown>;
+    const out: Record<string, unknown> = { ...one, up: spot(one.up) };
+    if (one.inline === false)
+      for (const key of ["before", "tails", "lasts", "after", "heads"]) out[key] = first(one[key]);
+    return out;
+  };
+  return {
+    ...waiting,
+    edits: waiting.edits.map((edit) => {
+      const op = { ...(edit.op as Record<string, unknown>) };
+      for (const key of ["spot", "place"]) if (key in op) op[key] = spot(op[key]);
+      const { near } = edit;
+      return {
+        ...edit,
+        op,
+        ...(near
+          ? {
+              near: {
+                ...near,
+                then: near.then.map(
+                  ([id, look, types, up, before, after, x, y, left]) =>
+                    [id, look, types, up, before.slice(-most), after.slice(0, most), x, y, left] as (typeof near.then)[number]
+                ),
+              },
+            }
+          : {}),
+      };
+    }),
+  };
 }

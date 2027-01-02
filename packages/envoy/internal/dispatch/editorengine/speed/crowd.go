@@ -203,7 +203,7 @@ func crowd(args []string) error {
 		if len(run.docs) == 0 {
 			first = file
 		}
-		doc := &document{turn: make(chan struct{}, 1), blocks: file.Blocks}
+		doc := &document{turn: make(chan struct{}, 1), blocks: file.Blocks, log: []commit{}}
 		doc.turn <- struct{}{}
 		run.docs = append(run.docs, doc)
 	}

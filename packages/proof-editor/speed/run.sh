@@ -22,6 +22,8 @@ step install
 bun --version
 go version
 
+[ "$*" = proof ] && { step stage proof; mapfile -t cpus < <(seq "$(nproc)"); cd "$root/packages/proof-editor" && bash speed/proof.sh "$out/proof" "${#cpus[@]}"; step done; exit 0; }
+
 step zig
 zig=$work/zig
 mkdir "$zig"
@@ -49,6 +51,8 @@ step build
 go_bin=$work/speed
 build "$go_bin" || exit 1
 cp "$bundle/engine.js" "$work/engine.js"
+mkdir "$out/built"
+cp "$go_bin" "$bundle/engine.js" "$out/built/"
 ls -l "$go_bin" "$work/engine.js"
 
 texts() { for rows in "$@"; do
@@ -84,6 +88,10 @@ for stage in "$@"; do
       echo "window against whole, $rows blocks"
       bun "$speed/check.ts" "$work/d$rows-whole.jsonl" "$work/d$rows-window.jsonl"
     done
+    ;;
+  size) bun "$speed/size.ts" ;;
+  proof)
+    (cd "$root/packages/proof-editor" && bash speed/proof.sh "$out/proof" "${#cpus[@]}")
     ;;
   profile)
     texts 200 2000
