@@ -90,7 +90,8 @@ func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 // scan's settings, the statement bound among them. The read of other projects runs in a worker that
 // logs its failure and leaves the answer's search as it is, so a read whose statement the trace does
 // not hold, sent on the check's own context and answered by Postgres, fails the test and says the
-// result is unknown.
+// result is unknown. A second project gives that read a project to read, and each read runs its
+// meaning queue in its own transaction, whose locks go in one batch before the read.
 func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T) {
 	t.Parallel()
 	trace := &searchBeginTrace{}
@@ -100,6 +101,7 @@ func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T)
 	})
 	testserver.EndSearchStatementsAt(t, served, time.Hour)
 	apitest.CreateSuggestionProject(t, handler, "RBEGIN")
+	apitest.CreateSuggestionProject(t, handler, "RBOTHER")
 	apitest.CreateSearchIssue(t, handler, "RBEGIN", "Harbour crane rota drifts", "The crane rota slips by one shift each month.")
 	waitForReads := (*api.ServerReadWorkersForTest(served)).Wait
 	testwait.Returns(t, "the read workers of the issue's writes", waitForReads)
@@ -200,14 +202,34 @@ func (s *searchBeginTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 
 func (s *searchBeginTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	batch := &searchBeginBatch{}
-	mode := ""
-	if data.Batch.Len() == 1 {
-		mode = conn.PgConn().ParameterStatus("standard_conforming_strings")
-	}
+	mode := conn.PgConn().ParameterStatus("standard_conforming_strings")
 	for _, queued := range data.Batch.QueuedQueries {
 		batch.queued = append(batch.queued, s.record(ctx, conn, queued.SQL, queued.Arguments, true, mode))
+		if mode != "on" || !keepsItsStringMode(queued.SQL) {
+			mode = ""
+		}
 	}
 	return context.WithValue(ctx, searchBeginBatchKey{}, batch)
+}
+
+var stringModeKeepingCalls = []string{"any", "all", "in", "exists"}
+
+func keepsItsStringMode(sql string) bool {
+	if len(pgmigrate.Statements(sql)) != 1 || endsOrSetsATransaction(sql) {
+		return false
+	}
+	tokens := pgmigrate.Tokens(sql)
+	var before pgmigrate.Token
+	for token, first := tokens.Next(), true; token.Kind != pgmigrate.TokenEnd; token, first = tokens.Next(), false {
+		switch {
+		case first && !token.IsWord(sql, "select"),
+			token.Kind == pgmigrate.TokenQuoted,
+			token.Kind == pgmigrate.TokenOpen && before.Kind == pgmigrate.TokenWord && !before.IsWord(sql, stringModeKeepingCalls...):
+			return false
+		}
+		before = token
+	}
+	return true
 }
 
 func (s *searchBeginTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
@@ -493,6 +515,41 @@ func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) 
 	} {
 		if got := endsOrSetsATransaction(row.sql); got != row.ends {
 			t.Errorf("endsOrSetsATransaction(%q) = %t, want %t", row.sql, got, row.ends)
+		}
+	}
+}
+
+// The trace of a batch takes the string mode that a batch entry runs under from the connection
+// before the batch, which Postgres reports again only after the whole batch. It gives that mode to
+// an entry when each entry before it in the batch is one select that calls no function but any,
+// all, in or exists, such as the locks of the meaning queue: every other entry may change the
+// mode, and the entries after it run under a mode the trace did not observe.
+func TestABatchEntryKeepsTheStringModeOnlyAsASelectThatCallsNoFunction(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		sql   string
+		keeps bool
+	}{
+		{searchkit.MeaningVectorLocksSQLForTest, true},
+		{"select 1 from public.embeddings limit 0", true},
+		{"select 1 from public.graph_nodes where kind in ('ask') and exists (select 1) limit 0", true},
+		{"set local standard_conforming_strings = off", false},
+		{"select set_config('standard_conforming_strings', 'off', true)", false},
+		{"select set_config($1, $2, true)", false},
+		{"select pg_catalog.set_config('standard_conforming_strings', 'off', true)", false},
+		{`select "set_config"('standard_conforming_strings', 'off', true)`, false},
+		{"select /* c */ set_config /* c */ ('standard_conforming_strings', 'off', true)", false},
+		{"select public.anything()", false},
+		{"reset standard_conforming_strings", false},
+		{"reset all", false},
+		{"do $$ begin perform set_config('standard_conforming_strings', 'off', true); end $$", false},
+		{"call anything()", false},
+		{"select 1; set local standard_conforming_strings = off", false},
+		{"savepoint s", false},
+		{"set local statement_timeout = 1000", false},
+	} {
+		if got := keepsItsStringMode(row.sql); got != row.keeps {
+			t.Errorf("keepsItsStringMode(%q) = %t, want %t", row.sql, got, row.keeps)
 		}
 	}
 }
