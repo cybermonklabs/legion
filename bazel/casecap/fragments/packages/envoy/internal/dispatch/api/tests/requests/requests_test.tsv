@@ -125,7 +125,6 @@
 ["TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch"]	300
 ["TestContractASharedSecretsRequestIsInItsOperatorsInboxAndAnyoneApprovesIt"]	300
 ["TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner"]	300
-["TestContractAnyoneApprovalCannotReleaseAPersonsWithheldSecret"]	300
 ["TestContractDispatchDecidesNoSecretRequest"]	300
 ["TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed"]	300
 ["TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed"]	300

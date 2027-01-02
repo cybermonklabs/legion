@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func brokerIssuePath(issue string) string { return "/api/v2/issues/" + issue + "?exclude=artifacts" }
@@ -163,4 +165,28 @@ func TestDispatchAnswersTheBrokersProjectReadsAsTheOldRoutesDo(t *testing.T) {
 	}
 	holdBrokerExchanges(t, "packages/envoy/internal/cipher/projectaccess/testdata/dispatch-answers.json",
 		append(exchanges, f.membershipExchange(t, "NOSUCH", apitest.BrokerTestPerson))...)
+}
+
+func TestDispatchAnswersTheBrokersReadsOfAProjectsRepositories(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+	})
+	apitest.CreateTestProject(t, rig.Handler, "PRIV", "EMPTY")
+	apitest.SeedExec(t, rig.Database, "the private project's owner, visibility and default repository",
+		`update projects set owner = 'alice', visibility = 'private', default_repo = 'acme/widgets' where key = 'PRIV'`)
+	apitest.SeedExec(t, rig.Database, "the private project's issues", `
+		insert into issues (key, project_key, number, title, status, repo, created_by, rank) values
+			('PRIV-1', 'PRIV', 1, 'Names a repository', 'todo', 'acme/gadgets', '{"kind":"user","id":"alice"}', 'U1'),
+			('PRIV-2', 'PRIV', 2, 'Names another', 'todo', 'Other/Thing', '{"kind":"user","id":"alice"}', 'U2'),
+			('PRIV-3', 'PRIV', 3, 'Takes the default', 'todo', null, '{"kind":"user","id":"alice"}', 'U3')`)
+	exchange := func(project, token string) brokerExchange {
+		path := "/api/v2/access/projects/" + project + "/repositories"
+		return brokerExchangeOf(t, "project-access", path, apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, token), nil)
+	}
+	reader, unlisted := issuer.MintAs(t, apitest.ProjectRepositoryReader), issuer.MintMethod(t, apitest.ServiceTokenAudience)
+	holdBrokerExchanges(t, "packages/envoy/internal/cipher/projectrepos/testdata/dispatch-answers.json",
+		exchange("PRIV", reader), exchange("EMPTY", reader), exchange("GONE", reader))
+	holdBrokerExchanges(t, "packages/envoy/internal/cipher/projectrepos/testdata/unlisted-service-answer.json", exchange("PRIV", unlisted))
 }
