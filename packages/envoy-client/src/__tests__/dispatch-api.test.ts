@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join, resolve } from "node:path";
 import { SUBJECT_TOKEN_TYPE_GITHUB } from "@legion/cipher-client/wire";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
+import type { MeV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { runDispatchCli } from "../dispatch-cli";
 import { type ResultEntry, readResultsSince } from "../dispatch-session-state";
@@ -31,12 +32,19 @@ const NO_MOVE_ROUTE = {
   error: `no route for PUT ${MOVE_OF_SESSION}`,
   hint: "GET /api/internal/openapi describes every call",
 };
-const WHOAMI = {
+const ME = {
+  kind: "agent",
+  person: null,
   session: SESSION,
-  owner: null,
   service: "system:serviceaccount:legion:legion-worker",
   project: "ACME",
-};
+  project_scope: null,
+  scopes: [],
+  cut: null,
+  member_kind: null,
+  sign_in_required: false,
+  admin: false,
+} satisfies MeV2;
 const PROXY_PAGE = "<html><body><h1>502 Bad Gateway</h1></body></html>";
 const FOREIGN_JSON = { code: "UPSTREAM_DOWN", message: "the upstream is down" };
 const MARKDOWN = "# Plan\n\nShip the client first.";
@@ -82,11 +90,11 @@ function stubDispatch(
       });
       switch (url.pathname) {
         case "/api/v1":
-          return Response.json({ routes: ["GET /api/v1/whoami"] });
-        case "/api/v1/whoami":
-          return Response.json(WHOAMI);
+          return Response.json({ routes: ["GET /api/v1/issues"] });
         case "/api/v2/me":
-          return Response.json(WHOAMI);
+          return Response.json(ME);
+        case "/api/v2/search-results":
+          return Response.json({ items: [], total: 0, limit: 50, offset: 0 });
         case "/api/v2/no-such-issue":
           return Response.json(
             { title: "Not Found", status: 404, code: "ISSUE_NOT_FOUND", error: "issue not found" },
@@ -134,7 +142,7 @@ function stubDispatch(
         case "/api/v1/moved":
           return new Response(null, {
             status: 307,
-            headers: { Location: `${redirectTo}/api/v1/whoami` },
+            headers: { Location: `${redirectTo}/api/v2/me` },
           });
         case DOCUMENT_VERSION:
           return url.searchParams.get("download") === "true"
@@ -327,15 +335,15 @@ const QUERY_WRITTEN: Readonly<Partial<Record<string, string>>> = {
 };
 
 describe("a request", () => {
-  test("--path /api/v1/whoami trades a token, sends one GET with a new DPoP proof, prints the answer and exits 0", async () => {
+  test("--path /api/v2/me trades a token, sends one GET with a new DPoP proof, prints the answer and exits 0", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
     const ran = await dispatch(
-      ["api", "--path", "/api/v1/whoami"],
+      ["api", "--path", "/api/v2/me"],
       sessionEnvironment(broker.url, server.url, tempDir())
     );
     expect(ran.code, ran.stdout).toBe(0);
-    expect(JSON.parse(ran.stdout)).toEqual(WHOAMI);
+    expect(JSON.parse(ran.stdout)).toEqual(ME);
     expect(ran.stderr).toBe("");
     expect(broker.trades).toHaveLength(1);
     const [trade] = broker.trades;
@@ -346,7 +354,7 @@ describe("a request", () => {
     expect(sent?.headers.get("Authorization")).toBe(`DPoP ${trade?.token}`);
     const proof = claimsOf(sent?.headers.get("DPoP") ?? null);
     expect(proof["htm"]).toBe("GET");
-    expect(proof["htu"]).toBe(`${server.url}/api/v1/whoami`);
+    expect(proof["htu"]).toBe(`${server.url}/api/v2/me`);
     expect(proof["ath"]).toBe(
       createHash("sha256")
         .update(trade?.token ?? "")
@@ -481,10 +489,10 @@ describe("a request", () => {
     const unwritable = join(state, "sessions");
     mkdirSync(unwritable, { recursive: true, mode: 0o500 });
     const ran = await dispatch(
-      ["api", "--path", "/api/v1/whoami"],
+      ["api", "--path", "/api/v2/me"],
       sessionEnvironment(broker.url, server.url, state)
     );
-    expect(JSON.parse(ran.stdout)).toEqual(WHOAMI);
+    expect(JSON.parse(ran.stdout)).toEqual(ME);
     expect(ran.stdout.trimEnd().endsWith("}")).toBe(true);
     chmodSync(unwritable, 0o700);
   });
@@ -673,7 +681,7 @@ describe("a request", () => {
 
     const read = await dispatch(["api", "--path", "/api/v2/me"], env);
     expect(read.code, read.stdout).toBe(0);
-    expect(JSON.parse(read.stdout)).toEqual(WHOAMI);
+    expect(JSON.parse(read.stdout)).toEqual(ME);
 
     const refused = await dispatch(["api", "--path", "/api/v2/no-such-issue"], env);
     expect(refused.code).toBe(1);
@@ -709,7 +717,7 @@ describe("a request", () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
     const bearer = fixtureSecret("dsp");
-    const ran = await dispatch(["api", "--path", "/api/v1/whoami"], {
+    const ran = await dispatch(["api", "--path", "/api/v2/me"], {
       ...jobEnvironment(broker.url, server.url, tempDir()),
       DISPATCH_TOKEN: bearer,
     });
@@ -941,29 +949,29 @@ describe("each kind of answer", () => {
       `dispatch: warning: ${join(cwd, ".opencode", "envoy.json")} is not read`
     );
 
-    const whoami = await dispatch(["api", "--path", "/api/v1/whoami"], env, "", cwd);
+    const whoami = await dispatch(["api", "--path", "/api/v2/me"], env, "", cwd);
     expect(whoami.code, whoami.stdout).toBe(0);
     // `api` writes one machine-readable answer, so the warning goes to standard error and
     // standard output holds the answer alone.
-    expect(whoami.stdout).toBe(`${JSON.stringify(WHOAMI, null, 2)}\n`);
+    expect(whoami.stdout).toBe(`${JSON.stringify(ME, null, 2)}\n`);
     expect(whoami.stderr).toBe(picture.stderr);
   });
 });
 
 describe("the calls it refuses", () => {
   test.each([
-    ["an absolute URL", ["--path", "https://other.example/api/v1/whoami"]],
-    ["a URL with no scheme", ["--path", "//other.example/api/v1/whoami"]],
+    ["an absolute URL", ["--path", "https://other.example/api/v2/me"]],
+    ["a URL with no scheme", ["--path", "//other.example/api/v2/me"]],
     ["a path outside /api/v1 and /api/v2", ["--path", "/healthz"]],
     ["a dot segment", ["--path", "/api/v1/../healthz"]],
     ["an encoded dot segment", ["--path", "/api/v1/%2e%2e/healthz"]],
     ["a path that only begins as /api/v1 does", ["--path", "/api/v1x"]],
     ["another version's path", ["--path", "/api/v3/me"]],
     ["a session-move request that only a pod sends", ["--path", "/api/v2/%73ession-moves/consume"]],
-    ["a path in backslashes", ["--path", "\\\\other.example/api/v1/whoami"]],
+    ["a path in backslashes", ["--path", "\\\\other.example/api/v2/me"]],
     ["no path", ["--method", "POST"]],
-    ["an unknown method", ["--method", "FETCH", "--path", "/api/v1/whoami"]],
-    ["GET, which is no value of method", ["--method", "GET", "--path", "/api/v1/whoami"]],
+    ["an unknown method", ["--method", "FETCH", "--path", "/api/v2/me"]],
+    ["GET, which is no value of method", ["--method", "GET", "--path", "/api/v2/me"]],
   ])("each is a usage error and nothing is sent: %s", async (_, argv) => {
     const broker = stubBroker(300);
     const server = stubDispatch();
@@ -984,7 +992,7 @@ describe("the calls it refuses", () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
     const ran = await dispatch(
-      ["api", "GET", "/api/v1/whoami"],
+      ["api", "GET", "/api/v2/me"],
       jobEnvironment(broker.url, server.url, tempDir())
     );
     expect(ran.code).toBe(2);
@@ -1000,7 +1008,7 @@ describe("the calls it refuses", () => {
     const env = jobEnvironment(broker.url, server.url, tempDir());
     for (const operand of [bodyFile(COMMENT), "-"]) {
       const ran = await dispatch(
-        ["api", "--path", "/api/v1/whoami", "--body-file", operand],
+        ["api", "--path", "/api/v2/me", "--body-file", operand],
         env,
         COMMENT
       );
@@ -1027,9 +1035,12 @@ describe("the calls it refuses", () => {
       expect(refused.stdout).toContain("percent-encode it");
       expect(server.sent).toHaveLength(0);
 
-      const taken = await dispatch(["api", "--path", `/api/v1/whoami?q=a${character}b`], env);
+      const taken = await dispatch(
+        ["api", "--path", `/api/v2/search-results?q=a${character}b`],
+        env
+      );
       expect(taken.code, taken.stdout).toBe(0);
-      expect(server.sent.map((sent) => sent.url.pathname)).toEqual(["/api/v1/whoami"]);
+      expect(server.sent.map((sent) => sent.url.pathname)).toEqual(["/api/v2/search-results"]);
       expect(server.sent[0]?.url.search).toBe(`?q=a${QUERY_WRITTEN[character] ?? character}b`);
     }
   );
@@ -1049,7 +1060,7 @@ describe("with no host", () => {
     const server = stubDispatch();
     const config = join(tempDir(), "envoy.json");
     writeFileSync(config, JSON.stringify({ dispatch: { enabled: false } }));
-    const ran = await dispatch(["api", "--path", "/api/v1/whoami"], {
+    const ran = await dispatch(["api", "--path", "/api/v2/me"], {
       ...jobEnvironment(broker.url, server.url, tempDir()),
       ENVOY_CONFIG_FILE: config,
       ...named,
@@ -1061,7 +1072,7 @@ describe("with no host", () => {
 
   // If this test fails because it is brittle, delete it.
   test("with no DISPATCH_URL it names DISPATCH_URL and the credential variables", async () => {
-    const ran = await dispatch(["api", "--path", "/api/v1/whoami"], {
+    const ran = await dispatch(["api", "--path", "/api/v2/me"], {
       HOME: tempDir(),
       DISPATCH_STATE_DIR: tempDir(),
     });
@@ -1172,7 +1183,7 @@ describe("the host and the session", () => {
       ...sessionEnvironment(broker.url, server.url, tempDir()),
       DISPATCH_SESSION_ID: undefined,
     };
-    const api = await dispatch(["api", "--path", "/api/v1/whoami"], env);
+    const api = await dispatch(["api", "--path", "/api/v2/me"], env);
     const whoami = await dispatch(["whoami"], env);
     expect(whoami.code).toBe(2);
     expect(api.code).toBe(2);
@@ -1186,7 +1197,7 @@ describe("the host and the session", () => {
     const server = stubDispatch();
     const stateDir = tempDir();
     const env = { ...jobEnvironment(broker.url, server.url, stateDir), CODEX_THREAD_ID: "../x" };
-    const api = await dispatch(["api", "--path", "/api/v1/whoami"], env);
+    const api = await dispatch(["api", "--path", "/api/v2/me"], env);
     const whoami = await dispatch(["whoami"], env);
     expect(api.code).toBe(2);
     expect(api.stdout).toBe(whoami.stdout);
@@ -1204,11 +1215,11 @@ describe("the session's ledger", () => {
     const env = sessionEnvironment(broker.url, server.url, stateDir);
     const missing = await dispatch(["api", "--path", "/api/v1/no-such-route"], env);
     expect(missing.code).toBe(1);
-    expect((await dispatch(["api", "--path", "/api/v1/whoami"], env)).code).toBe(0);
+    expect((await dispatch(["api", "--path", "/api/v2/me"], env)).code).toBe(0);
     expect(server.sent).toHaveLength(2);
     expect(ledgerOf(stateDir, SESSION)).toEqual([
       { at: expect.any(String), tool: "dispatch_api", error: missing.stdout.trimEnd() },
-      { at: expect.any(String), tool: "dispatch_api", details: { path: "/api/v1/whoami" } },
+      { at: expect.any(String), tool: "dispatch_api", details: { path: "/api/v2/me" } },
     ]);
   });
 
@@ -1222,7 +1233,7 @@ describe("the session's ledger", () => {
     ],
     [
       "an unknown method under Claude Code",
-      ["--method", "FETCH", "--path", "/api/v1/whoami"],
+      ["--method", "FETCH", "--path", "/api/v2/me"],
       {
         DISPATCH_HOST: "claude",
         CLAUDE_CODE_SESSION_ID: "claude-ses",
@@ -1238,7 +1249,7 @@ describe("the session's ledger", () => {
     ],
     [
       "no Dispatch with no host",
-      ["--path", "/api/v1/whoami"],
+      ["--path", "/api/v2/me"],
       { DISPATCH_URL: undefined, DISPATCH_SESSION_ID: "job-run-1" },
       "job-run-1",
     ],

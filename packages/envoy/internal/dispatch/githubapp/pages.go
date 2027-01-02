@@ -15,8 +15,7 @@ import (
 )
 
 // PageRetry wraps one page request. Delivery uses it to keep its own retry clock and
-// retry policy with a fixed token. CancelClient resolves its read token inside each
-// attempt, so the hook's context covers token mints as well as the page request.
+// retry policy with a fixed token.
 type PageRetry func(context.Context, func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error)
 
 type installationReadRetryKey struct{}
@@ -51,7 +50,6 @@ func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[
 type pageWalk struct {
 	perPage, maxPages int
 	capped            error
-	consecutive       bool
 	complete          bool
 	items             *int
 }
@@ -117,10 +115,7 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		}
 		switch {
 		case hasNext:
-			if walk.consecutive {
-				if next < 2 {
-					return fmt.Errorf("the next page link names no page after the first")
-				}
+			if walk.complete {
 				if next != count+1 {
 					return fmt.Errorf("the Link after page %d names page %d", count, next)
 				}

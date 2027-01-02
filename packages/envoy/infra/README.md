@@ -10,6 +10,7 @@
 | `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awsfanout"></a>`aws:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on Fargate, with an alarm. See [how to deploy it](#deploy-fan-out-on-aws). |
 | <a name="awsroleservice"></a>`aws:RoleService` | Envoy's [role service](../cmd/role-service/README.md) on Fargate, with an alarm. |
 | <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
@@ -67,9 +68,9 @@ Register `webhook-listener/<machineId>/*` for a listener that receives GitHub we
 Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` to the account's issuer, which `aws iam get-outbound-web-identity-federation-info` prints.
 An entry admits every task that runs as the role, because the token names the role and not the task.
 To shut a role out, take its entries out of `BROKER_NATS_SERVICES` and restart the broker.
-Its open connections end with their logins, 10 to 15 minutes after each login began.
+Its open connections end with their logins: 10 to 15 minutes after each login began, or sooner where its token ends sooner.
 To shut out the tokens that a role already has, end the role as the broker's guide says, and replace its tasks.
-A role whose name or path holds `=` or `,` cannot stand in `BROKER_NATS_SERVICES`, and the broker refuses to start with one.
+A role whose name or path holds `=` cannot stand in `BROKER_NATS_SERVICES`, and the broker refuses to start with one.
 The listener sends its token to a `nats://` address in the clear, so use such an address only on a network that you trust.
 No test has signed in with a token that AWS made.
 Before a stack depends on this way, start one listener with it on your account and check that it connects.
@@ -84,6 +85,8 @@ When the same update creates the secrets, pass each `SecretVersion` resource's `
 Give the listener the explicit `aws` and `command` providers.
 Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs.
 Pass `internalUrls` as `natsUrls`.
+The output `serverNames` holds the names of the hub's NATS servers; joined by commas they are the auth service's `BROKER_NATS_SERVER_NAMES`.
+Leave the hub's `natsImage` unset to run the server that a release names; an upgrade that moves it restarts the servers one at a time.
 The hub defaults to three servers. Set `natsReplicas: 3` on the listener for a new cluster so its notification stream and copied buckets keep three copies.
 The listener defaults to one copy for existing standalone deployments. Its connection addresses can include aliases and failover addresses, so they do not determine the copy count.
 Pin the listener image by digest.
@@ -96,7 +99,13 @@ The listener's one-off task creates missing copied buckets at the listener's rep
 The update fails before starting the listener if an existing bucket has a different replica count or configuration.
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
+List in `topology.addLanes` the lanes that the job adds to `ENVOY_NOTIFICATIONS`, but only once the hub's [login level](docs/nats-hub.md#the-login-level) denies them to every login but their writers.
+The login level binds only logins that the auth service admits, not the users of `authorization.users`.
+So name each of these lanes in `authorization.staticPublishDeny` too, and let their writers sign in through the auth service.
 For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
+These five stores need 109 GiB on each server, and `maxFileStoreGb` is 9 by default.
+Set it to 109, and add room for the log and for every other store there.
+Below 109 the component refuses `topology.stores` and says how many bytes the stores need.
 The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.
 On a new hub the listener makes the log after this job, and fan-out makes no reader itself.
 So run the job again once the log stands, with `pulumi up --replace '<urn>'`.
@@ -110,7 +119,16 @@ The task role needs the matching AWS role-token policy and the broker's `topolog
 The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
 Use the dedicated bucket operator for the copied listener buckets.
 
-Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
+Give `aws:Dispatch` the NATS address and one identity of its own at the message servers.
+For a broker-backed hub, set `natsAudience` and `ownReplyInbox`.
+Dispatch then signs in as its task role, with a token that its task keeps current.
+Register `dispatch/<component name>/*` with its task role's ARN in the broker's `BROKER_NATS_SERVICES` before you set `natsAudience`.
+The broker compares the whole ARN, and you know it before the role exists: `arn:aws:iam::<account>:role<iamPath><namePrefix><component name>-task-role`.
+Without the input `iamPath`, the path is `/<component name>/`, so the role of a Dispatch called `dispatch` is `arn:aws:iam::<account>:role/dispatch/dispatch-task-role`.
+The output `taskRoleArn` holds it.
+As for a listener with `natsAudience`, outbound web identity federation has to be on in the AWS account, and the broker needs `BROKER_AWS_OIDC_ISSUER` and `BROKER_NATS_AWS_AUDIENCE`.
+Write no user and password into `natsUrl` or `nativeNatsUrls` then: the component refuses them, since Dispatch would sign in with them and never with its role.
+For a seeded Dispatch, set `natsSeedSecretArn` to a separate Secrets Manager seed and omit `natsAudience`.
 Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
 Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
@@ -188,7 +206,7 @@ Keep the store directory under `/data`, retain client port `4222` and monitor po
 The component exposes no monitor port through its service.
 Use the monitor on `127.0.0.1:8222` from inside the NATS task with ECS Exec when `ecsExec` is enabled.
 Check the total rendered authorization size against the [ECS task-definition limit](docs/nats-hub.md#the-hubs-users).
-For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier` to `publish.deny`.
+For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` and `notifications.envoy.mailbox.role.*.hold.barrier` to `publish.deny`.
 Use the [NATS grant guide](docs/nats-hub.md#the-hubs-users) to check broader custom rules for the other required denies.
 
 For a TLS WebSocket endpoint in the VPC, configure `websocket` and an AWS Certificate Manager certificate for its hostname.
@@ -217,8 +235,8 @@ Cloud Monitoring evaluates a five-minute sum and uses its PromQL incident closur
 For a managed receiver on Google Cloud Run or Amazon Fargate, give the component an explicit provider, references to the two signing secrets, and a digest-pinned `envoy-intake-receiver` image from a release that stores events in Pub/Sub or SQS.
 When upgrading, pin `image` on Amazon or `receiverImage` on Google to the matching release's receiver digest.
 Use different identities for the listener and the resend command.
-Use the page destinations for sustained refusals, sustained work-queue backlog and listener crashes.
-Send one-hour failure warnings and failed-queue notices to destinations that do not page.
+Use the page destinations for sustained refusals, sustained work-queue backlog, listener crashes and refused listener writes to the failed queue.
+Send one-hour failure warnings and notices about deliveries already in the failed queue to destinations that do not page.
 
 Cloud Run and Fargate receivers load signing secrets at startup.
 Update the stored secret and roll out receivers with the new value in the same change window as the sender.
@@ -308,7 +326,7 @@ Do these steps in this order:
    - `one` makes all of these, for a deployment with a single set of NATS servers.
 
    Before the log stands, a run makes no readers of it and ends well all the same, so run it again then.
-   The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
+   That run also [turns on `deny_delete` and `deny_purge`](docs/nats-hub.md#the-auth-service) on the log, for which every slice waits.
 2. Add fan-out's namespace to `clientNamespaces` of the hub.
 3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.
    The component's output `serviceAccount` is the `<account>`: `system:serviceaccount:<namespace>:<name>-fanout`.
@@ -328,6 +346,7 @@ Do these steps in this order:
 | `natsAudience` | Required | The audience of the token that both logins present: the one the auth service accepts |
 | `instructionsFrom` | None | The time from which instructions and controls for agents are copied, as RFC 3339. Without it none is |
 | `quietCopies` | 1 | How many copies may be open at once for sessions that had none for a while |
+| `sourceCheck` | `false` | Whether fan-out leaves out a message whose stated source may not stand on its subject. Read `ENVOY_FANOUT_SOURCE_CHECK` in [fan-out's settings](../cmd/fanout/README.md#settings) before you turn it on |
 | `replicas` | 2 | From 1 to 8, since fan-out has eight slices |
 | `cpu`, `memory` | `2`, `8Gi` | What a replica asks for, which is also its limit |
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces whose pods may scrape a replica |
@@ -335,6 +354,34 @@ Do these steps in this order:
 The Deployment becomes available only once a replica is ready, and `pulumi up` waits for that.
 `/readyz` of a replica names what keeps it from being ready.
 The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
+
+## Deploy fan-out on AWS
+
+`aws:Fanout` runs `envoy-fanout` as a Fargate service in the cluster, the subnets and the security group that the consumer names.
+It signs in to the hub as a task role of its own, which ECS alone can take on and no other task uses.
+
+Do these steps in this order:
+
+1. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<role>` and `fanout-answer/-/*=<role>`.
+   The `<role>` is the ARN of `<namePrefix><component name>-task-role` under `iamPath`, so it is known before the role exists.
+   The component's output `taskRoleArn` holds it.
+2. Update the auth service to the release of this plugin or a later one, and then the read service, as on Google.
+3. Make the stores with the hub's `topology` input, which needs a hub of three servers.
+   In `topology.stores`, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records`.
+   They count for 109 GiB of the hub's `maxFileStoreGb`, whose default is 9, so raise that input first and leave room for the log.
+   The listener makes the log, `ENVOY_NOTIFICATIONS`.
+4. Run the topology job once more when the log stands, [as for a new hub](#start-the-message-server-listener-and-dispatch-in-one-update).
+   It then makes fan-out's readers of the log and [turns on `deny_delete` and `deny_purge`](docs/nats-hub.md#the-auth-service), for which fan-out waits.
+5. Deploy the component.
+
+The container `fanout` of a task starts once the container `fanout-nats-token` has written the first token.
+Where it does not start, the log of `fanout-nats-token` says why.
+
+The inputs `image`, `natsUrls`, `natsAudience`, `instructionsFrom`, `quietCopies` and `replicas` are those of `gcp:Fanout`.
+One hub holds the log and the mailboxes, so there is no `nativeNatsUrls`.
+`cpu` and `memory` are in the units of an ECS task, `2048` and `8192` by default.
+An update counts a new replica once it has been ready for 30 seconds, and stops an old one only then.
+Nothing collects the metrics of a replica on AWS: the component has only an alarm for a service with no running task.
 
 ## A lost message stops fan-out
 
@@ -381,6 +428,7 @@ An entry in one of them holds back no server and no note of the other set.
 The auth service has to be of this release or a later one, because it gives the operator the rights.
 An auth service of this release does not serve the account layout `native` yet, so on such servers the command waits for a later one.
 While a writer hold stands, or the auth service cannot read whether one does, the operator may not end a note.
+The command needs the same right to know whether a note stands.
 Do not run the command while a writer hold stands.
 
 Run it between 08:00Z and 01:30Z.
@@ -418,11 +466,13 @@ Four things are different from a hub in Kubernetes:
   The note goes when this server shows the right messages, or shows that they ended by age.
   Where it shows a wrong message, [no server holds the messages](#no-server-holds-the-messages).
 - The command writes no entry, so the parts below on entries do not apply.
-  Where a line says `repair its store` of a server, give that server an empty store, wait until it has the same messages as the others, and run the command again.
-  Without such a line every server keeps its store, also one that showed a wrong message, since one of them can hold the last copy.
+  Where a line says `repair its store` of a server, run the command once more, because fan-out can have written another note since.
+  Give the server an empty store only if this run says `repair its store` of it too, and a server that showed everything right leads at its end.
+  Such a run prints a line `<store>: <server> leads` for each store that has a note.
+  Wait until the repaired server has the same messages as the others, and run the command again.
+  Every other server keeps its store, also one that showed a wrong message, since it can hold the last copy.
 - Each run asks every server again, also one that showed a wrong message before.
-  At the end of a run a server that showed everything right leads.
-  Where none did, or the run ended early, restart no server, and run the command again.
+  Where no server leads at the end of a run, or the run ended early, restart no server, and run the command again.
 
 ### What an answer means
 
@@ -434,7 +484,7 @@ Four things are different from a hub in Kubernetes:
 | `nothing is known of` | The server did not take the lead or did not answer, or `envoy-lacking-servers` names it |
 
 The last lines say what became of each note, and the exit code is 0 only when no note counts any more.
-The command reads the notes at one server, which can be behind the others: if the alert goes on after an exit code of 0, run it once more.
+Fan-out can write a note after the command has read them all: if the alert goes on after an exit code of 0, run it once more.
 
 | The command says of a note | What to do |
 | --- | --- |
@@ -442,13 +492,15 @@ The command reads the notes at one server, which can be behind the others: if th
 | `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
 | `stays: the noted messages are not at <server>` | That server lacks messages. [Repair it](#repair-a-server-that-lacks-messages) only where the command names it, by its entry or by a line that says `repair its store`. Otherwise every server keeps its disk, since this one can hold the last copy of another message |
 | `stays: nothing is known of <server>` | Bring the server back, and run the command again |
-| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
+| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first, but repair no server while [a line forbids it](#repair-a-server-that-lacks-messages). The entry is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
 | `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
 | `stays: no server has the noted messages` | [No server holds the messages](#no-server-holds-the-messages) |
 | `stays: another line says what kept the run from its end` | Put right what that line names, and run the command again |
 | `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
-| `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
-| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers`. Put that right, and run the command again |
+| `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Repair no server, leave the note, and ask the owner of fan-out |
+| `stays: its note has a form that this release does not know` | Repair no server, and run the command of fan-out's own release |
+| `it is unknown whether sign.<slice> holds a note` | Repair no server. Where the line says `Permissions Violation`, the login may not read or write `sign.<slice>`: give it an operator's rights, or wait until the writer hold ends. Otherwise the servers did not answer, or the leader did not confirm what they showed. Run the command again |
+| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers`, or an address of the note's servers that leads to a server that stands alone. Put that right, and run the command again |
 | `every note of these servers stays` | The same, for the notes of one set of servers |
 
 ### Repair a server that lacks messages
@@ -459,24 +511,33 @@ The entry has the streams, the numbers of the messages and the servers that show
 From then on the command gives this server no lead, and keeps the note.
 
 No program takes this entry out: a comparison of the servers counts messages, and can find a server with a wrong message equal to the others.
-So the way out is yours:
+So the way out is yours.
 
-1. Give the server a new disk, and wait until it has the same messages as the others.
-2. Take the entry out, in the namespace of this server:
+The command names no server where none is known to be better than the others.
+That is so where no server shows the right message, and where each one that answers lacks a message that another has.
+It also names none that can hold the last copy of another note's message.
+That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note or not tell which store it is about.
+Repair no server then, not even one that has an entry from an earlier run.
+The command's own entry stays then.
+
+Where the command names a server:
+
+1. Run the command once more, right before the repair.
+   Fan-out can have written another note since, and this server can hold the last copy of that note's message.
+   This run names the server by its entry only, and exits with 1, because the note stays as long as the entry stands.
+   Go on only if the run printed a line `<store>: <server> leads` for each store that has a note.
+   It must also have printed none of `it is unknown whether`, `has a form that this release does not know` and `nothing shows whether its store is a present one`.
+   Otherwise repair no server, put right what the run says, and begin again with this step.
+2. Give the server a new disk, and wait until it has the same messages as the others.
+3. Take the entry out, in the namespace of this server:
 
    ```sh
    kubectl -n <namespace> patch configmap envoy-lacking-servers --type json -p \
      '[{"op":"remove","path":"/data/person.fanout-sign.<server>"}]'
    ```
 
-3. Run the command again. It removes the note when all three servers show the right message.
-
-The command names no server where none is known to be better than the others.
-That is so where no server shows the right message, and where each one that answers lacks a message that another has.
-It also names none that can hold the last copy of another note's message.
-That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note or not tell which store it is about.
-Repair no server then, not even one that has an entry from an earlier run: every one keeps its disk until the command can read every note and names it.
-The command's own entry stays then.
+4. Run the command again.
+   It removes the note when all three servers show the right message.
 
 ### The command's own entry
 
@@ -696,9 +757,8 @@ then by cause:
 
 ### Rotating the hold signing key
 
-`BROKER_NATS_HOLD_SIGNING_KEYS` is the one list every hold row,
-record, log entry, record delete and cutover row verifies against, and so is every records-only
-copy (`internal/bus/kvrecords`), which is signed with the same key. Every signature names its key:
+`BROKER_NATS_HOLD_SIGNING_KEYS` is the one list every hold row, record, log entry, record delete and cutover row verifies against.
+Every signature names its key:
 it is `<key id>.<signature>`, the key id the unpadded base64url of the first 8 bytes of the public
 key's SHA-256 (`signedrecord.KeyID`), which holds no key material. A record whose key has left the
 list reads as unknown, and a done record that does then refuses every `released` restore, naming
@@ -714,7 +774,7 @@ takes any write a listed key signs. So a rotation goes in this order:
 2. Sign with the new key alone, and destroy the old private key: the operator's commands hold only
    the newest private key. Then, in a routine rotation, run one hold under the new key, which
    re-signs the hold row, and within it re-sign the cutover row of the family `session` with
-   `PutCutover` at the state it holds, so the first read in step 3 lists neither and step 4 deletes
+   `PutCutover` at the state it holds, so the read in step 3 lists neither and step 4 deletes
    neither. The broker takes no other family, so a cutover row of another one stays signed by the
    old key: step 3 lists it, and step 4 deletes it.
 3. Read which stored rows the old key signed, by its id (`<old>` below), in the login's database: the
@@ -731,23 +791,8 @@ takes any write a listed key signs. So a rotation goes in this order:
    union all select 'nats_cutover', family from nats_cutover where split_part(sig, '.', 1) in ('<old>', sig);
    ```
 
-   Then read which records-only copies it signed, with `<copies>` the directory the copies are
-   kept under: each copy is a directory whose `manifest.sig` opens with its key's id and a dot, or
-   holds no dot when it was written before signatures named their key. The read first counts the
-   copies, and when the directory holds none it says so on stderr, naming the directory. Its exit
-   status is 0 when it lists a copy the old key signed, 1 when the directory holds copies and none
-   is the old key's (the clean answer), and 2 when the directory holds no copy at all, so a wrong
-   directory never reads as clean, to a person or to a script that reads stdout or the exit status.
-   It runs in a subshell, so pasted into an interactive shell its exit does not close that shell:
-
-   ```sh
-   ( count=$(find <copies> -name manifest.sig | wc -l)
-   if [ "$count" -eq 0 ]; then echo "no manifest.sig under <copies>: not the records-only copies' directory" >&2; exit 2; fi
-   grep -rlE --include=manifest.sig '^(<old>\.|[^.]+$)' <copies> )
-   ```
-
 4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name,
-   in the same database, every row the first read lists, the hold row and the cutover rows included,
+   in the same database, every row the read lists, the hold row and the cutover rows included,
    and for each log entry it lists, first the journal of that entry's hold, since the journal names
    the entry (one the new key wrote last, of a hold that began under the old key, still names rows
    the old key signed, and the restore reads a journal naming rows its log does not hold as
@@ -772,9 +817,8 @@ takes any write a listed key signs. So a rotation goes in this order:
    family's row, fails on one left signed by a key no longer listed), and the streams census, which
    runs only once every family it declares has a `done` cutover row (INFRA-4015's plan), exits
    naming that step until the family is converted again, so a `hub-restore` hold, which a census
-   completes, cannot complete either. Each copy the second read lists stops reading once the old
-   key leaves the list: take it again with the new key, and delete the old one. Then remove the old
-   key from the list, restart each broker replica (a replica that served the old row refuses an
+   completes, cannot complete either.
+   Then remove the old key from the list, restart each broker replica (a replica that served the old row refuses an
    emptied or cut-back log under it until it starts again), and restore the row, when the read
    listed the hold row: `Bootstrap` when the log is empty, otherwise the restore at the gen its
    `RestoreGenError` names.
@@ -782,5 +826,5 @@ takes any write a listed key signs. So a rotation goes in this order:
 A key removed because it leaked takes step 4 as soon as no hold is live, since what it signed can
 no longer be trusted, and its cutover rows are deleted rather than re-signed, since it may have
 signed one no conversion wrote. When a hold is live, do steps 1 and 2 first, end the live hold
-with the new key (`hold release`, or `hold abort` once a command stopped), and only then run both
-reads in step 3 with the leaked key's id and follow step 4 as written.
+with the new key (`hold release`, or `hold abort` once a command stopped), and only then run the
+read in step 3 with the leaked key's id and follow step 4 as written.

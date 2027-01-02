@@ -8,6 +8,7 @@ import type { StepTaskRows } from "../../steps/steps-model";
 import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
 import { ChosenLabels } from "../ChosenLabels";
 import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
+import { ProposedStateWord } from "../TreeRowLabel";
 import { type PlanEntry, type PlanStep, stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
 
@@ -268,8 +269,8 @@ export function WaitMark({ row }: { readonly row: TreeRow }): ReactNode {
   const { maySettle } = useView();
   if (row.state !== "proposed") return null;
   return (
-    <span className="text-page-waiting-text" data-view-waits="">
-      {maySettle ? VIEW_WORDS.waits : VIEW_WORDS.proposed}
+    <span data-view-waits="">
+      <ProposedStateWord maySettle={maySettle} row={row} />
     </span>
   );
 }

@@ -54,7 +54,7 @@ func HoldGone(t *testing.T, rig ReasoningRig, name string, target nodes.StateTar
 		`, gone, store.OwnerLockStatement).Scan(&waiting); err != nil {
 			t.Fatalf("read what waits on the gone: %v", err)
 		}
-		return waiting
+		return waiting + rig.Database.Pool.WritersInMemoryForTest()
 	}
 	before := waitingOnGone()
 	answered := make(chan *httptest.ResponseRecorder, 1)

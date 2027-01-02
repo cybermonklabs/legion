@@ -677,20 +677,20 @@ func olderBuildReadsTheGraph(t *testing.T) {
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('telepathy', 'a-kind-no-build-knows', 'telepathy', 'project', 'live', now(), '{}'::jsonb, 0)`); err != nil {
+		values ('invented_telepathy', 'a-kind-no-build-knows', 'invented_telepathy', 'project', 'live', now(), '{}'::jsonb, 0)`); err != nil {
 		t.Fatalf("write a node of an unknown kind: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into refs (from_kind, from_id, kind, to_kind, to_id) values
-			('telepathy', 'a-kind-no-build-knows', 'mentions', 'issue', $1),
-			('issue', $1, 'mentions', 'telepathy', 'a-kind-no-build-knows')`, issue.Key); err != nil {
+			('invented_telepathy', 'a-kind-no-build-knows', 'mentions', 'issue', $1),
+			('issue', $1, 'mentions', 'invented_telepathy', 'a-kind-no-build-knows')`, issue.Key); err != nil {
 		t.Fatalf("write the edges of an unknown kind: %v", err)
 	}
 	var listed int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from graph_edges
-		where (from_kind = 'telepathy' and to_kind = 'issue' and to_id = $1)
-		   or (from_kind = 'issue' and from_id = $1 and to_kind = 'telepathy')`, issue.Key).Scan(&listed); err != nil {
+		where (from_kind = 'invented_telepathy' and to_kind = 'issue' and to_id = $1)
+		   or (from_kind = 'issue' and from_id = $1 and to_kind = 'invented_telepathy')`, issue.Key).Scan(&listed); err != nil {
 		t.Fatalf("read the unknown kind's edges out of graph_edges: %v", err)
 	}
 	if listed != 2 {

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A message from an issue's page to a role whose Legion agent runs in a free place of the issue's
+  pod, is a task agent or has a plan's name reaches that agent: the collaborators read's
+  `role_token` is the claim token stored for the role's holder, not one made from the role's name,
+  which no session claims.
+time: 2027-01-02T08:45:00Z
+custom:
+  Issue: INFRA-8609

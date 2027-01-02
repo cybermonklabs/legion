@@ -2,6 +2,7 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/sh:command_result.bzl", "command_rule_test")
 load(":native_clock.bzl", "native_clock_carried")
 load(":native_clock_carried.bzl", "NATIVE_CLOCK_BUILD")
 load(":native_clock_carried_test.bzl", "go_module_repos_test", "name_go_modules_test")
@@ -94,6 +95,7 @@ go_test(
         "jj",
     ],  # keep
     deps = [
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testwait",
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
@@ -167,7 +169,8 @@ native_clock_carried(
     test = ":legion-carry_test_inner",
 )
 
-native_clock_carry_inputs_test(
+command_rule_test(
+    native_clock_carry_inputs_test,
     name = "native_clock_carry_inputs_test",
     size = "small",
     programs = [
@@ -245,7 +248,8 @@ go_test_part(
 
 _NATIVE_CLOCK_BUILDS = sorted({target.partition(":")[0] + ":" + NATIVE_CLOCK_BUILD: None for target in NATIVE_CLOCK_TARGETS if target not in NATIVE_CLOCK_LEFT_OUT})
 
-build_test(
+command_rule_test(
+    build_test,
     name = "native_clock_build_test",
     size = "small",
     timeout = "short",
@@ -253,7 +257,8 @@ build_test(
     targets = _NATIVE_CLOCK_BUILDS,
 )
 
-sh_test(
+command_rule_test(
+    sh_test,
     name = "native_clock_absent_test",
     size = "small",
     timeout = "short",
@@ -266,12 +271,14 @@ sh_test(
     tags = ["deadline:60"],
 )
 
-go_module_repos_test(
+command_rule_test(
+    go_module_repos_test,
     name = "go_module_repos_test",
     size = "small",
 )
 
-name_go_modules_test(
+command_rule_test(
+    name_go_modules_test,
     name = "name_go_modules_test",
     size = "small",
 )

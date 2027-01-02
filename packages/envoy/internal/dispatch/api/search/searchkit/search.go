@@ -135,6 +135,9 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	step := trace.start(searchStepKeys)
 	keys, _ := searchKeyForms(parameters.Text)
 	named, answered, err := s.searchIssueKey(ctx, parameters, keys)
+	if key := parameters.onlyKey(keys); key != "" {
+		named, answered, err = s.searchReferences(ctx, parameters, key, &step)
+	}
 	step.endWith(ctx, err)
 	if answered || err != nil {
 		return named, err

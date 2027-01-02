@@ -138,7 +138,7 @@ import {
   isKeptHandoffOf,
   type ManagedHandoffs,
 } from "./codex-delivery"
-import { followRollout } from "./codex-history"
+import { followRollout, stopFollowing } from "./codex-history"
 import {
   type CodexHostRecords,
   codexHostRecordsFile,
@@ -2557,8 +2557,7 @@ function startCodexThreadRuntime(
       stop()
       await commandScope.stopAll()
       stopWatchingRecord()
-      follower?.stop()
-      stream?.stop()
+      await stopFollowing(follower, stream)
       stopNatsKeeper()
       const settled = await Promise.allSettled([
         delivery?.stop(),

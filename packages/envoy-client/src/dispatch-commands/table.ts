@@ -1,17 +1,25 @@
-import type { dispatchToolSpecs } from "@legion/contracts";
+import { ASK_COMPARISON_WAIT_MS, type dispatchToolSpecs } from "@legion/contracts";
 import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
-import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
+import {
+  askCommand,
+  askDryRun,
+  editAskCommand,
+  editAskDryRun,
+  openAsksCommand,
+  resolveAskCommand,
+} from "./asks";
 import { issueBlockerAddCommand, issueBlockerRemoveCommand } from "./blockers";
 import { configCommand } from "./config";
-import type {
-  CommandContext,
-  DispatchToolResult,
-  DryRunContext,
-  DryRunVerdict,
-  ReadingContext,
-  SessionContext,
+import {
+  type CommandContext,
+  type DispatchToolResult,
+  DRY_RUN_DEADLINE_MS,
+  type DryRunContext,
+  type DryRunVerdict,
+  type ReadingContext,
+  type SessionContext,
 } from "./context";
 import {
   acceptSuggestionCommand,
@@ -95,6 +103,8 @@ export type DispatchCommand = (
     }
 ) & {
   readonly dryRun?: DispatchDryRunStep;
+  // How long the dry run may take, where it is longer than DRY_RUN_DEADLINE_MS.
+  readonly dryRunDeadlineMs?: number;
   readonly documentFields?: readonly string[];
   readonly documentPathField?: string;
   readonly hostless?: "any session" | "named session";
@@ -137,8 +147,14 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
   dispatch_architecture_source: acting(architectureSourceCommand),
-  dispatch_ask: acting(askCommand),
-  dispatch_edit_ask: acting(editAskCommand),
+  // An ask's dry run is also its comparison with answered questions, which has its own time
+  // (INFRA-10401), so it takes that time beside the time of any other dry run.
+  dispatch_ask: {
+    ...acting(askCommand),
+    dryRun: askDryRun,
+    dryRunDeadlineMs: DRY_RUN_DEADLINE_MS + ASK_COMPARISON_WAIT_MS,
+  },
+  dispatch_edit_ask: { ...acting(editAskCommand), dryRun: editAskDryRun },
   dispatch_resolve_ask: acting(resolveAskCommand),
   dispatch_answer: acting(answerCommand),
   dispatch_follow: acting(followCommand),
