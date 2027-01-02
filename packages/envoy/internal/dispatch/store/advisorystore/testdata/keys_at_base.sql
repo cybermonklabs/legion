@@ -275,11 +275,6 @@ select pg_try_advisory_lock(8150001) \g /dev/null
 select 'migration', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
--- internal/dispatch/store/migrations/0100_delivery_changes.up.sql:31-38,107
-begin;
-select delivery_change_log('settings', null, null, null, null, null) \g /dev/null
-select 'delivery-change-log', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
 \else
 
 -- fbf8cf6f internal/dispatch/legion/store.go:96

@@ -125,7 +125,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `storetest-template-build`
 - `storetest-run`
 - `dashboard-assets`
-- `delivery-change-log`
 - `legion-observations`
 - `search-items`
 - `recipients-catch-up`

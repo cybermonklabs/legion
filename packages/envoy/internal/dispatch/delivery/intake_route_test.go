@@ -237,7 +237,7 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 	})
 	t.Logf("discarded %d envelopes: ack_floor=%d last_seq=%d redelivered=%d",
 		2*len(workflows), info.AckFloor.Stream, lastSeq, info.NumRedelivered)
-	for _, table := range []string{"delivery_runs", "delivery_run_jobs", "pull_request_heads", "merge_group_cancel_runs", "merge_window_event_positions", "applied_deliveries"} {
+	for _, table := range []string{"pull_request_heads", "merge_group_cancel_runs", "merge_window_event_positions", "applied_deliveries"} {
 		if stored := count(t, ctx, pool, `select count(*) from `+table); stored != 0 {
 			t.Errorf("%s holds %d rows, want 0 (a discarded envelope stores nothing)", table, stored)
 		}

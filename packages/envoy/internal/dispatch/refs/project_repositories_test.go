@@ -79,34 +79,6 @@ func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *test
 	}
 }
 
-// A row of the delivery record that ties a pull request to an issue of the project adds no
-// repository to the project's. A link of the issue adds it.
-func TestProjectRepositoriesLeaveOutARepositoryThatOnlyTheDeliveryRecordTies(t *testing.T) {
-	t.Parallel()
-	database := newProjectRepositoriesGround(t,
-		`insert into issues (key, project_key, number, title, status, created_by, rank) values
-			('WID-1', 'WID', 1, 'Takes the default', 'todo', '{"kind":"user","id":"alice"}', '00000001')`,
-		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key) values
-			('Acme/Recorded', 4, 'Merged', 'https://github.com/acme/recorded/pull/4', 'alice', now(), 'WID-1')`)
-	requireRepositories := func(when string, want ...string) {
-		t.Helper()
-		got, err := ProjectRepositories(t.Context(), database.Pool, "WID")
-		if err != nil {
-			t.Fatalf("read WID's repositories: %v", err)
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("%s, WID's repositories are %q, want %q", when, got, want)
-		}
-	}
-
-	requireRepositories("with a row of the delivery record alone", "acme/widgets")
-	if _, err := database.Pool.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind)
-		values ('WID-1', 'https://github.com/acme/recorded/pull/4', 'url')`); err != nil {
-		t.Fatalf("link the pull request from WID-1: %v", err)
-	}
-	requireRepositories("once WID-1 links the pull request", "acme/recorded", "acme/widgets")
-}
-
 // A pull request of a fork's parent, which Dispatch keeps under the parent's own repository and
 // reads through the fork (read_via), adds no repository to the project of the issue it is
 // attributed to: the App is installed on the parent nowhere, and the broker holds a credential's

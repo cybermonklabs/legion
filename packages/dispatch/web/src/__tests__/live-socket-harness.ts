@@ -131,16 +131,10 @@ export function installFakeLiveSockets(): FakeLiveSockets {
 
 const NO_REVS: DeliveryLiveRevs = { items: {}, maps: {}, counts: {}, fields: {} };
 
-export function snapshotFrame(
-  sub: string,
-  body: DeliveryLiveBody,
-  options: { seq?: string; changedAt?: string | null } = {}
-): DeliveryLiveSnapshot {
+export function snapshotFrame(sub: string, body: DeliveryLiveBody): DeliveryLiveSnapshot {
   return {
     type: "snapshot",
     sub,
-    seq: options.seq ?? "1",
-    changed_at: options.changedAt ?? null,
     body,
     revs: NO_REVS,
   };

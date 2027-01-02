@@ -278,7 +278,7 @@ func TestAReadDuringWhichTheProjectsIDIsRecordedAnswersTheStoredIssue(t *testing
 	}
 }
 
-func TestAPullRequestWithOnlyADeliveryRowIsCreditedToNobodyBeforeItsFirstEvent(t *testing.T) {
+func TestAPullRequestWithoutAHeadIsCreditedToNobodyBeforeItsFirstEvent(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"open", "merged"} {
 		t.Run(state, func(t *testing.T) {
@@ -286,9 +286,6 @@ func TestAPullRequestWithOnlyADeliveryRowIsCreditedToNobodyBeforeItsFirstEvent(t
 			title := creditedIssue + ": the work"
 			r := newCreditedPullRig(t, state, &creditedIssue, title)
 			r.exec(`delete from pull_request_heads where number = $1`, creditedPull)
-			r.exec(`insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
-				values ($1, $2, $3, $4, 'octocat', now(), case when $5::boolean then now() end, $6)`,
-				deliveryRepo, creditedPull, title, "https://github.com/"+deliveryRepo+"/pull/772", state == "merged", creditedIssue)
 			answer, err := r.attributor.ReadPullRequestHead(r.ctx, r.pool, r.fake.newTestClient(), nil, deliveryRepo, creditedPull, time.Now(), HeadAnswers{})
 			if err != nil || len(answer.Heads) != 1 || answer.Heads[0].IssueKey != nil {
 				t.Errorf("a read that stores nothing answers %+v, %v, want one head credited to nobody", answer.Heads, err)

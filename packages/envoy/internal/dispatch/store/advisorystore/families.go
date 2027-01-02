@@ -302,12 +302,6 @@ var (
 		KeyCapturedAt: "5318b926",
 		Statements:    []Statement{{Shared, Session, migrationRunSQL}}, unlockSQL: migrationRunUnlock, sharedUnlock: true,
 	}
-	DeliveryChangeLog = Row{
-		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:    "The order of delivery change sequence numbers as seen by a reader's watermark.",
-		Why:       "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
-		ReachedBy: "A write of a table of the delivery record fires a trigger that calls delivery_change_log, which takes it. This release writes none of those tables; a process of the release before does.",
-	}
 	LegionObservations = Row{
 		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The commit order of observation IDs so that a reader that pages by ID does not skip a row.",

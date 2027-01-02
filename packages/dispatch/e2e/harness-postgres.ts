@@ -1003,28 +1003,6 @@ export type RestoreNotice =
   | { readonly channel: string; readonly payload: string; readonly from: string };
 
 export const restoreNotices: readonly RestoreNotice[] = [
-  {
-    channel: "delivery_changes",
-    payload: "''",
-    tables: [
-      "delivery_pull_requests",
-      "delivery_run_jobs",
-      "delivery_runs",
-      "delivery_session_group_members",
-      "delivery_session_groups",
-      "delivery_settings",
-      "issue_facts",
-      "issue_filings",
-    ],
-  },
-  {
-    channel: "delivery_freshness",
-    from: "delivery_settings",
-    payload:
-      "json_build_object( 'last_event_at', new.last_event_at, 'last_reconcile_at', " +
-      "new.last_reconcile_at, 'last_error', case when new.last_error is not null then " +
-      "'The last delivery reconcile failed.' end)::text",
-  },
   { channel: "dispatch_block_schema", payload: "''", tables: ["graph_nodes"] },
   { channel: "dispatch_broker_revocations", payload: "''", tables: ["machine_login_revocations"] },
   {
@@ -1054,7 +1032,6 @@ export const restoreNotices: readonly RestoreNotice[] = [
     tables: ["ci_head_evidence"],
   },
   { channel: "dispatch_delivery_intents", payload: "''", tables: ["delivery_intents"] },
-  { channel: "dispatch_delivery_settings", payload: "''", tables: ["delivery_settings"] },
   { channel: "dispatch_edit_notices", payload: "''", tables: ["document_edit_notices"] },
   { channel: "dispatch_excerpts_owed", payload: "''", tables: ["refs"] },
   { channel: "dispatch_github_read_attempts", from: "github_read_attempts", payload: "new.read" },
