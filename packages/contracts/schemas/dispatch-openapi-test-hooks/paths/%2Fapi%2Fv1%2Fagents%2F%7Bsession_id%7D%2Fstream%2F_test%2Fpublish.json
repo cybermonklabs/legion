@@ -38,7 +38,8 @@
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/PublishFrameInput"
+            "additionalProperties": {},
+            "type": "object"
           }
         }
       }
