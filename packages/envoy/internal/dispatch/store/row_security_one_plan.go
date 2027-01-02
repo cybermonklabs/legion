@@ -34,7 +34,7 @@ func init() {
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	markOnePlan(RowSecurityClasses)
+	markOnePlan(RowSecurityClasses, true)
 	markPrimaryKeyRead(RowSecurityClasses)
 }
 
@@ -175,12 +175,10 @@ var firstOnePlanFunctions = []string{
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
 var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
-	return slices.Contains(stampsOfGoneTables, function)
+	return function == "answer_agreements_row_security_stamp()"
 }), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
 	"comment_acceptances_row_security_stamp()", "comment_send_request_keys_row_security_stamp()", "comments_direct_row_security_stamp()",
 	"user_agent_comment_thread_dismissed_row_security_stamp()"})
-
-var stampsOfGoneTables = []string{"answer_agreements_row_security_stamp()", "decision_keeps_row_security_stamp()"}
 
 // tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.
 func tableOfStamp(function string) (name string, found bool) {
@@ -198,10 +196,10 @@ func stampTables(functions []string) []string {
 	return tables
 }
 
-func markOnePlan(classes RowSecurityList) {
+func markOnePlan(classes RowSecurityList, marked bool) {
 	for _, name := range stampTables(onePlanFunctions) {
 		table := classes[name]
-		table.onePlan = true
+		table.onePlan = marked
 		classes[name] = table
 	}
 }
@@ -259,10 +257,7 @@ const onePlanDownHead = `-- Takes the settings away. The stamps of comments, emb
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
 func beforeOnePlan(source RowSecurityList) RowSecurityList {
 	classes := beforeUnseenReaders(beforePrimaryKeyRead(source))
-	for name, table := range classes {
-		table.onePlan = false
-		classes[name] = table
-	}
+	markOnePlan(classes, false)
 	return classes
 }
 
@@ -321,7 +316,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes, installedClasses := beforeUnseenReaders(beforeDirectPosts(RowSecurityClasses)), contentInstalledRegistry()
+	classes, installedClasses := beforeAgreements(beforeUnseenReaders(beforeDirectPosts(RowSecurityClasses))), contentInstalledRegistry()
 	for _, name := range tables {
 		installed, found := installedClasses[name]
 		if !found {

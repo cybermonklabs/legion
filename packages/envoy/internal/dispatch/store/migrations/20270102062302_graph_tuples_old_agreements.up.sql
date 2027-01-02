@@ -1,30 +1,5 @@
--- 20270102062302_graph_tuples_old_agreements.up.sql: the links and the values that said who agreed with a decision go.
---
--- The links kept_by and the values kept_text_sum of a decision repeated its newest agreement for the release before
--- legion-envoy-v102.7.0. 20270102062300_agreements_old_places_cut took away the triggers that wrote them, and agreements has each
--- agreement.
---
--- The links are found through the nodes of the persons. The values are found through the nodes of the decisions, one that is
--- gone included, and through the blocks of the links, because a block can have another type now. It finds all rows before it
--- deletes the first, so it holds no row while it searches.
-delete from public.graph_tuples where seq = any(array(
-  with links as materialized (
-    select link.seq, link.from_id
-    from public.graph_nodes person
-    cross join lateral (
-      select seq, from_id from public.graph_tuples where to_kind = 'person' and to_id = person.id and kind = 'kept_by'
-    ) link
-    where person.kind = 'person'
-  ), blocks as materialized (
-    select id from public.graph_nodes where kind = 'block' and supertag = 'decision'
-    union
-    select from_id from links
-  )
-  select seq from links
-  union all
-  select value.seq
-  from blocks
-  cross join lateral (
-    select seq from public.graph_tuples where from_kind = 'block' and from_id = blocks.id and kind = 'kept_text_sum' and to_kind = 'value'
-  ) value
-));
+-- replaces: 20270102062302_graph_tuples_old_agreements.up.sql sha256:459ed0914f5c6cc207aeb32424e07e12abd02a6eebdb6174fa7f971915fe71cb
+-- Emptied before it ran in production. A database that ran the first text has no links kept_by and no values kept_text_sum:
+--   select exists (select from public.graph_tuples where kind in ('kept_by', 'kept_text_sum'));
+-- The second try of this deletion follows under INFRA-10514, in new files.
+select 1;

@@ -5,20 +5,19 @@ package store
 import "strings"
 
 func beforeAgreements(source RowSecurityList) RowSecurityList {
-	classes := beforeEventTypes(beforeCommentActs(leftThrough(source, "")), milestoneRecordType)
-	agreements, decisions := classes["agreements"], classes["decision_keeps"]
+	classes := cloneRowSecurityClasses(source)
+	answers, decisions := classes["answer_agreements"], classes["decision_keeps"]
+	answers.Class, answers.View, answers.Parents = RowSecurityProject, false, from{askOf("ask_id")}
+	answers.Surface, answers.Activated = "content", true
+	answers.onePlan, answers.primaryKeyRead = classes["agreements"].onePlan, classes["agreements"].primaryKeyRead
 	decisions.LockOrder = 0
-	classes["decision_keeps"] = decisions
-	classes["answer_agreements"] = RowSecurityTable{
-		Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Surface: "content", Activated: true,
-		onePlan: agreements.onePlan, primaryKeyRead: agreements.primaryKeyRead,
-	}
+	classes["answer_agreements"], classes["decision_keeps"] = answers, decisions
 	classes["agreements"] = RowSecurityTable{Class: RowSecurityOpen}
 	return classes
 }
 
 func contentBeforeAgreements() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeAgreements(RowSecurityClasses))))
+	return beforeAgreements(beforeEventTypes(contentBeforeCommentActs(), milestoneRecordType))
 }
 
 // RowSecurityAgreementsSQL renders the keys of agreements: its stamp and the two functions that pass keys on to it.
