@@ -59,6 +59,54 @@ check_progress_weights() {
   [[ ${choice[3]} == '    else sessionProgress' ]]
 }
 
+# Print the definition of action $1 in file $2 on one line, without P:: qualifiers. The
+# definition runs to the first line indented less than four spaces; a closing "  }" belongs to it.
+action_text() {
+  awk -v name="$1" '
+    found && /^    / { printf " %s", $0; next }
+    found && /^  }$/ { printf " }"; exit }
+    found { exit }
+    $0 ~ "^  action " name "(: bool)? =" { found = 1; sub(/^[^=]*=/, ""); printf "%s", $0 }
+  ' "$2" | sed -E 's/P:://g; s/[[:space:]]+/ /g; s/^ //; s/ $//'
+}
+
+# Print the top-level branches of a one-line "any { a, b, ... }", one per line.
+any_branches() {
+  awk '
+    function emit(b) { gsub(/^ +| +$/, "", b); if (b != "") print b }
+    {
+      s = $0
+      if (s !~ /^any \{ .* \}$/) exit 2
+      s = substr(s, 7, length(s) - 8)
+      depth = 0
+      cur = ""
+      for (i = 1; i <= length(s); i++) {
+        ch = substr(s, i, 1)
+        if (ch == "{" || ch == "(") depth++
+        else if (ch == "}" || ch == ")") depth--
+        if (ch == "," && depth == 0) { emit(cur); cur = "" } else cur = cur ch
+      }
+      emit(cur)
+    }
+  '
+}
+
+# The log model's branch for protocol fault action $1: the action's name when the log model
+# wraps it under the same name, else the protocol action's body, which the log model inlines.
+fault_branch() {
+  local text
+  if grep -Eq "^  action $1(: bool)? =" "$2"; then
+    printf '%s\n' "$1"
+    return
+  fi
+  text=$(action_text "$1" "$file")
+  [ -n "$text" ] || {
+    echo "steps-agree.sh: no definition of $1 in $file or $2" >&2
+    return 2
+  }
+  printf '%s\n' "$text"
+}
+
 fault=$(read_list fault) || exit 2
 weighted=$(read_list faultWeighted) || exit 2
 once=$(read_list stepOnce) || exit 2
@@ -96,6 +144,21 @@ if (( $# >= 4 )); then
   oracle=$(read_list step "$4") || exit 2
   if [[ $sampled != "$(sed 's/^fault$/faultWeighted/' <<<"$oracle")" ]]; then
     echo 'steps-agree.sh: protocol and log model weight their steps differently' >&2
+    exit 1
+  fi
+  text=$(action_text fault "$4")
+  oracle=$(any_branches <<<"$text") || {
+    echo "steps-agree.sh: $4 has no 'action fault = any { ... }'" >&2
+    exit 2
+  }
+  [ -n "$oracle" ] || {
+    echo "steps-agree.sh: $4 lists no fault branch" >&2
+    exit 2
+  }
+  expected=$(for b in $weighted; do fault_branch "$b" "$4" || exit 2; done) || exit 2
+  if [[ $(sort <<<"$oracle") != "$(sort <<<"$expected")" ]]; then
+    echo 'steps-agree.sh: protocol and log model weight their faults differently:' >&2
+    diff <(sort <<<"$expected") <(sort <<<"$oracle") >&2 || true
     exit 1
   fi
 fi
