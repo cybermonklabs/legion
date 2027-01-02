@@ -42,4 +42,4 @@ The old addresses stay, and both share each step that reads or writes. No caller
 
 The answer of a question or a run has one type: `kind`, `id`, `words`, `created_at`, `question` and `run`, where the part that does not apply is `null`.
 
-**Tests.** `assistant_runs_old_addresses_test.go` sends the requests of each captured caller to the old and the new address, compares the answers of both for a question, a run, its plan and its frames, and repeats each write under its key, also after its first answer was lost. The code compiles and `go vet` passes; none of these tests has run yet.
+**Tests.** `assistant_runs_old_addresses_test.go` sends the requests of each captured caller to the old and the new address, compares the answers of both for a question, a run, its plan and its frames, and repeats each write under its key, also after its first answer was lost. TO FILL IN BEFORE THE PR OPENS: the head, build, vet and test results.

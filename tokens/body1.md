@@ -1,6 +1,6 @@
 **Outcome:** a person's own token is made at `POST /api/v2/tokens`, and its scopes change at `PATCH /api/v2/tokens/{id}`. Both are Huma operations. The addresses under `/api/v2/me/agent-tokens` stay and answer as before.
 
-**Why:** the final form of `/api/v2` has one address for each kind of thing (INFRA-10470, for INFRA-2946). Tokens are the first kind that Huma serves.
+**Why:** the final form of `/api/v2` has one address for each kind of thing (INFRA-10470, for INFRA-2946). These two are the first new addresses whose requests Huma reads itself. It builds on #22047, which merges first.
 
 **Change:**
 
@@ -19,7 +19,7 @@
   - `tests/routes/as_of_routes_test.go` puts a recorder in the place of each route's handler. Huma reads the query of these two routes in the handler itself, so the recorder took Huma's place and nothing refused `as_of`. The test now asks the mounted server for such a route: `as_of` is `400 QUERY_KEY_UNKNOWN`, and a query that cannot be read is `400 INVALID_INPUT`. `TestARouteOfHumaThatTakesAsOfIsAFault` is its control. It serves two made-up operations that Huma reads: the check reports the one that takes `as_of`, which answers `200` to it, and does not report the one that takes none.
 - **Both addresses have an empty file in `testdata/owner-pool-routes/`**, because they take an `Idempotency-Key`.
 
-`DELETE /api/v2/tokens/{id}` moves to Huma in the next pull request. `GET /api/v2/tokens` follows the shared paging of INFRA-10471. The Settings page still uses the old addresses.
+`DELETE /api/v2/tokens/{id}` moves to Huma in the next pull request, and `GET /api/v2/tokens` comes in the one after it. The Settings page still uses the old addresses.
 
 **Proven by:** see `## Verification`.
 
@@ -34,6 +34,6 @@
 
 ## Verification
 
-RUNS
+**Runs at this head:** not finished when this pull request was opened. Their results take the place of this line.
 
 `tokens_old_addresses_test.go` sends each request to the old and to the new address, as every kind of caller that the tests know, and compares the status, the code, the words and the members. The request key and the address are left out of the words. `TestAPersonsRequestKeyTellsATokenNothingOfTheOthers` holds the rule on the key of a `PATCH`. Without the check before the key, in a commit made for that one run, it fails: the answer for an id that is no token differs from the answer for a token out of reach.

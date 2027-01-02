@@ -22,15 +22,17 @@ Seven rows of `/api/v2` have this rule, `PATCH` and `DELETE /comments/{id}` amon
 
   `id`, `status` and `stored` are of the kept success. The hook returns the value for the new body. The server writes it with the kept status and the kept `write_recipients`. An error refuses the repeat.
 - **When the server asks it:** as at a row, only for a kept success with `id` and `body` at its top. Any other kept success goes back as it was kept.
+- **The guide** `packages/envoy/ARCHITECTURE.md` says where an operation states the rules of its row for repeated writes.
 - **The start refuses** an operation that takes the place of a row with a `Reread` and gives none.
 - **The start also refuses** a binding that gives `Reread` beside `AuthorizeStoredSuccess` or `WithholdsStoredSuccess`. The server answers with `Reread` first, so it would never ask the other two.
 
 ## Proven by
 
-Both tests are in `packages/envoy/internal/dispatch/api/tests/routes/composition_test.go`.
+The tests are in `packages/envoy/internal/dispatch/api/tests/routes/composition_test.go`.
 
-- **The hook:** `TestAnOperationRereadsAKeptAnswerAsARowDoes` sends eight writes to an operation and to a row with the same rule, and compares status, headers and body. Among them are a repeat after the body was emptied, as a deleted comment answers, a repeat that the rule refuses, and a repeat of an answer with no body.
+- **The hook:** `TestAnOperationRereadsAKeptAnswerAsARowDoes` sends ten writes to an operation and to a row with the same rule, and compares status, headers and body. Among them are a repeat after the body was emptied, as a deleted comment answers, a repeat that the rule refuses, a repeat of an answer with no body, and a repeat of a refused write. The last two go back as they were kept, and the hook is not asked.
 - **The start:** three cases of `TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites`: one starts, two are refused with their exact words.
+- **A dry run by its query:** `TestADryRunThatTheQueryNamesLeavesItsKeyFree`, for the `KeyedFor` of the pull request before. At an operation whose request Huma reads, two requests with `dry_run=true` each run, and then the write under the same key runs once.
 - **Control:** CONTROL_HERE
 
 ## Not proven
@@ -52,6 +54,6 @@ This merges after the pull request for `WithholdsStoredSuccess` and `KeyedFor` (
 
 ## Verification
 
-Checks: `dispatch results --issue INFRA-10470` at 50ab65e986652240ef2b1375083496eee194e30e.
+Checks: `dispatch results --issue INFRA-10470` at c8fe40b07ff53423b2142d7175c882bd4d11ce49.
 
 - RUN_HERE

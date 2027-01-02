@@ -33,7 +33,7 @@ Two things differ for a caller that moves to the new address:
 
 A body member that the type does not know is passed over, as at every address on Huma. A body with such members alone names nothing to change, so a misspelt `new_issue` is refused.
 
-**Proven by:** COMPILE-LINE The full test run on this head is still going, and this description gets its result.
+**Proven by:** the server builds and the published document is generated at `88d6845b5294`. `go vet` passed there for the packages of the server, the test server and the sight tests, and found one fault, in a test file of the routes: it took a fixture from the package where `main` no longer keeps it. `01cd89d911f2` repairs that, and `2b0704a375c4` commits the generated document. Neither has been compiled yet. The full test run on `2b0704a375c4` is still open, and this description gets its result.
 
 **Not proven:** no caller uses the new addresses yet. The command moves in a pull request of its own.
 
@@ -53,9 +53,9 @@ The contract is the published document of `/api/v2`. Two operations and seven sc
 
 | Run | Head | Result |
 |---|---|---|
-| compile, vet and document | `HEAD` | COMPILE-CELL |
-| all reached targets | this head | PENDING |
-| each rule broken on purpose, to see its test fail | this head | PENDING |
+| build, document, vet | `88d6845b5294` | build and document exit 0; vet exits 1 for the one test file, repaired since |
+| all reached targets, vet among them | `2b0704a375c4` | PENDING |
+| each rule broken on purpose, to see its test fail | `2b0704a375c4` | PENDING |
 | `settings/v4`, 127 targets | `dd7e1aaea3d8` | 121 passed, 6 failed |
 | `settings/v5`, the repairs | `fd3a52da7ff4` | stopped, no pass: see below |
 

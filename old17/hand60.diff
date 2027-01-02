@@ -15,7 +15,58 @@ api/apitest/routedrives/read_class_drive.go | new, holds the moved drives | the 
 api/tests/requests/v2_broker_refusals_test.go | one new case at both versions | its /api/v1 half | the /api/v2 half
 web/src/features/credentials/: CredentialRecordFacts.tsx, GrantsSection.tsx and its test, MachineLoginPage.tsx and its two tests, MachineLoginsSection.test.tsx | other imports | nothing | RecordResponse and ApproverGrantResp come from the /api/v2 contract, since the /api/v1 document no longer has them
 envoy-client/src/__tests__/comment-mention.live.test.ts and release-one-stack/stack-harness.ts | #11493: a new mint of a token at POST /api/v1/me/agent-tokens | nothing | the same mint at /api/v2
-api/tests/access/credential_requests_test.go | #21919: TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing | that test, with the import of io: it asks POST /api/v1/credential-requests/machine-lookup alone and tests machineLookup, which goes with the route | main's other tests
+api/tests/access/credential_requests_test.go | #21919: TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing, at POST /api/v1/credential-requests/machine-lookup alone | its /api/v1 address | the same bodies at POST /api/v2/machine-login-lookups, in the commit after the join: four that are not one JSON value get 400 INVALID_JSON and the broker is asked nothing; the one with a wrong member reaches the broker, whose CODE_REQUIRED is relayed
+
+ONE COMMIT AFTER THE JOIN, 7035bd41b89ad22e11e6d245877b32d47bd5c5f6
+diff --git a/packages/envoy/internal/dispatch/api/tests/access/credential_requests_test.go b/packages/envoy/internal/dispatch/api/tests/access/credential_requests_test.go
+index b995f194fabd..6a1bf8f0bcee 100644
+--- a/packages/envoy/internal/dispatch/api/tests/access/credential_requests_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/access/credential_requests_test.go
+@@ -5,6 +5,7 @@ package access_test
+ import (
+ 	"bytes"
+ 	"encoding/json"
++	"io"
+ 	"log/slog"
+ 	"maps"
+ 	"net/http"
+@@ -282,6 +283,36 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
+ 	}
+ }
+ 
++func TestALookupThatIsNotOneJSONValueAsksTheBrokerNothing(t *testing.T) {
++	t.Parallel()
++	rig := apitest.NewFakeBrokerRig(t)
++	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
++	lookup := func(body string) *httptest.ResponseRecorder {
++		rig.LastBody = ""
++		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/machine-login-lookups", map[string]any{}, "alice")
++		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
++		response := httptest.NewRecorder()
++		handler.ServeHTTP(response, request)
++		return response
++	}
++	const whole = `{"code":"ABCD-1234"}`
++	if response := lookup(whole); response.Code != http.StatusOK || rig.LastBody != whole {
++		t.Fatalf("the lookup %q = %d %s, and the broker saw %q; want 200 and the body", whole, response.Code, response.Body.String(), rig.LastBody)
++	}
++	for _, body := range []string{"", `{"code":`, whole + ` {"code":"WXYZ-5678"}`, whole + " and what comes after it"} {
++		response := lookup(body)
++		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != apicode.InvalidJSON.Name() || rig.LastBody != "" {
++			t.Errorf("the lookup %q = %d %s, and the broker saw %q; want 400 %s and nothing", body, response.Code, code, rig.LastBody, apicode.InvalidJSON.Name())
++		}
++	}
++	const route = "POST /v1/machine-logins/lookup"
++	rig.StatusByRoute[route], rig.BodyByRoute[route] = http.StatusBadRequest, `{"code":"CODE_REQUIRED","error":"a code is required"}`
++	response := lookup(`{"machine_code":"ABCD-1234"}`)
++	if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != apicode.CodeRequired.Name() || rig.LastBody != `{"code":""}` {
++		t.Errorf("a lookup without a code = %d %s, and the broker saw %q; want its 400 %s", response.Code, code, rig.LastBody, apicode.CodeRequired.Name())
++	}
++}
++
+ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowserAlone(t *testing.T) {
+ 	t.Parallel()
+ 	broker, rig := testserver.NewCredentialRelayRig(t, nil)
 
 diff --git a/packages/dispatch/web/src/features/credentials/CredentialRecordFacts.tsx b/packages/dispatch/web/src/features/credentials/CredentialRecordFacts.tsx
 index 99ea37a141d5..fe493990d207 100644
