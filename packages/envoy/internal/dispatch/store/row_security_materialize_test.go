@@ -23,14 +23,17 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		matchContentMigration(t, path, migration.Up)
 	}
 	requireNoOtherContentFile(t, rendered)
-	for name, render := range map[string]func() (string, error){
-		"20270101140020_direct_post_stamps":       RowSecurityDirectPostStampsSQL,
-		"20270101140050_direct_post_lookups":      RowSecurityDirectPostLookupsSQL,
-		"20270101160000_going_rows_closed":        RowSecurityClosedRowsSQL,
-		replyPreviewKeysMigration:                 RowSecurityReplyPreviewsSQL,
-		"20270102002800_comment_act_tables":       RowSecurityCommentActTablesSQL,
-		RowSecurityClasses[threadFollows].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
-	} {
+	renders := map[string]func() (string, error){
+		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
+		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
+		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
+		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
+		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
+	}
+	for _, migration := range leavingMigrations() {
+		renders[migration] = func() (string, error) { return RowSecurityLeavingSQL(migration) }
+	}
+	for name, render := range renders {
 		sql, err := render()
 		if err != nil {
 			t.Fatal(err)

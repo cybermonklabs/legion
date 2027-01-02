@@ -1838,12 +1838,13 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 
 - The triggers that keep `delivery_intents` and `kept_delivery_expiries` right for a process of the build before run behind the lock of the attempt, and write their row after it.
   A process of that build locks the attempt before it writes either table, so the two never wait for each other in a circle.
-  `comments_row_security_propagate` passes a post's keys on to its rows behind the lock of the post alone.
 
 ## The sending on the attempt's row
 
 The `send_*` columns of `comment_deliveries` hold what an attempt's row in `delivery_intents` holds, and `send_ended_envelopes` holds what `kept_delivery_expiries` says of its copies.
 The release that added them keeps both tables for the build before it, and triggers pass each write of one side on to the other in the same transaction (`20270102045000_attempt_in_one_row_functions`).
+Both tables have left the key fill (`Leaving` in `RowSecurityClasses`), so the release that drops them also deletes their two rows of `key_fills`.
+A row of either table keeps the keys that its post had when the row was written, also after the post's issue has moved to another project.
 
 **An attempt without its key (`send_key`) gets no row in `delivery_intents`.**
 Do not make the trigger fill that row in when the attempt is stored, for two reasons:
