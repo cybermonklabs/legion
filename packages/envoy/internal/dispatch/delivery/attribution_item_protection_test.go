@@ -231,7 +231,11 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 			serveFirstSourcePull(t, fake, tc.number, &tc.pull)
 			rig.refresh(t, fake, tc.number)
 			wantCredit("before the link", tc.before)
-			storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, tc.number)
+			reconcile := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+			reconcile.readsEveryWord = true
+			if err := reconcile.readObservedItemClaims(rig.ctx, PullRequestKey{Repo: gadgetsRepo, Number: tc.number}, time.Now(), newCallBudget(attributionBackfillCalls)); err != nil {
+				t.Fatalf("read every word of #%d: %v", tc.number, err)
+			}
 
 			rig.link(t, tc.by, tc.url)
 			rig.refresh(t, fake, tc.number)

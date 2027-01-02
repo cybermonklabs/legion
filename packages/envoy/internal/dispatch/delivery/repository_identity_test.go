@@ -152,7 +152,7 @@ func TestARepositoryNameThatGitHubCannotHaveEndsAFullPage(t *testing.T) {
 			t.Errorf("the passes stored the ids of %d repositories, k/behind among them: %t, %v; want %d and %t", stored, behind, err, pass.stored, pass.behind)
 		}
 		if name, asked := identitiesAskedThrough(t, ctx, pool); name != pass.after || !asked {
-			t.Errorf("the pass asked through %q at %v, want %q", name, at, pass.after)
+			t.Errorf("the pass asked through %q, %t; want %q", name, asked, pass.after)
 		}
 	}
 }
