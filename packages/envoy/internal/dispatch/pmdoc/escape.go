@@ -43,15 +43,22 @@ func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
 	c.tildeBackslash = spelling.tildeBackslash
 }
 
+var plainBytes = func() (plain [256]bool) {
+	for char := range len(plain) {
+		plain[char] = char >= utf8.RuneSelf || isASCIIAlphaNumeric(byte(char)) || strings.IndexByte(`"$%',/;=?^{}`, byte(char)) >= 0
+	}
+	return plain
+}()
+
 func mayNeedEscape(char rune) bool {
-	return char < utf8.RuneSelf && !isASCIIAlphaNumeric(byte(char)) || codedBesideMark(char)
+	return char < utf8.RuneSelf && !plainBytes[char] || codedBesideMark(char)
 }
 
 func codedBesideMark(char rune) bool {
 	return char != '\n' && char != '\v' && jsWhitespace(char)
 }
 
-func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
+func needsInlineEscape(value string, offset int, char rune, context *escapeContext) bool {
 	textLineStart := context.textLineStart
 	switch char {
 	case '\\':
@@ -178,10 +185,12 @@ func delimitersPairing(stars, underscores int) delimiterEscapes {
 
 func freeDelimiterRuns(text string, delimiter byte) int {
 	runs := 0
-	for start := 0; start < len(text); start++ {
-		if text[start] != delimiter {
-			continue
+	for start := 0; ; start++ {
+		next := strings.IndexByte(text[start:], delimiter)
+		if next < 0 {
+			return runs
 		}
+		start += next
 		end := start + 1
 		for end < len(text) && text[end] == delimiter {
 			end++
@@ -198,7 +207,6 @@ func freeDelimiterRuns(text string, delimiter byte) int {
 		}
 		start = end - 1
 	}
-	return runs
 }
 
 func isLineWhitespace(value byte) bool {
@@ -464,7 +472,7 @@ func numericEntity(char rune) string {
 	return fmt.Sprintf("&#%d;", char)
 }
 
-func besideDelimiter(value string, offset int, delimiter byte, context escapeContext) bool {
+func besideDelimiter(value string, offset int, delimiter byte, context *escapeContext) bool {
 	start, end := context.scan.delimiterBounds(offset, delimiter)
 	return start == 0 && context.opener == delimiter || end == len(value) && context.closer == delimiter
 }
@@ -580,11 +588,11 @@ const (
 	labelBracketsEscaped
 )
 
-func linkLabelBrackets(label string) labelBrackets {
-	if bracketsBalance(label, false) {
+func linkLabelBrackets(brackets string) labelBrackets {
+	if bracketsBalance(brackets, false) {
 		return labelBracketsWritten
 	}
-	if bracketsBalance(label, true) {
+	if bracketsBalance(brackets, true) {
 		return labelBracketsParagraph
 	}
 	return labelBracketsEscaped
@@ -612,8 +620,8 @@ func bracketsBalance(value string, paragraphRule bool) bool {
 
 const paragraphEscapedBracket = '\x00'
 
-func linkLabel(nodes []*Node, index int, link Mark) string {
-	var label strings.Builder
+func bracketsInLinkLabel(nodes []*Node, index int, link Mark) string {
+	var brackets strings.Builder
 	for _, node := range nodes[index:] {
 		if node.Type != "text" {
 			break
@@ -627,14 +635,18 @@ func linkLabel(nodes []*Node, index int, link Mark) string {
 		}
 		scan := newForwardScan(node.Text)
 		for offset := 0; offset < len(node.Text); offset++ {
-			if node.Text[offset] == '[' && linkOpener(node.Text, offset, scan) {
-				label.WriteByte(paragraphEscapedBracket)
-				continue
+			switch char := node.Text[offset]; char {
+			case '[':
+				if linkOpener(node.Text, offset, scan) {
+					char = paragraphEscapedBracket
+				}
+				brackets.WriteByte(char)
+			case ']', paragraphEscapedBracket:
+				brackets.WriteByte(char)
 			}
-			label.WriteByte(node.Text[offset])
 		}
 	}
-	return label.String()
+	return brackets.String()
 }
 
 func opensAngleConstruct(char byte) bool {
