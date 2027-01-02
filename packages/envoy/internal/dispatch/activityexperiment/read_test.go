@@ -88,7 +88,7 @@ func sliced(t *testing.T, s fixtureSession) []activity.ExperimentHour {
 	hours := map[time.Time]*activity.ExperimentHour{}
 	at := func(h time.Time) *activity.ExperimentHour {
 		if hours[h] == nil {
-			hours[h] = &activity.ExperimentHour{Host: "linux-experiments", SessionID: s.ID, WorkerRole: s.Role,
+			hours[h] = &activity.ExperimentHour{Host: "experiment-pods", SessionID: s.ID, WorkerRole: s.Role,
 				AgentName: s.Agent, Hour: h}
 		}
 		return hours[h]
