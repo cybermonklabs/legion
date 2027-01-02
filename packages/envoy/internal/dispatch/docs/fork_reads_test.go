@@ -17,25 +17,29 @@ import (
 
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type renderingChecks struct {
+	service *Service
+
 	mu       sync.Mutex
 	calls    map[string]int
 	failures []string
 }
 
 func checkRenderings(service *Service) *renderingChecks {
-	checks := &renderingChecks{calls: map[string]int{}}
+	checks := &renderingChecks{service: service, calls: map[string]int{}}
 	service.checkRendering = checks.check
 	return checks
 }
 
 func (c *renderingChecks) check(at string, write *liveWrite) {
-	problem := renderingProblem(write)
+	problem := renderingProblem(c.service, write)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls[at]++
@@ -60,14 +64,32 @@ func (c *renderingChecks) requireNoRenderingFailures(t *testing.T) {
 	}
 }
 
-func renderingProblem(write *liveWrite) string {
+func documentOfWrite(service *Service, write *liveWrite) *crdt.Doc {
+	if write.fork != nil {
+		return write.fork
+	}
+	live := service.srv.GetDoc(write.artifactID)
+	if live == nil || write.finished {
+		return nil
+	}
+	document := live.Clone(forkOptions(write.clientID)...)
+	for _, update := range write.updates {
+		if err := crdt.ApplyUpdateV1(document, update, nil); err != nil {
+			return nil
+		}
+	}
+	return document
+}
+
+func renderingProblem(service *Service, write *liveWrite) string {
 	if write.rendered == nil {
 		return ""
 	}
-	if write.fork == nil {
-		return "the write holds a rendering but no fork"
+	document := documentOfWrite(service, write)
+	if document == nil {
+		return "the write holds a rendering but no document"
 	}
-	fresh, err := treeOf(write.fork)
+	fresh, err := treeOf(document)
 	if err != nil {
 		return fmt.Sprintf("read the fork: %v", err)
 	}
@@ -225,7 +247,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						return err
 					}
 					requireForkReads(t, "MarkQuote", readForkReads(service).minus(base), forkReads{read: 2})
-					if problem := renderingProblem(mode.requireForkedAs(t, ctx, artifactID)); problem != "" {
+					if problem := renderingProblem(service, mode.requireForkedAs(t, ctx, artifactID)); problem != "" {
 						t.Errorf("after MarkQuote: %s", problem)
 					}
 					base = readForkReads(service)
@@ -321,7 +343,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						t.Errorf("a refused MarkQuote answered %+v, want nothing", anchored)
 					}
 					requireForkReads(t, "the refused MarkQuote", readForkReads(service).minus(base), refusal.reads)
-					if problem := renderingProblem(write); problem != "" {
+					if problem := renderingProblem(service, write); problem != "" {
 						t.Errorf("after the refusal: %s", problem)
 					}
 					if refusal.abandoned != (write.fork == nil) || refusal.abandoned != (write.rendered == nil) {
@@ -390,7 +412,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 					_, err := service.MarkQuote(ctx, document, mark, quote, nil)
 					requireForkReads(t, "MarkQuote", readForkReads(service).minus(base), outside.reads)
 					write := mode.requireForkedAs(t, ctx, document)
-					if problem := renderingProblem(write); problem != "" {
+					if problem := renderingProblem(service, write); problem != "" {
 						t.Errorf("after the refusal: %s", problem)
 					}
 					if write.rendered != nil || outside.abandoned != (write.fork == nil) {

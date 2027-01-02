@@ -165,7 +165,7 @@ func TestAWriteKeepsTheLinkOfEachPictureThatItBrings(t *testing.T) {
 		artifactID := newDocument(t, "Before.\n")
 		seedServiceText(t, service, artifactID, "Before.\n")
 		if err := joinedWrite(service, func(ctx context.Context) error {
-			op, err := service.openLiveOperation(ctx, artifactID)
+			op, err := service.openLiveOperation(ctx, artifactID, false)
 			if err != nil {
 				return err
 			}

@@ -5,6 +5,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -69,6 +70,9 @@ func (u uploadReading) withoutImageLinksWhereTooLarge(markdown, liveMarkdown str
 func (op *liveOperation) dropImageLinks(refused error, before, after renderedTree, answered *renderedTree, working stillWorking) (previous, fitted renderedTree, err error) {
 	if previous, fitted, err = fitWithoutImageLinks(refused, before, after, working); err != nil {
 		return before, after, err
+	}
+	if op.step != nil {
+		return before, after, &needsCopy{accesslog.EditImageLinks}
 	}
 	valid, err := pmdoc.ValidateDocument(fitted.tree, "Update")
 	if err != nil {

@@ -155,7 +155,7 @@ func (*serviceSeams) runAfterAnchorRefresh(string, int) {}
 
 func (*serviceSeams) runCheckRendering(string, *liveWrite) {}
 
-func (*serviceSeams) runCheckKeptTree(*crdt.Doc, keptBlocks, pmdoc.ValidDocument) {}
+func (*serviceSeams) runCheckKeptTree(*crdt.YXmlFragment, keptBlocks, pmdoc.ValidDocument) {}
 
 func (*serviceSeams) runCheckRenderingAtCommit(*liveWrite) {}
 

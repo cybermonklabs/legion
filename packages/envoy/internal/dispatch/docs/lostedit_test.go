@@ -36,6 +36,21 @@ func startEditInFlight(t *testing.T, service *Service, artifactID string, ops ..
 	return edit
 }
 
+func startEditOnACopy(t *testing.T, service *Service, artifactID string, ops ...model.EditOp) *editInFlight {
+	t.Helper()
+	edit := joinEditInFlight(t, service, artifactID)
+	if _, err := service.docTree(edit.ctx, artifactID); err != nil {
+		t.Fatalf("read the document in the edit's transaction: %v", err)
+	}
+	if _, err := service.ApplyOps(edit.ctx, artifactID, ops, lostEditAgent, nil); err != nil {
+		t.Fatalf("apply agent operations: %v", err)
+	}
+	if joinedLiveWrite(edit.ctx, artifactID).fork == nil {
+		t.Fatal("an edit whose transaction had read the document holds no copy of it")
+	}
+	return edit
+}
+
 func joinEditInFlight(t *testing.T, service *Service, artifactID string) *editInFlight {
 	t.Helper()
 	ctx := context.Background()
@@ -67,7 +82,7 @@ func (e *editInFlight) judgeLoss() error {
 	if err != nil {
 		return err
 	}
-	return e.service.refuseLostWrite(e.artifactID, write, &lostEditAgent, answers)
+	return e.service.refuseLostWrite(e.ctx, e.artifactID, write, &lostEditAgent, answers)
 }
 
 func (e *editInFlight) snapshot(ctx context.Context) error {

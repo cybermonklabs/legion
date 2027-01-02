@@ -7,6 +7,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -86,12 +87,15 @@ func (s *Service) withPlacesDecided(ctx context.Context, tx batchSender, artifac
 }
 
 func (s *Service) placeOnFork(ctx context.Context, op *liveOperation, before pmdoc.ValidDocument) (pmdoc.ValidDocument, *settledPlaces, error) {
-	if needsDecodeCapCheck(op.fork) {
+	if op.step == nil && needsDecodeCapCheck(op.fork) {
 		return before, nil, nil
 	}
 	decision, err := s.placesOwed(ctx, op.tx, op.write.artifactID, before.Node(), op.decidedComment)
 	if err != nil || !decision.outside {
 		return before, nil, err
+	}
+	if op.step != nil {
+		return before, nil, &needsCopy{accesslog.EditOwedPlaces}
 	}
 	if _, err := op.change(func() error {
 		_, err := rewriteLiveWith(op.fork, func(live *pmdoc.Node) bool {

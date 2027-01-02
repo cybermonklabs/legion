@@ -2596,7 +2596,7 @@ func TestABrowserThatJoinsDuringARebuildNeverHoldsTheReplacedHistory(t *testing.
 	var joined dialedBrowser
 	refused := false
 	err := joinedWrite(service, func(ctx context.Context) error {
-		op, err := service.openLiveOperation(ctx, artifactID)
+		op, err := service.openLiveOperation(ctx, artifactID, false)
 		if err != nil {
 			return err
 		}

@@ -99,6 +99,17 @@ func storedUpdatesInOrder(t *testing.T, database *store.Store, artifactID string
 	return updates
 }
 
+func storedDocument(t *testing.T, database *store.Store, artifactID string) *crdt.Doc {
+	t.Helper()
+	document := newDocumentCopy()
+	for _, update := range storedUpdatesInOrder(t, database, artifactID) {
+		if err := crdt.ApplyUpdateV1(document, update, nil); err != nil {
+			t.Fatalf("read the stored document: %v", err)
+		}
+	}
+	return document
+}
+
 func pruneAsTheBuildBefore(t *testing.T, database *store.Store, artifactID string, target int64) {
 	t.Helper()
 	ctx := testwait.Context(t)

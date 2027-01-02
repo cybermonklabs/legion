@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"errors"
 	"slices"
 
 	"github.com/reearth/ygo/crdt"
@@ -17,6 +18,7 @@ type WrittenBlocks struct {
 	readItems   []crdt.ID
 	items       []crdt.ID
 	changed     []int
+	own         []*Node
 	listChanged bool
 	wrote       bool
 }
@@ -45,7 +47,8 @@ func ReadBlocks(frag *crdt.YXmlFragment, tree *Node) *WrittenBlocks {
 // Empty says that the write changed no block and no list of blocks.
 func (w *WrittenBlocks) Empty() bool { return w == nil || !w.wrote }
 
-// With is w after the write's next operation, which turned before into after, the tree of frag now.
+// With is w after the write's next operation, which turned before into after, the tree of frag now. It reads each
+// changed block from frag again, for ClashMerged.
 func (w *WrittenBlocks) With(frag *crdt.YXmlFragment, before, after *Node) *WrittenBlocks {
 	if w.readTree == nil || before == nil || after == nil {
 		return &WrittenBlocks{wrote: true}
@@ -71,7 +74,27 @@ func (w *WrittenBlocks) With(frag *crdt.YXmlFragment, before, after *Node) *Writ
 		}
 		next.changed = append(next.changed, at)
 	}
+	if !next.readOwn(frag) {
+		return &WrittenBlocks{wrote: true}
+	}
 	return next
+}
+
+func (w *WrittenBlocks) readOwn(frag *crdt.YXmlFragment) bool {
+	held, _, paired := w.changedIn(frag)
+	if !paired {
+		return false
+	}
+	reader := unsharedReader(nil)
+	w.own = make([]*Node, len(held))
+	for index, element := range held {
+		node, err := readHeld(element, func(element *crdt.YXmlElement) (*Node, error) { return reader.element(element, nil, 1) })
+		if err != nil {
+			return false
+		}
+		w.own[index] = node
+	}
+	return true
 }
 
 func holdsItems(frag *crdt.YXmlFragment, items []crdt.ID) bool {
@@ -131,32 +154,30 @@ func (w *WrittenBlocks) Clash(frag *crdt.YXmlFragment, read BlockReader) *BlockC
 	return nil
 }
 
-// ClashMerged answers which block of the write does not read in merged as in own. merged is the document with the
-// write's updates in it, and own is the write's copy, which nobody else writes. Words that somebody removed and brought
-// back read as before, so Clash passes them, but the update of a write that replaced them no longer removes them.
-func (w *WrittenBlocks) ClashMerged(merged *crdt.YXmlFragment, read BlockReader, own *crdt.YXmlFragment) *BlockClash {
+// ErrUnreadBlocks says that a write changed blocks and holds no reading of them.
+var ErrUnreadBlocks = errors.New("a write holds no reading of the blocks that it changed")
+
+// ClashMerged answers which block of the write does not read in merged as the write left it. merged is the document
+// with the write's updates in it. Words that somebody removed and brought back read as before, so Clash passes them, but
+// the update of a write that replaced them no longer removes them.
+func (w *WrittenBlocks) ClashMerged(merged *crdt.YXmlFragment, read BlockReader) (*BlockClash, error) {
 	if w.readTree == nil {
-		return &BlockClash{}
+		return &BlockClash{}, nil
+	}
+	if len(w.own) != len(w.changed) {
+		return nil, ErrUnreadBlocks
 	}
 	held, _, paired := w.changedIn(merged)
-	written, _, kept := w.changedIn(own)
-	if !paired || !kept {
-		return &BlockClash{}
+	if !paired {
+		return &BlockClash{}, nil
 	}
-	unshared := unsharedReader(nil)
 	for index, at := range w.changed {
 		node, err := readHeld(held[index], read)
-		if err != nil {
-			return w.clashAt(at)
-		}
-		wrote, err := readHeld(written[index], func(element *crdt.YXmlElement) (*Node, error) {
-			return unshared.element(element, nil, 1)
-		})
-		if err != nil || (node == nil) != (wrote == nil) || node != nil && !node.EqualWithBlockIDs(wrote) {
-			return w.clashAt(at)
+		if wrote := w.own[index]; err != nil || (node == nil) != (wrote == nil) || node != nil && !node.EqualWithBlockIDs(wrote) {
+			return w.clashAt(at), nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (w *WrittenBlocks) clashAt(at int) *BlockClash {

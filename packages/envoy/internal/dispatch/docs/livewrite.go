@@ -320,7 +320,7 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	case len(write.updates) == 0:
 		fork, err = s.readFork(ctx, write)
 	default:
-		fork, err = s.rebuildFork(ctx, write)
+		fork, err = s.forkOfWritten(ctx, write)
 	}
 	if err != nil {
 		return nil, err
@@ -334,6 +334,18 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 }
 
 var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this document: the write has ended, or an operation failed after it changed the document and the document has changed since", ErrServiceUnavailable)
+
+func (s *Service) forkOfWritten(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	if !write.renderingStored {
+		return s.rebuildFork(ctx, write)
+	}
+	write.clientID = crdt.NewClientID()
+	fork, err := s.rebuildFork(ctx, write)
+	if errors.Is(err, errForkReleased) {
+		return s.forkFromTransaction(ctx, write)
+	}
+	return fork, err
+}
 
 func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	var fork *crdt.Doc
@@ -416,32 +428,37 @@ func (w *liveWrite) continueFork(fork *crdt.Doc, generation int64, updates [][]b
 }
 
 func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
-	tx, _ := txFromContext(ctx)
-	if err := s.allowWriteInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}, !write.ownerClosed); err != nil {
-		return nil, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
-	}
-	stored, deletes, err := historyHeadUnderDocumentLock(ctx, tx, write.artifactID)
-	if err != nil {
-		return nil, err
-	}
-	write.deletes = deletes
-	live, err := s.roomToForkFrom(ctx, write, stored, deletes)
+	live, stored, err := s.roomOfWrite(ctx, write)
 	if err != nil {
 		return nil, err
 	}
 	if live == nil {
-		if live, err = s.readyRoomToForkFrom(ctx, tx, write, stored, deletes); err != nil {
-			return nil, err
-		}
+		return s.coldFork(ctx, write, stored, write.deletes)
 	}
-	if live != nil {
-		var copied preloadedEdit
-		if edit := preloadedEditOf(ctx, write.artifactID); edit != nil {
-			copied = edit.take()
-		}
-		return s.warmFork(ctx, write, live, copied)
+	var copied preloadedEdit
+	if edit := preloadedEditOf(ctx, write.artifactID); edit != nil {
+		copied = edit.take()
 	}
-	return s.coldFork(ctx, write, stored, deletes)
+	return s.warmFork(ctx, write, live, copied)
+}
+
+func (s *Service) roomOfWrite(ctx context.Context, write *liveWrite) (live *crdt.Doc, stored historyHead, err error) {
+	tx, _ := txFromContext(ctx)
+	if err := s.allowWriteInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}, !write.ownerClosed); err != nil {
+		return nil, historyHead{}, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
+	}
+	stored, deletes, err := historyHeadUnderDocumentLock(ctx, tx, write.artifactID)
+	if err != nil {
+		return nil, historyHead{}, err
+	}
+	write.deletes = deletes
+	if live, err = s.roomToForkFrom(ctx, write, stored, deletes); err != nil {
+		return nil, historyHead{}, err
+	}
+	if live == nil {
+		live, err = s.readyRoomToForkFrom(ctx, tx, write, stored, deletes)
+	}
+	return live, stored, err
 }
 
 func (s *Service) readyRoomToForkFrom(ctx context.Context, tx pgx.Tx, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
@@ -513,12 +530,15 @@ func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc
 	var hold *roomHold
 	instance := s.instanceOf(live)
 	if copied.loaded.Doc == nil {
-		accesslog.EditOf(ctx).WorkedAgain(copied.again)
+		accesslog.EditOf(ctx).WorkedAgain(copyCase(copied))
 		if instance != nil {
 			copied.loaded.Stamp, copied.loaded.Generation = DocumentStamp{Version: instance.cursor.heldInDocument()}, instance.cursor.historyGeneration()
 		}
 		if copied.loaded.Doc, point, read, err = s.forkPoint(write.artifactID, live, write.clientID, nil); err != nil {
 			return nil, err
+		}
+		if copied.planned || copied.room != instance || copied.seq != point.seq {
+			copied.read, copied.rendered = markedTree{}, nil
 		}
 		copied.room, copied.seq = instance, point.seq
 	}
@@ -562,7 +582,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 		return nil, s.coldLoadFailed(ctx, write.artifactID, err)
 	}
 	if edit != nil {
-		if err := s.storeCopiedText(ctx, write, edit); err != nil {
+		if err := s.storeUnstoredText(ctx, write, edit); err != nil {
 			return nil, err
 		}
 	}
@@ -623,7 +643,7 @@ func (w *liveWrite) takeCold(edit preloadedEdit) {
 }
 
 func (w *liveWrite) holdCopy(copied preloadedEdit) {
-	copied.read, copied.rendered = markedTree{}, nil
+	copied.read, copied.rendered, copied.blocks = markedTree{}, nil, nil
 	w.copied = copied
 }
 
@@ -772,6 +792,14 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 }
 
 func (s *Service) docTreeAndRoom(ctx context.Context, artifactID string) (*pmdoc.Node, *roomCursor, error) {
+	if write := joinedLiveWrite(ctx, artifactID); write != nil {
+		if stands, err := s.renderedWithoutCopy(ctx, write); err != nil {
+			return nil, nil, err
+		} else if stands {
+			rendering, _ := s.reuseRendering(write, nil, "docTree")
+			return rendering.tree, write.point.cursor, nil
+		}
+	}
 	fork, err := s.joinRead(ctx, artifactID)
 	if err != nil {
 		return nil, nil, err

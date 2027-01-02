@@ -572,6 +572,14 @@ func onFirst(room string, do func()) func(string) {
 	}
 }
 
+func onEach(room string, do func()) func(string) {
+	return func(name string) {
+		if name == room {
+			do()
+		}
+	}
+}
+
 func TestStoredOrderHeldBrowserEditUnderAnAgentVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID, entered, release := heldAppendService(t)

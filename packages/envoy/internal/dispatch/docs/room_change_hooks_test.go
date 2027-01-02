@@ -86,7 +86,7 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 	if got := readForkReads(service).minus(base); got != (forkReads{renderingReused: 1}) {
 		t.Fatalf("the capture made %+v, want one rendering reused: it read the fork again, so nothing here is tested", got)
 	}
-	fresh, err := treeOf(write.fork)
+	fresh, err := treeOf(documentOfWrite(service, write))
 	if err != nil {
 		t.Fatalf("read the fork: %v", err)
 	}

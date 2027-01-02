@@ -71,6 +71,7 @@ go_library(
         "blocks.go",
         "carry_block_ids.go",
         "carry_fallback.go",
+        "change_testhooks.go",
         "changed_children.go",
         "changed_reading.go",
         "code_text.go",

@@ -108,7 +108,7 @@ func (b *typedBlock) requireText(want string) {
 func TestAnEditLandsInThePauseAfterALetterOfSomebodyWhoTypesInItsBlock(t *testing.T) {
 	t.Parallel()
 	block := newTypedBlock(t)
-	waits, copies, waited := 0, 0, false
+	waits, reads, waited := 0, 0, false
 	block.betweenTheReadAndTheVersion(func(run int) {
 		if waited = false; run < 3 {
 			block.types("walks", "x")
@@ -119,9 +119,9 @@ func TestAnEditLandsInThePauseAfterALetterOfSomebodyWhoTypesInItsBlock(t *testin
 		block.types("walks", "y")
 		waited = true
 	})
-	block.documents.OnOpenCopyFollowsForTest(func(string) {
-		if copies++; waited {
-			t.Error("the edit copied the document after the letter that it waited for")
+	block.documents.OnOpenReadForTest(func(string) {
+		if reads++; waited {
+			t.Error("the edit read the document after the letter that it waited for")
 		}
 	})
 	before := len(apitest.AccessLines(t, block.logged))
@@ -129,8 +129,8 @@ func TestAnEditLandsInThePauseAfterALetterOfSomebodyWhoTypesInItsBlock(t *testin
 	if first.Code != http.StatusOK {
 		t.Fatalf("the edit = %d: %s", first.Code, first.Body.String())
 	}
-	if runs := accesslogtest.EditFields(apitest.OneAccessLogLine(t, block.logged, before))["edit_runs"]; runs != "3" || waits != 2 || copies != 3 {
-		t.Errorf("the edit ran %s times, waited %d times and copied the document %d times, want 3, 2 and 3", runs, waits, copies)
+	if runs := accesslogtest.EditFields(apitest.OneAccessLogLine(t, block.logged, before))["edit_runs"]; runs != "3" || waits != 2 || reads != 3 {
+		t.Errorf("the edit ran %s times, waited %d times and read the document %d times, want 3, 2 and 3", runs, waits, reads)
 	}
 	const landed = "Opening line.\n\nThe blue fox xyxywalks over the old tunnel.\n\nClosing line.\n"
 	block.requireText(landed)

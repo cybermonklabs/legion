@@ -89,6 +89,7 @@ go_library(
         "ledger_pending.go",
         "ledger_texts.go",
         "ledger_versions.go",
+        "live_step.go",
         "livewrite.go",
         "logged_fault.go",
         "lostedit.go",

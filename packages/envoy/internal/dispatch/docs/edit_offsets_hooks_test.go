@@ -52,7 +52,7 @@ func TestAnEditKeepsTheOffsetsOfAWholeRender(t *testing.T) {
 					if write.cold == opened {
 						t.Errorf("the write forked the stored document: %t, want %t", write.cold, !opened)
 					}
-					fresh, err := treeOf(write.fork)
+					fresh, err := treeOf(documentOfWrite(service, write))
 					if err != nil {
 						return fmt.Errorf("read the fork: %w", err)
 					}

@@ -18,6 +18,7 @@ type roomShadow struct {
 	logger         *slog.Logger
 
 	mu        sync.Mutex
+	unread    bool
 	doc       *crdt.Doc
 	markdown  *string
 	installed bool
@@ -32,10 +33,10 @@ type shadowRepair struct {
 }
 
 func (w *liveWrite) newShadow() *roomShadow {
-	if w.finished || len(w.updates) == 0 || w.fork == nil || (!w.cold && w.point.cursor == nil) {
+	if w.finished || len(w.updates) == 0 || w.fork == nil && !w.renderingStored || (!w.cold && w.point.cursor == nil) {
 		return nil
 	}
-	w.shadow = &roomShadow{doc: w.fork, cursor: w.point.cursor, generation: w.generation, othersMeasured: int64(w.versions[0]), from: w.point.seq}
+	w.shadow = &roomShadow{unread: w.fork == nil, doc: w.fork, cursor: w.point.cursor, generation: w.generation, othersMeasured: int64(w.versions[0]), from: w.point.seq}
 	return w.shadow
 }
 
@@ -188,8 +189,11 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 		if window.shadow == nil || !window.provisional(class.cursor, class.seq) {
 			continue
 		}
-		changed := window.shadow.measure(room, class, window.repairs)
 		stored[index].othersMeasured = min(class.othersMeasured, window.shadow.othersMeasured)
+		if window.shadow.unread {
+			continue
+		}
+		changed := window.shadow.measure(room, class, window.repairs)
 		switch {
 		case !changed:
 			stored[index].changed, stored[index].credit = false, nil
@@ -206,7 +210,7 @@ func (sh *roomShadow) measure(room string, class *queuedClass, repairs []shadowR
 	if class.shadowed {
 		return class.shadowChanged
 	}
-	if sh.released {
+	if sh.released || sh.unread {
 		return class.contentChanged
 	}
 	if !sh.rendered {

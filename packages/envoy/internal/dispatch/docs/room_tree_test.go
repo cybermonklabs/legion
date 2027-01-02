@@ -27,8 +27,8 @@ func sameEncodedNode(a, b *pmdoc.Node) bool {
 	return firstErr == nil && secondErr == nil && a.EqualWithBlockIDs(b) && bytes.Equal(first, second)
 }
 
-func checkKeptTree(doc *crdt.Doc, kept keptBlocks, read pmdoc.ValidDocument) {
-	whole, err := pmdoc.ReadUnshared(doc.GetXmlFragment(fragmentName))
+func checkKeptTree(fragment *crdt.YXmlFragment, kept keptBlocks, read pmdoc.ValidDocument) {
+	whole, err := pmdoc.ReadUnshared(fragment)
 	switch {
 	case err != nil:
 		addKeptTreeProblem(fmt.Sprintf("%s: the copy does not read: %v", buildingTest(), err))

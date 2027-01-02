@@ -188,7 +188,11 @@ func (s *Service) storeRoomAhead(ctx context.Context, tx pgx.Tx, room string, st
 }
 
 func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
-	fork, err := s.forkLive(ctx, write)
+	fork := write.fork
+	stands, err := s.renderedWithoutCopy(ctx, write)
+	if err == nil && !stands {
+		fork, err = s.forkLive(ctx, write)
+	}
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -209,6 +213,10 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	}
 	render := func() (renderedTree, error) {
 		return renderStorable(ctx, tx, room, func() (*pmdoc.Node, error) {
+			fork, err := s.forkLive(ctx, write)
+			if err != nil {
+				return nil, err
+			}
 			valid, err := s.readForkTree(fork)
 			return valid.Node(), err
 		})

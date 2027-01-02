@@ -18,7 +18,9 @@ func (*commitHooks) forkPointPosition(string) {}
 
 func (*commitHooks) coldForkDecoded(string) {}
 
-func (*commitHooks) openCopyFollows(string) {}
+func (*commitHooks) openRead(string) {}
+
+func (*commitHooks) writesInStep(string, *crdt.Transaction) (wrote func()) { return func() {} }
 
 func (*commitHooks) differenceTaken(string, int) {}
 

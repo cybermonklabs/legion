@@ -20,6 +20,8 @@ type lossCheck struct {
 	since      uint64
 	blocks     []map[string]struct{}
 	inserted   pmdoc.AuthoredText
+	holders    pmdoc.TextHolders
+	whole      bool
 	suggestion string
 	rejected   bool
 }
@@ -92,38 +94,16 @@ func (s *Service) refuseOthersChanges(ctx context.Context, tx pgx.Tx, room strin
 	if err := s.refuseChangedByOthers(write, answers); err != nil {
 		return err
 	}
-	return s.refuseLostWrite(room, write, actor, answers)
+	return s.refuseLostWrite(ctx, room, write, actor, answers)
 }
 
-func (s *Service) refuseLostWrite(room string, write *liveWrite, actor *model.Actor, answers []roombus.Answer) error {
+func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveWrite, actor *model.Actor, answers []roombus.Answer) error {
 	if write.loss == nil {
 		return nil
 	}
-	judged, moved := write.fork, s.movedSinceRead(write)
-	var lost []int
-	var err error
-	if moved != nil && !write.loss.standsIn(moved, s.fragmentOf(moved), write.fork) {
-		if judged, err = s.mergedInto(moved, write); err != nil {
-			return err
-		}
-		if lost, err = write.loss.lost(judged); err != nil {
-			return err
-		}
-		moved = nil
-	}
-	shared := sharedUpdates(answers)
-	if len(lost) == 0 && len(shared) > 0 && (judged != write.fork || !write.loss.standsAfter(shared, write.fork)) {
-		if moved != nil {
-			if judged, err = s.mergedInto(moved, write); err != nil {
-				return err
-			}
-		}
-		if lost, err = lostWithSharedUpdates(s.logger, room, write.loss, judged, answers); err != nil {
-			return err
-		}
-	}
-	if len(lost) == 0 {
-		return nil
+	lost, err := s.lostOfWrite(ctx, room, write, answers)
+	if err != nil || len(lost) == 0 {
+		return err
 	}
 	refusal := &ErrEditLost{
 		ArtifactID:   write.artifactID,
@@ -135,6 +115,41 @@ func (s *Service) refuseLostWrite(room string, write *liveWrite, actor *model.Ac
 		refusal.Ops = lost
 	}
 	return refusal
+}
+
+func (s *Service) lostOfWrite(ctx context.Context, room string, write *liveWrite, answers []roombus.Answer) ([]int, error) {
+	if write.fork == nil {
+		if lost, judged, err := s.lostInRoom(write, sharedUpdates(answers)); judged || err != nil {
+			return lost, err
+		}
+		if _, err := s.forkLive(ctx, write); err != nil {
+			return nil, err
+		}
+	}
+	judged, moved := write.fork, s.movedSinceRead(write)
+	var lost []int
+	var err error
+	if moved != nil && !write.loss.standsIn(moved, s.fragmentOf(moved), write.fork) {
+		if judged, err = s.mergedInto(moved, write); err != nil {
+			return nil, err
+		}
+		if lost, err = write.loss.lost(judged); err != nil {
+			return nil, err
+		}
+		moved = nil
+	}
+	shared := sharedUpdates(answers)
+	if len(lost) == 0 && len(shared) > 0 && (judged != write.fork || !write.loss.standsAfter(shared, write.fork)) {
+		if moved != nil {
+			if judged, err = s.mergedInto(moved, write); err != nil {
+				return nil, err
+			}
+		}
+		if lost, err = lostWithSharedUpdates(s.logger, room, write.loss, judged, answers); err != nil {
+			return nil, err
+		}
+	}
+	return lost, nil
 }
 
 func sharedUpdates(answers []roombus.Answer) [][]byte {

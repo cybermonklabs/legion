@@ -34,9 +34,9 @@ type editFacts struct {
 type EditCase string
 
 const (
-	// EditWaitingUpdate: the open document held an update that waits for a missing one when the edit came,
-	// or took one in after the edit's copy of it. The edit then copied it under the lock, or loaded it
-	// there where another request held it while it still lacked a stored write.
+	// EditWaitingUpdate: the open document held an update that waits for a missing one. The edit then
+	// copied it under the lock, or loaded it there where another request held it while it still lacked a
+	// stored write.
 	EditWaitingUpdate EditCase = "waiting_update"
 	// EditNewSchema: a new block schema was installed between the edit's load and its commit.
 	EditNewSchema EditCase = "new_schema"
@@ -50,6 +50,28 @@ const (
 	// EditUnfitUpdate: an update that was stored after the edit's load waits for a missing one, or takes
 	// the document past its limit of items.
 	EditUnfitUpdate EditCase = "unfit_update"
+	// EditClosedDocument: the document that the edit read while it was open closed before the edit's lock,
+	// so the edit loaded it under the lock. Each case below is one in which the edit copied the open
+	// document under its lock; an edit of none of them writes without a copy.
+	EditClosedDocument EditCase = "closed_document"
+	// EditNoOpenTree: the edit holds no reading of the open document, as where that is outside the block
+	// schema, or its transaction had read or written the document before.
+	EditNoOpenTree EditCase = "no_open_tree"
+	// EditBlocksWithoutID: a block of the document has no id of its own, so the edit gives it one first.
+	EditBlocksWithoutID EditCase = "blocks_without_id"
+	// EditOwedPlaces: a stored comment or suggestion marks several texts of the document, and the edit
+	// first removes the marks outside its place.
+	EditOwedPlaces EditCase = "owed_places"
+	// EditTableRemoval: an operation removes a row or a column of a table under a token.
+	EditTableRemoval EditCase = "table_removal"
+	// EditImageLinks: the written document is too large and is stored without the links of its images.
+	EditImageLinks EditCase = "image_links"
+	// EditItemLimit: the document is near the number of items that one update may hold.
+	EditItemLimit EditCase = "item_limit"
+	// EditMovedDocument: the open document changed between the reading and the write in each try.
+	EditMovedDocument EditCase = "moved_document"
+	// EditUnreadWrite: the written document cannot be read back.
+	EditUnreadWrite EditCase = "unread_write"
 )
 
 // StartEdit says that a run of the document edit of ctx's request starts, and gives the run its hand on

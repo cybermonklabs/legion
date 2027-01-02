@@ -177,19 +177,20 @@ func TestALostWriteUsesAValidShareAfterAnInvalidShare(t *testing.T) {
 	defer pair.gateB.release()
 	share := pair.shareOfB(t)
 	write := joinedLiveWrite(edit.ctx, pair.artifactID)
-	if write == nil || write.loss == nil || write.fork == nil {
-		t.Fatal("the edit has no fork and loss check to judge against the shares")
+	if write == nil || write.loss == nil {
+		t.Fatal("the edit has no loss check to judge against the shares")
 	}
-	if lost, err := write.loss.lost(write.fork); err != nil || len(lost) != 0 {
+	document := documentOfWrite(pair.taskA, write)
+	if lost, err := write.loss.lost(document); err != nil || len(lost) != 0 {
 		t.Fatalf("the edit before the shares lost %v (%v), want its text intact", lost, err)
 	}
 	answers := []roombus.Answer{{Process: "invalid-share", Updates: []byte{0xff}}, share}
-	lost, err := lostWithSharedUpdates(pair.taskA.logger, pair.artifactID, write.loss, write.fork, answers)
+	lost, err := lostWithSharedUpdates(pair.taskA.logger, pair.artifactID, write.loss, document, answers)
 	if err != nil || !reflect.DeepEqual(lost, []int{0}) {
 		t.Fatalf("the shares lost %v (%v), want operation 0 removed by the valid share after the invalid one", lost, err)
 	}
-	if lost, err := write.loss.lost(write.fork); err != nil || len(lost) != 0 {
-		t.Fatalf("judging the shares changed the edit's fork: lost %v (%v), want its text intact", lost, err)
+	if lost, err := write.loss.lost(document); err != nil || len(lost) != 0 {
+		t.Fatalf("judging the shares changed the edit's document: lost %v (%v), want its text intact", lost, err)
 	}
 }
 

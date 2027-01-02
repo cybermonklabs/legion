@@ -187,7 +187,7 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 				ledger = ledgerFrom(joined)
 				ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "Added paragraph.\n"}}
 				if prior {
-					op, err := service.openLiveOperation(joined, artifactID)
+					op, err := service.openLiveOperation(joined, artifactID, false)
 					if err != nil {
 						return err
 					}
@@ -395,7 +395,7 @@ func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 	parked := crdt.EncodeStateAsUpdateV1(peer, missing)
 	history := historyCountOf(t, service, artifactID)
 	err := joinedWriteContext(loaded, service, func(joined context.Context) error {
-		op, err := service.openLiveOperation(joined, artifactID)
+		op, err := service.openLiveOperation(joined, artifactID, false)
 		if err != nil {
 			return err
 		}

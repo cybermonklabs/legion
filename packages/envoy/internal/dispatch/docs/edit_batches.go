@@ -30,7 +30,13 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working, asRead: read}, actor, func() (string, error) {
 			return documentMarkdown(tree)
-		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
+		}, func(valid pmdoc.ValidDocument, held *pmdoc.Node) error {
+			document, readErr := s.joinRead(ctx, artifactID)
+			if readErr != nil {
+				return readErr
+			}
+			return refuseUnwritableRetry(document, valid, held)
+		}, err)
 	}
 	if tree != read {
 		prevalidated.asRead = tableSnapshotsOf(read, ops, working)
@@ -105,6 +111,9 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 	}
 	write := batchWrite{ops: ops, precondition: precondition, working: working}
 	if HasTableAnchorMutation(ops) {
+		if edit := preloadedEditOf(ctx, artifactID); edit != nil && edit.loaded.Doc == nil {
+			edit.again = accesslog.EditTableRemoval
+		}
 		prevalidated, err := s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor, s.stillWorkingIn(ctx))
 		if err != nil {
 			return EditOutcome{}, fmt.Errorf("prevalidate live document operations: %w", err)
@@ -112,53 +121,69 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 		write.prevalidated = prevalidated
 		s.releasePassedFork(ctx, joinedLiveWrite(ctx, artifactID))
 	}
-	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
+	return s.applyBatchWrite(ctx, artifactID, actor, &write)
+}
+
+func (s *Service) applyBatchWrite(ctx context.Context, artifactID string, actor model.Actor, write *batchWrite) (EditOutcome, error) {
+	opts := write.options()
+	opts.inStep = func(op *liveOperation, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error)) error {
+		held, _, err := s.planBatch(ctx, artifactID, actor, write, current, previous, nil)
+		if err != nil {
+			return err
+		}
+		return s.writeInStep(ctx, op, write, current, held)
+	}
+	err := s.applyLiveOperation(ctx, artifactID, actor, opts, func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
-		var mutationErr error
-		transact(func(transaction *crdt.Transaction) {
-			start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOfTransaction(transaction, fragment) })
-			if err != nil {
-				mutationErr = err
-				return
-			}
-			tree := start.node
-			start.asRead, start.rendered = write.asRead, joinedLiveWrite(ctx, artifactID).rendered
-			read := cmp.Or(write.asRead, tree)
-			if err := checkEditPrecondition(read, *precondition); err != nil {
-				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
-				return
-			}
-			if mutationErr = checkReviewedDocument(ctx, read, precondition.Document); mutationErr != nil {
-				return
-			}
-			stamped := start.stampAskBlocks()
-			var unguarded []model.EditBlockPrecondition
-			if write.batch, unguarded, err = write.run(start); err != nil {
-				mutationErr = err
-				return
-			}
-			if write.outcome, write.valid, write.written, mutationErr = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), previous, working); mutationErr != nil {
-				return
-			}
-			write.outcome.UnguardedBlocks = unguarded
-			mutationErr = recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
-				if err := working(); err != nil {
-					return err
-				}
-				var err error
-				if write.edited, err = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
-					return err
-				}
-				return s.registerStampedAskBlocks(ctx, artifactID, stamped)
-			})
-		})
-		if mutationErr != nil {
-			return mutationErr
+		held, stamped, err := s.planBatch(ctx, artifactID, actor, write, current, previous, func() (*pmdoc.Node, error) { return treeOf(doc) })
+		if err != nil {
+			return err
 		}
-		return nil
+		return recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
+			var updateErr error
+			transact(func(transaction *crdt.Transaction) {
+				if write.edited, updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, held); updateErr != nil {
+					return
+				}
+				updateErr = s.registerStampedAskBlocks(ctx, artifactID, stamped)
+			})
+			return updateErr
+		})
 	})
 	return write.answer(ctx, err)
+}
+
+func (s *Service) planBatch(ctx context.Context, artifactID string, actor model.Actor, write *batchWrite, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), read func() (*pmdoc.Node, error)) (held *pmdoc.Node, stamped []stampedAsk, err error) {
+	start, err := editTree(current, read)
+	if err != nil {
+		return nil, nil, err
+	}
+	held, start.rendered = start.node, joinedLiveWrite(ctx, artifactID).rendered
+	var unguarded []model.EditBlockPrecondition
+	if write.precondition == nil {
+		stamped = start.stampAskBlocks()
+		write.batch, err = s.applyOperations(ctx, artifactID, start, write.ops, write.removal, write.working)
+	} else {
+		start.asRead = write.asRead
+		asRead := cmp.Or(write.asRead, held)
+		if err := checkEditPrecondition(asRead, *write.precondition); err != nil {
+			return nil, nil, adviseRemovedPreconditionBlock(start, write.ops, err)
+		}
+		if err := checkReviewedDocument(ctx, asRead, write.precondition.Document); err != nil {
+			return nil, nil, err
+		}
+		stamped = start.stampAskBlocks()
+		write.batch, unguarded, err = write.run(start)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(write.ops), dropperOf(ctx, actor), previous, write.working); err != nil {
+		return nil, nil, err
+	}
+	write.outcome.UnguardedBlocks = unguarded
+	return held, stamped, write.working()
 }
 
 type batchWrite struct {
@@ -337,38 +362,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		return EditOutcome{Token: token}, nil
 	}
-	write := batchWrite{ops: ops, removal: removal, working: working}
-	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
-		fragment := doc.GetXmlFragment(fragmentName)
-		since := authoredClock(ctx, artifactID, doc)
-		start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOf(doc) })
-		if err != nil {
-			return err
-		}
-		tree := start.node
-		start.rendered = joinedLiveWrite(ctx, artifactID).rendered
-		stamped := start.stampAskBlocks()
-		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, write.removal, working); err != nil {
-			return err
-		}
-		if write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), previous, working); err != nil {
-			return err
-		}
-		return recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
-			if err := working(); err != nil {
-				return err
-			}
-			var updateErr error
-			transact(func(transaction *crdt.Transaction) {
-				if write.edited, updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
-					return
-				}
-				updateErr = s.registerStampedAskBlocks(ctx, artifactID, stamped)
-			})
-			return updateErr
-		})
-	})
-	return write.answer(ctx, err)
+	return s.applyBatchWrite(ctx, artifactID, actor, &batchWrite{ops: ops, removal: removal, working: working})
 }
 
 func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {

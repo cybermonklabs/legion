@@ -1311,11 +1311,10 @@ func (c *pageChanges) undoes() {
 	c.peer.flush()
 }
 
-func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
+func TestAnEditReadsAgainWhatChangedInTheOpenDocument(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(8) {
-		follows := seed < 4
-		t.Run(fmt.Sprintf("seed=%d, the copy follows the document: %t", seed, follows), func(t *testing.T) {
+		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
@@ -1340,40 +1339,12 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 			}
 			page.types()
 			page.deletes()
-			differences := 0
-			typesInTheDifference := func() (stop func()) {
-				typing := false
-				types := func() {
-					if !typing {
-						typing = true
-						page.types()
-						typing = false
-					}
-				}
-				before := func(string) { types() }
-				after := func(string, int) {
-					differences++
-					types()
-					service.commitHooks.beforeReadPointDrain.Store(nil)
-				}
-				service.commitHooks.beforeReadPointDrain.Store(&before)
-				service.commitHooks.afterDifferenceTaken.Store(&after)
-				return func() {
-					service.commitHooks.beforeReadPointDrain.Store(nil)
-					service.commitHooks.afterDifferenceTaken.Store(nil)
-				}
-			}
 			for round := range 16 {
 				at := fmt.Sprintf("seed %d, round %d", seed, round)
 				waitForLandedAppends(t, service, artifactID)
 				loaded, err := loadEdit(testwait.Context(t), service, artifactID)
 				if err != nil {
-					t.Fatalf("%s: the copy before the lock: %v", at, err)
-				}
-				edit := loaded.Value(preloadedEditKey{}).(*preloadedEdit)
-				copied := edit.loaded.Doc
-				if !follows {
-					edit.unfollow()
+					t.Fatalf("%s: read the document before the lock: %v", at, err)
 				}
 				switch round {
 				case 0:
@@ -1387,158 +1358,97 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 					}
 				}
 				waitForLandedAppends(t, service, artifactID)
-				typed := !follows && round > 2 && round%2 == 0
 				if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
-					stop := func() {}
-					if typed {
-						stop = typesInTheDifference()
-					}
-					op, err := service.openLiveOperation(joined, artifactID)
-					stop()
+					op, err := service.openLiveOperation(joined, artifactID, true)
 					if err != nil {
 						return err
 					}
 					defer op.abandon()
-					if op.fork != copied {
-						t.Fatalf("%s: the edit did not take the copy that it made before its lock", at)
+					if op.step == nil {
+						t.Fatalf("%s: the edit does not write in the open document", at)
 					}
-					if credited := op.write.state.creditSeq.Load(); !typed && op.write.forkSeq != credited {
+					if credited := op.write.state.creditSeq.Load(); op.write.forkSeq != credited {
 						t.Errorf("%s: the edit counts the authors of its text through change %d, want %d", at, op.write.forkSeq, credited)
 					}
 					fresh, _, _, err := service.forkPoint(artifactID, peer.room(), crdt.NewClientID(), nil)
 					if err != nil {
 						return err
 					}
-					if problem := copyDifference(op.fork, fresh); problem != "" {
-						t.Errorf("%s: %s", at, problem)
-					}
 					if want, err := treeOf(fresh); err != nil {
-						t.Errorf("%s: read a new copy: %v", at, err)
+						t.Errorf("%s: read a copy: %v", at, err)
 					} else if kept := op.write.prepared.tree.Node(); !kept.EqualWithBlockIDs(want) {
-						t.Errorf("%s: the tree that the edit kept from before its lock differs from that of a new copy", at)
+						t.Errorf("%s: the tree of the edit is not that of a copy", at)
 					} else if valid, err := pmdoc.ValidateDocument(kept, "test"); err != nil || !reflect.DeepEqual(op.write.prepared.tree.DistinctBlockIDs(), valid.DistinctBlockIDs()) {
-						t.Errorf("%s: the block ids that the edit kept from before its lock are not those of its tree (%v)", at, err)
+						t.Errorf("%s: the block ids of the edit are not those of its tree (%v)", at, err)
 					}
 					return nil
 				}); err != nil {
 					t.Fatalf("%s: take the lock: %v", at, err)
 				}
 			}
-			if agents == 0 || !follows && differences == 0 {
-				t.Fatalf("seed %d made %d edits of another agent, and a page typed beside %d differences", seed, agents, differences)
+			if agents == 0 {
+				t.Fatalf("seed %d made no edit of another agent", seed)
 			}
 		})
 	}
 }
 
-func TestAnEditBesideATypingPageKeepsItsCopyAndReadsOnlyTheTypedBlock(t *testing.T) {
+func TestAnEditBesideATypingPageReadsOnlyTheTypedBlockAndCopiesNothing(t *testing.T) {
 	t.Parallel()
-	everyLook := func(hooks *commitHooks) *atomic.Pointer[func(string)] { return &hooks.beforeReadPointDrain }
 	for _, row := range []struct {
-		name                       string
-		whileCopying, whileLocking func(*commitHooks) *atomic.Pointer[func(string)]
-		between                    func(peer *roomPeer, letter func())
-		readsAgain                 []int
+		name            string
+		before, between int
+		tries           int
+		copies          int
 	}{
-		{name: "a letter that the copy holds and one after it", readsAgain: []int{0}, between: func(_ *roomPeer, letter func()) { letter() },
-			whileCopying: func(hooks *commitHooks) *atomic.Pointer[func(string)] { return &hooks.afterOpenCopyFollows }},
-		{name: "letters between the copy and the lock", readsAgain: []int{0}, between: func(_ *roomPeer, letter func()) { letter(); letter() }},
-		{name: "a letter at each look under the lock", readsAgain: []int{0}, between: func(_ *roomPeer, letter func()) { letter() }, whileLocking: everyLook},
-		{name: "more than a copy follows", readsAgain: []int{0, 2}, between: func(peer *roomPeer, letter func()) {
-			for range 2 {
-				pasted, text := strings.Repeat("pasted ", maxFollowedBytes/10), peer.text("Charlie")
-				peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 7, pasted, nil) })
-				peer.send(func(txn *crdt.Transaction) { text.Delete(txn, 7, len(pasted)) })
-			}
-			letter()
-		}},
+		{name: "nobody types", tries: 1},
+		{name: "letters between the reading and the lock", before: 2, tries: 1},
+		{name: "a letter between the plan and the write", between: 1, tries: 2},
+		{name: "a letter in two tries", between: 2, tries: 3},
+		{name: "a letter in each try", between: 3, tries: 4, copies: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newResidentReadService(t, preloadedText)
 			peer := newRoomPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, nil)
-			letters, typing := 0, false
 			letter := func() {
-				letters++
 				text := peer.text("Alpha")
 				peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 5, "!", nil) })
 			}
-			types := func(at func(*commitHooks) *atomic.Pointer[func(string)]) (stop func()) {
-				if at == nil {
-					return func() {}
-				}
-				hook := func(string) {
-					if !typing && letters < 6 {
-						typing = true
-						letter()
-						typing = false
-					}
-				}
-				at(&service.commitHooks).Store(&hook)
-				return func() { at(&service.commitHooks).Store(nil) }
-			}
-
-			stop := types(row.whileCopying)
 			loaded, err := loadEdit(testwait.Context(t), service, artifactID)
-			stop()
 			if err != nil {
-				t.Fatalf("copy the document before the lock: %v", err)
+				t.Fatalf("read the document before the lock: %v", err)
 			}
-			edit := loaded.Value(preloadedEditKey{}).(*preloadedEdit)
-			copied, tree := edit.loaded.Doc, edit.read.tree.Node()
-			if row.between != nil {
-				row.between(peer, letter)
+			for range row.before {
+				letter()
 			}
 			waitForLandedAppends(t, service, artifactID)
+			tries, copies := 0, 0
+			service.afterForkRead = onEach(artifactID, func() {
+				if tries++; tries <= row.between {
+					letter()
+				}
+			})
+			reads := service.renderPaths.treeBlockReads.Load()
 			if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
-				stop := types(row.whileLocking)
-				op, err := service.openLiveOperation(joined, artifactID)
-				stop()
-				if err != nil {
-					return err
-				}
-				if op.fork != copied {
-					t.Error("the edit did not take the copy that it made before its lock")
-				}
-				prepared := op.write.prepared.tree.Node()
-				if got, err := treeOf(op.fork); err != nil || !prepared.EqualWithBlockIDs(got) {
-					t.Errorf("the tree that the edit kept from before its lock is not that of its copy (%v)", err)
-				}
-				if ids := op.write.prepared.tree.DistinctBlockIDs(); ids == nil || ids != op.write.prepared.tree.DistinctBlockIDs() {
-					t.Error("the edit counts the block ids of its copy again under the lock")
-				}
-				if prepared != nil {
-					for index, block := range prepared.Children {
-						if again := block != tree.Children[index]; again != slices.Contains(row.readsAgain, index) {
-							t.Errorf("block %d of the copy was read again under the lock: %t", index, again)
-						}
-					}
-				}
-				before := readForkReads(service)
-				if _, err := service.ApplyOps(joined, artifactID, replaceOp("Bravo", "Baker"), preloadedAgent, nil); err != nil {
-					return err
-				}
-				if got := readForkReads(service).minus(before).read; got != 0 {
-					t.Errorf("the edit read the whole document %d times under the lock, want none", got)
-				}
-				return nil
+				service.OnForkPointPositionForTest(func(string) { copies++ })
+				defer service.OnForkPointPositionForTest(nil)
+				_, err := service.ApplyOps(joined, artifactID, replaceOp("Bravo", "Baker"), preloadedAgent, nil)
+				return err
 			}); err != nil {
 				t.Fatalf("edit the document: %v", err)
 			}
-			if letters == 0 {
-				t.Fatal("the page typed nothing")
+			if tries != row.tries || copies != row.copies {
+				t.Errorf("the edit read the document %d times and copied it %d times, want %d and %d", tries, copies, row.tries, row.copies)
+			}
+			if read, most := service.renderPaths.treeBlockReads.Load()-reads, uint64(min(row.before, 1)+min(row.between, stepTries-1)); read != most {
+				t.Errorf("the edit read %d blocks again, want the typed one each time, %d", read, most)
 			}
 			waitForLandedAppends(t, service, artifactID)
-			want := "Alpha" + strings.Repeat("!", letters) + " paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n"
-			stored, err := service.storedTree(context.Background(), artifactID)
-			if err != nil {
-				t.Fatalf("read the stored document: %v", err)
-			}
-			if got, err := documentMarkdown(stored); err != nil || got != want {
-				t.Errorf("the store holds %q (%v), want %q", got, err, want)
-			}
-			if got := followersOf(service, peer.room()); got != 0 {
-				t.Errorf("%d copies still follow the document after the edit, want none", got)
+			want := "Alpha" + strings.Repeat("!", row.before+row.between) + " paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n"
+			waitForPersistedProofText(t, service.store, artifactID, want)
+			if problem := copyDifference(peer.room(), storedDocument(t, service.store, artifactID)); problem != "" {
+				t.Errorf("the open document and the stored one: %s", problem)
 			}
 		})
 	}
@@ -1577,29 +1487,6 @@ func TestAGuardedRowEditKeepsItsCopyWhereAPageTypesDuringItsCheck(t *testing.T) 
 	}
 	waitForLandedAppends(t, service, artifactID)
 	waitForPersistedProofText(t, service.store, artifactID, "Alpha! paragraph.\n\n| Key | Value |\n| --- | --- |\n| retain | row |\n")
-}
-
-func followersOf(service *Service, live *crdt.Doc) int {
-	rendering := service.renderingOf(live)
-	rendering.deliver.Lock()
-	defer rendering.deliver.Unlock()
-	return len(rendering.followers)
-}
-
-func TestACopyStopsFollowingWhenItsRequestEnds(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newResidentReadService(t, preloadedText)
-	peer := newRoomPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, nil)
-	request, end := context.WithCancel(testwait.Context(t))
-	defer end()
-	if _, err := loadEdit(request, service, artifactID); err != nil {
-		t.Fatalf("copy the document before the lock: %v", err)
-	}
-	if got := followersOf(service, peer.room()); got != 1 {
-		t.Fatalf("%d copies follow the document, want the one of the edit", got)
-	}
-	end()
-	testwait.Eventually(t, "the copy to stop following the document", func() bool { return followersOf(service, peer.room()) == 0 })
 }
 
 func copyDifference(kept, fresh *crdt.Doc) string {
@@ -1688,7 +1575,7 @@ func TestAnEditCountsItsBlockIDsBeforeItsLock(t *testing.T) {
 				t.Fatalf("copy the document before the lock: %v", err)
 			}
 			if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
-				op, err := service.openLiveOperation(joined, artifactID)
+				op, err := service.openLiveOperation(joined, artifactID, false)
 				if err != nil {
 					return err
 				}
@@ -1915,7 +1802,7 @@ func TestAnEditAsksTheOpenDocumentWhetherItsTextStands(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := lostEditServiceWith(t, document)
-			edit := startEditInFlight(t, service, artifactID, row.op)
+			edit := startEditOnACopy(t, service, artifactID, row.op)
 			before := service.srv.GetDoc(artifactID).StateVector()
 			if row.page != nil {
 				edit.browserWrites(t, func(tree *pmdoc.Node) *pmdoc.Node {

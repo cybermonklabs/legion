@@ -21,12 +21,13 @@ type preloadedEdit struct {
 	loaded     LoadedDocument
 	room       *roomInstance
 	seq        uint64
-	commits    *commitFollower
+	blocks     *pmdoc.WrittenBlocks
 	read       markedTree
 	rendered   *pmdoc.RenderedDocument
 	text       summedText
 	unstored   roomPoint
 	foldFirst  bool
+	planned    bool
 	again      accesslog.EditCase
 }
 
@@ -36,22 +37,17 @@ type summedText struct {
 }
 
 func (e *preloadedEdit) drop(again accesslog.EditCase) {
-	e.unfollow()
 	*e = preloadedEdit{artifactID: e.artifactID, foldFirst: e.foldFirst, again: again}
-}
-
-func (e *preloadedEdit) unfollow() {
-	if e.commits != nil {
-		e.commits.stop()
-	}
-	e.commits = nil
 }
 
 func (e *preloadedEdit) take() preloadedEdit {
 	taken := *e
-	e.commits = nil
 	e.drop("")
 	return taken
+}
+
+func (e *preloadedEdit) readsOpen() bool {
+	return e != nil && e.room != nil && e.loaded.Doc == nil && e.read.tree.Node() != nil
 }
 
 func (e *preloadedEdit) overtakenByInstall() bool {
@@ -68,25 +64,21 @@ type preloadedEditKey struct{}
 // LoadBeforeLock is what an edit of artifactID prepares in its turn, before its transaction
 // (store.Pool.BeginInTurnLoading), and the context in which the edit's ApplyOps finds it. The edit
 // locks owner. The document that is open in this process takes the rows stored after its own, and
-// the edit copies it; without an open one that reaches the stored head, the edit loads and renders
-// the stored document. It then reads the document's tree. Where nothing says that an open document's
-// text reads back as the document, as after a person typed, the edit reads the whole text back here.
-// An open document that holds an update which waits for a missing one is copied under the lock. Where
-// the edit's own load finds no document that an edit can own, the edit folds the stored history
-// instead.
+// the edit reads its tree and its text there and copies nothing; without an open one that reaches the
+// stored head, the edit loads, reads and renders the stored document. Where nothing says that an open
+// document's text reads back as the document, as after a person typed, the edit reads the whole text
+// back here. An open document that holds an update which waits for a missing one is copied under the
+// lock. Where the edit's own load finds no document that an edit can own, the edit folds the stored
+// history instead.
 //
-// An opening that runs again keeps what the edit prepared, and ApplyOps takes in what came since.
-// ApplyOps writes into that document, so a second run of the edit itself loads its own. The copy of
-// an open document follows that document's commits until ApplyOps takes the copy or ctx ends, but at
-// most 1 MiB of them. After more, and where another document is open than the copied one, ApplyOps asks
-// the open document for what the copy lacks. The copy serves after its room has closed too, if the
-// store took all that the room held at the copy. Where that document is open and the store lacks some
-// of it, the edit stores that first.
+// An opening that runs again keeps what the edit prepared, and ApplyOps takes in what came since: of
+// an open document it reads again what somebody changed. ApplyOps writes into a document that the edit
+// loaded, so a second run of the edit itself loads its own.
 //
 // The load waits for the close of a room that failed, because an operation inside a transaction is
 // refused until that close has ended: the close takes the lock that the transaction holds.
 func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad) {
-	edit, waited, following := &preloadedEdit{artifactID: artifactID}, &openRoomWaited{}, ctx
+	edit, waited := &preloadedEdit{artifactID: artifactID}, &openRoomWaited{}
 	ctx = context.WithValue(ctx, preloadedEditKey{}, edit)
 	return context.WithValue(ctx, openRoomWaitedKey{}, waited), store.TurnLoad{
 		Owner: owner,
@@ -97,7 +89,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 			if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 				return err
 			}
-			if live := s.openRoomReady(ctx, artifactID, waited); live != nil && s.copyOpen(following, edit, live) {
+			if live := s.openRoomReady(ctx, artifactID, waited); live != nil && s.readOpen(edit, live) {
 				return nil
 			}
 			loaded, err := func() (LoadedDocument, error) {
@@ -116,10 +108,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 			s.readPreloaded(edit)
 			return nil
 		},
-		Forget: func() {
-			edit.drop("")
-			*edit = preloadedEdit{}
-		},
+		Forget: func() { *edit = preloadedEdit{} },
 	}
 }
 
@@ -162,51 +151,6 @@ func preloadedEditOf(ctx context.Context, artifactID string) *preloadedEdit {
 func carriesLoadedDocument(ctx context.Context, artifactID string) bool {
 	edit := preloadedEditOf(ctx, artifactID)
 	return edit != nil && edit.loaded.Doc != nil && edit.room == nil
-}
-
-func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.Doc) (open bool) {
-	room, rendering := s.instanceOf(live), s.renderingOf(live)
-	if room == nil || rendering == nil {
-		return false
-	}
-	commits := rendering.follow(maxFollowedBytes)
-	s.commitHooks.openCopyFollows(edit.artifactID)
-	var seq uint64
-	loaded := LoadedDocument{Stamp: DocumentStamp{Version: room.cursor.heldInDocument()}, Generation: room.cursor.historyGeneration()}
-	var laid *layoutRendering
-	var kept keptBlocks
-	live.View(func(view *crdt.ApplyView) {
-		seq, laid = rendering.seq, rendering.withSettledReading()
-		kept = rendering.keptTree()
-		loaded.Doc = view.Clone(forkOptions(crdt.NewClientID())...)
-	})
-	if parks(loaded.Doc) {
-		commits.stop()
-		edit.foldFirst = true
-		edit.drop(accesslog.EditWaitingUpdate)
-		return true
-	}
-	context.AfterFunc(ctx, commits.stop)
-	edit.loaded, edit.room, edit.seq, edit.commits = loaded, room, seq, commits
-	read, err := s.readKeepingTree(loaded.Doc, kept)
-	read.tree = read.tree.WithDistinctBlockIDs()
-	if err != nil {
-		return true
-	}
-	edit.read = read
-	if laid.madeUnder(read.schema) {
-		edit.rendered = laid.of(read.tree.Node())
-	} else if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
-		edit.rendered = rendered
-	}
-	if rendered := edit.rendered; rendered != nil {
-		if !rendered.Layout.Reading().Known() {
-			rendered.Layout = rendered.Layout.WithReading(pmdoc.ReadWhole(rendered.Tree, rendered.Markdown))
-		}
-		sum := pmdoc.TextSum(rendered.Markdown)
-		edit.text = summedText{markdown: rendered.Markdown, sha256: sum[:]}
-	}
-	return true
 }
 
 func (s *Service) readMarkedTree(doc *crdt.Doc) (markedTree, error) {
@@ -337,7 +281,7 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 		return roomPoint{}, pointRead{}, nil
 	}
 	stored := instance.cursor.heldInDocument()
-	point, read, updates, whole, err := s.changesSince(edit, live)
+	point, read, updates, whole, err := s.differenceFrom(edit, live)
 	if err != nil {
 		return roomPoint{}, pointRead{}, err
 	}
@@ -361,22 +305,9 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 		edit.drop(accesslog.EditWaitingUpdate)
 		return roomPoint{}, pointRead{}, nil
 	}
-	edit.unfollow()
 	edit.loaded.Stamp, edit.room, edit.seq = DocumentStamp{Version: stored}, instance, point.seq
 	read.mark.noPendingDeletes = true
 	return point, read, nil
-}
-
-func (s *Service) changesSince(edit *preloadedEdit, live *crdt.Doc) (point roomPoint, read pointRead, updates [][]byte, whole bool, err error) {
-	if edit.commits != nil && edit.room == s.instanceOf(live) {
-		if point, read, err = s.pointNow(edit.artifactID, live); err != nil {
-			return roomPoint{}, pointRead{}, nil, false, err
-		}
-		if updates, whole = edit.commits.between(edit.seq, point.seq); whole {
-			return point, read, updates, true, nil
-		}
-	}
-	return s.differenceFrom(edit, live)
 }
 
 func (s *Service) differenceFrom(edit *preloadedEdit, live *crdt.Doc) (point roomPoint, read pointRead, updates [][]byte, whole bool, err error) {
@@ -409,10 +340,7 @@ func (s *Service) returnCopy(ctx context.Context, write *liveWrite) {
 	}
 }
 
-const (
-	maxFollowedBytes    = 1 << 20
-	followedCommitBytes = 32
-)
+const followedCommitBytes = 32
 
 type commitFollower struct {
 	rendering *roomRendering
@@ -479,6 +407,15 @@ func (f *commitFollower) between(after, through uint64) (updates [][]byte, whole
 
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEdit, error) {
 	edit := preloadedEditOf(ctx, write.artifactID)
+	if edit.readsOpen() {
+		if !edit.room.storedThrough(edit.seq) && s.canStoreThrough(edit) {
+			edit.unstored = roomPoint{cursor: &edit.room.cursor, seq: edit.seq}
+			if err := s.storeUnstoredText(ctx, write, edit); err != nil {
+				return nil, err
+			}
+		}
+		edit.drop(accesslog.EditClosedDocument)
+	}
 	if edit == nil || edit.loaded.Doc == nil {
 		return nil, nil
 	}
@@ -490,7 +427,6 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEd
 			}
 			edit.unstored = roomPoint{cursor: &edit.room.cursor, seq: edit.seq}
 		}
-		edit.unfollow()
 		edit.room = nil
 	}
 	tx, _ := txFromContext(ctx)
@@ -586,7 +522,7 @@ func (s *Service) canStoreThrough(edit *preloadedEdit) bool {
 	return edit.room.canStoreThrough(edit.seq)
 }
 
-func (s *Service) storeCopiedText(ctx context.Context, write *liveWrite, edit *preloadedEdit) error {
+func (s *Service) storeUnstoredText(ctx context.Context, write *liveWrite, edit *preloadedEdit) error {
 	if edit.unstored.cursor == nil {
 		return nil
 	}
@@ -595,7 +531,7 @@ func (s *Service) storeCopiedText(ctx context.Context, write *liveWrite, edit *p
 	err := ledgerFrom(ctx).flushThrough(ctx, tx, write.artifactID, edit.unstored)
 	write.point, edit.unstored = roomPoint{}, roomPoint{}
 	if err != nil {
-		return fmt.Errorf("store the text of an edit's copy ahead of the edit: %w", err)
+		return fmt.Errorf("store the text that an edit read ahead of the edit: %w", err)
 	}
 	return nil
 }

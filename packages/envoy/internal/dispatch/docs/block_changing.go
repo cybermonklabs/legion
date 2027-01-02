@@ -234,13 +234,16 @@ func (s *Service) blockClash(write *liveWrite, written *pmdoc.WrittenBlocks, upd
 		}
 	}
 	fragment := document.GetXmlFragment(fragmentName)
-	if write.fork != nil {
-		merged, own := append(others[:len(others):len(others)], updates...), write.fork.GetXmlFragment(fragmentName)
-		if clash := clashAfter(document, merged, func(read pmdoc.BlockReader) *pmdoc.BlockClash {
-			return written.ClashMerged(fragment, read, own)
-		}); clash != nil {
-			return clash
+	merged := append(others[:len(others):len(others)], updates...)
+	if clash := clashAfter(document, merged, func(read pmdoc.BlockReader) *pmdoc.BlockClash {
+		clash, err := written.ClashMerged(fragment, read)
+		if err != nil {
+			s.log().Error("dispatch: refuse a write whose blocks cannot be compared with the document", "room", write.artifactID, "error", err)
+			return &pmdoc.BlockClash{}
 		}
+		return clash
+	}); clash != nil {
+		return clash
 	}
 	return clashAfter(document, others, func(read pmdoc.BlockReader) *pmdoc.BlockClash { return written.Clash(fragment, read) })
 }

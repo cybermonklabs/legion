@@ -218,7 +218,7 @@ func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, me
 }
 
 func rebuildJoined(ctx context.Context, service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (*lossCheck, error) {
-	op, err := service.openLiveOperation(ctx, artifactID)
+	op, err := service.openLiveOperation(ctx, artifactID, false)
 	if err != nil {
 		return nil, err
 	}

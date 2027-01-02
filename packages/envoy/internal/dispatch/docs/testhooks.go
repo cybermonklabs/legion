@@ -957,14 +957,14 @@ func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
 	s.commitHooks.afterColdForkDecoded.Store(&hook)
 }
 
-// OnOpenCopyFollowsForTest sets the hook copyOpen runs before it copies the open document for an edit that
-// has no lock yet. nil clears it.
-func (s *Service) OnOpenCopyFollowsForTest(hook func(room string)) {
+// OnOpenReadForTest sets the hook readOpen runs before an edit that has no lock yet reads the open document. nil
+// clears it.
+func (s *Service) OnOpenReadForTest(hook func(room string)) {
 	if hook == nil {
-		s.commitHooks.afterOpenCopyFollows.Store(nil)
+		s.commitHooks.beforeOpenRead.Store(nil)
 		return
 	}
-	s.commitHooks.afterOpenCopyFollows.Store(&hook)
+	s.commitHooks.beforeOpenRead.Store(&hook)
 }
 
 // OnDifferenceTakenForTest sets the hook differenceFrom runs once it has what an edit's copy lacks of

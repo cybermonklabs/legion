@@ -350,12 +350,12 @@ func (sh *renderShadow) forkRead() {
 		return
 	}
 	write := joinedLiveWrite(sh.opCtx, sh.artifactID)
-	if write == nil || write.fork == nil {
-		sh.failf("a fork read left the write no fork")
+	if write == nil || write.fork == nil && write.point.cursor == nil {
+		sh.failf("a read for a write left the write no document")
 		sh.mu.Unlock()
 		return
 	}
-	copied := write.fork.Clone(documentCopyOptions(maxUpdateItems)...)
+	copied := documentOfWrite(sh.service, write).Clone(documentCopyOptions(maxUpdateItems)...)
 	markdown, _, renderErr := shadowRender(copied)
 	read := shadowRead{err: renderErr}
 	if markdown != nil {
@@ -392,8 +392,8 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 		t.Fatalf("operation: %v", err)
 	}
 	write := joinedLiveWrite(ctx, sh.artifactID)
-	if write == nil || write.fork == nil {
-		t.Fatal("the operation left no write with a fork")
+	if write == nil || write.fork == nil && write.point.cursor == nil {
+		t.Fatal("the operation left no write with a document")
 	}
 	var before shadowRead
 	switch {
@@ -404,7 +404,7 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	default:
 		t.Fatal("the operation read no fork")
 	}
-	copied := write.fork.Clone(documentCopyOptions(maxUpdateItems)...)
+	copied := documentOfWrite(sh.service, write).Clone(documentCopyOptions(maxUpdateItems)...)
 	after, _, err := shadowRender(copied)
 	if err != nil {
 		t.Fatalf("render the fork the operation left: %v", err)
@@ -1643,7 +1643,7 @@ func TestAnEditRendersAsTheWholeDocumentAfterOtherWrites(t *testing.T) {
 				return
 			}
 			forks++
-			if problem := wholeRenderingProblem(write); problem != "" {
+			if problem := wholeRenderingProblem(service, write); problem != "" {
 				t.Errorf("%s: %s", at, problem)
 			}
 		}
@@ -1660,11 +1660,11 @@ func TestAnEditRendersAsTheWholeDocumentAfterOtherWrites(t *testing.T) {
 	}
 }
 
-func wholeRenderingProblem(write *liveWrite) string {
+func wholeRenderingProblem(service *Service, write *liveWrite) string {
 	if write.rendered == nil {
 		return "the edit holds no rendering of the document it took its lock with"
 	}
-	tree, err := treeOfUnshared(write.fork)
+	tree, err := treeOfUnshared(documentOfWrite(service, write))
 	if err != nil {
 		return fmt.Sprintf("read the edit's document: %v", err)
 	}

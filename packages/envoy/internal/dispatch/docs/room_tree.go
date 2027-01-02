@@ -150,13 +150,3 @@ func (r *roomRendering) chargeTreeLocked() {
 	r.resident.tree = r.tree.weight
 	r.chargeKeptLocked()
 }
-
-func (s *Service) readKeepingTree(doc *crdt.Doc, kept keptBlocks) (markedTree, error) {
-	s.forkTrees.read.Add(1)
-	tree, err := pmdoc.ReadUnsharedKeeping(doc.GetXmlFragment(fragmentName), kept.schema, kept.nodes)
-	if err != nil {
-		return markedTree{schema: kept.schema}, documentSchemaError(err)
-	}
-	s.serviceSeams.runCheckKeptTree(doc, kept, tree)
-	return markedTree{tree: tree, schema: kept.schema}, nil
-}

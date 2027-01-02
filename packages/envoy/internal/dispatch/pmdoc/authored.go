@@ -26,30 +26,64 @@ func AuthoredTextRuns(frag *crdt.YXmlFragment, client crdt.ClientID, since uint6
 	return authored, nil
 }
 
+// AuthoredTextWithin answers what AuthoredTextRuns does for the items of client from clock since up to until, where the
+// document holds no later one of them. It reads only the top-level blocks that hold one.
+func AuthoredTextWithin(frag *crdt.YXmlFragment, client crdt.ClientID, since, until uint64) (AuthoredText, error) {
+	if since >= until {
+		return AuthoredText{}, nil
+	}
+	written := crdt.NewIDSet()
+	written.Add(client, since, until-since)
+	blocks, untraced := frag.ChildrenHolding(written)
+	children := frag.Children()
+	items, paired := childItems(frag, len(children))
+	if !paired || !untraced.IsEmpty() {
+		return AuthoredTextRuns(frag, client, since, nil)
+	}
+	authored := AuthoredText{}
+	for index, child := range children {
+		if !blocks.HasID(items[index]) {
+			continue
+		}
+		if err := authored.collectChild(child, client, "", since, nil, 1); err != nil {
+			return nil, err
+		}
+	}
+	for block, runs := range authored {
+		authored[block] = normalizeRuns(runs)
+	}
+	return authored, nil
+}
+
 func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, block string, since uint64, only map[string]struct{}, depth int) error {
 	for _, child := range frag.Children() {
-		switch node := child.(type) {
-		case *crdt.YXmlElement:
+		if err := a.collectChild(child, client, block, since, only, depth); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a AuthoredText) collectChild(child crdt.XMLNode, client crdt.ClientID, block string, since uint64, only map[string]struct{}, depth int) error {
+	switch node := child.(type) {
+	case *crdt.YXmlElement:
+		if err := treeDepthError(depth); err != nil {
+			return err
+		}
+		return a.collect(&node.YXmlFragment, client, cmp.Or(blockIDOf(node), block), since, only, depth+1)
+	case *crdt.YXmlText:
+		if node.Len() > 0 {
 			if err := treeDepthError(depth); err != nil {
 				return err
 			}
-			if err := a.collect(&node.YXmlFragment, client, cmp.Or(blockIDOf(node), block), since, only, depth+1); err != nil {
-				return err
+		}
+		if only != nil {
+			if _, wanted := only[block]; !wanted {
+				return nil
 			}
-		case *crdt.YXmlText:
-			if node.Len() > 0 {
-				if err := treeDepthError(depth); err != nil {
-					return err
-				}
-			}
-			if only != nil {
-				if _, wanted := only[block]; !wanted {
-					continue
-				}
-			}
-			if runs := authoredRuns(node, client, since); len(runs) > 0 {
-				a[block] = append(a[block], runs...)
-			}
+		}
+		if runs := authoredRuns(node, client, since); len(runs) > 0 {
+			a[block] = append(a[block], runs...)
 		}
 	}
 	return nil

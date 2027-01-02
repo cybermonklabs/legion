@@ -93,8 +93,8 @@ func TestAWriteClashesWithAChangeOfABlockThatItChangedToo(t *testing.T) {
 			if err := crdt.ApplyUpdateV1(doc, crdt.EncodeStateAsUpdateV1(own, nil), nil); err != nil {
 				t.Fatal(err)
 			}
-			if clash := written.ClashMerged(frag, block, ownFrag); (clash != nil) != row.merged {
-				t.Errorf("clash in the merged text = %+v, want one: %t", clash, row.merged)
+			if clash, err := written.ClashMerged(frag, block); err != nil || (clash != nil) != row.merged {
+				t.Errorf("clash in the merged text = %+v, %v, want one: %t", clash, err, row.merged)
 			}
 		})
 	}
