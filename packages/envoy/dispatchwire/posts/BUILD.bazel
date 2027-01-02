@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "comment_reads.go",
         "comment_writes.go",
+        "post_queries.go",
         "posts.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/posts",

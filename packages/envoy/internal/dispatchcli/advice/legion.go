@@ -2,11 +2,14 @@ package advice
 
 import (
 	"context"
-	"net/url"
+	"encoding/json"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
+
+type chainIssue = issues.IssueReadFields[json.RawMessage, json.RawMessage]
 
 // Post is a post whose cadence line depends on whether Legion runs its issue: the tool that
 // posted, the issue it posted on (empty for none) and whether it replied to an ask.
@@ -14,13 +17,6 @@ type Post struct {
 	Tool     string
 	Issue    string
 	AskReply bool
-}
-
-type chainIssue struct {
-	Key     string   `json:"key"`
-	Project string   `json:"project"`
-	Parent  *string  `json:"parent"`
-	Labels  []string `json:"labels"`
 }
 
 // LegionRunsPostedIssue says whether Legion runs the issue of post, so its cadence line is left
@@ -37,7 +33,7 @@ func LegionRunsPostedIssue(ctx context.Context, x dispatchcli.Exec, step string,
 	}
 	read := func(key string) (chainIssue, bool) {
 		var issue chainIssue
-		in := dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: url.Values{"exclude": {"artifacts"}}}
+		in := dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: issues.IssueReadV2Query{Exclude: []string{"artifacts"}}.Values()}
 		_, err := x.Step(ctx, step, in, &issue)
 		return issue, err == nil
 	}

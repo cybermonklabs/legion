@@ -5,7 +5,12 @@ go_library(
     srcs = ["issueref.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatchcli/issueref",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatchcli"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/dispatchcli",
+    ],
 )
 
 go_test(

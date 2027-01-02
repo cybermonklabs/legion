@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 
@@ -169,7 +168,7 @@ func replyToMessage(ctx context.Context, x dispatchcli.Exec, id, body string) er
 	var reply posts.Message
 	answer, err := x.Step(ctx, "reply-message", dispatchcli.StepInput{
 		Path:  map[string]string{"id": id},
-		Query: url.Values{"follow_up": {"true"}},
+		Query: posts.ReplyQuery{FollowUp: true}.Values(),
 		Body:  posts.MessageAnswer{Body: body, Attempt: attempt, Actor: actor},
 	}, &reply)
 	if err != nil {
@@ -201,10 +200,7 @@ func replyText(kind, to, sent, replyID, stored string, duplicate *bool, follows 
 }
 
 func messageAttempt(ctx context.Context, x dispatchcli.Exec, id, session string) (int, error) {
-	in := dispatchcli.StepInput{Path: map[string]string{"id": id}}
-	if session != "" {
-		in.Query = url.Values{"session": {session}}
-	}
+	in := dispatchcli.StepInput{Path: map[string]string{"id": id}, Query: posts.ThreadReadQuery{Session: session}.Values()}
 	var thread posts.MessageThread
 	if _, err := x.Step(ctx, "read-message", in, &thread); err != nil {
 		if answered(err, 403, "THREAD_FORBIDDEN") || answered(err, 400, "SESSION_REQUIRED") || postref.NotFound(err, postref.Message) {
@@ -251,9 +247,7 @@ func newestAttemptThatReached(deliveries []posts.Delivery, session string) int {
 }
 
 func adviceLines(ctx context.Context, x dispatchcli.Exec, tool, issueStep, key string, body []byte) []string {
-	var advised struct {
-		Advice *advice.Advice `json:"advice"`
-	}
+	var advised advice.Advised
 	if json.Unmarshal(body, &advised) != nil || advised.Advice == nil {
 		return nil
 	}
