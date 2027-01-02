@@ -300,9 +300,9 @@ func TestAfterARestartTheMissingNoticeOfAnEndIsSentButNoneForAMessageThatIsDone(
 			sequence := rig.newestInLane(t)
 			letter := rig.deps.delivery.publishDeadLetter
 			running, stop := context.WithCancel(testwait.Context(t))
-			rig.deps.delivery.publishDeadLetter = func(ctx context.Context, _ string, _ contracts.Envelope, _ string) error {
+			rig.deps.delivery.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
 				stop()
-				return ctx.Err()
+				return context.Canceled
 			}
 			rig.sweepsAfterUnder(running, sidesPastTheHour)
 			rig.requireMarked(t, "before the restart", sequence)
