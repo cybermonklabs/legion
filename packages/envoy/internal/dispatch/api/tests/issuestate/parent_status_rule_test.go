@@ -544,10 +544,12 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	}
 }
 
-var ruleStatusWriters = []struct {
+type ruleStatusWriter struct {
 	name  string
 	write func(key, status string) apitest.RuleWrite
-}{
+}
+
+var ruleStatusWriters = []ruleStatusWriter{
 	{"the PATCH", func(key, status string) apitest.RuleWrite {
 		return apitest.PatchOf(key, map[string]any{"status": status})
 	}},
@@ -632,7 +634,9 @@ func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *t
 // that the write gives changes nothing.
 func TestAWriteOfTheStatusThatAnIssueHasReopensItsParentAndMovesTheOrder(t *testing.T) {
 	t.Parallel()
-	for _, writer := range ruleStatusWriters {
+	for _, writer := range append(slices.Clone(ruleStatusWriters), ruleStatusWriter{"the PUT of the state", func(key, status string) apitest.RuleWrite {
+		return apitest.RuleWrite{http.MethodPut, "/api/v2/issues/" + key + "/state", map[string]any{"state": status}}
+	}}) {
 		t.Run(writer.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewRuleRig(t, true)
