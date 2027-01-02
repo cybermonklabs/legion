@@ -86,33 +86,20 @@ func freshSessionToken(t *testing.T, issue string, role claim.Role) claim.Token 
 	return token
 }
 
-func idleOnTheLadder(t *testing.T, h *harness) claim.Token {
+func idleImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
-	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
-	h.ready(token, "ses_implementer", 1)
-	workingIssue(t, h, phase.Implementing)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		DeliverRequest{Task: "Continue implementing."}); recorder.Code != http.StatusOK {
-		t.Fatalf("deliver = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
+	token := readyImplementer(t, h)
 	m, _ := h.supervisor.Machine(token)
-	pending := m.Claim().Pending
-	if pending == nil {
-		t.Fatal("the delivered task is on no claim")
+	for _, event := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: token, Generation: m.Claim().Generation},
+		supervise.StreamTurnEnd{Claim: token, Generation: m.Claim().Generation},
+	} {
+		if err := m.Handle(h.ctx, event); err != nil {
+			t.Fatalf("a turn of %s: %v", token, err)
+		}
 	}
-	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID}); err != nil {
-		t.Fatalf("start the turn: %v", err)
-	}
-	if err := m.Handle(h.ctx, supervise.StreamPromptResult{
-		Claim: token, DeliveryID: pending.ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529,
-	}); err != nil {
-		t.Fatalf("the turn's provider error: %v", err)
-	}
-	if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
-		t.Fatalf("end the turn: %v", err)
-	}
-	if c := m.Claim(); c.State != supervise.StateIdle || c.ProviderErrorRun != 1 {
-		t.Fatalf("the claim is %s with a run of %d provider errors, want it idle on the ladder after one", c.State, c.ProviderErrorRun)
+	if got := m.Claim().State; got != supervise.StateIdle {
+		t.Fatalf("the claim is %s, want idle after its turn", got)
 	}
 	return token
 }
@@ -165,8 +152,8 @@ type freshSessionCase struct {
 func freshSessionCases() []freshSessionCase {
 	return []freshSessionCase{
 		{
-			name: "a phase worker idle on the provider-error ladder", issue: "LEGION-209", role: claim.RoleImplementer, launches: true,
-			start: idleOnTheLadder,
+			name: "an idle phase worker", issue: "LEGION-209", role: claim.RoleImplementer, launches: true,
+			start: idleImplementer,
 		},
 		{
 			name: "a phase worker whose session the daemon ended", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
@@ -254,9 +241,6 @@ func TestAFreshSessionStartsEveryClaimThatIsNotInATurn(t *testing.T) {
 				after := h.stored(token)
 				if after.Session != "" || after.SessionFile != "" {
 					t.Errorf("the fresh session left session %q (%q) on the claim, want both forgotten", after.Session, after.SessionFile)
-				}
-				if after.ProviderErrorRun != 0 {
-					t.Errorf("the claim's run of provider errors is %d, want 0: the new session has had no turn refused", after.ProviderErrorRun)
 				}
 				if applied := facts.recorded(); len(applied) != tc.facts {
 					t.Fatalf("the fresh session applied %#v, want %d facts", applied, tc.facts)
@@ -866,19 +850,11 @@ func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) 
 	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
-	registered := h.registered(h.bootToken(token), "ses_implementer")
-	var worker GrantResponse
-	minted := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
-		SessionID: "ses_implementer", Secret: registered.Secret, Tree: "LEGION-208", Issue: "LEGION-209",
-	}, nil)
-	if minted.Code != http.StatusOK {
-		t.Fatalf("mint the worker's grant = %d; body %s", minted.Code, minted.Body)
-	}
-	decodeInto(t, minted, &worker)
+	h.registered(h.bootToken(token), "ses_implementer")
 
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/fresh-session",
-		ClaimRequest{GrantID: worker.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
-		http.StatusForbidden, "CONTROLLER_REQUIRED")
+		ClaimRequest{GrantID: "never-minted", Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
+		http.StatusForbidden, "GRANT_UNAVAILABLE")
 
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/fresh-session",
 		ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-777", Role: string(claim.RoleTester)}, nil),

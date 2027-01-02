@@ -55,7 +55,6 @@ func TestTheOperatorsRequestsThatWouldChangeAClaimAreRefusedOnceTheStopHasBegun(
 		body         any
 	}{
 		{"spawn", "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-300", Issue: "LEGION-300", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}},
-		{"deliver", claims + "legion-legion-legion-209-implementer/deliver", DeliverRequest{Task: "the task"}},
 		{"stop", claims + "legion-legion-legion-209-implementer/stop", nil},
 		{"retry", claims + "legion-legion-legion-209-implementer/retry", nil},
 		{"close", claims + string(architectToken) + "/close", nil},

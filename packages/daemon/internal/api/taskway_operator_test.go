@@ -4,14 +4,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestAnOperatorTaskIsRefusedBeforeACommandProcessStarts(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.supervisor.deps.TaskByCommand = func(supervise.Claim) bool { return true }
 	body := spawnBody()
 	body.Task = "An operator's task."
 	answer := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)

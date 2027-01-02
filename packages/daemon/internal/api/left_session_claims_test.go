@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type leftRelease struct {
@@ -91,19 +90,6 @@ func controllerOn(t *testing.T, h *harness, route, issue string, role claim.Role
 	if !slices.Contains(want, recorder.Code) {
 		t.Fatalf("the controller's %s of %s's %s = %d, want one of %v; body %s", route, issue, role, recorder.Code, want, recorder.Body)
 	}
-}
-
-func failedController(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	token := claim.ControllerToken(testProject)
-	if _, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
-		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
-		Session: "ses_controller", SessionFile: "/sessions/ses_controller.jsonl", FailureCause: supervise.CauseProviderError,
-		Failure: "a provider error that cannot clear ended this claim's turn",
-	}); err != nil {
-		t.Fatalf("create the failed controller: %v", err)
-	}
-	return token
 }
 
 func wantLeftBehind(t *testing.T, h *harness, token claim.Token, session string) {

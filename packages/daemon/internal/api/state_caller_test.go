@@ -129,28 +129,6 @@ func claimViews(t *testing.T, body []byte) []map[string]any {
 	return views
 }
 
-func stripCachesSources(served map[string]any) {
-	for _, row := range served["capabilities"].([]any) {
-		if row := row.(map[string]any); row["source"] == cachesSource {
-			delete(row, "source")
-		}
-	}
-}
-
-func withoutCachesSources(t *testing.T, body []byte) []byte {
-	t.Helper()
-	var served map[string]any
-	if err := json.Unmarshal(body, &served); err != nil {
-		t.Fatalf("decode state %s: %v", body, err)
-	}
-	stripCachesSources(served)
-	encoded, err := json.Marshal(served)
-	if err != nil {
-		t.Fatalf("encode the state %s without its caches' source: %v", body, err)
-	}
-	return encoded
-}
-
 // If this test fails because it is brittle, delete it.
 func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 	t.Parallel()

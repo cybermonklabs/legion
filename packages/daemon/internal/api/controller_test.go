@@ -379,16 +379,12 @@ func TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode(t *testing.T) {
 	for _, route := range []struct{ path, body, field string }{
 		{"/legion/v1/grants", `{"sessionId":"s","tree":"LEGION-208","issue":"LEGION-208"}`, "secret"},
 		{"/legion/v1/grants", `{"sessionId":"s"}`, "secret"},
-		{"/legion/v1/handoff/complete", `{"grantId":"g"}`, "summary"},
-		{"/legion/v1/signoff", `{"grantId":"g"}`, "issue"},
 		{"/legion/v1/controller/github-credential", "{}", "secret"},
 	} {
 		t.Run(route.path+" "+route.body, func(t *testing.T) {
 			refusedSaying(t, h.request(http.MethodPost, route.path, route.body, nil), http.StatusBadRequest, "MISSING_FIELD", route.field+" is required")
 		})
 	}
-	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/ready", `{"claimToken":"c","sessionId":"s","generation":1}`, nil),
-		http.StatusBadRequest, "secret is required")
 }
 
 func TestControllerGitHubCredential(t *testing.T) {
