@@ -229,7 +229,7 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 			if err != nil {
 				return api.State{}, err
 			}
-			if cause == "" {
+			if cause == "" || rows.imported[issue.Key] {
 				view.Waits = append(view.Waits, api.WaitViewOf(run))
 			}
 		}
