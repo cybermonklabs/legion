@@ -2,10 +2,16 @@ package activitytimeline
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 )
+
+// ErrViewNotGranted is the error a read of Views wraps when the store does not admit a session it
+// names, or Dispatch's reader may not read the view: the caller answers that part empty or null
+// beside activity.ReasonNotGranted.
+var ErrViewNotGranted = errors.New("activity view not granted")
 
 // MaxViewPairs is the most sessions one read of a store view names. A page of session ties can
 // hold more pairs than distinct session IDs, so a reader splits a page into reads of this size.
@@ -231,11 +237,13 @@ type SessionMinute struct {
 // SessionCompaction is one compaction of one session: the message row the store holds for it,
 // with the identity the prototype gives it, its place in the session and when it happened.
 type SessionCompaction struct {
-	Host      string    `json:"host"`
-	SessionID string    `json:"session_id"`
-	ID        string    `json:"id"`
-	Seq       int64     `json:"seq"`
-	At        time.Time `json:"at"`
+	Host        string    `json:"host"`
+	SessionID   string    `json:"session_id"`
+	ID          string    `json:"id"`
+	Seq         int64     `json:"seq"`
+	At          time.Time `json:"at"`
+	Batch       int32     `json:"batch"`
+	RawFileHash uint64    `json:"raw_file_hash"`
 }
 
 // SessionHour is one hour of one session tied to one issue: the milliseconds the session was
@@ -307,6 +315,7 @@ type ToolCallRow struct {
 	IsAsync        *bool        `json:"is_async"`
 	Rev            int64        `json:"rev"`
 	Batch          int32        `json:"batch"`
+	RawFileHash    uint64       `json:"raw_file_hash"`
 	ResultLine     *int64       `json:"result_line"`
 	SkillCandidate bool         `json:"skill_candidate"`
 	SkillLoads     []SkillLoad  `json:"skill_loads"`
@@ -387,14 +396,15 @@ type WaitTarget struct {
 // kind and its text, cut to the length the page reads. It is the only row of any view that holds
 // content.
 type TranscriptEntry struct {
-	Host      string    `json:"host"`
-	SessionID string    `json:"session_id"`
-	EntryID   string    `json:"entry_id"`
-	Source    string    `json:"source"`
-	At        time.Time `json:"at"`
-	Kind      string    `json:"kind"`
-	Text      string    `json:"text"`
-	Batch     int32     `json:"batch"`
+	Host        string    `json:"host"`
+	SessionID   string    `json:"session_id"`
+	EntryID     string    `json:"entry_id"`
+	Source      string    `json:"source"`
+	At          time.Time `json:"at"`
+	Kind        string    `json:"kind"`
+	Text        string    `json:"text"`
+	Batch       int32     `json:"batch"`
+	RawFileHash uint64    `json:"raw_file_hash"`
 }
 
 // TranscriptCursor is where a page of the transcript starts: the entry after the one it names, in

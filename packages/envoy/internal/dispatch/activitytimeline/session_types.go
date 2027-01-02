@@ -77,6 +77,7 @@ type SessionDetail struct {
 	TranscriptNext     *TranscriptCursor   `json:"transcript_next"`
 	Skills             []SessionSkillRead  `json:"skills"`
 	SkillsUnknown      *activity.Unknown   `json:"skills_unknown"`
+	CutCoverage        *CutCoverage        `json:"cut_coverage"`
 	Telemetry          activity.Telemetry  `json:"telemetry"`
 	Coverage           []activity.Coverage `json:"coverage" nullable:"false"`
 }
