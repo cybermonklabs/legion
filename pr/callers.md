@@ -17,7 +17,7 @@
 
 **Not proven:** `legion rank-readers` and the daemon against production, which does not serve the three addresses yet. One real run of `legion rank-readers` follows when it does, before this merges; its output goes here.
 
-Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d02530ed1451bf01505536115a34993cb5`). It is ready for review. The merge train holds it until production serves the three addresses, since a daemon that calls them before that reads no order.
+Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d02530ed1451bf01505536115a34993cb5`). It is ready for review. It must not land before production serves the three addresses, since a daemon that calls them before that reads no newer order.
 
 ## Contract change census
 

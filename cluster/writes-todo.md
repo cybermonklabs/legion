@@ -59,3 +59,6 @@ Aim: on main by 4 January 02:00 UTC. Last date: 4 January 23:30 UTC (the release
 
 ## #23335 and the merge bot (architect, 2 January 13:33 UTC, plan version 30)
 The merge bot takes over from the train on 3 January at the earliest and does not read the train's holds. Once #23335 is approved and has main as its base, and production does not serve /work, /held-tasks and /admission-block yet: make it a draft. When production serves them: mark it ready (this starts ci again) and send the READY.
+
+## The three planted patches (architect, 2 January 14:01 UTC, plan version 31): replaces the section on #22605 above
+#22605 is closed: its head is on main inside #22164. Push nothing to its branch. The three patches of d8ecda75af57 go into the pull request of project-writes, as a commit of their own. They fit once #22814 is on main too. issuekit.CreateIssue is on main, edited by INFRA-10403: read it there for the outages call.
