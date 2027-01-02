@@ -4,6 +4,10 @@ go_library(
     name = "artifactcmd",
     srcs = [
         "add.go",
+        "artifact_check.go",
+        "artifact_check_read.go",
+        "artifact_check_run.go",
+        "artifact_check_text.go",
         "artifact_delete.go",
         "artifact_delete_run.go",
         "artifact_edit.go",
@@ -24,6 +28,7 @@ go_library(
     deps = [
         "//packages/envoy/clikit",
         "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/internal/dispatchcli",
@@ -39,6 +44,7 @@ go_library(
 go_test(
     name = "artifactcmd_test",
     srcs = [
+        "artifact_check_test.go",
         "artifact_edit_test.go",
         "artifact_upload_test.go",
         "artifact_writes_test.go",

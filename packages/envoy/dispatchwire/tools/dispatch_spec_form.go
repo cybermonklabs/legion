@@ -28,14 +28,14 @@ func dispatchSpecForm() Declaration {
 			},
 			{
 				Name: "list-child-issue", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/issues", Document: Public, QueryKeys: []string{"parent"}},
-				Condition: "once for each parent in the subtree when --root is given",
+				Route:     Route{Method: "GET", Path: "/api/v2/issues", Document: Public, QueryKeys: []string{"parent", "limit", "offset"}},
+				Condition: "once for each page of children of each parent in the subtree when --root is given",
 			},
 			{
 				Name: "list-child-artifact", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/artifacts", Document: Public},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/documents", Document: Public, QueryKeys: []string{"issue"}}},
-				Condition: "once for each descendant issue when --root is given",
+				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/artifacts", Document: Public, QueryKeys: []string{"limit", "offset"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/documents", Document: Public, QueryKeys: []string{"issue", "limit"}}},
+				Condition: "once for each page of documents of each descendant issue when --root is given",
 			},
 			{
 				Name: "read-issue", Role: Support,

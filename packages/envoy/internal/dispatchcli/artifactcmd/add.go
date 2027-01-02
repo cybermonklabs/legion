@@ -1,5 +1,6 @@
-// Package artifactcmd holds the artifact leaves of the Go dispatch that write documents: artifact
-// upload, delete, restore, update and edit. artifact check, approve and review are reviewcmd's.
+// Package artifactcmd holds the artifact leaves of the Go dispatch that write or check documents:
+// artifact upload, delete, restore, update, edit and check. artifact approve and review are
+// reviewcmd's.
 package artifactcmd
 
 import (
@@ -7,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const groupShort = "Upload, change and remove Dispatch documents."
+const groupShort = "Upload, change, remove and check Dispatch documents."
 
 // Add registers the artifact leaves of this group with the frame.
 func Add(r dispatchcli.Registrar) {
@@ -17,6 +18,7 @@ func Add(r dispatchcli.Registrar) {
 	addRestore(r, group)
 	addUpdate(r, group)
 	addEdit(r, group)
+	addArtifactCheck(r, group)
 }
 
 func stringFlag(cmd *cobra.Command, name string) (string, bool) {
