@@ -1,6 +1,5 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 3823c913fea451e509c05c3b20dbd0b0013c91db0f70970dd18c557f83fcd527	bazel	//packages/daemon/internal/daemon:daemon_test_shard_110	TestARoundAtItsBoundWillNotReplaceAPodAfterANewTurnStarts	-	treatment	-	-
-3823c913fea451e509c05c3b20dbd0b0013c91db0f70970dd18c557f83fcd527	none	removed from the sources	TestPodUpdateBackgroundNoReportAtAllHoldsTheRound	-	treatment	-	-
 3823c913fea451e509c05c3b20dbd0b0013c91db0f70970dd18c557f83fcd527	bazel	//packages/daemon/internal/runtime/sandbox:sandbox_test_shard_2	TestATreeCleanupForegroundDeletesEveryIssueSandboxAndItsVolume	-	treatment	-	-
 3823c913fea451e509c05c3b20dbd0b0013c91db0f70970dd18c557f83fcd527	bazel	//packages/daemon/internal/daemon:daemon_test_shard_110	TestADrainingDriftOpensNoRound	-	treatment	-	-
 3823c913fea451e509c05c3b20dbd0b0013c91db0f70970dd18c557f83fcd527	bazel	//packages/daemon/internal/daemon:daemon_test_shard_110	TestAnOldPodWithDrainingDriftOpensNoRoundAtAnyAge	-	treatment	-	-

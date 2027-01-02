@@ -4,7 +4,6 @@ e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//package
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//packages/daemon/internal/daemon:daemon_test_shard_42	TestParentWaitsLive	-	treatment	-	-
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//packages/daemon/internal/daemon:daemon_test_shard_42	TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive	-	treatment	-	-
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//packages/daemon/internal/daemon:daemon_test_shard_42	TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	none	names no case; each case of this test runs in a target of its own	TestComposedWorkflowsLive	-	treatment	-	-
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	none	dev box, kind, e2e or a person runs it: ci_required_test.RequiredTest.test_a_live_test_or_its_selection_selects_the_proof_selection_check	-	-	treatment	-	-
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	none	dev box, kind, e2e or a person runs it: //scripts:proof_selection_test	-	-	treatment	-	-
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	none	dev box, kind, e2e or a person runs it: (test_every_live_test_is_selected_or_unrun, test_every_bazel_selection_stays, test_every_live_daemon_proof_names_a_live_test, test_every_bazel_string_names_a_te	-	-	treatment	-	-
