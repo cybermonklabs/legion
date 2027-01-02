@@ -14,10 +14,7 @@ import (
 )
 
 // PageQuery is the part of a list's query that names a page of it.
-type PageQuery struct {
-	Limit  int `query:"limit"`
-	Offset int `query:"offset"`
-}
+type PageQuery = dispatchwire.PageQuery
 
 // ListQuery is the part of a list's query that names a page of it by the token that the page before it gave.
 type ListQuery struct {

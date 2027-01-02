@@ -1,6 +1,7 @@
 package documents
 
 import (
+	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -103,29 +104,11 @@ const artifactChangesText = "both versions read " +
 	"its document order, a moved unit where the later version holds it, then what only the earlier holds, in its " +
 	"order."
 
-type artifactListV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	core.PageQuery `dispatch:"private"`
-	Slug           string   `query:"slug"`
-	IncludeDeleted bool     `query:"include_deleted"`
-	Include        []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
-}
+type artifactListV2Query = wiredoc.ArtifactListV2Query
 
-type projectArtifactsV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	core.PageQuery `dispatch:"private"`
-	Issue          routing.QueryFilter[string] `query:"issue"`
-	Slug           string                      `query:"slug"`
-	Reference      *string                     `query:"reference"`
-	IncludeDeleted bool                        `query:"include_deleted"`
-	Include        []string                    `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
-}
+type projectArtifactsV2Query = wiredoc.ProjectArtifactsV2Query[routing.QueryFilter[string]]
 
-type agentArtifactsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Slug           string            `query:"slug"`
-	Sort           routing.QuerySort `query:"sort" enum:"created_at" default:"created_at"`
-}
+type agentArtifactsV2Query = wiredoc.AgentArtifactsV2Query[routing.QuerySort]
 
 var agentArtifactListAuthority = routing.AuthorityRule{
 	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "slug"}, Absent: true, Scopes: routing.Scopes{model.ScopePerson},
@@ -301,9 +284,7 @@ func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 	routing.WriteJSON(w, http.StatusOK, path)
 }
 
-type artifactCommentsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-}
+type artifactCommentsV2Query = wiredoc.ArtifactCommentsV2Query
 
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
@@ -369,22 +350,9 @@ func (s *Server) rebuildArtifactV2(w http.ResponseWriter, r *http.Request) {
 	s.rebuildDocument(w, r, actor, core.V2Body[rebuildArtifactInput](r))
 }
 
-type artifactReferencesV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Direction      string `query:"direction" enum:"in,out" default:"in"`
-}
+type artifactReferencesV2Query = wiredoc.ArtifactReferencesV2Query
 
-type artifactReferenceV2 struct {
-	Kind        string                   `json:"kind"`
-	ID          string                   `json:"id,omitempty"`
-	IssueKey    *string                  `json:"issue_key,omitempty"`
-	Project     string                   `json:"project,omitempty"`
-	Excerpt     string                   `json:"excerpt,omitempty"`
-	ExcerptTree displaymodel.DisplayTree `json:"excerpt_tree,omitempty"`
-	RefKey      string                   `json:"ref_key,omitempty"`
-	ToID        string                   `json:"to_id,omitempty"`
-	Artifact    *documentkit.ArtifactV2  `json:"artifact,omitempty"`
-}
+type artifactReferenceV2 wiredoc.ArtifactReferenceV2[documentkit.ArtifactV2, displaymodel.DisplayTree]
 
 func (s *Server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request) {
 	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))

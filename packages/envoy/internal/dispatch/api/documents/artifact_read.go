@@ -1,6 +1,7 @@
 package documents
 
 import (
+	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 	"cmp"
 	"context"
 	"errors"
@@ -16,17 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type artifactReadV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	Version        *int     `query:"version" min:"1" max:"2147483647"`
-	Include        []string `query:"include,comma" enum:"text,blocks,task_identities"`
-}
+type artifactReadV2Query wiredoc.ArtifactReadV2Query
 
 func (query artifactReadV2Query) includes(part string) bool {
 	return slices.Contains(query.Include, part)
@@ -34,10 +32,7 @@ func (query artifactReadV2Query) includes(part string) bool {
 
 // ArtifactReadV2 is one artifact as GET /api/v2/artifacts/{id} answers it: its row, and the version
 // that the request asks for.
-type ArtifactReadV2 struct {
-	documentkit.ArtifactV2
-	SelectedVersion *model.Version `json:"selected_version,omitempty"`
-}
+type ArtifactReadV2 = wiredoc.ArtifactReadV2[model.Actor, displaymodel.ArtifactApprovalWithTree, displaymodel.DisplayTree, displaymodel.TextAskWithTrees, model.ArtifactBlock, model.Version]
 
 func (query artifactReadV2Query) declareReadBound(w http.ResponseWriter, r *http.Request) {
 	switch {

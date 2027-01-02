@@ -5,19 +5,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/cmdtest"
 )
 
 func TestReadDocumentMetadataFollowsText(t *testing.T) {
 	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
-		"list-issue-artifact": {{Body: []byte(`{"items":[{"id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8","kind":"doc","slug":"spec"}],"total":1,"limit":2,"offset":0}`)}},
-		"read-artifact":       {{Body: []byte(`{"id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8","kind":"doc","slug":"spec","markdown":"Title\n\nNode: fake\n","token":"sha256:abc","delete_count":0,"version":2}`)}},
+		"read-issue":    {{Body: []byte(`{"key":"DSP-1","primary_artifact_id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8"}`)}},
+		"read-artifact": {{Body: []byte(`{"id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8","issue_key":"DSP-1"}`)}, {Body: []byte(`{"id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8","issue_key":"DSP-1","kind":"doc","slug":"spec","markdown":"Title\n\nNode: fake\n","token":"sha256:abc","delete_count":0,"version":2}`)}},
 		"list-artifact-reference": {
 			{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)},
 			{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)},
 		},
-		"list-artifact-comment": {{Body: []byte(`{"items":[],"total":0,"limit":20,"offset":0}`)}},
+		"list-issue-ask":     {{Body: []byte(`{"items":[],"total":0}`)}},
+		"list-issue-comment": {{Body: []byte(`{"items":[],"total":0,"limit":20,"offset":0}`)}},
 	}}
 	if err := runReadLeaf(t, x, addRead, "read", "DSP-1/spec"); err != nil {
 		t.Fatal(err)
@@ -50,5 +50,3 @@ func TestReadRejectsOldVersionFlag(t *testing.T) {
 		t.Fatalf("old --version sent a request or succeeded: %v, %+v", err, x.Calls)
 	}
 }
-
-func addRead(dispatchcli.Registrar) {}

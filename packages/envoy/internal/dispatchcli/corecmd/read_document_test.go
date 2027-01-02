@@ -17,14 +17,19 @@ import (
 const readTestArtifact = "78cd6000-0a85-4eed-aa76-f51ffba7fbd8"
 
 func documentReadFixture(listStep, metadata string) *cmdtest.Exec {
+	owner := `"issue_key":"DSP-1"`
+	if listStep == "list-agent-artifact" {
+		owner = `"session_id":"S"`
+	}
 	return &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
-		listStep:        {{Body: []byte(`{"items":[{"id":"` + readTestArtifact + `","slug":"notes"}],"total":1,"limit":2,"offset":0}`)}},
+		listStep:        {{Body: []byte(`{"items":[{"id":"` + readTestArtifact + `",` + owner + `,"slug":"notes"}],"total":1,"limit":2,"offset":0}`)}},
 		"read-artifact": {{Body: []byte(metadata)}},
 		"list-artifact-reference": {
 			{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)},
 			{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)},
 		},
-		"list-artifact-comment": {{Body: []byte(`{"items":[],"total":0,"limit":50,"offset":0}`)}},
+		"list-issue-ask":     {{Body: []byte(`{"items":[],"total":0}`)}},
+		"list-issue-comment": {{Body: []byte(`{"items":[],"total":0,"limit":50,"offset":0}`)}},
 	}}
 }
 
@@ -63,7 +68,11 @@ func TestReadFileContentComesLast(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const body = "file body without a trailing newline"
 			fixture := func() *cmdtest.Exec {
-				x := documentReadFixture(tc.listStep, `{"id":"`+readTestArtifact+`","name":"notes.txt","slug":"notes","kind":"file","latest_version":1,"version_count":1,"selected_version":{"number":1}}`)
+				owner := `"issue_key":"DSP-1"`
+				if tc.listStep == "list-agent-artifact" {
+					owner = `"session_id":"S"`
+				}
+				x := documentReadFixture(tc.listStep, `{"id":"`+readTestArtifact+`",`+owner+`,"name":"notes.txt","slug":"notes","kind":"file","latest_version":1,"version_count":1,"selected_version":{"number":1}}`)
 				x.Replies["read-version"] = []cmdtest.Reply{{Body: []byte(body), Header: http.Header{"Content-Type": {"text/plain"}}}}
 				return x
 			}

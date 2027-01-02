@@ -1,6 +1,7 @@
 package model
 
 import (
+	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 	"strings"
 	"time"
 
@@ -103,32 +104,10 @@ const DocumentRetiredEventType = "document.retired"
 // them; a block of no declared type carries none. Embedding is where meaning search stands on
 // the block (BlockEmbedded, BlockEmbeddingPending, BlockNotEmbedded), which the blocks route
 // sets and nothing that only indexes blocks does.
-type ArtifactBlock struct {
-	ID            string                          `json:"id"`
-	BlockID       string                          `json:"block_id,omitempty"`
-	Type          string                          `json:"type"`
-	From          int                             `json:"from"`
-	To            int                             `json:"to"`
-	Token         string                          `json:"token"`
-	References    BlockReferences                 `json:"references"`
-	Attributes    []blockwire.BlockAttributeValue `json:"attributes,omitempty"`
-	Table         *BlockTable                     `json:"table,omitempty"`
-	Embedding     string                          `json:"embedding,omitempty"`
-	DescendantIDs []string                        `json:"-"`
-}
+type ArtifactBlock = wiredoc.ArtifactBlock[BlockReferences, blockwire.BlockAttributeValue, BlockTable]
 
 // Version is an immutable artifact version.
-type Version struct {
-	Number    int       `json:"number"`
-	Named     bool      `json:"named"`
-	Summary   *string   `json:"summary"`
-	Authors   []Actor   `json:"authors"`
-	CreatedAt time.Time `json:"created_at"`
-	Size      *int      `json:"size,omitempty"`
-	MIME      *string   `json:"mime,omitempty"`
-	SHA256    *string   `json:"sha256,omitempty"`
-	Token     *string   `json:"token,omitempty"`
-}
+type Version = wiredoc.Version[Actor]
 
 // StateFileTokens sets each version's Token from its SHA256 where kind, the artifact's, is a
 // file or an image, for versions read from their rows. A document's versions get none whatever

@@ -5,8 +5,6 @@ import (
 
 	"net/http"
 
-	"time"
-
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -32,26 +30,7 @@ var (
 	SpecFormBrokenRefusal       = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
-type ArtifactV2 struct {
-	documents.ArtifactAddress
-	RefKey            string                                 `json:"ref_key"`
-	CreatedBy         model.Actor                            `json:"created_by"`
-	CreatedAt         time.Time                              `json:"created_at"`
-	Retired           bool                                   `json:"retired,omitempty"`
-	DeletedBy         *model.Actor                           `json:"deleted_by,omitempty"`
-	LatestVersionAt   *time.Time                             `json:"latest_version_at"`
-	LatestVersionSize *int                                   `json:"latest_version_size"`
-	VersionCount      int                                    `json:"version_count"`
-	Approval          *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
-	Markdown          *string                                `json:"markdown,omitempty"`
-	MarkdownTree      displaymodel.DisplayTree               `json:"markdown_tree,omitempty"`
-	Token             *string                                `json:"token,omitempty"`
-	DeleteCount       *int64                                 `json:"delete_count,omitempty"`
-	Version           *int                                   `json:"version,omitempty"`
-	Unsettled         *bool                                  `json:"unsettled"`
-	Asks              []displaymodel.TextAskWithTrees        `json:"asks,omitzero"`
-	Blocks            *[]model.ArtifactBlock                 `json:"blocks,omitempty"`
-}
+type ArtifactV2 = documents.ArtifactV2[model.Actor, displaymodel.ArtifactApprovalWithTree, displaymodel.DisplayTree, displaymodel.TextAskWithTrees, model.ArtifactBlock]
 
 type ArtifactV2Include struct {
 	Text, Blocks bool `json:"-" dispatch:"private"`

@@ -3,6 +3,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "corecmd",
     srcs = [
+        "read.go",
+        "read_declaration.go",
+        "read_document_run.go",
+        "read_handoff_run.go",
+        "read_issue_run.go",
+        "read_post_run.go",
+        "read_render.go",
+        "read_run.go",
         "related.go",
         "related_declaration.go",
         "related_run.go",
@@ -15,10 +23,14 @@ go_library(
     deps = [
         "//packages/envoy/clikit",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/search",
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/docref",
         "@com_github_spf13_cobra//:cobra",
     ],
 )
@@ -27,6 +39,7 @@ go_test(
     name = "corecmd_test",
     srcs = [
         "read_document_test.go",
+        "read_events_test.go",
         "read_issue_test.go",
         "read_routes_test.go",
         "read_test.go",

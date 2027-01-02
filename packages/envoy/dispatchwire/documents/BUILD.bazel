@@ -5,8 +5,12 @@ go_library(
     srcs = [
         "artifact_lookup.go",
         "documents.go",
+        "read.go",
         "resolve.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/documents",
     visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+    ],
 )

@@ -16,3 +16,14 @@ type List[T any] struct {
 	Total int     `json:"total" doc:"How many things the filters keep, of those that the caller may see."`
 	Next  *string `json:"next" doc:"The address of the next page, to be sent as it stands. It is null on the last page and with limit=0."`
 }
+
+// PageQuery names one page of an offset-paged list.
+type PageQuery struct {
+ Limit int `query:"limit"`
+ Offset int `query:"offset"`
+}
+
+// AsOfQuery names when a historical read took place.
+type AsOfQuery struct {
+ AsOf string `query:"as_of"`
+}

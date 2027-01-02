@@ -1,6 +1,7 @@
 package model
 
 import (
+	wirelegion "github.com/sjawhar/envoy/dispatchwire/legion"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -23,16 +24,7 @@ import (
 // Legion daemon of the issue's own project names when it writes the handoff a step's completion
 // carries as itself (issues.HandoffStepSession, handoffs.step_session); a handoff an agent writes of
 // its own step holds none, since there Author is that session, and omits it.
-type HandoffSummary struct {
-	ID                string    `json:"id"`
-	IssueKey          string    `json:"issue_key"`
-	Phase             string    `json:"phase"`
-	Version           int       `json:"version"`
-	Author            Actor     `json:"author"`
-	CreatedAt         time.Time `json:"created_at"`
-	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
-	StepSession       *string   `json:"step_session,omitempty"`
-}
+type HandoffSummary = wirelegion.HandoffSummary[Actor]
 
 // Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON
 // object, stored as text so a read answers the bytes written.

@@ -149,14 +149,11 @@ var (
 	v2ClaimRefusals = []routing.StatusBody{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}
 )
 
-type IssueReadV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline,milestones"`
-	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
-}
+type IssueReadV2Query = wireissues.IssueReadV2Query
 
 type IssueReadV2 struct {
 	model.Issue
+	wireissues.IssueStart[core.LegionIssueResponse]
 	Blocks       *[]string              `json:"blocks,omitempty"`
 	PlanNeeds    *[]model.IssuePlanNeed `json:"plan_needs,omitempty"`
 	PlanNeededBy *[]model.IssuePlanNeed `json:"plan_needed_by,omitempty"`
@@ -168,9 +165,6 @@ type IssueReadV2 struct {
 	DesignGates          *[]core.IssueDesignGate          `json:"design_gates,omitempty"`
 	Reach                *IssueReachV2                    `json:"reach,omitempty"`
 	ReferencedByCount    *int                             `json:"referenced_by_count,omitempty"`
-	Legion               *core.LegionIssueResponse        `json:"legion,omitempty"`
-	StartWait            string                           `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
-	StartHoldReason      string                           `json:"start_hold_reason,omitempty"`
 	BlockerEvidence      *issueBlockerEvidence            `json:"blocker_evidence,omitempty"`
 	PullRequest          *IssuePullRequest                `json:"pull_request,omitempty"`
 	ApprovalGate         *[]displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`

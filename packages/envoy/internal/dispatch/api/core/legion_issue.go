@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	wirelegion "github.com/sjawhar/envoy/dispatchwire/legion"
 	"log/slog"
 
 	"slices"
@@ -30,21 +31,16 @@ type LegionIssueResponse struct {
 }
 
 type legionIssueState struct {
-	Phase          string                  `json:"phase"`
-	PhaseSince     time.Time               `json:"phase_since"`
-	PhaseStartSeen bool                    `json:"phase_start_seen"`
-	Roles          []legion.RoleClaim      `json:"roles"`
-	Slot           *int                    `json:"slot"`
-	WaitingLine    *legionIssueWaitingLine `json:"waiting_line"`
-	BlockedBy      []string                `json:"blocked_by"`
-	Needs          []string                `json:"needs"`
-	WaitingOn      *legionIssueWaitingOn   `json:"waiting_on"`
+	wirelegion.LegionIssueState
+	PhaseSince     time.Time             `json:"phase_since"`
+	PhaseStartSeen bool                  `json:"phase_start_seen"`
+	Roles          []legion.RoleClaim    `json:"roles"`
+	Slot           *int                  `json:"slot"`
+	Needs          []string              `json:"needs"`
+	WaitingOn      *legionIssueWaitingOn `json:"waiting_on"`
 }
 
-type legionIssueWaitingLine struct {
-	Place  int `json:"place"`
-	Length int `json:"length"`
-}
+type legionIssueWaitingLine = wirelegion.LegionIssueWaitingLine
 
 type legionIssueWaitingOn struct {
 	Kind        string     `json:"kind"`
@@ -176,9 +172,10 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 		return nil
 	}
 	state := &legionIssueState{
-		Phase: current.State.Phase, PhaseSince: current.State.PhaseSince.UTC(), PhaseStartSeen: current.PhaseStartSeen,
+		LegionIssueState: wirelegion.LegionIssueState{Phase: current.State.Phase, BlockedBy: current.Admission.BlockersOf(key)},
+		PhaseSince:       current.State.PhaseSince.UTC(), PhaseStartSeen: current.PhaseStartSeen,
 		Roles: current.State.Roles(), Slot: current.State.Slot,
-		BlockedBy: current.Admission.BlockersOf(key), WaitingOn: legionIssueWaitOf(key, current.State.WaitingOn),
+		WaitingOn: legionIssueWaitOf(key, current.State.WaitingOn),
 	}
 	state.Needs = state.BlockedBy
 	if place, length, ok := current.Admission.Place(key); ok {

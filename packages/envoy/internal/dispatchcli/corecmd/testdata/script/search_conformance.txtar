@@ -1,0 +1,69 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/search-results reply.route
+
+# leaf: search help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 search --help
+stdout 'search'
+dispatch-exit 0 __complete search --project
+stdout --project
+dispatch-exit 2 search cache miss --project DSP --projectz
+! stdout .
+stderr 'unknown flag|did you mean'
+fake-idle dispatch
+
+# leaf: search output
+dispatch-exit 0 search cache miss --project DSP
+stdout 'A cache miss'
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-expect dispatch cold.json
+
+# leaf: search json
+dispatch-exit 0 search cache miss --project DSP --json
+stdout 'DSP-2'
+
+# leaf: search fields
+dispatch-exit 0 search cache miss --project DSP --fields id
+stdout 'DSP-2'
+
+# leaf: search refused-field
+fake-mark dispatch
+dispatch-exit 2 search cache miss --project DSP --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: search stderr
+fake-route dispatch GET /api/v2/search-results refused.route
+dispatch-exit 1 search cache miss --project DSP --json
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr
+fake-expect dispatch requests.json
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/search-results": {"get": {"parameters": [{"in": "query", "name": "q"}, {"in": "query", "name": "project"}, {"in": "query", "name": "limit"}, {"in": "query", "name": "offset"}, {"in": "query", "name": "kind"}]}}}}
+
+-- reply.route --
+[{"body_file": "reply.json"}]
+
+-- reply.json --
+{"items": [{"kind": "issue", "id": "DSP-2", "owner": {"kind": "issue", "key": "DSP-2", "status": "todo", "title": "Cache miss"}, "snippet": "A cache miss", "href": "/issues/DSP-2"}], "total": 1, "reachable": 1, "limit": 20, "offset": 0, "took_ms": 1, "query": {}, "filters": {"project": ["DSP"]}}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
+
+-- cold.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/search-results", "query": {"q": ["cache miss"], "project": ["DSP"], "limit": ["20"]}}]
+
+-- requests.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/search-results", "query": {"q": ["cache miss"], "project": ["DSP"], "limit": ["20"]}}, {"method": "GET", "path": "/api/v2/search-results", "query": {"q": ["cache miss"], "project": ["DSP"], "limit": ["20"]}}, {"method": "GET", "path": "/api/v2/search-results", "query": {"q": ["cache miss"], "project": ["DSP"], "limit": ["20"]}}, {"method": "GET", "path": "/api/v2/search-results", "query": {"q": ["cache miss"], "project": ["DSP"], "limit": ["20"]}}]
