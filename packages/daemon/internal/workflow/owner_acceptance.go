@@ -196,15 +196,12 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return ownerLeft, err
 	}
-	if stoppedAtAcceptance(s) || anywhere && taskStopped(s) {
+	if stoppedAtAcceptance(s) {
 		return ownerStopped, nil
 	}
 	at, restarted, queued := phase.Accepting, ownerRestarted, ownerStartQueued
 	if _, ok := ownersAcceptance(s); !ok {
-		if !anywhere {
-			return ownerElsewhere, nil
-		}
-		at, restarted, queued = s.standsAt(), rootRestarted, rootStartQueued
+		return ownerElsewhere, nil
 	}
 	if ranOut {
 		return ownerRanOut, nil
