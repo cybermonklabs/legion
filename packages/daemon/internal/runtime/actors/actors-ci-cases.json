@@ -50,7 +50,8 @@
     "TestAnActorsRoleStartWithNoSessionLoginIsRefused",
     "TestTheSessionLoginIsInNoLogOfTheRuntime",
     "TestTheActorsWhoseRecordsHoldTheirUIDAreTheCallers",
-    "TestAnActorsBindAndItsDeleteWakeTheCallerRecordOnceTheRecordHoldsThem"
+    "TestAnActorsBindAndItsDeleteWakeTheCallerRecordOnceTheRecordHoldsThem",
+    "TestAnActorHelloWhoseIssuerIsNotTheCallerRecordsIssuerWarns"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

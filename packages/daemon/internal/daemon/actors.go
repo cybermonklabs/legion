@@ -272,6 +272,9 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns
 	}
+	if f.cfg.CallerRecords != nil {
+		opts.CallerIssuer = f.cfg.CallerRecords.Issuer
+	}
 	if f.reads.operators != nil {
 		opts.Rescue = f.reads.operators.rescue
 	}

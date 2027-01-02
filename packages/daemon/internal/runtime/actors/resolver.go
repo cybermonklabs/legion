@@ -43,7 +43,9 @@ const (
 // connection, or by the first adoption the launcher names in its hello. A record that holds no
 // activation while the link serves has the resume sent again for it (activationFor), and the hello
 // is judged by the record that answer leaves: one that still holds none admits no role. Its claim
-// is the record's: the issue's role, or the project's controller.
+// is the record's: the issue's role, or the project's controller. An actor hello whose token names
+// another issuer than Options.CallerIssuer (caller_records.issuer) is admitted with a warning: the
+// caller record names each actor by that issuer, so it matches none of this actor's model calls.
 func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 		ctx, cancel := context.WithTimeout(context.Background(), helloBound)
@@ -72,6 +74,10 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if hello.Actor {
 			if hello.AdoptedIssue != "" && hello.AdoptedIssue != owner.Key {
 				return nil, shimwire.LauncherHelloAck{}, refuseOtherIssue
+			}
+			if r.callerIssuer != "" && actor.Issuer != r.callerIssuer {
+				r.log.Warn("actor runtime: an actor's token names another issuer than caller_records.issuer, so the caller record matches none of its model calls and each takes class normal",
+					"actor", actor.Name, "uid", actor.UID, "issuer", actor.Issuer, "caller_records_issuer", r.callerIssuer)
 			}
 			r.keep(owner)
 			return r.links.Accept(owner.UID, hello, true), ack, ""

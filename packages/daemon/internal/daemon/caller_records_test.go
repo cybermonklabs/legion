@@ -504,6 +504,31 @@ func TestCallerRecordsClientTakesAnActorsDaemonAndRefusesATmuxDaemon(t *testing.
 	}
 }
 
+// The daemon tells the actor runtime the issuer of caller_records, so the runtime can warn at the
+// hello of an actor whose token names another issuer. The control is the same file with no
+// caller_records block, which tells the runtime no issuer.
+func TestTheActorRuntimeIsToldTheCallerRecordsIssuer(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		block *config.CallerRecordsConfig
+		want  string
+	}{
+		"with caller_records":             {&config.CallerRecordsConfig{Issuer: actorIssuer}, actorIssuer},
+		"control: with no caller_records": {nil, ""},
+	} {
+		cfg := config.Config{Project: "LEGION", Bind: "127.0.0.1", WorkerStreamPort: 13375, WorkerStopTimeout: 45 * time.Second,
+			Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()}, CallerRecords: tc.block}
+		reads, err := readActors(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := prepareActors(cfg, overrides{}, reads, quietLogger(), &plan{project: "legion"}).options(substrate.New(nil), nil, nil)
+		if opts.CallerIssuer != tc.want {
+			t.Errorf("%s: the actor runtime's caller issuer = %q, want %q", name, opts.CallerIssuer, tc.want)
+		}
+	}
+}
+
 type callerSourceRuntime struct{ *fake.Runtime }
 
 func (callerSourceRuntime) Callers(context.Context) ([]runtime.Caller, error) {

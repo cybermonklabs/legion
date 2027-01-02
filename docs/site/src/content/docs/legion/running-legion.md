@@ -724,7 +724,8 @@ Dispatch read them, delete the files, then install every App from
   Under `runtime: actors` it lists each of the project's actors whose owner record holds its actor
   UID and whose delete the daemon does not mean, and `caller_records.issuer` must be one of
   `runtime.actors.actor_token_issuers[].url`, the issuer of the actors' tokens; the daemon refuses
-  to boot with another issuer.
+  to boot with another issuer, and logs a warning when an actor connects with a token of another
+  of those issuers.
   The daemon also refuses the block without `dispatch_url`: the workflow reads each caller's class
   from the issues it records.
   Without the object or the grant, the daemon still boots and runs its pods or actors.

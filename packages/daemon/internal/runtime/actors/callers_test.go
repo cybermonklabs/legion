@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func callerLines(t *testing.T, r *Runtime) []string {
@@ -150,5 +153,51 @@ func TestAnActorsBindAndItsDeleteWakeTheCallerRecordOnceTheRecordHoldsThem(t *te
 	}
 	if got := snapshots(); len(got) != 3 {
 		t.Errorf("after WatchCallers(nil) a spawn still woke the caller record: %q", got)
+	}
+}
+
+// An actor hello whose verified token names another issuer than caller_records.issuer is admitted
+// with a warning that names the actor and both issuers: the caller record names the actor by the
+// record's issuer, so it matches none of the actor's model calls, and each would take class normal
+// with no other sign. The same hello to a runtime told the actor's own issuer, or told none because
+// the file sets no caller_records, is admitted with no such warning.
+func TestAnActorHelloWhoseIssuerIsNotTheCallerRecordsIssuerWarns(t *testing.T) {
+	t.Parallel()
+	const other = "https://issuer.other.example"
+	const warning = "actor runtime: an actor's token names another issuer than caller_records.issuer"
+	logs := &lockedLog{}
+	g := newRig(t, func(o *Options) {
+		o.CallerIssuer = other
+		o.Log = slog.New(slog.NewTextHandler(logs, nil))
+	})
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	logged := logs.String()
+	for _, want := range []string{warning, "uid=" + owner.UID, "issuer=" + g.issuer.url, "caller_records_issuer=" + other} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("the log of the actor hello with caller_records.issuer %s lacks %q; it holds:\n%s", other, want, logged)
+		}
+	}
+
+	hello := shimwire.LauncherHello{
+		Token:   g.issuer.actorToken(t, substrate.Actor{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}, g.actors.LauncherAudience()),
+		Sandbox: owner.Name, PodUID: owner.UID, LauncherID: "pid1-again-" + owner.UID, Actor: true, ActivationUID: owner.Activation,
+	}
+	for name, issuer := range map[string]string{"the actor's own issuer": g.issuer.url, "no caller_records": ""} {
+		quiet := &lockedLog{}
+		opts := g.options
+		opts.CallerIssuer, opts.Log = issuer, slog.New(slog.NewTextHandler(quiet, nil))
+		r, err := New(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, refusal := r.LauncherResolver()(hello); refusal != "" {
+			t.Fatalf("control, %s: the actor hello is refused: %s", name, refusal)
+		}
+		if strings.Contains(quiet.String(), warning) {
+			t.Errorf("control, %s: the actor hello logged the issuer warning:\n%s", name, quiet.String())
+		}
 	}
 }

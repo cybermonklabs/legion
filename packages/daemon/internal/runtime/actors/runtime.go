@@ -93,6 +93,7 @@ type Options struct {
 	TaskBranches      func(ctx context.Context, issue string) ([]string, error)
 	ClaimProcess      func(ctx context.Context, token claim.Token) (StoredProcess, bool, error)
 	RoleApps          appauth.RoleApps
+	CallerIssuer      string
 	Log               *slog.Logger
 	Now               func() time.Time
 }
@@ -143,6 +144,7 @@ type Runtime struct {
 	taskBranches   func(ctx context.Context, issue string) ([]string, error)
 	claimProcess   func(ctx context.Context, token claim.Token) (StoredProcess, bool, error)
 	roleApps       appauth.RoleApps
+	callerIssuer   string
 	adoptionWait   time.Duration
 	log            *slog.Logger
 	now            func() time.Time
@@ -206,7 +208,7 @@ func New(opts Options) (*Runtime, error) {
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, leakCheck: opts.LeakCheck, github: opts.GitHub,
 		renames: opts.RepositoryRenames, planAgents: opts.PlanAgents, heldSlots: opts.HeldSlots, roleApps: opts.RoleApps, taskBranches: opts.TaskBranches,
-		rescue: opts.Rescue, log: opts.Log, now: opts.Now, claimProcess: opts.ClaimProcess,
+		rescue: opts.Rescue, log: opts.Log, now: opts.Now, claimProcess: opts.ClaimProcess, callerIssuer: opts.CallerIssuer,
 		links: launcherconn.NewLinks(), adoptionWait: adoptionWait,
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		gitHub:  map[gitHubSlot]slotGitHub{},
