@@ -79,7 +79,11 @@ func (e *Executor) startReaper(session uuid.UUID, generation int64, instance uin
 			return nil, nil, fmt.Errorf("executor: remove the stale reaper socket: %w", err)
 		}
 	}
-	cmd := exec.Command(path, "--socket", socket, "--generation", strconv.FormatInt(generation, 10))
+	args := []string{"--socket", socket, "--generation", strconv.FormatInt(generation, 10)}
+	if e.cfg.TrustReadOnlyUnmapped {
+		args = append(args, "--trust-read-only-unmapped")
+	}
+	cmd := exec.Command(path, args...)
 	cmd.Env = []string{}
 	cmd.Dir = dir
 	if err := cmd.Start(); err != nil {

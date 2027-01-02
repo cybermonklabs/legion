@@ -95,13 +95,14 @@ func kernelHandle(fd int) (handle, error) {
 	if len(body) < 8 {
 		return handle{}, fmt.Errorf("%w: the kernel gave %d bytes", ErrNoKernelID, len(body))
 	}
-	if binary.LittleEndian.Uint64(body[:8]) == 0 {
+	if binary.NativeEndian.Uint64(body[:8]) == 0 {
 		return handle{}, fmt.Errorf("%w: the kernel gave a zero identity", ErrNoKernelID)
 	}
 	return handle{kind: raw.Type(), bytes: slices.Clone(body)}, nil
 }
 
-func kernelID(h handle) uint64 { return binary.LittleEndian.Uint64(h.bytes[:8]) }
+// kernelID reads the kernfs ID the kernel wrote at the start of the handle, in its own byte order.
+func kernelID(h handle) uint64 { return binary.NativeEndian.Uint64(h.bytes[:8]) }
 
 func (i *Instance) Close() error { return i.dir.Close() }
 

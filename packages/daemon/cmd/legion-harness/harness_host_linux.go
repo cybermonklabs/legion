@@ -33,13 +33,17 @@ func init() {
 
 // hostExecutorBinaries names the helper and the reaper the host service runs: the versioned ones
 // setup-host installed where only root may write (D30). A --toolwrap or --toolreap of the caller's
-// own choice is refused, since the service would then run a program a user could replace.
-func hostExecutorBinaries(toolwrapFlag, toolreapFlag string) (helper, reaper string, err error) {
+// own choice is refused, since the service would then run a program a user could replace. So is
+// --trust-read-only-unmapped: that opt-in is for a sandboxed test, and the service's reapers trust
+// only what root owns.
+func hostExecutorBinaries(toolwrapFlag, toolreapFlag string, trustReadOnlyUnmapped bool) (helper, reaper string, err error) {
 	switch {
 	case toolwrapFlag != "":
 		return "", "", fmt.Errorf("--toolwrap is refused on a host: the service runs the helper setup-host installed at %s", toolwrap.HostHelperPath())
 	case toolreapFlag != "":
 		return "", "", fmt.Errorf("--toolreap is refused on a host: the service runs the reaper setup-host installed at %s", toolwrap.HostReaperPath())
+	case trustReadOnlyUnmapped:
+		return "", "", errors.New("--trust-read-only-unmapped is refused on a host: the service's reapers trust only what root owns")
 	}
 	return toolwrap.HostHelperPath(), toolwrap.HostReaperPath(), nil
 }

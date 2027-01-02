@@ -592,11 +592,12 @@ func (m *machine) start() {
 	const executorID = "sim-executor"
 	ex, err := executor.New(executor.Config{
 		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap, Reaper: reaperBinary(m.t), Token: "test",
-		// The delegated subtree a hosted guest is given. Empty, the executor pins its own cgroup as
-		// a shared scope and EndProcesses refuses with ErrSharedCgroup, which is right for a host
-		// where that cgroup holds everything else too: a stop schedule cannot complete there.
-		CgroupRoot: os.Getenv("LEGION_TEST_CGROUP_ROOT"),
-		Resolve:    m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
+		// The delegated subtree a hosted guest is given. Empty, the executor names its own cgroup
+		// by the kernel's ID as a shared scope, holds no descriptor to it, and EndProcesses refuses
+		// with ErrSharedCgroup, which is right for a host where that cgroup holds everything else
+		// too: a stop schedule cannot complete there.
+		CgroupRoot: os.Getenv("LEGION_TEST_CGROUP_ROOT"), TrustReadOnlyUnmapped: true,
+		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
 	if err != nil {

@@ -166,7 +166,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	cgroupRoot := ""
 	var helper, reaper string
 	if endpoint.socket != "" {
-		if helper, reaper, err = hostExecutorBinaries(ef.toolwrap, ef.toolreap); err != nil {
+		if helper, reaper, err = hostExecutorBinaries(ef.toolwrap, ef.toolreap, ef.trustReadOnlyUnmapped); err != nil {
 			return err
 		}
 		cgroupRoot = host.cgroupRoot

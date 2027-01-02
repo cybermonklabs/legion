@@ -33,6 +33,9 @@ type executorFlags struct {
 	toolUser  string
 	toolwrap  string
 	toolreap  string
+	// trustReadOnlyUnmapped is executor.Config.TrustReadOnlyUnmapped, for the end-to-end tests
+	// that run this binary under a sandbox that hides root. It is hidden from the help.
+	trustReadOnlyUnmapped bool
 }
 
 func (f *executorFlags) register(cmd *cobra.Command) {
@@ -46,6 +49,8 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.toolwrap, "toolwrap", "", "the legion-toolwrap binary each tool runs under; the one beside this executable when empty")
 	cmd.Flags().StringVar(&f.toolreap, "toolreap", "", "the legion-toolreap binary that forks each session's tools and outlives this process; the one beside this executable when empty")
 	cmd.Flags().StringVar(&f.toolUser, "tool-user", "", "the non-root Unix user that tools and stdio MCP servers run as, which must not be able to read this process's credential files (the DSN file, the gateway's token files, the model key files); empty runs them as this process's user")
+	cmd.Flags().BoolVar(&f.trustReadOnlyUnmapped, "trust-read-only-unmapped", false, "for a sandboxed test only: let each reaper launch beneath read-only directories owned by an id this user namespace does not map")
+	_ = cmd.Flags().MarkHidden("trust-read-only-unmapped")
 }
 
 // config is the executor's setting from these flags. The executor itself reads what only it may
@@ -57,7 +62,7 @@ func (f executorFlags) config(log *sessionlog.PG, id, token, cgroupRoot string, 
 	}
 	return executor.Config{
 		ID: id, Token: token, CgroupRoot: cgroupRoot,
-		Dir: f.recordDir, OutputDir: f.outputDir, Toolwrap: f.toolwrap, Reaper: f.toolreap,
+		Dir: f.recordDir, OutputDir: f.outputDir, Toolwrap: f.toolwrap, Reaper: f.toolreap, TrustReadOnlyUnmapped: f.trustReadOnlyUnmapped,
 		User:                 identity,
 		EnableToolNamespaces: true,
 		Resolve:              registry.Resolver(), Log: log, Start: procgroup.NoReaper,
