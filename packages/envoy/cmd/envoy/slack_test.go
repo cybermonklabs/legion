@@ -365,9 +365,10 @@ func TestSlackMessageSendRefusesATextOverFourThousandCharactersBeforeTheBroker(t
 
 // The words and the 30 s are today's slack-post.ts (ae66beb1fd56): POST_TIMEOUT_MS = 30_000 (line
 // 15), and a poster killed at that time gives line 429 before the broker's release line and line 432
-// after it. The first posted nothing (exit 1); the second may have posted (exit 75). The fake
-// broker's retry-timeout mode logs one retry line and never releases; timeout-after-inject logs the
-// release line and never runs the poster.
+// after it. The first posted nothing (exit 1); the second may have posted (exit 75), and envoyops
+// adds its line for a post that may have landed after it. The fake broker's retry-timeout mode logs
+// one retry line and never releases; timeout-after-inject logs the release line and never runs the
+// poster.
 func TestSlackMessageSendStopsWaitingAfterThirtySeconds(t *testing.T) {
 	t.Parallel()
 	envoy := cmdtest.Build(t, "envoy")
@@ -380,13 +381,13 @@ func TestSlackMessageSendStopsWaitingAfterThirtySeconds(t *testing.T) {
 		exit               int
 	}{
 		{"the broker releases nothing", "retry-timeout", `BROKER_TIMEOUT: the secrets broker did not release ACME_SLACK_BOT_TOKEN within 30 s (2026/12/21 11:36:20 WARN retrying after HTTP 503 POLICY_STALE operation="request a grant" retry=1 wait=1s); nothing was posted` + "\nApplied: no\n", 1},
-		{"the poster gives no answer after the release", "timeout-after-inject", "POSTER_TIMEOUT: slack_post got no answer within 30 s: the message may have been posted, and posting it again may post it twice\nApplied: unknown\n", 75},
+		{"the poster gives no answer after the release", "timeout-after-inject", "POSTER_TIMEOUT: slack_post got no answer within 30 s: the message may have been posted, and posting it again may post it twice\nApplied: unknown\nThe post may have landed, and posting again may post it twice. Look in the channel before you post again.\n", 75},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			run := sendThroughFakes(t, envoy, tc.mode, "", "--channel", "C00000000", "--message-file", body)
-			if run.exit != tc.exit || run.stdout != "" || !strings.HasPrefix(run.stderr, tc.stderr) {
-				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d, no stdout and stderr starting %q", run.exit, run.stdout, run.stderr, tc.exit, tc.stderr)
+			if run.exit != tc.exit || run.stdout != "" || run.stderr != tc.stderr {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d, no stdout and stderr exactly %q", run.exit, run.stdout, run.stderr, tc.exit, tc.stderr)
 			}
 			if run.elapsed < 30*time.Second || run.elapsed > 45*time.Second {
 				t.Errorf("the command ended after %s; want the 30 s wait and no more than 45 s", run.elapsed)
