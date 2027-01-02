@@ -639,13 +639,18 @@ async function publishIndex(staging, indexDir, receipt, env) {
     throw error;
   }
   await pausePoint("database-renamed", env);
-  // Committed: the receipt without previous, which names a database that is no longer in place.
-  if (prior) {
-    fs.writeFileSync(staged, `${JSON.stringify(record)}\n`);
-    fsyncPath(staged);
-    fs.renameSync(staged, placed);
-  }
+  // Committed, and durable once the directory is synced. Then the receipt again without previous, which names a
+  // database no longer in place. That rewrite is best effort: where it fails, the publication stands, and receiptFor
+  // reads the receipt itself first, which names the database in place (review pass 4).
   fsyncPath(indexDir);
+  if (prior) {
+    try {
+      fs.writeFileSync(staged, `${JSON.stringify(record)}\n`);
+      fsyncPath(staged);
+      fs.renameSync(staged, placed);
+      fsyncPath(indexDir);
+    } catch {}
+  }
 }
 
 // Installs the store's base where ({ dir, db }), of commit, into the checkout: copies where.db into a staging index

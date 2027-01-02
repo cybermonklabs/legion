@@ -430,6 +430,40 @@ test("a whole publication over an earlier base leaves the newer base's receipt a
   assert.deepEqual(receiptFor(indexDir), file);
 });
 
+// FreshReview6812 pass 4: the rewrite that drops previous after the commit failed the pod step (exit 2) although the
+// newer base was in place with its receipt readable.
+test("a publication whose receipt rewrite fails after the commit stands: prepare succeeds with the newer base's receipt (review 4)", async () => {
+  const { e, checkout, indexDir, newer, earlierIno } = await reinstall();
+  const pause = pauseAt("database-renamed");
+  const run = start(["prepare", checkout], { ...e, ...pause.env });
+  try {
+    await reached(pause.dir, "database-renamed");
+    // The rewrite writes the receipt at this path in the staging directory first: a directory there makes it fail.
+    const staging = stagingDirs(checkout);
+    assert.equal(staging.length, 1, JSON.stringify(staging));
+    fs.mkdirSync(path.join(checkout, staging[0], "base-receipt.json"));
+  } finally {
+    release(pause.dir, "database-renamed");
+  }
+  const result = await run.done;
+  const db = path.join(indexDir, "codegraph.db");
+  const file = JSON.parse(fs.readFileSync(path.join(indexDir, "base-receipt.json"), "utf8"));
+  assert.notEqual(fs.statSync(db).ino, earlierIno, "CONTROL: the newer database is in place");
+  assert.equal(
+    file.previous?.generation !== undefined,
+    true,
+    "CONTROL: the rewrite did not happen"
+  );
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(result.json.state, "ready", result.stdout);
+  assert.equal(
+    receiptFor(indexDir)?.generation,
+    newer,
+    "the committed publication's receipt is not read"
+  );
+  assert.deepEqual(stagingDirs(checkout), []);
+});
+
 // A writer that commits a row, 47 in table fixture, to the database at file, in its write-ahead log only, and dies by
 // SIGKILL, so no checkpoint on close folds the log into the database.
 async function commitToLog(file) {
