@@ -158,6 +158,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockDeploymentIssueDependencies(mode)
 	case &DependencyTree:
 		return LockDependencyTree(in["root"], mode)
+	case &MilestoneWaits:
+		return LockMilestoneWaits()
 	case &IssueRank:
 		if mode == Tried {
 			return TryIssueRanks([]string{in["project"]})

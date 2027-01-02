@@ -1244,6 +1244,13 @@ The six share one module, which pins their dependency versions, and one image; t
   The comparison would find such a node, and give no proof, but it looks only at the numbers of copied facts, so a fact or a link written there would stay unseen.
   A copied fact's number is its old one with a distance added, so a number that is stored elsewhere still leads to it.
 
+- Writes that replace milestone waits or remove milestones take the deployment's milestone-wait lock before the issue lock.
+  A wait can cross any project, so writes on different issues take turns before checking and updating the graph.
+  The cycle check follows only issues the writer may read and visits each reached milestone at most once per new edge.
+  A cross-issue wait keeps its reference if the target is removed, and the reader checks access in the same database snapshot as the target's facts.
+  The workflow fact for qualified waits keeps them apart from the same-issue IDs that older builds read and write.
+  The request key's reply version makes an older build refuse to replay a milestone reply whose new fields it cannot filter.
+
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
   A constraint, a lens, a finding and a risk get the project of the issue they stand under when they are written.

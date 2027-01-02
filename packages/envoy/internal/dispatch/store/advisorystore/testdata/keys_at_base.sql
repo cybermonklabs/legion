@@ -753,4 +753,10 @@ begin;
 select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
 select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
 rollback;
+
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-milestone-waits'), 0) \g /dev/null
+\echo '# captured at 1f786b89e145 (standalone SQL capture of the milestone-wait key)'
+select 'milestone-waits', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
 \endif

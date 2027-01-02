@@ -64,6 +64,9 @@ Deploy fan-out changes only its progress fields and can hold a deploy row while 
 A write of the wait graph takes the deployment's lock once and keeps it to its commit, and takes the locks of its issue trees in rounds, each round in the ascending order of the keys.
 A round that finds a tree it does not hold gives its tree locks back at its savepoint, so no write waits for a tree of a later round while it holds one of an earlier round.
 
+`milestone-waits` comes before the issue owner lock.
+A write that replaces milestone waits or removes a milestone takes it before checking or changing the graph.
+
 `issue-rank` comes before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` after its last owner lock (`openIssueWrite`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
 
@@ -97,6 +100,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
 - `dependency-tree`
+- `milestone-waits`
 - `person-marks`
 - `machine-login-approvals`
 - `access-group-name`

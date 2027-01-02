@@ -191,8 +191,9 @@ const (
 	deploymentIssueDependenciesShared = `
 		select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
-	issueRankSQL  = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
-	issueRanksTry = `with recursive keys as (
+	milestoneWaitsSQL = `select pg_advisory_xact_lock(hashtext('dispatch-milestone-waits'), 0)`
+	issueRankSQL      = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
+	issueRanksTry     = `with recursive keys as (
 		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
 			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n
 		from unnest($1::text[]) as p group by k
@@ -397,6 +398,13 @@ var (
 		Why:               "An earlier build's write follows paths through projects it does not name, and a read before locking cannot determine which; the five functions decide for every plan and every process of the deployment.",
 		Statements:        []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}, {Shared, Transaction, deploymentIssueDependenciesShared}},
 		StatementCaptures: []StatementCapture{{Shared, Transaction, "4a975a39f108"}},
+	}
+	MilestoneWaits = Row{
+		Name: "milestone-waits", Key: pair(hashName("dispatch-milestone-waits"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Changes to the graph of milestone waits, before the issue owner lock.",
+		Why:           "Two writes on different issues or projects can close a circle if both check the graph before either commits.",
+		KeyCapturedAt: "1f786b89e145",
+		Statements:    []Statement{{Exclusive, Transaction, milestoneWaitsSQL}},
 	}
 	DependencyTree = Row{
 		Name: "dependency-tree", Key: pair(literal(int64(DependencyTreeLockNamespace)), hashInput("")),
@@ -848,7 +856,7 @@ var (
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
-	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
+	&DeploymentIssueDependencies, &DependencyTree, &MilestoneWaits, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,

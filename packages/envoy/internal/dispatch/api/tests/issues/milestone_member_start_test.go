@@ -32,8 +32,12 @@ func TestMilestoneMemberStartedAtKeepsTheFirstWorkState(t *testing.T) {
 	setStatus(never.Key, "todo")
 	setStatus(never.Key, "done")
 	bornStarted := apitest.CreateIssue(t, tour.Handler, map[string]any{
-		"project": tour.Project(t), "title": "Created in progress", "status": "in_progress", "force": true,
+		"project": tour.Project(t), "title": "Imported while in progress", "force": true,
 	}, "alice")
+	apitest.SeedExec(t, tour.Database, "import a member created in progress", `
+		with made as (update issues set status = 'in_progress' where key = $1 returning key)
+		update events set payload = jsonb_set(payload, '{status}', '"in_progress"')
+		where type = 'issue.created' and issue_key in (select key from made)`, bornStarted.Key)
 	path := "/api/v2/issues/" + parent.Key
 	response := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, path, milestonePatch(firstMilestone,
 		map[string]any{"name": "Evaluation", "issues": []string{active.Key, never.Key, bornStarted.Key}}), "alice")

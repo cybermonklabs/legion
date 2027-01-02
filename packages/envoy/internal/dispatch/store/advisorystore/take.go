@@ -196,6 +196,11 @@ func LockDeploymentIssueDependencies(mode Mode) Take {
 	return take(&DeploymentIssueDependencies, mode, Transaction, "")
 }
 
+// LockMilestoneWaits serializes changes to the milestone wait graph.
+func LockMilestoneWaits() Take {
+	return take(&MilestoneWaits, Exclusive, Transaction, "")
+}
+
 // LockDependencyTree takes the lock of the issue tree whose root is the issue root in mode,
 // exclusive for a write that changes the tree and shared for a write that only reads it.
 func LockDependencyTree(root string, mode Mode) Take {

@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -95,6 +99,15 @@ func TestMilestoneCrossIssueWaitReadsTheTarget(t *testing.T) {
 	if !slices.Equal(row.WaitsFor.Milestones, []string{ref, "assemble"}) || len(row.WaitsFor.MilestoneDetails) != 2 {
 		t.Fatalf("waits are missing or reordered: %+v", row.WaitsFor)
 	}
+	var legacyWaits []string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `
+		select to_id::jsonb->'milestones' from workflow_tuples where from_kind = 'milestone'
+		  and from_id = $1 and kind = 'waits_for' order by seq desc limit 1`, parent.Key+"/publish").Scan(&legacyWaits); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(legacyWaits, []string{"assemble"}) {
+		t.Fatalf("an earlier server can read a qualified reference in the local wait fact: %v", legacyWaits)
+	}
 	detail := row.WaitsFor.MilestoneDetails[0]
 	if detail.Ref != ref || detail.IssueKey != target.Key || detail.IssueTitle != "A toured issue" || detail.ID != "review" ||
 		detail.Name == nil || *detail.Name != "Review the evaluation" || detail.Missing || detail.DoneAt != nil ||
@@ -162,9 +175,110 @@ func TestMilestoneCrossIssueWaitRefusesVisibleCircleAndHidesPrivatePath(t *testi
 		t.Fatalf("private wait leaked through the reference or estimate: %s", privateRead.Body)
 	}
 	milestoneChange(t, patch(b.Key, reader, map[string]any{"waits_for": waitsForMilestones(aRef)}), "work")
+	milestoneChange(t, patch(tour.IssueIn(t, visibleProject).Key, "alice",
+		map[string]any{"name": "An independent wait", "waits_for": waitsForMilestones(aRef)}), "work")
 	milestoneChange(t, patch(a.Key, reader, map[string]any{"waits_for": waitsForMilestones()}), "work")
 	if row = crossIssueMilestone(t, read(a.Key, "alice"), "work"); !slices.Equal(row.WaitsFor.Milestones, []string{secretRef}) {
 		t.Fatalf("replacing visible waits dropped a private one: %+v", row.WaitsFor)
+	}
+}
+
+type milestoneTargetGate struct {
+	*statementGate
+	ref string
+}
+
+func (g *milestoneTargetGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !g.armed.Load() || !strings.Contains(data.SQL, g.fragment) || len(data.Args) < 3 {
+		return ctx
+	}
+	refs, _ := data.Args[2].([]string)
+	if !slices.Contains(refs, g.ref) {
+		return ctx
+	}
+	return g.statementGate.TraceQueryStart(ctx, conn, data)
+}
+
+func TestMilestoneCrossIssueWaitDoesNotMixVisibilityWhenNamingACircle(t *testing.T) {
+	t.Parallel()
+	gate := &milestoneTargetGate{statementGate: newStatementGate("member.from_id = ")}
+	tour := testserver.NewRouteTourTracing(t, gate)
+	source, first := tour.Issue(t), tour.Issue(t)
+	beforeProject, afterProject := tour.Project(t), tour.Project(t)
+	before, after := tour.IssueIn(t, beforeProject), tour.IssueIn(t, afterProject)
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, afterProject)
+	patch := func(issue, who string, fields map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+issue, milestonePatch("work", fields), who)
+	}
+	sourceRef, firstRef, beforeRef, afterRef := source.Key+"/work", first.Key+"/work", before.Key+"/work", after.Key+"/work"
+	milestoneChange(t, patch(source.Key, "alice", map[string]any{"name": "Publish"}), "work")
+	milestoneChange(t, patch(after.Key, "alice", map[string]any{"name": "Review", "waits_for": waitsForMilestones(sourceRef)}), "work")
+	milestoneChange(t, patch(before.Key, "alice", map[string]any{"name": "Prototype", "waits_for": waitsForMilestones(afterRef)}), "work")
+	milestoneChange(t, patch(first.Key, "alice", map[string]any{"name": "Start", "waits_for": waitsForMilestones(beforeRef)}), "work")
+
+	gate.ref = afterRef
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	gate.armed.Store(true)
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- patch(source.Key, "bob", map[string]any{"waits_for": waitsForMilestones(firstRef)}) }()
+	testwait.Receive(t, "the traversal to reach the currently hidden issue", gate.started)
+	apitest.SeedExec(t, tour.Database, "switch which project the writer can see in one commit", `
+		update projects set visibility = case key when $1 then 'private' else 'public' end
+		where key in ($1, $2)`, beforeProject, afterProject)
+	release()
+	response := testwait.Receive(t, "the cycle check after the access switch", answer)
+	row := crossIssueMilestone(t, response, "work")
+	if !slices.Equal(row.WaitsFor.Milestones, []string{firstRef}) ||
+		strings.Contains(response.Body.String(), before.Key) || strings.Contains(response.Body.String(), after.Key) {
+		t.Fatalf("expected the direct wait without any hidden path: %s", response.Body)
+	}
+}
+
+func TestMilestoneCrossIssueWaitTakeoverVersionsAnAbandonedLegacyKey(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	owner, target := tour.Issue(t), tour.Issue(t)
+	ownerPath, targetPath := "/api/v2/issues/"+owner.Key, "/api/v2/issues/"+target.Key
+	ref := target.Key + "/review"
+	milestoneChange(t, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, targetPath,
+		milestonePatch("review", map[string]any{"name": "Review"}), "alice"), "review")
+	milestoneChange(t, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, ownerPath,
+		milestonePatch("publish", map[string]any{"name": "Publish", "waits_for": waitsForMilestones(ref)}), "alice"), "publish")
+	for _, name := range []string{"plain", "invocation"} {
+		t.Run(name, func(t *testing.T) {
+			key := "abandoned-" + name
+			send := func() *httptest.ResponseRecorder {
+				r := apitest.NewDispatchRequest(t, http.MethodPatch, ownerPath, milestonePatch("publish", map[string]any{"order": 1}), "alice")
+				r.Header.Set(contracts.IdempotencyKeyHeader, key)
+				if name == "invocation" {
+					r.Header.Set(contracts.DispatchInvocationIDHeader, "legacy-invocation")
+					r.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+				}
+				response := httptest.NewRecorder()
+				tour.Handler.ServeHTTP(response, r)
+				return response
+			}
+			apitest.WantStatus(t, "create the keyed reply", send(), http.StatusOK)
+			const keyMatch = ` where idempotency_key = $1 or idempotency_key like '%/' || $1`
+			apitest.SeedExec(t, tour.Database, "restore the claim an earlier build abandoned", `
+				update request_keys set request_digest = split_part(request_digest, ':', 2),
+					status = null, headers = null, response = null, recovery = null,
+					committed_at = null, leased_at = now() - interval '2 minutes'`+keyMatch, key)
+			response := send()
+			row := crossIssueMilestone(t, response, "publish")
+			if apitest.Replayed(response) || !slices.Equal(row.WaitsFor.Milestones, []string{ref}) {
+				t.Fatalf("expected the takeover to write a new reply with the qualified target: %s", response.Body)
+			}
+			var digest string
+			var attempt int
+			if err := tour.Database.Pool.QueryRow(t.Context(), `select request_digest, attempt from request_keys`+keyMatch, key).Scan(&digest, &attempt); err != nil {
+				t.Fatal(err)
+			}
+			if attempt != 2 || !strings.HasPrefix(digest, "milestone-waits-v1:") {
+				t.Fatalf("attempt %d, digest %q. The earlier build could replay the takeover's reply", attempt, digest)
+			}
+		})
 	}
 }
 
@@ -180,12 +294,20 @@ func TestMilestoneCrossIssueWaitReplayHidesAFormerlyVisibleTarget(t *testing.T) 
 	milestoneChange(t, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, targetPath, milestonePatch("review",
 		map[string]any{"name": secret, "expected_at": hiddenTime}), "alice"), "review")
 	body := milestonePatch("publish", map[string]any{"name": "Publish", "waits_for": waitsForMilestones(target.Key + "/review")})
+	const key = "write-before-target-becomes-private"
 	send := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, tour.Handler, http.MethodPatch, ownerPath, body, "bob", "write-before-target-becomes-private")
+		return apitest.KeyedRequest(t, tour.Handler, http.MethodPatch, ownerPath, body, "bob", key)
 	}
 	before := crossIssueMilestone(t, send(), "publish")
 	if before.WaitsUntil == nil || before.WaitsUntil.Format(time.RFC3339) != hiddenTime {
 		t.Fatalf("expected a visible target before it became private: %+v", before)
+	}
+	var digest string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `select request_digest from request_keys where idempotency_key = $1`, key).Scan(&digest); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(digest, "milestone-waits-v1:") {
+		t.Fatal("an earlier server could replay a reply that names a now-private target")
 	}
 	testserver.MakeDependencyNoticeProjectPrivate(t, tour, targetProject)
 	replay := send()
@@ -204,6 +326,38 @@ func TestMilestoneCrossIssueWaitReplayHidesAFormerlyVisibleTarget(t *testing.T) 
 				t.Errorf("hidden target data remained in the response: %s", response.Body)
 			}
 		}
+	}
+}
+
+func TestMilestoneCrossIssueWaitReadsTargetFactsUnderTheirOwnVisibility(t *testing.T) {
+	t.Parallel()
+	gate := newStatementGate("member.from_id = ")
+	tour := testserver.NewRouteTourTracing(t, gate)
+	owner, targetProject := tour.Issue(t), tour.Project(t)
+	target := tour.IssueIn(t, targetProject)
+	targetPath := "/api/v2/issues/" + target.Key
+	ownerPath := "/api/v2/issues/" + owner.Key
+	patch := func(path, id, who string, fields map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, path, milestonePatch(id, fields), who)
+	}
+	milestoneChange(t, patch(targetPath, "review", "alice", map[string]any{"name": "Public review"}), "review")
+	milestoneChange(t, patch(ownerPath, "publish", "bob",
+		map[string]any{"name": "Publish", "waits_for": waitsForMilestones(target.Key + "/review")}), "publish")
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	gate.armed.Store(true)
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- patch(ownerPath, "publish", "bob", map[string]any{"name": "Publish the result"}) }()
+	testwait.Receive(t, "the target lookup to start", gate.started)
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, targetProject)
+	const secret = "A name published only after the project went private"
+	milestoneChange(t, patch(targetPath, "review", "alice", map[string]any{"name": secret}), "review")
+	release()
+	response := testwait.Receive(t, "the milestone edit to answer", answer)
+	got := crossIssueMilestone(t, response, "publish")
+	if got.WaitsFor.OmittedMilestones != 1 || len(got.WaitsFor.MilestoneDetails) != 0 ||
+		strings.Contains(response.Body.String(), secret) || strings.Contains(response.Body.String(), target.Key) {
+		t.Fatalf("the milestone edit returned a target whose visibility ended before the read: %s", response.Body)
 	}
 }
 
