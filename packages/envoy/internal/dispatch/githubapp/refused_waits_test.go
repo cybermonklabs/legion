@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -238,6 +240,87 @@ func TestALimitGitHubAnswersIsRecordedPastTheRequestsOwnBounds(t *testing.T) {
 			if sent := fake.count(""); sent != 1 {
 				t.Errorf("GitHub was sent %d requests, want the one that met the limit", sent)
 			}
+		})
+	}
+}
+
+type heldRecords struct {
+	stalledLimits
+	free   chan struct{}
+	mu     sync.Mutex
+	scopes []string
+}
+
+func (l *heldRecords) Record(ctx context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
+	select {
+	case <-l.free:
+	case <-ctx.Done():
+		return ratelimit.Limit{}, ctx.Err()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.scopes = append(l.scopes, scope)
+	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
+}
+
+func (l *heldRecords) Strike(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	return l.Record(ctx, scope, wait, cause)
+}
+
+func (l *heldRecords) recorded() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.scopes)
+}
+
+// TestARefusedRequestWaitsForNoRecordOfTheLimitItsQueryMet refuses another wait of the request while GitHub answers its query
+// with a limit. The query returns while the record of that limit still waits, and the record is there once it can be made.
+func TestARefusedRequestWaitsForNoRecordOfTheLimitItsQueryMet(t *testing.T) {
+	t.Parallel()
+	_, pemText := githubtest.Key(t)
+	for _, row := range []struct {
+		name, answer string
+		scopes       []string
+	}{
+		{name: "the GraphQL limit", answer: `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`,
+			scopes: []string{graphQLScope(InstallationScope(7))}},
+		{name: "the secondary limit", answer: `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit."}]}`,
+			scopes: []string{GraphQLScope, InstallationScope(7)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				fake, limits := &limitGitHub{installationID: 7}, &heldRecords{free: make(chan struct{})}
+				client, err := New(&auth.AppConfig{ClientID: "Iv1.heldrecords", PEM: pemText}, "https://github.test",
+					WithHTTPClient(&http.Client{Transport: memoryGitHub{fake: fake}}), WithLimits(limits))
+				if err != nil || client == nil {
+					t.Fatalf("new client: %v", err)
+				}
+				token, err := client.Token(t.Context(), 7)
+				if err != nil {
+					t.Fatalf("mint a token: %v", err)
+				}
+				end := <-callOfARequest(t, func(ctx context.Context) error {
+					ctx = connwait.WithRecordsBeside(ctx, func(record func()) bool {
+						go record()
+						return true
+					})
+					fake.answerGraphQL(graphQLAnswer{write: func(w http.ResponseWriter) {
+						_ = connwait.Refuse(ctx)
+						fmt.Fprint(w, row.answer)
+					}})
+					_, _, _, err := client.GraphQL(ctx, token, "query { viewer { login } }", nil)
+					return err
+				})
+				if limit, met := AsRateLimit(end.err); !met || limit.Held || end.took != 0 || len(limits.recorded()) != 0 {
+					t.Errorf("the query ended with %v after %s and the records %v, want GitHub's limit at once and no record yet", end.err, end.took, limits.recorded())
+				}
+				close(limits.free)
+				synctest.Wait()
+				if got := limits.recorded(); !slices.Equal(got, row.scopes) {
+					t.Errorf("the records are %v, want %v", got, row.scopes)
+				}
+			})
 		})
 	}
 }
