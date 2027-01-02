@@ -103,8 +103,12 @@ func serverErrorsAtStart(t *testing.T) map[string]string {
 		answered[unnamed] = []string{""}
 	}
 	answered["/assets/{chunk}.js.map"] = []string{http.MethodGet}
-	for _, tried := range []string{"/api/v2/artifacts/{id}/asks", "/api/v2/issues/{key}/asks"} {
-		answered[tried+"?dry_run=true"] = []string{http.MethodPost}
+	for _, tried := range []struct{ method, route string }{
+		{http.MethodPost, "/api/v2/artifacts/{id}/asks"},
+		{http.MethodPost, "/api/v2/issues/{key}/asks"},
+		{http.MethodPatch, "/api/v2/asks/{id}"},
+	} {
+		answered[tried.route+"?dry_run=true"] = []string{tried.method}
 	}
 	series := map[string]string{}
 	for route, methods := range answered {
