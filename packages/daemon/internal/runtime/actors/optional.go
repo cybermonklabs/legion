@@ -122,7 +122,11 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
 		slot, _ := token.Slot()
 		loc := r.locatorFor(token, claim.Role(slot), owner, generation)
-		loc.Actor.Boot = r.bootOf(ctx, owner)
+		boot, err := r.bootOf(ctx, owner)
+		if err != nil {
+			return runtime.Locator{}, false, err
+		}
+		loc.Actor.Boot = boot
 		return loc, true, nil
 	}
 	return runtime.Locator{}, false, nil
