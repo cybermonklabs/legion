@@ -1,6 +1,5 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 b118a79749d85e37d62c9ca877b6f0bff0179ca51271027ff4730fd9bf5be944	bazel	//packages/daemon/internal/daemon:daemon_test_shard_1	TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone	-	treatment	-	-
-b118a79749d85e37d62c9ca877b6f0bff0179ca51271027ff4730fd9bf5be944	bazel	//packages/daemon/internal/daemon:daemon_test_shard_1	TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive	-	treatment	-	-
 b118a79749d85e37d62c9ca877b6f0bff0179ca51271027ff4730fd9bf5be944	bazel	//packages/daemon/internal/daemon:daemon_test_shard_1	TestAPodUpdateWaitsForALaunchersAgentThatWaitsForItsOwnJob	-	treatment	-	-
 b118a79749d85e37d62c9ca877b6f0bff0179ca51271027ff4730fd9bf5be944	bazel	//packages/daemon/internal/daemon:daemon_test_shard_1	TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady	-	treatment	-	-
 b118a79749d85e37d62c9ca877b6f0bff0179ca51271027ff4730fd9bf5be944	bazel	//packages/daemon/internal/workspace:workspace_test	TestProvisionAdoptsAnIssueBranchOnlyTheRemoteHas	-	treatment	-	-

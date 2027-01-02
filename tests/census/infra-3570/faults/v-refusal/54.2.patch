@@ -1,5 +1,5 @@
 Fault: The last attests target of a task recorded as implementation can be removed after the task has reported.
-Expect: task_plan_selection_fences_test\.go:1405: status=200
+Expect: status=200 body=\{"id":"[0-9a-f-]+","issue":"TOUR1-1".*"tasks":\[\{"id":"gen"
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
 index 38cdf565c26a..7d41576c447a 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go

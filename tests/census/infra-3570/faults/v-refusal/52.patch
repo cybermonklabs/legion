@@ -1,0 +1,11 @@
+Fault: a role definition of type review alone makes a document with no role on any task a task-form plan, so a default reviewer is inferred for its check
+Expect: the plan without any task role became a task-form plan
+diff --git a/packages/daemon/internal/plan/blocks.go b/packages/daemon/internal/plan/blocks.go
+index 88c3a060a73c..47a7f6e8de0f 100644
+--- a/packages/daemon/internal/plan/blocks.go
++++ b/packages/daemon/internal/plan/blocks.go
+@@ -33,3 +33,3 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
+ 		_, named := block.Attributes["role"]
+-		return block.Type == TaskBlockType && named
++		return block.Type == TaskBlockType && named || block.Type == RoleBlockType && Type(block.Attributes["type"]) == TypeReview
+ 	})

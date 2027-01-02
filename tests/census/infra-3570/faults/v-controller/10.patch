@@ -1,0 +1,11 @@
+Fault: after the process of the standalone recovery dies, the held relaunch never matches its ended launch, so the task waits and no new launch starts.
+Expect: build the third launch: <nil>, want the launch spec cannot be built
+diff --git a/packages/daemon/internal/daemon/task_start.go b/packages/daemon/internal/daemon/task_start.go
+index 0692c23aacee..b46b1780bdb0 100644
+--- a/packages/daemon/internal/daemon/task_start.go
++++ b/packages/daemon/internal/daemon/task_start.go
+@@ -381,3 +381,3 @@ func (s *taskStart) readPredecessor(ctx context.Context) error {
+ 	s.facts.Predecessor = taskgraph.PredecessorDiffers
+-	if matches(c) {
++	if false && matches(c) {
+ 		s.facts.Predecessor, s.recoverNotice = taskgraph.PredecessorMatches, matches
