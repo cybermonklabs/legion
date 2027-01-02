@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -351,4 +353,110 @@ func TestNothingJoinsAnAgentThatCouldOpenTheSocketItself(t *testing.T) {
 	if text := said.String(); !strings.Contains(text, "no other program can join this agent") {
 		t.Errorf("the launcher's log does not say that nothing can join:\n%s", text)
 	}
+}
+
+const joinClientsEnv = "LEGION_LAUNCHER_TEST_JOIN_CLIENTS"
+
+func init() { mainHelpers[joinClientsEnv] = joinClients }
+
+func joinClients() {
+	said := "unreached"
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		conn, err := net.Dial("unix", os.Getenv(legionacp.SocketVariable))
+		if err != nil {
+			continue
+		}
+		said = "refused"
+		if line, _ := bufio.NewReader(conn).ReadString('\n'); line == "admitted\n" {
+			said = "admitted"
+		}
+		_ = conn.Close()
+		break
+	}
+	file := os.Getenv(joinClientsEnv)
+	text := strings.Join([]string{said, os.Getenv(besideSocketName), os.Getenv(agentSecretsKeyDirVariable)}, " ")
+	if os.WriteFile(file+".part", []byte(text), 0o600) == nil {
+		_ = os.Rename(file+".part", file)
+	}
+	time.Sleep(time.Hour)
+}
+
+func TestInAPaneOnlyTheProgramBesideTheAgentJoinsIt(t *testing.T) {
+	t.Parallel()
+	m, command, env, dir, active := agentOrder(t)
+	m.cfg.PaneDispatch = noPaneLogin
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := filepath.Join(t.TempDir(), "joined")
+	command.Agent.Beside = [][]string{{self}}
+	env = append(env, joinClientsEnv+"="+joined, agentSecretsKeyDirVariable+"=/the/key/of/the/pane")
+	agent := make(chan agentrun.Settings, 1)
+	m.cfg.runAgent = func(ctx context.Context, settings agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon, _ agentrun.Dispatch) error {
+		agent <- settings
+		if settings.Clients == "" || settings.Admit == nil {
+			return fmt.Errorf("the clients join at %q, and the launcher checks them: %t", settings.Clients, settings.Admit != nil)
+		}
+		listener, err := net.Listen("unix", settings.Clients)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = listener.Close() }()
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				if settings.Admit(conn) == nil {
+					_, _ = io.WriteString(conn, "admitted\n")
+				}
+				_ = conn.Close()
+			}
+		}()
+		process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 600"}})
+		if err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return process.End(context.Background())
+	}
+	ctx, end := context.WithCancel(t.Context())
+	defer end()
+	startErr := m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})})
+	settings := <-agent
+	if startErr != nil {
+		t.Fatal(startErr)
+	}
+	private, err := filepath.EvalSymlinks(m.private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(private, agentClientsFile); settings.Clients != want {
+		t.Errorf("the clients of the agent in a pane join at %s, want %s in the launcher's own directory", settings.Clients, want)
+	}
+	socket := filepath.Join(m.private, besideSocketFile)
+	if !slices.Contains(settings.Environment, besideSocketName+"="+socket) {
+		t.Errorf("the agent does not find Envoy's program at %s", socket)
+	}
+	if !untilFile(t, joined) {
+		t.Fatal("the program beside the agent did not say whether it joined")
+	}
+	if said, err := os.ReadFile(joined); err != nil || string(said) != "admitted "+socket+" /the/key/of/the/pane" {
+		t.Errorf("the program beside the agent says %q (%v), want that it joined, with the socket and the key of the pane", said, err)
+	}
+	conn, err := net.Dial("unix", settings.Clients)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(conn).ReadString('\n'); line != "" || !errors.Is(err, io.EOF) {
+		t.Errorf("a process that the launcher did not start beside the agent reads %q (%v), want the close of a refusal", line, err)
+	}
+	end()
+	<-active.runEnded
 }

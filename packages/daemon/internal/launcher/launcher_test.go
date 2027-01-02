@@ -888,14 +888,19 @@ func TestTheLauncherSaysThatItRunsEnvoysProgramOnlyWhenItCan(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, program, roles string
-		want                 bool
+		pane, want           bool
 	}{
 		{name: "the program and a roles directory", program: program, roles: dir, want: true},
 		{name: "an image without the program", program: filepath.Join(dir, "missing"), roles: dir},
 		{name: "a file that nobody can run", program: text, roles: dir},
 		{name: "no roles directory, so the agent could pass as a person", program: program},
+		{name: "a tmux pane with the program beside legion", program: program, pane: true, want: true},
+		{name: "a tmux pane without the program beside legion, which does not look in the image", pane: true},
 	} {
-		m := &manager{cfg: Config{EnvoyProgram: tc.program, RolesDir: tc.roles}, role: "implementer"}
+		m := &manager{cfg: Config{EnvoyProgram: tc.program, RolesDir: tc.roles}, role: "implementer", private: dir}
+		if tc.pane {
+			m.cfg.PaneDispatch = noPaneLogin
+		}
 		if got := m.runsEnvoyProgram(); got != tc.want {
 			t.Errorf("%s: the launcher says %t, want %t", tc.name, got, tc.want)
 		}

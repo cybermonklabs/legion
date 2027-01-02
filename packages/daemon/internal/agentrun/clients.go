@@ -2,6 +2,7 @@ package agentrun
 
 import (
 	"cmp"
+	"log/slog"
 	"net"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -15,6 +16,27 @@ type nobody struct{}
 func (nobody) Accept() (net.Conn, error) { return nil, net.ErrClosed }
 func (nobody) Close() error              { return nil }
 func (nobody) Addr() net.Addr            { return nil }
+
+type admitting struct {
+	net.Listener
+	admit func(net.Conn) error
+	log   *slog.Logger
+}
+
+func (l admitting) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		refused := l.admit(conn)
+		if refused == nil {
+			return conn, nil
+		}
+		_ = conn.Close()
+		l.log.Warn("the socket for the agent's clients refused a connection", "error", refused)
+	}
+}
 
 type asked struct{ *runner }
 

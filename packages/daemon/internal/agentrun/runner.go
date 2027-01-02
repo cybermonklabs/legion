@@ -165,6 +165,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		if clients, err = listen(settings.Clients); err != nil {
 			return err
 		}
+		if settings.Admit != nil {
+			clients = admitting{Listener: clients, admit: settings.Admit, log: settings.Log}
+		}
 	}
 	defer func() { _ = clients.Close() }()
 	if err := makeSaved(settings.Saved); err != nil {
