@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { PiHost } from "./host-records-pi-host";
 import { piTag } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { hostRecords, type Json, record, until } from "./host-records-runtime";
+import { hostRecords, type Json, Refusal, record, until } from "./host-records-runtime";
 
 const QUIET_MS = 3_000;
 const DID_NOT_RUN = /\b(?:taken back|withdra(?:wn|wal)|did not run|didn't run|not run|not sent)\b/i;
@@ -20,14 +20,14 @@ interface Waiting {
 async function seen(scenarios: PiScenarios, host: PiHost, waiting: Waiting, phase: string) {
   const { door, relay } = scenarios;
   const { id, words, mark, others, floor } = waiting;
-  const { comment } = await relay.messageThread(id);
+  const { message } = await relay.messageThread(id);
   const rows: number[] = [];
   for (const each of [words, ...others]) rows.push((await scenarios.rows(host, each)).length);
   const found = {
     phase,
     at: Date.now(),
     id,
-    attempts: comment.deliveries as Json[],
+    attempts: message.deliveries as Json[],
     replies: await relay.repliesTo(id),
     rows,
     records: hostRecords(await host.stored("records")).filter(
@@ -113,7 +113,19 @@ export async function piEnvoyOnlyStop(scenarios: PiScenarios, dir: string): Prom
       const floor = relay.deliveries.length;
       await relay.agent(host.id, session);
       await relay.storedMail(host.id, session);
-      await relay.commentIssue(issue, `@${host.id} ${comment}`);
+      const posted = await relay.commentIssue(issue, `dispatch://agent/${host.id} ${comment}`);
+      const target = `session:${host.id}`;
+      const isMentioned = Array.isArray(posted.mentions) && posted.mentions.some(
+        (each: Json) => each.target === target && each.session_id === host.id
+      );
+      const isOwed = Array.isArray(posted.deliveries) && posted.deliveries.some(
+        (each: Json) => each.comment_id === posted.id && each.target === target &&
+          each.attempt === 1 && each.state !== "failed"
+      );
+      if (typeof posted.id !== "string" || !isMentioned || !isOwed)
+        throw new Refusal(
+          `Dispatch did not address the comment to ${target}: ${JSON.stringify(posted)}`
+        );
       await relay.storedMail(host.id, comment);
       const { id } = await relay.person(host.id, `${words} ${door.counted(mark)}`);
       await relay.storedMail(host.id, words);
