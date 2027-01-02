@@ -115,7 +115,7 @@ type bootConfig struct {
 	ConversationTreeOff bool
 	SessionCopyForm     subjectnames.SessionCopyForm
 	HostedCI            hostedci.Settings
-	RecipientsAtCommit  bool
+	RecipientsByLookup  bool
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
