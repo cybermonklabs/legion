@@ -19,8 +19,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"number's value, both left out where it states none), with "+
 			"an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), "+
 			"and the graph relations its verbs write. A route's body is the fixed part of "+
-			"the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT "+
-			"/api/v2/asks/{id}/state; an argument that picks between two routes of one action "+
+			"the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PATCH "+
+			"/api/v2/asks/{id}; an argument that picks between two routes of one action "+
 			"is sent to neither. "+
 			"It leaves them out on purpose: %s. The actions are on one page unless the "+
 			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
