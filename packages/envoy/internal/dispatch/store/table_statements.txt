@@ -115,7 +115,7 @@ comment_list_marks duty | for each comment of an issue or a document, the number
 comment_mentions link | the sessions and roles that a comment names
 comment_parties_cursor duty | how far the walk is that gives older direct comments in the graph the two sides of their conversation | until no build writes one without them, then INFRA-187 deletes it | nearest key_fills: it serves the filling of projects alone
 comment_send_request_keys link | the repeat key with which a direct comment was sent | until comments has the column, then INFRA-10507 deletes it | into comments | replaces message_send_request_keys
-comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until graph_tuples holds its rows, then INFRA-10505 deletes it | into graph_tuples
+comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until no release that writes it can run, then INFRA-10505 deletes it | into graph_tuples
 comment_watermarks duty | a number for each issue or document that rises with each change of its comments, so that a page can ask whether its list is current
 comments text | the comments: what was written, where it stands and what it answers
 commit_holds observation | whether a merge contains a commit
@@ -162,7 +162,8 @@ doc_room_state duty | for each document that was edited: its newest change, how 
 doc_settlements_pending duty | the documents that were edited and whose text still has to become a version
 doc_snapshots text | the state of a document at one of its changes, kept under a name | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 doc_updates text | the stored changes to a document, in the form in which editors send them, the oldest of which can join all the earlier ones | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
-document_block_texts text | the full text of each block of a document at each version that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
+document_block_text_compaction duty | how far the passes are that shorten the stored texts of older blocks, and whether they are paused | until nodes hold the blocks of every text, then INFRA-10504 deletes it | nearest artifact_version_pass_sweep: it holds one place in the versions
+document_block_texts text | the text of each block of a document at each version that changed it, a long past one as the place where it stands in its version | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 document_block_versions duty | which version of a document its blocks were last made from, and what is owed on them | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_blocks text | the blocks into which a document's newest text divides, each with a name that a link can use | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_edit_notices delivery | the notice, still to be sent, that a person changed a document

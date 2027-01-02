@@ -60,8 +60,8 @@ func RowSecurityFoldedWordsKeysSQL() (string, error) {
 
 // RowSecurityFoldedWordsKeysDownSQL renders the function that the release before has, behind a refusal while a section stands.
 func RowSecurityFoldedWordsKeysDownSQL() (string, error) {
-	const head = `-- Restores the function of artifacts as 20270101183001_agreements_documents made it. That one passes no keys on to the
--- sections, so a document that moves would leave its words with the keys of its old project, and this refuses while a section
+	const head = `-- Restores the function of artifacts as 20270102034500_kept_decisions_leave_the_key_fill made it. That one passes no keys on
+-- to the sections, so a document that moves would leave its words with the keys of its old project, and this refuses while a section
 -- stands. artifact_version_unfold gives the lists back, a section at a time.
 do $$
 begin
