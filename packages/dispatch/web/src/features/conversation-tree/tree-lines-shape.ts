@@ -33,6 +33,9 @@ function onlyWordsOfLive(live: string, before: readonly Line[], after: readonly 
   return typed;
 }
 
+const SHAPE_OFF =
+  typeof window !== "undefined" && window.localStorage.getItem("typing-time-shape") === "off";
+
 export function linesShape(
   snapshot: () => LinesShown,
   liveNow: () => string | null,
@@ -42,6 +45,7 @@ export function linesShape(
   let readLive: string | null = null;
   let shaped: LinesShown | undefined;
   return () => {
+    if (SHAPE_OFF) return snapshot();
     const now = snapshot();
     const live = liveNow();
     if (shaped !== undefined && now === read && live === readLive) return shaped;

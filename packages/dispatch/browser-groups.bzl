@@ -1171,4 +1171,34 @@ BROWSER_SPLIT_SPECS = {
             2185,
         ],
     },
+    "e2e/typing-time-17-x1.e2e.ts": {
+        "seconds": 600,
+        "shards": [2191],
+        "size": "large",
+        "workers": 1,
+    },
+    "e2e/typing-time-17-x4.e2e.ts": {
+        "seconds": 600,
+        "shards": [2192],
+        "size": "large",
+        "workers": 1,
+    },
+    "e2e/typing-time-600-x1.e2e.ts": {
+        "seconds": 600,
+        "shards": [2193],
+        "size": "large",
+        "workers": 1,
+    },
+    "e2e/typing-time-600-x4-notice.e2e.ts": {
+        "seconds": 600,
+        "shards": [2194],
+        "size": "large",
+        "workers": 1,
+    },
+    "e2e/typing-time-600-x4-plain.e2e.ts": {
+        "seconds": 600,
+        "shards": [2195],
+        "size": "large",
+        "workers": 1,
+    },
 }
