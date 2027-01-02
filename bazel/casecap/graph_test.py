@@ -13,6 +13,7 @@ from unittest import mock
 
 from bazel_patterns import RuleGraph
 from casecap.go_census import go_request
+from casecap import graph as case_graph
 from casecap import stale
 from casecap.graph import (
     cap_inputs_changed,
@@ -157,11 +158,78 @@ def with_census(root, *sources):
         shutil.copyfile(Path(__file__).resolve().parents[1] / source, root / "bazel" / source)
 
 
-def stale_error(name):
+def stale_error(name, label=A):
     return (
-        f"{A} go {json.dumps([name])}: stale row: no tracked *_test.go declares {name}; "
+        f"{label} go {json.dumps([name])}: stale row: no tracked *_test.go declares {name}; "
         f"remove it with `{PRUNE}`"
     )
+
+
+RIG = "//r:rig_test"
+RIG_FRAGMENT = "//bazel/casecap/fragments:r/rig_test.tsv"
+SUITE = "//s:static_test"
+
+
+def rule(name, kind, inputs, **attributes):
+    """One rule as the query prints it: a dict attribute as a string dict, any other as a list."""
+    return json.dumps({"type": "RULE", "rule": {
+        "name": name,
+        "ruleClass": kind,
+        "ruleInput": list(inputs),
+        "attribute": [
+            {"name": key, "stringDictValue": [{"key": k, "value": v} for k, v in value.items()]}
+            if isinstance(value, dict)
+            else {"name": key, "stringListValue": list(value)}
+            for key, value in attributes.items()
+        ],
+    }})
+
+
+def rig_rules(*srcs, provider="go_srcs"):
+    """RIG, a custom rig that reads through provider the sources of the Go test binary //a:binary,
+    which compiles srcs, and declares its capped rows in its own fragment."""
+    data = ["//bazel/casecap:check", RIG_FRAGMENT, "//a:binary_sources"]
+    return [
+        rule(
+            RIG, "sh_test", ["//r:rig.sh", *data], srcs=["//r:rig.sh"], data=data, args=[],
+            tags=["go-case-cap"],
+            env={"LEGION_CASE_CAP_TARGET": RIG, "LEGION_CASE_CAPS": f"$(rlocationpath {RIG_FRAGMENT})"},
+        ),
+        rule("//a:binary_sources", provider, ["//a:binary"]),
+        rule("//a:binary", "go_test_binary", srcs, srcs=srcs),
+    ]
+
+
+def rig_tree(temp, files, caps):
+    """The repository temp/head, whose one commit, the change base, holds files (the case names of a
+    Go test file, or any other file's text), the table of caps ({(label, case name): seconds}) and
+    RIG's fragment, beside the Go census; and temp/base, the base's snapshot, with the same table."""
+    root, snapshot = temp / "head", temp / "base"
+    root.mkdir()
+    table = HEADER_LINE + "".join(
+        sorted(row(label, json.dumps([name]), cap) for (label, name), cap in caps.items())
+    )
+    base = commit_base(root, {
+        **{path: text if isinstance(text, str) else go_file(text) for path, text in files.items()},
+        "bazel/test-case-exceptions.tsv": table,
+        "bazel/casecap/fragments/r/rig_test.tsv": "".join(
+            sorted(f"{json.dumps([name])}\t{cap}\n" for (label, name), cap in caps.items() if label == RIG)
+        ),
+    })
+    with_census(root)
+    (snapshot / "bazel/casecap").mkdir(parents=True)
+    (snapshot / "bazel/casecap/graph.py").write_text("")
+    (snapshot / "bazel/test-case-exceptions.tsv").write_text(table)
+    return root, snapshot, base
+
+
+def ratchet(graph, ceilings, tree, changes):
+    """The inventory's case cap check of changes from the base of tree, a rig_tree: its problems
+    and warnings."""
+    root, snapshot, base = tree
+    problems, warnings = [], []
+    case_graph.check(graph, root, ceilings, base, snapshot, problems, warnings, changes=changes)
+    return problems, warnings
 
 
 class CaseGraphTests(unittest.TestCase):
@@ -565,6 +633,76 @@ class CaseGraphTests(unittest.TestCase):
                 base=base, before=retained,
             )
         self.assertEqual((problems, warnings), ([], []))
+
+    def test_a_custom_rigs_row_fails_when_a_change_deletes_its_case_from_a_file_it_reads_through_a_provider(self):
+        caps = {(RIG, "TestKept"): 300, (RIG, "TestOld"): 300}
+        for name, status, srcs in (
+            ("the file is deleted", "D", ["//a:a_test.go"]),
+            ("the case is deleted from the file", "M", ["//a:a_test.go", "//a:old_test.go"]),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                tree = rig_tree(Path(temp), {"a/a_test.go": ["TestKept"], "a/old_test.go": ["TestOld"]}, caps)
+                if status == "D":
+                    (tree[0] / "a/old_test.go").unlink()
+                else:
+                    (tree[0] / "a/old_test.go").write_text(go_file([]))
+                self.assertEqual(
+                    ratchet(RuleGraph(rig_rules(*srcs)), {RIG: 300}, tree, {"a/old_test.go": status}),
+                    ([stale_error("TestOld", RIG)], []),
+                )
+
+    def test_a_build_file_change_of_a_custom_rigs_provider_keeps_the_rows_of_its_declared_cases(self):
+        caps = {(RIG, "TestKept"): 300, (RIG, "TestOld"): 300}
+        with TemporaryDirectory() as temp:
+            tree = rig_tree(Path(temp), {
+                "a/a_test.go": ["TestKept"],
+                "a/old_test.go": ["TestOld"],
+                "a/BUILD.bazel": 'go_test_binary(name = "binary", srcs = glob(["*_test.go"]))\n',
+            }, caps)
+            (tree[0] / "a/BUILD.bazel").write_text(
+                'go_test_binary(name = "binary", srcs = ["a_test.go", "old_test.go"])\n',
+            )
+            graph = RuleGraph(rig_rules("//a:a_test.go", "//a:old_test.go"))
+            self.assertEqual(ratchet(graph, {RIG: 300}, tree, {"a/BUILD.bazel": "M"}), ([], []))
+
+    def test_a_change_to_another_file_that_a_custom_rig_reads_through_a_provider_checks_its_rows(self):
+        caps = {(RIG, "TestKept"): 300, (RIG, "TestGone"): 300}
+        for provider in ("go_srcs", "rig_binaries"):
+            with self.subTest(provider), TemporaryDirectory() as temp:
+                tree = rig_tree(Path(temp), {"a/a_test.go": ["TestKept"], "a/helper.go": "package a\n"}, caps)
+                (tree[0] / "a/helper.go").write_text("package a\n\nconst helper = 1\n")
+                graph = RuleGraph(rig_rules("//a:a_test.go", "//a:helper.go", provider=provider))
+                self.assertEqual(
+                    ratchet(graph, {RIG: 300}, tree, {"a/helper.go": "M"}),
+                    ([stale_error("TestGone", RIG)], []),
+                )
+
+    def test_a_provider_change_selects_no_suite_whose_wrapped_shard_reads_the_provider_as_data(self):
+        shard, inner = f"{SUITE}_shard_1", "//s:static_test_inner"
+        graph = RuleGraph([
+            *rig_rules("//a:a_test.go"),
+            rule(SUITE, "test_suite", [shard], tags=[]),
+            rule(
+                shard, "sh_test", ["//bazel/go:wrapper.sh", inner, "//a:binary_sources"],
+                srcs=["//bazel/go:wrapper.sh"], data=[inner, "//a:binary_sources"], tags=["go-case-cap"],
+                args=["$(rootpath :static_test_inner)"],
+            ),
+            rule(
+                inner, "go_test", ["//s:s_test.go"], srcs=["//s:s_test.go"], data=[],
+                tags=["ci-inner", "manual"], gotags=[], args=[],
+            ),
+        ])
+        caps = {(SUITE, "TestKept"): 300, (RIG, "TestKept"): 300, (RIG, "TestGone"): 300}
+        with TemporaryDirectory() as temp:
+            tree = rig_tree(Path(temp), {
+                "a/a_test.go": ["TestKept"],
+                "s/s_test.go": go_file(["TestKept"]).replace("package a", "package s"),
+            }, caps)
+            (tree[0] / "a/a_test.go").write_text(go_file(["TestKept", "TestNew"]))
+            with mock.patch.object(stale, "go_census_request", wraps=stale.go_census_request) as census:
+                result = ratchet(graph, {RIG: 300, shard: 300}, tree, {"a/a_test.go": "M"})
+        self.assertEqual(result, ([stale_error("TestGone", RIG)], []))
+        self.assertNotIn(shard, [call.args[2] for call in census.call_args_list])
 
     def test_a_case_that_only_a_data_file_declared_at_the_base_keeps_no_cap(self):
         # At the change base //a:test compiled a generated source, which the base commit lacks, and
