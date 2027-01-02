@@ -217,8 +217,8 @@ func TestAnUnsubscribeRequestOfAPullRequestKeepsAPartThatTheSessionFollows(t *te
 	d.ask("dispatch-7", time.Now(), pullTopic)
 	p := startRemovalsPod(t, d, map[string]any{"topics": []string{team, pullTopic, checksTopic}})
 	steps := d.await(t, "report dispatch-7")
-	require.Equal(t, "subscribe "+team+" "+pullTopic+" "+checksTopic, firstWith(steps, "subscribe "), "%q", steps)
-	require.Empty(t, firstWith(steps, "unsubscribe "), "%q", steps)
+	require.Equal(t, "subscribe "+team+" "+checksTopic, firstWith(steps, "subscribe "), "%q", steps)
+	require.Equal(t, "unsubscribe "+pullTopic, firstWith(steps, "unsubscribe "), "%q", steps)
 	own, _ := p.saved(t)
 	require.Equal(t, []string{team, checksTopic}, own.Topics)
 }
@@ -305,6 +305,33 @@ func TestAQueuedUnsubscribeRequestRetriesItsWriteBeforeTheCardIsSaved(t *testing
 	i.read(func() { require.NotContains(t, i.replies, "reply-1 done") })
 	i.isSaved("queued-request")
 	i.done(1)
+}
+
+func TestDispatchCanRemoveABaseDerivedFromAPartFollow(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var sent []string
+	answer := func(path string, body map[string]any) (int, any) {
+		if path == "/v1/interests/subscribe" {
+			sent = nil
+			for _, topic := range body["topics"].([]any) {
+				sent = append(sent, topic.(string))
+			}
+		}
+		return http.StatusOK, registeredAnswer(sent...)
+	}
+	l, _ := startLink(t, dir, answer)
+	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{checksTopic} }))
+	require.NoError(t, l.register(t.Context()))
+	require.ElementsMatch(t, []string{pullTopic, checksTopic}, sent)
+
+	require.NoError(t, l.removalAsked(removalRequest{Topics: []string{pullTopic + ".>"}}))
+	restarted, _ := startLink(t, dir, answer)
+	require.NoError(t, restarted.register(t.Context()))
+	require.Equal(t, []string{checksTopic}, sent)
+	_, err := restarted.subscribe(t.Context(), []string{pullTopic})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{pullTopic, checksTopic}, sent)
 }
 
 func TestOnlyDispatchsCodeForAnUnknownRequestEndsAReport(t *testing.T) {

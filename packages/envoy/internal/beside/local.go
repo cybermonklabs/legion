@@ -181,8 +181,9 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 			l.again()
 		}
 	}
-	following := forms(l.asked.Topics)
-	for _, topic := range listed.Topics {
+	following := l.asked.topicForms()
+	visible := l.asked.withoutOptedOutBases(listed.Topics)
+	for _, topic := range visible {
 		source := "registry"
 		if slices.Contains(following, topic) {
 			source = "both"
@@ -190,7 +191,7 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 		answer.Topics = append(answer.Topics, followed{topic, source})
 	}
 	for _, topic := range following {
-		if !slices.Contains(listed.Topics, topic) {
+		if !slices.Contains(visible, topic) {
 			answer.Topics = append(answer.Topics, followed{topic, "live"})
 		}
 	}
@@ -217,7 +218,7 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	added, already, had := []string{}, []string{}, []string{}
 	now := time.Now().UnixMilli()
 	err := l.change(func(a *asked) {
-		had = forms(a.Topics)
+		had = a.topicForms()
 		if a.Since == nil {
 			a.Since = map[string]int64{}
 		}
@@ -231,6 +232,9 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 				a.Topics = append(a.Topics, topic)
 			}
 			a.Since[topic] = now
+			if base, ok := namedPullRequestBase(topic); ok {
+				a.OptedOut = without(a.OptedOut, []string{base})
+			}
 		}
 		a.forgetClosing(func(follow savedFollow) bool { return slices.Contains(topics, follow.Topic) })
 		a.Leaving = without(a.Leaving, topics)
@@ -258,21 +262,21 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 			added, already = without(added, []string{r.Topic}), without(already, []string{r.Topic})
 		}
 	}
-	answer.Added, answer.Already = withPullRequests(added, already, had)
+	answer.Added, answer.Already = withPullRequests(added, already, had, l.wants().OptedOut)
 	return answer, nil
 }
 
 func (l *link) leftOut(asking []string, registered listenerwire.SubscribeResponse) error {
 	var refused []TopicRefusal
-	wants := l.wants().Topics
+	own := l.wants()
 	for _, topic := range asking {
-		if !slices.Contains(wants, topic) {
+		if !slices.Contains(own.Topics, topic) {
 			continue
 		}
 		missing := topic
 		if slices.Contains(registered.Topics, topic) {
 			base, pull := pullRequestBase(topic)
-			if !pull || slices.Contains(registered.Topics, base) {
+			if !pull || slices.Contains(registered.Topics, base) || slices.Contains(own.OptedOut, base) {
 				continue
 			}
 			missing = base

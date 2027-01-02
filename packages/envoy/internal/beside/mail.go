@@ -128,7 +128,9 @@ type delivery struct {
 	event         dispatchEvent
 	pullView      pullRequestView
 	endPending    bool
+	prepareClose  bool
 	reopenPending bool
+	checksPending string
 	removal       *removalRequest
 	closing       bool
 }
@@ -239,14 +241,15 @@ func (m *Mail) take(d *delivery, data []byte) {
 
 func (m *Mail) show(d *delivery) {
 	e := d.envelope
+	var follows followSnapshot
 	if e.Source == "github" {
-		follows := followSnapshot{topics: m.follows}
+		follows = followSnapshot{topics: m.follows}
 		if m.cfg.CurrentFollows != nil {
 			follows = m.cfg.CurrentFollows(follows.topics)
 		}
-		d.pullView = viewPullRequest(&m.pulls, e, d.topic, follows, m.cfg.EveryEvent)
-		if reopened, known := follows.reopened[d.pullView.Pull]; len(d.pullView.Unfollow) != 0 && known && !d.pullDelivery().after(reopened) {
-			d.pullView.Text, d.pullView.Unfollow = "", nil
+		d.pullView = viewPullRequest(&m.pulls, e, d.topic, follows)
+		if reopened, known := follows.reopened[d.pullView.Pull]; d.pullView.Closed && known && d.pullView.Position.at <= reopened.At {
+			d.pullView = pullRequestView{}
 		}
 		d.reopenPending = d.pullView.Reopened && m.cfg.ReopenFollows != nil
 		m.reopenSaved(d)
@@ -255,11 +258,32 @@ func (m *Mail) show(d *delivery) {
 		m.close(d)
 		return
 	}
+	id := m.names.id(e, firstOf(e.EventID, d.key))
+	if d.pullView.Closed && m.cfg.EndFollows != nil {
+		topics, err := m.names.closeFollows(id, d.pullView.Unfollow)
+		d.prepareClose = err != nil
+		if err != nil {
+			m.cfg.Log.Warn("the follows of a closed pull request could not be saved for delivery", "topic", d.topic, "error", err)
+			return
+		}
+		d.pullView.Unfollow = topics
+	}
+	d.prepareClose = false
+	if len(d.pullView.Unfollow) != 0 {
+		d.pullView.Text = closeCardText(e, d.topic, d.pullView.Unfollow, follows.local)
+	}
 	text := d.pullView.Text
 	if text == "" {
 		text = cardText(e, d.topic)
 	}
-	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(text), Quiet: d.event.removal()}
+	message := Message{ID: id, Blocks: textBlocks(text), Quiet: d.event.removal()}
+	if d.pullView.Settled != "" {
+		message.canWrite = func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return !m.names.settlementShown(message.ID) && m.pulls.canWrite(d.pullView)
+		}
+	}
 	switch {
 	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
 		message.Writer = legionacp.ActorLegion
@@ -276,8 +300,12 @@ func (m *Mail) put(d *delivery, message Message) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.settled(message.ID, refused)
-		m.pulls.finished(d.pullView, refused == "")
-		if e := d.envelope; refused != "" && refused != "taken_back" {
+		if refused == "" && d.pullView.Settled != "" {
+			d.checksPending = message.ID
+		} else {
+			m.pulls.finished(d.pullView, false)
+		}
+		if e := d.envelope; refused != "" && refused != "taken_back" && refused != checksSuperseded {
 			if fromAgent(e) {
 				go func() {
 					if m.cfg.Refused(e, refused) {
@@ -291,7 +319,7 @@ func (m *Mail) put(d *delivery, message Message) {
 			m.cfg.Log.Warn("a message is given up, and its sender is no agent that could be told", "message", message.ID, "topic", d.topic, "reason", refused)
 		}
 		if refused == "" {
-			d.endPending = len(d.pullView.Unfollow) != 0 && m.cfg.EndFollows != nil
+			d.endPending = d.pullView.Closed && m.cfg.EndFollows != nil
 		}
 		if m.finishUnfollow(d) {
 			m.close(d)
@@ -299,12 +327,26 @@ func (m *Mail) put(d *delivery, message Message) {
 	})
 }
 
+func (m *Mail) checksSaved(d *delivery) bool {
+	if d.checksPending == "" {
+		return true
+	}
+	first, err := m.names.confirmSettlement(d.checksPending)
+	if err != nil {
+		m.cfg.Log.Warn("the saved check settlement is not on the disk", "message", d.checksPending, "error", err)
+		return false
+	}
+	d.checksPending = ""
+	m.pulls.finished(d.pullView, first)
+	return true
+}
+
 func (m *Mail) finishUnfollow(d *delivery) bool {
 	if !d.endPending {
 		return true
 	}
 	view := d.pullView
-	if m.pulls.reopenedAfter(view.Pull, view.Position) {
+	if m.pulls.reopenedSince(view.Pull, view.Position) {
 		return true
 	}
 	if err := m.cfg.EndFollows(view.Pull, view.Unfollow, d.pullDelivery()); err != nil {
@@ -347,7 +389,7 @@ func (m *Mail) close(d *delivery) {
 	if m.open[d.key] != d {
 		return
 	}
-	if !m.removalSaved(d) || !m.reopenSaved(d) {
+	if !m.removalSaved(d) || !m.reopenSaved(d) || !m.checksSaved(d) {
 		d.closing = true
 		return
 	}
@@ -370,6 +412,12 @@ func (m *Mail) holding() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, d := range m.open {
+		if d.prepareClose {
+			m.show(d)
+			if !d.prepareClose {
+				continue
+			}
+		}
 		if m.removalSaved(d) && m.reopenSaved(d) && (d.closing || d.endPending && m.finishUnfollow(d)) {
 			m.close(d)
 			continue
@@ -456,15 +504,6 @@ func (m *Mail) knowsFollows() bool {
 	return m.followsReady
 }
 
-func (m *Mail) prepareFollows(topics []string, ready bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.setFollows(topics)
-	if ready {
-		m.takeWaitingFollows()
-	}
-}
-
 func (m *Mail) setFollows(topics []string) {
 	m.follows = slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return strings.HasPrefix(topic, "notifications.agent.") })
 }
@@ -479,9 +518,15 @@ func (m *Mail) takeWaitingFollows() {
 
 // Registered takes the listener's answer to the registration that Registration described.
 func (m *Mail) Registered(answer *listenerwire.DeliveryAnswer, topics []string) {
+	m.registered(answer, topics, true)
+}
+
+func (m *Mail) registered(answer *listenerwire.DeliveryAnswer, topics []string, complete bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.setFollows(topics)
+	if complete || !m.followsReady {
+		m.setFollows(topics)
+	}
 	if sent := m.sentGap; sent != nil && (answer.GapKey == nil || *answer.GapKey != *sent) {
 		m.confirmed = m.confirmed[1:]
 		delete(m.gaps, fmt.Sprint("envoy-gap:", sent.StreamID, ":", sent.Sequence))
@@ -500,7 +545,9 @@ func (m *Mail) Registered(answer *listenerwire.DeliveryAnswer, topics []string) 
 	case gap:
 		m.tellGap(listenerwire.GapKey{StreamID: answer.StreamID, Sequence: answer.ConsumerStart}, false)
 	}
-	m.takeWaitingFollows()
+	if complete {
+		m.takeWaitingFollows()
+	}
 }
 
 func textBlocks(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	causes "github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -34,6 +35,7 @@ type asked struct {
 	Removals      []removal               `json:"removals,omitempty"`
 	Closing       map[string]pullClose    `json:"closing_pulls,omitempty"`
 	Reopened      map[string]pullDelivery `json:"reopened_pulls,omitempty"`
+	OptedOut      []string                `json:"pr_base_opt_outs,omitempty"`
 }
 
 type pullDelivery struct {
@@ -41,6 +43,7 @@ type pullDelivery struct {
 	IssuedAt int64  `json:"issued_at"`
 	Stream   string `json:"stream"`
 	Sequence uint64 `json:"sequence"`
+	SeenAt   int64  `json:"seen_at,omitempty"`
 }
 
 func (p pullDelivery) after(previous pullDelivery) bool {
@@ -116,6 +119,7 @@ func (l *link) begin() {
 		l.asked.forgetPath()
 	}
 	l.asked.Conversations = append(without(l.asked.Conversations, []string{l.session}), l.session)
+	l.asked.pruneReopens(time.Now())
 	if err := l.asked.save(l.askedFile()); err != nil {
 		l.Log.Error("the next start of this program does not know this one, which can cost the agent its role and messages", "error", err)
 	}
@@ -136,17 +140,33 @@ func (a asked) ending() []string {
 	for _, closed := range a.Closing {
 		ending = append(ending, closed.Topics...)
 	}
-	return without(forms(ending), forms(a.Topics))
+	return without(forms(ending), a.topicForms())
 }
 
 func (a asked) followsIn(registered []string) followSnapshot {
-	followed := without(registered, a.ending())
+	followed := a.withoutOptedOutBases(without(registered, a.ending()))
 	for _, topic := range a.Topics {
 		if !slices.Contains(followed, topic) {
 			followed = append(followed, topic)
 		}
 	}
 	return followSnapshot{topics: followed, local: a.Topics, reopened: a.Reopened}
+}
+
+func (a asked) topicForms() []string {
+	return a.withoutOptedOutBases(forms(a.Topics))
+}
+
+func (a asked) withoutOptedOutBases(topics []string) []string {
+	if len(a.OptedOut) == 0 {
+		return topics
+	}
+	return slices.DeleteFunc(slices.Clone(topics), a.baseOptedOut)
+}
+
+func (a asked) baseOptedOut(topic string) bool {
+	base, isBase := namedPullRequestBase(topic)
+	return isBase && slices.Contains(a.OptedOut, base)
 }
 
 func (l *link) wants() asked {
@@ -162,8 +182,12 @@ func (l *link) change(edit func(*asked)) error {
 	next.Topics, next.Leaving, next.Refused, next.News = slices.Clone(next.Topics), slices.Clone(next.Leaving), slices.Clone(next.Refused), slices.Clone(next.News)
 	next.Conversations, next.Removals, next.Since = slices.Clone(next.Conversations), slices.Clone(next.Removals), maps.Clone(next.Since)
 	next.Closing, next.Reopened = maps.Clone(next.Closing), maps.Clone(next.Reopened)
+	next.OptedOut = slices.Clone(next.OptedOut)
 	edit(&next)
 	maps.DeleteFunc(next.Since, func(topic string, _ int64) bool { return !slices.Contains(next.Topics, topic) })
+	if len(next.Reopened) != 0 {
+		next.pruneReopens(time.Now())
+	}
 	if err := next.save(l.askedFile()); err != nil {
 		return err
 	}
@@ -279,6 +303,9 @@ func (l *link) leave(ctx context.Context, registered []string) error {
 	return l.change(func(a *asked) {
 		a.Leaving = without(a.Leaving, was.Leaving)
 		for pull, closed := range was.Closing {
+			if at, retry := l.reopenRetry[pull]; retry && at >= closed.Delivery.At {
+				continue
+			}
 			if current, ok := a.Closing[pull]; ok && current.Delivery == closed.Delivery {
 				delete(a.Closing, pull)
 			}
@@ -287,20 +314,25 @@ func (l *link) leave(ctx context.Context, registered []string) error {
 }
 
 func (l *link) endFollows(pull string, topics []string, delivery pullDelivery) error {
+	if len(topics) == 0 {
+		if _, pending := l.wants().Closing[pull]; !pending {
+			return nil
+		}
+	}
 	if err := l.change(func(a *asked) {
-		if reopened, known := a.Reopened[pull]; known && !delivery.after(reopened) {
+		if reopened, known := a.Reopened[pull]; known && delivery.At <= reopened.At {
 			return
 		}
-		if closed, pending := a.Closing[pull]; pending && !delivery.after(closed.Delivery) {
+		closed, pending := a.Closing[pull]
+		if pending && !delivery.after(closed.Delivery) || !pending && len(topics) == 0 {
 			return
 		}
 		if a.Closing == nil {
 			a.Closing = make(map[string]pullClose)
 		}
-		closed := a.Closing[pull]
 		closed.Restore = slices.Clone(closed.Restore)
 		closed.Delivery = delivery
-		for _, topic := range without(topics, forms(a.Topics)) {
+		for _, topic := range without(topics, a.topicForms()) {
 			if !slices.Contains(closed.Topics, topic) && !slices.Contains(a.Leaving, topic) {
 				closed.Restore = append(closed.Restore, savedFollow{Topic: topic})
 			}
@@ -323,9 +355,18 @@ func (l *link) endFollows(pull string, topics []string, delivery pullDelivery) e
 }
 
 func (l *link) reopenFollows(pull string, delivery pullDelivery) error {
+	l.mu.Lock()
+	if l.reopenRetry == nil {
+		l.reopenRetry = make(map[string]int64)
+	}
+	if at, known := l.reopenRetry[pull]; !known || delivery.At > at {
+		l.reopenRetry[pull] = delivery.At
+	}
+	l.mu.Unlock()
+	delivery.SeenAt = time.Now().UnixMilli()
 	var restored bool
 	if err := l.change(func(a *asked) {
-		if previous, known := a.Reopened[pull]; known && !delivery.after(previous) {
+		if previous, known := a.Reopened[pull]; known && delivery.At <= previous.At {
 			return
 		}
 		if a.Reopened == nil {
@@ -333,12 +374,12 @@ func (l *link) reopenFollows(pull string, delivery pullDelivery) error {
 		}
 		a.Reopened[pull] = delivery
 		closed, pending := a.Closing[pull]
-		if !pending || !delivery.after(closed.Delivery) {
+		if !pending || delivery.At < closed.Delivery.At {
 			return
 		}
 		delete(a.Closing, pull)
 		for _, follow := range closed.Restore {
-			if slices.Contains(a.Topics, follow.Topic) {
+			if slices.Contains(a.Topics, follow.Topic) || a.baseOptedOut(follow.Topic) {
 				continue
 			}
 			if a.Since == nil {
@@ -351,10 +392,37 @@ func (l *link) reopenFollows(pull string, delivery pullDelivery) error {
 	}); err != nil {
 		return err
 	}
+	l.mu.Lock()
+	if l.reopenRetry[pull] <= delivery.At {
+		delete(l.reopenRetry, pull)
+	}
+	l.mu.Unlock()
 	if restored {
 		l.again()
 	}
 	return nil
+}
+
+func (a *asked) pruneReopens(now time.Time) {
+	cutoff := now.Add(-contracts.DeliveryDuplicateWindow).UnixMilli()
+	maps.DeleteFunc(a.Reopened, func(_ string, seen pullDelivery) bool {
+		at := seen.SeenAt
+		if at == 0 {
+			at = seen.IssuedAt
+		}
+		return at != 0 && at < cutoff
+	})
+	if len(a.Reopened) <= pullRequestsKept {
+		return
+	}
+	keys := slices.Collect(maps.Keys(a.Reopened))
+	slices.SortFunc(keys, func(left, right string) int {
+		l, r := a.Reopened[left], a.Reopened[right]
+		return cmp.Or(cmp.Compare(l.SeenAt, r.SeenAt), cmp.Compare(l.At, r.At), cmp.Compare(left, right))
+	})
+	for _, pull := range keys[:len(keys)-pullRequestsKept] {
+		delete(a.Reopened, pull)
+	}
 }
 
 func (a *asked) forgetClosing(remove func(savedFollow) bool) {

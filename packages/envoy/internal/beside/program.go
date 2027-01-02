@@ -223,13 +223,14 @@ type link struct {
 
 	early atomic.Bool
 
-	changing  sync.Mutex
-	asking    sync.Mutex
-	wanting   time.Time
-	elsewhere time.Time
-	mu        sync.Mutex
-	asked     asked
-	trouble   error
+	changing    sync.Mutex
+	asking      sync.Mutex
+	wanting     time.Time
+	elsewhere   time.Time
+	mu          sync.Mutex
+	asked       asked
+	reopenRetry map[string]int64
+	trouble     error
 }
 
 func (l *link) connection(up bool, err error) {
@@ -315,17 +316,8 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 	if err := l.hub.FlushWithContext(flushed); err != nil {
 		return answer, err
 	}
-	if !l.mail.knowsFollows() {
-		lookup, stopLookup := context.WithTimeout(ctx, sessionWait)
-		listed, listErr := l.listed(lookup)
-		stopLookup()
-		own := l.wants()
-		topics := forms(own.Topics)
-		held := without(without(listed.Topics, own.ending()), topics)
-		l.mail.prepareFollows(slices.Concat(topics, held), listErr == nil)
-	}
 	own := l.wants()
-	sent := forms(own.Topics)
+	sent := own.topicForms()
 	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
 		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: sent, Capabilities: l.capabilities(),
 		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: own.Instance, Delivery: l.mail.Registration(),
@@ -340,7 +332,18 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 		return answer, errors.New("the listener gives the session no consumer")
 	}
 	topics := append(sent, without(answer.Topics, sent)...)
-	l.mail.Registered(answer.Delivery, without(topics, l.wants().ending()))
+	complete := len(answer.Topics) != 0
+	if !complete && !l.mail.knowsFollows() {
+		lookup, stopLookup := context.WithTimeout(ctx, sessionWait)
+		listed, listErr := l.listed(lookup)
+		stopLookup()
+		if listErr == nil && !listed.FromRecord && len(listed.Topics) != 0 {
+			topics = append(topics, without(listed.Topics, topics)...)
+			complete = true
+		}
+	}
+	current := l.wants()
+	l.mail.registered(answer.Delivery, current.withoutOptedOutBases(without(topics, current.ending())), complete)
 	l.served()
 	pending := l.wants().Removals
 	if err := l.leave(ctx, answer.Topics); err != nil {

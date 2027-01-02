@@ -107,7 +107,19 @@ func (l *link) removalAsked(r removalRequest) error {
 			return
 		}
 		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return slices.Contains(named, topic) && !a.followedAfter(topic, r.At) })
+		for _, topic := range named {
+			base, isBase := namedPullRequestBase(topic)
+			if !isBase || slices.Contains(a.OptedOut, base) {
+				continue
+			}
+			if !slices.Contains(a.Topics, base) && !slices.Contains(a.Topics, base+".>") {
+				a.OptedOut = append(a.OptedOut, base)
+			}
+		}
 		a.forgetClosing(func(follow savedFollow) bool {
+			if a.baseOptedOut(follow.Topic) {
+				return true
+			}
 			return slices.Contains(named, follow.Topic) && !followedAfter(follow.Since, r.At)
 		})
 		a.Leaving = append(a.Leaving, without(named, a.Leaving)...)

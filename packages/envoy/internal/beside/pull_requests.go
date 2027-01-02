@@ -15,16 +15,20 @@ import (
 )
 
 const pullRequestsKept = 1024
+const supersededRunsKept = 1024
 
 type pullRequestView struct {
-	Skip     bool
-	Text     string
-	Unfollow []string
-	Pull     string
-	Position lifecyclePosition
-	Reopened bool
-	Settled  string
-	Result   shownSettlement
+	Skip        bool
+	Text        string
+	Unfollow    []string
+	Pull        string
+	Position    lifecyclePosition
+	Closed      bool
+	Reopened    bool
+	Settled     string
+	HeadAtOffer string
+	RunIDs      map[uint64]bool
+	Result      shownSettlement
 }
 
 type pullRequestHead struct {
@@ -59,6 +63,26 @@ type pullRequests struct {
 	reopened        remembered[lifecyclePosition]
 	shown           remembered[shownSettlement]
 	pending         map[string]map[uint64]checkResult
+	superseded      remembered[*supersededRuns]
+}
+
+type supersededRuns struct {
+	ids   map[uint64]bool
+	order []uint64
+}
+
+func (s *supersededRuns) add(ids []uint64) {
+	for _, id := range ids {
+		if id == 0 || id > maxSafeInteger || s.ids[id] {
+			continue
+		}
+		if len(s.order) == supersededRunsKept {
+			delete(s.ids, s.order[0])
+			s.order = s.order[1:]
+		}
+		s.ids[id] = true
+		s.order = append(s.order, id)
+	}
 }
 
 type followSnapshot struct {
@@ -67,15 +91,15 @@ type followSnapshot struct {
 	reopened map[string]pullDelivery
 }
 
-func viewPullRequest(seen *pullRequests, e listenerwire.Envelope, subject string, follows followSnapshot, every bool) pullRequestView {
+func viewPullRequest(seen *pullRequests, e listenerwire.Envelope, subject string, follows followSnapshot) pullRequestView {
 	pr, ok := readPullRequestTopic(subject)
 	if e.Source != "github" || !ok || !pr.viewed() {
 		return pullRequestView{}
 	}
 	if len(pr.rest) == 0 {
-		return seen.lifecycle(e, subject, pr, follows, every)
+		return seen.lifecycle(e, pr, follows)
 	}
-	if every || slices.ContainsFunc(follows.topics, func(topic string) bool { return namesExactly(topic, subject) }) {
+	if slices.ContainsFunc(follows.topics, func(topic string) bool { return namesExactly(topic, subject) }) {
 		return pullRequestView{}
 	}
 	return seen.settled(e, subject, pr)
@@ -108,7 +132,7 @@ func readPullRequest(e listenerwire.Envelope, pr pullRequestTopic) pullRequestLi
 	return pullRequestLifecycle{Action: action}
 }
 
-func (p *pullRequests) lifecycle(e listenerwire.Envelope, subject string, pr pullRequestTopic, follows followSnapshot, every bool) pullRequestView {
+func (p *pullRequests) lifecycle(e listenerwire.Envelope, pr pullRequestTopic, follows followSnapshot) pullRequestView {
 	event, pull := readPullRequest(e, pr), pr.key()
 	at := e.IssuedAt
 	if updated, err := time.Parse(time.RFC3339Nano, event.UpdatedAt); err == nil {
@@ -116,25 +140,36 @@ func (p *pullRequests) lifecycle(e listenerwire.Envelope, subject string, pr pul
 	}
 	p.clock++
 	position := lifecyclePosition{at: at, arrival: p.clock}
+	replay := false
 	if e.EventID != "" {
 		key := pull + "@" + e.EventID
 		if first, known := p.lifecycleEvents.get(key); known {
 			position = first
+			replay = true
 		}
 		p.lifecycleEvents.put(key, position)
 	}
-	if event.Action == "synchronize" && event.Before != "" && event.Before != event.HeadSHA {
-		p.replaced.put(pull+"@"+event.Before, struct{}{})
-	}
-	if event.HeadSHA != "" {
-		p.learnHead(pull, event.HeadSHA, position)
+	if !replay {
+		before := ""
+		if event.Action == "synchronize" && event.Before != event.HeadSHA {
+			before = event.Before
+			if before != "" {
+				p.replaced.put(pull+"@"+before, struct{}{})
+			}
+		}
+		if event.HeadSHA != "" {
+			p.learnHead(pull, before, event.HeadSHA, position)
+		}
 	}
 	switch event.Action {
 	case "closed":
-		if p.reopenedAfter(pull, position) {
+		if p.reopenedSince(pull, position) {
 			return pullRequestView{}
 		}
-		return closedView(e, subject, pr, position, follows)
+		return pullRequestView{
+			Pull: pull, Position: position, Closed: true,
+			Unfollow: slices.DeleteFunc(slices.Clone(follows.topics), func(topic string) bool { return !pr.namedBy(topic) }),
+		}
 	case "reopened":
 		if reopened, known := p.reopened.get(pull); !known || position.after(reopened) {
 			p.reopened.put(pull, position)
@@ -143,50 +178,46 @@ func (p *pullRequests) lifecycle(e listenerwire.Envelope, subject string, pr pul
 	case "", "dequeued":
 		return pullRequestView{}
 	default:
-		return pullRequestView{Skip: !every}
+		return pullRequestView{Skip: true}
 	}
 }
 
-func (p *pullRequests) learnHead(pull, sha string, position lifecyclePosition) {
+func (p *pullRequests) learnHead(pull, before, sha string, position lifecyclePosition) {
 	head, known := p.heads.get(pull)
-	_, replaced := p.replaced.get(pull + "@" + sha)
+	key := pull + "@" + sha
+	_, replaced := p.replaced.get(key)
 	switch {
-	case !known:
-		p.heads.put(pull, pullRequestHead{sha, position})
-	case position.at > head.position.at:
-		if head.sha != sha {
+	case !known || before != "" && head.sha == before || position.at > head.position.at:
+		if known && head.sha != sha {
 			p.replaced.put(pull+"@"+head.sha, struct{}{})
+		}
+		p.replaced.remove(key)
+		if known {
+			position.at = max(position.at, head.position.at)
 		}
 		p.heads.put(pull, pullRequestHead{sha, position})
 	case position.at < head.position.at:
 		if head.sha != sha {
-			p.replaced.put(pull+"@"+sha, struct{}{})
+			p.replaced.put(key, struct{}{})
 		}
 	case position.after(head.position) && !replaced:
 		p.heads.put(pull, pullRequestHead{sha, position})
 	}
 }
 
-func (p *pullRequests) reopenedAfter(pull string, closed lifecyclePosition) bool {
+func (p *pullRequests) reopenedSince(pull string, closed lifecyclePosition) bool {
 	reopened, known := p.reopened.get(pull)
-	return known && reopened.after(closed)
+	return known && reopened.at >= closed.at
 }
 
-func closedView(e listenerwire.Envelope, subject string, pr pullRequestTopic, at lifecyclePosition, follows followSnapshot) pullRequestView {
-	view := pullRequestView{Pull: pr.key(), Position: at, Unfollow: slices.DeleteFunc(slices.Clone(follows.topics), func(topic string) bool {
-		return !pr.namedBy(topic)
-	})}
-	if len(view.Unfollow) == 0 {
-		return view
-	}
-	left := without(view.Unfollow, without(forms(follows.local), follows.local))
+func closeCardText(e listenerwire.Envelope, subject string, topics, local []string) string {
+	left := without(topics, without(forms(local), local))
 	var commands []string
 	for _, topic := range left {
 		commands = append(commands, "envoy topic follow '"+strings.ReplaceAll(topic, "'", `'\''`)+"'")
 	}
-	view.Text = cardText(e, subject) + "\n\nThis session stops following these topics once the card is saved: " +
+	return cardText(e, subject) + "\n\nThis session stops following these topics once the card is saved: " +
 		strings.Join(left, ", ") + ". To follow again:\n" + strings.Join(commands, "\n")
-	return view
 }
 
 func (p *pullRequests) settled(e listenerwire.Envelope, subject string, pr pullRequestTopic) pullRequestView {
@@ -196,16 +227,23 @@ func (p *pullRequests) settled(e listenerwire.Envelope, subject string, pr pullR
 		sum = settlement{truncated: true}
 	}
 	settled := pull + "@" + sum.SHA
-	_, replaced := p.replaced.get(settled)
-	if head, _ := p.heads.get(pull); sum.SHA != "" && replaced && head.sha != sum.SHA {
+	result, runs, ids := sum.result()
+	if sum.SHA != "" && p.obsolete(pull, settled, ids) {
 		return pullRequestView{Skip: true}
 	}
-	result, runs := sum.result()
 	names, _ := json.Marshal(sum.failingNames())
 	shown := shownSettlement{checkResult: checkResult{result, sha256.Sum256(names)}}
 	if sum.SHA == "" || sum.cut() {
 		settled = ""
 	} else {
+		if len(sum.SupersededIDs) != 0 {
+			prior, known := p.superseded.get(settled)
+			if !known {
+				prior = &supersededRuns{ids: make(map[uint64]bool)}
+			}
+			prior.add(sum.SupersededIDs)
+			p.superseded.put(settled, prior)
+		}
 		if p.shownWithNoChange(settled, shown.checkResult) {
 			return pullRequestView{Skip: true}
 		}
@@ -224,7 +262,34 @@ func (p *pullRequests) settled(e listenerwire.Envelope, subject string, pr pullR
 	if sum.cut() {
 		e.Payload += "\nThe settlement text is incomplete. Read the pull request checks on GitHub."
 	}
-	return pullRequestView{Text: cardText(e, subject), Settled: settled, Result: shown}
+	head, _ := p.heads.get(pull)
+	return pullRequestView{Text: cardText(e, subject), Pull: pull, Settled: settled, HeadAtOffer: head.sha, Result: shown, RunIDs: ids}
+}
+
+func (p *pullRequests) obsolete(pull, settled string, ids map[uint64]bool) bool {
+	if _, replaced := p.replaced.get(settled); replaced {
+		head, _ := p.heads.get(pull)
+		if pull+"@"+head.sha != settled {
+			return true
+		}
+	}
+	if superseded, known := p.superseded.get(settled); known {
+		for id := range ids {
+			if superseded.ids[id] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (p *pullRequests) canWrite(view pullRequestView) bool {
+	head, known := p.heads.get(view.Pull)
+	if known && head.sha != view.HeadAtOffer && view.Pull+"@"+head.sha != view.Settled {
+		return false
+	}
+	last, shown := p.shown.get(view.Settled)
+	return (!shown || last.checkResult != view.Result.checkResult) && !p.obsolete(view.Pull, view.Settled, view.RunIDs)
 }
 
 func (p *pullRequests) shownWithNoChange(key string, result checkResult) bool {
@@ -275,16 +340,17 @@ var runGroups = []string{"passed", "failed", "cancelled", "skipped", "running", 
 var cutMarkers = []string{"payload_omitted", "payload_truncated", "body_truncated"}
 
 type settlement struct {
-	Kind       string
-	Repo       string
-	Number     string
-	SHA        string
-	Superseded bool
-	Failing    []failingCheck
-	Details    json.RawMessage
-	Counts     map[string]int
-	CountsOf   string
-	truncated  bool
+	Kind          string
+	Repo          string
+	Number        string
+	SHA           string
+	Superseded    bool
+	SupersededIDs []uint64
+	Failing       []failingCheck
+	Details       json.RawMessage
+	Counts        map[string]int
+	CountsOf      string
+	truncated     bool
 }
 
 type failingCheck struct {
@@ -309,6 +375,7 @@ func (s *settlement) UnmarshalJSON(raw []byte) error {
 	}
 	if !s.truncated {
 		s.Details, s.Failing = fields["check_run_details"], failingChecksOf(fields["failing_checks"])
+		s.SupersededIDs = runIDsOf(fields["superseded_run_ids"])
 	}
 	counts, of := fieldsOf(fields["run_counts"]), "runs"
 	if counts == nil {
@@ -326,6 +393,21 @@ func (s *settlement) UnmarshalJSON(raw []byte) error {
 
 func (s settlement) cut() bool {
 	return s.truncated
+}
+
+func runIDsOf(raw json.RawMessage) []uint64 {
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	var ids []uint64
+	for _, entry := range entries {
+		var id uint64
+		if json.Unmarshal(entry, &id) == nil && id > 0 && id <= maxSafeInteger {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func failingChecksOf(raw json.RawMessage) []failingCheck {
@@ -376,7 +458,7 @@ func (s settlement) failingNames() []string {
 	return names
 }
 
-func (s settlement) result() (checksResult, map[string]int) {
+func (s settlement) result() (checksResult, map[string]int, map[uint64]bool) {
 	var details []struct {
 		Name          string          `json:"name"`
 		ID            uint64          `json:"id"`
@@ -394,7 +476,7 @@ func (s settlement) result() (checksResult, map[string]int) {
 		RunAttempt    json.RawMessage `json:"run_attempt"`
 	}
 	if json.Unmarshal(s.Details, &details) != nil || len(details) == 0 {
-		return checksUnknown, nil
+		return checksUnknown, nil, nil
 	}
 	runs, current := map[string]int{}, 0
 	ids := make(map[uint64]bool, len(details))
@@ -403,7 +485,7 @@ func (s settlement) result() (checksResult, map[string]int) {
 		if run.Name == "" || !slices.Contains(runGroups, run.Group) || run.ID == 0 || run.ID > maxSafeInteger || ids[run.ID] ||
 			slices.ContainsFunc(fields, func(raw json.RawMessage) bool { return len(raw) > 0 && raw[0] != '"' }) ||
 			!absentOrSafeInteger(run.AppID, false) || !absentOrSafeInteger(run.RunAttempt, true) {
-			return checksUnknown, nil
+			return checksUnknown, nil, nil
 		}
 		ids[run.ID] = true
 		switch run.Disposition {
@@ -413,20 +495,20 @@ func (s settlement) result() (checksResult, map[string]int) {
 		case "unresolved":
 			runs["unresolved"]++
 		default:
-			return checksUnknown, nil
+			return checksUnknown, nil, nil
 		}
 	}
 	switch {
 	case runs["unresolved"] > 0:
-		return checksIncomplete, runs
+		return checksIncomplete, runs, ids
 	case runs["failed"] > 0 || runs["cancelled"] > 0:
-		return checksFailed, runs
+		return checksFailed, runs, ids
 	case runs["running"] > 0 || runs["queued"] > 0:
-		return checksIncomplete, runs
+		return checksIncomplete, runs, ids
 	case runs["passed"] > 0 && runs["passed"]+runs["skipped"] == current:
-		return checksPassed, runs
+		return checksPassed, runs, ids
 	}
-	return checksUnknown, runs
+	return checksUnknown, runs, ids
 }
 
 const maxSafeInteger = 1<<53 - 1
@@ -529,11 +611,19 @@ func pullRequestBase(topic string) (string, bool) {
 	return bus.NotificationTopicPrefix + "github." + t.key(), true
 }
 
-func withPullRequests(added, already, had []string) ([]string, []string) {
+func namedPullRequestBase(topic string) (string, bool) {
+	t, ok := readPullRequestTopic(strings.TrimSuffix(topic, ".>"))
+	if !ok || t.kind != "pr" || len(t.rest) != 0 {
+		return "", false
+	}
+	return bus.NotificationTopicPrefix + "github." + t.key(), true
+}
+
+func withPullRequests(added, already, had, optedOut []string) ([]string, []string) {
 	for _, topic := range slices.Concat(added, already) {
 		base, pull := pullRequestBase(topic)
 		switch {
-		case !pull, slices.Contains(added, base), slices.Contains(already, base):
+		case !pull, slices.Contains(optedOut, base), slices.Contains(added, base), slices.Contains(already, base):
 		case slices.Contains(had, base):
 			already = append(already, base)
 		default:
@@ -555,6 +645,13 @@ type remembered[V any] struct {
 func (k *remembered[V]) get(key string) (V, bool) {
 	value, there := k.values[key]
 	return value, there
+}
+
+func (k *remembered[V]) remove(key string) {
+	if at := slices.Index(k.order, key); at >= 0 {
+		k.order = slices.Delete(k.order, at, at+1)
+		delete(k.values, key)
+	}
 }
 
 func (k *remembered[V]) put(key string, value V) {

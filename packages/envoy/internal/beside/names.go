@@ -24,18 +24,22 @@ type names struct {
 	file string
 	log  *slog.Logger
 
-	mu    sync.Mutex
-	known map[string]string
+	mu      sync.Mutex
+	known   map[string]string
+	closing map[string][]string
+	shown   map[string]bool
 }
 
 type named struct {
-	At    time.Time `json:"at"`
-	ID    string    `json:"id"`
-	Names []string  `json:"names"`
+	At           time.Time `json:"at"`
+	ID           string    `json:"id"`
+	Names        []string  `json:"names"`
+	CloseFollows []string  `json:"close_follows,omitempty"`
+	Shown        bool      `json:"settlement_shown,omitempty"`
 }
 
 func openNames(file string, log *slog.Logger) *names {
-	n := &names{file: file, log: log, known: map[string]string{}}
+	n := &names{file: file, log: log, known: map[string]string{}, closing: map[string][]string{}, shown: map[string]bool{}}
 	if file == "" {
 		return n
 	}
@@ -57,6 +61,12 @@ func openNames(file string, log *slog.Logger) *names {
 		kept.Write(line)
 		for _, name := range one.Names {
 			n.known[name] = one.ID
+		}
+		if len(one.CloseFollows) != 0 {
+			n.closing[one.ID] = one.CloseFollows
+		}
+		if one.Shown {
+			n.shown[one.ID] = true
 		}
 	}
 	if kept.Len() == len(data) {
@@ -96,6 +106,45 @@ func (n *names) id(e listenerwire.Envelope, own string) string {
 		n.log.Error("the names of a message are not on the disk; after a restart a second copy of it can show", "message", id, "error", err)
 	}
 	return id
+}
+
+func (n *names) closeFollows(id string, topics []string) ([]string, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if saved, known := n.closing[id]; known {
+		return saved, nil
+	}
+	if len(topics) == 0 {
+		return nil, nil
+	}
+	if n.file != "" {
+		if err := n.write(named{At: time.Now().UTC(), ID: id, CloseFollows: topics}); err != nil {
+			return nil, err
+		}
+	}
+	n.closing[id] = topics
+	return topics, nil
+}
+
+func (n *names) settlementShown(id string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.shown[id]
+}
+
+func (n *names) confirmSettlement(id string) (bool, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.shown[id] {
+		return false, nil
+	}
+	if n.file != "" {
+		if err := n.write(named{At: time.Now().UTC(), ID: id, Shown: true}); err != nil {
+			return false, err
+		}
+	}
+	n.shown[id] = true
+	return true, nil
 }
 
 func (n *names) write(one named) error {
