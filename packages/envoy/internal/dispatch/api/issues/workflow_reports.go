@@ -672,6 +672,10 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		receipt.HandoffID, receipt.HandoffVersion = handoff.ID, handoff.Version
+		var serial *int64
+		if taskReport != nil && taskReport.task.Testing() && write.tx.QueryRow(ctx, `select check_states_serial from handoffs where id = $1::uuid`, handoff.ID).Scan(&serial) == nil && serial == nil {
+			return write.keepRefusal(launch.Number, core.Errorf(apicode.RunReportInput, "the tester report's handoff names no check states serial"))
+		}
 		events = append(events, handoffRecordedEvent(handoff, author, input.Body))
 	}
 	receipt.ID, err = workflowstore.InsertRunReport(ctx, write.tx, receipt, afterReceipt, identity)
