@@ -407,7 +407,7 @@ func TestASwitchIsAwaitedUntilItsKeyStands(t *testing.T) {
 	first := r.newestRow(t, "PRIV")
 	r.setVisibility(t, "PRIV", "private")
 	require.Equal(t, first, r.newestRow(t, "PRIV"), "the newest switch after the same one was sent again")
-	writer.listWait = time.Minute
+	writer.listWait = time.Hour
 	require.Equal(t, r.atNewest(t, notListed, "PRIV"), testwait.Receive(t, "the wait whose time is over as it starts", awaitUntil(t, writer, "PRIV", time.Now())))
 	listed := await(t, writer, "PRIV")
 	awaitGoingOn(t, "the wait to go on with no pass to write the key", listed)
