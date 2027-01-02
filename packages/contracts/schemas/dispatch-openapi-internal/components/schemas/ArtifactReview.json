@@ -9,26 +9,26 @@
     },
     "ask_id": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "carries_version": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     },
     "content_sha256": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "content_sha256_source": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "created_at": {
@@ -46,8 +46,8 @@
     },
     "reason": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "state": {
