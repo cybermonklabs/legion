@@ -28,6 +28,7 @@ const (
 	rosterParityEarlier     = "8b3e4c5d-6f70-4182-93a4-b5c6d7e8f901"
 	rosterParityOtherTeam   = "9c4f5d6e-7081-4293-a4b5-c6d7e8f90a1b"
 	rosterParityFreshWorker = "task-0f1e2d3c4b5a69788796a5b4"
+	rosterParityTester      = "d2e3f4a5-b6c7-4d8e-9f0a-1b2c3d4e5f60"
 	rosterParityReturnBasis = `{"retry": {}}`
 )
 
@@ -44,8 +45,9 @@ const (
 // The roster's side runs as the next boot does: the boot ends the project's releases (EndProjectReleasesAtBoot), and
 // the issue's reconcile opens again each task grant a project release closed (resumeProjectTaskReleases) before its
 // pass over the snapshot it read. A take goes to a fake Dispatch that opens the slot's next attempt by Dispatch's own
-// rule and refuses a stale take with Dispatch's conflict status, and the roster's second pass reads the snapshot
-// Dispatch returns after the first.
+// rule and refuses a stale take with Dispatch's conflict status; a return of the slot's attempt opens its retry, whose
+// previous attempt is the returned one (Dispatch's RetryTask). The roster's second pass reads the snapshot Dispatch
+// returns after the first.
 func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.T) {
 	t.Parallel()
 	const repository = "acme/widgets"
@@ -79,6 +81,7 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 		releaseClosed  bool
 		wantBoots      bool
 		wantUnknown    bool
+		rounds         []dispatch.WorkflowFailureRound
 		work           func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt)
 	}{
 		{
@@ -210,6 +213,22 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			},
 		},
 		{
+			name:        "launch_ready_slot_whose_attempt_a_failed_round_returns",
+			wantUnknown: true,
+			rounds: []dispatch.WorkflowFailureRound{{ID: "round-1", Members: []string{rosterParityTester},
+				Failed: []string{rosterParityNative}, Reports: []string{"receipt-tester"}}},
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				returned := native(team)
+				returned.TeamProject, returned.Report = "LEGION", &report.Receipt{ID: "receipt-build"}
+				tester := dispatch.WorkflowAttempt{ID: rosterParityTester, Task: "test", TaskKey: "test", TeamIssue: custodyTestIssue,
+					TeamProject: "LEGION", TeamRun: team, PlanID: "plan",
+					Definition: dispatch.WorkflowTask{ID: "test", Role: "tester", Agent: "tester", Repository: repository},
+					Report:     &report.Receipt{ID: "receipt-tester"}, Decision: "fail",
+					RoundState: &report.TaskRoundState{Failed: []string{rosterParityNative}}}
+				return plan(task), []dispatch.WorkflowTaskSlot{launchReady(team)}, []dispatch.WorkflowAttempt{returned, tester}
+			},
+		},
+		{
 			name: "launch_ready_slot_that_names_no_attempt",
 			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
 				slot := launchReady(team)
@@ -307,6 +326,7 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			snapshot := dispatch.WorkflowSnapshot{Issue: owner.Issue, Project: "LEGION", Status: "in_progress", Revision: 1, Open: true,
 				Labeled: true, Repository: new(repository)}
 			snapshot.Plan, snapshot.Tasks, snapshot.Attempts = tc.work(team)
+			snapshot.FailureRounds = tc.rounds
 			var release int64
 			if err := st.Pool().QueryRow(ctx, `insert into project_releases (project, started_at, bound_at) values ($1, now(), now())
 				returning id`, r.project).Scan(&release); err != nil {
@@ -352,9 +372,9 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			if err != nil || !slices.Contains(ended, release) {
 				t.Fatalf("the premise: the boot ended release %d; it ended %v, %v", release, ended, err)
 			}
-			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: r.project,
-				log: quietLogger(), outbox: &outbox{supervisor: r.sup}, requestClose: board.requestClose,
-				releaseStopped: &releaseStoppedClaims{projectReleaseIDs: ended}}
+			w := &workflowRuntime{pool: st.Pool(), records: record.NewStore(), bootStore: st, dispatch: board,
+				dispatchProject: "LEGION", projectID: r.project, log: quietLogger(), outbox: &outbox{supervisor: r.sup},
+				requestClose: board.requestClose, releaseStopped: &releaseStoppedClaims{projectReleaseIDs: ended}}
 			w.overSupervisor.Store(r.sup)
 			first := board.current()
 			if err := w.resumeProjectTaskReleases(ctx, board, first); err != nil {
@@ -472,7 +492,9 @@ func (d *rosterParityDispatch) TakeTask(_ context.Context, issue, task string, t
 	}
 	slot := &s.Tasks[at]
 	planned := slices.IndexFunc(s.Plan.Tasks, func(t dispatch.WorkflowTask) bool { return t.ID == slot.ID })
-	if planned == -1 || !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision || take.TeamRun == "" {
+	retry := take.Retry != nil && take.Retry.Attempt != ""
+	if planned == -1 || slot.ReadinessRevision != take.ReadinessRevision || take.TeamRun == "" || !retry && !slot.Ready ||
+		retry && (slot.Attempt != take.Retry.Attempt || slot.TeamRun != take.TeamRun) {
 		return dispatch.TaskGrant{}, &dispatch.Error{Status: http.StatusConflict,
 			Message: fmt.Sprintf("the fake Dispatch refuses the stale take of %s task %s: %+v", issue, task, take)}
 	}
@@ -493,6 +515,11 @@ func (d *rosterParityDispatch) TakeTask(_ context.Context, issue, task string, t
 	attempt := dispatch.WorkflowAttempt{ID: fmt.Sprintf("5e1d0c2b-7a6f-4e3d-9c8b-%012x", len(d.opened)+1), Task: slot.ID,
 		TaskKey: slot.Key, TeamRun: take.TeamRun, TeamIssue: issue, PlanID: s.Plan.ID, Definition: s.Plan.Tasks[planned],
 		Previous: previous, Current: true}
+	if retry {
+		if source, found := taskAttemptOf(*s, previous); found {
+			attempt.TeamProject = source.TeamProject
+		}
+	}
 	s.Attempts = append(s.Attempts, attempt)
 	d.opened = append(d.opened, attempt)
 	slot.Attempt, slot.TeamRun, slot.Ready, slot.LaunchReady = attempt.ID, take.TeamRun, false, true

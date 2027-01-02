@@ -25,7 +25,9 @@ import (
 // custody holds the claim, and a task import still pending, which a claim on the captured session at a later
 // generation answers for both while it works that session and once the release has stopped its process
 // (store.CapturedClaim.Answers). A dry run that read the claims as they stand would say the next boot leaves stopped
-// the root architects that the boot restarts and that the roster starts.
+// the root architects that the boot restarts and that the roster starts. A root whose issue's pod failed too often in a
+// row starts on no route: the daemon starts nothing of such an issue (podTriesStopped) until the controller or a person
+// lets the tries go on, and neither the release nor the boot does that.
 func TestAReleaseDryRunForecastsEachWorkingRootArchitectAsTheReleaseWouldLeaveIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -37,22 +39,28 @@ func TestAReleaseDryRunForecastsEachWorkingRootArchitectAsTheReleaseWouldLeaveIt
 	}
 	rig.runner.dispatch = &board
 	const (
-		restarted  = "LEGION-208"
-		native     = "LEGION-209"
-		imported   = "LEGION-210"
-		importID   = "2a706e82-b0d4-49e3-b7f6-a98c5a5d499d"
-		importRun  = "a73401a7-e801-46bd-b838-598b80b0cae1"
-		binding    = "651c1741-84e5-4161-bdd2-e1b40c4835ef"
-		repository = "acme/widgets"
+		restarted        = "LEGION-208"
+		native           = "LEGION-209"
+		imported         = "LEGION-210"
+		restartedStopped = "LEGION-211"
+		nativeStopped    = "LEGION-212"
+		importID         = "2a706e82-b0d4-49e3-b7f6-a98c5a5d499d"
+		importRun        = "a73401a7-e801-46bd-b838-598b80b0cae1"
+		binding          = "651c1741-84e5-4161-bdd2-e1b40c4835ef"
+		repository       = "acme/widgets"
 	)
 	rows := []struct {
-		name, key           string
-		generation          uint64
-		bootStarts, unknown bool
+		name, key                            string
+		generation                           uint64
+		bootStarts, unknown, podTriesStopped bool
 	}{
 		{name: "the boot restarts its kept session", key: restarted, generation: 1, bootStarts: true},
 		{name: "native task custody holds it and its task's launch runs on it", key: native, generation: 1, bootStarts: true},
 		{name: "a pending task import captured its process at an earlier generation", key: imported, generation: 2, unknown: true},
+		{name: "the boot would restart its kept session, and the tries to start its pod are stopped", key: restartedStopped,
+			generation: 1, podTriesStopped: true},
+		{name: "native task custody holds it and its task's launch runs on it, and the tries to start its pod are stopped",
+			key: nativeStopped, generation: 1, podTriesStopped: true},
 	}
 	of := map[string]int{}
 	var stop []store.ProjectReleaseClaim
@@ -89,7 +97,7 @@ func TestAReleaseDryRunForecastsEachWorkingRootArchitectAsTheReleaseWouldLeaveIt
 		stop = append(stop, store.ProjectReleaseClaim{Token: owner.Token, Tree: owner.Tree, Issue: owner.Issue,
 			Role: owner.Role, Session: owner.Session, State: supervise.StateWorking})
 		switch row.key {
-		case native:
+		case native, nativeStopped:
 			var team, attempt string
 			if err := rig.pool.QueryRow(ctx, `with owner_team as (insert into task_issue_custody (issue) values ($1) returning team_run)
 				insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, session, process_generation, team_run)
@@ -131,6 +139,23 @@ func TestAReleaseDryRunForecastsEachWorkingRootArchitectAsTheReleaseWouldLeaveIt
 			if pending, err := pendingArchitectTaskImport(ctx, rig.st, left); err != nil || !pending {
 				t.Fatalf("the premise: the import of %s waits for %s as the release leaves it, queued with the release's mark and no process at generation %d: %t, %v; want it to wait",
 					row.key, owner.Token, row.generation, pending, err)
+			}
+		}
+		if row.podTriesStopped {
+			at := rig.clock.Now()
+			if now := time.Now(); now.After(at) {
+				at = now
+			}
+			if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return record.StopPodTries(ctx, tx, row.key, at.Add(time.Minute))
+			}); err != nil {
+				t.Fatalf("stop the tries to start the pod of %s: %v", row.key, err)
+			}
+			stopped, err := store.ReadOnly(ctx, rig.pool, "read whether the tries to start the pod stopped",
+				func(ctx context.Context, tx pgx.Tx) (bool, error) { return record.PodTriesStopped(ctx, tx, row.key) })
+			if err != nil || !stopped {
+				t.Fatalf("the premise: the daemon starts nothing of %s (%s), whose pod failed too often in a row: %t, %v",
+					row.key, row.name, stopped, err)
 			}
 		}
 	}
