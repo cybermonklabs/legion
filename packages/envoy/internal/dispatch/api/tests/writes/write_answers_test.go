@@ -120,8 +120,12 @@ func TestAWriteThatChangesNothingIsTakenAgain(t *testing.T) {
 			for index, reader := range readers {
 				t.Run(reader.name, func(t *testing.T) {
 					targets, policy := noOp.seed(t, rig.BrokerTokenRig, issue, reader)
-					class := apitest.CredentialClass{Name: reader.name, Session: reader.session, Acting: reader.actor != nil, Request: reader.request}
-					set := rig.MakeCall(t, class, noOp.tool, callArguments(targets, policy), nil)
+					class := apitest.CredentialClass{Name: reader.name, Session: reader.session, Request: reader.request}
+					named := map[string]any{}
+					if reader.actor != nil {
+						named["actor"] = reader.actor
+					}
+					set := rig.MakeCall(t, class, noOp.tool, callArguments(targets, policy), named)
 					if set.Status != http.StatusOK {
 						t.Fatalf("set the no-op state: %d %s, want 200", set.Status, set.Body)
 					}
@@ -138,7 +142,7 @@ func TestAWriteThatChangesNothingIsTakenAgain(t *testing.T) {
 					if err := rig.Database.Pool.QueryRow(t.Context(), statement, id).Scan(&settled); err != nil || !settled {
 						t.Fatalf("the no-op fixture has not reached its state: settled %t (%v)", settled, err)
 					}
-					apitest.RequireCall(t, reader.name, rig.MakeCall(t, class, noOp.tool, callArguments(targets, policy), nil), apitest.CallTaken())
+					apitest.RequireCall(t, reader.name, rig.MakeCall(t, class, noOp.tool, callArguments(targets, policy), named), apitest.CallTaken())
 					if index != 0 {
 						return
 					}

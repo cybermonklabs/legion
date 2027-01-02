@@ -83,17 +83,17 @@ func WriteSessionTie(ctx context.Context, pool *store.Pool, settings, session, p
 	return newest, tx.Commit(ctx)
 }
 
-func (records *SessionRecords) Recorded(use store.SessionUse) bool {
+func (records *SessionRecords) Recorded(use store.SessionUse) (recorded bool, since uint64) {
 	records.Mu.Lock()
 	defer records.Mu.Unlock()
 	element, held := records.Items[use.Session]
 	if !held {
-		return false
+		return false, records.Forgotten
 	}
 	records.Order.MoveToFront(element)
 	last := element.Value.(*SessionRecord).Use
 	return last.Session == use.Session && last.Person == use.Person && last.Project == use.Project &&
-		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects) && slices.Equal(last.Lost, use.Lost)
+		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects) && slices.Equal(last.Lost, use.Lost), records.Forgotten
 }
 
 func (records *SessionRecords) Miss(what, reason string) int {

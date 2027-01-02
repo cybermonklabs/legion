@@ -81,7 +81,11 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil
 	}
-	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.Recorded(use) {
+	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes {
+		return nil
+	}
+	recorded, since := s.SessionRecords.Recorded(use)
+	if recorded {
 		return nil
 	}
 	request := ctx
@@ -105,10 +109,13 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 			return err
 		}
 	}
-	if settled {
-		s.SessionRecords.Mu.Lock()
+	if !settled {
+		return nil
+	}
+	s.SessionRecords.Mu.Lock()
+	defer s.SessionRecords.Mu.Unlock()
+	if s.SessionRecords.Forgotten == since {
 		s.SessionRecords.Remember(use.Session).Use = use
-		s.SessionRecords.Mu.Unlock()
 	}
 	return nil
 }

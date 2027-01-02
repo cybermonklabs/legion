@@ -15,6 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -399,6 +402,62 @@ func TestARememberedSessionUseIsNotRecordedAgain(t *testing.T) {
 	}
 	if later := records(send()); later != 0 {
 		t.Fatalf("the remembered named use sent %d records, want none", later)
+	}
+}
+
+func TestAUseWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	records := &rig.Served.SessionRecords
+	const session = "ses_used_across_a_forget"
+	remembered := func() bool {
+		core.SessionRecordsMuForTest(records).Lock()
+		defer core.SessionRecordsMuForTest(records).Unlock()
+		_, held := core.SessionRecordsItemsForTest(records)[session]
+		return held
+	}
+	use := func() error {
+		return core.ServerRecordNamedSessionForTest(rig.Served.Server, context.WithoutCancel(t.Context()), model.Actor{
+			Owner: new("alice"), Credential: &model.Credential{TokenID: "personal-session-writer"},
+		}, session)
+	}
+	holder, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the other writer's transaction: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `insert into agent_sessions (id) values ($1)`, session); err != nil {
+		t.Fatalf("write the session's row in the other transaction: %v", err)
+	}
+	used := make(chan error, 1)
+	go func() { used <- use() }()
+	testwait.Eventually(t, "the use waits on the other writer", func() bool {
+		select {
+		case err := <-used:
+			t.Fatalf("the use answered %v before it waited on the other writer", err)
+		default:
+		}
+		waiting, err := storetest.LockWaiters(t.Context(), holder)
+		if err != nil {
+			t.Fatalf("read whether the use waits: %v", err)
+		}
+		return waiting > 0
+	})
+	records.Forget()
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatalf("end the other writer's transaction: %v", err)
+	}
+	if err := testwait.Receive(t, "the waiting use", used); err != nil {
+		t.Fatalf("record the waiting use: %v", err)
+	}
+	if remembered() {
+		t.Error("this process remembers a use that was written across a forget, want the next one recorded again")
+	}
+	if err := use(); err != nil {
+		t.Fatalf("record the next use: %v", err)
+	}
+	if !remembered() {
+		t.Error("this process does not remember a use that no forget crossed")
 	}
 }
 
