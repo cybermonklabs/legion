@@ -506,9 +506,11 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	uploadFile(t, p, issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as first drawn."))
 	diagramID, _ := uploadFile(t, p, issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
 	briefID, _ := uploadFile(t, p, agentArtifacts, "brief.txt", "text/plain", []byte("The brief as first sent."))
+	tbT(t, "world: before cut writes")
 
 	w.cut = databaseCutNow(t, builds.database)
 	awaitDatabaseClockPast(t, builds.database, w.cut.Time())
+	tbT(t, "world: cut")
 
 	uploadText(t, p, issueArtifacts, "chain.md", readBackChainText(4, readBackLaterWord), p.uploadBase(t, issueArtifacts, "chain.md"))
 	appendParagraph(t, p, chainID, "The edit that writes the chain's version 5.")
@@ -526,6 +528,7 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 		t.Fatalf("the plan upload that restores returning wrote version %d, want 4", number)
 	}
 	appendParagraph(t, p, planID, "The following edit keeps both plan tasks.")
+	tbT(t, "world: after cut writes")
 
 	issueTwin, issueTwinRoute := issueArtifacts, "/api/v1/issues/{key}/artifacts"
 	w.chain = readServedDocument(t, p, chainID, issueTwin, issueTwinRoute)
@@ -554,12 +557,15 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 		t.Fatalf("the chain holds versions %v, want 1 to 6, the cut after version %d", got, readBackChainAtTheCut)
 	}
 
+	tbT(t, "world: reads of documents")
 	for _, document := range []*servedDocument{w.chain, w.handbook} {
 		number := document.numbers[len(document.numbers)-1]
 		approveVersion(t, p, dispatchTestLogin, document.id, number)
 		w.approvals = append(w.approvals, &servedApproval{document: document, number: number})
 	}
+	tbT(t, "world: approvals")
 	awaitNothingOwed(t, builds.database)
+	tbT(t, "world: nothing owed")
 	return w
 }
 
@@ -823,6 +829,7 @@ func recordManifest(t *testing.T, reads []versionRead, read func(versionRead) ve
 func startVersionReadBackUpgrade(t *testing.T, builds *twoBuilds, env map[string]string) *dispatchProcess {
 	t.Helper()
 	builds.migrateLane(t, builds.executable)
+	tbT(t, "upgrade: migrateLane")
 	env = maps.Clone(env)
 	env[blockIndexWakeSetting] = "1"
 	return builds.startCurrent(t, env)
@@ -831,9 +838,13 @@ func startVersionReadBackUpgrade(t *testing.T, builds *twoBuilds, env map[string
 func awaitVersionReadBackUpgrade(t *testing.T, builds *twoBuilds, world *previousWorld) {
 	t.Helper()
 	waitForVersionPass(t, builds.database)
+	tbT(t, "await: version pass")
 	assertVersionForms(t, builds.database)
+	tbT(t, "await: forms")
 	awaitNothingOwed(t, builds.database)
+	tbT(t, "await: nothing owed")
 	awaitKeywordReachPast(t, builds.database, world.cut)
+	tbT(t, "await: keyword reach")
 }
 
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
@@ -1662,20 +1673,34 @@ func assertVersionForms(t *testing.T, database *store.Store) {
 	t.Logf("every version of %d documents is stored in the form the storage rule gives it, %d of them as deltas", len(documents), deltas)
 }
 
+var tbStart time.Time
+
+func tbT(t *testing.T, what string) { t.Logf("TBTIME %7.3fs %s", time.Since(tbStart).Seconds(), what) }
+
 func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) {
 	t.Parallel()
+	tbStart = time.Now()
 	builds := newTwoBuildsOnThePreviousSchema(t)
 	dispatchSlots.reserve(t, 3)
+	tbT(t, "twobuilds+reserve")
 	tools := storetest.RequireClients(t, builds.database)
 	builds.startPrevious(t, withBriefWaits(map[string]string{blockIndexWakeSetting: "1"}))
+	tbT(t, "clients+startPrevious")
 	world := writePreviousWorld(t, builds)
+	tbT(t, "writePreviousWorld")
 	startVersionReadBackUpgrade(t, builds, withBriefWaits(versionPassEvery200ms()))
+	tbT(t, "startUpgrade")
 	awaitVersionReadBackUpgrade(t, builds, world)
 	for _, approval := range world.approvals {
 		approveVersion(t, builds.current(), readBackReviewer, approval.document.id, approval.number)
 	}
+	tbT(t, "awaitUpgrade+approvals")
 	written, _ := writeHeadVersions(t, builds, world)
-	checkTheRestore(t, builds, tools, world, world.reads(t), written)
+	tbT(t, "writeHeadVersions")
+	worldReads := world.reads(t)
+	tbT(t, "world.reads")
+	checkTheRestore(t, builds, tools, world, worldReads, written)
+	tbT(t, "end")
 }
 
 func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, world *previousWorld, reads []versionRead, written []headVersion) {
@@ -1685,37 +1710,51 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	for _, version := range written {
 		headText[version.number] = version.text
 	}
+	tbT(t, "restore: deltasOf")
 	awaitNothingOwed(t, builds.database)
+	tbT(t, "restore: nothing owed")
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, builds.previous(), builds.current())
+	tbT(t, "restore: hold gap")
 	dumped := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
+	tbT(t, fmt.Sprintf("restore: %d reads before dump", len(reads)))
 	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
 	releasePlanIndex()
+	tbT(t, "restore: release gap")
 	planTaskRuns := world.storedPlanTaskRuns(t, builds.database)
 	const wantPlanTaskRuns = `{"1": null, "2": {"steady": 2, "returning": 2}, "3": {"steady": 2}, "4": {"steady": 2, "returning": 4}, "5": {"steady": 2, "returning": 4}}`
 	if planTaskRuns != wantPlanTaskRuns {
 		t.Fatalf("the plan's stored task run maps before the dump are %s, want %s", planTaskRuns, wantPlanTaskRuns)
 	}
 	began := time.Now()
+	tbT(t, "restore: task runs")
 	restored := restoreReadBack(t, builds, tools)
+	tbT(t, "restore: dump+restore")
 	restoredTaskRuns := world.storedPlanTaskRuns(t, restored)
 	_, nats := multiprocessNATS(t)
+	tbT(t, "restore: nats")
 	options := builds.options(versionPassOff())
 	options.NATSURL = nats
 	process := builds.executable.start(t, databaseURLOf(t, restored), options)
 	waitTwoBuildHealthy(t, process)
+	tbT(t, "restore: boot")
 	t.Run("restore", func(t *testing.T) {
 		if restoredTaskRuns != planTaskRuns {
 			t.Errorf("the plan's stored task run maps immediately after restore, before boot, are %s, want the maps stored before the dump: %s", restoredTaskRuns, planTaskRuns)
 		}
 		awaitNothingOwed(t, restored)
+		tbT(t, "restored: nothing owed")
 		awaitKeywordReachPast(t, restored, world.cut)
+		tbT(t, "restored: keyword reach")
 		world.requirePlanPredecessorDeltas(t, restored)
 		releasePlanIndex := world.holdPlanIndexGap(t, restored, process)
 		defer releasePlanIndex()
+		tbT(t, "restored: hold gap")
 		reading := readEvery(reads, world.readThroughPlanIndexGap(t, restored, process))
+		tbT(t, "restored: reads")
 		world.requirePlanTaskIdentities(t, "the current build on the restored database", reading)
 		lines, _ := dumped.differences(reading, oneBuild)
+		tbT(t, "restored: differences")
 		for _, line := range lines {
 			t.Errorf("the %s on the restored database, against its own reading just before the dump: %s", builds.currentName(), line)
 		}
@@ -1730,10 +1769,12 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 					builds.currentName(), path, world.chain.name, version.number, answer.status, abbreviatedBody(answer.body), version.text)
 			}
 		}
+		tbT(t, "restored: head reads")
 		t.Logf("the dump, the restore, the boot, the %d reads and the reads of the %d versions this build wrote at the head before the dump took %s", len(reads), len(written), time.Since(began).Round(time.Millisecond))
 	})
 	t.Run("save after the restore: the pass makes the version before the save a delta, and every version of the document reads back the same", func(t *testing.T) {
 		deltas = append(deltas, saveOnTheRestoredDatabase(t, process, restored, world, dumped, headText))
+		tbT(t, "save")
 	})
 	t.Run("restore control: the restored database with its version forms' rows emptied reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
 		var deltaReads []versionRead
@@ -1786,6 +1827,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 			}
 			t.Errorf("GET %s: the restored database without its version forms' rows answers %s version %d, written at the head, as written, so the restore's comparison would pass a restore that loses its deltas' forms", path, world.chain.name, number)
 		}
+		tbT(t, "control: delta reads")
 		identities := readEvery(identityReads, world.readThroughPlanIndexGap(t, restored, process))
 		for _, read := range identityReads {
 			if line, _ := dumped.difference(read, identities, oneBuild); line != "" {
@@ -1804,8 +1846,10 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 				t.Errorf("%s, %s: the restored database without its version forms' rows answers task identities %v, want both tasks with identities changed from %v because their predecessor text is missing", read.subject, read, got, want)
 			}
 		}
+		tbT(t, "control: end")
 	})
 	stop(t, process)
+	tbT(t, "stop")
 }
 
 func saveOnTheRestoredDatabase(t *testing.T, process *dispatchProcess, restored *store.Store, world *previousWorld, dumped versionManifest, headText map[int]string) readBackDelta {
@@ -1879,7 +1923,10 @@ func deltasOf(t *testing.T, builds *twoBuilds, documents []*servedDocument) []re
 
 func restoreReadBack(t *testing.T, builds *twoBuilds, tools storetest.Clients) *store.Store {
 	t.Helper()
-	restoredURL := tools.Restore(t, tools.Dump(t, builds.database))
+	dump := tools.Dump(t, builds.database)
+	tbT(t, "dump")
+	restoredURL := tools.Restore(t, dump)
+	tbT(t, "restore")
 	restored, err := store.Open(context.Background(), restoredURL)
 	if err != nil {
 		t.Fatalf("open the restored database: %v", err)
@@ -1940,18 +1987,23 @@ func writeHeadVersions(t *testing.T, builds *twoBuilds, world *previousWorld) ([
 	_, number := uploadText(t, current, owner, "chain.md", readBackChainText(7, readBackLaterWord)+"\n"+uploaded+"\n",
 		current.uploadBase(t, owner, "chain.md"))
 	record(number, "an upload")
+	tbT(t, "head: upload")
 	if settled, settles := settleThroughTheSocket(t, builds, builds.documentSides(t)[1], world.chain.id, uploaded, "The edit this build's page typed at the head."); settles {
 		waitForSettlementOwed(t, builds.database, world.chain.id, false)
 		record(settled, "an edit through the document's socket")
 	}
+	tbT(t, "head: socket")
 	approved := written[len(written)-1]
 	approveVersion(t, current, readBackReviewer, world.chain.id, approved.number)
 	record(nameVersion(t, current, world.chain.id, "The chain as the head left it"), "an unchanged named save")
 	if saved := written[len(written)-1]; saved.text != approved.text {
 		t.Fatalf("the unchanged named save of %s wrote version %d as\n%s\nwant the text of version %d,\n%s", world.chain.name, saved.number, saved.text, approved.number, approved.text)
 	}
+	tbT(t, "head: approve+name")
 	waitForVersionPass(t, builds.database)
+	tbT(t, "head: version pass")
 	assertVersionForms(t, builds.database)
+	tbT(t, "head: forms")
 	return written, approved
 }
 
