@@ -76,7 +76,7 @@ func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migra
 	t.Helper()
 	js := workflowJetStream(t, cfg.NatsURLs[0])
 	if createStream {
-		testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+		testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>", "private.*.notifications.>"}})
 	}
 	return newLiveProofThrough(t, cfg, js, migrate)
 }

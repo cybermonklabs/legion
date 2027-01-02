@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
@@ -27,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
@@ -720,9 +718,9 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 			asked++
 			if asked == 2 {
 				seenEpoch(t, &outbox{pool: pool}, string(token), 6)
-				return notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: 5, Side: notify.RoleService}, nil
+				return notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: 5}, nil
 			}
-			return notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: uint64(min(4+asked, 6)), Side: notify.RoleService}, nil
+			return notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: uint64(min(4+asked, 6))}, nil
 		}
 		startHeldController(t, sup, held)
 		k := newControllerKeeper(t.Context(), sup, "legion", controllerRetryFirst, quietLogger())

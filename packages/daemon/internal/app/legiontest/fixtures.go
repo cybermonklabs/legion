@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config/configtest"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 // HookNaming is a `hooks:` block of one hook that reads its words from promptFile.
@@ -18,6 +20,14 @@ func HookNaming(promptFile string) string {
 // TLSTimeoutStamps is where no record of these tests keeps a stamp: a path with no directory,
 // which the record cannot make, so it records nothing (tlstimeout.Recorder.Record).
 const TLSTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
+
+// ServiceAccount is the account of ServiceToken, which `legion config check` prints.
+const ServiceAccount = "system:serviceaccount:legion-example:legion-daemon"
+
+// ServiceToken is the content of the file that nats_daemon_service_token_file names.
+func ServiceToken() string {
+	return testnkeys.ServiceToken(ServiceAccount, time.Now().Add(time.Hour)) + "\n"
+}
 
 // LegionState points the registry at a directory of this test's own, so nothing here reads or
 // writes the box's real record of running legions.
@@ -72,6 +82,7 @@ dispatch_url: https://dispatch.internal.example
 dispatch_token_broker: true
 nats_urls: [nats://nats.internal.example:4222]
 scoped_nats_intake: true
+nats_daemon_service_token_file: ./nats-service-token
 github_apps:
   implement: { app_id: "1", private_key_command: "exit 1" }
   review: { app_id: "2", private_key_command: "exit 1" }
@@ -112,7 +123,7 @@ func KubernetesCheckConfig(t *testing.T, extra string) string {
 	config := filepath.Join(dir, "legion.yaml")
 	for name, contents := range map[string]string{
 		config: body, "envoy-token": "envoy\n", "operator-token": "operator\n", "dispatch-token": "dispatch\n",
-		"kubeconfig": CheckConfigKubeconfig,
+		"kubeconfig": CheckConfigKubeconfig, "nats-service-token": ServiceToken(),
 	} {
 		if !filepath.IsAbs(name) {
 			name = filepath.Join(dir, name)

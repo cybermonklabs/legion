@@ -582,7 +582,7 @@ func (r *idleWakeRig) boot() {
 		r.options.daemonHooks(&o)
 	}
 	go func() {
-		done <- run(ctx, r.cfg, logger, bootEnviron(t, r.cfg, o))
+		done <- run(ctx, r.cfg, logger, bootEnviron(r.owner(), r.cfg, o))
 	}()
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done

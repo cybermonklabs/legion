@@ -1057,10 +1057,10 @@ func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 	}{
 		{name: "no pane user", says: []string{panesAreTheDaemon}, silent: []string{natsIsThePaneSeed}},
 		{name: "a pane user", paneUser: account, silent: []string{panesAreTheDaemon, natsIsThePaneSeed}},
-		{name: "the pane seed is the daemon's own NATS credential", paneSeed: true,
-			says: []string{panesAreTheDaemon, natsIsThePaneSeed}},
-		{name: "the pane seed under a pane user", paneUser: account, paneSeed: true,
-			says: []string{natsIsThePaneSeed}, silent: []string{panesAreTheDaemon}},
+		{name: "a pane seed beside the daemon's own service token", paneSeed: true,
+			says: []string{panesAreTheDaemon}, silent: []string{natsIsThePaneSeed}},
+		{name: "a pane seed under a pane user", paneUser: account, paneSeed: true,
+			silent: []string{panesAreTheDaemon, natsIsThePaneSeed}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

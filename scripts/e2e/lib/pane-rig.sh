@@ -177,7 +177,7 @@ pane_rig_prerequisites() {
     refuse "LEGION_TEST_BUILD_LEGION names the legion to run, and LEGION_TEST_BUILD_LEGIOND names no legiond for it to exec"
   fi
   if [ -n "${LEGION_TEST_BUILD_LEGION:-}" ] && [ -n "${LEGION_TEST_BUILD_DAEMONNEEDS:-}" ]; then go_built=''; fi
-  for tool in python3 jq tmux psql curl ${go_built:+go}; do
+  for tool in python3 jq tmux psql curl git jj gh ${go_built:+go}; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
   [ -z "${TEST_SRCDIR:-}" ] || LEGION_E2E_PG_DSN=${LEGION_TEST_PG_DSN:-}
@@ -304,6 +304,7 @@ pane_rig_daemon_environment() {
     LEGION_TMUX_PATH="$tmux_bin"
     LEGION_E2E_RUN="$work"
   )
+  [ -z "${LEGION_GH_PATH:-}" ] || pane_rig_environment+=(LEGION_GH_PATH="$LEGION_GH_PATH")
 }
 
 pane_rig_start_daemon() {
@@ -570,7 +571,7 @@ pane_rig_report() {
   cat "${found[0]}"
 }
 
-pane_rig_workspace() { printf '%s\n' "$state_dir/workspaces/$1"; }
+pane_rig_workspace() { printf '%s\n' "$state_dir/workspaces/example/widgets/${1,,}"; }
 
 pane_rig_stop() {
   pane_rig_claims stop --claim "$1" >>"$evidence/logs/legion-cli.log" 2>&1 ||

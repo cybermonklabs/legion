@@ -302,5 +302,5 @@ def live_proofs():
             "LEGION_TEST_BUILD_LEGIOND": _runfile(_LEGIOND),
         },
         services = ["postgres"],
-        tools = ["jq", "loopback_libpq", "postgresql", "tmux"],
+        tools = ["gh", "git", "jj", "jq", "loopback_libpq", "postgresql", "tmux"],
     )

@@ -172,17 +172,13 @@ func testConfigOn(t *testing.T, dsn string) config.Config {
 	if err := os.WriteFile(tokenFile, []byte(testOperatorToken+"\n"), 0o600); err != nil {
 		t.Fatalf("write the operator token: %v", err)
 	}
-	serviceToken := filepath.Join(t.TempDir(), "nats-service-token")
-	if err := os.WriteFile(serviceToken, []byte(testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))+"\n"), 0o600); err != nil {
-		t.Fatalf("write the daemon's NATS service token: %v", err)
-	}
 	port := holdPortOn(t, "127.0.0.1")
 	return config.Config{
 		Project:                                 "T" + randomSuffix(t)[:9],
 		Port:                                    port,
 		Bind:                                    "127.0.0.1",
 		PostgresDSN:                             dsn,
-		NatsDaemonServiceTokenFile:              serviceToken,
+		NatsDaemonServiceTokenFile:              serviceTokenFile(t),
 		StateDir:                                stateDir,
 		Runtime:                                 config.Runtime{Name: "tmux"},
 		AdmissionCap:                            4,
@@ -202,6 +198,15 @@ func testConfigOn(t *testing.T, dsn string) config.Config {
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		ControllerLaunch:                        config.ControllerLaunchOperator,
 	}
+}
+
+func serviceTokenFile(t testing.TB) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "nats-service-token")
+	if err := os.WriteFile(path, []byte(testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))+"\n"), 0o600); err != nil {
+		t.Fatalf("write the daemon's NATS service token: %v", err)
+	}
+	return path
 }
 
 func randomSuffix(t *testing.T) string {
@@ -2618,7 +2623,7 @@ func workflowNATS(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>", "private.*.notifications.>"}})
 	return url
 }
 

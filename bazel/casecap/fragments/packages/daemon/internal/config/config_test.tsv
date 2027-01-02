@@ -89,7 +89,6 @@
 ["TestLingerHoursTakesAPositiveDecimal"]	300
 ["TestLoadAcceptsAWakeRateOfZero"]	300
 ["TestLoadAcceptsPrivateKeyCommandWithUnpaddedBase64Output"]	300
-["TestLoadAllowsStage2ConfigWithoutWorkflowKeys"]	300
 ["TestLoadClassifiesEveryShippedKey"]	300
 ["TestLoadConfiguresAppOperationsOnlyForATokenCommand"]	300
 ["TestLoadControllerNamesEveryUnknownKey"]	300

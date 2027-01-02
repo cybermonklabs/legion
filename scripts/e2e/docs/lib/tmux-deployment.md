@@ -52,7 +52,7 @@ Each item below names a function, then what it does.
 
 - `start_daemon [VAR=VALUE…]`
 
-  the Go daemon built at `$work/legion`, under the proof's `legion.yaml`, on a port held until it serves, each `VAR=VALUE` a setting of the proof's own added to its environment, as the Claude Code proof adds its Claude Code launch;
+  Envoy's role service ([`scratch_role_service`](./rig-services.md)) and then the Go daemon built at `$work/legion`, under the proof's `legion.yaml`, on a port held until it serves, each `VAR=VALUE` a setting of the proof's own added to its environment, as the Claude Code proof adds its Claude Code launch;
   on the proxy route it runs inside the daemon's airlock run ([`airlock_daemon_run`](./airlock.md#libairlocksh)), whose proxy every GitHub call of the daemon's and its panes' goes through, and the multi-task proof reads that run's grant end (`airlock_grant_end`) and guards it (`airlock_guard`)
 
 - `claim_session_file`, `claim_session_text`, `workspace_jj`

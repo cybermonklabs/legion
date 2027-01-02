@@ -1268,23 +1268,17 @@ What each part is for:
   `state-read-credential` contract refuses this key: where Dispatch does not yet present this bearer, another state reader presents
   no credential the state API accepts, or you cannot mount the file first and add the key in the
   same change as the daemon release, stop and ask the Legion owner.
-- **`nats_nkey_seed_file`** (optional) is the NATS nkey user seed for the agents, in a file only its
-  owner can read.
-- **`nats_daemon_nkey_seed_file`** is refused: a seed gives the daemon's own connection no right to the
-  Envoy role service. Give the daemon its service token, `nats_daemon_service_token_file`.
+- **`nats_nkey_seed_file`** (optional) is the NATS nkey user seed for the agents, in a file only its owner can read.
+- **`nats_daemon_nkey_seed_file`** is refused: a seed gives the daemon's own connection no right to the Envoy role service.
+  Give the daemon its service token, `nats_daemon_service_token_file`.
 - **The Envoy role service** takes each message of the daemon to a role and answers who holds a role.
-  The daemon does not start without the three settings that this needs, and its error names the one
-  that is missing: `dispatch_url`, `scoped_nats_intake: true`, and `nats_daemon_service_token_file` or
-  `NATS_DAEMON_SERVICE_TOKEN_FILE`. Beside them it needs a `daemon/-/-` entry of the broker, and the
-  daemon's row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES`.
-  The daemon asks one question at its start: a missing row ends the start with an error that names
-  that setting, and no answer keeps the daemon waiting and not ready.
-  Before you start a daemon on a stack whose Legion roles the listener still serves, stop and ask the
-  Legion owner: the auth service, the role service, the listeners and the daemon change in an order.
-- **`role_service`** (optional) changes nothing: `true` is accepted, and `false` is refused, since the
-  daemon always uses the role service. Leave the key out.
-- **`scoped_nats_intake`** is required, and `true` is its one value: the daemon reads its events through
-  consumers of its own project alone, as its `daemon/-/-` entry of the broker allows.
+  The daemon does not start without the three settings that this needs, and its error names the one that is missing: `dispatch_url`, `scoped_nats_intake: true`, and `nats_daemon_service_token_file` or `NATS_DAEMON_SERVICE_TOKEN_FILE`.
+  Beside them it needs a `daemon/-/-` entry of the broker, and the daemon's row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES`.
+  The daemon asks one question at its start: a missing row ends the start with an error that names that setting, and no answer keeps the daemon waiting and not ready.
+  Before you start a daemon on a stack whose Legion roles the listener still serves, stop and ask the Legion owner: the auth service, the role service, the listeners and the daemon change in an order.
+- **`role_service`** (optional) changes nothing: `true` is accepted, and `false` is refused, since the daemon always uses the role service.
+  Leave the key out.
+- **`scoped_nats_intake`** is required, and `true` is its one value: the daemon reads its events through consumers of its own project alone, as its `daemon/-/-` entry of the broker allows.
 - **`consumer_names`** (optional) accepts only `fixed`, the default.
   The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`, and the two readers of the project's own wakes, `-wake-project` and `-private-wake`.
   It also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.
@@ -1309,7 +1303,9 @@ What each part is for:
   It reads private intake only for its account's exchange projects.
   The scoped grant lets the daemon delete neither reader of its own project's wakes,
   `legion-go-<project>-wake-project` for the public subject and `-private-wake` for the private one.
-  The daemon reads the file again at each connect. The key outranks the variable. Either one beside a setting of the daemon's own seed
+  The daemon reads the file again at each connect.
+  The key outranks the variable.
+  Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
   the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
   of the token.

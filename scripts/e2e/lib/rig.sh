@@ -370,8 +370,17 @@ daemon_needs_serve() {
   mkdir -p "$dir"
   start_process daemon_needs "$program" -dir "$dir" "${@:3}"
   await_start daemon_needs "$daemon_needs_pid" 60 "the services that a daemon needs" test -e "$dir/ready"
-  mapfile -t daemon_needs_environment <"$dir/environment"
+  daemon_needs_environment=(
+    AGENT_SECRETS_URL="$(daemon_needs_value "$dir" AGENT_SECRETS_URL)"
+    AGENT_SECRETS_MACHINE_IDENTITY="$(daemon_needs_value "$dir" AGENT_SECRETS_MACHINE_IDENTITY)"
+    AGENT_SECRETS_MACHINE_TOKEN_FILE="$(daemon_needs_value "$dir" AGENT_SECRETS_MACHINE_TOKEN_FILE)"
+    HTTPS_PROXY="$(daemon_needs_value "$dir" HTTPS_PROXY)"
+    NO_PROXY="$(daemon_needs_value "$dir" NO_PROXY)"
+    SSL_CERT_FILE="$(daemon_needs_value "$dir" SSL_CERT_FILE)"
+  )
 }
+
+daemon_needs_value() { sed -n "s/^$2=//p" "$1/environment"; }
 
 start_event_bus() {
   local log=$evidence/logs/nats.log bus_address

@@ -8,11 +8,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -61,7 +59,7 @@ func stageShippedExample(t *testing.T, edit func(string) string) string {
 		"operator-token":     "operator\n",
 		"dispatch-token":     "dispatch\n",
 		"envoy-token":        "envoy\n",
-		"nats-service-token": testnkeys.ServiceToken("system:serviceaccount:legion:daemon", time.Now().Add(time.Hour)) + "\n",
+		"nats-service-token": legiontest.ServiceToken(),
 		"kubeconfig": `apiVersion: v1
 kind: Config
 clusters: [{name: example, cluster: {server: "https://192.0.2.20:6443"}}]
@@ -80,7 +78,7 @@ current-context: legion-daemon
 	return config
 }
 
-var shippedExampleCheckOK = "Config OK: project=WIDGETS design-gate-steps=spec\n" +
+var shippedExampleCheckOK = "Config OK: project=WIDGETS design-gate-steps=spec nats-daemon-service-account=" + legiontest.ServiceAccount + "\n" +
 	productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS") + modelsNoneLine +
 	defaultCacheLine +
 	"plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"

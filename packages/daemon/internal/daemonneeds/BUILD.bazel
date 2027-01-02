@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "daemonneeds",
-    srcs = ["daemonneeds.go"],
+    srcs = [
+        "daemonneeds.go",
+        "github.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/daemonneeds",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [

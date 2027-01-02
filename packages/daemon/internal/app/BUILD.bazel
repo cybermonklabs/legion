@@ -46,6 +46,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/app/legiontest",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/config/configtest",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/testlog",

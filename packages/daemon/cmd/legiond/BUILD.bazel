@@ -60,7 +60,10 @@ go_test(
     },
     services = ["postgres"],
     tools = [
+        "gh",
+        "git",
         "go_legion_release",
+        "jj",
         "source_tree",
         "tmux",
     ],  # keep

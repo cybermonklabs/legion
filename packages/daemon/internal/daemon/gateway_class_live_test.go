@@ -186,7 +186,7 @@ func newMarkLive(t *testing.T) *markLive {
 	dispatchURL := serveOnHost(t, host, gatewayClassBoard{board: r.board, repo: gatewayClassKindRepository.String()})
 	envoyURL := serveOnHost(t, host, newNoticeListener())
 	r.js = workflowJetStream(t, env[liveNATSURLEnv])
-	testnats.CreateStream(t, r.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	testnats.CreateStream(t, r.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>", "private.*.notifications.>"}})
 
 	path := writeGatewayClassKindConfig(t, filepath.Join(env["LEGION_E2E_WORK"], "daemon"), gatewayClassKindFile{
 		project: pick.project, namespace: r.namespace, dsn: env["LEGION_E2E_STORE_DSN"], host: host, image: env["LEGION_E2E_IMAGE"],

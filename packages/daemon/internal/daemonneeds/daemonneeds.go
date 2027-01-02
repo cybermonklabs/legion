@@ -1,6 +1,6 @@
 // Package daemonneeds serves what every Legion daemon needs before it starts, for a test or a script that starts a
 // real daemon process and is about something else: a NATS server with Envoy's stream, the Envoy role service, a
-// Dispatch that holds no issue, the secrets broker and GitHub's answers about the two Apps.
+// Dispatch that lists no issue, the secrets broker, and a GitHub with the two Apps and one repository.
 package daemonneeds
 
 import (
@@ -41,6 +41,8 @@ const (
 type Needs struct {
 	dir   string
 	http  *httptest.Server
+	git   *httptest.Server
+	proxy *httptest.Server
 	nats  string
 	stops []func()
 }
@@ -80,6 +82,9 @@ func Start(dir string, with Options, projects ...string) (_ *Needs, err error) {
 	if err := n.serveRoles(with.Roles, projects); err != nil {
 		return nil, err
 	}
+	if err := n.startGitHub(); err != nil {
+		return nil, err
+	}
 	n.http = httptest.NewServer(routes(projects))
 	n.stops = append(n.stops, n.http.Close)
 	return n, nil
@@ -117,26 +122,32 @@ scoped_nats_intake: true
 nats_daemon_service_token_file: %[2]s/%[4]s
 projects:
   %[5]s: {}
+git_base_url: %[6]s
+git_ca_file: %[7]s
 github_apps:
   implement:
     app_id: "1"
-    token_command: "echo 'no GitHub token is minted here' >&2; exit 1"
+    token_command: "cat '%[8]s'"
     app_operations_url: %[1]s
     app_operations_token_file: %[2]s/implement-app
   review:
     app_id: "2"
-    token_command: "echo 'no GitHub token is minted here' >&2; exit 1"
+    token_command: "cat '%[9]s'"
     app_operations_url: %[1]s
     app_operations_token_file: %[2]s/review-app
-`, n.http.URL, n.dir, n.nats, ServiceTokenFile, project)
+`, n.http.URL, n.dir, n.nats, ServiceTokenFile, project, n.git.URL, n.authority(), n.release("implement"), n.release("review"))
 }
 
-// Environment is the machine identity that the daemon trades at the broker, as NAME=VALUE entries.
+// Environment is the machine identity that the daemon trades at the broker and, since a daemon takes no address for
+// GitHub's API but api.github.com, a proxy that leads there to the stand-in, as NAME=VALUE entries.
 func (n *Needs) Environment() []string {
 	return []string{
 		"AGENT_SECRETS_URL=" + n.http.URL,
 		"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
 		"AGENT_SECRETS_MACHINE_TOKEN_FILE=" + filepath.Join(n.dir, "machine-token"),
+		"HTTPS_PROXY=" + n.proxy.URL,
+		"NO_PROXY=127.0.0.1",
+		"SSL_CERT_FILE=" + n.authority(),
 	}
 }
 
@@ -214,22 +225,28 @@ func serveBroker(mux *http.ServeMux) {
 		}
 		answer(w, http.StatusOK, map[string]any{"session": pane.Session, "released": 1})
 	})
-	apps := map[string]string{"implement": "1", "review": "2"}
 	mux.HandleFunc("POST /v1/github/app-operations", func(w http.ResponseWriter, r *http.Request) {
 		role := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		var asked struct {
 			Operation string `json:"operation"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil || apps[role] == "" {
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil || appIDs[role] == 0 {
 			answer(w, http.StatusBadRequest, map[string]string{"code": "INVALID_REQUEST", "error": "no such App or body"})
 			return
 		}
+		owner, _, _ := strings.Cut(Repository, "/")
+		installation := map[string]any{"id": appIDs[role], "app_id": appIDs[role], "app_slug": slugOf(role), "account": map[string]string{"login": owner}}
 		w.Header().Set("Cipher-Upstream", "github")
-		if asked.Operation == "getApp" {
-			answer(w, http.StatusOK, map[string]any{"id": json.RawMessage(apps[role]), "slug": "legion-" + role})
-			return
+		switch asked.Operation {
+		case "getApp":
+			answer(w, http.StatusOK, map[string]any{"id": appIDs[role], "slug": slugOf(role)})
+		case "getInstallation", "getRepositoryInstallation":
+			answer(w, http.StatusOK, installation)
+		case "listInstallations":
+			answer(w, http.StatusOK, []any{installation})
+		default:
+			answer(w, http.StatusOK, []any{})
 		}
-		answer(w, http.StatusOK, []any{})
 	})
 }
 
@@ -262,6 +279,7 @@ func serveDispatch(mux *http.ServeMux, projects []string) {
 	mux.HandleFunc("GET /api/v2/projects/{project}/legion/daemon", body(nil))
 	mux.HandleFunc("GET /api/v2/projects/{project}/outside-task-grants", body(map[string]any{"grants": []any{}}))
 	mux.HandleFunc("PATCH /api/v2/projects/{project}", done)
+	mux.HandleFunc("GET /api/internal/repositories/"+Repository, body(map[string]bool{"installed": true}))
 	mux.HandleFunc("PUT /api/internal/projects/{project}/controller", func(w http.ResponseWriter, r *http.Request) {
 		var published map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&published); err != nil {
@@ -275,7 +293,7 @@ func serveDispatch(mux *http.ServeMux, projects []string) {
 		answer(w, http.StatusOK, dispatchtest.Page(r.URL.Query(), []any{}))
 	})
 	mux.HandleFunc("GET /api/v2/issues/{issue}", func(w http.ResponseWriter, r *http.Request) {
-		answer(w, http.StatusOK, map[string]any{"key": r.PathValue("issue"), "external_links": []any{}})
+		answer(w, http.StatusOK, map[string]any{"key": r.PathValue("issue"), "resolved_repo": Repository, "external_links": []any{}})
 	})
 	mux.HandleFunc("GET /api/v2/issues/{issue}/events", func(w http.ResponseWriter, r *http.Request) {
 		answer(w, http.StatusOK, dispatchtest.Page(r.URL.Query(), []any{}))

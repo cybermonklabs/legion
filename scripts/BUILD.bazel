@@ -99,6 +99,9 @@ tool_harness_test(
     services = ["postgres"],
     tags = ["x86_64"],
     tools = [
+        "gh",
+        "git",
+        "jj",
         "jq",
         "loopback_libpq",
         "postgresql",
@@ -129,6 +132,8 @@ tool_harness_test(
     },
     services = ["postgres"],
     tools = [
+        "gh",
+        "git",
         "jj",
         "jq",
         "loopback_libpq",

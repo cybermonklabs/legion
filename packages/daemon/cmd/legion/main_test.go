@@ -647,6 +647,7 @@ dispatch_token_file: ./dispatch-token
 dispatch_token_broker: true
 nats_urls: [nats://127.0.0.1:4222]
 scoped_nats_intake: true
+nats_daemon_service_token_file: ./nats-service-token
 projects:
   DEMO: {}
 github_apps:
@@ -654,7 +655,8 @@ github_apps:
   review: { app_id: "2", private_key_command: %q }
 %s`, port, filepath.Join(dir, "state"), command, command, extra)
 	path = filepath.Join(dir, "legion.yaml")
-	for name, contents := range map[string]string{path: body, filepath.Join(dir, "operator-token"): "operator-token\n", filepath.Join(dir, "dispatch-token"): "dispatch-token\n"} {
+	for name, contents := range map[string]string{path: body, filepath.Join(dir, "operator-token"): "operator-token\n", filepath.Join(dir, "dispatch-token"): "dispatch-token\n",
+		filepath.Join(dir, "nats-service-token"): legiontest.ServiceToken()} {
 		if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
@@ -685,12 +687,15 @@ var demoProjectLines = projectLines("DEMO")
 
 const modelsNoneLine = "models: none\n"
 
-var demoCheckConfigOK = "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines + modelsNoneLine
+const demoChecked = "Config OK: project=DEMO design-gate-steps=spec nats-daemon-service-account=" + legiontest.ServiceAccount + "\n"
+
+var demoCheckConfigOK = demoChecked + demoProjectLines + modelsNoneLine
 
 const tmuxCheckKeys = configtest.Daemon + `project: DEMO
 port: 13370
 postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
 operator_token_file: ./operator-token
+nats_daemon_service_token_file: ./nats-service-token
 github_apps:
   implement: { app_id: "1", private_key: implement-test-key }
   review: { app_id: "2", private_key: review-test-key }
@@ -708,7 +713,8 @@ func projectsConfig(t *testing.T, projects string) string {
 	path := filepath.Join(dir, "legion.yaml")
 	leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 	body := fmt.Sprintf("state_dir: %s\n%s%s", filepath.Join(dir, "state"), tmuxCheckKeys, projects)
-	for name, contents := range map[string]string{path: body, filepath.Join(dir, "operator-token"): "operator-token\n"} {
+	for name, contents := range map[string]string{path: body, filepath.Join(dir, "operator-token"): "operator-token\n",
+		filepath.Join(dir, "nats-service-token"): legiontest.ServiceToken()} {
 		if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
@@ -795,7 +801,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
+	want := demoChecked + demoProjectLines +
 		"projects.OTHER.production_check: off — accepted for compatibility, ignored\n" + defaultStepsTodayLine("OTHER") +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
@@ -812,7 +818,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	const runs = " — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request\n"
-	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
+	want := demoChecked +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
 		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, acceptance:owner]" + runs +
 		modelsNoneLine + tmuxCapabilityGaps
@@ -970,7 +976,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 		var out, errb bytes.Buffer
 		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-		head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps
+		head, tail := demoChecked, demoProjectLines+modelsNoneLine+tmuxCapabilityGaps
 		warning, opens := strings.CutPrefix(out.String(), head)
 		warning, closes := strings.CutSuffix(warning, tail)
 		if code != 0 || !opens || !closes || strings.Count(warning, "\n") != 1 || !strings.HasSuffix(warning, "\n") ||
@@ -1102,8 +1108,7 @@ func replaceLine(t *testing.T, path, prefix, line string) {
 
 func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 	legiontest.LegionState(t)
-	paneSeed, paneUser := testnkeys.User(t)
-	daemonSeed, daemonUser := testnkeys.User(t)
+	paneSeed, daemonSeed := testnkeys.UserSeed(t), testnkeys.UserSeed(t)
 	for _, tc := range []struct {
 		name     string
 		contents string
@@ -1119,10 +1124,13 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 		{"a file holding no seed", "SUNOTASEED\n", 0o600, func(path string) string {
 			return "nats_daemon_nkey_seed_file (" + path + ") does not hold a valid nkey seed"
 		}},
-		{"a user seed only its owner can read", daemonSeed + "\n", 0o600, nil},
+		{"a user seed only its owner can read", daemonSeed + "\n", 0o600, func(string) string {
+			return "the daemon needs its own service token, by nats_daemon_service_token_file or NATS_DAEMON_SERVICE_TOKEN_FILE"
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config, marker := workflowConfig(t, 13370, "nats_daemon_nkey_seed_file: ./nats-daemon-seed\n")
+			rewrite(t, config, "nats_daemon_service_token_file: ./nats-service-token\n", "")
 			path := filepath.Join(filepath.Dir(config), "nats-daemon-seed")
 			if tc.mode != 0 {
 				if err := execfile.Write(path, []byte(tc.contents), tc.mode); err != nil {
@@ -1141,11 +1149,7 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 			if printed := out.String() + errb.String(); strings.Contains(printed, daemonSeed) || strings.Contains(printed, paneSeed) {
 				t.Fatalf("the check printed a seed: stdout %q stderr %q", out.String(), errb.String())
 			}
-			if tc.refusal == nil {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
-					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
-				}
-			} else if want := "legion config check: " + tc.refusal(path); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
+			if want := "legion config check: " + tc.refusal(path); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
 			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -1155,13 +1159,27 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 	}
 }
 
+func TestConfigCheckRefusesADaemonWithNoServiceToken(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState, workflowConfig).
+	legiontest.LegionState(t)
+	config, _ := workflowConfig(t, 13370, "")
+	rewrite(t, config, "nats_daemon_service_token_file: ./nats-service-token\n", "")
+
+	var out, errb bytes.Buffer
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+	if code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), "nats_daemon_service_token_file") || !strings.Contains(errb.String(), "NATS_DAEMON_SERVICE_TOKEN_FILE") {
+		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and a refusal that names the key and the variable of the token", code, out.String(), errb.String())
+	}
+}
+
 func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState, workflowConfig, t.Setenv).
 	legiontest.LegionState(t)
 	paneSeed, paneUser := testnkeys.User(t)
 	daemonSeed := testnkeys.UserSeed(t)
-	const account = "system:serviceaccount:legion-example:legion-daemon"
-	token := testnkeys.ServiceToken(account, time.Now().Add(time.Hour))
+	const account = legiontest.ServiceAccount
+	token := strings.TrimSpace(legiontest.ServiceToken())
 	for _, tc := range []struct {
 		name     string
 		extra    string
@@ -1176,6 +1194,7 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config, marker := workflowConfig(t, 13370, tc.extra)
+			rewrite(t, config, "nats_daemon_service_token_file: ./nats-service-token\n", "")
 			dir := filepath.Dir(config)
 			tokenPath := filepath.Join(dir, "nats-token")
 			if err := os.WriteFile(tokenPath+".next", []byte(token+"\n"), 0o644); err != nil {
@@ -1512,7 +1531,7 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
 	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume\n"
-	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+	if want := demoChecked + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
