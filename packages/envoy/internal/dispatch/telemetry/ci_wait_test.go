@@ -253,25 +253,30 @@ VALUES ('ZZ',88000,'2026-12-10 09:00:00','acme/widgets',91,'ZZ-91','2026-12-10 0
 	}
 }
 
-// changeCIHeadFilter mutates the production heads view for a control and
-// restores it on cleanup.
+// changeCIHeadFilter mutates the production head filter for a control and
+// restores it on cleanup. The view of an issue's heads in parts holds the
+// filter, and events.pull_request_heads_of reads it as one part; the views of
+// an issue's run attempts, jobs and runs in parts each hold a copy, since they
+// read the heads from the head events themselves.
 func changeCIHeadFilter(t *testing.T, store *telemetrytest.Store, condition string) {
 	t.Helper()
-	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.pull_request_heads_of\n")
-	if !strings.Contains(original, "head_sha != ''") {
-		t.Fatal("control cannot find the production head filter")
-	}
-	mutant := strings.Replace(original, "head_sha != ''", condition, 1)
-	if err := store.Client(telemetrytest.Schema).Exec(t.Context(), mutant); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := store.Client(telemetrytest.Schema).Exec(ctx, original); err != nil {
-			t.Errorf("restore heads view: %v", err)
+	for _, view := range []string{"pull_request_heads_part_of", "issue_ci_run_attempts_part_of", "issue_ci_jobs_part_of", "issue_ci_runs_part_of"} {
+		original := timelineStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")
+		if !strings.Contains(original, "head_sha != ''") {
+			t.Fatalf("control cannot find the production head filter in events.%s", view)
 		}
-	})
+		mutant := strings.ReplaceAll(original, "head_sha != ''", condition)
+		if err := store.Client(telemetrytest.Schema).Exec(t.Context(), mutant); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := store.Client(telemetrytest.Schema).Exec(ctx, original); err != nil {
+				t.Errorf("restore events.%s: %v", view, err)
+			}
+		})
+	}
 }
 
 // A review delivery recovers a head with no PR delivery. Missing job queue

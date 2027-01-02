@@ -10,7 +10,10 @@ go_library(
         "scratchhandlers.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/app/scratch/scratchops",

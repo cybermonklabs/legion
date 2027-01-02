@@ -144,6 +144,7 @@ func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, st
 	if err != nil {
 		return Verdict{Word: Deny}, agentloop.Usage{}, "", fmt.Errorf("the data for the model could not be encoded: %w", err)
 	}
+	// arch: sends id=broker-model-approval in="Secrets broker" to="Model providers" via="HTTP or HTTPS model API" crosses="signed request context, secret-owner guidance, and a structured grant or deny with reasons" direction="two-way" when="BROKER_JUDGE_MODEL_URL"
 	result, err := agentloop.Run(ctx, agentloop.Request{
 		Model:  agentloop.Model{Endpoint: m.Endpoint, ID: m.ID},
 		System: systemPrompt,

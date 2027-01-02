@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An agent that left a question no longer gets a person's comments in the question's thread because it wrote the issue's spec. Before, such an agent got each of them again: `dispatch unfollow --ask` ended the follow alone. It also no longer hears that a comment of its own in that thread was resolved. An agent hears of the question again once it writes in its thread or follows it (`dispatch follow --ask`). A comment that mentions the agent still reaches it, and so do the comments on an issue that it has claimed or that is routed to it. This holds for each leave that Dispatch stored since 3 December 2026.
+time: 2027-01-02T01:35:00Z
+custom:
+  Issue: INFRA-10465

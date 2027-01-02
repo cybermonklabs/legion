@@ -21,13 +21,13 @@ export const agreeTarget = ({ askId }: AgreePress) => `agreement:${askId}`;
 
 const readMarks = (client: QueryClient) => client.invalidateQueries({ queryKey: myAgreementsKey });
 
-const kind: WriteKind<AgreePress> = defineWriteKind<AgreePress>({
+export const agreeKind: WriteKind<AgreePress> = defineWriteKind<AgreePress>({
   kept: keptAgree,
   landed: (client, saved, _answer, awaited) => {
     const { agreed, eventId } = saved.detail;
     const writes = writesOf(client);
     for (const row of writes.picked({ target: agreeTarget(saved.detail) })) {
-      const press = ofKind(row, kind)?.detail;
+      const press = ofKind(row, agreeKind)?.detail;
       const sameAct = press?.agreed === agreed && press.eventId === eventId;
       if (row.id < saved.id || sameAct) writes.supersede(row.id);
     }
@@ -38,7 +38,7 @@ const kind: WriteKind<AgreePress> = defineWriteKind<AgreePress>({
 
 export const agreeWrite = {
   detail: (press: AgreePress) => press,
-  kind,
+  kind: agreeKind,
   onSuccess: (
     _saved: unknown,
     _press: AgreePress,

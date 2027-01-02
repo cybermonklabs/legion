@@ -33,7 +33,7 @@ type Group struct {
 	StartedAt time.Time
 	// LeasesLostAt is when the leases were last lost or started empty. No message is lost with them.
 	LeasesLostAt time.Time
-	// RestoredAt is when the mailboxes or the links were last restored or made again.
+	// RestoredAt is when another store of the role service, such as the mailboxes, was last restored or made again.
 	RestoredAt time.Time
 	// Number is higher at each write of the record, and alone says which of two records is the newer one.
 	Number uint64

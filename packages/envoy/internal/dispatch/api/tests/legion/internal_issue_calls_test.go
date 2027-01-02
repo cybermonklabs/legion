@@ -3,8 +3,9 @@
 package legion_test
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -15,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -22,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,6 +78,16 @@ func (callers issueCallers) requireWrittenOnce(t *testing.T, what, first, other 
 	if repeat.Body.String() != again.Body.String() {
 		t.Errorf("the repeat of %s answered %s at %s, want its answer at %s: %s", what, repeat.Body.String(), other, first, again.Body.String())
 	}
+}
+
+func callerOfALimitedMember(t *testing.T, tour *testserver.RouteTour, session, person, sees string, listed ...string) testserver.TourCaller {
+	t.Helper()
+	testserver.SeedMember(t, tour.Database, *api.ServerDepsForTest(tour.Served), person, "restricted", sees)
+	caller := testserver.TourCaller{Token: session + "-of-" + person, Broker: testserver.NewBrokerCaller(t)}
+	answer := apitest.LiveNamedToken(caller.Broker.Jkt)
+	answer.Person, answer.Session, answer.Projects = person, session, listed
+	tour.BrokerSays(caller.Token, answer)
+	return caller
 }
 
 func withoutRecipients(t *testing.T, response *httptest.ResponseRecorder) string {
@@ -263,6 +276,55 @@ func TestTheRoleHoldersAreStoredTheSameAtBothTheirAddresses(t *testing.T) {
 var reportOrders = []struct{ name, first, other string }{
 	{"the public address first", "/api/v2", core.InternalPrefix},
 	{"the internal address first", core.InternalPrefix, "/api/v2"},
+}
+
+func TestAWaitingReportIsTheSameReportAtBothItsAddresses(t *testing.T) {
+	t.Parallel()
+	const number = apitest.SettlementPull + 4
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+	for _, order := range reportOrders {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewReportObservationReplayFixture(t, number, false)
+			key := uuid.NewString()
+			callers := newIssueCallers(f.RouteTour, f.Daemon)
+			send := func(prefix string, change func([]byte) []byte) *httptest.ResponseRecorder {
+				t.Helper()
+				saved := f.Request(t, key)
+				body, err := io.ReadAll(saved.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := callers.send(t, http.MethodPut, http.MethodPost, f.Submitter(), json.RawMessage(change(body)), key)
+				return f.Serve(request(prefix + strings.TrimPrefix(saved.URL.Path, "/api/v2")))
+			}
+			same := func(body []byte) []byte { return body }
+			changed := func(body []byte) []byte {
+				other := bytes.Replace(body, []byte("Completed the work"), []byte("Completed other work"), 1)
+				if bytes.Equal(other, body) {
+					t.Fatalf("the report %s has no summary to change", body)
+				}
+				return other
+			}
+			requireWaiting := func(what string, answer *httptest.ResponseRecorder) {
+				t.Helper()
+				if code, _ := testserver.RefusalOf(t, answer); code != apicode.RunReportPullIdentityUnavailable.Name() {
+					t.Errorf("%s answered %d %s, want %s", what, answer.Code, answer.Body, apicode.RunReportPullIdentityUnavailable.Name())
+				}
+			}
+			requireWaiting("the report before its pull request is observed", send(order.first, same))
+			requireWaiting("its repeat at the other address", send(order.other, same))
+			apitest.RequireRefused(t, send(order.other, changed), http.StatusUnprocessableEntity, apicode.KeyReused.Name())
+
+			f.ObservePull(t, repositoryID, pullID)
+			apitest.RequireRefused(t, send(order.other, changed), http.StatusUnprocessableEntity, apicode.KeyReused.Name())
+			accepted := send(order.other, same)
+			f.RequireAcceptance(t, accepted, key)
+			apitest.RequireAnswerAgain(t, "the repeat at the first address after the acceptance", accepted, send(order.first, same))
+			f.CheckEffects(t, "after the repeats at both addresses", 1)
+			f.CheckKeptRefusals(t, key, 0)
+		})
+	}
 }
 
 func TestAnAgentFailureIsRecordedTheSameAtBothItsAddresses(t *testing.T) {
@@ -482,7 +544,8 @@ func TestAReportIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
 // TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal sends one report twice under one key. The
 // repeat finds no decision, and Dispatch refuses the first before the repeat has read the key that both
 // claim. Dispatch's own triggers look for the refusal in that claim, so a trigger of this database alone
-// holds the repeat right before them in one case and right after them in the other.
+// holds the repeat right before them in one case and right after them in the other. PostgreSQL fires the
+// triggers of a table in the order of their names, so the name alone decides which case it is.
 func TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal(t *testing.T) {
 	t.Parallel()
 	for _, held := range []struct{ name, trigger string }{{"before the claim looks", "a_hold"}, {"after the claim looked", "z_hold"}} {
@@ -491,12 +554,9 @@ func TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal(t 
 				t.Parallel()
 				f := newReportedRun(t)
 				submit, reports := f.unfoundedCorrection(t)
-				claim := f.holdNextInsert(t, held.trigger, "request_keys")
-				repeated, repeat := make(chan *httptest.ResponseRecorder, 1), submit(order.other+reports)
-				go func() { repeated <- f.rig.Serve(repeat) }()
-				claim.wait(t)
+				repeated, release := f.serveHeld(t, held.trigger, "request_keys", submit(order.other+reports))
 				refused := f.rig.Serve(submit(order.first + reports))
-				claim.release(t)
+				release()
 				requireStoredRefusal(t, testwait.Receive(t, "the repeat's answer", repeated), refused)
 			})
 		}
@@ -511,18 +571,12 @@ func TestARepeatThatFindsItsReportRunningKeepsTheRefusalThatFollows(t *testing.T
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
 			readsItsKey := &apitest.HoldConversationStatement{Prefix: "\n\t\t\twith released as (\n\t\t\t\tdelete from request_keys"}
-			tour := testserver.NewRouteTourTracing(t, readsItsKey)
-			issue := tour.Issue(t)
-			f := reportOn(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue,
-				Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As})
+			f := reportOn(t, testserver.NewTaskWorkflowRigTracing(t, readsItsKey))
 			submit, reports := f.unfoundedCorrection(t)
-			decision := f.holdNextInsert(t, "a_hold", "workflow_run_report_refusals")
-			answered, sent := make(chan *httptest.ResponseRecorder, 1), submit(order.first+reports)
-			go func() { answered <- f.rig.Serve(sent) }()
-			decision.wait(t)
+			answered, release := f.serveHeld(t, "a_hold", "workflow_run_report_refusals", submit(order.first+reports))
 			var refused *httptest.ResponseRecorder
 			endTheFirst := func() {
-				decision.release(t)
+				release()
 				refused = testwait.Receive(t, "the first answer", answered)
 			}
 			readsItsKey.Before.Store(&endTheFirst)
@@ -557,45 +611,95 @@ func requireStoredRefusal(t *testing.T, repeat, refused *httptest.ResponseRecord
 	}
 }
 
-type heldInsert struct {
-	database *store.Store
-	holder   *pgx.Conn
+func (f reportedRun) serveHeld(t *testing.T, trigger, table string, request *http.Request) (answered chan *httptest.ResponseRecorder, release func()) {
+	t.Helper()
+	release = holdTriggerLock(t, f.rig.Database, 2)
+	apitest.SeedExec(t, f.rig.Database, "hold the next insert into "+table, `
+		create sequence inserts_held;
+		grant usage on sequence inserts_held to public;
+		create function hold_an_insert() returns trigger language plpgsql as $$
+		begin
+			if nextval('inserts_held') = 1 then
+				perform pg_advisory_xact_lock(7307, 2);
+			end if;
+			return new;
+		end $$;
+		create trigger `+trigger+` before insert on `+table+` for each row execute function hold_an_insert()`)
+	answered = make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- f.rig.Serve(request) }()
+	apitest.WaitForLockWait(t, f.rig.Database, "%insert into "+table+"%", answered)
+	return answered, release
 }
 
-func (f reportedRun) holdNextInsert(t *testing.T, trigger, table string) heldInsert {
-	t.Helper()
-	holder, err := pgx.ConnectConfig(t.Context(), f.rig.Database.Pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatalf("connect the holder of the insert: %v", err)
+func TestARepeatSentAfterTheLossOfTheProjectHoldsNothingOfTheStoredDecision(t *testing.T) {
+	t.Parallel()
+	for _, pair := range reportPairs {
+		t.Run(pair.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReportedRun(t)
+			project, deps := core.LegionProjectOfForTest(f.rig.Issue.Key), *api.ServerDepsForTest(f.rig.Served)
+			type repeat struct {
+				what, stored, code string
+				request            *http.Request
+				status             int
+			}
+			var repeats []repeat
+			for _, token := range []struct {
+				name, person, code string
+				status             int
+				listed             []string
+			}{
+				{"a token that names no project", "untied@example.com", apicode.IssueNotFound.Name(), http.StatusNotFound, nil},
+				{"a token that names the project", "tied@example.com", apicode.ProjectScope.Name(), http.StatusForbidden, []string{project}},
+			} {
+				f := f
+				f.worker = callerOfALimitedMember(t, f.rig.RouteTour, f.worker.Token, token.person, project, token.listed...)
+				correct, reports := f.unfoundedCorrection(t)
+				refused := f.rig.Serve(correct(pair.first + reports))
+				apitest.RequireRefused(t, refused, http.StatusConflict, apicode.RunReportConflict.Name())
+				_, reason := testserver.RefusalOf(t, refused)
+				submit := f.callers.send(t, http.MethodPut, http.MethodPost, f.worker, f.submission, uuid.NewString())
+				apitest.WantStatus(t, "a report with "+token.name, f.rig.Serve(submit(pair.first+reports)), http.StatusOK)
+				repeats = append(repeats,
+					repeat{"a refused report with " + token.name, reason, token.code, correct(pair.other + reports), token.status},
+					repeat{"an accepted report with " + token.name, f.receipt.ID, token.code, submit(pair.other + reports), token.status})
+				apitest.AccessWrite(t, f.rig.Database, "take "+token.person+" off "+project+"'s access list", func(tx pgx.Tx) error {
+					_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, project, access.PrincipalPerson, token.person, model.Actor{Kind: "user", ID: "alice"})
+					return err
+				})
+			}
+			testserver.MakeProjectPrivateFor(t, f.rig.Database, deps, project, "alice")
+			for _, sent := range repeats {
+				answer := f.rig.Serve(sent.request)
+				apitest.RequireRefused(t, answer, sent.status, sent.code)
+				if apitest.Replayed(answer) || sent.stored == "" || strings.Contains(answer.Body.String(), sent.stored) {
+					t.Errorf("the repeat of %s answered %s, want nothing of what is stored: %q", sent.what, answer.Body, sent.stored)
+				}
+			}
+		})
 	}
-	t.Cleanup(func() { _ = holder.Close(context.WithoutCancel(t.Context())) })
-	for _, statement := range []string{
-		`create sequence inserts_held`,
-		`create function hold_an_insert() returns trigger language plpgsql as
-			'begin if nextval(''inserts_held'') = 1 then perform pg_advisory_xact_lock(1); end if; return new; end'`,
-		`grant usage on sequence inserts_held to public`,
-		`create trigger ` + trigger + ` before insert on ` + table + ` for each row execute function hold_an_insert()`,
-		`select pg_advisory_lock(1)`,
-	} {
-		if _, err := holder.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("hold the next insert into %s: %v", table, err)
-		}
-	}
-	return heldInsert{f.rig.Database, holder}
 }
 
-func (held heldInsert) wait(t *testing.T) {
-	t.Helper()
-	testwait.Eventually(t, "the insert to wait", func() bool {
-		return apitest.CountRows(t, held.database, `select count(*) from pg_locks l join pg_database d on d.oid = l.database
-			where d.datname = current_database() and l.locktype = 'advisory' and not l.granted`) == 1
-	})
-}
-
-func (held heldInsert) release(t *testing.T) {
-	t.Helper()
-	if _, err := held.holder.Exec(t.Context(), `select pg_advisory_unlock(1)`); err != nil {
-		t.Fatalf("let the insert go: %v", err)
+func TestAStoredRefusalLeavesItsOwnStepOutOfItsInvocation(t *testing.T) {
+	t.Parallel()
+	for _, pair := range reportPairs {
+		t.Run(pair.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReportedRun(t)
+			submit, reports := f.unfoundedCorrection(t)
+			invocation := uuid.NewString()
+			asStep := func(address string) *httptest.ResponseRecorder {
+				request := submit(address + reports)
+				request.Header.Set(contracts.DispatchInvocationIDHeader, invocation)
+				request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+				return f.rig.Serve(request)
+			}
+			refused, repeat := asStep(pair.first), asStep(pair.other)
+			requireStoredRefusal(t, repeat, refused)
+			if !strings.Contains(refused.Body.String(), `"invocation_steps":[]`) {
+				t.Errorf("the first refusal answered %s, want the steps of its invocation, without its own", refused.Body.String())
+			}
+		})
 	}
 }
 

@@ -18,9 +18,7 @@ type ratedWant struct {
 	unplanned bool
 }
 
-type projectPlansRead struct {
-	Issues []finishedIssueRead `json:"items"`
-}
+type projectPlansRead = wholeList[finishedIssueRead]
 
 type finishedIssueRead struct {
 	Issue    string    `json:"issue"`
@@ -60,7 +58,7 @@ func plansHold(read projectPlansRead, want []ratedWant) error {
 	}
 	for place, w := range want {
 		retro := w.steps.find("retro", 0, 1)
-		switch plan := read.Issues[place].Plan; {
+		switch plan := read[place].Plan; {
 		case w.unplanned && plan != nil:
 			return fmt.Errorf("%s lists the plan %+v, want none: its run started before the release that writes each run's plan", w.key, *plan)
 		case w.unplanned:
@@ -78,16 +76,16 @@ func plansHold(read projectPlansRead, want []ratedWant) error {
 }
 
 func finishedHold(read projectPlansRead, want []ratedWant) error {
-	if len(read.Issues) != len(want) {
-		return fmt.Errorf("the read lists %d finished issues, want %d", len(read.Issues), len(want))
+	if len(read) != len(want) {
+		return fmt.Errorf("the read lists %d finished issues, want %d", len(read), len(want))
 	}
-	for place := 1; place < len(read.Issues); place++ {
-		if before, after := read.Issues[place-1], read.Issues[place]; after.ClosedAt.After(before.ClosedAt) {
+	for place := 1; place < len(read); place++ {
+		if before, after := read[place-1], read[place]; after.ClosedAt.After(before.ClosedAt) {
 			return fmt.Errorf("%s closed at %s is listed after %s closed at %s, want the newest close first", after.Issue, after.ClosedAt, before.Issue, before.ClosedAt)
 		}
 	}
 	for place, w := range want {
-		got := read.Issues[place]
+		got := read[place]
 		if got.Issue != w.key {
 			return fmt.Errorf("the read lists %s in place %d, want %s: want's order is newest close first", got.Issue, place+1, w.key)
 		}
@@ -138,7 +136,7 @@ func (read stepRecordsRead) span() (started, ended time.Time) {
 func (r *stepRecordsRig) readPlans() (projectPlansRead, error) {
 	var read projectPlansRead
 	if err := r.personRead("/api/v2/projects/"+r.cfg.Project+"/plans?limit=200", &read); err != nil {
-		return projectPlansRead{}, err
+		return nil, err
 	}
 	return read, nil
 }
@@ -157,10 +155,10 @@ func (r *stepRecordsRig) waitClosed() {
 	r.t.Helper()
 	r.closeAsAPerson(r.key)
 	r.waitPlansRead("the close of "+r.key, func(read projectPlansRead) error {
-		if slices.ContainsFunc(read.Issues, func(listed finishedIssueRead) bool { return listed.Issue == r.key }) {
+		if slices.ContainsFunc(read, func(listed finishedIssueRead) bool { return listed.Issue == r.key }) {
 			return nil
 		}
-		return fmt.Errorf("the read lists %d finished issues and not %s", len(read.Issues), r.key)
+		return fmt.Errorf("the read lists %d finished issues and not %s", len(read), r.key)
 	})
 }
 

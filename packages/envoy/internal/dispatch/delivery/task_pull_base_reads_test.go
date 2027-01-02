@@ -82,6 +82,9 @@ func assertTaskBoundMergedPullBaseRetry(t *testing.T, repo string, number int, r
 	}
 	seed(number, "", issue)
 	seed(knownNumber, "main", knownIssue)
+	if err := settleItemMarks(ctx, pool); err != nil {
+		t.Fatalf("settle the claims of the seeded pulls: %v", err)
+	}
 
 	assertStored := func(n int, base, boundIssue string) {
 		t.Helper()

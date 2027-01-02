@@ -6,15 +6,18 @@ import {
   agentRow,
   type FakeSession,
   openAgents,
+  pollAgentListEvery,
+  seedUnreadReply,
   setLiveSessions,
   shownAgentRows,
 } from "./agents";
-import { expect, type Page, test } from "./test";
+import { nextFrames } from "./frames";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const COUNT = 600;
 
-const OVERSCAN = 12;
+const OVERSCAN = 16;
 
 const SCROLL_TO = 4_000;
 
@@ -26,7 +29,7 @@ function title(index: number): string {
   return `Worker ${String(index).padStart(3, "0")}`;
 }
 
-function workers(): FakeSession[] {
+function workers(first = 0): FakeSession[] {
   const seen = Date.now() - 5_000;
   return Array.from({ length: COUNT }, (_, index) => ({
     capabilities: ["aside", "btw"],
@@ -36,7 +39,7 @@ function workers(): FakeSession[] {
     roles: [],
     session_id: sessionID(index),
     title: title(index),
-  }));
+  })).slice(first);
 }
 
 interface WindowReading {
@@ -54,7 +57,7 @@ function readWindow(page: Page): Promise<WindowReading> {
   return page.evaluate(() => {
     const list = document.querySelector("[data-agents-list]");
     if (list === null) throw new Error("the agents list is not on the page");
-    const items = [...list.querySelectorAll<HTMLElement>("[data-row-key]")];
+    const items = [...list.querySelectorAll<HTMLElement>("[data-window-row]")];
     const boxes = items.map((item) => item.getBoundingClientRect());
     const rows = items.flatMap((item) => {
       const row = item.querySelector<HTMLElement>("[data-agent-row]");
@@ -75,7 +78,7 @@ function readWindow(page: Page): Promise<WindowReading> {
 }
 
 // SLOW(>=2s): six hundred sessions seeded, one page load of them, then a scroll waited out
-test("the page holds six hundred sessions and draws the screen's rows and twelve either side @phone", async ({
+test("the page holds six hundred sessions and draws the screen's rows and sixteen either side @phone", async ({
   browser,
 }) => {
   await setLiveSessions(workers());
@@ -159,6 +162,91 @@ test("j reaches a session the window has not drawn", async ({ browser }) => {
     await expect(first).toBeFocused();
     await expect(first).toBeInViewport();
     await expect(first.getByRole("button", { exact: true, name: title(0) })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+async function topOf(item: Locator): Promise<number> {
+  await nextFrames(item.page());
+  return item.evaluate((node) => node.getBoundingClientRect().top);
+}
+
+async function expectInPlace(item: Locator, place: number, what: string): Promise<void> {
+  expect(Math.abs((await topOf(item)) - place), what).toBeLessThanOrEqual(1);
+}
+
+// SLOW(>=2s): six hundred sessions seeded, a row opened, then live updates of the list waited out
+test("the rows on the screen stay where they are while sessions come and go above them and a reply moves the row at the top to another group @webkit @firefox", async ({
+  browser,
+}) => {
+  await setLiveSessions(workers(3));
+  const context = await asUser(browser, "alice");
+  await pollAgentListEvery(context, 500);
+  const page = await context.newPage();
+  try {
+    await openAgents(page);
+    const idle = agentGroupToggle(page, "idle");
+    await expect(idle).toHaveAccessibleName(`Idle (${COUNT - 3})`);
+    const opened = agentRow(page, sessionID(6));
+    await opened.getByRole("button", { exact: true, name: title(6) }).click();
+    await expect(opened.getByRole("textbox", { name: "Comment" })).toBeVisible();
+    await opened.evaluate((row) => window.scrollBy(0, row.getBoundingClientRect().bottom - 60));
+    const read = agentRow(page, sessionID(8));
+    await expect(read).toBeInViewport();
+    const place = await topOf(read);
+
+    await setLiveSessions(workers());
+    await expect(idle).toHaveAccessibleName(`Idle (${COUNT})`);
+    await expectInPlace(read, place, "three sessions came above");
+    await setLiveSessions(workers(3));
+    await expect(idle).toHaveAccessibleName(`Idle (${COUNT - 3})`);
+    await expectInPlace(read, place, "three sessions went above");
+
+    const leaving = agentRow(page, sessionID(10));
+    await leaving.evaluate((row) => window.scrollBy(0, row.getBoundingClientRect().top + 20));
+    const next = agentRow(page, sessionID(12));
+    const nextPlace = await topOf(next);
+    await seedUnreadReply(sessionID(10));
+    await expect(leaving).toHaveAttribute("data-agent-section", "needs-you");
+    await expectInPlace(next, nextPlace, "the row at the top moved to Needs you");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): six hundred sessions seeded, then two live updates of the list waited out at its end
+test("the last rows stay where they are while sessions go above a reader at the end of the list and near it @webkit @firefox", async ({
+  browser,
+}) => {
+  await setLiveSessions(workers());
+  const context = await asUser(browser, "alice");
+  await pollAgentListEvery(context, 500);
+  const page = await context.newPage();
+  try {
+    await openAgents(page);
+    await expect(agentGroupToggle(page, "idle")).toHaveAccessibleName(`Idle (${COUNT})`);
+    const last = agentRow(page, sessionID(COUNT - 1));
+    const lastItem = page.getByRole("listitem").filter({ has: last });
+    const listed = async () => Number(await lastItem.getAttribute("aria-setsize"));
+    let gone = 0;
+    for (const short of [0, 100]) {
+      const toEnd = () =>
+        page.evaluate((by) => {
+          const end = document.documentElement.scrollHeight - window.innerHeight - by;
+          const moved = Math.abs(window.scrollY - end);
+          window.scrollTo(0, end);
+          return moved;
+        }, short);
+      await expect.poll(toEnd).toBeLessThanOrEqual(1);
+      await expect(last).toBeInViewport();
+      const place = await topOf(last);
+      const before = await listed();
+      gone += 3;
+      await setLiveSessions(workers(gone));
+      await expect.poll(listed).toBe(before - 3);
+      await expectInPlace(last, place, `three sessions went above, ${short} px before the end`);
+    }
   } finally {
     await context.close();
   }

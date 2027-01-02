@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `dispatch task start` waits at most ten seconds between two tries when Dispatch is away, until its limit of 90 seconds. Before, its last try came after 63 seconds, so it gave up on a Dispatch that was back a few seconds later.
+time: 2027-01-02T09:00:00Z
+custom:
+    Issue: INFRA-8609

@@ -1,5 +1,6 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { ArtifactUploadResponse, CommentWithTrees, Issue } from "@legion/contracts";
+import type { ArtifactUploadResponse, CommentWithTrees } from "@legion/contracts";
+import type { Issue } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -313,7 +314,7 @@ test.each(lateEndings)(
     const bar = openBar({ label: "from-the-bar", session: "sess-1" });
     try {
       bar.createIssue.mockRejectedValue(
-        new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))
+        new NetworkError("/api/v2/issues", new TypeError("Failed to fetch"))
       );
       const row = await offerFor(user);
       jest.useFakeTimers();

@@ -45,7 +45,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 
 	t.Run("a_edit_before_first_write", func(t *testing.T) {
 		_, artifact := issue(t, "Edit refused before the first write")
-		path := "/api/v1/artifacts/" + artifact + "/edits"
+		path := "/api/v2/artifacts/" + artifact + "/edits"
 		before := readAttemptDocument(t, database, artifact)
 		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "before_first_write")
 		const key = "first-write-edit"
@@ -63,7 +63,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 
 	t.Run("b_edit_at_commit_with_a_browser", func(t *testing.T) {
 		_, artifact := issue(t, "Edit refused at COMMIT with a browser connected")
-		path := "/api/v1/artifacts/" + artifact + "/edits"
+		path := "/api/v2/artifacts/" + artifact + "/edits"
 		before := readAttemptDocument(t, database, artifact)
 		browser := process.openEditor(t, artifact, "Before the edit.\n")
 		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
@@ -279,7 +279,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		} {
 			t.Run(edit.name, func(t *testing.T) {
 				key, artifact := issue(t, "Edit from a client that half-closes before the conflict")
-				path := "/api/v1/artifacts/" + artifact + "/edits"
+				path := "/api/v2/artifacts/" + artifact + "/edits"
 				waitForSettlementOwed(t, database, artifact, false)
 				before := readAttemptDocument(t, database, artifact)
 				holder := lockIssue(t, database, key)
@@ -348,7 +348,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			name               string
 			retries, conflicts int64
 		}{
-			{"POST /api/v1/artifacts/{id}/edits", 2, 1},
+			{"POST /api/v2/artifacts/{id}/edits", 2, 1},
 			{daemonStatusRoute, 1, 0},
 			{"DELETE /api/v1/issues/{key}/claim", 1, 0},
 			{"PATCH /api/v2/issues/{key}", 1, 0},

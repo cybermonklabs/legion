@@ -4,8 +4,8 @@
     "public_key": {
       "description": "The public key of this deployment's notifications, a base64url uncompressed P-256 point, or null while push is off.",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     }
   },

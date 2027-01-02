@@ -8,7 +8,10 @@ go_library(
         "subscriptions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/push/pushstore",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",

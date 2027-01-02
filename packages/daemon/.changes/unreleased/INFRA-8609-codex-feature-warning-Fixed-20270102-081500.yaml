@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  After a new start of a Codex agent, the live view no longer shows Codex's warning about under-development features at the end of the agent's last answer.
+  The warning was about a feature that Legion itself turns on.
+time: 2027-01-02T08:15:00Z
+custom:
+  Issue: INFRA-8609
