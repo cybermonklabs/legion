@@ -532,6 +532,16 @@ func (g *writerProcessGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.fake.ServeHTTP(w, r)
 		return
 	}
+	if r.Method == http.MethodGet && r.URL.Path == "/app/installations/1" {
+		// The App's read of its installation, which the fake does not serve, answers the grant the
+		// fake's installation read of the repository answers, so the writer's Checks write mint reads
+		// the same grant whichever it reads.
+		if err := json.NewEncoder(w).Encode(map[string]any{"id": 1, "app_id": 1, "app_slug": "merge-window-test",
+			"account": map[string]string{"login": "o"}, "permissions": writerProcessGrant}); err != nil {
+			g.t.Errorf("answer the installation read: %v", err)
+		}
+		return
+	}
 	g.mu.Lock()
 	g.refused = append(g.refused, r.Method+" "+r.URL.RequestURI())
 	g.mu.Unlock()
@@ -546,10 +556,7 @@ func (g *writerProcessGitHub) forwards(r *http.Request) bool {
 	case r.Method == http.MethodGet && (path == "/app" || path == repo || path == repo+"/installation"):
 		return true
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
-		var grant struct {
-			Permissions map[string]string `json:"permissions"`
-		}
-		return json.Unmarshal(writerProcessBody(r), &grant) == nil && maps.Equal(grant.Permissions, map[string]string{"checks": "write"})
+		return writerProcessMintFits(writerProcessBody(r))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, repo+"/commits/") && strings.HasSuffix(path, "/check-runs"):
 		return r.URL.Query().Get("check_name") == checknames.DispatchVerificationCheck
 	case r.Method == http.MethodPost && path == repo+"/check-runs":
@@ -562,6 +569,33 @@ func (g *writerProcessGitHub) forwards(r *http.Request) bool {
 		return err == nil && slices.ContainsFunc(g.creates(), func(run mergewindowtest.PostedCheckRun) bool { return run.ID == id })
 	}
 	return false
+}
+
+// writerProcessGrant is what the fake's installation grants (mergewindowtest.NewPublicationGitHub).
+var writerProcessGrant = map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": "write"}
+
+// writerProcessMintFits answers whether a token mint asks the fake for what it serves: explicit
+// permissions within its grant, for every repository or for mergewindowtest.Repo alone by its id,
+// and one permission where it names the repository. The publisher's mints of its reading token and
+// of its Checks write token fit; a mint the fake would fail the test for goes no further.
+func writerProcessMintFits(body []byte) bool {
+	var grant struct {
+		Permissions   map[string]string `json:"permissions"`
+		Repositories  []string          `json:"repositories"`
+		RepositoryIDs []int64           `json:"repository_ids"`
+	}
+	if json.Unmarshal(body, &grant) != nil || len(grant.Permissions) == 0 || len(grant.Repositories) != 0 {
+		return false
+	}
+	if len(grant.RepositoryIDs) != 0 && (!slices.Equal(grant.RepositoryIDs, []int64{mergewindowtest.RepositoryID}) || len(grant.Permissions) != 1) {
+		return false
+	}
+	for name, access := range grant.Permissions {
+		if maximum := writerProcessGrant[name]; access != maximum && (maximum != "write" || access != "read") {
+			return false
+		}
+	}
+	return true
 }
 
 func writerProcessBody(r *http.Request) []byte {
