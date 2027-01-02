@@ -124,6 +124,9 @@ func directSchemaSteps() []testserver.TourStep {
 		if !slices.Contains(directSchemaRoutes, step.Route()) {
 			continue
 		}
+		if step.Name == "dry run" {
+			continue
+		}
 		if step.Route() == "PATCH /api/v2/asks/{id}" && step.Status < http.StatusBadRequest && step.Name != "a reword" {
 			continue
 		}

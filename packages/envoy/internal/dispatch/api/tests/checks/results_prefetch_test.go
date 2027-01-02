@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,6 +74,77 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 				for _, result := range apitest.CheckOf(t, read.writer, checks[0]).Results {
 					apitest.StandsAt(t, read.writer, checks[0], result.ID, "the historical result", model.CommitOtherCommit, false)
 				}
+			}
+		})
+	}
+}
+
+func TestBranchComparisonsOfARenamedRepositoryRunTogether(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, mergedUnder, want string
+		renamed, withoutID      bool
+	}{
+		{name: "the repository has one name", mergedUnder: "acme/widgets", want: "yes"},
+		{name: "the issue has the old name and its merge the new one", mergedUnder: crossedRenamed, want: "yes", renamed: true},
+		{name: "the results do not carry the id of the renamed repository", mergedUnder: crossedRenamed, want: "no", renamed: true, withoutID: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewAfterMergeRig(t)
+			if row.renamed {
+				rig.Github.Rename("acme/widgets", crossedRenamed)
+			}
+			issue := crossedIssue(t, rig, "acme/widgets", "Results at many commits")
+			merge := strings.Repeat("c1", 20)
+			commits := []string{merge}
+			for index := range 6 {
+				commits = append(commits, strings.Repeat(fmt.Sprintf("d%d", index), 20))
+			}
+			rig.Github.Carry("main", commits...)
+			rig.Github.Hold(merge, commits...)
+			for index, commit := range commits[1:] {
+				pass := rig.Record(t, issue, []string{"k5", "k6"}[index%2], "tester", "pass", commit)
+				if row.withoutID {
+					apitest.SeedExec(t, rig.Database, "store the result with no repository id, or with another repository's",
+						`update check_results set commit_repository_id = $2 where id = $1::uuid`,
+						pass, []any{nil, renameGuardTaker}[index/3])
+				}
+			}
+			apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, issue, "main", merge)
+			apitest.SeedExec(t, rig.Database, "store the merge under the name of its row",
+				`update pull_request_heads set repo = $2 where number = $1`, 70, row.mergedUnder)
+
+			var asked, open atomic.Int32
+			together := make(chan struct{})
+			meet := sync.OnceFunc(func() { close(together) })
+			rig.Github.BeforeCompare = func() {
+				asked.Add(1)
+				defer open.Add(-1)
+				if open.Add(1) > 1 {
+					meet()
+				}
+				select {
+				case <-together:
+				case <-time.After(2 * time.Second):
+				}
+			}
+			read := rig.Read(t, issue)
+			for _, id := range []string{"k5", "k6"} {
+				if stands := read[id].PassStands; stands.Answer != row.want {
+					t.Errorf("%s answers %+v, want %s", id, stands, row.want)
+				}
+			}
+			if row.withoutID {
+				if asked := asked.Load(); asked != 0 {
+					t.Errorf("GitHub was asked for %d comparisons that no answer uses, want 0", asked)
+				}
+				return
+			}
+			select {
+			case <-together:
+			default:
+				t.Errorf("GitHub was asked for %d comparisons one after another, want those with the branch side by side", asked.Load())
 			}
 		})
 	}

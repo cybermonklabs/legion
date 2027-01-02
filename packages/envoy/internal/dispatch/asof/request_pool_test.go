@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package asof_test
 
 import (

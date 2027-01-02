@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,7 +37,7 @@ func TestRepositoryBranchRefreshWaitsForTheHeadFinalization(t *testing.T) {
 	if _, err := upsertPullRequestHeadInTx(ctx, tx, broker, head); err != nil {
 		t.Fatal(err)
 	}
-	pid := int(store.BackendPID(tx))
+	pid := int(storetest.ConnOf(tx).PgConn().PID())
 	observed := time.Now()
 	done := make(chan error, 1)
 	go func() {
@@ -477,7 +478,8 @@ func TestARepositoryWithoutItsGitHubIDGoesBeforeOneWithAnOldBranch(t *testing.T)
 // A new default branch corrects the finished pull requests of its repository in batches. The pass goes
 // on where the last batch ended, and in the end each pull request's newest event has the answer of the
 // branch that stands, with one event for each change of that answer. The later batches need no answer of
-// GitHub, which refuses each read here.
+// GitHub, which refuses each read here, and other repositories whose reads use up the time of every
+// pass do not hold them back.
 func TestADefaultBranchCorrectsItsFinishedPullRequestsInBatches(t *testing.T) {
 	t.Parallel()
 	const repo, pulls = "acme/widgets", repositoryBranchCorrectionBatch + 60
@@ -505,18 +507,20 @@ func TestADefaultBranchCorrectsItsFinishedPullRequestsInBatches(t *testing.T) {
 		protected   bool
 		first, rest int
 		reads       int32
+		hanging     int
 	}{
-		"one change":                                     {branch: "main", protected: true, first: 2, rest: 2},
+		"one change": {protected: true, first: 2, rest: 2},
+		"the reads of four others use up each pass":      {protected: true, first: 2, rest: 2, hanging: 4},
 		"the branch changes back in the middle":          {change: record, branch: "trunk", first: 3, rest: 1},
 		"the release before changes it in the middle":    {change: previousRelease, branch: "trunk", first: 3, rest: 1},
 		"another writer records the same branch between": {change: record, branch: "main", protected: true, first: 2, rest: 2},
 		"the App loses the repository in the middle": {
-			change: atOnce(`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`),
-			branch: "main", protected: true, first: 2, rest: 2, reads: 1,
+			change:    atOnce(`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`),
+			protected: true, first: 2, rest: 2, reads: 1,
 		},
 		"the repository waits after a refused read": {
-			change: atOnce(`insert into repository_default_branch_read_retries (repo, retry_at) values ($1, now() + interval '1 hour')`),
-			branch: "main", protected: true, first: 2, rest: 2,
+			change:    atOnce(`insert into repository_default_branch_read_retries (repo, retry_at) values ($1, now() + interval '1 hour')`),
+			protected: true, first: 2, rest: 2,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -567,8 +571,18 @@ func TestADefaultBranchCorrectsItsFinishedPullRequestsInBatches(t *testing.T) {
 				reads.Add(1)
 				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			})
+			var endPass context.CancelFunc
+			for i := range tc.hanging {
+				other := fmt.Sprintf("acme/a-hanging-%d", i)
+				seedProjectRepository(t, ctx, pool, fmt.Sprintf("HANG%c", 'A'+i), "A repository whose reads hang", other)
+				fake.handle("GET /repos/"+other, func(http.ResponseWriter, *http.Request) { endPass() })
+			}
 			for range 2 {
-				if err := RefreshRepositoryBranches(ctx, pool, events.NewBroker(), fake.newTestClient()); err != nil {
+				var pass context.Context
+				pass, endPass = context.WithCancel(ctx)
+				err := refreshRepositoryBranchesIn(ctx, pass, pool, events.NewBroker(), fake.newTestClient(), "")
+				endPass()
+				if err != nil && tc.hanging == 0 {
 					t.Fatal(err)
 				}
 			}

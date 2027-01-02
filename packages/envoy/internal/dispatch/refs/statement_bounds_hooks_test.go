@@ -60,7 +60,7 @@ func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testin
 
 	batch := &pgx.Batch{}
 	counts = map[string]int{}
-	if err := QueueBacklinkCounts(reading, batch, model.Actor{}, "ask", []string{uuid.NewString(), uuid.NewString()}, AskBacklinkExclusions, counts); err != nil {
+	if err := QueueBacklinkCounts(reading, batch, model.Actor{}, "ask", []string{uuid.NewString(), uuid.NewString()}, counts); err != nil {
 		t.Fatalf("queue the count: %v", err)
 	}
 	var later time.Duration

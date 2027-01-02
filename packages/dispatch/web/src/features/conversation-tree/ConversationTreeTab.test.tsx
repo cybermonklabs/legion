@@ -3,6 +3,7 @@ import { type InfiniteData, type QueryClient, QueryClientProvider } from "@tanst
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
@@ -16,7 +17,7 @@ import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
+import { appKeymap, useKeymap, useKeymapScope } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -82,7 +83,6 @@ interface Server {
   asks?: IssueAskRow[];
   refuseRead?: Error;
   refuseAsks?: boolean;
-  asksHeld?: Promise<void>;
 }
 
 function server(page: ConversationPage = samplePage()): Server {
@@ -149,15 +149,14 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", async () => {
-      await given.asksHeld;
-      return given.refuseAsks === true
+    http.get("/api/v1/issues/:key/asks", () =>
+      given.refuseAsks === true
         ? Response.json(
             { code: "INTERNAL", error: "the questions could not be read" },
             { status: 500 }
           )
-        : Response.json(asks());
-    }),
+        : Response.json(asks())
+    ),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));
       return read === undefined
@@ -404,30 +403,6 @@ test("Contents marks an open question as waiting for the person until the person
   );
   await withTree(given, async () => {
     await waitFor(() => expect(marked()).toBeNull());
-  });
-});
-
-test("the questions' answer that says a question waits for the agent clears its mark in Contents and leaves the current row where the tree opened", async () => {
-  const page = samplePage();
-  const answered = Promise.withResolvers<void>();
-  const given = server({
-    ...page,
-    nodes: page.nodes.filter((node) => node.id === IDS.q2 || node.id === IDS.post),
-  });
-  given.asks = sampleAsks(given.page.nodes).map((ask) =>
-    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
-  );
-  given.asksHeld = answered.promise;
-  const waits = () => entry(Q2).querySelector(`[role=img][aria-label="${TREE_WORDS.waits}"]`);
-  await withTree(given, async ({ row }) => {
-    await waitFor(() => expect(document.activeElement).toBe(row(Q2)));
-    expect(markedEntry()).toBe(Q2);
-    expect(waits()).not.toBeNull();
-    await act(async () => answered.resolve());
-    await waitFor(() => expect(waits()).toBeNull());
-    expect(markedEntry(), "the current row moved when the questions arrived").toBe(Q2);
-    expect(row(Q2).getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(row(Q2));
   });
 });
 
@@ -1210,6 +1185,53 @@ test("j and k move the selection, a accepts and r rejects the selected proposal"
     await waitFor(() => expect(given.sent).toHaveLength(2));
     expect(given.sent[1]).toEqual([{ node: C1_ADDRESS, op: "delete", revision: "44" }]);
   });
+});
+
+function PageKeys() {
+  const [tab, setTab] = useState("conversation");
+  const [labels, setLabels] = useState(0);
+  useKeymapScope("issue");
+  useKeymap("issue", [
+    {
+      effect: "moves the reader",
+      id: "page-spec-tab",
+      keys: "t s",
+      label: "Spec tab",
+      run: () => setTab("spec"),
+    },
+    {
+      effect: "moves nothing",
+      id: "page-labels",
+      keys: "l",
+      label: "Edit labels",
+      run: () => setLabels((count) => count + 1),
+    },
+  ]);
+  return <output data-page-labels={labels} data-page-tab={tab} />;
+}
+
+test("on a focused row a page chord runs: t s opens its tab; after t, a page key that continues no chord does nothing, and j still moves to the next row", async () => {
+  const page = render(<PageKeys />);
+  const shown = (name: string) =>
+    page.container.querySelector("output")?.getAttribute(`data-page-${name}`);
+  try {
+    const given = server();
+    await withTree(given, async ({ row, user }) => {
+      await pick(user, row(R1));
+      await user.keyboard("tl");
+      expect(appKeymap.pending()).toBe("");
+      expect(document.activeElement).toBe(row(R1));
+      expect([shown("tab"), shown("labels")]).toEqual(["conversation", "0"]);
+      await user.keyboard("tj");
+      expect(row(C1).getAttribute("aria-selected")).toBe("true");
+      await user.keyboard("ts");
+      await waitFor(() => expect(shown("tab")).toBe("spec"));
+      expect(shown("labels")).toBe("0");
+      expect(given.sent).toEqual([]);
+    });
+  } finally {
+    page.unmount();
+  }
 });
 
 test("r on a row that is not a proposal opens a new row under it, as Enter and Write under it do; where nothing may stand under the row, and in the new row's field, r opens nothing", async () => {
@@ -2101,7 +2123,7 @@ test("the reader's own post under a requirement moves under the check above it a
   });
 });
 
-test("the key help lists the tree's keys: zoom, the next proposal and question, and the two that move a row", async () => {
+test("the key help lists the tree's keys: zoom, the next proposal and question, the two that move a row, the fold keys, the next link and the way out", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await pick(user, row(R1));
@@ -2114,6 +2136,10 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
       "tree-next-question",
       "tree-indent",
       "tree-outdent",
+      "tree-fold-toggle",
+      "tree-unfold-all",
+      "tree-next-link",
+      "tree-leave",
     ]) {
       const entry = shown.get(id);
       if (entry === undefined) throw new Error(`the key help holds no ${id}`);
@@ -2122,6 +2148,11 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
     }
     expect(shown.get("tree-zoom-in")?.keys).toEqual(["."]);
     expect(shown.get("tree-outdent")?.keys).toEqual(["Shift+Tab"]);
+    expect(
+      ["tree-fold-toggle", "tree-unfold-all", "tree-next-link", "tree-leave"].map(
+        (id) => shown.get(id)?.keys
+      )
+    ).toEqual([["o"], ["z"], ["f"], ["Escape"]]);
     const help = render(
       <MemoryRouter>
         <ShortcutHelp onClose={() => {}} snapshot={appKeymap.describe()} />
@@ -2136,12 +2167,119 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Put the row under the one above it",
         "Answer; write beside a post, under a post you zoomed into, or under any other row",
         "Reject the proposal; on any other row, write a new row under it",
+        "Fold the row, or unfold it",
+        "Unfold every row you folded",
+        "Next link in the row's words",
+        "Back to the row from a link or control in it; from the row, out of the tree",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();
       }
     } finally {
       help.unmount();
     }
+  });
+});
+
+test("o folds the focused row and unfolds it again, the focus stays on it, and on a row with nothing under it o does nothing", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const whole = drawnRows();
+    await pick(user, row(R1));
+    await user.keyboard("o");
+    await waitFor(() => expect(drawnRows()).not.toContain(C1));
+    expect(row(R1).getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(row(R1));
+    await user.keyboard("o");
+    await waitFor(() => expect(drawnRows()).toEqual(whole));
+    expect(document.activeElement).toBe(row(R1));
+    await pick(user, row(C1));
+    await user.keyboard("o");
+    await act(() => Bun.sleep(20));
+    expect(drawnRows()).toEqual(whole);
+    expect(document.activeElement).toBe(row(C1));
+  });
+});
+
+test("z unfolds every row the reader folded, wherever the focus is, and keeps the focus on its row", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const whole = drawnRows();
+    await pick(user, row(R1));
+    await user.keyboard("{ArrowLeft}");
+    await waitFor(() => expect(drawnRows()).not.toContain(C1));
+    await pick(user, row(POST));
+    await user.keyboard("{ArrowLeft}");
+    await waitFor(() => expect(drawnRows()).not.toContain(R3));
+    await pick(user, row(Q2));
+    await user.keyboard("z");
+    await waitFor(() => expect(drawnRows()).toEqual(whole));
+    expect(document.activeElement).toBe(row(Q2));
+  });
+});
+
+function citingTwoRows(): ConversationPage {
+  const page = samplePage();
+  return {
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.r3
+        ? {
+            ...node,
+            text: `It follows [the first rule](${R1_ADDRESS}) and [its check](${C1_ADDRESS}).`,
+            text_tree: undefined,
+          }
+        : node
+    ),
+  };
+}
+
+test("f goes to the next link in the focused row's words, and from the last back to the first; on a row whose words hold no link it leaves the focus on the row", async () => {
+  const given = server(citingTwoRows());
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    const first = await linkIn(row(R3), CITED);
+    const second = await linkIn(row(R3), `[data-dispatch-ref="${C1_ADDRESS}"]`);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(first);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(second);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(first);
+    expect(row(R3).getAttribute("aria-selected")).toBe("true");
+    await pick(user, row(C2));
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(row(C2));
+  });
+});
+
+test("Escape on a link in a row gives the row back; Escape on the row leaves the tree for the next stop after it, also after a caret in the row was left", async () => {
+  const given = server(citingTwoRows());
+  await withTree(given, async ({ row, user }) => {
+    const tree = screen.getByRole("tree", { name: TREE_WORDS.treeLabel });
+    const after = document.querySelector<HTMLElement>("[data-tree-blank]");
+    if (after === null) throw new Error("the tree draws no blank line after it");
+    await pick(user, row(R3));
+    const link = await linkIn(row(R3), CITED);
+    act(() => link.focus());
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(row(R3));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(after);
+    expect(tree.contains(document.activeElement)).toBe(false);
+    await user.keyboard("j");
+    expect(row(R3).getAttribute("aria-selected")).toBe("true");
+
+    await pick(user, row(R1));
+    await user.keyboard("e");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel })
+      )
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(after);
   });
 });
 

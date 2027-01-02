@@ -2,9 +2,16 @@ import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "@legio
 import { Button, Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
-import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from "../../api/client";
+import {
+  api,
+  askFollowerRequest,
+  isListenerUnreachable,
+  type SubscriberList,
+  subscribersIn,
+  type WriteBounds,
+} from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControl, PeopleIcon } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
@@ -45,8 +52,6 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
 
 const followersOf = (askId: string) => `followers:${askId}`;
 
-const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
-
 const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
 
 function useStayedOn(id: string | undefined): boolean {
@@ -64,7 +69,7 @@ function useStayedOn(id: string | undefined): boolean {
 type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 
 interface OwnerSubscription extends Subscribed {
-  readonly list: () => Promise<Subscriber[]>;
+  readonly list: () => Promise<SubscriberList>;
   readonly noun: "issue" | "document";
 }
 
@@ -235,7 +240,7 @@ export function AskRecipients({
     staleTime: 30_000,
     subscribed,
   });
-  const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
+  const subscriberRows = subscribersIn(subscribersQuery.data);
   const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
@@ -325,6 +330,7 @@ export function AskRecipients({
     );
   };
 
+  const reachCount = unknownRoute ? `${count}+` : String(count);
   const heading = counted ? reachLabel({ count, unknownRoute }) : "Recipients";
   return (
     <section
@@ -343,13 +349,14 @@ export function AskRecipients({
         // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with a chevron; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
         <button
           aria-expanded={opened}
-          className={`${dsGhostControl} -ml-2 ${textMutedOnSurface}`}
+          className={`${dsGhostControl} -ml-2 align-top ${textMutedOnSurface}`}
           data-ask-reaches=""
           onClick={() => setOpened((shown) => !shown)}
           ref={reachesRef}
           type="button"
         >
-          <span className="grid tabular-nums *:col-start-1 *:row-start-1">
+          <PeopleIcon className="hidden max-md:block" />
+          <span className="grid tabular-nums *:col-start-1 *:row-start-1 max-md:sr-only">
             <span className="whitespace-nowrap">{heading}</span>
             <StripMeasure className="whitespace-nowrap" text="Recipients" />
             <StripMeasure
@@ -361,8 +368,21 @@ export function AskRecipients({
               }
             />
           </span>
-          <span className={opened ? "rotate-180" : undefined}>
-            <Icon name="chevron-down" />
+          <span
+            aria-hidden="true"
+            className="hidden tabular-nums *:col-start-1 *:row-start-1 max-md:grid"
+          >
+            <span
+              className="whitespace-nowrap before:content-[attr(data-reach-count)]"
+              data-reach-count={counted ? reachCount : ""}
+            />
+            <StripMeasure
+              className="whitespace-nowrap"
+              text={subscribersQuery.isError || followersUnread ? "" : reachCount}
+            />
+          </span>
+          <span className="max-md:hidden">
+            <Icon name={opened ? "chevron-up" : "chevron-down"} />
           </span>
         </button>
       ) : (

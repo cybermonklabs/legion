@@ -52,13 +52,13 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 
 type LiveSocketReadKey struct{}
 
-func (s *Server) LiveSocketViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+func (s *Server) LiveSocketViewerOf(r *http.Request) (*http.Request, error) {
 	epoch := s.SocketAccess.Epoch()
 	r, viewer, resolved, err := s.RequestViewerOf(r)
 	if err == nil && resolved {
 		r = r.WithContext(context.WithValue(r.Context(), LiveSocketReadKey{}, core.LiveSocketRead{Epoch: epoch, Viewer: &viewer}))
 	}
-	return r, viewer, resolved, err
+	return r, err
 }
 
 func (s *Server) liveSocketReader(ctx context.Context, socket *core.LiveSocket, renew bool) (model.Actor, <-chan struct{}, error) {

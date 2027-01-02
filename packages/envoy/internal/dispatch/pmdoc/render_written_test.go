@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -49,13 +51,64 @@ func oracleWriteNulsAsReplacement(node *Node) {
 func oracleWriteLineBreaksIn(node *Node) {
 	switch node.Type {
 	case "paragraph", "heading":
-		node.Children = writtenLineBreaks(node.Children)
+		node.Children = oracleWrittenLineBreaks(node.Children)
 	case "code_block":
 	default:
 		for _, child := range node.Children {
 			oracleWriteLineBreaksIn(child)
 		}
 	}
+}
+
+func oracleWrittenLineBreaks(nodes []*Node) []*Node {
+	out := make([]*Node, 0, len(nodes))
+	appendText := func(text string, marks []Mark) {
+		if text == "" {
+			return
+		}
+		if last := len(out) - 1; last >= 0 && out[last].Type == "text" && marksEqual(out[last].Marks, marks) {
+			out[last] = &Node{Type: "text", Text: out[last].Text + text, Marks: marks}
+			return
+		}
+		out = append(out, &Node{Type: "text", Text: text, Marks: marks})
+	}
+	onlyWhitespaceAfter := make([]bool, len(nodes))
+	whitespace := true
+	for index := len(nodes) - 1; index >= 0; index-- {
+		onlyWhitespaceAfter[index] = whitespace
+		node := nodes[index]
+		whitespace = whitespace && node.Type == "text" && strings.TrimSpace(node.Text) == ""
+	}
+	for index, node := range nodes {
+		switch {
+		case node.Type == "hardbreak" && attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value():
+			appendText(" ", nil)
+		case node.Type == "text" && !HasMark(node, "inlineCode") && strings.Contains(node.Text, "\n"):
+			value := node.Text
+			lastNonWhitespace := len(strings.TrimRightFunc(value, unicode.IsSpace))
+			lineStart := 0
+			for {
+				lineEnd := strings.IndexByte(value[lineStart:], '\n')
+				if lineEnd < 0 {
+					appendText(value[lineStart:], node.Marks)
+					break
+				}
+				lineEnd += lineStart
+				appendText(value[lineStart:lineEnd], node.Marks)
+				if lastNonWhitespace <= lineEnd+1 && onlyWhitespaceAfter[index] {
+					appendText("\n", node.Marks)
+				} else {
+					out = append(out, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
+				}
+				lineStart = lineEnd + 1
+			}
+		case node.Type == "text":
+			appendText(node.Text, node.Marks)
+		default:
+			out = append(out, node)
+		}
+	}
+	return out
 }
 
 func writtenCommentMark(id string) Mark {
@@ -112,9 +165,12 @@ func writtenCases() map[string]*Node {
 			&Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, text("c"), &Node{Type: "hardbreak"}, text("d"))),
 		"line feed before text":       doc(paragraph(text("one\ntwo"), text(" three", strong))),
 		"line feed before whitespace": doc(paragraph(text("one\n  ")), paragraph(text("one\n"), text("  "))),
-		"line feed in a heading":      doc(&Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{text("a\nb"), text("c", comment)}}),
-		"line feed in inline code":    doc(paragraph(text("a\nb", code), text("c"))),
-		"nul in text":                 doc(paragraph(text("a\x00b"), text("c\x00", strong))),
+		"line feeds at the end":       doc(paragraph(text("one\ntwo\n\n\n", strong), text("\n\n"))),
+		"breaks around an image": doc(paragraph(text("a"), inlineBreak(), inlineBreak(), text("b"), &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u")}}},
+			text("c"), inlineBreak(), text("d", strong), inlineBreak(), inlineBreak())),
+		"line feed in a heading":   doc(&Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{text("a\nb"), text("c", comment)}}),
+		"line feed in inline code": doc(paragraph(text("a\nb", code), text("c"))),
+		"nul in text":              doc(paragraph(text("a\x00b"), text("c\x00", strong))),
 		"nul in a node attribute": doc(paragraph(&Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("https://example.com/a\x00b"), Alt: Some("a\x00b"), Title: Some("t")}}}),
 			&Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("g\x00o")}}, Children: []*Node{text("a\x00b")}}),
 		"nul in an href":          doc(paragraph(text("label", link("https://example.com/a\x00b"), strong))),
@@ -334,6 +390,25 @@ func TestAsWrittenSharesWhatItWritesAsItIs(t *testing.T) {
 	got := asWritten(beside)
 	if got == beside || got.Children[0] != beside.Children[0] || got.Children[1] != beside.Children[1] || got.Children[2] == beside.Children[2] {
 		t.Fatal("asWritten did not share exactly the blocks it writes as they are")
+	}
+}
+
+//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
+func TestAsWrittenJoinsABlocksTextOnce(t *testing.T) {
+	const pieces = 1 << 13
+	lineFeeds := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat("a", pieces) + strings.Repeat("\n", pieces)}}}
+	inlineBreaks := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "a"}}}
+	for range pieces {
+		inlineBreaks.Children = append(inlineBreaks.Children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}})
+	}
+	for name, paragraph := range map[string]*Node{"line feeds at the end": lineFeeds, "inline breaks": inlineBreaks} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		asWritten(&Node{Type: "doc", Children: []*Node{paragraph}})
+		runtime.ReadMemStats(&after)
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > pieces<<8 {
+			t.Errorf("%s: the written form of %d pieces takes %d bytes, want at most %d", name, pieces, allocated, pieces<<8)
+		}
 	}
 }
 

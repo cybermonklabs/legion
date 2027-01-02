@@ -51,15 +51,15 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 		t.Fatalf("work_mem = %q on the pool, want a default other than a scoped count's, or this test reads nothing", pooled)
 	}
 	served := testserver.DirectServer(deps)
-	search := func(project string, projects ...string) searchkit.SearchParametersForTest {
-		return *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: project, Projects: projects, Limit: searchkit.SearchDefaultLimitForTest,
+	search := func(project string, projects ...string) searchkit.SearchParameters {
+		return *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: project, Projects: projects, Limit: searchkit.SearchDefaultLimit,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	}
 	oneProject, severalProjects, everyProject := search("ORRERY"), search("", "ORRERY", "ASTROLABE"), search("")
 
 	for _, row := range []struct {
 		name       string
-		parameters searchkit.SearchParametersForTest
+		parameters searchkit.SearchParameters
 		meaning    bool
 	}{
 		{"keyword search of the present of one project", oneProject, false},
@@ -74,7 +74,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 			if row.meaning {
 				begin = api.ServerBeginMeaningReadFuncForTest(served)
 			}
-			tx, err := begin(ctx, row.parameters, searchkit.SearchStatementBoundForTest)
+			tx, err := begin(ctx, row.parameters, searchkit.SearchStatementBoundForAPI)
 			if err != nil {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
@@ -82,7 +82,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 			if memory := showWorkMem(t, tx, "after the begin"); memory != pooled {
 				t.Errorf("work_mem = %q after the transaction's begin, want the default %s", memory, pooled)
 			}
-			read, err := searchkit.ReadBM25ForTest(ctx, tx, row.parameters, searchkit.SearchStatementBoundForTest)
+			read, err := searchkit.ReadBM25ForTest(ctx, tx, row.parameters, searchkit.SearchStatementBoundForAPI)
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}
@@ -113,7 +113,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 	})
 
 	t.Run("control: 16 MB for the whole transaction", func(t *testing.T) {
-		tx, err := api.ServerBeginSearchScanForTest(served, ctx, append(searchkit.SearchParametersReadScanForTest(oneProject, (*searchkit.SearchKeywordScanForTest)), searchkit.SearchCountWorkMemForTest), searchkit.SearchStatementBoundForTest)
+		tx, err := api.ServerBeginSearchScanForTest(served, ctx, append(searchkit.SearchParametersReadScanForTest(oneProject, (*searchkit.SearchKeywordScanForTest)), searchkit.SearchCountWorkMemForTest), searchkit.SearchStatementBoundForAPI)
 		if err != nil {
 			t.Fatalf("begin the transaction: %v", err)
 		}
@@ -188,7 +188,7 @@ func TestASearchTurnsTheCacheOfNewRowsOffToItsLastStatement(t *testing.T) {
 		config.ConnConfig.Tracer = trace
 	})
 	served := testserver.DirectServer(deps)
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	pooled := func(t *testing.T, where string) (backend int, cache string) {
 		t.Helper()
@@ -210,11 +210,11 @@ func TestASearchTurnsTheCacheOfNewRowsOffToItsLastStatement(t *testing.T) {
 		return bound
 	}
 	meaningAtCut, _ := searchkit.MeaningStatementAtACutForTest(atCut)
-	keywords := func(ctx context.Context, parameters searchkit.SearchParametersForTest) error {
+	keywords := func(ctx context.Context, parameters searchkit.SearchParameters) error {
 		_, err := api.ServerRunKeywordSearchForTest(served, ctx, parameters, searchkit.SearchStatementBound)
 		return err
 	}
-	meaning := func(ctx context.Context, parameters searchkit.SearchParametersForTest) error {
+	meaning := func(ctx context.Context, parameters searchkit.SearchParameters) error {
 		_, err := api.ServerRunMeaningSearchForTest(served, ctx, parameters, searchkit.ReadyEmbeddingForTest(apitest.QueryVector()))
 		return err
 	}
@@ -223,8 +223,8 @@ func TestASearchTurnsTheCacheOfNewRowsOffToItsLastStatement(t *testing.T) {
 	for _, row := range []struct {
 		name, page string
 		ctx        context.Context
-		parameters searchkit.SearchParametersForTest
-		search     func(context.Context, searchkit.SearchParametersForTest) error
+		parameters searchkit.SearchParameters
+		search     func(context.Context, searchkit.SearchParameters) error
 		cache      string
 	}{
 		{"search by keywords", searchkit.SearchParametersKeywordStatementForTest(parameters), viewed, parameters, keywords, "off"},

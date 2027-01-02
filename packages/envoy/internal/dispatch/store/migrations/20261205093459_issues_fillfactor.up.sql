@@ -1,4 +1,0 @@
--- replaces: 20261205093459_issues_fillfactor.up.sql sha256:dd90118b0e48779afcefefd79aa8fbddf575dd9a3cd35199314eaa69ab5d1150
--- replaces: 20261205093459_issues_fillfactor.up.sql sha256:e5d9598d63467081bb8ca3bcd97c2ac715757031f31b933821a3f8bf9168b81c
--- replaces: 20261205093459_issues_fillfactor.up.sql sha256:8084955dc06e9e72a4b94b9f48c505778dae39ce1dd82c94e51f66d881ff6502
-alter table public.issues set (fillfactor = 80);

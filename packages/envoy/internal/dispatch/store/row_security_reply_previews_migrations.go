@@ -4,7 +4,9 @@ package store
 
 import "slices"
 
-const replyPreviewKeysHead = `-- 20270101161000_reply_event_keys.up.sql: the event of a reply takes the keys of the message that it answers, because it holds
+const replyPreviewKeysMigration = "20270101161000_reply_event_keys"
+
+const replyPreviewKeysHead = `-- ` + replyPreviewKeysMigration + `.up.sql: the event of a reply takes the keys of the message that it answers, because it holds
 -- the first words of that message in reply_body. The reply itself holds none of them where it quotes nothing.
 -- Replacing a function locks no table. The events from before keep their keys here, because events is the largest table: the
 -- step messages_reply_previews of the key fill walks the messages in its place and adds what is missing. Its row in key_fills
@@ -14,7 +16,7 @@ insert into key_fills (table_name) values ('` + replyPreviewsStep + `') on confl
 `
 
 func beforeReplyPreviews(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes := beforeEventTypes(cloneRowSecurityClasses(source), milestoneRecordType)
 	events := classes["events"]
 	events.Targets = slices.DeleteFunc(events.Targets, isAnsweredMessage)
 	classes["events"] = events
@@ -22,13 +24,13 @@ func beforeReplyPreviews(source RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeReplyPreviews() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeReplyPreviews(RowSecurityClasses))))
+	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeReplyPreviews(RowSecurityClasses)))))
 }
 
 // RowSecurityReplyPreviewsSQL renders the stamp that gives the event of a reply the keys of the message whose first words it
 // holds.
 func RowSecurityReplyPreviewsSQL() (string, error) {
-	changed, err := changedStatements(contentBeforeReplyPreviews(), contentNewestRegistry())
+	changed, err := changedStatements(contentBeforeReplyPreviews(), contentBeforeAgreements())
 	if err != nil {
 		return "", err
 	}

@@ -16,7 +16,7 @@ import (
 
 func (s *Postgres) SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error) {
 	var claims bool
-	if err := tx.QueryRow(ctx, "select exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and tree = $1)",
+	if err := tx.QueryRow(ctx, "select exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and (tree = $1 or issue = $1))",
 		tree, session).Scan(&claims); err != nil {
 		return false, fmt.Errorf("read the claims of session %s in %s: %w", session, tree, err)
 	}
@@ -43,10 +43,10 @@ func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session s
 	}
 	var ofTree bool
 	if err := tx.QueryRow(ctx, `select case
-		when exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and tree = $1) then true
+		when exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and (tree = $1 or issue = $1)) then true
 		when exists (select 1 from claims
 			join claim_sessions held on held.project = claims.project and held.kind = 'session' and held.name = $2
-			where claims.tree = $1 and held.claim = claims.token and claims.session <> $2) then true
+			where (claims.tree = $1 or claims.issue = $1) and held.claim = claims.token and claims.session <> $2) then true
 		else false end`,
 		tree, session).Scan(&ofTree); err != nil {
 		return false, fmt.Errorf("read whether session %s is one of %s's: %w", session, tree, err)
