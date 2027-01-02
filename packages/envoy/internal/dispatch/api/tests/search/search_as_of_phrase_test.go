@@ -258,6 +258,13 @@ func TestASearchAtACutAnswersTheSameByTheWordPairs(t *testing.T) {
 	testserver.EditSpec(t, w.handler, w.issue, []map[string]any{{"op": "replace", "find": "wooden sextant", "with": "gilded compass"}})
 	cut()
 	w.Fill(t, cuts[len(cuts)-1])
+	for {
+		if made, err := w.database.FillVersionWords(t.Context()); err != nil {
+			t.Fatalf("make the words of a spec's version, without which no replaced version loses the places: %v", err)
+		} else if made.ID == "" {
+			break
+		}
+	}
 	if _, err := textversions.SweepToEnd(t.Context(), w.database); err != nil {
 		t.Fatalf("take the places of the specs' words out of the replaced versions: %v", err)
 	}
