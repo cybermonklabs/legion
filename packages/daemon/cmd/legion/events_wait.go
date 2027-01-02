@@ -37,6 +37,7 @@ func newEventsWaitCommand(stdout, stderr io.Writer) *cobra.Command {
 			"--since is an RFC 3339 time at most 24h back, compared with the time Envoy stored each event, inclusive: an event stored between your write and this wait is returned. Envoy's NATS server clock sets that time, so take --since a few seconds before your write.\n" +
 			"--match FIELD=VALUE takes a dotted path of payload keys whose string, number or boolean reads VALUE. --contains FIELD=TEXT takes one whose string holds TEXT.\n" +
 			"The wait sends no request to GitHub. The deadline defaults to 10m and accepts up to 24h. Envoy credential expiry can end the wait sooner.\n" +
+			"When Envoy already holds the most open waits it serves, for you or for all callers (HTTP 429 or 503 with Retry-After), the command waits the Retry-After and asks Envoy again, until the deadline.\n" +
 			"Exit 0: matched, with the envelope on standard output. Exit 1: Envoy or delivery error, where a retry can help (HTTP 5xx or 401, or a failed connection). " +
 			"Exit 2: invalid arguments, or the listener refused this wait (HTTP 400, 403 or 404; 404 means the listener has no such route). " +
 			"Exit 3: deadline, with deadline on standard output (HTTP 408 or the local deadline). " +
@@ -113,6 +114,8 @@ func runEventsWait(ctx context.Context, wait listenerwire.EventWait, stdout, std
 			wait.Timeout, wait.Deadline = left, deadline
 			return wait.Query()
 		},
+		full:             envoyWaitFull,
+		about:            wait.Subject,
 		end:              end,
 		connectionFailed: "Envoy event wait connection failed",
 		closedEarly:      "Envoy event wait closed before sending the event",

@@ -21,10 +21,20 @@ const (
 	checkWaitMaxPerListener  = checkWaitHubShare / checkWaitListenersPerHub
 	checkWaitMaxPerCaller    = checkWaitMaxPerListener / 4
 	checkWaitRetryAfter      = 10 * time.Second
+	// ENVOY_CI_COPIES declares no max_consumers (topology.CICopiesStream), so the server takes any number of consumers on
+	// it and no share of a cap bounds the event waits that read it; its one other consumer is Dispatch's durable
+	// (cievidence.CopiesDurable). The listener holds these waits, each a memory consumer for up to 24 hours, to the bound
+	// of the waits on the notification stream instead, in a pool of their own.
+	ciCopyWaitMaxPerListener = checkWaitMaxPerListener
+	ciCopyWaitMaxPerCaller   = checkWaitMaxPerCaller
 )
 
+// checkWaitLimits is one pool of the listener's open long-poll waits. The check waits share theirs with the event waits
+// on the notification stream, whose consumers count against that stream's cap (bus.StreamMaxConsumers); the event waits
+// on the CI copy stream have their own. waits names the pool's waits in its refusals.
 type checkWaitLimits struct {
 	perCaller, perListener int
+	waits                  string
 
 	mu      sync.Mutex
 	callers map[string]int
@@ -32,7 +42,26 @@ type checkWaitLimits struct {
 }
 
 func newCheckWaitLimits(perCaller, perListener int) *checkWaitLimits {
-	return &checkWaitLimits{perCaller: perCaller, perListener: perListener, callers: map[string]int{}}
+	return &checkWaitLimits{perCaller: perCaller, perListener: perListener, waits: "check waits", callers: map[string]int{}}
+}
+
+func newCICopyWaitLimits(perCaller, perListener int) *checkWaitLimits {
+	limits := newCheckWaitLimits(perCaller, perListener)
+	limits.waits = "event waits on the CI copy stream"
+	return limits
+}
+
+// waitLimits returns the listener's two pools of open waits: the one the check waits share with the event waits on the
+// notification stream, and the one of the event waits on the CI copy stream. Each pool the deps leave unset is new.
+func (d *listenerDeps) waitLimits() (notifications, ciCopies *checkWaitLimits) {
+	notifications, ciCopies = d.checkWaitLimits, d.ciCopyWaitLimits
+	if notifications == nil {
+		notifications = newCheckWaitLimits(checkWaitMaxPerCaller, checkWaitMaxPerListener)
+	}
+	if ciCopies == nil {
+		ciCopies = newCICopyWaitLimits(ciCopyWaitMaxPerCaller, ciCopyWaitMaxPerListener)
+	}
+	return notifications, ciCopies
 }
 
 func (l *checkWaitLimits) admit(caller string) (release func(), status int, refusal listenerwire.APIError) {
@@ -40,11 +69,11 @@ func (l *checkWaitLimits) admit(caller string) (release func(), status int, refu
 	defer l.mu.Unlock()
 	if l.callers[caller] >= l.perCaller {
 		return nil, http.StatusTooManyRequests, listenerwire.APIError{Code: listenerwire.CodeCheckWaitsCallerFull,
-			Error: "this token's person or service already holds the most check waits this listener serves one; ask again after Retry-After"}
+			Error: "this token's person or service already holds the most " + l.waits + " this listener serves one; ask again after Retry-After"}
 	}
 	if l.open >= l.perListener {
 		return nil, http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeCheckWaitsFull,
-			Error: "this listener holds the most check waits it serves; ask again after Retry-After"}
+			Error: "this listener holds the most " + l.waits + " it serves; ask again after Retry-After"}
 	}
 	l.callers[caller]++
 	l.open++
@@ -136,15 +165,23 @@ func checkWaitCreateUnanswered(err error) bool {
 }
 
 func checkWaitConsumerGone(client *bus.Client, name string) bool {
+	return waitConsumerGone(client.DeleteNotificationConsumer, client.NotificationConsumerMissing, name)
+}
+
+func ciCopyWaitConsumerGone(client *bus.Client, name string) bool {
+	return waitConsumerGone(client.DeleteCICopyConsumer, client.CICopyConsumerMissing, name)
+}
+
+func waitConsumerGone(remove func(context.Context, string) error, missing func(context.Context, string) (bool, error), name string) bool {
 	deleting, cancelDelete := context.WithTimeout(context.Background(), checkWaitCleanupTimeout)
 	defer cancelDelete()
-	if client.DeleteNotificationConsumer(deleting, name) == nil {
+	if remove(deleting, name) == nil {
 		return true
 	}
 	reading, cancelRead := context.WithTimeout(context.Background(), checkWaitCleanupTimeout)
 	defer cancelRead()
-	missing, err := client.NotificationConsumerMissing(reading, name)
-	return err == nil && missing
+	gone, err := missing(reading, name)
+	return err == nil && gone
 }
 
 func checkWaitCaller(r *http.Request) string {

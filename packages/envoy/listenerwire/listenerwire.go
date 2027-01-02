@@ -282,11 +282,13 @@ const (
 	CodeCheckWaitUnavailable = "check_wait_unavailable"
 	// CodeCheckWaitsCallerFull: the caller, one person or service, holds the most open
 	// GET /v1/github/checks/wait waits that the listener serves one caller, so the listener opened
-	// no wait for this request; the caller asks again after the answer's Retry-After.
+	// no wait for this request; the caller asks again after the answer's Retry-After. A
+	// GET /v1/github/events/wait gets it too: its waits count in the check waits' pool on the
+	// notification stream, or in a pool of their own on the CI copy stream.
 	CodeCheckWaitsCallerFull = "check_waits_caller_full"
 	// CodeCheckWaitsFull: the listener holds the most open GET /v1/github/checks/wait waits that it
 	// serves, so it opened no wait for this request; the caller asks again after the answer's
-	// Retry-After.
+	// Retry-After. A GET /v1/github/events/wait gets it too, for the pool its wait counts in.
 	CodeCheckWaitsFull = "check_waits_full"
 	// CodeEventWaitUnavailable: GET /v1/github/events/wait could not set its write deadline, check
 	// the caller's authorization, or make, read or keep its subscription, so it returned no

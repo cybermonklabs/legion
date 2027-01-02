@@ -1,6 +1,7 @@
 kind: Added
 body: |-
     `legion events wait --subject PATTERN --since TIME [--match FIELD=VALUE]... [--contains FIELD=TEXT]... [--deadline DURATION]` prints the first Envoy event of GitHub's lane on the subject that the stream stored since TIME and that matches every named field, with zero GitHub requests.
+    When Envoy answers that the caller or the listener already holds the most open waits it serves, it waits the answer's `Retry-After`, at least 1 s, mints a new Envoy credential and asks again until its deadline, with no GitHub request meanwhile.
     It exits 3 and prints `deadline` when no event matched in time, 2 when Envoy refuses the wait (HTTP 400, 403 or 404), and 4 when Envoy's CI copy stream does not exist or no longer holds every copy since TIME.
 time: 2027-01-01T00:37:37Z
 custom:

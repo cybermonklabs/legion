@@ -312,9 +312,19 @@ func (c *Client) deletePullConsumer(ctx context.Context, subject string) error {
 // NotificationConsumerMissing reads the named consumer on the client's current connection and
 // reports whether the server answers that the stream holds no consumer of that name.
 func (c *Client) NotificationConsumerMissing(ctx context.Context, name string) (bool, error) {
+	return c.consumerMissing(ctx, consumerAPI("INFO", name))
+}
+
+// CICopyConsumerMissing reads the named consumer of the CI copy stream on the client's current connection and reports
+// whether the server answers that the stream holds no consumer of that name.
+func (c *Client) CICopyConsumerMissing(ctx context.Context, name string) (bool, error) {
+	return c.consumerMissing(ctx, ciCopyConsumerAPI("INFO", name))
+}
+
+func (c *Client) consumerMissing(ctx context.Context, info string) (bool, error) {
 	response, _, err := Bounded(ctx, nil, func() (consumerResponse, error) {
 		var response consumerResponse
-		err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &response)
+		err := c.consumerRequest(ctx, info, nil, &response)
 		return response, err
 	})
 	switch {

@@ -2,6 +2,7 @@ kind: Added
 body: |-
     `GET /v1/github/events/wait` returns the first envelope of GitHub's lane on a subject, stored at or after a start time, whose payload matches every named field.
     It has the authorization of `GET /v1/github/checks/wait` and sends no GitHub request.
+    Its waits count in the open-wait limits of `GET /v1/github/checks/wait`, with the same answers (`429` `check_waits_caller_full`, `503` `check_waits_full`, `Retry-After: 10`): a wait on the notification stream in the one pool it shares with the check waits, and a wait on `ENVOY_CI_COPIES`, which declares no consumer cap, in a pool of its own of 125 open waits per caller and 500 per listener. A wait that sends a request body is refused `400`.
     A `ci` subject that names an event and its action, or `ci.>`, is read from `ENVOY_CI_COPIES`, whose copies are the listener's projection of GitHub's body; any other `ci` subject, as `ci.repair` or `ci.receipt`, gets `400`. The route answers `410` where that stream does not exist, was created after the start, or no longer holds every copy since the start.
     The listener NATS grants, but not the edge's, gain the create of a consumer of `ENVOY_CI_COPIES` filtered under `envoy.ci.copies.>`, with its info, pull and delete; the create, pull and delete of `dispatch-ci` stay denied. Until a listener's grant carries them, at an edge listener, and at every listener of a hub at the layout step `containment`, a `ci` wait answers `503` `event_wait_unavailable`.
 time: 2027-01-01T00:37:37Z

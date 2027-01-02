@@ -42,9 +42,9 @@ var (
 )
 
 // serve runs wait for the request and writes its answer. The wait ends at timeout, at the caller's deadline where that is
-// sooner, when the listener stops, and when the caller's credential expires. Where slot is set, the wait first takes its
-// place among the listener's open waits, or the route answers its refusal. refusal gives the HTTP status of an error with
-// which the route refuses the wait, and 0 for any other error; attrs go with the log line of a failed read.
+// sooner, when the listener stops, and when the caller's credential expires. The wait first takes its place among the
+// listener's open waits (slot), or the route answers its refusal. refusal gives the HTTP status of an error with which the
+// route refuses the wait, and 0 for any other error; attrs go with the log line of a failed read.
 func (route longWaitRoute) serve(w http.ResponseWriter, r *http.Request, d *listenerDeps, logger *logging.Logger, timeout time.Duration, callerDeadline time.Time,
 	slot *openWait, wait func(context.Context) ([]byte, func(), error), refusal func(error) int, attrs ...slog.Attr) {
 	now := time.Now()
@@ -56,13 +56,11 @@ func (route longWaitRoute) serve(w http.ResponseWriter, r *http.Request, d *list
 		writeJSONError(w, http.StatusRequestTimeout, route.deadline)
 		return
 	}
-	if slot != nil {
-		release := slot.admit(w, r)
-		if release == nil {
-			return
-		}
-		defer release()
+	release := slot.admit(w, r)
+	if release == nil {
+		return
 	}
+	defer release()
 	ctx, cancel := context.WithDeadline(r.Context(), waitUntil)
 	defer cancel()
 	if d.checkWaitShutdown != nil {

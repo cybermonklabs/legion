@@ -32,7 +32,9 @@ var (
 	errEventWaitUnstored = errors.New("the stream no longer holds every event since the wait's start")
 )
 
-func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
+// eventWaitHandler serves the event wait. Each wait takes its place where its consumer counts: on the notification stream
+// among waits, the pool it shares with the check waits, and on the CI copy stream among ciCopyWaits.
+func eventWaitHandler(d *listenerDeps, waits, ciCopyWaits *checkWaitLimits, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
@@ -54,11 +56,15 @@ func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 		}
 		projects, edge := heldProjects(r)
 		access := waitAccess{projects: projects, edge: edge, repositories: d.repositories}
-		eventWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, nil, func(ctx context.Context) ([]byte, func(), error) {
+		slot := &openWait{client: d.client, limits: waits, body: "an event wait takes no request body", gone: checkWaitConsumerGone}
+		if _, ok := ciCopyFilter(wait.Subject); ok {
+			slot.limits, slot.gone = ciCopyWaits, ciCopyWaitConsumerGone
+		}
+		eventWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, slot, func(ctx context.Context) ([]byte, func(), error) {
 			if err := access.checkSubject(ctx, wait.Subject); err != nil {
 				return nil, nil, err
 			}
-			return waitForEvent(ctx, d.client, wait, func(subject string, data []byte) (bool, error) {
+			return waitForEvent(ctx, d.client, wait, slot.keep, func(subject string, data []byte) (bool, error) {
 				if shown, err := access.shows(ctx, subject, data); err != nil || !shown {
 					return shown, err
 				}
@@ -79,7 +85,8 @@ func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 // waitForEvent returns the first envelope stored since the wait's start on its subject that matches it and that release
 // shows the caller. A subject whose kind is ci is read from the CI copy stream, where the listener stores each CI delivery's
 // copy, and the copy is returned under its subject of GitHub's lane; any other subject is read from the notification stream.
-func waitForEvent(ctx context.Context, client *bus.Client, wait listenerwire.EventWait, release func(subject string, data []byte) (bool, error)) ([]byte, func(), error) {
+// kept hears of a consumer that the wait could not show removed (waitPull).
+func waitForEvent(ctx context.Context, client *bus.Client, wait listenerwire.EventWait, kept func(string, time.Time), release func(subject string, data []byte) (bool, error)) ([]byte, func(), error) {
 	config := jetstream.ConsumerConfig{
 		FilterSubject:     wait.Subject,
 		DeliverPolicy:     jetstream.DeliverByStartTimePolicy,
@@ -88,7 +95,7 @@ func waitForEvent(ctx context.Context, client *bus.Client, wait listenerwire.Eve
 		MemoryStorage:     true,
 		InactiveThreshold: checkWaitInactive,
 	}
-	pull, frame := notificationWaitPull(client, "event-wait-", nil, config), notificationFrame(wait.Subject)
+	pull, frame := notificationWaitPull(client, "event-wait-", kept, config), notificationFrame(wait.Subject)
 	if filter, ok := ciCopyFilter(wait.Subject); ok {
 		if ctx.Err() != nil {
 			return nil, nil, context.Cause(ctx)
@@ -100,7 +107,7 @@ func waitForEvent(ctx context.Context, client *bus.Client, wait listenerwire.Eve
 			return nil, nil, err
 		}
 		config.FilterSubject = filter
-		pull = waitPull{prefix: "event-wait-", config: config, create: client.CreateCICopyPull, remove: client.DeleteCICopyConsumer}
+		pull = waitPull{prefix: "event-wait-", config: config, create: client.CreateCICopyPull, remove: client.DeleteCICopyConsumer, kept: kept}
 		frame = ciCopyFrame
 	}
 	return pull.read(ctx, client, func(msg *nats.Msg) ([]byte, error) {

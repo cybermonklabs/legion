@@ -66,6 +66,7 @@ type listenerDeps struct {
 	ciStore                      *cistore.Store
 	checkWaitShutdown            context.Context
 	checkWaitLimits              *checkWaitLimits
+	ciCopyWaitLimits             *checkWaitLimits
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
 	caches                       []listenerCache

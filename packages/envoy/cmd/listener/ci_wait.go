@@ -36,11 +36,9 @@ var (
 
 type checkWaitCurrent func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error)
 
-func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWaitCurrent) http.HandlerFunc {
-	limits := d.checkWaitLimits
-	if limits == nil {
-		limits = newCheckWaitLimits(checkWaitMaxPerCaller, checkWaitMaxPerListener)
-	}
+// checkWaitHandler serves the checks wait; each wait takes its place among limits, the open waits on the notification
+// stream.
+func checkWaitHandler(d *listenerDeps, limits *checkWaitLimits, logger *logging.Logger, current checkWaitCurrent) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		wait := listenerwire.CheckWaitQuery(r.URL.Query())
 		if !wait.Valid() {

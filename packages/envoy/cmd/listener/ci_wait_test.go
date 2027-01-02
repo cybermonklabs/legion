@@ -1472,7 +1472,7 @@ func ciWaitGrantPath(repo string, pr int) string {
 }
 
 func ciWaitReplayHandler(client *bus.Client) http.Handler {
-	return checkWaitHandler(&listenerDeps{client: client}, logging.New("ci-wait-replay"),
+	return checkWaitHandler(&listenerDeps{client: client}, newCheckWaitLimits(checkWaitMaxPerCaller, checkWaitMaxPerListener), logging.New("ci-wait-replay"),
 		func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error) {
 			return true, nil
 		})
