@@ -123,6 +123,44 @@ func TestThePassReadsTheGoField(t *testing.T) {
 	}
 }
 
+type NullTail struct {
+	Count int    `json:"count"`
+	Note  string `json:"note,omitempty"`
+}
+
+type NullMiddle struct {
+	NullTail
+	Depth int `json:"depth"`
+}
+
+type heldWhole struct {
+	ID string `json:"id"`
+	NullMiddle
+}
+
+type heldByPointer struct {
+	ID string `json:"id"`
+	*NullMiddle
+}
+
+// TestAnAnswerRequiresNoMemberOfAStructThatCanBeNil holds a struct embedded by its value and by a
+// pointer, each with one more embedded in it.
+func TestAnAnswerRequiresNoMemberOfAStructThatCanBeNil(t *testing.T) {
+	t.Parallel()
+	for of, want := range map[reflect.Type][]string{
+		reflect.TypeFor[heldWhole]():     {"count", "depth", "id"},
+		reflect.TypeFor[heldByPointer](): {"id"},
+	} {
+		registry := NewRegistry(nil)
+		registry.Schema(of, true, "")
+		FinishSchemas(registry, 2, SchemaSets{})
+		stated := registry.Map()[SchemaName(of)]
+		if required := slices.Sorted(slices.Values(stated.Required)); !slices.Equal(required, want) || len(stated.Properties) != 4 {
+			t.Errorf("%s states %d members and requires %q, want its 4 and %q", of.Name(), len(stated.Properties), required, want)
+		}
+	}
+}
+
 type enumForms struct {
 	State  *string  `json:"state" enum:"open,closed"`
 	Always string   `json:"always" enum:"a,b"`

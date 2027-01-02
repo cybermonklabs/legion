@@ -97,6 +97,9 @@ func serveRead(t *testing.T, decoded bool, bindings ...Binding) http.Handler {
 			t.Error(err)
 		}
 		request := &Request{PathValue: r.PathValue, Headers: r.Header, Version: 2, Raw: raw, Problem: problemOf}
+		if name := r.Header.Get("X-File"); name != "" {
+			request.File, request.MediaType = &UploadFile{Name: name}, "multipart/form-data"
+		}
 		request.DropAnswer = func() { request.writer.Header().Set(keyFreed, "true") }
 		if decoded {
 			request.Query = decodedQuery(t, bindings[0].Facts(), r)
@@ -282,6 +285,45 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 	}
 	if answer := sendRead(handler, at+"?unstated=1", `{`, http.Header{"X-Stranger": {"1"}}); answer.Code != http.StatusUnauthorized {
 		t.Errorf("a stranger's faulty request answered %d, want the chain's 401 before Huma reads", answer.Code)
+	}
+}
+
+// TestHumaReadsAFormsFieldsAndTheChainGivesItsFile sends what the chain makes of a form, its fields as JSON:
+// Huma holds them to the body's type as it holds a JSON body, and the handler gets the file beside them.
+func TestHumaReadsAFormsFieldsAndTheChainGivesItsFile(t *testing.T) {
+	type input struct {
+		Chain
+		Body readBody
+		File UploadFile
+	}
+	var got *input
+	handler := serveRead(t, false, Bind(Operation[input, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/uploaded"}, Policy: Policy{Versions: OnlyV2}},
+		func(_ context.Context, in *input) (*struct{}, error) { got = in; return &struct{}{}, nil }, Hooks{}))
+	for _, test := range []struct {
+		name, body, refusal string
+		header              http.Header
+		file, media         string
+	}{
+		{"a form", `{"title":"t","depth":2}`, "", http.Header{"Content-Type": {"multipart/form-data; boundary=b"}, "X-File": {"notes.txt"}}, "notes.txt", "multipart/form-data"},
+		{"JSON", `{"title":"t","depth":2}`, "", http.Header{"Content-Type": {"application/json"}}, "", ""},
+		{"a form without a field that its type needs", `{"depth":2}`, `"INVALID_INPUT"`, http.Header{"Content-Type": {"multipart/form-data; boundary=b"}, "X-File": {"notes.txt"}}, "", ""},
+		{"a form with a field over its length", `{"title":"titles"}`, `"CAP_EXCEEDED"`, http.Header{"Content-Type": {"multipart/form-data; boundary=b"}, "X-File": {"notes.txt"}}, "", ""},
+	} {
+		got = nil
+		answer := sendRead(handler, "/api/v2/uploaded", test.body, test.header)
+		if test.refusal != "" {
+			if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), test.refusal) || got != nil {
+				t.Errorf("%s answered %d %s, want 400 %s before the handler", test.name, answer.Code, answer.Body, test.refusal)
+			}
+			continue
+		}
+		if answer.Code != http.StatusNoContent || got == nil {
+			t.Errorf("%s answered %d %s, want 204 from the handler", test.name, answer.Code, answer.Body)
+			continue
+		}
+		if want := (readBody{Title: "t", Depth: new(2)}); !reflect.DeepEqual(got.Body, want) || got.File.Name != test.file || got.MediaType() != test.media {
+			t.Errorf("of %s the handler read %+v, the file %q and the type %q, want %+v, %q and %q", test.name, got.Body, got.File.Name, got.MediaType(), want, test.file, test.media)
+		}
 	}
 }
 
