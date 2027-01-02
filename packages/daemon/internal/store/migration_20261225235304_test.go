@@ -127,6 +127,9 @@ func TestAQueuedCheckerOfADoneIssueIsNotOverWhileItsCheckIsOpen(t *testing.T) {
 	if got := rowsAsText(t, st, marks); !reflect.DeepEqual(got, live) {
 		t.Fatalf("the upgrade's backfill marks %q, want %q: only the checker of the open check stays live", got, live)
 	}
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("run the later migrations, which the store's reads need: %v", err)
+	}
 	current, err := st.LiveClaims(t.Context(), "legion")
 	if err != nil {
 		t.Fatal(err)

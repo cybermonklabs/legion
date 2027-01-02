@@ -34,7 +34,7 @@ type SessionRun struct {
 	Backend       runtime.Backend `json:"backend,omitempty"`
 	Role          claim.Role      `json:"role,omitempty"`
 	RoleType      string          `json:"roleType,omitempty"`
-	// ServesAs is runtime.SpawnSpec.ServesAs of the last start.
+	// ServesAs is runtime.SpawnSpec.ServesAs of the last start of this role.
 	ServesAs       claim.Role `json:"servesAs,omitempty"`
 	Ends           int        `json:"ends,omitempty"`
 	Endings        []string   `json:"endings,omitempty"`

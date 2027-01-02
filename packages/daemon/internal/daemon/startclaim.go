@@ -21,7 +21,7 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	if !((payload.Phase != "" || payload.RetroRun > 0) && held.SessionOfAnotherAgent(work.Agent)) {
 		return false, nil
 	}
-	if held.RunsNothing() && row.ID >= held.LastStartRow {
+	if held.RunsNothing() && row.ID >= held.LastStart() {
 		return false, nil
 	}
 	custody, err := r.claimHoldsTask(ctx, held)
@@ -53,7 +53,7 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 }
 
 func supersededStart(fence int64, c supervise.Claim) bool {
-	return fence > 0 && fence < c.LastStartRow
+	return fence > 0 && fence < c.LastStart()
 }
 
 func (r *outbox) claimHoldsTask(ctx context.Context, c supervise.Claim) (bool, error) {
@@ -69,7 +69,7 @@ func (r *outbox) claimHoldsTask(ctx context.Context, c supervise.Claim) (bool, e
 func (r *outbox) startSuperseded(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	work supervise.StartWork, c supervise.Claim) error {
 	r.log.Info("outbox start of another agent's work, queued before the start its claim stands at, reaches a claim that holds its task; finished without acting",
-		"row", row.ID, "start-row", c.LastStartRow, "issue", issue.Key, "claim", c.Token, "state", c.State,
+		"row", row.ID, "start-row", c.LastStart(), "issue", issue.Key, "claim", c.Token, "state", c.State,
 		"agent", work.Agent, "sessionAgent", c.SessionAgent)
 	return r.owedRowDropped(ctx, issue.Key, payload)
 }
