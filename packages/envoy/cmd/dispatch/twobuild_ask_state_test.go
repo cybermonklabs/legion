@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,6 +41,7 @@ Which region goes second?
 type questionsDocument struct {
 	approver, issue, artifact string
 	asks, states              map[string]string
+	version                   int
 }
 
 type questionsScene struct {
@@ -69,64 +71,57 @@ func readOneStateOfEachQuestion(t *testing.T, build previousBuild) {
 	}
 	s.awaitSettled(t)
 	s.answer(t, previous, "region", "East")
-	s.approve(t, previous, 2)
-	s.requireHeld(t, "after the answer", 2, previous)
+	s.takeTheVersionOfAState(t, previous)
+	s.approve(t, previous)
+	s.requireHeld(t, "after the answer", previous)
 
 	s.migrateLane(t, s.executable)
 	current := s.startCurrent(t, env)
 	both := []*dispatchProcess{previous, current}
-	s.requireHeld(t, "beside this build", 2, both...)
+	s.requireHeld(t, "beside this build", both...)
 	for _, saver := range both {
 		s.saveTheSameWords(t, saver)
-		s.requireHeld(t, "after a save of the "+s.buildName(saver), 2, both...)
+		s.requireHeld(t, "after a save of the "+s.buildName(saver), both...)
 	}
+	s.requireRetired(t, current, previous)
 
+	stop(t, previous)
 	s.answer(t, current, "later", "North")
-	s.requireHeld(t, "after an answer on this build", 3, both...)
+	s.requireHeld(t, "after an answer on this build alone", current)
+	s.saveTheSameWords(t, current)
+	s.requireHeld(t, "after an answer and a save on this build alone", current)
+
+	previous = s.startPrevious(t, env)
+	both = []*dispatchProcess{previous, current}
+	s.requireHeld(t, "after an answer on this build", both...)
 	s.saveTheSameWords(t, previous)
-	s.requireHeld(t, "after an answer on this build and a save of the "+s.previousName(), 3, both...)
+	s.takeTheVersionOfAState(t, previous)
+	s.requireHeld(t, "after an answer on this build and a save of the "+s.previousName(), both...)
+	s.saveTheSameWords(t, current)
+	s.requireHeld(t, "after a save of each build", both...)
 
-	s.retireTheDecisions(t, current, previous)
-
-	document, version := s.documents[0], 3
+	document := s.documents[0]
 	for _, side := range s.documentSides(t) {
-		version = s.edit(t, side, document, version)
+		s.edit(t, side, document)
 	}
-	s.requireAnswered(t, "after an edit by each build", document, version, both...)
+	s.requireAnswered(t, "after an edit by each build", document, both...)
 	stop(t, current, previous)
 	previous = s.startPrevious(t, env)
-	s.requireAnswered(t, "once the "+s.previousName()+" runs alone", document, version, previous)
-	s.requireApproved(t, "once the "+s.previousName()+" runs alone", s.documents[1], 3, previous)
+	s.requireAnswered(t, "once the "+s.previousName()+" runs alone", document, previous)
+	s.requireApproved(t, "once the "+s.previousName()+" runs alone", s.documents[1], previous)
 }
 
-func (s *questionsScene) retireTheDecisions(t *testing.T, current, previous *dispatchProcess) {
+func (s *questionsScene) requireRetired(t *testing.T, current, previous *dispatchProcess) {
 	t.Helper()
 	issue := s.documents[0].issue
-	decisions, _ := uploadText(t, current, "/api/v1/issues/"+issue+"/artifacts", "choices.md", "# Decisions\n", nil)
-	if _, err := s.database.Pool.Exec(testwait.Context(t), `update artifacts set slug = 'decisions-md', name = 'decisions.md' where id = $1`, decisions); err != nil {
-		t.Fatalf("name the document as the decisions of %s: %v", issue, err)
-	}
-	named := func() *string {
-		var read struct {
-			Decisions *string `json:"decisions_artifact_id"`
-		}
-		getJSON(t, previous, "/api/v1/issues/"+issue, &read)
-		return read.Decisions
-	}
-	before := named()
-	if before != nil && *before != decisions {
-		t.Fatalf("the %s names %q as the decisions of %s, want %s", s.previousName(), *before, issue, decisions)
-	}
-	apitest.RetireTestDocument(t, s.database, decisions)
-	if after := named(); before != nil && *after != "" {
-		t.Errorf("the %s names %q as the decisions of %s, want none: this build retired the document", s.previousName(), *after, issue)
-	}
+	retired, _ := uploadText(t, current, "/api/v1/issues/"+issue+"/artifacts", "choices.md", "# Choices\n", nil)
+	apitest.RetireTestDocument(t, s.database, retired)
 	var listed []struct {
 		ID string `json:"id"`
 	}
 	getJSON(t, previous, "/api/v1/issues/"+issue+"/artifacts", &listed)
 	for _, artifact := range listed {
-		if artifact.ID == decisions {
+		if artifact.ID == retired {
 			t.Errorf("the %s lists a document that this build retired", s.previousName())
 		}
 	}
@@ -134,7 +129,7 @@ func (s *questionsScene) retireTheDecisions(t *testing.T, current, previous *dis
 
 func askedOn(t *testing.T, p *dispatchProcess, project, approver string) *questionsDocument {
 	t.Helper()
-	document := &questionsDocument{approver: approver, asks: map[string]string{}, states: map[string]string{}}
+	document := &questionsDocument{approver: approver, asks: map[string]string{}, states: map[string]string{}, version: 1}
 	document.issue, document.artifact = createDocument(t, p, project, "Approved by "+approver, twoQuestionsText)
 	for _, block := range []string{"region", "later"} {
 		document.asks[block] = blockAskOf(t, p, document.issue, block)
@@ -152,30 +147,33 @@ func (s *questionsScene) awaitSettled(t *testing.T) {
 
 func (s *questionsScene) answer(t *testing.T, p *dispatchProcess, block, option string) {
 	t.Helper()
-	before := map[string]int{}
 	for _, document := range s.documents {
-		before[document.artifact], _ = latestVersionOf(t, p, document.artifact)
 		answerThrough(t, p, document.asks[block], option, option+" it is.")
 		document.states[block] = asks.StateAnswered
-	}
-	for _, document := range s.documents {
-		testwait.Until(t, fmt.Sprintf("the answer to %s on the %s to be in a version of %s", block, s.buildName(p), document.issue), func() (int, bool) {
-			version, _ := latestVersionOf(t, p, document.artifact)
-			return version, version > before[document.artifact]
-		})
 	}
 	s.awaitSettled(t)
 }
 
-func (s *questionsScene) approve(t *testing.T, p *dispatchProcess, version int) {
+func (s *questionsScene) takeTheVersionOfAState(t *testing.T, older *dispatchProcess) {
 	t.Helper()
-	approveVersion(t, p, dispatchTestLogin, s.documents[0].artifact, version)
+	for _, document := range s.documents {
+		version, text := latestVersionOf(t, older, document.artifact)
+		if version > document.version+1 || pmdoc.WithoutAskState(text) != twoQuestionsText {
+			t.Fatalf("the %s saved version %d of %s after version %d, want one version at most, with the same words:\n%s", s.buildName(older), version, document.issue, document.version, text)
+		}
+		document.version = version
+	}
+}
+
+func (s *questionsScene) approve(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	approveVersion(t, p, dispatchTestLogin, s.documents[0].artifact, s.documents[0].version)
 	p.call(t, http.MethodPatch, "/api/v1/issues/"+s.documents[1].issue, jsonBody(t, map[string]string{"parent": s.documents[0].issue}), http.StatusOK)
 	if _, err := s.database.Pool.Exec(testwait.Context(t), `
 		insert into artifact_reviews (artifact_id, version, state, kind, carries_version, actor, reason, parent_issue_key)
 		values ($1, $2, 'approved', 'parent_owner', null, '{"kind":"session","id":"session-of-the-architect","proven":true}', 'It serves the parent.', $3)`,
-		s.documents[1].artifact, version, s.documents[0].issue); err != nil {
-		t.Fatalf("approve version %d for the parent: %v", version, err)
+		s.documents[1].artifact, s.documents[1].version, s.documents[0].issue); err != nil {
+		t.Fatalf("approve version %d for the parent: %v", s.documents[1].version, err)
 	}
 }
 
@@ -201,16 +199,16 @@ func (s *questionsScene) updates(t *testing.T, document *questionsDocument) (las
 	return last
 }
 
-func (s *questionsScene) requireHeld(t *testing.T, when string, version int, readers ...*dispatchProcess) {
+func (s *questionsScene) requireHeld(t *testing.T, when string, readers ...*dispatchProcess) {
 	t.Helper()
 	for _, document := range s.documents {
-		s.requireApproved(t, when, document, version, readers...)
+		s.requireApproved(t, when, document, readers...)
 	}
 }
 
-func (s *questionsScene) requireApproved(t *testing.T, when string, document *questionsDocument, version int, readers ...*dispatchProcess) {
+func (s *questionsScene) requireApproved(t *testing.T, when string, document *questionsDocument, readers ...*dispatchProcess) {
 	t.Helper()
-	s.requireAnswered(t, when, document, version, readers...)
+	s.requireAnswered(t, when, document, readers...)
 	for _, reader := range readers {
 		var artifact model.Artifact
 		getJSON(t, reader, "/api/v1/artifacts/"+document.artifact, &artifact)
@@ -220,8 +218,9 @@ func (s *questionsScene) requireApproved(t *testing.T, when string, document *qu
 	}
 }
 
-func (s *questionsScene) requireAnswered(t *testing.T, when string, document *questionsDocument, version int, readers ...*dispatchProcess) {
+func (s *questionsScene) requireAnswered(t *testing.T, when string, document *questionsDocument, readers ...*dispatchProcess) {
 	t.Helper()
+	version := document.version
 	for _, reader := range readers {
 		name := s.buildName(reader)
 		if latest, text := latestVersionOf(t, reader, document.artifact); latest != version {
@@ -257,8 +256,9 @@ func (s *questionsScene) requireAnswered(t *testing.T, when string, document *qu
 	}
 }
 
-func (s *questionsScene) edit(t *testing.T, side documentSide, document *questionsDocument, before int) int {
+func (s *questionsScene) edit(t *testing.T, side documentSide, document *questionsDocument) {
 	t.Helper()
+	before := document.version
 	paragraph := "Typed on the " + side.name + "."
 	version, typed := settleThroughTheSocket(t, s.twoBuilds, side, document.artifact, "Context.", paragraph)
 	if !typed {
@@ -285,7 +285,7 @@ func (s *questionsScene) edit(t *testing.T, side documentSide, document *questio
 	}
 	var changed []string
 	if err := s.database.Pool.QueryRow(testwait.Context(t),
-		`select coalesce(array_agg(block_id), '{}') from document_blocks where artifact_id = $1 and type = 'ask' and changed_version > 3`, document.artifact).Scan(&changed); err != nil {
+		`select coalesce(array_agg(block_id), '{}') from document_blocks where artifact_id = $1 and type = 'ask' and changed_version > $2`, document.artifact, before).Scan(&changed); err != nil {
 		t.Fatalf("read the changed blocks: %v", err)
 	}
 	if len(changed) > 0 {
@@ -298,7 +298,7 @@ func (s *questionsScene) edit(t *testing.T, side documentSide, document *questio
 	} else if strings.Contains(diff, "ask") {
 		t.Errorf("the event of the version named on the %s names a question:\n%s", side.name, diff)
 	}
-	return named
+	document.version = named
 }
 
 func (s *questionsScene) awaitDiff(t *testing.T, document *questionsDocument, eventType string, version int) string {

@@ -308,7 +308,6 @@ func TestAStatesReasonAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 type overtakenClose struct {
 	Events, Owed []string
 	Settlements  map[string]int
-	States       map[string]string
 	Updates      map[string]int
 }
 
@@ -325,11 +324,6 @@ func TestACloseThatASchemaInstallRepeatsMarksAndSettlesEachDocumentOnce(t *testi
 			if !slices.Contains(want.Owed, copyBlock) || slices.Contains(want.Owed, owesNothing) || !maps.Equal(want.Settlements, once) {
 				t.Errorf("the close marked %q, and the documents settled %v times; want %q marked, %q not, and one settlement of each marked document",
 					want.Owed, want.Settlements, copyBlock, owesNothing)
-			}
-			for document, state := range want.States {
-				if state != string(asks.StateResolved) {
-					t.Errorf("%s: the store shows %q after the settlements, want %s", document, state, asks.StateResolved)
-				}
 			}
 		})
 		overtaken := 0
@@ -413,9 +407,9 @@ func closeWithInstallsFrom(t *testing.T, route closeRoute, at, installs int) (le
 		return owing, owing == 0
 	}, settles)
 	left.Events, left.Updates = slices.Sorted(slices.Values(rig.eventsAfter(t, before))), rig.updates(t)
-	left.States = map[string]string{newQuestionElsewhere: rig.storedState(t, newQuestionElsewhere, elsewhereQuestion)}
-	for _, name := range []string{questionBlock, copyBlock, copyOwed} {
-		left.States[name] = rig.storedState(t, name, mainQuestion)
+	rig.requireStates(t, "after the settlements", asks.StateResolved, questionBlock, copyBlock, copyOwed)
+	if served := apitest.ServedAskState(t, handler, rig.cases[newQuestionElsewhere], elsewhereQuestion); served != asks.StateResolved {
+		t.Errorf("%s: the text answers the question as %q after the settlements, want %s", newQuestionElsewhere, served, asks.StateResolved)
 	}
 	left.Settlements = map[string]int{}
 	mu.Lock()

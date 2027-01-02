@@ -330,7 +330,7 @@ const closeReopenSpec = "Context\n\n" +
 	":::ask{#answered-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
 	":::ask{#withdrawn-decision urgency=\"med\" multiple=\"false\"}\nShip the rest?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-func TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries(t *testing.T) {
+func TestACloseAndAReopenWriteNoVersionAndTheReopenCarriesOverOneOfAnEarlierRelease(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
 	ctx := context.Background()
@@ -348,21 +348,11 @@ func TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries(t
 	apitest.AwaitIndexedAskBlock(t, handler, spec, "withdrawn-decision", "Ship the rest?")
 	apitest.AnswerDecisionBlock(t, handler, apitest.RequireBlockAsk(t, handler, issue.Key, spec, "answered-decision"), "alice", []string{"Yes"}, "Now it is.", nil)
 	settle("the answered spec")
-	const answeredOpener = `#answered-decision urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="`
-	withdrawn := func(state string) string {
-		if state == "open" {
-			return `#withdrawn-decision urgency="med" multiple="false"}`
-		}
-		return `#withdrawn-decision urgency="med" multiple="false" state="` + state + `"}`
-	}
 	requireVersion := func(what string, number int, state string) {
 		t.Helper()
 		latest := apitest.LatestVersion(t, database, spec).Number
-		_, markdown := testserver.DocumentTexts(t, handler, spec)
-		if latest != number || !strings.Contains(markdown, answeredOpener) || !strings.Contains(markdown, withdrawn(state)) ||
-			strings.Contains(markdown, "selected=") || strings.Contains(markdown, "answer=") {
-			t.Fatalf("%s: the spec is at version %d reading:\n%s\nwant version %d with the answered decision's opener holding its state, answerer and time, the other's holding %s, and no answer's words",
-				what, latest, markdown, number, state)
+		if live, _ := testserver.DocumentTexts(t, handler, spec); latest != number || strings.Contains(live, "state=") {
+			t.Fatalf("%s: the spec is at version %d and its live text reads:\n%s\nwant version %d and no state in the text", what, latest, live, number)
 		}
 		apitest.RequireLiveText(t, handler, spec, `#answered-decision state="answered" answered_by="alice"`, `#withdrawn-decision state="`+state+`"`)
 	}
@@ -374,21 +364,36 @@ func TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries(t
 
 	apitest.CloseArtifactIssue(t, handler, issue.Key)
 	settle("the closed issue's spec")
-	requireVersion("after the close", approved+1, "resolved")
-	if read := apitest.ReadApproval(t, handler, spec); read.Approval == nil || read.Approval.State != "stale" || read.Approval.LatestVersion != approved+1 {
-		t.Fatalf("approval after the closed issue's settlement = %s, want stale at version %d: a settlement on the closed issue carries nothing", apitest.DescribeApproval(read), approved+1)
+	requireVersion("after the close", approved, "resolved")
+	if read := apitest.ReadApproval(t, handler, spec); read.Approval == nil || read.Approval.State != "approved" {
+		t.Fatalf("approval after the close = %s, want approved: a close changes no word of the spec", apitest.DescribeApproval(read))
+	}
+	_, stored := testserver.DocumentTexts(t, handler, spec)
+	stated := strings.Replace(stored, `#withdrawn-decision urgency="med" multiple="false"`, `#withdrawn-decision urgency="med" multiple="false" state="resolved"`, 1)
+	if stated == stored {
+		t.Fatalf("version %d reads:\n%s\nwant the withdrawn decision in it, without a state", approved, stored)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version, `+docs.RenderStampColumns+`)
+		select artifact_id, number + 1, $2, authors, doc_update_version, `+docs.RenderStampColumns+`
+		from artifact_versions where artifact_id = $1 and number = $3`, spec, stated, approved); err != nil {
+		t.Fatalf("store the version that an earlier release's close wrote: %v", err)
+	}
+	closed := apitest.LatestVersion(t, database, spec).Number
+	if read := apitest.ReadApproval(t, handler, spec); closed != approved+1 || read.Approval == nil || read.Approval.State != "stale" {
+		t.Fatalf("approval over version %d, which an earlier release's close wrote = %s, want stale at version %d", closed, apitest.DescribeApproval(read), approved+1)
 	}
 
 	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 	settle("the reopened issue's spec")
-	requireVersion("after the reopen", approved+2, "open")
+	requireVersion("after the reopen", closed, "open")
 	read := apitest.ReadApproval(t, handler, spec)
 	carried := read.Approval
-	if carried == nil || carried.State != "approved" || carried.LatestVersion != approved+2 || carried.Version == nil || *carried.Version != approved+2 ||
+	if carried == nil || carried.State != "approved" || carried.LatestVersion != closed || carried.Version == nil || *carried.Version != closed ||
 		carried.By == nil || carried.By.ID != "alice" || carried.Reason == nil ||
 		!strings.HasPrefix(*carried.Reason, fmt.Sprintf("Carried forward from the approval of version %d:", approved)) {
 		t.Fatalf("approval after the reopen's settlement = %s, want approved by alice at version %d, carried from her approval of version %d",
-			apitest.DescribeApproval(read), approved+2, approved)
+			apitest.DescribeApproval(read), closed, approved)
 	}
 }
 

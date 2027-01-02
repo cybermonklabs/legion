@@ -1224,7 +1224,7 @@ func requireAskEventsNameDocument(t *testing.T, database *store.Store, ask, docu
 
 func TestIssueStateCloseSharesMatchingPendingSiblingAsks(t *testing.T) {
 	t.Parallel()
-	handler, database, documents := testserver.ClosedSettlementHandlerSettlingAfter(t, time.Hour)
+	handler, database, _ := testserver.ClosedSettlementHandlerSettlingAfter(t, time.Hour)
 	issue := apitest.CreateInteractionIssue(t, handler, "SIB", "Two pending matching blocks", "Context\n")
 	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 		map[string]any{"name": "sibling.md", "content": "Sibling context\n", "actor": apitest.SessionActor()})
