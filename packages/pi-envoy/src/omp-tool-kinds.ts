@@ -1,5 +1,3 @@
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { AgentStreamPlanEntry } from "@legion/contracts/agent-stream";
 import {
   AGENT_STREAM_TOOL_LIMITS,
@@ -28,16 +26,21 @@ import { fields } from "./transcript-messages";
 
 type FormReader = (html: string) => AgentStreamToolCallView | undefined;
 
-const FORM_READER = join(dirname(fileURLToPath(import.meta.url)), "ask-form-question");
-const formReaders = new Map<string, FormReader | undefined>();
+export type FormReaderLoad = () => { readonly askFormView?: unknown };
 
-function formReaderAt(location: string): FormReader | undefined {
-  if (formReaders.has(location)) return formReaders.get(location);
+// The reader is a file of its own, beside this module and beside the packed bundle, so that the
+// HTML parser loads at the first ask call and not at start.
+const FORM_READER = "./ask-form-question";
+const loadFormReader: FormReaderLoad = () => require(FORM_READER);
+const formReaders = new WeakMap<FormReaderLoad, FormReader | undefined>();
+
+function formReaderFrom(load: FormReaderLoad): FormReader | undefined {
+  if (formReaders.has(load)) return formReaders.get(load);
   let reader: FormReader | undefined;
   try {
-    const loaded: { readonly askFormView?: unknown } = require(location);
+    const loaded = load();
     if (typeof loaded.askFormView !== "function") {
-      throw new Error(`${location} exports no askFormView`);
+      throw new Error("the module exports no askFormView");
     }
     reader = loaded.askFormView as FormReader;
   } catch (error) {
@@ -45,11 +48,11 @@ function formReaderAt(location: string): FormReader | undefined {
       "envoy: the ask form reader did not load; ask calls go out without their question",
       {
         error: error instanceof Error ? error.message : String(error),
-        location,
+        location: FORM_READER,
       }
     );
   }
-  formReaders.set(location, reader);
+  formReaders.set(load, reader);
   return reader;
 }
 
@@ -163,7 +166,7 @@ function subagentView(args: Record<string, unknown>): AgentStreamToolCallView | 
 export function ompCallView(
   name: string,
   raw: unknown,
-  formReader = FORM_READER
+  formReader = loadFormReader
 ): AgentStreamToolCallView | undefined {
   const args = fields(raw);
   if (args === undefined) return undefined;
@@ -209,7 +212,7 @@ export function ompCallView(
     }
     case "question": {
       const html = text(args.html);
-      return html === undefined ? undefined : formReaderAt(formReader)?.(html);
+      return html === undefined ? undefined : formReaderFrom(formReader)?.(html);
     }
     case "subagent":
       return subagentView(args);
@@ -426,7 +429,7 @@ export async function readToolStartsAhead(entries: readonly unknown[]): Promise<
 export function ompToolDescriber(deps: {
   readonly branch: () => readonly unknown[] | undefined;
   readonly now?: () => number;
-  readonly formReader?: string;
+  readonly formReader?: FormReaderLoad;
 }): AgentStreamToolDescriber {
   const now = deps.now ?? Date.now;
   let held: { readonly branch: readonly unknown[] | undefined } | undefined;

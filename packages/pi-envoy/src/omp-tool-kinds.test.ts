@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamToolKind,
@@ -9,7 +6,13 @@ import {
 import type { AgentStreamToolOutcome } from "@legion/pi-shared/agent-stream-tools";
 import { type DefaultTreeAdapterMap, parse } from "parse5";
 import { askFormView, askFormViewOf } from "./ask-form-question";
-import { ompCallView, ompResultView, ompToolDescriber, ompToolKind } from "./omp-tool-kinds";
+import {
+  type FormReaderLoad,
+  ompCallView,
+  ompResultView,
+  ompToolDescriber,
+  ompToolKind,
+} from "./omp-tool-kinds";
 
 function outcome(toolName: string, details: unknown, fields: Partial<AgentStreamToolOutcome> = {}) {
   return {
@@ -661,7 +664,7 @@ test("the describer ends a call Oh My Pi never ran as incomplete", () => {
   expect(describer.result(outcome("bash", { executed: false }))).toEqual({});
 });
 
-test("the describer still gives an ask call its kind, without the question, when the form reader is missing or cannot be loaded", () => {
+test("the describer still gives an ask call its kind, without the question, when the form reader is missing or cannot be loaded, and it tries to load the reader once", () => {
   const ask = {
     arguments: { html: `<form><label>Which branch ships? <input name="branch"></label></form>` },
     id: "call-1",
@@ -671,19 +674,30 @@ test("the describer still gives an ask call its kind, without the question, when
     kind: "question",
     view: { kind: "question", question: { choices: [], question: "Which branch ships?" } },
   });
-  const readers = mkdtempSync(join(tmpdir(), "form-reader-"));
-  try {
-    writeFileSync(join(readers, "unparsed.js"), "export const askFormView = ;\n");
-    writeFileSync(join(readers, "other.js"), "export const askFormViewOf = () => undefined;\n");
-    for (const formReader of ["missing", "unparsed", "other"].map((name) => join(readers, name))) {
-      const describer = ompToolDescriber({ branch: noBranch, formReader });
-      expect({ formReader, call: describer.call(ask) }).toEqual({
-        formReader,
-        call: { kind: "question" },
-      });
-    }
-  } finally {
-    rmSync(readers, { force: true, recursive: true });
+  const failures: Record<string, FormReaderLoad> = {
+    missing: () => {
+      throw new Error("Cannot find module './ask-form-question'");
+    },
+    unparsed: () => {
+      throw new SyntaxError("Unexpected token ';'");
+    },
+    other: () => ({}),
+  };
+  for (const [failure, load] of Object.entries(failures)) {
+    let loads = 0;
+    const describer = ompToolDescriber({
+      branch: noBranch,
+      formReader: () => {
+        loads += 1;
+        return load();
+      },
+    });
+    const calls = [describer.call(ask), describer.call(ask)];
+    expect({ failure, calls, loads }).toEqual({
+      failure,
+      calls: [{ kind: "question" }, { kind: "question" }],
+      loads: 1,
+    });
   }
 });
 
