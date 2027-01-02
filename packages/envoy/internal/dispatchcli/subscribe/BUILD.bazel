@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "subscribe",
+    srcs = ["subscribe.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/subscribe",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatchcli",
+    ],
+)
+
+go_test(
+    name = "subscribe_test",
+    size = "small",
+    srcs = ["subscribe_test.go"],
+    deps = [
+        ":subscribe",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+    ],
+)

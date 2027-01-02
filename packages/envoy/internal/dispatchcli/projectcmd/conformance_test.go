@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/dispatchwire/tools"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
+	"github.com/sjawhar/envoy/internal/dispatchcli/migrationcmd"
 )
 
 func TestMain(m *testing.M) {
@@ -19,7 +20,7 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	stdio := dispatchcli.Stdio{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
-	os.Exit(dispatchcli.Main(os.Args[1:], os.Getenv, stdio, tools.All(), Add))
+	os.Exit(dispatchcli.Main(os.Args[1:], os.Getenv, stdio, tools.All(), Add, migrationcmd.Add))
 }
 
 func TestProjectLeafConformance(t *testing.T) {
