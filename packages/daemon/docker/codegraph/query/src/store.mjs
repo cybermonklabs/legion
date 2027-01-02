@@ -111,17 +111,27 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
 
   // Every removal of a whole tree: dir is renamed into trash/ at once, and the emptier removes it by an rm child process
   // (trash.mjs). Neither rmSync, which holds the whole process (about 2 s for one legion checkout, 64,773 files), nor
-  // fs.rm, which fills libuv's thread pool that every DNS lookup also uses (F12). Resolves true once the emptier's pass
-  // that follows the rename has ended, so dir's space is free then (unless rm failed on it). Resolves false at once when
-  // dir could not be renamed (it is gone, or the rename failed): dir then stays where it is. Never rejects.
+  // fs.rm, which fills libuv's thread pool that every DNS lookup also uses (F12). Resolves "gone" once the emptier's
+  // pass that follows the rename has removed dir, so its space is free then; "kept" when rm failed on it: it stays in
+  // trash/ for the next pass, and its space is not free; "left" at once when dir could not be renamed (it is gone, or
+  // the rename failed): dir then stays where it is. Never rejects.
   function discard(dir) {
+    const to = trashPath(dir);
     try {
-      fs.renameSync(dir, trashPath(dir));
+      fs.renameSync(dir, to);
     } catch {
-      return Promise.resolve(false);
+      return Promise.resolve("left");
     }
-    return emptyTrash().then(() => true);
+    return emptyTrash().then(() => (fs.existsSync(to) ? "kept" : "gone"));
   }
+
+  const trashNames = () => {
+    try {
+      return fs.readdirSync(dirs.trash);
+    } catch {
+      return [];
+    }
+  };
 
   function newStaging(id, commit) {
     return fs.mkdtempSync(path.join(dirs.staging, `${id}-${commit}.`));
@@ -295,13 +305,25 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   // head. Each tree goes by discard, and the next is picked only once that removal has freed its space. A query, a use
   // or a head sight may come while a removal runs, so each rule is read again just before each tree goes. One eviction
   // runs at a time: a call while one runs resolves [] at once, so two never remove trees for the same missing space.
+  // A tree whose rm failed answers no more but still holds its space ({ removed: false }): the eviction ends there, and
+  // the next one removes what trash/ holds first, and no ready tree while any of it stays (onTrashKept(count)).
   let evicting = false;
-  async function evict({ inUse = new Set(), onEvict = () => {} } = {}) {
+  async function evict({ inUse = new Set(), onEvict = () => {}, onTrashKept = () => {} } = {}) {
     const evicted = [];
     // The leftovers cleanWork is removing free space as they go: evicting now would remove trees that are not in the way.
     if (evicting || clearing > 0 || ratio() >= minFreeRatio) return evicted;
     evicting = true;
     try {
+      const waiting = trashNames();
+      if (waiting.length > 0) {
+        await emptyTrash();
+        const kept = waiting.filter((n) => fs.existsSync(path.join(dirs.trash, n))).length;
+        if (kept > 0) {
+          onTrashKept(kept);
+          return evicted;
+        }
+        if (ratio() >= minFreeRatio) return evicted;
+      }
       const candidates = [];
       const graceEnds = now() - EVICT_GRACE_MS;
       for (const id of repositoryIds()) {
@@ -326,8 +348,15 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
         if (usedAt(id, commit, ready) > graceEnds) continue;
         const readyNow = listReady(id).map((r) => r.commit);
         if (protectedCommit(id, readyNow) === commit) continue;
-        if (!(await discard(treeBase(id, commit)))) continue;
+        const removal = await discard(treeBase(id, commit));
+        if (removal === "left") continue;
         lastUsed.delete(`${id}/${commit}`);
+        if (removal === "kept") {
+          // Removing another tree for the space this one still holds would remove one too many.
+          evicted.push({ repositoryId: id, commit, removed: false });
+          onEvict({ ...c, removed: false });
+          break;
+        }
         evicted.push({ repositoryId: id, commit });
         onEvict(c);
       }

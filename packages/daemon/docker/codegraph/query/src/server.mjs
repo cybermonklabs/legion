@@ -709,7 +709,14 @@ export function createService(settings, deps = {}) {
     try {
       await store.evict({
         inUse: { has: (key) => (inUse.get(key) ?? 0) > 0 },
-        onEvict: (e) => log({ event: "evicted", repositoryId: e.repositoryId, commit: e.commit }),
+        onEvict: (e) =>
+          log({
+            event: "evicted",
+            repositoryId: e.repositoryId,
+            commit: e.commit,
+            ...(e.removed === false ? { state: "rm-failed" } : {}),
+          }),
+        onTrashKept: (count) => log({ event: "evict", state: "trash-kept", count }),
       });
     } catch {
       log({ event: "evict", state: "failed" });

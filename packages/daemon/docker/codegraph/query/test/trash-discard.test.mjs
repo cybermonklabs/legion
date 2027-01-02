@@ -130,6 +130,56 @@ test("while an eviction removes a tree, a tree a query starts to read, one used,
   );
 });
 
+// An rm that fails on the trash entries of commit until allow() is called, and removes every other entry.
+function failingRm(store, commit) {
+  const dir = tmpdir("cgq-rm.");
+  const allowed = path.join(dir, "allowed");
+  const real = ["/usr/bin/rm", "/bin/rm"].find((p) => fs.existsSync(p));
+  fs.writeFileSync(
+    path.join(dir, "rm"),
+    `#!/bin/sh\ncase "$3" in '${store.dirs.trash}/${commit}.'*) [ -e '${allowed}' ] || exit 75 ;; esac\nexec ${real} "$@"\n`,
+    { mode: 0o755 }
+  );
+  return { bin: dir, allow: () => fs.writeFileSync(allowed, "") };
+}
+
+test("a tree whose removal fails ends the eviction, and the next eviction removes it again before another tree", async (t) => {
+  const [a, b, c] = ["a", "b", "c"].map(sha);
+  // The volume is short of space while tree a is on it, in trees/ or in trash/.
+  const store = storeOf(["a", "b", "c"], { freeRatio: (s) => (holds(s, a) ? 0 : 1) });
+  const rm = failingRm(store, a);
+  const pathBefore = process.env.PATH;
+  process.env.PATH = `${rm.bin}:${pathBefore}`;
+  t.after(() => {
+    process.env.PATH = pathBefore;
+  });
+  const ready = () =>
+    store
+      .listReady(ID)
+      .map((r) => r.commit)
+      .sort();
+  const first = await store.evict({});
+  assert.deepEqual(
+    ready(),
+    [b, c],
+    "b and c stay: a's space is not free yet, and their removal would not free it"
+  );
+  assert.deepEqual(first, [{ repositoryId: ID, commit: a, removed: false }]);
+  assert.ok(holds(store, a), "a stays in trash/ after its rm failed");
+  const kept = [];
+  const again = await store.evict({ onTrashKept: (n) => kept.push(n) });
+  assert.deepEqual(
+    ready(),
+    [b, c],
+    "a's rm failed again: no ready tree goes while a stays in trash/"
+  );
+  assert.deepEqual({ again, kept }, { again: [], kept: [1] });
+  rm.allow();
+  assert.deepEqual(await store.evict({}), [], "a's removal from trash/ frees the space");
+  assert.ok(!holds(store, a));
+  assert.deepEqual(ready(), [b, c]);
+});
+
 test("an install removes a tree left at its commit, and its own checkout at a ready commit, without holding the event loop", async (t) => {
   const store = storeOf([], {});
   const c = sha("c");
