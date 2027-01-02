@@ -70,13 +70,10 @@ func unsettled(atCut bool, bound string) string {
 }
 
 // postReceipts is the from item and where clause, under the alias alias, of the receipts of the
-// post that the SQL expression post (text) names, as their payloads carry it. They are read through
-// events_delivery_receipts (migration 20261224210000) by the post, and by the id where the caller
-// bounds it, whose predicate the where clause states.
+// post that the SQL expression post (text) names, as their payloads carry it (eventsFound).
 func postReceipts(alias, post string) string {
-	return `events ` + alias + `
-			where ` + alias + `.type in ` + receiptTypes + ` and ` + receiptPost(alias) + ` is not null
-			  and ` + receiptPost(alias) + ` = ` + post
+	return eventsFound(alias, `array[`+post+`]`, "dispatch_comment_receipt_event_keys", "dispatch_message_copy_event_keys") + `
+			where ` + alias + `.type in ` + receiptTypes + ` and ` + receiptPost(alias) + ` = ` + post
 }
 
 // attemptReceipts is the from item and where clause, under the alias alias, of the receipts at or
@@ -122,7 +119,7 @@ func takenAtBound(bound string) string {
 		where exists (
 			select from (
 				select target, attempt, session_id, state from comment_deliveries unmoved_attempt
-				where unmoved_attempt.comment_id = (select unmoved_post.id from comments unmoved_post where unmoved_post.id::text = moved_post.post)
+				where unmoved_attempt.comment_id = (select unmoved_post.id from ` + store.RowByKey(`comments`, `unmoved_post`, `id`, store.CanonicalUUID(`moved_post.post`)) + `)
 				order by target, attempt offset 0
 			) unmoved
 			where unmoved.session_id = $1 and unmoved.state in ` + model.DeliveryTakenStatesSQL + `
@@ -148,16 +145,15 @@ func failedCommandAt(post, target, attempt, outcomeAt, bound string) string {
 }
 
 // receiptPost is the SQL expression, on the receipt event that the alias receipt names
-// (comment.delivery or message.delivery), of the post its attempt delivers, which
-// events_delivery_receipts keys.
+// (comment.delivery or message.delivery), of the post its attempt delivers.
 func receiptPost(receipt string) string {
 	return `coalesce(` + receipt + `.payload->>'comment_id', ` + receipt + `.payload->>'message_id')`
 }
 
 func receiptTarget(receipt string) string {
 	return `coalesce(nullif(` + receipt + `.payload->>'target', ''), (
-			select min(written.target) from comment_mentions written
-			where written.comment_id = ` + store.CastableUUID(receiptPost(receipt)) + ` and written.added_at is null))`
+			select min(written.target) from ` + store.RowByKey(`comment_mentions`, `written`, `comment_id`, store.CastableUUID(receiptPost(receipt))) + `
+			where written.added_at is null))`
 }
 
 // queries read, in one statement for each reader (readerFlags), every item a person wrote that

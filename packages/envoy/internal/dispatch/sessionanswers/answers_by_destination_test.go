@@ -29,11 +29,6 @@ const recipientsIndex = "event_recipients_session"
 
 const eventsKey = "events_pkey"
 
-// askPayloadIndex is the index answer_events reads the listed asks' ask.answered events through,
-// by their payload id. The one other read of events the statement makes of a post is of its
-// receipts, by the post (isKindLookup).
-const askPayloadIndex = "events_ask_payload_id"
-
 // TestTheAnswersReadAnswersMainsRows holds the answers read (query) to the rows main's read
 // (mainQuery) answers over the answers fixture, as release 1 departs from them on purpose: every
 // message the base writes is a comment with the same id, which the read lists once
@@ -524,8 +519,8 @@ func queryAnswerRows(database *store.Store, statement, session string, arguments
 //
 // Under each plan, the read must read event_recipients through recipientsIndex alone, by an Index
 // Scan or by a Bitmap Heap Scan of its one Bitmap Index Scan, whose Index Cond names both the
-// addressee and event_at, and events by one probe of eventsKey, but for answer_events' read
-// through askPayloadIndex and failed_receipt_ids' scan (readsTheSessionsWindow). The index read
+// addressee and event_at, and events by one probe of eventsKey, but for the reads by the ids that
+// a key function found and failed_receipt_ids' scan (readsTheSessionsWindow). The index read
 // must answer exactly the rows the fixture wrote for the reader from an hour before the window,
 // one for each event of a person of the five types that reached it, once, the scan must keep each
 // of them, and the probe must answer each of their events: so the read reads no row of the 4,000
@@ -750,9 +745,9 @@ type sessionsWindowRead struct {
 // condition alone. S1 reads event_recipients through recipientsIndex alone, by an Index Scan or a
 // Bitmap Heap Scan of its one Bitmap Index Scan, whose Index Cond names both the addressee and
 // event_at, and probes events by one Index Scan of eventsKey by the event's id. The other event
-// reads are answer_events' per-ask reads through askPayloadIndex, the intent arm's one probe of an
+// reads are answer_events' read of the listed asks' events (foundRead), the intent arm's one probe of an
 // intent's event by its id (isOwnWriteProbe), the read of a listed post's receipts by the post that
-// gives it its kind (isKindLookup), and, as of a position, the reads of a post's receipts by the post
+// gives it its kind, and, as of a position, the reads of a post's receipts by the post
 // (isReceiptLookup, isMovedReceiptLookup). It returns S1's reads, or nil if the plan holds none or
 // more than one of either. Each failure names subject and prints the plan through t.Errorf, which
 // is what a control reads (explaintest.RequireControlFails).
@@ -767,6 +762,7 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 	ownWrites := 0
 	nodes := explaintest.Nodes(t, plan)
 	for at, node := range nodes {
+		_, found := foundRead(nodes, at)
 		switch {
 		case node.Relation == "event_recipients" && node.Type == "Bitmap Heap Scan":
 		case node.Relation == "event_recipients":
@@ -779,12 +775,11 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 		case node.Relation != "events" || node.Type == "Bitmap Heap Scan":
 		case isOwnWriteProbe(node):
 			ownWrites++
-		case (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == askPayloadIndex:
-		case isReceiptLookup(node) || isMovedReceiptLookup(node) || isKindLookup(nodes, at):
+		case len(found) > 0:
 		case node.Type == "Index Scan" && node.Index == eventsKey && explaintest.CondNamesFirstKey(node.IndexCond, "id"):
 			probes = append(probes, node)
 		default:
-			t.Errorf("%s reads events by %s, want a probe of %s by the row's event, or an indexed read by ask or by post:\n%s",
+			t.Errorf("%s reads events by %s, want a probe of %s by the row's event, or a read by the ids that a key function found:\n%s",
 				subject, node, eventsKey, plan)
 		}
 	}
@@ -798,9 +793,9 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 	}
 	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
 		if len(scan.BitmapIndexScans) == 0 || slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool {
-			return index.Index != askPayloadIndex && index.Index != receiptsIndex
+			return index.Index != eventsKey || !strings.HasPrefix(index.IndexCond, "(id = ANY (")
 		}) {
-			t.Errorf("%s reads events by a Bitmap Heap Scan through %s, want a probe of %s by the row's event, or an indexed read by ask or by post:\n%s",
+			t.Errorf("%s reads events by a Bitmap Heap Scan through %s, want a probe of %s by the row's event, or a read by the ids that a key function found:\n%s",
 				subject, scan.Bitmap, eventsKey, plan)
 		}
 	}
@@ -839,12 +834,6 @@ func failedAttemptScans(t testing.TB, plan json.RawMessage, subject string) int 
 		}
 	}
 	return scans
-}
-
-// isKindLookup is whether nodes[at] is the read of a listed post's receipts that gives the post its
-// kind (deliveredAsMessage): a read of receiptsIndex whose condition names the post.
-func isKindLookup(nodes []explaintest.Node, at int) bool {
-	return nodes[at].Index == receiptsIndex && strings.HasPrefix(scanAlias(nodes, at), "reached") && strings.Contains(nodes[at].IndexCond, "COALESCE")
 }
 
 // isOwnWriteProbe is the intent arm's probe of an intent's event by its id, by which it tells an

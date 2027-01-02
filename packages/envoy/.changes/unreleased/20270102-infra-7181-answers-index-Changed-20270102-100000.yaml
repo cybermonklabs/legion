@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The list of an agent's answers, and what changed in it after a cursor, keep their indexes once their route reads as the caller. The events of a question or a post, the people of a session, the event of which a controller's feed tells, the mentions of a comment and the post that a reply answers are each found by a key that is worked out first.
+time: 2027-01-02T10:00:00Z
+custom:
+  Issue: INFRA-7181
