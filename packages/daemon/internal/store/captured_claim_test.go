@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -50,6 +51,21 @@ func TestACapturedClaimAnswersAtALaterGenerationOnlyWhileItStillWorksTheSession(
 			State: supervise.StateQueued, BootRelaunchOwed: true}), CapturedProcessMoved},
 		{"control: another session's owed start", CapturedClaimOf(supervise.Claim{Session: "ses-replacement", Generation: 4,
 			State: supervise.StateQueued, BootRelaunchOwed: true}), CapturedProcessMoved},
+		{"a replacement session's launch after the claim gave the captured session up", CapturedClaimOf(supervise.Claim{
+			Session: "ses-replacement", Generation: 4, State: supervise.StateLaunching,
+			Abandoned: supervise.AbandonedSession{Session: session}}), CapturedProcessHeld},
+		{"a replacement session's queued start after the claim gave the captured session up", CapturedClaimOf(supervise.Claim{
+			Session: "ses-replacement", Generation: 4, State: supervise.StateQueued,
+			Abandoned: supervise.AbandonedSession{Session: session}}), CapturedProcessHeld},
+		{"an over claim that gave the captured session up", CapturedClaimOf(supervise.Claim{Session: "ses-replacement",
+			Generation: 4, State: supervise.StateQueued, Over: true, Abandoned: supervise.AbandonedSession{Session: session}}),
+			CapturedProcessHeld},
+		{"control: a replacement session after the claim gave up another session", CapturedClaimOf(supervise.Claim{
+			Session: "ses-replacement", Generation: 4, State: supervise.StateLaunching,
+			Abandoned: supervise.AbandonedSession{Session: "ses-older"}}), CapturedProcessMoved},
+		{"control: a later launch of the captured session that the claim once gave up", CapturedClaimOf(supervise.Claim{
+			Session: session, Generation: 4, State: supervise.StateLaunching,
+			Abandoned: supervise.AbandonedSession{Session: session}}), CapturedProcessHeld},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -246,4 +262,81 @@ func owedReleaseRestartRow(ended Pause, owed PauseLaunch) (PauseRow, error) {
 		return PauseRow{}, err
 	}
 	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
+}
+
+// TestAContinuationHoldsTheCapturedLaunchOfASessionItsClaimGaveUp continues an imported attempt whose captured process
+// ran a session its claim later gave up for a replacement. The continuation writes the row the first import writes for
+// such a launch: open, with no process, so the roster can end it as a lost session and bind the next launch to the
+// replacement. It never binds the captured session's launch to the replacement's process, even at the captured
+// generation. The control runs the captured session at the captured generation, whose launch keeps its process.
+func TestAContinuationHoldsTheCapturedLaunchOfASessionItsClaimGaveUp(t *testing.T) {
+	t.Parallel()
+	const captured = "ses-captured"
+	for _, tc := range []struct {
+		name       string
+		session    string
+		generation uint64
+		gaveUp     bool
+		bound      bool
+	}{
+		{name: "a replacement at a later generation", session: "ses-replacement", generation: 4, gaveUp: true},
+		{name: "a replacement at the captured generation", session: "ses-replacement", generation: 3, gaveUp: true},
+		{name: "control: the captured session at the captured generation", session: captured, generation: 3, bound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := migratedStore(t)
+			seedTaskCustodyIssue(t, st)
+			take, err := st.ReserveTaskTake(ctx, "LEGION-209", "work", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker := tmuxClaim("legion-legion-legion-209-implementer")
+			worker.Session, worker.Generation = tc.session, tc.generation
+			if tc.gaveUp {
+				worker.Abandoned = supervise.AbandonedSession{Session: captured, Why: "the boot relaunch lost the session",
+					At: time.Now().Add(-time.Minute)}
+			}
+			if _, err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			run := uuid.NewString()
+			execAll(t, st,
+				`insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, imported_at)
+				 values ('LEGION-209', 'LEGION', gen_random_uuid(), 1, '[]', '{"claims":[]}', '{}', now())`,
+				`insert into task_workflow_continuations (issue, run, legacy)
+				 select issue, '`+run+`', legacy from task_workflow_imports where issue = 'LEGION-209'`)
+			stage, err := ReadTaskWorkflowImport(ctx, st.Pool(), "LEGION-209")
+			if err != nil || stage.PendingRun != run {
+				t.Fatalf("read the staged continuation: %+v, %v", stage, err)
+			}
+			if stage.PendingRequest, err = KeepTaskContinuation(ctx, st.Pool(), "LEGION-209", stage, []byte(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+			launch := claim.TaskLaunch{Issue: "LEGION-209", Task: take.Task, Attempt: run, Launch: 3}
+			proof := claim.TaskLaunchProof{TeamRun: take.TeamRun, BindingID: uuid.NewString()}
+			p := ImportedTaskProcess{TaskLaunch: launch, TaskLaunchProof: proof, Claim: string(worker.Token), Session: captured,
+				Generation: 3}
+			custody, err := CompleteTaskContinuation(ctx, st.Pool(), "LEGION-209", stage, &p, []byte(`{}`))
+			if err != nil || custody != CapturedProcessHeld {
+				t.Fatalf("the continuation's custody of the captured process = %d, %v; want held (%d)", custody, err, CapturedProcessHeld)
+			}
+			kept, err := st.ReadTaskLaunch(ctx, p.TaskLaunch, take.TeamRun)
+			if err != nil || kept.Claim != worker.Token || kept.Session != captured || kept.EndedAt != nil {
+				t.Fatalf("the continuation must keep the captured launch open for the claim: %+v, %v", kept, err)
+			}
+			if tc.bound {
+				if kept.ProcessGeneration != 3 || kept.ProcessLocator == nil ||
+					kept.ProcessLocator.Incarnation != worker.Locator.Incarnation {
+					t.Fatalf("the launch of the process the claim still runs must stay bound to it: %+v", kept)
+				}
+				return
+			}
+			if kept.ProcessGeneration != 0 || kept.ProcessLocator != nil {
+				t.Fatalf("the captured launch of a session the claim gave up must hold no process, as the first import "+
+					"writes it; it is bound to the replacement's process %d %+v", kept.ProcessGeneration, kept.ProcessLocator)
+			}
+		})
+	}
 }
