@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -10,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -37,9 +42,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -1097,4 +1104,275 @@ func TestTheDaemonReplaysItsActorsOnceItsWorkerEndpointServesAndServesMeanwhile(
 	case <-wait.Done():
 		t.Fatal("the released replay did not end before testwait.Context ended")
 	}
+}
+
+// actorTokenIssuer is an issuer of actor tokens that a daemon's actors block lists: an HTTPS server
+// that serves its OIDC discovery document and key set, and signs with its one ES256 key.
+type actorTokenIssuer struct {
+	url, caFile string
+	key         *ecdsa.PrivateKey
+}
+
+const actorTokenKey = "actor-key-1"
+
+func newActorTokenIssuer(t *testing.T) *actorTokenIssuer {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := &actorTokenIssuer{key: key}
+	mux := http.NewServeMux()
+	server := httptest.NewTLSServer(mux)
+	t.Cleanup(server.Close)
+	issuer.url = server.URL
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer.url, "jwks_uri": issuer.url + "/keys"})
+	})
+	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: key.Public(), KeyID: actorTokenKey, Algorithm: string(jose.ES256), Use: "sig"}}})
+	})
+	issuer.caFile = filepath.Join(t.TempDir(), "issuer-ca.pem")
+	if err := os.WriteFile(issuer.caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return issuer
+}
+
+// token is an actor token of the owner's actor for audience.
+func (i *actorTokenIssuer) token(t *testing.T, owner actors.Owner, audience string) string {
+	t.Helper()
+	now := time.Now()
+	payload, err := json.Marshal(map[string]any{
+		"iss": i.url, "aud": []string{audience}, "sub": "actor/" + owner.Atespace + "/" + owner.Name,
+		"exp": now.Add(time.Hour).Unix(), "nbf": now.Add(-time.Minute).Unix(), "iat": now.Unix(),
+		"actor.ate.dev": map[string]string{"atespace": owner.Atespace, "actorName": owner.Name, "actorUID": owner.UID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: i.key}, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", actorTokenKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := signer.Sign(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := signed.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// actorLaunchers play an issue actor's launchers at a daemon's worker stream: its PID 1, whose
+// link names the issue it is adopted for, as after a daemon restart, and which answers the
+// adoption the daemon sends again on it; and the tester's role launcher, which runs generation 1
+// of the tester's agent program and answers each enrollment that the daemon hands it.
+type actorLaunchers struct {
+	t        *testing.T
+	owner    actors.Owner
+	issue    string
+	session  string
+	token    string
+	enrolled chan string
+}
+
+// connect says the actor link's hello at the stream address, waits for the daemon's adoption on that
+// link and answers it, and then says the tester's hello, whose first state reports generation 1.
+func (l *actorLaunchers) connect(address string) {
+	t := l.t
+	t.Helper()
+	link, linkReader := l.hello(address, shimwire.LauncherHello{Token: l.token, Sandbox: l.owner.Name, PodUID: l.owner.UID,
+		LauncherID: "pid1", Actor: true, ActivationUID: "act-1", AdoptedIssue: l.issue})
+	adopted := make(chan shimwire.LauncherAdopt, 1)
+	go func() {
+		writer := shimwire.NewWriter(link)
+		for {
+			line, err := linkReader.ReadLine()
+			if err != nil {
+				return
+			}
+			if frame, err := shimwire.Decode(line); err == nil {
+				if adopt, ok := frame.(shimwire.LauncherAdopt); ok {
+					_ = writer.WriteFrame(shimwire.LauncherAdoptResult{ID: adopt.ID, Issue: adopt.Issue, OK: true})
+					select {
+					case adopted <- adopt:
+					default:
+					}
+				}
+			}
+		}
+	}()
+	if adopt := testwait.Receive(t, "the daemon's adoption on the actor's reconnected link", adopted); adopt.Issue != l.issue {
+		t.Fatalf("the daemon adopted the actor for %q, want %s", adopt.Issue, l.issue)
+	}
+	role, roleReader := l.hello(address, shimwire.LauncherHello{Token: l.token, Sandbox: l.owner.Name, PodUID: l.owner.UID,
+		Role: string(claim.RoleTester), LauncherID: "tester", ActivationUID: "act-1",
+		AgentPrograms: []string{shimwire.AgentProgramClaudeCode}, SendsReports: true})
+	go func() {
+		writer := shimwire.NewWriter(role)
+		_ = writer.WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42,
+			Agent: &shimwire.LauncherAgent{Session: l.session, Conversation: l.session}}})
+		for {
+			line, err := roleReader.ReadLine()
+			if err != nil {
+				return
+			}
+			frame, err := shimwire.Decode(line)
+			if err != nil {
+				continue
+			}
+			switch f := frame.(type) {
+			case shimwire.AgentSecretsEnrollment:
+				_ = writer.WriteFrame(shimwire.AgentSecretsEnrollmentResult{ID: f.ID, OK: true})
+				l.enrolled <- f.EnrollmentID
+			case shimwire.LauncherRefreshGitHub:
+				_ = writer.WriteFrame(shimwire.LauncherRefreshGitHubResult{ID: f.ID, OK: true})
+			}
+		}
+	}()
+}
+
+// hello dials the stream address as a launcher does, says hello, and returns the connection and
+// its reader once the daemon acknowledged the hello.
+func (l *actorLaunchers) hello(address string, hello shimwire.LauncherHello) (net.Conn, *shimwire.Reader) {
+	t := l.t
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", address, 10*time.Second)
+	if err != nil {
+		t.Fatalf("the launcher %s dialled the daemon's worker stream %s: %v", hello.LauncherID, address, err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := shimwire.NewWriter(conn).WriteFrame(hello); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reader := shimwire.NewReader(conn)
+	line, err := reader.ReadLine()
+	if err != nil {
+		t.Fatalf("the daemon closed the hello of the launcher %s with no acknowledgement: %v", hello.LauncherID, err)
+	}
+	if frame, err := shimwire.Decode(line); err != nil || frame.FrameType() != (shimwire.LauncherHelloAck{}).FrameType() {
+		t.Fatalf("the daemon answered the hello of the launcher %s with %q, want launcher_hello_ack", hello.LauncherID, line)
+	}
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	return conn, reader
+}
+
+// Round 1's restart finding, row 11 of round 2: a daemon configured with runtime actors reaches the
+// enrolled agent of an issue actor's role again after it restarts, through the agent runs its boot
+// restores (restoreAgentRuns) from the stored claim, whose actor locator's LauncherID is the actor's
+// UID, and the run the earlier daemon recorded. Each daemon builds its actor runtime from its actors
+// block, as a deployed daemon does. Daemon A orders the tester's run with an agent program; the
+// actor's launchers connect to A's worker stream, and A hands the agent an enrollment over the
+// claim's connection (the supervisor's Conns). A stops. Daemon B, over the same store, holds the run
+// at its boot, before any launcher connects. The actor's PID 1 reconnects naming its adoption and
+// answers the adoption B sends again, the tester's launcher says hello again, and B's enrollment over
+// the claim's connection reaches it. The control is a LauncherID that is empty for an actor
+// locator, as before round 1's fix: B restores no run, and the test fails at B's agent runs.
+func TestARestartedActorDaemonReachesItsEnrolledAgentThroughTheRunsItRestores(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	issuer := newActorTokenIssuer(t)
+	cfg := workflowConfig(t, workflowNATS(t))
+	block := testActorsBlock()
+	block.ActorTokenIssuers = []config.ActorTokenIssuer{{URL: issuer.url, CAFile: issuer.caFile}}
+	block.APITokenFile = filepath.Join(t.TempDir(), "substrate-token")
+	if err := os.WriteFile(block.APITokenFile, []byte("substrate-api-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Runtime = config.Runtime{Name: config.RuntimeActors, Actors: block}
+	cfg.ACPRoles = []claim.Role{claim.RoleTester}
+
+	issue := cfg.Project + "-1"
+	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Testing)}, slots: []string{issue}})
+	st := openTestStore(t, cfg)
+	atespace, err := actors.Atespace(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners, name, uid := actorOwners{st: st, project: cfg.Project}, strings.ToLower(issue)+"-abcdefgh", uuid.NewString()
+	if _, _, err := owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: name, RequestID: uuid.NewString(),
+		Kind: actors.OwnerIssue, Key: issue, Template: block.IssueTemplate}); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := owners.Bind(ctx, atespace, name, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := owners.RecordActor(ctx, uid, bound.Revision, actors.Answer{Activation: "act-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := previousClaim(t, cfg, issue, issue, claim.RoleTester, supervise.StateReady)
+	c.Locator = &runtime.Locator{Runtime: runtime.RuntimeActors, Claim: c.Token, Incarnation: runtime.ActorIncarnation(uid, 1),
+		Actor: &runtime.ActorLocator{Atespace: atespace, Name: name, UID: uid, Role: claim.RoleTester, RoleGeneration: 1}}
+	putPreviousRun(t, cfg, previousRun{claims: []supervise.Claim{c}})
+
+	type booted struct {
+		conns  runtime.Conns
+		runs   *taskwayRuns
+		stream string
+	}
+	boot := func() (*daemon, booted) {
+		t.Helper()
+		conns, runs, streams := make(chan runtime.Conns, 1), make(chan *taskwayRuns, 1), make(chan string, 1)
+		o := overrides{clock: stillClock{}, listen: heldListen, getenv: alertTopic, workflowTokens: &workflowTokenRecorder{}}
+		o.streamListen = func(network, address string) (net.Listener, error) {
+			listener, err := net.Listen(network, address)
+			if err == nil {
+				select {
+				case streams <- listener.Addr().String():
+				default:
+				}
+			}
+			return listener, err
+		}
+		o.bootSupervisor = func(s *supervisor) { conns <- s.deps.Conns }
+		o.bootAgentRuns = func(r *taskwayRuns) { runs <- r }
+		d := startDaemon(t, cfg, o)
+		return d, booted{conns: testwait.Receive(t, "the daemon's claim connections", conns), runs: testwait.Receive(t, "the daemon's agent runs", runs),
+			stream: testwait.Receive(t, "the daemon's worker stream address", streams)}
+	}
+	launchers := &actorLaunchers{t: t, owner: owner, issue: issue, session: c.Session,
+		token: issuer.token(t, owner, block.LauncherAudience()), enrolled: make(chan string, 4)}
+	enroll := func(b booted, enrollment string) {
+		t.Helper()
+		var conn runtime.Conn
+		testwait.Eventually(t, "the daemon's connection to the tester's agent over its launcher", func() bool {
+			var ok bool
+			conn, ok = b.conns.Conn(c.Token)
+			return ok
+		})
+		if err := conn.AgentSecretsEnrollment(ctx, enrollment); err != nil {
+			t.Fatalf("the daemon's enrollment %s of the tester's agent = %v, want it handed to the tester's launcher", enrollment, err)
+		}
+		if got := testwait.Receive(t, "the enrollment at the tester's launcher", launchers.enrolled); got != enrollment {
+			t.Fatalf("the tester's launcher got enrollment %q, want %s", got, enrollment)
+		}
+	}
+
+	first, a := boot()
+	if err := a.runs.Ordered(ctx, c.Token, uid, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	launchers.connect(a.stream)
+	enroll(a, "enrollment-a")
+	first.stop()
+
+	rebindHeldPorts(t, &cfg)
+	_, b := boot()
+	_, registry, _ := b.runs.held()
+	if run, ok := registry.AgentRun(c.Token); !ok || run != (taskway.Run{Generation: 1, PodUID: uid}) {
+		t.Fatalf("the restarted daemon's agent runs hold %+v (held %t) for %s, want generation 1 in actor %s, restored from the stored claim and the run daemon A recorded",
+			run, ok, c.Token, uid)
+	}
+	launchers.connect(b.stream)
+	enroll(b, "enrollment-b")
 }

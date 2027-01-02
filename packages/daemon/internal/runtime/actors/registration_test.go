@@ -3,15 +3,25 @@ package actors
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"math/big"
 	"net"
+	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +29,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
@@ -31,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -959,20 +971,22 @@ func TestAnActorsRoleReplacesItsLiveGenerationOnlyAfterStoppingIt(t *testing.T) 
 	}
 }
 
-// v-launcher-registration through the daemon's worker stream, and the review's finding that the
-// actor token controls role streams: each refused hello gets no launcher_hello_ack, its connection
-// closes, and it adds no launcher session or link. A role hello is admitted only in the activation
-// of its actor's open link, only when the actor's owner record holds that activation, the one Agent
-// Substrate answered the resume with, and only once that link's launcher has answered the daemon's
-// adoption on that connection: the adoption the launcher names in its actor hello, as after a daemon
+// v-launcher-registration through the worker endpoint of a daemon configured with runtime actors:
+// each hello goes over WSS to the daemon's TLS API server, which serves the worker stream there
+// (daemonListener). Each refused hello gets no launcher_hello_ack, its connection closes, and it
+// adds no launcher session or link. A role hello is admitted only in the activation of its actor's
+// open link, only when the actor's owner record holds that activation, the one Agent Substrate
+// answered the resume with, and only once that link's launcher has answered the daemon's adoption
+// on that connection: the adoption the launcher names in its actor hello, as after a daemon
 // restart, is no proof of one, so a role on a link whose launcher answers no adoption is refused. A
 // record that holds no activation while the link serves has the resume sent again for it, and the
 // hello is judged by the activation that answer names: admitted in act-2, refused when it names
-// none, and refused on a link of none. The controls are a resolver that compares no activation and
-// waits for no adoption, which admits the hello of the earlier activation; a resolver that reads no
-// record's activation, which admits the hello the record refuses; a resolver that sends no resume
-// again, which refuses the hello the answer admits; and a resolver that takes the adoption a hello
-// names, which admits the role on the link that answered no adoption.
+// none, and refused on a link of none. The controls are an API server that mounts no worker stream,
+// whose WSS upgrade is refused, so no hello reaches a resolver; a resolver that compares no
+// activation and waits for no adoption, which admits the hello of the earlier activation; a
+// resolver that reads no record's activation, which admits the hello the record refuses; a resolver
+// that sends no resume again, which refuses the hello the answer admits; and a resolver that takes
+// the adoption a hello names, which admits the role on the link that answered no adoption.
 func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -1055,7 +1069,7 @@ func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing
 			tc.setup()
 		}
 		before := opened()
-		acknowledged := dialHello(t, g.ctx, ln.Addr(), tc.hello)
+		acknowledged := dialHello(t, g.ctx, ln, tc.hello)
 		switch {
 		case tc.want == "" && !acknowledged:
 			t.Fatalf("%s: the listener closed the hello, want launcher_hello_ack; its log:\n%s", tc.name, logs)
@@ -1161,23 +1175,94 @@ func (l *lockedLog) String() string {
 	return l.buf.String()
 }
 
-func (g *rig) daemonListener(log io.Writer) *stream.Listener {
+// daemonEndpoint is the worker endpoint of a daemon as an actor's launcher dials it: the WSS address
+// of the stream on the daemon's API server, and the CA file that the launcher trusts for it.
+type daemonEndpoint struct {
+	address, caFile string
+}
+
+// daemonListener serves the worker stream as a daemon configured with runtime actors, tls_cert_file
+// and tls_key_file serves it (daemon_api.go serve): the stream's listener, opened as openSupervision
+// opens it at the daemon's worker stream address, with the runtime's resolver set on it as the actor
+// factory sets it (daemon/actors.go build), handed to the daemon's API server as its WorkerStream,
+// which mounts it at transport.Path, and that server served over TLS with the certificate pair. The
+// listener logs to log. An actor's launcher reaches it as a launcher does, over transport.NewDial's
+// WSS, trusting the pair's certificate; TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort checks
+// that serve builds the server so.
+func (g *rig) daemonListener(log io.Writer) daemonEndpoint {
 	g.t.Helper()
+	host := testport.LoopbackIP().String()
 	noBootTokens := func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }
-	ln, err := stream.Listen(g.ctx, "tcp://"+net.JoinHostPort(testport.LoopbackIP().String(), "0"), noBootTokens,
+	ln, err := stream.Listen(g.ctx, "tcp://"+net.JoinHostPort(host, "0"), noBootTokens,
 		stream.Options{RPCTimeout: 5 * time.Second, Log: slog.New(slog.NewTextHandler(log, nil))})
 	if err != nil {
 		g.t.Fatal(err)
 	}
 	ln.SetLauncherResolver(g.resolve)
-	return ln
+	certFile, keyFile := writeServingCertificate(g.t, host)
+	listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	server := api.NewServer(host, port, api.Options{WorkerStream: ln, Log: slog.New(slog.NewTextHandler(log, nil))})
+	served := make(chan error, 1)
+	go func() { served <- server.ServeTLS(listener, certFile, keyFile) }()
+	g.t.Cleanup(func() {
+		_ = server.Close()
+		if err := <-served; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			g.t.Errorf("the daemon's API server: %v", err)
+		}
+	})
+	return daemonEndpoint{address: "wss://" + net.JoinHostPort(host, strconv.Itoa(port)) + transport.Path, caFile: certFile}
 }
 
-func dialHello(t *testing.T, ctx context.Context, addr string, hello shimwire.LauncherHello) bool {
+// writeServingCertificate writes a self-signed certificate for the IP address host and its key, so
+// the certificate is also the only CA that a client of the test needs.
+func writeServingCertificate(t *testing.T, host string) (certFile, keyFile string) {
 	t.Helper()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(addr, "tcp://"))
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: host},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true,
+		IPAddresses: []net.IP{net.ParseIP(host)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile = filepath.Join(dir, "server.pem"), filepath.Join(dir, "server.key")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certFile, keyFile
+}
+
+// dialHello says hello at the daemon's worker endpoint as a launcher does: over WSS to the stream on
+// the API server, trusting the endpoint's CA. It reports whether the daemon acknowledged the hello;
+// a refused hello's connection closes with no answer.
+func dialHello(t *testing.T, ctx context.Context, endpoint daemonEndpoint, hello shimwire.LauncherHello) bool {
+	t.Helper()
+	dial, err := transport.NewDial("wss", endpoint.caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := dial(ctx, endpoint.address)
+	if err != nil {
+		t.Fatalf("the launcher of %s dialled the daemon's worker endpoint %s: %v", hello.LauncherID, endpoint.address, err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	body, err := json.Marshal(hello)
@@ -1196,7 +1281,7 @@ func dialHello(t *testing.T, ctx context.Context, addr string, hello shimwire.La
 		return false
 	}
 	if frame, err := shimwire.Decode(line); err != nil || frame.FrameType() != (shimwire.LauncherHelloAck{}).FrameType() {
-		t.Fatalf("the listener answered the hello of %s with %q, want launcher_hello_ack or a closed connection", hello.LauncherID, line)
+		t.Fatalf("the daemon answered the hello of %s with %q, want launcher_hello_ack or a closed connection", hello.LauncherID, line)
 	}
 	return true
 }

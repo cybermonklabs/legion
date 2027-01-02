@@ -65,6 +65,7 @@
     "TestRuntimeSuiteControlUnfenced",
     "TestRuntimeSuiteControlStaleStop",
     "TestRuntimeSuiteControlStaleReport",
-    "TestRuntimeSuiteControlWrongHarness"
+    "TestRuntimeSuiteControlWrongHarness",
+    "TestRuntimeSuiteControlNoSuspend"
   ]
 }

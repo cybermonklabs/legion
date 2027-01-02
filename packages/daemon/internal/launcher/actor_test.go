@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -650,6 +651,145 @@ func TestAnActorsLauncherServesTheRolesALaterAdoptionAdds(t *testing.T) {
 	}
 	cancel()
 	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v", err)
+	}
+}
+
+// INFRA-9380 M1: an actor's role launcher replaces its running generation in the order that the
+// actor runtime's relaunch sends (actors/spawn.go): launcher_stop of the running generation 1, then
+// launcher_start of generation 2. The launcher tells generation 1's exit before it answers the start
+// of generation 2, generation 2's first process starts after generation 1's last beat, and no
+// process of generation 1 beats while generation 2 runs. Each role of an actor runs under role-init,
+// so the test needs user namespaces and runs in GitHub CI. The control sends the start of generation
+// 2 before the stop of generation 1: the launcher refuses it with "generation 1 is still running",
+// and the test fails at that start.
+func TestAnActorsRoleLauncherEndsTheRunningGenerationBeforeItStartsTheNext(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	scratch := namespaceScratch(t, "")
+	rolesDir, home, homeMounts := filepath.Join(scratch, "roles"), filepath.Join(scratch, "home"), filepath.Join(scratch, "home-mounts")
+	fixed, temp, tree := filepath.Join(scratch, "fixed"), filepath.Join(scratch, "role-tmp"), filepath.Join(scratch, "tree")
+	for _, dir := range []string{home, homeMounts, tree, filepath.Join(rolesDir, RoleHomesDir)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := layOutRoles(rolesDir, fixed, map[string]string{"controller": "an actor's role reads no launcher token\n"}); err != nil {
+		t.Fatal(err)
+	}
+	useRoleLayout(t, home, homeMounts, fixed, temp)
+	daemon := newFakeActorDaemon(t, shimwire.LauncherHelloAck{ActorFrames: true}, controllerActorAdoption(tree))
+	route := lifeRoute(t, &wallClock{now: time.Now()})
+	log := &lockedBuffer{}
+	keepRigLog(t, log)
+	cfg := launcherFor(t, Config{
+		Connect: "tcp://" + daemon.listener.Addr().String(), RolesDir: rolesDir, Actor: true, ActorMetadata: actorMetadataDir(t),
+		ActorTokenURL: route.server.URL, ActorTokenCAFile: route.caFile, PodUID: testActorUID,
+		StopGrace: time.Second, LeakCheckDir: t.TempDir(), WatchmanDir: t.TempDir(), Stdout: log, Stderr: log,
+	})
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, cfg)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(cleanupBound(t)):
+			t.Errorf("the launcher did not leave after its context ended; its log: %s", log.String())
+		}
+	})
+	if answer, ok := received(ctx, t, daemon.actor, done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the adoption's answer is %+v, want OK; the launcher's log: %s", answer, log.String())
+	}
+	role := received(ctx, t, daemon.roles, done, "the controller's connection")
+	until := func(what string, want func(shimwire.Frame) bool) {
+		t.Helper()
+		for {
+			frame := received(ctx, t, role.frames, done, what)
+			if frame == nil {
+				t.Fatalf("the controller's connection ended before %s; the launcher's log: %s", what, log.String())
+			}
+			if want(frame) {
+				return
+			}
+		}
+	}
+	start := func(generation uint64) shimwire.LauncherStartResult {
+		t.Helper()
+		n := strconv.FormatUint(generation, 10)
+		command := shimwire.LauncherStart{ID: "start-" + n, Generation: generation, Argv: []string{"/bin/sh", "-c",
+			`/bin/date +%s%N > /tmp/start-` + n + `.tmp && /bin/mv /tmp/start-` + n + `.tmp /tmp/start-` + n +
+				`; while :; do /bin/date +%s%N > /tmp/beat-` + n + `.tmp && /bin/mv /tmp/beat-` + n + `.tmp /tmp/beat-` + n + `; /bin/sleep 0.05; done`}}
+		if err := role.writer.WriteFrame(command); err != nil {
+			t.Fatal(err)
+		}
+		var result shimwire.LauncherStartResult
+		until("the answer to "+command.ID, func(frame shimwire.Frame) bool {
+			got, ok := frame.(shimwire.LauncherStartResult)
+			result = got
+			return ok && got.ID == command.ID
+		})
+		return result
+	}
+	stop := func(generation uint64) {
+		t.Helper()
+		n := strconv.FormatUint(generation, 10)
+		// The actor runtime's stopFrame, with the rig's stop grace.
+		if err := role.writer.WriteFrame(shimwire.LauncherStop{ID: "stop-" + n, Generation: generation, GraceMs: 1000}); err != nil {
+			t.Fatal(err)
+		}
+		answered, exited := false, false
+		until("the answer to stop-"+n+" and the exit of generation "+n, func(frame shimwire.Frame) bool {
+			switch frame := frame.(type) {
+			case shimwire.LauncherStopResult:
+				if frame.ID == "stop-"+n {
+					if !frame.OK {
+						t.Fatalf("the stop of generation %d = %#v; the launcher's log: %s", generation, frame, log.String())
+					}
+					answered = true
+				}
+			case shimwire.LauncherState:
+				exited = exited || frame.Child == nil && frame.LastExit != nil && frame.LastExit.Generation == generation
+			}
+			return answered && exited
+		})
+	}
+	read := func(name string) (int64, bool) {
+		body, err := os.ReadFile(filepath.Join(temp, "controller", "tmp", name))
+		if err != nil {
+			return 0, false
+		}
+		at, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64)
+		return at, err == nil
+	}
+
+	if got := start(1); !got.OK {
+		t.Fatalf("the start of generation 1 = %#v; the launcher's log: %s", got, log.String())
+	}
+	testwait.Until(t, "the first beat of generation 1", func() (int64, bool) { return read("beat-1") })
+	stop(1)
+	last, _ := read("beat-1")
+	if got := start(2); !got.OK {
+		t.Fatalf("the start of generation 2 after the stop of generation 1 = %#v; the launcher's log: %s", got, log.String())
+	}
+	began := testwait.Until(t, "the start of generation 2", func() (int64, bool) { return read("start-2") })
+	if began <= last {
+		t.Fatalf("generation 2 started at %d, not after the last beat of generation 1 at %d", began, last)
+	}
+	testwait.Until(t, "half a second of beats of generation 2", func() (int64, bool) {
+		at, ok := read("beat-2")
+		return at, ok && time.Duration(at-began) >= 500*time.Millisecond
+	})
+	if again, _ := read("beat-1"); again != last {
+		t.Fatalf("a process of generation 1 outlived its stop: its beat moved from %d to %d while generation 2 ran", last, again)
+	}
+	stop(2)
+	cancel()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
 		t.Errorf("Run = %v", err)
 	}
 }
