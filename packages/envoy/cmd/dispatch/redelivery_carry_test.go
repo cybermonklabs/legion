@@ -553,14 +553,15 @@ func TestAnAppDebtReadFromTheBucketHoldsTheCallWhenItsRecordFails(t *testing.T) 
 	}
 }
 
-// While Dispatch can read the bucket, its App calls go out together, as main's did: the App holds
-// give no call the slot, and each call reads the rate limits once, main's one read. Here the App's
-// hold in the rate limits ended a second ago, and three App calls of one process begin together;
-// GitHub keeps each answer until all three have come (or 3 s has passed, which marks them apart).
-// GitHub must get all three together, no call may wait for the slot, and the process must read the
-// rate limits once for each call. Fails with the control that gives every App call the slot
+// While Dispatch's watch of the bucket's hold is current, its App calls go out together, as main's
+// did: the App holds give no call the slot, and each call reads the rate limits once, main's one
+// read. Here the process's watch is current over a bucket that owes nothing, the App's hold in the
+// rate limits ended a second ago, and three App calls of one process begin together; GitHub keeps
+// each answer until all three have come (or 3 s has passed, which marks them apart). GitHub must
+// get all three together, no call may wait for the slot, and the process must read the rate limits
+// once for each call. Fails with the control that gives every App call the slot
 // (controls/fb10/fb10-13-readable-slot.patch).
-func TestAppCallsGoTogetherAsOnMainWhileTheBucketCanBeRead(t *testing.T) {
+func TestAppCallsGoTogetherAsOnMainWhileTheWatchIsCurrent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	h := newHandoff(t, "")
