@@ -328,7 +328,7 @@ func heldRelationLockErrors(locks map[string][]string, existing, dropped, held m
 
 func TestHeldRelationLockRuleAllowsOnlyOneExistingRelation(t *testing.T) {
 	t.Parallel()
-	existing := map[string]bool{"comments": true, "messages": true, "asks": true}
+	existing := map[string]bool{"comments": true, "asks": true, "questions": true}
 	held := map[string]bool{"comments": true}
 	for _, test := range []struct {
 		name    string
@@ -338,11 +338,11 @@ func TestHeldRelationLockRuleAllowsOnlyOneExistingRelation(t *testing.T) {
 	}{
 		{"held alone", map[string][]string{"comments": {"AccessExclusiveLock"}}, nil, nil},
 		{"held beside new table", map[string][]string{"comments": {"AccessExclusiveLock"}, "new_table": {"AccessExclusiveLock"}}, nil, nil},
-		{"held beside existing read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessShareLock"}}, nil, []string{"comments"}},
-		{"held beside existing write", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"ShareRowExclusiveLock"}}, nil, []string{"comments"}},
-		{"trigger beside existing read", map[string][]string{"comments": {"ShareRowExclusiveLock"}, "messages": {"AccessShareLock"}}, nil, nil},
-		{"held beside the table that it drops", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessExclusiveLock"}}, map[string]bool{"messages": true}, nil},
-		{"held beside the table that it drops and another read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessExclusiveLock"}, "asks": {"AccessShareLock"}}, map[string]bool{"messages": true}, []string{"comments"}},
+		{"held beside existing read", map[string][]string{"comments": {"AccessExclusiveLock"}, "asks": {"AccessShareLock"}}, nil, []string{"comments"}},
+		{"held beside existing write", map[string][]string{"comments": {"AccessExclusiveLock"}, "asks": {"ShareRowExclusiveLock"}}, nil, []string{"comments"}},
+		{"trigger beside existing read", map[string][]string{"comments": {"ShareRowExclusiveLock"}, "asks": {"AccessShareLock"}}, nil, nil},
+		{"held beside the table that it drops", map[string][]string{"comments": {"AccessExclusiveLock"}, "asks": {"AccessExclusiveLock"}}, map[string]bool{"asks": true}, nil},
+		{"held beside the table that it drops and another read", map[string][]string{"comments": {"AccessExclusiveLock"}, "asks": {"AccessExclusiveLock"}, "questions": {"AccessShareLock"}}, map[string]bool{"asks": true}, []string{"comments"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := heldRelationLockErrors(test.locks, existing, test.dropped, held); !slices.Equal(got, test.want) {
