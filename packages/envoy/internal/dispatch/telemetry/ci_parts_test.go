@@ -33,6 +33,7 @@ type ciParts struct {
 	store     *telemetrytest.Store
 	main      string // the CI refresh's MODIFY QUERY statement
 	parts     string // the parts refresh's query
+	due       string // the CI due refresh's MODIFY QUERY statement
 	stateView string // the CREATE statement of events.issue_ci_parts_state
 	issues    []string
 }
@@ -75,9 +76,12 @@ func newCIParts(t *testing.T, views ...string) *ciParts {
 			c.parts = "ALTER TABLE events.issue_ci_parts_refresh MODIFY QUERY\n" + query
 		case strings.HasPrefix(code, "CREATE OR REPLACE VIEW events.issue_ci_parts_state\n"):
 			c.stateView = statement
+		case strings.HasPrefix(code, "ALTER TABLE events.timeline_changes_ci_due MODIFY QUERY\n"):
+			c.due = statement
 		}
 	}
-	for what, statement := range map[string]string{"the CI refresh's query": c.main, "the parts refresh's query": c.parts} {
+	for what, statement := range map[string]string{"the CI refresh's query": c.main, "the parts refresh's query": c.parts,
+		"the CI due refresh's query": c.due} {
 		if n := len(ciRunBudget.FindAllString(statement, -1)); n != 1 {
 			t.Fatalf("control: %s in %s names its budget %d times, want once", what, ciPartsMigration, n)
 		}
@@ -131,7 +135,7 @@ func (c *ciParts) query(query string) string {
 	return c.store.Query(c.t, telemetrytest.Admin, query)
 }
 
-// budget gives each of views, the CI refresh or the parts refresh, a budget of rows.
+// budget gives each of views, the CI refresh, the parts refresh or the CI due refresh, a budget of rows.
 func (c *ciParts) budget(rows int, views ...string) {
 	c.t.Helper()
 	start := time.Now()
@@ -139,7 +143,7 @@ func (c *ciParts) budget(rows int, views ...string) {
 		c.t.Logf("gave %s a budget of %d in %.1f s", strings.Join(views, " and "), rows, time.Since(start).Seconds())
 	}()
 	for _, view := range views {
-		statement := map[string]string{ciRefresh: c.main, ciPartsRefresh: c.parts}[view]
+		statement := map[string]string{ciRefresh: c.main, ciPartsRefresh: c.parts, ciDue: c.due}[view]
 		if statement == "" {
 			c.t.Fatalf("events.%s has no budget to cut", view)
 		}
@@ -986,6 +990,41 @@ func TestAPartPastItsDueIsComputedAgainBeforeItsIssueIsPublished(t *testing.T) {
 		t.Fatalf("after its part was computed again the CI refresh stored %d rows of CID-1, want 1 (parts state %q)", n, c.state("CID-1"))
 	}
 	c.storedIsOneRead("CID-1")
+}
+
+// An issue whose parts are stale is marked changed again only while it still weighs more than the run
+// budget. Issue CIE-1 of pull requests A (one head of 5 jobs) and B (one head of 6 jobs), with the
+// parts and due budgets cut to 8: its parts are computed, then a late job on A's head makes A's part
+// stale. Control: the CI due refresh marks the issue changed, since it weighs 14. B's credit is then
+// taken back, so it weighs 7, at most the budget, and its parts stay stale: the same refresh leaves it,
+// because no parts run takes an issue that light and each mark would give it a batch and no part back.
+func TestAStaleIssueUnderTheRunBudgetIsNotMarkedChangedAgain(t *testing.T) {
+	c := newCIParts(t, ciPartsRefresh, ciDue)
+	c.pullRequest("CIE", 1, ciHead{jobs: 5, hour: 1})
+	c.pullRequest("CIE", 2, ciHead{jobs: 6, hour: 2})
+	c.credit("CIE", 701, "CIE-1", 9101)
+	c.credit("CIE", 702, "CIE-1", 9102)
+	c.mark("CIE-1")
+	c.budget(8, ciPartsRefresh, ciDue)
+	c.computeParts("CIE-1", 2)
+	c.lateJob("CIE", 1, 0, 9001)
+	if got := c.state("CIE-1"); !strings.HasPrefix(got, "parts stale") {
+		t.Fatalf("control: with a late job on one head CIE-1's parts state is %q, want parts stale", got)
+	}
+	before := c.changes("CIE-1")
+	c.refresh(ciDue)
+	if after := c.changes("CIE-1"); after <= before {
+		t.Fatalf("control: the CI due refresh left CIE-1's changes at %d, want it marked changed while it is heavier than the run budget with a stale part", after)
+	}
+	c.credit("CIE", 702, "", 9103)
+	if got := c.state("CIE-1"); !strings.HasPrefix(got, "parts stale") {
+		t.Fatalf("with B's credit taken back CIE-1's parts state is %q, want parts stale", got)
+	}
+	before = c.changes("CIE-1")
+	c.refresh(ciDue)
+	if after := c.changes("CIE-1"); after != before {
+		t.Errorf("the CI due refresh marked CIE-1 changed again (%d changes, was %d): it weighs at most the run budget now, so no parts run takes it and each mark gives it a batch alone (parts state %q)", after, before, c.state("CIE-1"))
+	}
 }
 
 // A published issue's row past its ci_due is not stored again as covered. Issue CIT-1 as CID-1 above is

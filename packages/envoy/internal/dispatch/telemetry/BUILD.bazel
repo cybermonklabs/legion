@@ -133,6 +133,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_ci_parts_due_test": [
         "TestAPartPastItsDueIsComputedAgainBeforeItsIssueIsPublished",
     ],
+    "telemetry_containers_ci_stale_light_test": [
+        "TestAStaleIssueUnderTheRunBudgetIsNotMarkedChangedAgain",
+    ],
     "telemetry_containers_ci_touch_due_test": [
         "TestARowPastItsDueIsNotStoredAgain",
     ],
@@ -614,6 +617,7 @@ _PART_BUDGETS = {
     "telemetry_containers_ci_parts_busy_test": ("small", 60),
     "telemetry_containers_ci_credit_flap_test": ("small", 60),
     "telemetry_containers_ci_parts_due_test": ("small", 60),
+    "telemetry_containers_ci_stale_light_test": ("small", 60),
     "telemetry_containers_ci_touch_due_test": ("small", 60),
     "telemetry_containers_ci_run_marker_test": ("small", 60),
     "telemetry_containers_ci_stale_open_test": ("small", 60),
@@ -789,6 +793,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_ci_parts_busy_test": _MIGRATED_HELD_CLICKHOUSE,
     "telemetry_containers_ci_credit_flap_test": _MIGRATED_HELD_CLICKHOUSE,
     "telemetry_containers_ci_parts_due_test": _MIGRATED_HELD_CLICKHOUSE,
+    "telemetry_containers_ci_stale_light_test": _MIGRATED_HELD_CLICKHOUSE,
     "telemetry_containers_ci_touch_due_test": _MIGRATED_HELD_CLICKHOUSE,
     "telemetry_containers_ci_run_marker_test": _MIGRATED_HELD_CLICKHOUSE,
     "telemetry_containers_ci_stale_open_test": _MIGRATED_CLICKHOUSE,

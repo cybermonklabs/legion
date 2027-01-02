@@ -633,7 +633,9 @@ ALTER TABLE events.issue_ci_rows ADD COLUMN IF NOT EXISTS parts_at Nullable(Date
 -- row's parts_at is theirs); 'parts stale' where a part's inputs now are not those it was computed from
 -- (events.issue_ci_part_inputs_of), or its earliest due has passed; 'above publish ceiling' where their
 -- weight is above the ceiling; else 'ready to publish'. The inputs are read for the issues whose parts are
--- all done and not published alone.
+-- all done and not published alone. weight_now is the issue's weight in those inputs, which the CI due
+-- refresh reads to leave a stale issue that now weighs at most the run budget: the CI refresh computes such
+-- an issue in a batch, and no parts run takes it, so marking it changed would bring nothing back.
 CREATE OR REPLACE VIEW events.issue_ci_parts_state
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH (SELECT groupArray((p.project, p.issue_key, p.part_count, p.parts_done, p.weight, p.parts_at, p.due, p.done, c.ci_computed_at,
@@ -659,7 +661,7 @@ WITH (SELECT groupArray((p.project, p.issue_key, p.part_count, p.parts_done, p.w
     (SELECT arrayMap(r -> (r.1, r.2), unpublished)) AS unpublished_issues,
     (SELECT arrayMap(r -> r.3, unpublished)) AS unpublished_counts
 SELECT n.project AS project, n.issue_key AS issue_key, r.3 AS part_count, r.4 AS parts_done, r.5 AS weight, toUInt64(5000000) AS publish_ceiling,
-    r.6 AS parts_at, r.9 AS ci_computed_at, r.7 AS due,
+    i.weight_now AS weight_now, r.6 AS parts_at, r.9 AS ci_computed_at, r.7 AS due,
     -- A done part is stale where its inputs now (a part with no head: none) are not those it was computed from,
     -- or its earliest due has passed.
     arrayCount(d -> d.2 != arrayFirst(x -> x.1 = d.1, i.inputs_now).2 OR ifNull(d.3 <= now64(3, 'UTC'), false), r.8) AS stale_parts,
@@ -670,7 +672,7 @@ SELECT n.project AS project, n.issue_key AS issue_key, r.3 AS part_count, r.4 AS
         'ready to publish') AS state
 FROM (SELECT r.1 AS project, r.2 AS issue_key, r FROM (SELECT arrayJoin(newest) AS r)) AS n
 LEFT JOIN (
-    SELECT project, issue_key, groupArray((part, fingerprint)) AS inputs_now
+    SELECT project, issue_key, groupArray((part, fingerprint)) AS inputs_now, sum(weight) AS weight_now
     FROM events.issue_ci_part_inputs_of(issues = unpublished_issues, part_counts = unpublished_counts)
     GROUP BY project, issue_key
 ) AS i ON i.project = n.project AND i.issue_key = n.issue_key;
@@ -1043,15 +1045,20 @@ SELECT * FROM events.issue_ci_rows_of(plan = assumeNotNull(plan))
 SETTINGS join_use_nulls = 0, max_threads = 2, query_plan_join_swap_table = 0, parallel_distributed_insert_select = 0;
 
 -- The CI due refresh (20261223060000_stored_ci_segments) marks changed, each minute, each issue whose stored CI
--- has passed its ci_due, and now also each issue whose parts are stale (events.issue_ci_parts_state): a part
--- whose inputs changed, which the parts refresh may have passed while it computed the issue's other parts, or
--- whose earliest due has passed. The parts refresh then takes the issue again and computes those parts. An issue
--- with a part it cannot compute (one head heavier than its run budget) stays 'parts stale' and is marked each minute.
+-- has passed its ci_due, and now also each issue whose parts are stale (events.issue_ci_parts_state) while it
+-- still weighs more than the run budget: a part whose inputs changed, which the parts refresh may have passed
+-- while it computed the issue's other parts, or whose earliest due has passed. The parts refresh then takes the
+-- issue again and computes those parts. An issue with a part it cannot compute (one head heavier than its run
+-- budget) stays 'parts stale' and is marked each minute. An issue whose weight now is at most the run budget is
+-- left: its parts stay stale until their TTL, no parts run takes it (the parts refresh targets an issue heavier
+-- than the budget), and the CI refresh stores it in a batch on its next change, so a mark each minute would give
+-- it a batch each minute and no part back.
 ALTER TABLE events.timeline_changes_ci_due MODIFY QUERY
+WITH toUInt64(1500000) AS run_budget
 SELECT DISTINCT project, issue_key FROM (
     SELECT project, issue_key FROM events.issue_ci_rows FINAL WHERE ci_due <= now64(3, 'UTC')
     UNION ALL
-    SELECT project, issue_key FROM events.issue_ci_parts_state WHERE state = 'parts stale'
+    SELECT project, issue_key FROM events.issue_ci_parts_state WHERE state = 'parts stale' AND weight_now > run_budget
 )
 SETTINGS join_use_nulls = 0;
 
