@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch spends far less of its database's processor time on the CI record of a commit. Each read of
+  that record asked the view `ci_repair_needs` which repairs gave up, and the database needed 35 ms to
+  plan that view. A repair gives up a day after its object was owed at the earliest, so Dispatch now
+  asks the view only about commits that are old enough and whose objects a repair has read.
+time: 2027-01-02T13:48:00Z
+custom:
+    Issue: INFRA-7170

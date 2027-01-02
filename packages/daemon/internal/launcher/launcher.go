@@ -1293,7 +1293,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		if err != nil {
 			return abandon(err)
 		}
-		made, err := keeper.newWorkspace(ctx, env, m.stderr)
+		made, err := newWorkspaceOf(ctx, command, env, clientURL, m.cfg.resumeLookup, keeper, m.stderr)
 		if err != nil {
 			return abandon(err)
 		}
@@ -2006,6 +2006,35 @@ func workspaceMadeAfter(written time.Time, env []string, file string, log io.Wri
 		return time.Time{}
 	}
 	return created
+}
+
+// newWorkspaceOf is when the workspace was made, if that was after the last line of the conversation that the agent goes on
+// with, and zero otherwise. Oh My Pi keeps its conversations itself, so no keeper knows when that line was written.
+func newWorkspaceOf(ctx context.Context, command shimwire.LauncherStart, env []string, clientURL string, lookup resumeLookup,
+	keeper *claudeKeeper, log io.Writer) (time.Time, error) {
+	conversation := command.Agent.Conversation
+	if command.Agent.Program != shimwire.AgentProgramOhMyPi {
+		return keeper.newWorkspace(ctx, env, log)
+	}
+	if conversation == "" || shimwire.EnvValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
+		return time.Time{}, nil
+	}
+	file, err := sessionByID(ctx, env, conversation, clientURL, lookup, log)
+	if err == nil {
+		var sessions sessionDial
+		if sessions, err = newSessionDial(env, clientURL, lookup); err == nil {
+			var written time.Time
+			var conn *ompsessions.Conn
+			if written, conn, err = sessionWritten(ctx, sessions, file); err == nil {
+				closeSessions(conn)
+				return workspaceMadeAfter(written, env, file, log), nil
+			}
+		}
+	}
+	if errors.Is(err, shimwire.SessionGone) {
+		return time.Time{}, nil
+	}
+	return time.Time{}, err
 }
 
 func sessionWritten(parent context.Context, sessions sessionDial, file string) (time.Time, *ompsessions.Conn, error) {

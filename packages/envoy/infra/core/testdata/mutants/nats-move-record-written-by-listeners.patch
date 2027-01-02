@@ -15,17 +15,17 @@
  	}
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -136,6 +136,7 @@
+@@ -137,6 +137,7 @@
  	grant.Publish = append(grant.Publish, Presence()...)
  	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
  	grant.Publish = append(grant.Publish, TransferReads()...)
 +	grant.Publish = append(grant.Publish, kvSubjects+native.TransfersBucket+".>")
- 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+ 	grant.Publish = append(grant.Publish, successorsRead(machineID)...)
+ 	grant.Publish = append(grant.Publish, RolesTogether)
  	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
- 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -381,6 +381,7 @@
+@@ -382,6 +382,7 @@
  		}
  	}
  

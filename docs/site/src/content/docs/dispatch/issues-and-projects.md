@@ -419,6 +419,15 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 - **Pull requests** lists the GitHub pull requests linked to the issue, each with its state and
   checks, and **Links** the other links. Each list shows ten and then **+N**.
 
+### Links to GitHub
+
+Dispatch stores a link of an issue as it is typed, with one exception.
+A link to a pull request or an issue of GitHub's can have another form than the address of its page, such as `https://github.com/acme/web/pull/12.diff` or `https://api.github.com/repos/acme/web/pulls/12`.
+Dispatch stores such a link as the address of the page with the typed link behind a `#`, as in `https://github.com/acme/web/pull/12#https://github.com/acme/web/pull/12.diff`, and encodes a space, a `%` and a `#` of the typed link.
+A link that begins with the address of the page, such as one to its `/files` or to a comment, stays as it is typed.
+What asks for the address of the page alone, such as the issue that a pull request belongs to, does not take the longer form for it.
+To remove such a link with `dispatch issue-update --remove-external-link`, give the stored address, which `dispatch read` shows.
+
 ### Changes Dispatch has not confirmed
 
 Every change you make — a status, a priority, an assignee, labels, a pin, an answer to an ask, a
@@ -492,8 +501,8 @@ and the change may be made twice. The corner says so. A change whose answer was 
 refused on its next try before Dispatch has looked for the first one, for example because you may no
 longer see the issue. The first try may have been saved then, so the corner lists the change as
 **Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
-some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
-refusal shown after a lost answer reads that way.
+some changes, such as a pin, Dispatch does not look for the first try at all, so every refusal shown
+after a lost answer reads that way.
 
 The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
 **Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
