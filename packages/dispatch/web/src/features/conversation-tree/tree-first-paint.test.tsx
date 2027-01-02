@@ -6,6 +6,7 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { focusAsLanding } from "../../components/focus-place";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
 import { moveTheBox, resetWhereThePageLeftIt } from "../../lib/readers-place";
@@ -452,6 +453,49 @@ test("an empty tree opens no first line with the caret over the control the read
   );
   expect(tab.box.querySelector("textarea"), "the empty tree opened a first line").toBeNull();
 });
+
+for (const [holder, html, place, landed] of [
+  [
+    "open Details",
+    '<aside data-details=""><button type="button">Close</button></aside>',
+    "button",
+    false,
+  ],
+  [
+    "an open dialog",
+    '<div role="dialog"><button type="button">Close</button></div>',
+    "button",
+    false,
+  ],
+  ["a heading another landing focused", '<h2 tabindex="-1">No child issues</h2>', "h2", true],
+] as const) {
+  test(`an empty tree opens no first line with the caret over ${holder} that held the focus before the tree came`, async () => {
+    const control = pageControl(html, place);
+    if (landed) focusAsLanding(control);
+    else control.focus();
+    const given = reads([]);
+    const tab = openTab(given, treeClient());
+    await waitFor(() => expect(given.tree).toBe(1), SEEN);
+    await rest(300);
+    expect(
+      document.activeElement,
+      `the empty tree's first line took the focus from ${holder}`
+    ).toBe(control);
+    expect(tab.box.querySelector("textarea"), "the empty tree opened a first line").toBeNull();
+  });
+
+  test(`the tree's first focus takes none from ${holder} that held the focus before the tree came`, async () => {
+    const control = pageControl(html, place);
+    if (landed) focusAsLanding(control);
+    else control.focus();
+    const tab = openTab(reads(QUESTION_AND_POST()), treeClient());
+    await waitFor(() => expect(tab.drawn()).toBe(true), SEEN);
+    await rest(300);
+    expect(document.activeElement, `the tree's landing took the focus from ${holder}`).toBe(
+      control
+    );
+  });
+}
 
 test("an address leaves the reader in the text field that took the focus while the tree waited", async () => {
   await withoutTheWait(async () => {
