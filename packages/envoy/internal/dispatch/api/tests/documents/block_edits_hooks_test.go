@@ -24,7 +24,7 @@ func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
 	if injected := apitest.DispatchRequest(t, handler, http.MethodPost, hook, nil, "alice"); injected.Code != http.StatusNoContent {
 		t.Fatalf("the emptied-task hook: status=%d body=%s, want 204", injected.Code, injected.Body.String())
 	}
-	const list = "- - [ ] B\n"
+	const list = "- [ ] []()\n  - [ ] B\n"
 	if stored, want := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID), "Intro.\n\n"+list; stored != want {
 		t.Fatalf("after the hook the document is stored as %q, want %q", stored, want)
 	}

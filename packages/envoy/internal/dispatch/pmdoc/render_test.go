@@ -1322,7 +1322,7 @@ func TestRenderKeepsBlankCodeLinesInFootnoteDefinitions(t *testing.T) {
 	}
 }
 
-func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
+func TestRenderWritesAnEmptyTaskWithAnEmptyLink(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph"}}},
@@ -1332,8 +1332,8 @@ func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown != "- \n- [x] b\n" {
-		t.Fatalf("Render() = %q, want %q", markdown, "- \n- [x] b\n")
+	if want := "- [ ] []()\n- [x] b\n"; markdown != want {
+		t.Fatalf("Render() = %q, want %q", markdown, want)
 	}
 	back, err := Parse(markdown)
 	if err != nil {
@@ -1344,7 +1344,7 @@ func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 	}
 }
 
-func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
+func TestRenderKeepsTheCheckboxOfAnEmptyTaskOverItsBlocks(t *testing.T) {
 	t.Parallel()
 	sublist := func() *Node {
 		return bulletList(false, taskItem(true, paragraph("C")), taskItem(false, paragraph("D")))
@@ -1364,29 +1364,30 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		blocks func() []*Node
 		want   string
 	}{
-		{"a sublist", func() []*Node { return []*Node{sublist()} }, "- - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"a code block", func() []*Node { return []*Node{code()} }, "- ```\n  x = 1\n  ```\n- [ ] S\n"},
-		{"a quote", func() []*Node { return []*Node{quote()} }, "- > Q\n- [ ] S\n"},
-		{"a paragraph", func() []*Node { return []*Node{paragraph("more")} }, "- more\n- [ ] S\n"},
-		{"two blocks", func() []*Node { return []*Node{paragraph("more"), sublist()} }, "- more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
+		{"a sublist", func() []*Node { return []*Node{sublist()} }, "  - [x] C\n  - [ ] D\n"},
+		{"a code block", func() []*Node { return []*Node{code()} }, "  ```\n  x = 1\n  ```\n"},
+		{"a quote", func() []*Node { return []*Node{quote()} }, "  > Q\n"},
+		{"a paragraph", func() []*Node { return []*Node{paragraph("more")} }, "\n  more\n"},
+		{"two blocks", func() []*Node { return []*Node{paragraph("more"), sublist()} }, "\n  more\n  - [x] C\n  - [ ] D\n"},
 	} {
 		for _, checked := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, checked %v", test.name, checked), func(t *testing.T) {
 				t.Parallel()
-				markdown, err := Render(list(checked, "", test.blocks(), false))
-				if err != nil {
-					t.Fatalf("Render() = %v, want the plain item %q", err, test.want)
+				task := list(checked, "", test.blocks(), false)
+				want := "- [ ] []()\n" + test.want + "- [ ] S\n"
+				if checked {
+					want = "- [x] []()\n" + test.want + "- [ ] S\n"
 				}
-				plain := list(nil, "", test.blocks(), false)
-				if markdown != test.want || markdown != mustRender(t, plain) {
-					t.Fatalf("Render() = %q, want the plain item's bytes %q", markdown, test.want)
+				markdown := mustRender(t, task)
+				if markdown != want {
+					t.Fatalf("Render() = %q, want %q", markdown, want)
 				}
 				back, err := ParseRendering(markdown)
 				if err != nil {
 					t.Fatalf("ParseRendering(%q) = %v", markdown, err)
 				}
-				if difference := readDifference(asWritten(plain), back, skip{}); difference != "" {
-					t.Fatalf("%q reads back otherwise than the plain item: %s", markdown, difference)
+				if difference := readDifference(asWritten(task), back, spreadAside); difference != "" {
+					t.Fatalf("%q reads back otherwise than the task: %s", markdown, difference)
 				}
 			})
 		}
@@ -1402,8 +1403,8 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 		{"a checked task with words over a quote", list(true, "P", []*Node{quote()}, false), "- [x] P\n  > Q\n- [ ] S\n"},
 		{"a task with words over a paragraph", list(false, "P", []*Node{paragraph("more")}, false), "- [ ] P\n\n  more\n- [ ] S\n"},
 		{"a checked task with words over two blocks", list(true, "P", []*Node{paragraph("more"), sublist()}, false), "- [x] P\n\n  more\n  - [x] C\n  - [ ] D\n- [ ] S\n"},
-		{"an empty task with no block after it", list(false, "", nil, false), "- \n- [ ] S\n"},
-		{"an empty checked task with no block after it", list(true, "", nil, false), "- \n- [ ] S\n"},
+		{"an empty task with no block after it", list(false, "", nil, false), "- [ ] []()\n- [ ] S\n"},
+		{"an empty checked task with no block after it", list(true, "", nil, false), "- [x] []()\n- [ ] S\n"},
 		{"a plain list over a sublist", list(nil, "", []*Node{sublist()}, nil), "- - [x] C\n  - [ ] D\n- S\n"},
 		{"a plain list over a code block", list(nil, "", []*Node{code()}, nil), "- ```\n  x = 1\n  ```\n- S\n"},
 		{"a plain list over a quote", list(nil, "", []*Node{quote()}, nil), "- > Q\n- S\n"},

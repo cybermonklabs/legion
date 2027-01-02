@@ -51,7 +51,11 @@ function withoutEmptyParagraphs({ attrs, content, ...rest }: Json): Json {
   const opensBelow = rest.type === "list_item" && blocks[0]?.type !== "paragraph";
   const held = opensBelow ? [{ type: "paragraph" }, ...blocks] : blocks;
   const spaced = attrs?.spread === true && blocks.length > 1;
-  return { ...rest, attrs: rest.type === "list_item" ? { ...attrs, spread: spaced } : attrs, content: held };
+  return {
+    ...rest,
+    attrs: rest.type === "list_item" ? { ...attrs, spread: spaced } : attrs,
+    content: held,
+  };
 }
 
 function readsBackWithoutEmptyParagraphs(title: string, rows: readonly Row[]): void {
@@ -131,7 +135,6 @@ staysApartOnceItsItemIsTight(
   [
     ["a", "b"],
     ["a", "2. b"],
-    ["a", "> 2. b"],
     ["> a", "b"],
     ["> a", "> b"],
     ["* a", "b"],
@@ -249,12 +252,40 @@ readsBackAsWritten("a list inside another block opens on the line below words", 
   ["- a\n\n  - [^n]: - > b\n\nc[^n]", "* a\n\n  *\n    [^n]: *\n          > b\n\nc[^n]\n"],
 ]);
 
+readsBackAsWritten("a list that opens a quote right below words stays a list", [
+  ["- a\n  >\n  > 2. b", "* a\n  >\n  > 2. b\n"],
+  ["- a\n  >\n  > -", "* a\n  >\n  > *\n"],
+  ["- a\n  >\n  > > 2. b", "* a\n  >\n  > > 2. b\n"],
+  ["- [ ] a\n  >\n  > 2. b", "* [ ] a\n  >\n  > 2. b\n"],
+  [
+    "- a\n  [^n]: b\n      >\n      > 2. c\n\nd[^n]",
+    "* a\n  [^n]: b\n      >\n      > 2. c\n\nd[^n]\n",
+  ],
+  [
+    `- a\n  :::callout${note}\n  b\n  >\n  > 2. c\n  :::`,
+    `* a\n  :::callout${note}\n  b\n  >\n  > 2. c\n  :::\n`,
+  ],
+  ["- a\n\n  > 2. b", "* a\n\n  > 2. b\n"],
+]);
+
+readsBackAsWritten("a list counts to the largest number that Markdown takes", [
+  ["999999999. a\n1. b", "999999999. a\n999999999. b\n"],
+  [
+    "999999998. a\n1. b\n1. [ ] c\n\n   d",
+    "999999998. a\n999999999. b\n999999999. [ ] c\n\n           d\n",
+  ],
+]);
+
 readsBackAsWritten("an item whose only block is a typed block stays spaced", [
   [`- :::callout${note}\n  a\n\n  :::`, `* :::callout${note}\n  a\n\n  :::\n`],
   [`- :::callout${note}\n  > a\n\n  :::`, `* :::callout${note}\n  > a\n\n  :::\n`],
   [`- :::callout${note}\n  - a\n\n  :::`, `* :::callout${note}\n  * a\n\n  :::\n`],
   [`- a\n- :::callout${note}\n  b\n\n  :::`, `* a\n* :::callout${note}\n  b\n\n  :::\n`],
   [`- :::callout${note}\n\n  :::`, `* :::callout${note}\n\n  :::\n`],
+  [
+    `- [^n]: :::callout${note}\n      a\n\n      :::\n\nb[^n]`,
+    `* [^n]: :::callout${note}\n      a\n\n      :::\n\nb[^n]\n`,
+  ],
   [
     `- [^n]: :::callout${note}\n      a\n\n      :::\n\nb[^n]`,
     `* [^n]: :::callout${note}\n      a\n\n      :::\n\nb[^n]\n`,
@@ -342,6 +373,12 @@ readsBackWithoutEmptyParagraphs("what follows an item's empty paragraphs stays i
   ["1. a\n2. [](/a)\n\n   b", "1. a\n2. b\n"],
   ["- [](/a)\n\n  [](/a)\n\n  # h", "* # h\n"],
   ["- [](/a)\n\n  [](/a)\n\n  - b\n\n  c", "* * b\n\n  c\n"],
+]);
+
+readsBackWithoutEmptyParagraphs("a spaced list that ends a quote keeps the blank line below it", [
+  ["> - a\n>\n>\n> [](/a)", "> * a\n>\n>\n"],
+  ["> - a\n>\n>   b\n>\n>\n> [](/a)", "> * a\n>\n>   b\n>\n>\n"],
+  ["> - a\n>\n> [](/a)", "> * a\n"],
 ]);
 
 readsBackAsWritten("an empty typed block elsewhere keeps its blank line", [

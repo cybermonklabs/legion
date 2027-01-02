@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-const RendererVersion = 14
+const RendererVersion = 17
 
 type renderer struct {
 	renderCounts
@@ -428,7 +428,7 @@ func loosenessReadsSpread(list *Node) bool {
 }
 
 func holdsOnlyAnEmptyParagraph(n *Node) bool {
-	return len(n.Children) == 1 && n.Children[0].Type == "paragraph" && len(n.Children[0].Children) == 0
+	return len(n.Children) == 1 && !isTask(n) && n.Children[0].Type == "paragraph" && len(n.Children[0].Children) == 0
 }
 
 func typedFence(n *Node, column int) int {
@@ -479,13 +479,16 @@ func (r *renderer) list(n *Node, prefix string) {
 		}
 		marker := listItemMarker(n.Type == "ordered_list", orderedListNumber(start, index), other)
 		r.writeSyntax(marker)
-		if checked, ok := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); ok && !opensWithEmptyParagraph(item) {
+		if checked, task := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); task {
 			if checked {
 				r.writeSyntax("[x] ")
 			} else {
 				r.writeSyntax("[ ] ")
 			}
 			r.checkboxEnd = r.b.Len()
+			if opensWithEmptyParagraph(item) {
+				r.writeSyntax("[]()")
+			}
 		}
 		indent := prefix + strings.Repeat(" ", len(marker))
 		children := item.Children
@@ -520,7 +523,12 @@ func itemWritesOnly(item, block *Node) bool {
 }
 
 func opensWithUnwrittenParagraph(item *Node) bool {
-	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
+	return len(item.Children) > 1 && !isTask(item) && opensWithEmptyParagraph(item)
+}
+
+func isTask(item *Node) bool {
+	_, task := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get()
+	return task
 }
 
 func opensWithEmptyParagraph(item *Node) bool {
@@ -538,7 +546,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 			blanks := 0
 			previous := blocks[index-1]
 			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
+				!opensAfterBlock(previous, child) && (blockEndsInParagraph(previous) || index == 1 && isTask(r.scope().node)) || mergesIntoQuote(previous, child) {
 				blanks = 1
 			}
 			if isList(previous) {

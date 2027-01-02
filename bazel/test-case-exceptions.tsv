@@ -13970,7 +13970,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	go	["TestDocumentEditReadBackUnderABlockPreconditionIsTheSame"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditReadBackUnderABlockPreconditionIsTheSame"]]
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	go	["TestDocumentEditReturnsTheTokenItProduced"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditReturnsTheTokenItProduced"]]
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	go	["TestDocumentEditsAddressBlocksByID"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditsAddressBlocksByID"]]
-//packages/envoy/internal/dispatch/api/tests/documents:documents_test	go	["TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask"]]
+//packages/envoy/internal/dispatch/api/tests/documents:documents_test	go	["TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheItem"]	300	["//packages/envoy/internal/dispatch/api/tests/documents:documents_test","go",["TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask"]]
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	go	["TestDocumentEditsBesideAStoredEmptiedTaskAreTaken"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditsBesideAStoredEmptiedTaskAreTaken"]]
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	go	["TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted"]]
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	go	["TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread"]]
@@ -20294,6 +20294,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderKeepsTextAroundFootnoteReferences"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderKeepsTheBlocksAfterALineThatWouldOpenAFenceOrCloseATypedBlock"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderKeepsTheBlocksOfATightListItem"]	300	-
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderKeepsTheCheckboxOfAnEmptyTaskOverItsBlocks"]	300	["//packages/envoy/internal/dispatch/pmdoc:pmdoc_test","go",["TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem"]]
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderKeepsTildesAsTheyWereWritten"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderKeepsWhitespaceAtAMarksEdges"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderKeepsWhitespaceAtATextblocksEdges"]	300	-
@@ -20325,8 +20326,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderWritesALeadingRuleAsAsterisksOnlyWhereDashesAreMisread"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderWritesASpanAsAPeersUpdateCarriesIt"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderWritesATitlesLoneCRAsItsReference"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderWritesAnEmptyTaskItemAsAnEmptyItem"]	300	-
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderWritesAnEmptyTaskWithAnEmptyLink"]	300	["//packages/envoy/internal/dispatch/pmdoc:pmdoc_test","go",["TestRenderWritesAnEmptyTaskItemAsAnEmptyItem"]]
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderWritesNoNul"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderWritesTableCellPipesAsTheBrowserEditorReadsThem"]	300	-

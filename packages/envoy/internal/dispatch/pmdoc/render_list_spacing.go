@@ -162,7 +162,7 @@ func (r *renderer) quoteEndsAtFence() bool {
 
 func endsInParagraph(list *Node) bool {
 	last := list.Children[len(list.Children)-1]
-	return blockEndsInParagraph(last.Children[len(last.Children)-1])
+	return isTask(last) && len(last.Children) == 1 || blockEndsInParagraph(last.Children[len(last.Children)-1])
 }
 
 func blockEndsInParagraph(block *Node) bool {

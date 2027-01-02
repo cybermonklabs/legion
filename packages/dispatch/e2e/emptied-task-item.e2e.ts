@@ -8,7 +8,7 @@ import { asUser, withAlice } from "./users";
 
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-const STORED_LIST = "- - [ ] B\n";
+const STORED_LIST = "- [ ] []()\n  - [ ] B\n";
 
 async function storedText(artifactId: string): Promise<string> {
   try {
@@ -55,7 +55,7 @@ async function expectSecondReaderLoads(browser: Browser, issueKey: string): Prom
 }
 
 // SLOW(>=2s): a live document edited with two keys, its stored text read back from Node, and a
-test("Backspace over a task's words, then Tab, stores the plain item and the document loads", async ({
+test("Backspace over a task's words, then Tab, keeps its box in the stored text and the document loads", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -85,7 +85,7 @@ test("Backspace over a task's words, then Tab, stores the plain item and the doc
 });
 
 // SLOW(>=2s): a live document edited with one key, its stored text read back from Node, and a
-test("Backspace over a checked task's words above its sublist stores the plain item and the document loads", async ({
+test("Backspace over a checked task's words above its sublist keeps its box in the stored text and the document loads", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -100,7 +100,9 @@ test("Backspace over a checked task's words above its sublist stores the plain i
     await expectEmptiedItemOverB(page);
     await expect(emptiedItem(page)).toHaveAttribute("data-checked", "true");
 
-    await expect.poll(() => storedText(issue.primary_artifact_id), PROBE).toBe(STORED_LIST);
+    await expect
+      .poll(() => storedText(issue.primary_artifact_id), PROBE)
+      .toBe("- [x] []()\n  - [ ] B\n");
     await expectSecondReaderLoads(browser, issue.key);
   });
 });

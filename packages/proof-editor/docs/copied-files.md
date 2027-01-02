@@ -232,6 +232,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 68. `src/lib.ts` and `src/lib-headless.ts` give their markdown writer the `listHandlers` of `./empty-list-paragraph` beside their other `handlers`.
     Its `root` handler settles the tree before `hardBreakHandlers.root` writes it, each block after the blocks it holds.
     It leaves out every empty paragraph that stands beside another block, because no Markdown gives one back there: remark writes it as nothing and forgets the sign of the list above it, so two lists around one would read back as one list.
+    The exception is an empty paragraph that ends a quote below a list whose own spacing the reader takes from the blank line there: it stays, and remark writes that line.
     It then changes each list item so that its text reads back as the same item.
     An empty paragraph that opens an item stays at first where the block after it is no paragraph, and goes if that block's first line belongs on the item's marker line, as the Go renderer writes it.
     In a spread item it goes before every block; where that block is a list, the first item of the list also gives up its empty paragraph, and so on down, so `- - > a` stays on one line.
@@ -252,13 +253,16 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     in any other typed block inside a quote, to the list of that item, or to nothing where that item ends in a quote;
     everywhere else, to the item around the footnote definition or the typed block, so there it writes none.
     A paragraph that is an HTML comment needs no blank line on either side in an item that is not spread, because a comment ends with the line that closes it; behind a task's box it is part of the words, and needs one.
-    In a spread item whose only block is a typed block, or a footnote definition that holds only one, it ends that typed block with an empty `html` node where nothing in it writes a blank line, and the `join` rule `blankBeforeClosingFenceJoin` turns that node into one blank line before the closing fence, as the Go renderer writes it: without it the item holds no blank line and reads back as not spread.
+    In a spread item whose only block is a typed block, or a footnote definition that holds only one, it ends that typed block with an empty `html` node where nothing in it writes a blank line, and the `join` rule `blankLineJoin` turns that node into one blank line before the closing fence, as the Go renderer writes it: without it the item holds no blank line and reads back as not spread.
     The `list` handler of `listHandlers` takes the place of remark's and chooses the same bullets, but for two cases that remark does not see: bullets on one line that would read as a rule, such as `- - -` where a list before gave all three the sign `-`, and a list that would take the sign of the list right before it and read as more of that list.
+    Its `listItem` handler counts no item past 999999999, the largest list number that Markdown takes: an item after that one repeats it, and a larger number would read back as words.
     Both files also give their markdown writer that module's `join` rules, `listSpacingJoins`: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     The first of them, `nonInterruptingBlockJoin`, writes one blank line after a paragraph that holds text, in a list item and in a typed block or a footnote definition of an item that is not spread, when the first line of the next block cannot interrupt that paragraph.
     Only a list, also one that starts a quote or a footnote definition, can fail to do so: an ordered list starting at a number other than 1, a list whose first item opens with such a list on its marker's line, or a list whose first item still opens with an empty paragraph.
     The block above must be that paragraph itself, not a list or a quote that ends in one, which the Go renderer's `blockEndsInParagraph` also takes.
     The blank line makes the sublist read back as a list and not as more of the paragraph.
+    Where the next block is a quote that starts with such a list, in an item that is not spread or in a typed block or a footnote definition of one, a blank line before the quote would make the item read back spread.
+    There the quote starts with a line that holds its `>` alone: it gets an empty `html` node before the list, which `blankLineJoin` writes as that line.
 
 69. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`, passes the host's optional `highlightCode`, and re-exports only the `CodeHighlighter` and `CodeToken` types from `./code-highlighting`.
     It colours code with view decorations, without changing document nodes.

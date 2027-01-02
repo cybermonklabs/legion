@@ -1,10 +1,14 @@
 import type { MarkdownNode } from "@milkdown/transformer";
+import { gfmTaskListItemToMarkdown } from "mdast-util-gfm-task-list-item";
 import type { defaultHandlers } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 
 type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
 type ListHandler = typeof defaultHandlers.list;
+type ListItemHandler = typeof defaultHandlers.listItem;
+
+const LARGEST_LIST_NUMBER = 999_999_999;
 
 function isEmptyParagraph(block: MarkdownNode | undefined): boolean {
   return block?.type === "paragraph" && !block.children?.length;
@@ -47,6 +51,20 @@ function openBelowWords(block: MarkdownNode | undefined): void {
   openBelowWords(first?.children?.at(0));
 }
 
+function blankLine(): MarkdownNode {
+  return { type: "html", value: "" };
+}
+
+function isBlankLine(block: unknown): boolean {
+  const { type, value } = block as MarkdownNode;
+  return type === "html" && value === "";
+}
+
+function quotesList(block: MarkdownNode): boolean {
+  const first = block.type === "blockquote" ? block.children?.at(0) : undefined;
+  return first !== undefined && (first.type === "list" || quotesList(first));
+}
+
 function isComment(block: MarkdownNode, container: MarkdownNode | undefined): boolean {
   if (isTask(container) && container?.children?.at(0) === block) return false;
   const [only, ...rest] = block.type === "paragraph" ? (block.children ?? []) : [];
@@ -68,7 +86,10 @@ function writeWithoutBlankLines(container: MarkdownNode): void {
       block.spread = false;
       writeWithoutBlankLines(block);
     }
-    if (isWords(above, container) && interruptsParagraph(block, true)) openBelowWords(block);
+    if (isWords(above, container)) {
+      if (interruptsParagraph(block, true)) openBelowWords(block);
+      else if (quotesList(block)) block.children?.unshift(blankLine());
+    }
     above = block;
   }
 }
@@ -86,7 +107,7 @@ function writesBlankLine(container: MarkdownNode): boolean {
 function writeBlankLineInTypedBlock(item: MarkdownNode): void {
   let block = item.children?.at(0);
   while (block?.type === "footnoteDefinition") block = block.children?.at(0);
-  if (block?.type === "containerDirective") block.children?.push({ type: "html", value: "" });
+  if (block?.type === "containerDirective") block.children?.push(blankLine());
 }
 
 function writeItem(item: MarkdownNode): void {
@@ -105,24 +126,47 @@ function writeItem(item: MarkdownNode): void {
   writeWithoutBlankLines(item);
 }
 
-function writtenBlocks(container: MarkdownNode, blocks: MarkdownNode[]): MarkdownNode[] {
-  const filled = blocks.filter((block) => !isEmptyParagraph(block));
-  const [next] = filled;
+interface Surroundings {
+  readonly quote: boolean;
+  readonly footnote: boolean;
+}
+
+function readsBlankLineAtItsEnd(list: MarkdownNode | undefined, around: Surroundings): boolean {
+  if (list?.type !== "list" || !around.quote) return false;
+  const item = list.children?.at(-1);
+  const last = item?.children?.at(-1);
+  if (last?.type === "list") return readsBlankLineAtItsEnd(last, around);
+  return Boolean(around.footnote ? item?.spread && item.children?.length === 1 : list.spread);
+}
+
+function writtenBlocks(container: MarkdownNode, around: Surroundings): MarkdownNode[] {
+  const blocks = container.children ?? [];
+  const written = blocks.filter((block) => !isEmptyParagraph(block));
+  const [next] = written;
   const keepsOpening =
     next === undefined ||
     (container.type === "listItem" && (isTask(container) || next.type !== "paragraph"));
-  return keepsOpening && isEmptyParagraph(blocks[0]) ? [...blocks.slice(0, 1), ...filled] : filled;
+  const [opening, closing] = [blocks.at(0), blocks.at(-1)];
+  if (closing && isEmptyParagraph(closing) && readsBlankLineAtItsEnd(written.at(-1), around)) {
+    written.push(closing);
+  }
+  if (keepsOpening && opening && isEmptyParagraph(opening)) written.unshift(opening);
+  return written;
 }
 
-function settleBlocks(container: MarkdownNode): void {
+function settleBlocks(container: MarkdownNode, outside: Surroundings): void {
   if (container.children === undefined) return;
-  for (const block of container.children) settleBlocks(block);
-  container.children = writtenBlocks(container, container.children);
+  const around = {
+    quote: outside.quote || container.type === "blockquote",
+    footnote: outside.footnote || container.type === "footnoteDefinition",
+  };
+  for (const block of container.children) settleBlocks(block, around);
+  container.children = writtenBlocks(container, around);
   if (container.type === "listItem") writeItem(container);
 }
 
 const writeRoot: typeof hardBreakHandlers.root = (root, parent, state, info) => {
-  settleBlocks(root as MarkdownNode);
+  settleBlocks(root as MarkdownNode, { quote: false, footnote: false });
   return hardBreakHandlers.root(root, parent, state, info);
 };
 
@@ -155,7 +199,16 @@ const writeList: ListHandler = (list, parent, state, info) => {
   return written;
 };
 
-export const listHandlers = { root: writeRoot, list: writeList };
+const writeMarkedItem = gfmTaskListItemToMarkdown().handlers?.listItem as ListItemHandler;
+
+const writeListItem: ListItemHandler = (item, list, state, info) => {
+  if (list?.type !== "list") return writeMarkedItem(item, list, state, info);
+  const index = list.children.indexOf(item);
+  const start = Math.min((list.start ?? 1) + index, LARGEST_LIST_NUMBER) - index;
+  return writeMarkedItem(item, { ...list, start }, state, info);
+};
+
+export const listHandlers = { root: writeRoot, list: writeList, listItem: writeListItem };
 
 const nonInterruptingBlockJoin: Join = (left, right, parent) => {
   if (!("spread" in parent) || !isWords(left as MarkdownNode, parent as MarkdownNode)) return;
@@ -206,15 +259,7 @@ const tightBlocksJoin: Join = (left, right, parent, state) => {
   if (!inItem && runsOnFrom(above, below)) return 1;
 };
 
-const blankBeforeClosingFenceJoin: Join = (_left, right, parent) =>
-  (parent as MarkdownNode).type === "containerDirective" &&
-  right.type === "html" &&
-  right.value === ""
-    ? 0
-    : undefined;
+const blankLineJoin: Join = (left, right) =>
+  isBlankLine(left) || isBlankLine(right) ? 0 : undefined;
 
-export const listSpacingJoins: Join[] = [
-  nonInterruptingBlockJoin,
-  tightBlocksJoin,
-  blankBeforeClosingFenceJoin,
-];
+export const listSpacingJoins: Join[] = [nonInterruptingBlockJoin, tightBlocksJoin, blankLineJoin];

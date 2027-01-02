@@ -136,7 +136,7 @@
 ["TestDocumentEditReadBackUnderABlockPreconditionIsTheSame"]	300
 ["TestDocumentEditReturnsTheTokenItProduced"]	300
 ["TestDocumentEditsAddressBlocksByID"]	300
-["TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask"]	300
+["TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheItem"]	300
 ["TestDocumentEditsBesideAStoredEmptiedTaskAreTaken"]	300
 ["TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted"]	300
 ["TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread"]	300

@@ -1269,7 +1269,7 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 		if checked, found, width := pmdoc.LeadingTaskCheckbox(replacement); found {
 			if strings.TrimSpace(replacement[width:]) == "" {
 				return replacementWith{}, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
-					"with %q sets the item's checkbox but leaves it no text, and an empty task item is written as a plain item; write the box and the item's text, or pass an empty with to delete the text",
+					"with %q sets the item's checkbox but leaves it no text; write the box and the item's text, or pass an empty with to delete the text",
 					op.With,
 				)}
 			}

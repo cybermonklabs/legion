@@ -43,7 +43,7 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 		op                            model.EditOp
 	}{
 		{"block HTML", "Intro.\n\nfoo <div>x</div> bar\n", "find", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}},
-		{"emptied task", "- [ ] Done\n\nBody.\n", "with", "a task item reads back as a plain list item", model.EditOp{Op: "replace", Find: "Done", With: ""}},
+		{"block HTML behind replaced text", "Intro.\n\nfoo <div>x</div> bar\n", "with", "cannot be read back", model.EditOp{Op: "replace", Find: "foo ", With: ""}},
 	} {
 		for _, conditional := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
@@ -87,14 +87,14 @@ func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
 	}{
 		{"accepted beside old HTML", "", model.EditOp{Op: "replace", Find: "Body.", With: "Changed."}, true, 0},
 		{"direct refusal", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}, false, 1},
-		{"recursive refusal", "a task item reads back as a plain list item", model.EditOp{Op: "replace", Find: "Done", With: ""}, true, 1},
+		{"recursive refusal", "cannot be read back", model.EditOp{Op: "delete", Find: "baz "}, true, 1},
 	} {
 		for _, conditional := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
 				_, serviceLogger := testLogger(slog.LevelWarn)
 				service, artifactID := newTestServiceTo(t, serviceLogger)
 				service.settle = time.Hour
-				seedServiceText(t, service, artifactID, "Intro.\n\nfoo <div>x</div> bar\n\nBody.\n\n- [ ] Done\n")
+				seedServiceText(t, service, artifactID, "Intro.\n\nfoo <div>x</div> bar\n\nBody.\n\nbaz <p>y</p> end\n")
 				if test.damaged {
 					editLiveTree(t, service, artifactID, deleteRun("foo "))
 				}
@@ -206,7 +206,7 @@ func TestARefusedEditLogsNoBlockItsCheckExcused(t *testing.T) {
 	logs, logger := testLogger(slog.LevelWarn)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "- Body.\n- two\n\nBetween.\n\n- [ ] Done\n")
+	seedServiceText(t, service, artifactID, "- Body.\n- two\n\nBetween.\n\nbaz <p>y</p> end\n")
 	browserSpreadsSecondItem(t, service, artifactID)
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Body.", With: "Changed."}}, editingSession, nil); err != nil {
 		t.Fatal(err)
@@ -215,10 +215,10 @@ func TestARefusedEditLogsNoBlockItsCheckExcused(t *testing.T) {
 	if strings.Count(before, excusedBlockMessage) != 1 {
 		t.Fatalf("the accepted edit's excused-block log = %q, want one line", before)
 	}
-	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Done", With: ""}}, editingSession, nil)
+	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Find: "baz "}}, editingSession, nil)
 	var invalid *ErrInvalidOp
-	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "a task item reads back as a plain list item") {
-		t.Fatalf("the emptied task returned %v, want its stored-text refusal", err)
+	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "cannot be read back") {
+		t.Fatalf("the delete before block HTML returned %v, want its stored-text refusal", err)
 	}
 	if after := logs.Lines(excusedBlockMessage); after != before {
 		t.Fatalf("a refused batch logged an excused block: before %q, after %q", before, after)

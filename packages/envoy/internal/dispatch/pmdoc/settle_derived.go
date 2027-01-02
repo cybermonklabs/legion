@@ -36,23 +36,13 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 				settled[node] = read
 			})
 		}
-		var emptied map[*Node]bool
-		Walk(block, func(node *Node) bool {
-			if emptiedTask(node) && !heldBefore().unchanged(node) {
-				if emptied == nil {
-					emptied = map[*Node]bool{}
-				}
-				emptied[node] = true
-			}
-			return true
-		})
-		if len(settled) == 0 && len(emptied) == 0 {
+		if len(settled) == 0 {
 			continue
 		}
 		if out == doc {
 			out = &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 		}
-		out.Children[index] = withDerived(block, settled, emptied)
+		out.Children[index] = withDerived(block, settled)
 	}
 	return out
 }
@@ -162,14 +152,6 @@ func holdsCellNamed(table *Node, ids map[string]bool) bool {
 	})
 }
 
-func emptiedTask(node *Node) bool {
-	if node.Type != "list_item" || !opensWithUnwrittenParagraph(node) {
-		return false
-	}
-	_, task := attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()
-	return task
-}
-
 func derivedAttribute(nodeType string) string {
 	switch nodeType {
 	case "bullet_list", "ordered_list", "list_item":
@@ -213,7 +195,7 @@ func blocksByID(blocks []*Node) map[string]*Node {
 	return byID
 }
 
-func withDerived(node *Node, settled map[*Node]*Node, emptied map[*Node]bool) *Node {
+func withDerived(node *Node, settled map[*Node]*Node) *Node {
 	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks)}
 	if read, ok := settled[node]; ok {
 		switch derivedAttribute(node.Type) {
@@ -226,13 +208,10 @@ func withDerived(node *Node, settled map[*Node]*Node, emptied map[*Node]bool) *N
 			out.Attrs = out.Attrs.withoutCarried("alignment")
 		}
 	}
-	if emptied[node] {
-		out.Attrs = out.Attrs.WithoutTaskChecked()
-	}
 	if len(node.Children) > 0 {
 		out.Children = make([]*Node, len(node.Children))
 		for index, child := range node.Children {
-			out.Children[index] = withDerived(child, settled, emptied)
+			out.Children[index] = withDerived(child, settled)
 		}
 	}
 	return out

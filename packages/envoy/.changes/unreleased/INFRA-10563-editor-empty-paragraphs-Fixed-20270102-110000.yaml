@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
-  The document editor saves tasks and lists beside an empty line as it shows them.
-  A task whose words were deleted keeps its checkbox.
+  The document editor and the server save tasks and lists beside an empty line as the page shows them.
+  A task whose words were deleted keeps its checkbox, and an edit that deletes a task's words is no longer refused.
   Two lists with an empty paragraph between them stay two lists.
   The second paragraph of an item whose first paragraph is empty stays in its item.
+  A list that opens a quote right below an item's words stays a list.
+  A numbered list that counts past 999999999 keeps every item.
 time: 2027-01-02T11:00:00Z
 custom:
   Issue: INFRA-10563

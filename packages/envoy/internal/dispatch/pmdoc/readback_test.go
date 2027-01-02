@@ -496,6 +496,58 @@ func TestADocumentOfEmptyParagraphsAloneReadsBack(t *testing.T) {
 	}
 }
 
+func TestOnlyATaskKeepsAnEmptyFirstParagraphOverAnother(t *testing.T) {
+	t.Parallel()
+	spread := func(item *Node) *Node {
+		setListSpread(item, Some(true))
+		return synthDoc(bulletList(false, item))
+	}
+	item := synthDoc(bulletList(false, listItem(false, paragraph(""), paragraph("b"))))
+	open := spread(taskItem(false, paragraph(""), paragraph("b")))
+	done := spread(taskItem(true, paragraph(""), paragraph("b")))
+	for _, row := range []struct {
+		name     string
+		doc      *Node
+		markdown string
+		refused  bool
+	}{
+		{"an item", item, mustRender(t, item), false},
+		{"an open task", open, mustRender(t, open), false},
+		{"a done task", done, mustRender(t, done), false},
+		{"a task that loses the paragraph", open, "- [ ] b\n", true},
+	} {
+		if verdict, err := RefuseMisreadStored(nil, "", row.doc, row.markdown, nil); err != nil || (verdict.Refusal != nil) != row.refused {
+			t.Errorf("%s written as %q is judged %+v (%v), want refused %v", row.name, row.markdown, verdict, err, row.refused)
+		}
+	}
+}
+
+func TestAnEmptyTaskIsPartedFromABlockThatWouldJoinIt(t *testing.T) {
+	t.Parallel()
+	empty := func() *Node { return taskItem(false, paragraph("")) }
+	for _, row := range []struct {
+		name string
+		doc  *Node
+		want string
+	}{
+		{"an empty task from an empty bullet", synthDoc(bulletList(false, taskItem(false, paragraph(""), bulletList(false, listItem(false, paragraph("")))))), "- [ ] []()\n\n  - \n"},
+		{"an empty task from a list that starts at 3", synthDoc(bulletList(false, taskItem(false, paragraph(""), &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(3.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("b"))}}))), "- [ ] []()\n\n  3. b\n"},
+		{"a list that ends in an empty task from a paragraph of its item", synthDoc(bulletList(false, listItem(false, paragraph("a"), bulletList(false, empty()), paragraph("b")))), "- a\n  - [ ] []()\n\n  b\n"},
+	} {
+		markdown := mustRender(t, row.doc)
+		if markdown != row.want {
+			t.Errorf("%s: Render() = %q, want %q", row.name, markdown, row.want)
+		}
+		back, err := ParseRendering(markdown)
+		if err != nil {
+			t.Fatalf("%s: ParseRendering(%q) = %v", row.name, markdown, err)
+		}
+		if difference := readDifference(asWritten(row.doc), back, spreadAside); difference != "" {
+			t.Errorf("%s: %q reads back otherwise: %s", row.name, markdown, difference)
+		}
+	}
+}
+
 func TestEmptyParagraphsWhoseTextDoesNotParseAreRefused(t *testing.T) {
 	t.Parallel()
 	before, err := Parse("- Outer.\n\n  - Inner.\n\n    Two.\n\n    Three.\n\n  After.\n")
