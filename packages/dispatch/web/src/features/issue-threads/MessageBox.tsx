@@ -124,7 +124,8 @@ export function MessageBox({
       ? []
       : resolvePlainDelivery(owner, { parentKind: "comment", thread: party }, named, options)
           .targetOptions;
-  const notices = resolveOutboundDelivery(plan, {
+  // MUTANT (scratch only, INFRA-7964): the notices read every message as a Send.
+  const notices = resolveOutboundDelivery(deliveryPlan(words, "steer"), {
     body: words,
     heldPicked: undefined,
     owner,
