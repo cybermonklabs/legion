@@ -1404,7 +1404,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		next.ProcessEnded, next.WorkingRepository = EndedProcess{}, nil
 		next.SessionLost = m.lostCause
 		if role != "" && next.Role != role {
-			next.Role, next.AnsweredModel = role, ""
+			next.takeRole(role)
 		}
 		spec, err := m.deps.Specs.SpawnSpec(githubrate.WithCaller(starting, LaunchCaller), next)
 		if err != nil {
@@ -1436,7 +1436,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	if role != "" && m.claim.Role != role {
 		if m.claim.Session == "" {
-			m.claim.Role, m.claim.AnsweredModel = role, ""
+			m.claim.takeRole(role)
 		} else {
 			epoch, err := m.mayForget(starting, replaceTaskSession)
 			if err != nil {
@@ -4082,6 +4082,13 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 	m.admitted.Store(nil)
 }
 
+func (c *Claim) takeRole(role claim.Role) {
+	if c.Role != role {
+		c.SessionRun.RoleType, c.SessionRun.ServesAs = "", ""
+	}
+	c.Role, c.AnsweredModel = role, ""
+}
+
 func forgetStored(c *Claim, abandoned AbandonedSession) {
 	if abandoned.Session != "" {
 		c.Abandoned = abandoned
@@ -4841,7 +4848,7 @@ func (m *Machine) stored() Claim {
 		forgetStored(&c, leaving.abandoned)
 		c.ClearedAtEpoch = leaving.epoch
 		if task := leaving.task; task != nil {
-			c.Role, c.AnsweredModel = task.role, ""
+			c.takeRole(task.role)
 		}
 	}
 	if m.deps.WakePace.Pacer != nil {
