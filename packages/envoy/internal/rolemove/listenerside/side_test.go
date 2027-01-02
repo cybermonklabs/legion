@@ -126,6 +126,17 @@ func (f *fixture) keep(item contracts.Envelope) uint64 {
 	return f.store(bus.KeptRoleSubject(reviewer.Key()), bus.KeptMsgID(item.DedupeKey, reviewer.Key()), nil, item)
 }
 
+func (f *fixture) copied(cutoff rolemove.OwnCutoff, item contracts.Envelope, move uint64) {
+	f.Helper()
+	wrote := f.side.WriteCopy(f.Context(), rolemove.CopyWrite{Cutoff: cutoff, Message: rolemove.Message{
+		Role: reviewer, ID: item.DedupeKey, StoredID: fmt.Sprintf("move-copy-%d", move), First: noon.Add(-time.Hour),
+		Record: rolelease.CopyRecord{Move: move}, Frame: must(json.Marshal(item)),
+	}})
+	if wrote.State != rolemove.WriteDone {
+		f.Fatalf("the copy of move %d gives %+v", move, wrote)
+	}
+}
+
 func (f *fixture) forward(session string, item contracts.Envelope) uint64 {
 	f.Helper()
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, session)
@@ -275,6 +286,37 @@ func TestARoleWithoutAHolderKeepsItsEpoch(t *testing.T) {
 	}
 	if entry, err := kv.Get(reviewer.Key()); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Errorf("a listener finds %v, %v, and not a released role", entry, err)
+	}
+}
+
+func TestACopyOfThisMoveIsListedBesideOlderOnes(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		older func(f *fixture, item contracts.Envelope, cutoff rolemove.OwnCutoff)
+	}{
+		{"the copy of a move that died", func(f *fixture, item contracts.Envelope, cutoff rolemove.OwnCutoff) {
+			f.copied(cutoff, item, 7)
+		}},
+		{"the message of the sender", func(f *fixture, item contracts.Envelope, _ rolemove.OwnCutoff) { f.keep(item) }},
+		{"the message of the sender and its forward", func(f *fixture, item contracts.Envelope, _ rolemove.OwnCutoff) {
+			f.keep(item)
+			f.forward("ses_holder", item)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := start(t)
+			item, earlier := envelope("publish.a", "event-a"), f.cut(logAt, 7, 0)
+			row.older(f, item, earlier)
+			mine := f.cut(logAt, 8, earlier.Revision)
+			f.copied(mine, item, 8)
+			var moves []uint64
+			for _, m := range f.read(mine).Messages {
+				moves = append(moves, m.Record.Move)
+			}
+			if len(moves) != 2 || !slices.Contains(moves, 8) {
+				t.Errorf("the listed messages are of the moves %d, want the older one and that of move 8", moves)
+			}
+		})
 	}
 }
 

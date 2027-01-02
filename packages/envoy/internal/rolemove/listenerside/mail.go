@@ -157,6 +157,10 @@ func (m *mail) same(other *mail) bool {
 	return m.role == other.role && m.sender == other.sender && (m.id == other.id || m.event != "" && m.event == other.event)
 }
 
+func (m *mail) ofAnotherMove(other *mail) bool {
+	return m.mark != "" && other.mark != "" && m.move != other.move
+}
+
 func (m *mail) carriedBy(records []bus.StoredTakeoverRecord) bool {
 	return m.session != "" && slices.ContainsFunc(records, func(r bus.StoredTakeoverRecord) bool {
 		if r.Record.Previous != m.session {
@@ -244,7 +248,7 @@ func once(owed []judged) []judged {
 	kept := owed[:0]
 	byID, byEvent := map[string][]int{}, map[string][]int{}
 	for _, m := range owed {
-		twin := slices.IndexFunc(slices.Concat(byID[m.id], byEvent[m.event]), func(at int) bool { return kept[at].same(m.mail) })
+		twin := slices.IndexFunc(slices.Concat(byID[m.id], byEvent[m.event]), func(at int) bool { return kept[at].same(m.mail) && !kept[at].ofAnotherMove(m.mail) })
 		if twin >= 0 {
 			at := slices.Concat(byID[m.id], byEvent[m.event])[twin]
 			if kept[at].end == nil && m.end != nil || kept[at].mark == "" && m.mark != "" && kept[at].end == nil {
