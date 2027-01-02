@@ -1078,7 +1078,7 @@
 #                  [--before-multiply-sql FILE]... [--scope-questions-sql FILE] [--expect-keyword-option]
 #                  [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
-#                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N]
+#                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N] [--fill-workers N]
 #                  [--money-stop USD --money-rate USD --money-hours PART=EXPECTED/SLOW[/LIMIT],... --first-runs-by TIME]
 #                  [--m1-life D] [--ready-tier TIER] [--copy-check-sql FILE --copy-check-sha256 SHA256
 #                  --copy-check-percent N] [--graph-reads FILE --graph-reads-sha256 SHA256] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
@@ -1304,6 +1304,8 @@
 #       max_worker_processes 32 from its multiply, set and read back with deadlock_timeout, until its freeze has
 #       ended, so for each index build; prepare then takes the flag back and reads 8 before it marks the copy
 #       ready (workers-back). Both changes restart it.
+#       --fill-workers (default 1) is copy-fills' -fill-workers on the copy and on its 1x clone: how many sessions write
+#       the rows of search_items at once.
 #       --dump-claim is that order for the dump of a copy that was scrubbed before it was dumped: neither
 #       the counts nor the scrub run, both second runs take the copy id that the database holds, and
 #       prepare stops where the record names no scrubbed copy. The migrations that the migrate Job applied
@@ -6107,7 +6109,7 @@ COPY_DEFER_READY=""
 COPY_ID="" COPY_SOURCE_RANKING=""
 # COPY_DEADLOCK_INSTANCE is the scratch instance whose deadlock_timeout copy_run raises while it multiplies.
 COPY_DEADLOCK_INSTANCE=""
-COPY_MULTIPLY_FLAGS="" PREPARE_INDEX_BUILDS=1
+COPY_MULTIPLY_FLAGS="" PREPARE_INDEX_BUILDS=1 COPY_FILL_FLAGS=""
 COPY_SCOPE_QUESTIONS_SQL="" PREPARE_SCOPE_QUESTIONS=null PREPARE_KEYWORD_OPTION=null
 
 # shellcheck disable=SC2016 # expanded by the runner's sh
@@ -6203,7 +6205,7 @@ COPY_FILL_COUNTS='{rows: .actual, projects: .projects}'
 # copy_fills_script MARKER OUT [FLAGS]
 copy_fills_script() {
   local script
-  script=$(copy_script "$1" dispatch "" "$PUBLIC_PROJECTS_FLAG-copy-id $COPY_ID -out $2${3:-}")
+  script=$(copy_script "$1" dispatch "" "$PUBLIC_PROJECTS_FLAG-copy-id $COPY_ID -out $2$COPY_FILL_FLAGS${3:-}")
   printf '%s\n' "${script/\/work\/loadgen copy //work/loadgen copy-fills }"
 }
 

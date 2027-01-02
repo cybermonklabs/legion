@@ -491,11 +491,12 @@ Each batch commits its rows, cursor and removal of those items from `search_item
 It leaves other queued work and entries for items it did not write for the server's workers.
 After the last batch it writes the word counts, then the stored words of long texts, each by one statement over all rows, turns the triggers on, and builds the indexes: `search_items_bm25` and `search_items_bm25_document` side by side, then the others one after the other.
 `-index-memory-gib` and `-index-workers` give each build's memory and parallel workers; their defaults are those of the multiply's builds.
+`-fill-workers N` has N sessions write the rows at once, by the same code of the server's. It cuts the keys of each kind into ranges first, hands them out in the order of the batches, and commits each range with its removal from the list of those left. A stopped fill goes on in the way in which it began. `cluster.sh prepare --fill-workers N` gives it to the copy and to its clone. Without it one session writes them all.
 Each of these steps is recorded as it commits, so the same command goes on after the last one where a fill was stopped.
 The command compares all five counts from live source tables with the recorded source times the multiple and with `search_items`.
 Only equal counts produce the `search-fill` success step and remove the cursor schema.
 The fill takes the kinds in turns: each batch comes from the kind that is furthest behind its share, so that documents and files with long texts are spread over the whole table. pg_textsearch gives each worker of a parallel index build one unbroken piece of the table, and with the files at the end one worker had over half of the work.
-`copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind, uploaded files apart from documents as `file`.
+`copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind, uploaded files apart from documents as `file`. With `-fill-workers` they are the rows per second of one session.
 With `-public-projects`, which the cluster scripts give it, the fill also counts the rows by project before it builds the indexes, and writes the numbers alone as `projects`.
 A row of a project that is not public in production ends the fill. Rows of projects that the scrub put under a key of its own making are counted apart, since no list holds such a key, and so are rows with no project.
 `cluster.sh prepare` prints these counts and the rows of each kind, and writes them into *prepare.json* as `search_items_filled`, for the copy and for its clone.
