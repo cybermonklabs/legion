@@ -146,6 +146,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	core.MarkReadCheckPassed(r.Context())
 	body := core.V2Body[PatchProjectV2Input](r)
 	covers, err := s.CallerProject(r)
 	if err != nil {

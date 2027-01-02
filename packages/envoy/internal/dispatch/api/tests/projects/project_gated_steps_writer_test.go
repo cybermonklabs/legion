@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +29,6 @@ var gatedStepsWrites = []gatedStepsWrite{
 	}},
 }
 
-// storedSettings is the project's row with its events: what a refused write leaves as it was.
 func storedSettings(t *testing.T, rig *testserver.LegionStatusRig) string {
 	t.Helper()
 	return apitest.StoredText(t, rig.Database, "the project and its events", `select jsonb_build_object(
@@ -73,6 +74,50 @@ func TestOnlyTheProjectsDaemonWritesGatedSteps(t *testing.T) {
 		}
 		requireRefused(signedIn(rig, apitest.BrokerTestPerson), []string{})
 		requireRefused(signedIn(rig, apitest.BrokerTestPerson), held)
+	}
+}
+
+func TestARepeatOfAGatedStepsWriteIsJudgedAsTheWriteIs(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLegionStatusRig(t)
+	caller := testserver.NewBrokerCaller(t)
+	const path = "/api/v2/projects/" + apitest.BrokerTestProject
+	daemon, other := testserver.LiveDaemonTokenOf(caller.Jkt, apitest.BrokerTestProject), apitest.LiveNamedToken(caller.Jkt)
+	unscoped := daemon
+	unscoped.Scope = other.Scope
+	signed := func(token string, answer ciphertoken.Introspection) func(map[string]any) *http.Request {
+		rig.Broker.Says(token, answer)
+		return func(body map[string]any) *http.Request {
+			return caller.Presenting(t, http.MethodPatch, path, token, body)
+		}
+	}
+	asDaemon := signed("the-daemon", daemon)
+	for name, rival := range map[string]func(map[string]any) *http.Request{
+		"the daemon's session without its scope": signed("without-its-scope", unscoped),
+		"another session of the daemon's person": signed("another-session", other),
+		"the daemon's person, signed in at the browser": func(body map[string]any) *http.Request {
+			return apitest.NewDispatchRequest(t, http.MethodPatch, path, body, apitest.BrokerTestPerson)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			send := func(writer func(map[string]any) *http.Request, key string) *httptest.ResponseRecorder {
+				request := writer(map[string]any{"gated_steps": []string{model.GatedStepSpec}})
+				request.Header.Set(contracts.IdempotencyKeyHeader, key+" of "+name)
+				return rig.Serve(request)
+			}
+			first := send(asDaemon, "the daemon's first")
+			apitest.RequireTaken(t, "the daemon's write", first, http.StatusOK)
+			before := storedSettings(t, rig)
+			apitest.RequireRefused(t, send(rival, "the daemon's first"), http.StatusForbidden, "STEP_WRITER")
+			if after := storedSettings(t, rig); after != before {
+				t.Errorf("the refused repeat left %s, want %s", after, before)
+			}
+			if again := send(asDaemon, "the daemon's first"); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+				t.Errorf("after the refused repeat the daemon's repeat answers %d %s, want its first answer %s", again.Code, again.Body.String(), first.Body.String())
+			}
+			apitest.RequireRefused(t, send(rival, "the rival's first"), http.StatusForbidden, "STEP_WRITER")
+			apitest.RequireTaken(t, "the daemon's write under the key of a refused one", send(asDaemon, "the rival's first"), http.StatusOK)
+		})
 	}
 }
 

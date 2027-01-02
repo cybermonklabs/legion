@@ -9,6 +9,7 @@ import (
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	projects := &Server{Server: s}
 	return core.RouteRow{
 		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightProjectSettings,
@@ -29,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and " +
 			"spec in the order it gates them or [] for none. The project's Legion daemon writes it at every boot, on its " +
 			"own broker token that names the project and holds legion-status; a body naming a list from any other caller is " +
-			"refused with 403, STEP_WRITER where no other rule refuses it first, and nothing of it is written. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
+			"refused with 403, STEP_WRITER where no other rule refuses it first, and nothing of it is written; a repeat under its Idempotency-Key is judged by the same rule. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
 			"lowercase with one trailing .git trimmed, and null clears it. The default " +
 			"belongs to the deployment, so a credential scoped to one project is refused it (403 " +
 			"PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's " +
@@ -50,7 +51,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"twice, and a default_repository that is not a repository GitHub could hold are 400 INVALID_PROJECT. Every field is " +
 			"written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee " +
 			"where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
-		Handler:  (&Server{Server: s}).patchProjectV2,
+		Handler: projects.patchProjectV2, KeyedFor: projects.keyedProjectPatch,
 		Resource: "projects", Kind: routing.KindItem, Key: "{key}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: PatchProjectV2Input{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: projectV2{}},

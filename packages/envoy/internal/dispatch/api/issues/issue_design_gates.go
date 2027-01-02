@@ -126,6 +126,7 @@ func refuseDesignGateWriter(ctx context.Context, q core.Queryer, writer core.Iss
 	if writer.ProvesProjectDaemon(project) {
 		return nil
 	}
+	core.DropKeyedAnswer(ctx)
 	return core.Errorf(apicode.StepWriter,
 		"only the Legion daemon of project %s writes the design gates of %s and whether they are open: session %s, on its own broker token that names the project and holds %s",
 		project, key, core.LegionDaemonSessionPrefix+project, model.ScopeLegionStatus)

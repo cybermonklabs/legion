@@ -12,7 +12,7 @@ import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hoo
 import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import { everyRow } from "@legion/contracts/whole-list";
-import type { Cookie } from "@playwright/test";
+import { type Cookie, test } from "@playwright/test";
 import {
   type Answer,
   type Body,
@@ -29,6 +29,7 @@ import {
 } from "../web/src/api/paths";
 import { brokerProof, newBrokerKey, projectDaemonToken } from "./fake-broker-proof";
 import { recordRepositoryIds } from "./fake-github-helpers";
+import { usesFakeBroker } from "./harness-broker";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
@@ -417,6 +418,7 @@ export function setGatedSteps(
   project: string,
   steps: GatedStep[]
 ): Promise<{ project: string; steps: GatedStep[] }> {
+  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   return request<{ project: string; steps: GatedStep[] }>(
     `/api/v1/projects/${encodeURIComponent(project)}/gated-steps`,
     "PUT",
