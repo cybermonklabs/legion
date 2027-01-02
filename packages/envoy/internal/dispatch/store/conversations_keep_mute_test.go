@@ -107,7 +107,7 @@ func TestAMutedConversationStaysDismissedAndReadWhileItsAgentReplies(t *testing.
 	roots := mutedConversations(t, database)
 	write, reply, mirrored := muteWrites(t, database)
 	muteSteps(t, database, roots, []muteStep{
-		{"the newer build reads", "", "first", write(newerRead, "2026-12-01 10:00Z"), "read to 10, dismissed -, in the list 10, muted false, older -"},
+		{"the newer build reads", "", "first", write(newerReadThrough, "2026-12-01 10:00Z"), "read to 10, dismissed -, in the list 10, muted false, older -"},
 		{"the newer build mutes", "", "first", write(newerMute, "2026-12-02Z"), "read to 10, dismissed 02, in the list 10, muted true, older 02"},
 		{"the older build dismisses for bob", "bob", "first", write(olderDismiss, "2026-12-02Z"), "read to 09, dismissed 02, in the list -, muted false, older 02"},
 		{"the agent replies", "", "first", reply("2026-12-01 12:00Z"), "read to 12, dismissed 02, in the list 10 11 12, muted true, older 02"},
@@ -138,7 +138,7 @@ func TestBeforeTheMuteRuleAReplyEndsAMutedConversation(t *testing.T) {
 	roots := mutedConversations(t, database)
 	write, reply, _ := muteWrites(t, database)
 	steps := []muteStep{
-		{"the newer build reads", "", "first", write(newerRead, "2026-12-01 10:00Z"), "read to 10, dismissed -, in the list 10, muted false, older -"},
+		{"the newer build reads", "", "first", write(newerReadThrough, "2026-12-01 10:00Z"), "read to 10, dismissed -, in the list 10, muted false, older -"},
 		{"the newer build mutes", "", "first", write(newerMute, "2026-12-02Z"), "read to 10, dismissed 02, in the list 10, muted true, older 02"},
 		{"the agent replies", "", "first", reply("2026-12-01 12:00Z"), "read to 10, dismissed -, in the list 10, muted false, older -"},
 		{"the newer build mutes again", "", "first", write(newerMute, "2026-12-03Z"), "read to 10, dismissed 03, in the list 10, muted true, older 03"},
