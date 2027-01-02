@@ -60,6 +60,10 @@ OUTAGE_CASES |= {"lstop_%d" % i: "TestAMoveHoldsWhenAListenerStops" for i in ran
 
 LISTENERS |= {"lstop_%d" % i: label for target, label in LISTENERS.items() if OUTAGE_CASES[target] == "TestAMoveHoldsWhenAListenerStops" for i in range(1, 8 + 1)}
 
+OUTAGE_CASES |= {"lstill_%d" % i: "TestAMoveHoldsWhenAListenerStandsStill" for i in range(1, 8 + 1)}
+
+LISTENERS |= {"lstill_%d" % i: label for target, label in LISTENERS.items() if OUTAGE_CASES[target] == "TestAMoveHoldsWhenAListenerStandsStill" for i in range(1, 8 + 1)}
+
 # keep
 SIDES_CASES = {
     "server_group_moves_without_a_listener_test": "TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain",
