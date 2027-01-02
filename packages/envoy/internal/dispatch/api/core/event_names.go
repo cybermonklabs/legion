@@ -52,28 +52,31 @@ func (cut EventCut) text(field string) (value string) {
 
 // EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, of the check
 // results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell. Attempts
-// holds the attempt of each run of a step, counted among the runs that the reader sees. The zero value shows none, and gives each run the
-// attempt 1.
+// holds the attempt of each run of a step, counted among the runs that the reader sees. Inherited holds the strategic priorities that each
+// issue inherits through issues that the reader sees. The zero value shows none, and gives each run the attempt 1.
 type EventNames struct {
 	SeesSession func(session string) bool
 	Results     map[string]string
 	Answered    map[string]bool
 	Cited       map[string]bool
 	Attempts    map[string]int
+	Inherited   map[string][]string
 }
 
 func (names EventNames) seesSession(session string) bool {
 	return names.SeesSession != nil && names.SeesSession(session)
 }
 
-// ReadablePosts reads what viewer may see of the results, messages, cited items and runs that the events of cuts name. q is the
-// server's pool, or the request pool under viewer.
+// ReadablePosts reads what viewer may see of the results, messages, cited items and runs that the events of cuts name, and of the
+// strategic priorities that their issues inherit. q is the server's pool, or the request pool under viewer.
 func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (EventNames, error) {
 	results, unread := s.readableResultRoles(ctx, q, viewer, cuts)
 	answered, unasked := s.readableAnsweredMessages(ctx, q, viewer, cuts)
 	cited, unplaced := s.readableCitedItems(ctx, q, viewer, cuts)
 	attempts, uncounted := attemptsSeen(ctx, q, viewer, cuts)
-	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unread, unasked, unplaced, uncounted)
+	inherited, unclimbed := inheritedSeen(ctx, q, viewer, cuts)
+	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts, Inherited: inherited},
+		errors.Join(unread, unasked, unplaced, uncounted, unclimbed)
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
@@ -143,7 +146,11 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	answeredHidden, reasonHidden := cut.hideAnswered(names.Answered), cut.hideReason(names.seesSession)
 	recounted := cut.recountAttempt(names.Attempts, seesEveryProject)
 	prioritiesHidden := !viewer.Open && hidePriorities(kind, cut.payload)
-	if answeredHidden || reasonHidden || recounted || resultsHidden || sessionsHidden || prioritiesHidden {
+	inheritedHidden, err := cut.hideInherited(names.Inherited, seesEveryProject)
+	if err != nil {
+		return err
+	}
+	if answeredHidden || reasonHidden || recounted || resultsHidden || sessionsHidden || prioritiesHidden || inheritedHidden {
 		if shown, err = contracts.EncodeInStoredOrder(cut.stored, cut.payload); err != nil {
 			return err
 		}

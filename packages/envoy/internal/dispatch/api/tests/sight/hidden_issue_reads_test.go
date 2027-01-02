@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const hiddenReadsPriority = "hidden-reads"
@@ -366,6 +367,90 @@ func TestAnIssueInheritsNoStrategicPriorityThroughAHiddenIssue(t *testing.T) {
 	reads.HiddenNoLonger(t)
 	requireReads(true)
 	requireWrites("public", apitest.SightOutsider, "sent while HIDDEN is public", true)
+}
+
+func TestAnIssuesEventsTellNoStrategicPriorityThroughAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	const seenPriority = "seen-reads"
+	apitest.CreateTestPriority(t, reads.Rig.Handler, map[string]any{"id": seenPriority, "title": "Seen reads", "owner": "alice"}, "alice")
+	apitest.RequireTaken(t, "give the parent that an outsider sees a priority", reads.Rig.AsPerson(t, http.MethodPatch,
+		"/api/v2/issues/"+reads.belowHidden, map[string]any{"advances": []string{seenPriority}}), http.StatusOK)
+	server := httptest.NewServer(reads.Rig.Handler)
+	testcleanup.Add(t, server.Close)
+	readers := []string{apitest.SightControl, apitest.SightOutsider}
+	sockets := map[string]eventSocket{}
+	for _, login := range readers {
+		sockets[login] = openEventSocket(t, reads.SightFixture, server, personReader(t, login))
+		testserver.SubscribeEvents(t, sockets[login].SocketClient, "events", nil)
+	}
+	apitest.RequireTaken(t, "rename the issue below them", reads.Rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+reads.belowHiddenLeaf,
+		map[string]any{"title": "Two below, renamed"}), http.StatusOK)
+
+	require := func(what, event string, seesHidden bool) {
+		t.Helper()
+		if !strings.Contains(event, seenPriority) {
+			t.Errorf("%s leaves out the priority that comes through an issue its reader sees: %.900s", what, event)
+		}
+		if told := strings.Contains(event, hiddenReadsPriority); told != seesHidden {
+			t.Errorf("%s names the priority that comes through HIDDEN's issue: %t, want %t: %.900s", what, told, seesHidden, event)
+		}
+	}
+	for _, login := range readers {
+		require("the live event of "+login, string(testserver.EventFeedEvent(t, sockets[login].SocketClient, "events").Event), login == apitest.SightControl)
+	}
+	agents := newPriorityReaders(t, reads.SightFixture)
+	requireHistory := func(outsiderSeesHidden bool) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			target := "/api/" + version + "/issues/" + reads.belowHiddenLeaf + "/events"
+			require("GET "+target+" as a member of HIDDEN", reads.read(t, target, apitest.SightControl), true)
+			for _, outsider := range []string{apitest.SightOutsider, listingAgent} {
+				require("GET "+target+" as "+outsider, agents.read(t, target, outsider), outsiderSeesHidden)
+			}
+		}
+	}
+	requireHistory(false)
+	reads.HiddenNoLonger(t)
+	requireHistory(true)
+}
+
+func TestAParkedIssueTellsNoStrategicPriorityThroughAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	const ownPriority = "parked-reads"
+	apitest.CreateTestPriority(t, reads.Rig.Handler, map[string]any{"id": ownPriority, "title": "Parked reads", "owner": "alice"}, "alice")
+	parked := apitest.SeedPriorityIssue(t, reads.Rig.Handler, apitest.SightSeen, "Parked below a hidden issue", "backlog", reads.belowHidden, []string{ownPriority})
+	agents := newPriorityReaders(t, reads.SightFixture)
+	require := func(reader string, seesHidden bool) {
+		t.Helper()
+		want := []model.IssueAdvance{{ID: ownPriority}}
+		if seesHidden {
+			want = append([]model.IssueAdvance{{ID: hiddenReadsPriority, Inherited: true}}, want...)
+		}
+		for _, target := range []string{"/api/v1/priorities", "/api/v2/priorities?include=fault_issues&limit=50"} {
+			body := apitest.DecodeAnswer[struct {
+				Parked struct {
+					Issues []model.PriorityIssue `json:"issues"`
+				} `json:"priority_work_parked"`
+			}](t, []byte(agents.read(t, target, reader)))
+			index := slices.IndexFunc(body.Parked.Issues, func(issue model.PriorityIssue) bool { return issue.Key == parked })
+			if index < 0 {
+				t.Fatalf("GET %s as %s does not list the parked issue %s: %+v", target, reader, parked, body.Parked.Issues)
+			}
+			if got := body.Parked.Issues[index].Advances; !slices.Equal(got, want) {
+				t.Errorf("GET %s as %s answers the parked issue's advances %+v, want %+v", target, reader, got, want)
+			}
+		}
+	}
+	require(apitest.SightControl, true)
+	for _, outsider := range []string{apitest.SightOutsider, listingAgent} {
+		require(outsider, false)
+	}
+	reads.HiddenNoLonger(t)
+	for _, reader := range []string{apitest.SightControl, apitest.SightOutsider, listingAgent} {
+		require(reader, true)
+	}
 }
 
 func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {

@@ -290,7 +290,19 @@ func (s *Server) ReadPriorities(ctx context.Context, w http.ResponseWriter, proj
 		})
 	}
 	answer.fill(&body, at)
+	withholdParkedAdvances(ctx, s.Deps.Store.Pool, body.PriorityWorkParked.Issues)
 	return body, len(nodes), nil
+}
+
+func withholdParkedAdvances(ctx context.Context, q core.Queryer, parked []model.PriorityIssue) {
+	issues := make([]*model.Issue, len(parked))
+	for index, row := range parked {
+		issues[index] = &model.Issue{Key: row.Key, Advances: row.Advances}
+	}
+	core.WithholdHiddenAdvances(ctx, q, issues...)
+	for index, issue := range issues {
+		parked[index].Advances = issue.Advances
+	}
 }
 
 const priorityReadStatementTimeout = 70 * time.Second
