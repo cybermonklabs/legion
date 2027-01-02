@@ -503,8 +503,8 @@ faults() {
 
   collect filtered 2 --test-arg -test.skip=^TestTwo$ --test-arg -t --test-arg '^adds$' \
     //demo:alpha_test //demo:beta_test
-  check "filtered: the run says its test argument replaces the target's own filter" \
-    "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'replaces the target.s own filter.*no reference')"
+  check "filtered: the run says its Go test argument leaves tests out by name" \
+    "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'argument -test.skip=.TestTwo. leaves tests out by name.*no reference')"
   check "filtered: the run says its Bun test argument leaves tests out by name" \
     "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'leaves Bun tests out by name.*no reference')"
 }

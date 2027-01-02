@@ -78,15 +78,15 @@ mkdir -p "$out/testlogs" "$out/lists" "$out/shard-lists" "$out/run-lists"
 
 note() { printf '%s\n' "$*" >> "$unknown"; }
 
-# A -test.run or -test.skip given here does not narrow the target's own filter: Go's flag parsing
-# takes the last value of a flag, so the run executes tests the public target leaves out
-# (measured: `-test.skip=^TestA$ -test.skip=^TestB$` runs TestA). Bun's `-t` and
-# `--test-name-pattern` leave tests out by name too. Such a run is no reference, and the reader
-# of this evidence is told so here as well as by the options the run's own events record.
+# A -test.run, -test.skip or --test_filter given here leaves tests out by name
+# (bazel/go/wrapper.sh narrows a Go target's own selection by it), and so do Bun's `-t` and
+# `--test-name-pattern`. Such a run executes another set of tests than the public target does:
+# it is no reference, and the reader of this evidence is told so here as well as by the options
+# the run's own events record.
 for argument in "${test_args[@]}"; do
   case $argument in
     -test.run* | --test.run* | -test.skip* | --test.skip* | --test_filter=*)
-      note "the test argument $argument replaces the target's own filter, so this run executed another set of tests than the public target does: it is no reference" ;;
+      note "the test argument $argument leaves tests out by name, so this run executed another set of tests than the public target does: it is no reference" ;;
     -t | -t=* | --test-name-pattern*)
       note "the test argument $argument leaves Bun tests out by name, so this run executed another set of tests than the public target does: it is no reference" ;;
   esac
