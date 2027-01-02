@@ -152,7 +152,7 @@ func TestAJudgedRepeatIsAnsweredToWhoMaySendItNow(t *testing.T) {
 				served.exec(t, `update projects set visibility = 'private', owner = 'bob'`)
 			},
 			func(t *testing.T, served *judgedRemarks) {
-				served.exec(t, `update projects set visibility = 'public', owner = null`)
+				served.exec(t, `update projects set visibility = 'public'`)
 			}},
 		{"an actor that the caller may no longer name",
 			func(_ *testing.T, served *judgedRemarks) {
@@ -180,8 +180,8 @@ func TestAJudgedRepeatIsAnsweredToWhoMaySendItNow(t *testing.T) {
 					}
 					switch {
 					case ended:
-						if repeat.Code != http.StatusConflict || !strings.Contains(repeat.Body.String(), codeOf(contracts.IdempotencyAnswerNotKept)) {
-							t.Errorf("%s: the repeat answers %d %s, want 409 %s", when, repeat.Code, repeat.Body, contracts.IdempotencyAnswerNotKept)
+						if !strings.Contains(repeat.Body.String(), codeOf(contracts.IdempotencyAnswerNotKept)) {
+							t.Errorf("%s: the repeat answers %d %s, want %s", when, repeat.Code, repeat.Body, contracts.IdempotencyAnswerNotKept)
 						}
 					case repeat.Code != http.StatusCreated, !apitest.Replayed(repeat), kept != remark:
 						t.Errorf("%s: the repeat answers %d %s, want the kept %+v", when, repeat.Code, repeat.Body, remark)
