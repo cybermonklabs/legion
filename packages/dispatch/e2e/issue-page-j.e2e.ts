@@ -63,6 +63,7 @@ import {
   specBlockRef,
 } from "./issue-layout-seed-text";
 import {
+  closeDetails,
   contentsPane,
   gotoIssue,
   issuePage,
@@ -493,6 +494,7 @@ test("each Contents entry ends inside its row and before its signs, in a browser
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectIssuePageDrawn(page);
       if (phone) await outlineControl(page).click();
+      else await closeDetails(page);
       const entries = drawnContentsEntries(phone ? outlineSheet(page) : contentsPane(page));
       await expect(entries.first(), `no entry is drawn ${at}`).toBeVisible();
       await expect(entries.locator("> button"), `no entry can be folded ${at}`).not.toHaveCount(0);
@@ -2490,6 +2492,7 @@ test("by touch at 1280 px a tap under the words of How it gets done opens Plan, 
           ? undefined
           : await holdReads(page, (read) => countPaths.has(read.pathname));
         await gotoIssue(page, presetPath(seeded.key, preset));
+        await closeDetails(page);
         const rows = threeThings(page).locator("[data-brief-row]");
         await expect(rows, `the two rows are not drawn ${where}`).toHaveCount(2);
         await expect(

@@ -3,6 +3,7 @@
 import { createIssue, createProject } from "./api";
 import { barAction, pickFromList } from "./filters";
 import { expectClearPresses } from "./press-areas";
+import { settingsOf, settingValue } from "./project-settings";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -141,7 +142,7 @@ test("the heads Key and Name sort the projects, a word leaves the ones that hold
   await expect(page.getByRole("heading", { level: 1, name: "Accounting" })).toBeVisible();
 });
 
-// SLOW(>=2s): a project made through the dialog, then its access page and its first issue.
+// SLOW(>=2s): a project made through the dialog, then its tab Settings and its first issue.
 test("a project made on the page stands in the table and the sidebar, its default assignee owns it, and it takes an issue at once", async ({
   browser,
 }) => {
@@ -167,8 +168,10 @@ test("a project made on the page stands in the table and the sidebar, its defaul
     const row = table(page).locator('[data-project-row="DATA"]');
     await expect(row.getByRole("cell")).toHaveText(["DATA", "Data pipeline", "bob", "None"]);
     await expect(sidebar(page).getByRole("link", { name: "Data pipeline" })).toBeVisible();
-    await page.goto("/projects/DATA/access");
-    await expect(page.getByText("Owner: bob")).toBeVisible();
+    await page.goto(settingsOf("DATA"));
+    for (const setting of ["Owner", "Default assignee"]) {
+      await expect(settingValue(page, setting), setting).toContainText("bob");
+    }
     const issue = await createIssue({ project: "DATA", title: "Name the first table" });
     expect(issue.key).toBe("DATA-1");
     await page.goto(`/issues/${issue.key}`);

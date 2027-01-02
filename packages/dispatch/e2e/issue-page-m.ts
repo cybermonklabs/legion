@@ -22,6 +22,41 @@ export function historyPanel(page: Page): Locator {
   return page.getByTestId("issue-history");
 }
 
+export async function showWholeHistory(page: Page): Promise<void> {
+  await page
+    .getByTestId("issue-history-newest")
+    .getByRole("button", { exact: true, name: CONTROL_LABELS.show_history })
+    .click();
+  await expect(historyPanel(page), "Show the history drew no whole history").toBeVisible();
+}
+
+const DETAILS_SCROLLPORT = `(() => {
+  const groups = document.querySelector('[data-testid="issue-property-groups"]');
+  for (let node = groups?.parentElement; node != null; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY;
+    if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight) {
+      return node;
+    }
+  }
+  return null;
+})()`;
+
+export function detailsViewport(page: Page): Promise<{ bottom: number; top: number }> {
+  return page.evaluate(`(() => {
+    const port = ${DETAILS_SCROLLPORT};
+    if (port === null) return { bottom: window.innerHeight, top: 0 };
+    const box = port.getBoundingClientRect();
+    return { bottom: box.bottom, top: box.top };
+  })()`) as Promise<{ bottom: number; top: number }>;
+}
+
+export function detailsScrollTop(page: Page): Promise<number> {
+  return page.evaluate(`(() => {
+    const port = ${DETAILS_SCROLLPORT};
+    return port === null ? window.scrollY : port.scrollTop;
+  })()`) as Promise<number>;
+}
+
 export function historyHeading(page: Page): Locator {
   return historyPanel(page).getByRole("heading", { exact: true, name: CONTROL_LABELS.history });
 }

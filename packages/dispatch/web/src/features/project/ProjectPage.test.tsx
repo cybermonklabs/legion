@@ -20,11 +20,12 @@ import { answerBoardReads, installBoardViewport } from "../../__tests__/board-re
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
-import { rows } from "../../__tests__/list-picks";
+import { openList, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { installTableBox } from "../../__tests__/table-box";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import {
   membersQuery,
@@ -39,15 +40,15 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
-import * as accessLoader from "./access-panel-loader";
-import { loadAccessPanel, resetAccessPanel } from "./access-panel-store";
 import { ProjectPage } from "./ProjectPage";
+import * as settingsLoader from "./project-settings-loader";
+import { loadProjectSettings, resetProjectSettings } from "./project-settings-store";
 
 pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
-  await loadAccessPanel();
+  await loadProjectSettings();
 });
 
 function LocationProbe() {
@@ -127,7 +128,12 @@ function renderPage(
     };
   });
 
+  const restoreBox = installTableBox();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
+    { assignee: "alice", project: "CORE" },
+  ]);
+  const getLegionDaemon = spyOn(api, "getLegionDaemon").mockResolvedValue(null);
   const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue({
@@ -169,6 +175,9 @@ function renderPage(
     listIssues.mockRestore();
     listProjectArtifacts.mockRestore();
     listProjects.mockRestore();
+    listDefaults.mockRestore();
+    getLegionDaemon.mockRestore();
+    restoreBox();
     whoAmI.mockRestore();
     getMe.mockRestore();
   };
@@ -185,6 +194,9 @@ function renderPage(
     whoAmI,
   };
 }
+
+const OPEN = "Everyone except limited members can see it";
+const CLOSED = "Only the owner and the people with access can see it";
 
 const coreAccess = {
   project: "CORE",
@@ -217,13 +229,13 @@ test.each([
   const page = renderPage("/projects/CORE/issues", undefined, login);
   try {
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: "Access" }));
-    expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/access");
+    await user.click(await screen.findByRole("tab", { name: "Settings" }));
+    expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/settings");
     await screen.findByText("guest@example.com");
     if (seesSwitch) {
-      expect(await screen.findByRole("switch", { name: "Private project" })).not.toBeChecked();
+      expect(await screen.findByRole("switch", { name: /^Private project:/ })).not.toBeChecked();
     } else {
-      expect(screen.queryByRole("switch", { name: "Private project" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("switch", { name: /^Private project:/ })).not.toBeInTheDocument();
     }
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
     expect(memberReads).toBe(0);
@@ -247,10 +259,10 @@ test("Access reports the private switch refusal without changing the displayed v
       );
     })
   );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     const user = userEvent.setup();
-    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    const visibility = await screen.findByRole("switch", { name: /^Private project:/ });
     await user.click(visibility);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /this project cannot be made private yet/i
@@ -275,17 +287,17 @@ test("the private switch is held while its write is out, and a second press send
       return Response.json(record);
     })
   );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
-    const visibility = await screen.findByRole("switch", { name: "Private project" });
-    expect(screen.getByText("Visibility: Public")).toBeInTheDocument();
+    const visibility = await screen.findByRole("switch", { name: /^Private project:/ });
+    expect(screen.getByText(OPEN)).toBeInTheDocument();
     expect(visibility.getAttribute("aria-disabled")).toBeNull();
     await pressHeld(userEvent.setup(), visibility, {
       name: "the private switch",
       sent: () => sent.length,
     });
     saved.resolve();
-    expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
+    expect(await screen.findByText(CLOSED)).toBeInTheDocument();
     expect(visibility).toBeChecked();
     expect(visibility.getAttribute("aria-disabled")).toBeNull();
     expect(sent).toEqual([{ visibility: "private" }]);
@@ -296,34 +308,18 @@ test("the private switch is held while its write is out, and a second press send
 });
 
 test.each([
-  {
-    after: () =>
-      Response.json({ code: "UNAVAILABLE", error: "Access could not be read" }, { status: 503 }),
-    focused: () => screen.getByRole("button", { name: "Retry" }),
-    how: "fails and its error replaces the panel",
-    shows: () => screen.findByText("Access could not be read"),
-  },
-  {
-    after: () =>
-      Response.json({ code: "READ_REFUSED", error: "Access is not for you" }, { status: 400 }),
-    focused: () => screen.getByRole("tab", { name: "Access" }),
-    how: "is refused and its error replaces the panel",
-    shows: () => screen.findByText("Access is not for you"),
-  },
-  {
-    after: () => Response.json({ ...coreAccess, owner: "new@example.com", visibility: "private" }),
-    focused: () => screen.getByRole("tab", { name: "Access" }),
-    how: "shows another owner",
-    shows: () => screen.findByText("new@example.com"),
-  },
-])(
-  "the private switch hands the focus on when the read after its write $how",
-  async ({ after, focused, shows }) => {
+  [503, "UNAVAILABLE"],
+  [400, "READ_REFUSED"],
+] as const)(
+  "the private switch keeps its place and the focus when the read after its write answers %i, and the list says so",
+  async (status, code) => {
     const saved = Promise.withResolvers<void>();
     let written = false;
     answerRequests(
       http.get("/api/v2/projects/CORE/access", () =>
-        written ? after() : Response.json(coreAccess)
+        written
+          ? Response.json({ code, error: "Access could not be read" }, { status })
+          : Response.json(coreAccess)
       ),
       http.put("/api/v2/projects/CORE/access", async () => {
         await saved.promise;
@@ -331,24 +327,59 @@ test.each([
         return Response.json({ ...coreAccess, visibility: "private" });
       })
     );
-    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
     try {
       const user = userEvent.setup();
-      const visibility = await screen.findByRole("switch", { name: "Private project" });
+      const visibility = await screen.findByRole("switch", { name: /^Private project:/ });
       act(() => visibility.focus());
       await user.keyboard("{Enter}");
       await waitFor(() => expect(visibility).toHaveAttribute("aria-disabled", "true"));
       expect(visibility).toHaveFocus();
       saved.resolve();
-      expect(await shows()).toBeInTheDocument();
-      expect(visibility).not.toBeInTheDocument();
-      await waitFor(() => expect(focused()).toHaveFocus());
+      expect(await screen.findByText("Could not refresh people.")).toBeInTheDocument();
+      expect(visibility).toBeInTheDocument();
+      expect(visibility).toHaveFocus();
     } finally {
       saved.resolve();
       page.restore();
     }
   }
 );
+
+test("the private switch hands the focus on when the read after its write shows another owner", async () => {
+  const saved = Promise.withResolvers<void>();
+  let written = false;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () =>
+      Response.json(
+        written ? { ...coreAccess, owner: "new@example.com", visibility: "private" } : coreAccess
+      )
+    ),
+    http.put("/api/v2/projects/CORE/access", async () => {
+      await saved.promise;
+      written = true;
+      return Response.json({ ...coreAccess, visibility: "private" });
+    })
+  );
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
+  try {
+    const user = userEvent.setup();
+    const visibility = await screen.findByRole("switch", { name: /^Private project:/ });
+    act(() => visibility.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(visibility).toHaveAttribute("aria-disabled", "true"));
+    expect(visibility).toHaveFocus();
+    saved.resolve();
+    expect(await screen.findByText("new@example.com")).toBeInTheDocument();
+    expect(visibility).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Edit Legion daemon" })).toHaveFocus()
+    );
+  } finally {
+    saved.resolve();
+    page.restore();
+  }
+});
 
 test("the switch makes a project private and public again", async () => {
   const sent: unknown[] = [];
@@ -362,23 +393,23 @@ test("the switch makes a project private and public again", async () => {
       return Response.json(record);
     })
   );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     const user = userEvent.setup();
-    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    const visibility = await screen.findByRole("switch", { name: /^Private project:/ });
     expect(visibility).not.toBeChecked();
     await user.click(visibility);
-    expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
+    expect(await screen.findByText(CLOSED)).toBeInTheDocument();
     expect(visibility).toBeChecked();
     await user.click(visibility);
     const question = await screen.findByRole("dialog", { name: "Make CORE public?" });
-    expect(question).toHaveTextContent("Everybody can then read it.");
+    expect(question).toHaveTextContent("Everyone except limited members can then read it.");
     await waitFor(() =>
       expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus()
     );
     expect(sent).toEqual([{ visibility: "private" }]);
     await user.click(within(question).getByRole("button", { name: "Make public" }));
-    expect(await screen.findByText("Visibility: Public")).toBeInTheDocument();
+    expect(await screen.findByText(OPEN)).toBeInTheDocument();
     expect(visibility).not.toBeChecked();
     expect(visibility).toHaveFocus();
     expect(sent).toEqual([{ visibility: "private" }, { visibility: "public" }]);
@@ -410,10 +441,10 @@ test.each([
         return Response.json({ ...coreAccess, visibility: "public" });
       })
     );
-    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
     try {
       const user = userEvent.setup();
-      const visibility = await screen.findByRole("switch", { name: "Private project" });
+      const visibility = await screen.findByRole("switch", { name: /^Private project:/ });
       act(() => visibility.focus());
       await user.keyboard("{Enter}");
       expect(await screen.findByRole("dialog", { name: "Make CORE public?" })).toBeInTheDocument();
@@ -447,20 +478,20 @@ test("Access says beside Private that Envoy has not confirmed it, for as long as
       );
     })
   );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   const readAgain = () =>
     act(() =>
       page.queryClient.invalidateQueries({ queryKey: projectAccessQuery("CORE").queryKey })
     );
   try {
     const user = userEvent.setup();
-    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    const visibility = await screen.findByRole("switch", { name: /^Private project:/ });
     const words =
       "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
     await user.click(visibility);
     await waitFor(() => expect(sent).toHaveLength(1));
     await readAgain();
-    expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
+    expect(await screen.findByText(CLOSED)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await act(async () => eventRead.resolve());
     expect(await screen.findByRole("alert")).toHaveTextContent(words);
@@ -495,9 +526,9 @@ interface ResentChange {
 const resentChanges: ResentChange[] = [
   {
     change: "switch to private",
-    first: () => screen.getByRole("switch", { name: "Private project" }),
+    first: () => screen.getByRole("switch", { name: /^Private project:/ }),
     newer: { people: ["later@example.com"], visibility: "public" },
-    shows: () => screen.queryByText("Visibility: Public"),
+    shows: () => screen.queryByText(OPEN),
     written: { visibility: "private" },
   },
   {
@@ -529,9 +560,9 @@ test.each(resentChanges)(
       http.put("/api/v2/projects/CORE/access", write),
       http.delete("/api/v2/projects/CORE/access/persons/:email", write)
     );
-    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
     try {
-      await screen.findByRole("switch", { name: "Private project" });
+      await screen.findByRole("switch", { name: /^Private project:/ });
       await userEvent.setup().click(first());
       await waitFor(() => expect(sent).toHaveLength(2));
       expect(await screen.findByText("later@example.com")).toBeInTheDocument();
@@ -552,22 +583,26 @@ test.each([
   "Access on $at says that its script loads, and one that fails offers a Retry that draws it",
   async ({ projects }) => {
     answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
-    const parts = await accessLoader.importAccessPanel();
-    resetAccessPanel();
-    const asks: ReturnType<typeof Promise.withResolvers<accessLoader.AccessPanelParts>>[] = [];
-    const load = spyOn(accessLoader, "importAccessPanel").mockImplementation(() => {
-      const ask = Promise.withResolvers<accessLoader.AccessPanelParts>();
+    const parts = await settingsLoader.importProjectSettings();
+    resetProjectSettings();
+    const asks: ReturnType<typeof Promise.withResolvers<settingsLoader.ProjectSettingsParts>>[] =
+      [];
+    const load = spyOn(settingsLoader, "importProjectSettings").mockImplementation(() => {
+      const ask = Promise.withResolvers<settingsLoader.ProjectSettingsParts>();
       asks.push(ask);
       return ask.promise;
     });
-    const page = renderPage("/projects/CORE/access", projects, coreAccess.owner);
+    const page = renderPage("/projects/CORE/settings", projects, coreAccess.owner);
     try {
-      expect(await screen.findByText("Loading project access…")).toHaveAttribute("role", "status");
+      expect(await screen.findByText("Loading the project's settings…")).toHaveAttribute(
+        "role",
+        "status"
+      );
       expect(asks).toHaveLength(1);
       await act(async () => asks[0]?.reject(new TypeError("Failed to fetch")));
       const failure = await screen.findByRole("alert");
-      expect(failure).toHaveTextContent("Could not load project access.");
-      expect(screen.queryByText("Loading project access…")).not.toBeInTheDocument();
+      expect(failure).toHaveTextContent("Could not load the project's settings.");
+      expect(screen.queryByText("Loading the project's settings…")).not.toBeInTheDocument();
 
       const retry = within(failure).getByRole<HTMLButtonElement>("button", { name: "Retry" });
       await userEvent.setup().click(retry);
@@ -575,14 +610,14 @@ test.each([
       expect(heldNotDisabled(retry, "Retry")).toBe(true);
       expect(retry).toHaveFocus();
       await act(async () => asks[1]?.resolve(parts));
-      expect(await screen.findByRole("switch", { name: "Private project" })).toBeInTheDocument();
+      expect(await screen.findByRole("switch", { name: /^Private project:/ })).toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(document.body).not.toHaveFocus();
     } finally {
       page.restore();
       load.mockRestore();
-      resetAccessPanel();
-      await loadAccessPanel();
+      resetProjectSettings();
+      await loadProjectSettings();
     }
   }
 );
@@ -593,13 +628,13 @@ test("an administrator opens a private project's access record without seeing it
       Response.json({ ...coreAccess, visibility: "private" })
     )
   );
-  const page = renderPage("/projects/CORE/access", [], "admin@example.com");
+  const page = renderPage("/projects/CORE/settings", [], "admin@example.com");
   try {
-    expect(await screen.findByRole("switch", { name: "Private project" })).toBeChecked();
+    expect(await screen.findByRole("switch", { name: /^Private project:/ })).toBeChecked();
     expect(screen.getByText("Private project")).toBeInTheDocument();
-    expect(screen.getByText("Visibility: Private")).toBeInTheDocument();
+    expect(screen.getByText(CLOSED)).toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
-    expect(document.title).toBe("CORE access · Dispatch");
+    expect(document.title).toBe("CORE settings · Dispatch");
   } finally {
     page.restore();
   }
@@ -619,7 +654,7 @@ test("a hidden or nonexistent project has the same not-found Access page", async
   );
   const views: string[] = [];
   for (const project of ["CORE", "MISSING"]) {
-    const page = renderPage(`/projects/${project}/access`, [], "full@example.com");
+    const page = renderPage(`/projects/${project}/settings`, [], "full@example.com");
     try {
       await waitFor(() => expect(asked).toContain(project));
       const heading = await screen.findByRole("heading", { name: "Page not found" });
@@ -640,7 +675,7 @@ test.each([429, 500])("Access retries an identity read returning %i", async (sta
     )
   );
   const page = renderPage(
-    "/projects/CORE/access",
+    "/projects/CORE/settings",
     undefined,
     "admin@example.com",
     0,
@@ -651,13 +686,16 @@ test.each([429, 500])("Access retries an identity read returning %i", async (sta
     }
   );
   try {
-    const error = await screen.findByRole("alert");
-    expect(screen.getByText("Owner: No owner")).toBeInTheDocument();
-    expect(error).toHaveTextContent("Could not check project access permissions.");
+    const failed = await screen.findByText("Could not check what you may change here.");
+    const error = failed.closest<HTMLElement>('[role="alert"]') ?? document.body;
+    expect(screen.getByText("Owner", { selector: "dt" }).nextSibling).toHaveTextContent("None");
+    expect(
+      await screen.findByText("Could not load people.", { selector: "p" })
+    ).toBeInTheDocument();
     expect(screen.queryByText("operators")).not.toBeInTheDocument();
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     available = true;
-    await userEvent.setup().click(within(error).getByRole("button", { name: "Retry" }));
+    await userEvent.setup().click(within(error).getByRole("button", { name: /^Retry/ }));
     expect(await screen.findByRole("switch")).toBeInTheDocument();
     expect(await screen.findByText("operators")).toBeInTheDocument();
   } finally {
@@ -683,7 +721,7 @@ test("the members query does not retry a membership refusal", async () => {
 test("a restricted owner does not see project edit controls", async () => {
   answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
   const page = renderPage(
-    "/projects/CORE/access",
+    "/projects/CORE/settings",
     undefined,
     coreAccess.owner,
     0,
@@ -694,9 +732,10 @@ test("a restricted owner does not see project edit controls", async () => {
     await screen.findByText(coreAccess.owner);
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
-    const people = within(screen.getByRole("region", { name: "People on the access list" }));
-    expect(people.queryByRole("listitem")).not.toBeInTheDocument();
-    expect(people.queryByText("No people on the access list.")).not.toBeInTheDocument();
+    const people = within(screen.getByRole("region", { name: "People with access" }));
+    expect(people.queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
+    expect(people.queryByText("Nobody is on this list.")).not.toBeInTheDocument();
+    expect(people.getByText("You are not on this list.")).toBeInTheDocument();
   } finally {
     page.restore();
   }
@@ -725,7 +764,7 @@ test("a limited member's Access page lists only themself and the owner", async (
   );
   const identity = Promise.withResolvers<void>();
   const page = renderPage(
-    "/projects/CORE/access",
+    "/projects/CORE/settings",
     undefined,
     guest,
     0,
@@ -734,22 +773,20 @@ test("a limited member's Access page lists only themself and the owner", async (
     () => identity.promise
   );
   try {
-    await screen.findByRole("region", { name: "People on the access list" });
+    await screen.findByRole("region", { name: "People with access" });
     expect(screen.queryByText(other)).not.toBeInTheDocument();
     expect(screen.queryByText("operators")).not.toBeInTheDocument();
     identity.resolve();
     await screen.findByText(guest);
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
     expect(memberReads).toBe(0);
-    const people = within(screen.getByRole("region", { name: "People on the access list" }));
+    const people = within(screen.getByRole("region", { name: "People with access" }));
     expect(people.queryByText(other)).not.toBeInTheDocument();
     expect(people.getByText(coreAccess.owner)).toBeInTheDocument();
     expect(people.getByText(guest)).toBeInTheDocument();
-    expect(people.queryByText("Not signed in yet")).not.toBeInTheDocument();
+    expect(people.queryByText(/signed in/)).not.toBeInTheDocument();
     expect(screen.queryByText("operators")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("region", { name: "Groups on the access list" })
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Groups with access" })).not.toBeInTheDocument();
   } finally {
     identity.resolve();
     page.restore();
@@ -773,7 +810,7 @@ test.each<{ answer: string; error: ApiError; offers: string[] }>([
     answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
     const identity = Promise.withResolvers<void>();
     const page = renderPage(
-      "/projects/CORE/access",
+      "/projects/CORE/settings",
       undefined,
       coreAccess.owner,
       0,
@@ -782,18 +819,19 @@ test.each<{ answer: string; error: ApiError; offers: string[] }>([
       () => identity.promise
     );
     try {
-      const people = within(
-        await screen.findByRole("region", { name: "People on the access list" })
-      );
+      const people = within(await screen.findByRole("region", { name: "People with access" }));
       identity.reject(error);
-      const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("Could not check project access permissions.");
-      expect(
-        within(alert)
-          .queryAllByRole("button")
-          .map((button) => button.textContent)
-      ).toEqual(offers);
-      expect(people.queryByRole("listitem")).not.toBeInTheDocument();
+      for (const words of ["Could not check what you may change here.", "Could not load people."]) {
+        const alert = (await screen.findByText(words, { selector: "p" })).closest<HTMLElement>(
+          '[role="alert"]'
+        );
+        expect(
+          within(alert ?? document.body)
+            .queryAllByRole("button")
+            .map((button) => button.textContent)
+        ).toEqual(offers);
+      }
+      expect(people.queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
     } finally {
       identity.resolve();
       page.restore();
@@ -810,13 +848,13 @@ test("removing a person gives focus to the access list heading", async () => {
       return Response.json(record);
     })
   );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Remove guest@example.com" }));
-    await screen.findByText("No people on the access list.");
-    expect(screen.getByRole("heading", { name: "People on the access list" })).toHaveFocus();
+    await screen.findByText("Nobody is on this list.");
+    expect(screen.getByRole("heading", { name: "People with access" })).toHaveFocus();
   } finally {
     page.restore();
   }
@@ -837,18 +875,19 @@ test("while an access change is out, the Remove that sent it keeps the focus and
     })
   );
   const listUsers = signedIn("new@example.com");
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     const remove = await screen.findByRole("button", { name: "Remove guest@example.com" });
     await pressHeld(user, remove, { name: "Remove", sent: () => sent.length });
     expect(remove).toHaveAttribute("aria-busy", "true");
-    const transfer = screen.getByRole<HTMLButtonElement>("button", { name: "Choose new owner" });
-    expect(heldNotDisabled(transfer, "Choose new owner")).toBe(true);
+    const transfer = screen.getByRole<HTMLButtonElement>("button", { name: pickNamed("Owner") });
+    expect(transfer).toHaveAttribute("aria-disabled", "true");
+    expect(transfer).toBeEnabled();
     await user.click(transfer);
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(sent).toHaveLength(1);
     saved.resolve();
-    await screen.findByText("No people on the access list.");
+    await screen.findByText("Nobody is on this list.");
   } finally {
     saved.resolve();
     page.restore();
@@ -869,7 +908,7 @@ test("an access change that lost its answer and was then refused before Dispatch
       );
     })
   );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     await userEvent
       .setup()
@@ -968,8 +1007,8 @@ function heldAccess(first = coreAccess): HeldAccess {
 }
 
 async function openAddPeople(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole("button", { name: "Add people" }));
-  const list = await screen.findByRole("listbox", { name: "People on the access list options" });
+  await user.click(await screen.findByRole("button", { name: "Add a person" }));
+  const list = await screen.findByRole("listbox", { name: "People with access options" });
   await within(list).findAllByRole("option");
   const ticked = () =>
     within(list)
@@ -980,9 +1019,9 @@ async function openAddPeople(user: ReturnType<typeof userEvent.setup>) {
 }
 
 const onTheList = () =>
-  within(screen.getByRole("region", { name: "People on the access list" }))
-    .queryAllByRole("listitem")
-    .map((row) => row.querySelector("p")?.textContent);
+  within(screen.getByRole("region", { name: "People with access" }))
+    .queryAllByRole("row")
+    .flatMap((row) => row.getAttribute("data-person-row") ?? []);
 
 test.each([
   ["with a copy of its first answer", () => Response.json({ ...coreAccess, people: [] })],
@@ -1004,7 +1043,7 @@ test.each([
         return Response.error();
       })
     );
-    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
     try {
       await userEvent
         .setup()
@@ -1031,7 +1070,7 @@ test("a Remove whose answer was lost and whose repeat finds no project says the 
       );
     })
   );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     await userEvent
       .setup()
@@ -1053,7 +1092,7 @@ test("a Remove whose answer was lost and whose repeat finds no project says the 
 test("an access change that nobody confirmed says so, and what making it again does", async () => {
   answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
   const send = spyOn(api, "send").mockRejectedValue(new SendStoppedError());
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     await userEvent
       .setup()
@@ -1079,7 +1118,7 @@ test("people ticked while an access change is out wait their turn, and each stay
     "guest@example.com",
     coreAccess.owner
   );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     const { list, row, ticked } = await openAddPeople(user);
     expect(rows(list)).toEqual([
@@ -1128,7 +1167,7 @@ test("after a reload the access ticks follow recovered writes in order and a que
   const user = userEvent.setup();
   const access = heldAccess();
   const listUsers = signedIn("alan@example.com", "barbara@example.com");
-  let page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  let page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     const first = await openAddPeople(user);
     await user.click(first.row("alan@example.com"));
@@ -1143,7 +1182,7 @@ test("after a reload the access ticks follow recovered writes in order and a que
       page.restore();
       oldWrites.clear();
     });
-    page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
     await act(async () => writesOf(page.queryClient).resume(coreAccess.owner));
     await waitFor(() => expect(access.changes()).toHaveLength(2));
     const again = await openAddPeople(user);
@@ -1223,11 +1262,11 @@ async function landThenReverseBeforeTheRead(
   const sent = access.changes().length;
   if (closed) {
     await user.click(screen.getByRole("tab", { name: "Issues" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Add a person" })).toBeNull());
     await access.answer(sent - 1, answered);
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
     access.holdReads();
-    await user.click(screen.getByRole("tab", { name: "Access" }));
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
   } else {
     access.holdReads();
     await access.answer(sent - 1, answered);
@@ -1251,7 +1290,7 @@ test.each(keptChanges)(
     const user = userEvent.setup();
     const access = heldAccess();
     const listUsers = signedIn("alan@example.com", "guest@example.com");
-    let page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    let page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
     try {
       const { row } = await openAddPeople(user);
       await user.click(row(kept.person));
@@ -1261,7 +1300,7 @@ test.each(keptChanges)(
         page.restore();
         oldWrites.clear();
       });
-      page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+      page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
       await act(async () => writesOf(page.queryClient).resume(coreAccess.owner));
       await waitFor(() => expect(access.changes()).toHaveLength(2));
       await landThenReverseBeforeTheRead(user, access, page.queryClient, kept);
@@ -1279,7 +1318,7 @@ test.each(keptChanges.filter(({ answered }) => answered === undefined))(
     const user = userEvent.setup();
     const access = heldAccess();
     const listUsers = signedIn("alan@example.com", "guest@example.com");
-    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
     const corner = render(
       <QueryClientProvider client={page.queryClient}>
         <PendingWritesIndicator />
@@ -1289,11 +1328,13 @@ test.each(keptChanges.filter(({ answered }) => answered === undefined))(
       const { row } = await openAddPeople(user);
       await user.click(row(kept.person));
       await user.click(screen.getByRole("tab", { name: "Issues" }));
-      await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Add a person" })).toBeNull()
+      );
       await access.answer(0, kept.refusal);
       await user.click(await within(corner.container).findByRole("button", { name: "Retry" }));
       await waitFor(() => expect(access.changes()).toHaveLength(2));
-      await user.click(screen.getByRole("tab", { name: "Access" }));
+      await user.click(screen.getByRole("tab", { name: "Settings" }));
       await landThenReverseBeforeTheRead(user, access, page.queryClient, kept);
     } finally {
       access.release();
@@ -1327,17 +1368,17 @@ test("a direct Remove answered with no record while Access is closed reads again
       );
     })
   );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   page.queryClient.setQueryDefaults(projectAccessQuery("CORE").queryKey, { staleTime: 30_000 });
   try {
     await user.click(await screen.findByRole("button", { name: "Remove guest@example.com" }));
     await waitFor(() => expect(sends).toBe(2));
     await user.click(screen.getByRole("tab", { name: "Issues" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Add a person" })).toBeNull());
     await act(async () => resent.resolve());
     await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
     expect(reads).toBe(1);
-    await user.click(screen.getByRole("tab", { name: "Access" }));
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
     await waitFor(() => expect(reads).toBe(2));
     expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
   } finally {
@@ -1350,7 +1391,7 @@ test("a tick that Dispatch refuses goes back and says why, while the tick after 
   const user = userEvent.setup();
   const access = heldAccess();
   const listUsers = signedIn("alan@example.com", "barbara@example.com");
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     const { row, ticked } = await openAddPeople(user);
     await user.click(row("alan@example.com"));
@@ -1378,7 +1419,7 @@ test("ticks that wait their turn are made after the reader leaves the page, wher
   const user = userEvent.setup();
   const access = heldAccess();
   const listUsers = signedIn("alan@example.com", "barbara@example.com");
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   const corner = render(
     <QueryClientProvider client={page.queryClient}>
       <PendingWritesIndicator />
@@ -1397,7 +1438,7 @@ test("ticks that wait their turn are made after the reader leaves the page, wher
     await user.click(row("alan@example.com"));
     await user.click(row("barbara@example.com"));
     await user.click(screen.getByRole("tab", { name: "Issues" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Add a person" })).toBeNull());
     await access.answer(2, { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" });
     await access.answer(3, { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" });
     await within(corner.container).findByText(
@@ -1412,7 +1453,7 @@ test("ticks that wait their turn are made after the reader leaves the page, wher
     if (barbara === undefined) throw new Error("The refused Barbara grant has no row.");
     await user.click(within(barbara).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(access.changes()).toHaveLength(5));
-    await user.click(screen.getByRole("tab", { name: "Access" }));
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
     const again = await openAddPeople(user);
     expect(again.ticked()).toEqual(["barbara@example.com", "guest@example.com"]);
     await access.answer(4);
@@ -1436,7 +1477,7 @@ test("a typed address that is not in the list is added, stays a row when it is u
   const user = userEvent.setup();
   const access = heldAccess();
   const listUsers = signedIn("joann@example.com", coreAccess.owner);
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     const { list, row, ticked } = await openAddPeople(user);
     const search = screen.getByRole("combobox", { name: "Search people" });
@@ -1466,12 +1507,12 @@ test("an owner who is on the access list, as after a transfer, is a row that can
   const user = userEvent.setup();
   const access = heldAccess({ ...coreAccess, people: [coreAccess.owner] });
   const listUsers = signedIn(coreAccess.owner);
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     const { row } = await openAddPeople(user);
     await user.click(row(coreAccess.owner));
     await access.answer(0);
-    await screen.findByText("No people on the access list.");
+    await screen.findByText("Nobody is on this list.");
     expect(access.changes()).toEqual([`DELETE ${coreAccess.owner}`]);
   } finally {
     access.release();
@@ -1480,7 +1521,7 @@ test("an owner who is on the access list, as after a transfer, is a row that can
   }
 });
 
-test("the new owner is chosen from the people who have signed in, and the transfer moves focus back to the Access heading", async () => {
+test("the new owner is chosen from the people who have signed in, and the transfer hands the focus to the name of the new owner", async () => {
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
   const attempted: unknown[] = [];
@@ -1495,22 +1536,23 @@ test("the new owner is chosen from the people who have signed in, and the transf
     })
   );
   const listUsers = signedIn("new@example.com", coreAccess.owner);
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
-    await user.click(await screen.findByRole("button", { name: "Choose new owner" }));
-    const list = await screen.findByRole("listbox", { name: "Choose new owner options" });
+    await screen.findByRole("button", { name: pickNamed("Owner") });
+    const list = await openList(user, "Owner");
     await within(list).findByRole("option");
     expect(rows(list)).toEqual(["new@example.com"]);
     await user.keyboard("nobody@example.com");
     expect(within(list).queryByRole("option")).toBeNull();
     await user.clear(screen.getByRole("combobox", { name: "Search people" }));
     await user.click(within(list).getByRole("option", { name: "new@example.com" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent("Give ownership of CORE to new@example.com?");
-    await user.click(within(dialog).getByRole("button", { name: "Transfer ownership" }));
+    const dialog = await screen.findByRole("dialog", { name: "Transfer CORE?" });
+    expect(dialog).toHaveTextContent(
+      `new@example.com becomes the owner in place of ${coreAccess.owner}.`
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Transfer" }));
     saved.resolve();
-    await screen.findByText("new@example.com");
-    expect(screen.getByRole("heading", { name: "Project access" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByText("new@example.com")).toHaveFocus());
     expect(attempted).toEqual([{ owner: "new@example.com" }]);
   } finally {
     saved.resolve();
@@ -1532,7 +1574,7 @@ test("a person is not removed while Dispatch is sending their machine-login appr
       )
     )
   );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const page = renderPage("/projects/CORE/settings", undefined, coreAccess.owner);
   try {
     const remove = await screen.findByRole("button", { name: "Remove guest@example.com" });
     await userEvent.setup().click(remove);

@@ -56,8 +56,13 @@ export type ProjectRoute =
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
 
-export const PROJECT_TABS = ["architecture", "issues", "documents", "access"] as const;
-const RETIRED_PROJECT_TABS: readonly string[] = ["delivery", "finished", "pipeline"];
+export const PROJECT_TABS = ["architecture", "issues", "documents", "settings"] as const;
+const RETIRED_PROJECT_TABS: Readonly<Record<string, (project: string) => string>> = {
+  access: (project) => buildProjectPath({ kind: "settings", project }),
+  delivery: (project) => buildProjectPath({ kind: "issues", project }),
+  finished: (project) => buildDoneIssuesPath(project),
+  pipeline: (project) => buildProjectPath({ kind: "issues", project }),
+};
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
 
@@ -318,12 +323,9 @@ export function retiredProjectTabRedirect(pathname: string): string | undefined 
   const match = pathname.match(projectPathPattern);
   const project = match?.[1];
   const tab = match?.[2] ?? "";
-  if (project === undefined || !RETIRED_PROJECT_TABS.includes(tab)) {
-    return undefined;
-  }
-  return tab === "finished"
-    ? buildDoneIssuesPath(project)
-    : buildProjectPath({ kind: "issues", project });
+  return project === undefined || !Object.hasOwn(RETIRED_PROJECT_TABS, tab)
+    ? undefined
+    : RETIRED_PROJECT_TABS[tab]?.(project);
 }
 
 export const buildDoneIssuesPath = (project: string): string =>

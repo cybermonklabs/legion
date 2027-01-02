@@ -139,6 +139,7 @@ export const ROUTES = [
       "/projects/:key/issues",
       "/projects/:key/documents",
       "/projects/:key/finished",
+      "/projects/:key/settings",
       "/projects/:key/access",
       "/projects/:key/delivery",
       "/projects/:key/pipeline",

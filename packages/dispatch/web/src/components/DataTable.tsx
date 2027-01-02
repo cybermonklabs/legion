@@ -338,6 +338,7 @@ export interface DataTableProps<Row> {
   readonly stackColumns?: readonly string[];
   readonly sortOnlyOnPhone?: string;
   readonly fitRows?: boolean;
+  readonly pageScrolls?: boolean;
   readonly trailingWidth?: number;
   readonly leaving?: (id: string) => boolean;
   readonly unread?: string;
@@ -484,6 +485,7 @@ export function DataTable<Row>({
   onOpenFilterChange,
   openFilter,
   pager,
+  pageScrolls = false,
   renderFilter,
   scrollTestId,
   size = "comfortable",
@@ -553,8 +555,8 @@ export function DataTable<Row>({
           ref: layout.attachBox,
           style: {
             overflowAnchor: "none",
-            height: fitRows ? undefined : layout.boxHeight,
-            maxHeight: fitRows ? layout.boxHeight : undefined,
+            height: fitRows || pageScrolls ? undefined : layout.boxHeight,
+            maxHeight: fitRows && !pageScrolls ? layout.boxHeight : undefined,
             // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser or the row keys scroll into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
             scrollPaddingTop: 64,
           },

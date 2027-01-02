@@ -26,6 +26,8 @@ import { type PushRig, pushTest } from "./push-rig";
 import { openInboxFromRail } from "./rail";
 import { failBuildScript, openSignOut } from "./shell";
 
+const BESIDE = "Answer card in the search bar";
+
 declare global {
   interface Window {
     __dispatchPushPermissionRequests?: number;
@@ -631,14 +633,14 @@ pushTest(
           name: "Notify me on this device",
           exact: true,
         });
-        const save = page.getByRole("button", { name: "Save Legion daemon", exact: true });
+        const beside = page.getByRole("checkbox", { name: BESIDE, exact: true });
         await expect(toggle).toBeEnabled();
         await expect(toggle).not.toBeChecked();
-        await expect(save).toBeVisible();
-        await expect(save).toBeEnabled();
-        await expect(save).not.toHaveAttribute("aria-disabled", "true");
-        await save.scrollIntoViewIfNeeded();
-        const survivor = await captureControl(save, "Save Legion daemon");
+        await expect(beside).toBeVisible();
+        await expect(beside).toBeEnabled();
+        await expect(beside).not.toHaveAttribute("aria-disabled", "true");
+        await beside.scrollIntoViewIfNeeded();
+        const survivor = await captureControl(beside, BESIDE);
         await tabTo(page, toggle, "Notify me on this device", 40, "Shift+Tab");
         const box = await captureControl(toggle, "Notify me on this device");
         await page.keyboard.press("Space");
@@ -697,7 +699,7 @@ pushTest(
           "the held label press makes no new permission request"
         ).toBe(1);
         expect(refusal.posts(), "the held label press sends no second subscribe POST").toBe(1);
-        await expect(save).toBeInViewport();
+        await expect(beside).toBeInViewport();
         const answered = page.waitForResponse(
           (response) =>
             response.request().method() === "POST" &&
@@ -730,15 +732,15 @@ pushTest(
         ).toBe(false);
         await expect(page.getByRole("heading", { name: "Phone notifications" })).toHaveCount(0);
         await afterPress(page);
-        await expect(save).toBeVisible();
-        await expect(save).toBeInViewport();
-        await expect(save).toBeEnabled();
-        await expect(save).not.toHaveAttribute("aria-disabled", "true");
-        expect(await save.evaluate((node, control) => node === control, survivor)).toBe(true);
+        await expect(beside).toBeVisible();
+        await expect(beside).toBeInViewport();
+        await expect(beside).toBeEnabled();
+        await expect(beside).not.toHaveAttribute("aria-disabled", "true");
+        expect(await beside.evaluate((node, control) => node === control, survivor)).toBe(true);
         await expect
           .poll(
             () => survivor.evaluate((node) => node.isConnected && node === document.activeElement),
-            { message: "PUSH_OFF hands focus to the captured Save Legion daemon control" }
+            { message: "PUSH_OFF hands focus to the captured control beside the box" }
           )
           .toBe(true);
         expect(await refusal.permissionRequests(), "only one permission request was made").toBe(1);
@@ -766,14 +768,14 @@ pushTest(
           name: "Notify me on this device",
           exact: true,
         });
-        const save = page.getByRole("button", { name: "Save Legion daemon", exact: true });
+        const beside = page.getByRole("checkbox", { name: BESIDE, exact: true });
         await expect(toggle).toBeEnabled();
         await expect(toggle).not.toBeChecked();
-        await expect(save).toBeVisible();
-        await expect(save).toBeEnabled();
-        await expect(save).not.toHaveAttribute("aria-disabled", "true");
-        await save.scrollIntoViewIfNeeded();
-        const survivor = await captureControl(save, "Save Legion daemon");
+        await expect(beside).toBeVisible();
+        await expect(beside).toBeEnabled();
+        await expect(beside).not.toHaveAttribute("aria-disabled", "true");
+        await beside.scrollIntoViewIfNeeded();
+        const survivor = await captureControl(beside, BESIDE);
         await tabTo(page, toggle, "Notify me on this device", 40, "Shift+Tab");
         const box = await captureControl(toggle, "Notify me on this device");
         await page.keyboard.press("Space");
@@ -787,7 +789,7 @@ pushTest(
         await expect(toggle).not.toBeChecked();
         expect(await refusal.permissionRequests(), "Space makes one permission request").toBe(1);
         expect(refusal.posts(), "Space sends no second subscribe POST").toBe(1);
-        await expect(save).toBeInViewport();
+        await expect(beside).toBeInViewport();
         const answered = page.waitForResponse(
           (response) =>
             response.request().method() === "POST" &&
@@ -820,15 +822,15 @@ pushTest(
         ).toBe(false);
         await expect(page.getByRole("heading", { name: "Phone notifications" })).toHaveCount(0);
         await afterPress(page);
-        await expect(save).toBeVisible();
-        await expect(save).toBeInViewport();
-        await expect(save).toBeEnabled();
-        await expect(save).not.toHaveAttribute("aria-disabled", "true");
-        expect(await save.evaluate((node, control) => node === control, survivor)).toBe(true);
+        await expect(beside).toBeVisible();
+        await expect(beside).toBeInViewport();
+        await expect(beside).toBeEnabled();
+        await expect(beside).not.toHaveAttribute("aria-disabled", "true");
+        expect(await beside.evaluate((node, control) => node === control, survivor)).toBe(true);
         await expect
           .poll(
             () => survivor.evaluate((node) => node.isConnected && node === document.activeElement),
-            { message: "PUSH_OFF hands focus to the captured Save Legion daemon control" }
+            { message: "PUSH_OFF hands focus to the captured control beside the box" }
           )
           .toBe(true);
         expect(await refusal.permissionRequests(), "only one permission request was made").toBe(1);

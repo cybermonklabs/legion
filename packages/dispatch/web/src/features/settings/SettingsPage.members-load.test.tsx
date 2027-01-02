@@ -1,7 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
@@ -23,7 +22,7 @@ afterEach(() => {
   for (const spy of spies) spy.mockRestore();
 });
 
-test("a Members section whose code does not load says so in its own place, and the other sections and a typed project key stay", async () => {
+test("a Members section whose code does not load says so in its own place, and the other sections and the focus in them stay", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <MemoryRouter>
@@ -32,10 +31,9 @@ test("a Members section whose code does not load says so in its own place, and t
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const key = await screen.findByLabelText("Key");
-  await userEvent.setup().type(key, "NEWKEY");
+  const newToken = await screen.findByRole("button", { name: "New token" });
+  act(() => newToken.focus());
   const headings = () => screen.getAllByRole("heading", { level: 2 }).map((at) => at.textContent);
-  await screen.findByRole("heading", { name: "Agent tokens" });
   const before = headings();
   expect(resilience.importWhenOnline).toHaveBeenCalledTimes(1);
 
@@ -47,8 +45,8 @@ test("a Members section whose code does not load says so in its own place, and t
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("Something went wrong in the Members section.");
   expect(within(alert).getByRole("button", { name: "Reload Dispatch" })).toBeVisible();
-  expect(screen.getByLabelText("Key")).toBe(key);
-  expect(key).toHaveValue("NEWKEY");
-  const [projects, ...others] = before;
-  expect(headings()).toEqual([projects, "Something went wrong in the Members section.", ...others]);
+  expect(screen.getByRole("button", { name: "New token" })).toBe(newToken);
+  expect(newToken).toHaveFocus();
+  expect(before).toContain("Agent tokens");
+  expect(headings()).toEqual(["Something went wrong in the Members section.", ...before]);
 });

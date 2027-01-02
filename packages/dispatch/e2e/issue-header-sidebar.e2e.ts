@@ -390,6 +390,13 @@ async function expectFirstLineInPlace(
   ).toBe(phone ? "static" : "sticky");
 }
 
+const LINE_PARTS = [
+  { name: "status", selector: '[data-list-part="status"]' },
+  { name: "priority", selector: '[data-list-part="priority"]' },
+  { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
+  { name: "count", selector: '[data-testid="issue-whose-turn"]' },
+];
+
 const NO_GROUND = "rgba(0, 0, 0, 0)";
 
 function groundOf(control: Locator): Promise<string> {
@@ -427,19 +434,7 @@ async function expectOpenGrounds(page: Page, at: string): Promise<void> {
   );
 }
 
-function lineParts(key: string) {
-  return [
-    { name: "status", selector: '[data-list-part="status"]' },
-    { name: "priority", selector: '[data-list-part="priority"]' },
-    { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
-    { name: "count", selector: '[data-testid="issue-whose-turn"]' },
-    { name: "assignee", selector: "span[hidden]", words: assigneeControlName(key) },
-    { name: "children", selector: '[data-testid="issue-progress-children"]' },
-    { name: "labels", selector: '[data-testid="issue-header-labels"]' },
-  ];
-}
-
-async function expectUnderTheLine(page: Page, seeded: HeaderSeed, width: number): Promise<void> {
+async function expectUnderTheLine(page: Page, width: number): Promise<void> {
   const at = `at ${width} px`;
   const line = await boxOf(identityBand(page), `the first line ${at}`);
   const title = await boxOf(heading(page), `the title ${at}`);
@@ -449,10 +444,15 @@ async function expectUnderTheLine(page: Page, seeded: HeaderSeed, width: number)
     for (const [name, part] of [
       ["the status", stateRow(page).locator('[role="combobox"][data-list-part="status"]')],
       ["the priority", stateRow(page).locator('[data-list-part="priority"]').first()],
+      ["the pull request", stateRow(page).getByTestId("issue-pull-request")],
       ["the count", stateRow(page).getByTestId("issue-whose-turn")],
     ] as const) {
       await expect(part, `${name} is not in the state row ${at}`).toBeVisible();
     }
+    expect(
+      await lineOrder(page, LINE_PARTS, stateRow(page)),
+      `the state row's parts are out of order ${at}`
+    ).toEqual(["status", "priority", "pull request", "count"]);
     const state = await boxOf(stateRow(page), `the state row ${at}`);
     expect(state.top, `the state row is not under the first line ${at}`).toBeGreaterThanOrEqual(
       line.bottom - 0.5
@@ -461,18 +461,18 @@ async function expectUnderTheLine(page: Page, seeded: HeaderSeed, width: number)
       title.top + 1
     );
     expect(
-      await lineOrder(page, lineParts(seeded.key)),
-      `the properties row does not begin with the pull request ${at}`
-    ).toEqual(["pull request", "assignee", "children", "labels"]);
+      await lineOrder(page, LINE_PARTS),
+      `the properties row under the title holds a part of the state row ${at}`
+    ).toEqual([]);
   } else {
     await expect(stateRow(page), `a state row above the title ${at}`).toHaveCount(0);
     expect(title.top, `the title is not under the first line ${at}`).toBeGreaterThanOrEqual(
       line.bottom - 2
     );
     expect(
-      await lineOrder(page, lineParts(seeded.key)),
+      await lineOrder(page, LINE_PARTS),
       `the properties row's parts are out of order ${at}`
-    ).toEqual(["status", "priority", "pull request", "count", "assignee", "children", "labels"]);
+    ).toEqual(["status", "priority", "pull request", "count"]);
   }
   expect(properties.top, `the properties row is not under the title ${at}`).toBeGreaterThanOrEqual(
     title.bottom - 1
@@ -492,7 +492,7 @@ test("every part of the head stands where the design puts it, and the title is w
     for (const width of [1440, 1280, 390]) {
       await openSettled(page, seeded, width);
       await expectFirstLineInPlace(page, seeded, width);
-      await expectUnderTheLine(page, seeded, width);
+      await expectUnderTheLine(page, width);
     }
 
     for (const [name, css] of [
@@ -1171,8 +1171,8 @@ async function seedManyLabels(): Promise<HeaderSeed> {
   return seeded;
 }
 
-// SLOW(>=2s): a load of the head with 20 labels and Details open, a control put in and taken out, and two moves of the focus
-test("with Details open at 1440 px each field has one editor on the page, l reaches the drawer's labels editor, and the labels' +N opens Details at it", async ({
+// SLOW(>=2s): a load of the head with 20 labels and Details open, a control put in and taken out, and one move of the focus
+test("with Details open at 1440 px each field has one editor on the page, and l reaches the drawer's labels editor", async ({
   browser,
 }) => {
   await phase(browser, seedManyLabels, async (page, seeded) => {
@@ -1213,17 +1213,6 @@ test("with Details open at 1440 px each field has one editor on the page, l reac
       })
       .toBe(true);
     await page.keyboard.press("Escape");
-
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    await closeDetails(page);
-    const more = issueHeader(page).getByTestId("issue-labels-left").getByRole("button");
-    await expect(more, "the head draws no +N over its labels").toBeVisible();
-    await more.click();
-    await expect
-      .poll(() => labelsEditorHoldsFocus(labelsEditor), {
-        message: "the labels' +N did not move the focus to the drawer's labels editor",
-      })
-      .toBe(true);
   });
 });
 
@@ -1294,7 +1283,7 @@ test("Close issue pressed while the title is being saved reads Closing…, and t
 });
 
 // SLOW(>=2s): a seeded issue with a pull request, a touch sign-in and four viewport reads of the header's real targets.
-test("by touch the header's pull request has a 44 px target and Edit title clears Assignee at 360, 390, 768 and 1280 px", async ({
+test("by touch the header's pull request has a 44 px target, Edit title clears it, and the Assignee stands in Details at 360, 390, 768 and 1280 px", async ({
   browser,
 }, testInfo) => {
   const seeded = await seedHead();
@@ -1322,25 +1311,28 @@ test("by touch the header's pull request has a 44 px target and Edit title clear
           .soft(pull.free.height, `the pull request's free target height at ${width} px`)
           .toBeGreaterThanOrEqual(44);
       }
+      await expect(
+        issueHeader(page).getByRole("button", {
+          name: assigneeControlName(seeded.key),
+          exact: false,
+        }),
+        `the head draws an Assignee at ${width} px; it stands in Details`
+      ).toHaveCount(0);
       const title = await editTitleButton(page).boundingBox();
-      const assignee = await issueHeader(page)
-        .getByRole("button", { name: assigneeControlName(seeded.key), exact: false })
-        .boundingBox();
+      const link = await pullRequestLink(page).boundingBox();
       expect(title, `Edit title was not drawn at ${width} px`).not.toBeNull();
-      expect(assignee, `Assignee was not drawn at ${width} px`).not.toBeNull();
-      if (title !== null && assignee !== null) {
+      expect(link, `the pull request was not drawn at ${width} px`).not.toBeNull();
+      if (title !== null && link !== null) {
         const across =
-          Math.min(title.x + title.width, assignee.x + assignee.width) -
-          Math.max(title.x, assignee.x);
+          Math.min(title.x + title.width, link.x + link.width) - Math.max(title.x, link.x);
         const down =
-          Math.min(title.y + title.height, assignee.y + assignee.height) -
-          Math.max(title.y, assignee.y);
+          Math.min(title.y + title.height, link.y + link.height) - Math.max(title.y, link.y);
         expect
-          .soft(Math.min(across, down), `Edit title overlaps Assignee at ${width} px`)
+          .soft(Math.min(across, down), `Edit title overlaps the pull request at ${width} px`)
           .toBeLessThanOrEqual(0);
       }
       await testInfo.attach(`header-touch-${width}`, {
-        body: JSON.stringify({ assignee, pull, title, width }),
+        body: JSON.stringify({ link, pull, title, width }),
         contentType: "application/json",
       });
     }

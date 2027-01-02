@@ -8,6 +8,7 @@ import {
 } from "./api";
 import { type Box, drawnBox } from "./head-note";
 import { readPresses } from "./press-areas";
+import { settingsOf } from "./project-settings";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -186,9 +187,10 @@ for (const width of WIDTHS) {
     });
     try {
       const page = await context.newPage();
-      await page.goto("/projects/CORE/access");
-      const toggle = page.getByRole("switch", { exact: true, name: "Private project" });
-      await expect(page.getByText("Visibility: Public", { exact: true })).toBeVisible();
+      await page.goto(settingsOf("CORE"));
+      const toggle = page.getByRole("switch", { name: /^Private project/ });
+      const words = page.getByText("Everyone except limited members can see it", { exact: true });
+      await expect(words).toBeVisible();
       await expectOneClearPress(page.locator("label").filter({ has: toggle }), width);
 
       const asked: unknown[] = [];
@@ -197,14 +199,16 @@ for (const width of WIDTHS) {
           asked.push(request.postDataJSON());
         }
       });
-      await page.getByText("Private project", { exact: true }).tap();
+      await words.tap();
       await expect(
-        page.getByText("This project cannot be made private yet. It is still public.")
+        page.getByText("This project cannot be made private yet. It is still public.", {
+          exact: false,
+        })
       ).toBeVisible();
       expect(asked).toEqual([{ visibility: "private" }]);
       await expect(toggle).not.toBeChecked();
       await expect(toggle).toBeEnabled();
-      await expect(page.getByText("Visibility: Public", { exact: true })).toBeVisible();
+      await expect(words).toBeVisible();
     } finally {
       await context.close();
     }

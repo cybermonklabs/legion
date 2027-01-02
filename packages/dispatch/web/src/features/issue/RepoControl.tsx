@@ -70,9 +70,30 @@ export type RepoControlFailure = {
   readonly stopped: Error | undefined;
 };
 
+export type RepoSource =
+  | { readonly kind: "issue"; readonly key: string }
+  | { readonly kind: "project" };
+
+function InheritedWords({
+  from,
+  page,
+}: {
+  from: RepoSource | undefined;
+  page: PageWords;
+}): ReactNode {
+  if (from === undefined) return page.CONTROL_LABELS.repository_inherited;
+  if (from.kind === "project") return page.CONTROL_LABELS.repository_from_project;
+  return (
+    <>
+      {page.CONTROL_LABELS.repository_from} <span {...page.authorText}>{from.key}</span>
+    </>
+  );
+}
+
 export function RepoControl({
   children,
   disabled = false,
+  inheritedFrom,
   inRow = false,
   issueKey,
   project,
@@ -82,6 +103,7 @@ export function RepoControl({
 }: {
   children?: (failure: RepoControlFailure) => ReactNode;
   disabled?: boolean;
+  inheritedFrom?: RepoSource;
   inRow?: boolean;
   issueKey: string;
   project: string;
@@ -94,7 +116,13 @@ export function RepoControl({
   return page === null ? (
     <RepositoryList {...shared} />
   ) : (
-    <RepositoryBox {...shared} inRow={inRow} page={page} projectsFreshness={projectsFreshness}>
+    <RepositoryBox
+      {...shared}
+      inheritedFrom={inheritedFrom}
+      inRow={inRow}
+      page={page}
+      projectsFreshness={projectsFreshness}
+    >
       {children}
     </RepositoryBox>
   );
@@ -219,6 +247,7 @@ function RepositoryList({
 function RepositoryBox({
   children: sayFailure,
   disabled,
+  inheritedFrom,
   inRow,
   issueKey,
   page,
@@ -229,6 +258,7 @@ function RepositoryBox({
 }: {
   children?: (failure: RepoControlFailure) => ReactNode;
   disabled: boolean;
+  inheritedFrom: RepoSource | undefined;
   inRow: boolean;
   issueKey: string;
   page: PageWords;
@@ -267,7 +297,11 @@ function RepositoryBox({
     ) : (
       <>
         <span {...page.authorText}>{resolvedRepo}</span>
-        {repo === null ? `, ${page.CONTROL_LABELS.repository_inherited}` : null}
+        {repo === null ? (
+          <>
+            , <InheritedWords from={inheritedFrom} page={page} />
+          </>
+        ) : null}
       </>
     );
   const restore = () => {
@@ -461,7 +495,7 @@ function RepositoryBox({
       {}
       {resolvedRepo === null || repo !== null ? null : (
         <span aria-hidden="true" className="text-xs" {...page.pageChrome}>
-          {page.CONTROL_LABELS.repository_inherited}
+          <InheritedWords from={inheritedFrom} page={page} />
         </span>
       )}
       {refused ? (

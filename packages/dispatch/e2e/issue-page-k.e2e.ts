@@ -21,7 +21,7 @@ import {
   type WholeIssueSeed,
 } from "./issue-layout-seed";
 import { PLAN_ORDER_TASKS, requirementBlockId } from "./issue-layout-seed-text";
-import { gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
+import { closeDetails, gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -317,6 +317,7 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     };
     await chartSteps("1440 px");
 
+    await closeDetails(page);
     const column = page.getByTestId("issue-column");
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
     expect(box.width, "the view's box is not 1300 px wide at 1440 px").toBeCloseTo(1300, 0);

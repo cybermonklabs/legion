@@ -342,6 +342,31 @@ test("a column that leaves width to the one that fills gives up its own first", 
   expect(screen.getByRole("columnheader", { name: /^Service/ })).toHaveStyle({ width: "180px" });
 });
 
+test("a list without acts gives their width to the column that fills", async () => {
+  const { rerender } = draw(<Deploys />, { width: 660 });
+  const service = await screen.findByRole("columnheader", { name: /^Service/ });
+  expect(service).toHaveStyle({ width: "420px" });
+  rerender(
+    <MemoryRouter>
+      <KeymapProvider>
+        <Scope />
+        <Deploys acts={undefined} />
+      </KeymapProvider>
+    </MemoryRouter>
+  );
+  expect(screen.getByRole("columnheader", { name: /^Service/ })).toHaveStyle({ width: "540px" });
+});
+
+test("a list that scrolls with its page sets no height to its box", async () => {
+  const { unmount } = draw(<Deploys />);
+  expect((await screen.findByTestId("deploys-table-scroll")).style.maxHeight).not.toBe("");
+  unmount();
+  draw(<Deploys kind={{ ...DEPLOYS, pageScrolls: true }} />);
+  const box = await screen.findByTestId("deploys-table-scroll");
+  expect(box.style.maxHeight).toBe("");
+  expect(box.style.height).toBe("");
+});
+
 test("on a phone the other facts stand under the name and the acts beside it", async () => {
   draw(<Deploys />, { width: 340 });
   const row = await screen.findByRole("row", { name: "service-01" });

@@ -2,6 +2,7 @@ import type { Actor, Artifact } from "@legion/contracts";
 import { shortDay } from "@legion/design/forms";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { ROW_MARKER } from "../../../components/row-marker";
 import {
   pageFocusedRow,
   pageKindBullet,
@@ -130,6 +131,7 @@ export function DecisionsRow({
       ref={row}
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
+      {...ROW_MARKER}
     >
       <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
         <span className={NODE_ROW_LAYOUT.bullet} data-node-bullet="">

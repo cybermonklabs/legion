@@ -670,64 +670,71 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     "Details draws a focused node's facts only with part M's FocusedNodeFacts.tsx, " +
       "which this head does not hold; part M's branch runs this row"
   );
-  await phase(browser, seeded, async (page, seed) => {
-    const ask = seed.asks.byOption.id;
-    const reference = `dispatch://${seed.key}/ask/${ask}`;
-    const reads = await watchLoad(page);
-    const askReads = () =>
-      reads.requests.filter((sent) => sent.method === "GET" && sent.path === `/api/v1/asks/${ask}`)
-        .length;
-    const referenceReads = () =>
-      reads.requests.filter((sent) => {
-        const url = new URL(sent.path, "http://dashboard");
-        return (
-          sent.method === "GET" &&
-          url.pathname === "/api/v1/references" &&
-          url.searchParams.get("to") === reference
-        );
-      }).length;
+  await phase(
+    browser,
+    seeded,
+    async (page, seed) => {
+      const ask = seed.asks.byOption.id;
+      const reference = `dispatch://${seed.key}/ask/${ask}`;
+      const reads = await watchLoad(page);
+      const askReads = () =>
+        reads.requests.filter(
+          (sent) => sent.method === "GET" && sent.path === `/api/v1/asks/${ask}`
+        ).length;
+      const referenceReads = () =>
+        reads.requests.filter((sent) => {
+          const url = new URL(sent.path, "http://dashboard");
+          return (
+            sent.method === "GET" &&
+            url.pathname === "/api/v1/references" &&
+            url.searchParams.get("to") === reference
+          );
+        }).length;
 
-    await gotoIssue(page, presetPath(seed.key, "dashboard"));
-    await expectDashboard(page, "/dashboard");
-    const waiting = waitingOf(issuePage(page));
-    await drawEveryItem(waiting, seed);
+      await gotoIssue(page, presetPath(seed.key, "dashboard"));
+      await expectDashboard(page, "/dashboard");
+      const waiting = waitingOf(issuePage(page));
+      await drawEveryItem(waiting, seed);
 
-    const answer = itemOf(waiting, { id: ask, kind: "question" }).locator("[data-ask-answer]");
-    await expect(answer, "the question's item draws no answer box").toHaveCount(1);
-    await answer.focus();
-    await expectNothingLater(page, reads, () => expect(answer).toBeFocused());
-    expect(askReads(), "Dashboard read the focused question before Details opened").toBe(0);
+      const answer = itemOf(waiting, { id: ask, kind: "question" }).locator("[data-ask-answer]");
+      await expect(answer, "the question's item draws no answer box").toHaveCount(1);
+      await answer.focus();
+      await expectNothingLater(page, reads, () => expect(answer).toBeFocused());
+      expect(askReads(), "Dashboard read the focused question before Details opened").toBe(0);
 
-    const control = page.getByTestId("issue-details-control");
-    await expect(control, "the page draws no Details control").toHaveCount(1);
-    await control.click();
-    await expect(marginShell(page), "the Details control opened no Details").toBeVisible();
-    await expect(answer, "opening Details took the focus off the question").toBeFocused();
-    await expect
-      .poll(askReads, {
-        message: `opening Details on the focused question sent no GET /api/v1/asks/${ask}`,
-      })
-      .toBeGreaterThan(0);
-    const facts = marginShell(page).getByTestId("focused-node-facts");
-    await expect(facts, "Details draws no facts of the focused question").toHaveAttribute(
-      "data-focused-node",
-      ask
-    );
-    await expect(facts).toContainText(new RegExp(`\\b${NODE_TYPE_NAMES.ask}\\b`, "i"));
+      const control = page.getByTestId("issue-details-control");
+      await expect(control, "the page draws no Details control").toHaveCount(1);
+      await control.click();
+      await expect(marginShell(page), "the Details control opened no Details").toBeVisible();
+      await expect(answer, "opening Details took the focus off the question").toBeFocused();
+      await expect
+        .poll(askReads, {
+          message: `opening Details on the focused question sent no GET /api/v1/asks/${ask}`,
+        })
+        .toBeGreaterThan(0);
+      const facts = marginShell(page).getByTestId("focused-node-facts");
+      await expect(facts, "Details draws no facts of the focused question").toHaveAttribute(
+        "data-focused-node",
+        ask
+      );
+      await expect(facts).toContainText(new RegExp(`\\b${NODE_TYPE_NAMES.ask}\\b`, "i"));
 
-    const references = facts.locator("section[data-node-references] > button[aria-expanded]");
-    await expect(references, "the question's facts draw no control for its references").toHaveCount(
-      1
-    );
-    expect(referenceReads(), "Details read the question's references before they opened").toBe(0);
-    await references.click();
-    await expect(references).toHaveAttribute("aria-expanded", "true");
-    await expect
-      .poll(referenceReads, {
-        message: `opening the question's references sent no GET /api/v1/references?to=${reference}`,
-      })
-      .toBeGreaterThan(0);
-  });
+      const references = facts.locator("section[data-node-references] > button[aria-expanded]");
+      await expect(
+        references,
+        "the question's facts draw no control for its references"
+      ).toHaveCount(1);
+      expect(referenceReads(), "Details read the question's references before they opened").toBe(0);
+      await references.click();
+      await expect(references).toHaveAttribute("aria-expanded", "true");
+      await expect
+        .poll(referenceReads, {
+          message: `opening the question's references sent no GET /api/v1/references?to=${reference}`,
+        })
+        .toBeGreaterThan(0);
+    },
+    { details: "shut" }
+  );
 });
 
 // SLOW(>=2s): the whole Dashboard seed, then at each width one load of the bare address and one

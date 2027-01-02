@@ -185,7 +185,9 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `s` | Focus the status |
 | `p` | Focus the priority |
 | `0` – `3` | Set priority P0–P3 |
-| `l` | Edit labels |
+| `l` | Edit labels: opens **Details** at **Labels**, and unfolds the group if it is folded |
+| `a` | Approve the approval request whose pill or action holds the focus in **Review** |
+| `Shift+R` | Request changes on the approval request whose pill or action holds the focus in **Review** |
 | `e` | Edit the title |
 | `Shift+P` | Pin or unpin the issue |
 | `t c` | Conversation tab |

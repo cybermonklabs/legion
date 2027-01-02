@@ -66,6 +66,29 @@ test("a mark stands beside the middle of its label's first line", async ({ page 
   }
 });
 
+test("a switch whose words wrap stands beside the middle of their first line", async ({ page }) => {
+  await openPage(page, { hash: "controls", heading: "Controls", scheme: "light", width: 390 });
+  const label = page
+    .getByRole("region", { exact: true, name: "Long choices" })
+    .locator("label")
+    .filter({ has: page.getByRole("switch") });
+  const read = await label.evaluate((node) => {
+    const face = node.querySelector("button")?.getBoundingClientRect();
+    const words = document.createRange();
+    words.selectNodeContents(node.lastChild ?? node);
+    const lines = [...words.getClientRects()];
+    const first = lines[0];
+    return {
+      apart: Math.abs(
+        (face?.top ?? 0) + (face?.height ?? 0) / 2 - ((first?.top ?? 99) + (first?.height ?? 0) / 2)
+      ),
+      lines: new Set(lines.map((line) => Math.round(line.top))).size,
+    };
+  });
+  expect(read.lines).toBeGreaterThan(1);
+  expect(read.apart).toBeLessThanOrEqual(1);
+});
+
 test("the mark shows the shared focus outline, and the arrow keys move the choice", async ({
   page,
 }) => {

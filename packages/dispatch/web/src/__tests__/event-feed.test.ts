@@ -1824,7 +1824,7 @@ const rules: Record<string, Rule> = {
       refreshes: ["projectDefaultAssignees", "thread", "threadOnOtherIssue", "threadOnDocument"],
       spares: ["threadHandedOn", "threadAnswered", "threadOnOtherProject", "threadOnOtherDocument"],
     },
-  "a new project refreshes the defaults read the Settings table reads its default from": {
+  "a new project refreshes the defaults read the page Projects reads its default from": {
     event: event(
       "project.created",
       { created_at: "2026-10-26T00:00:00Z", key: "CORE", name: "Core" },

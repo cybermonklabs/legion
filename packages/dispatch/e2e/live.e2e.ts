@@ -19,6 +19,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
 import { expectView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { repositoryRow, settingsOf } from "./project-settings";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
@@ -271,7 +272,7 @@ test("live: resolving an ask updates its pinned issue's open-ask count", async (
   }
 });
 
-test("live: another request's source update refreshes Settings without reload", async ({
+test("live: a repository added by another request shows on the project's tab Settings without a reload", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -280,12 +281,12 @@ test("live: another request's source update refreshes Settings without reload", 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   try {
-    await page.goto("/settings");
-    await expect(page.getByText("No architecture sources yet.")).toBeVisible();
+    await page.goto(settingsOf("CORE"));
+    await expect(page.getByText("No repositories.")).toBeVisible();
 
     await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
 
-    await expect(page.getByRole("cell", { exact: true, name: "legion/arch" })).toBeVisible();
+    await expect(repositoryRow(page, "legion/arch")).toBeVisible();
   } finally {
     await alice.close();
   }
