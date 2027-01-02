@@ -375,7 +375,7 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 			next(ctx)
 		}}, registered.Huma.Middlewares...)
 	}
-	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
+	binding.register(layeredAPI{API: api, textChecked: facts.Body.TextChecked, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
 	}}, registered)
 }
@@ -449,7 +449,16 @@ func (readContext) SetReadDeadline(time.Time) error { return nil }
 // layeredAPI mounts an operation behind the chain that chain builds around Huma's own work on it.
 type layeredAPI struct {
 	huma.API
-	chain func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+	textChecked bool
+	chain       func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+}
+
+// Unmarshal is the wrapped API's, which is not told the operation whose body it reads.
+func (api layeredAPI) Unmarshal(contentType string, data []byte, into any) error {
+	if api.textChecked {
+		return ReadJSONWithNUL(data, into)
+	}
+	return api.API.Unmarshal(contentType, data, into)
 }
 
 // Config is the wrapped API's, which Huma asks an API for outside the huma.API interface.
