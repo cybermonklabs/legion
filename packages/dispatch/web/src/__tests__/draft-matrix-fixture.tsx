@@ -20,6 +20,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { ApiError, api } from "../api/client";
 import { userStateQuery } from "../api/queries";
 import { DispatchQueryClient } from "../api/query-client";
+import { KeymapProvider } from "../components/KeymapProvider";
 import { DRAFT_STORES } from "../drafts.generated";
 import { ConversationTab } from "../features/conversation/ConversationTab";
 import { DocumentRuntime } from "../features/doc/runtime";
@@ -34,7 +35,6 @@ import {
 } from "../features/margin/margin-fixture";
 import { issueMarginCommentsKey } from "../features/margin/useMarginItems";
 import { buildIssuePath } from "../features/refs/page-routes";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/useWrites";
