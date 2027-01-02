@@ -1374,6 +1374,8 @@ function changesListedTimeline(event: DispatchEvent): boolean {
     case "artifact.restored":
     case "artifact.version":
     case "document.retired":
+    case "issue.claim_plan_changed":
+    case "issue.claim_step_changed":
     case "issue.closed":
     case "workflow.report.accepted":
     case "workflow.task.changed":

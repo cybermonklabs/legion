@@ -2652,7 +2652,13 @@ test.each([
   expect(eventRefreshTargets(incoming(), "alice")).not.toContainEqual(TIMELINE_KEY);
 });
 
-test.each(["child.added", "child.removed", "child.status"] as const)(
+test.each([
+  "child.added",
+  "child.removed",
+  "child.status",
+  "issue.claim_plan_changed",
+  "issue.claim_step_changed",
+] as const)(
   "a %s refreshes its issue's timeline and each timeline that lists its issue as a child",
   (type) => {
     const targets = eventRefreshTargets(eventsByType[type], "alice");
