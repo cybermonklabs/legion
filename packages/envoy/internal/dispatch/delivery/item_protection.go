@@ -200,7 +200,7 @@ const itemHeadRecords = `(
 const itemCommitQuery = `
 	with ` + itemRepositoryNames + `, heading (repo, number) as (
 		select regexp_replace(lower(h.repo), '\.git$', ''), h.number from pull_request_heads h
-		where (lower(h.repo) = any(array(select name from names)) or lower(h.read_via) = any(array(select name from names)))
+		where lower(h.repo) = any(array(select name from names))
 			and starts_with(lower(h.head_sha), lower($2))
 		union
 		select regexp_replace(lower(f.repo), '\.git$', ''), f.number from pull_request_former_heads f
@@ -209,7 +209,7 @@ const itemCommitQuery = `
 			where lower(h.repo) = lower(f.repo) and h.number = f.number and lower(h.read_via) = any(array(select name from names))))
 		union
 		select ih.repo, ih.number from ` + itemHeadRecords + ` ih
-		where (ih.repo = any(array(select name from names)) or ih.read_via = any(array(select name from names)))
+		where ih.repo = any(array(select name from names))
 			and starts_with(ih.head_sha, lower($2))
 	)
 	select repo, number from heading`
