@@ -43,9 +43,9 @@ func (roles *RequestRoles) Watch(ctx context.Context, request string) context.Co
 	})
 }
 
-// Require fails t unless the watched requests ran as role: store.OpenRole, store.RequestRole, or Login's for a pool of
-// RequestAsOwner. For the first two it passes over a transaction that a route's owner rule runs as the tables' owner,
-// and over one without a reader, which gets store.RequestRole in every state.
+// Require fails t unless the watched requests ran as role, which is store.OpenRole or store.RequestRole. It passes over a
+// transaction that a route's owner rule runs as the tables' owner, and over one without a reader, which gets
+// store.RequestRole in every state.
 func (roles *RequestRoles) Require(t testing.TB, when, role string) {
 	t.Helper()
 	if faults := roles.faults(role); len(faults) > 0 {
@@ -63,8 +63,8 @@ func (roles *RequestRoles) faults(role string) []string {
 		switch {
 		case run.role == role:
 			held = held || run.reader
-		case slices.Contains(ofRequests, role) && !slices.Contains(ofRequests, run.role):
-		case slices.Contains(ofRequests, role) && !run.reader && run.role == store.RequestRole:
+		case !slices.Contains(ofRequests, run.role):
+		case !run.reader && run.role == store.RequestRole:
 		default:
 			faults = append(faults, fmt.Sprintf("%s ran as %s: %.160s", run.request, run.role, strings.Join(strings.Fields(sql), " ")))
 		}
@@ -74,16 +74,6 @@ func (roles *RequestRoles) faults(role string) []string {
 		faults = append(faults, "no request with a reader ran as it, so the test proves nothing about it")
 	}
 	return faults
-}
-
-// Login is the role that database's own pool works as, which owns the tables.
-func Login(t testing.TB, database *store.Store) string {
-	t.Helper()
-	var login string
-	if err := database.Pool.QueryRow(context.Background(), `select current_user::text`).Scan(&login); err != nil {
-		t.Fatalf("read the role of the test's own pool: %v", err)
-	}
-	return login
 }
 
 // RequireRoleOf sends one read of a full member through requests and fails t unless it runs as role. A test that cannot

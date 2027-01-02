@@ -20,14 +20,12 @@ func (d *decider) wholeBody(ctx context.Context, e event, v *version) error {
 		v.Body, v.BodyFrom = body, bodyFromRow
 		return nil
 	}
-	if d.rules.history {
-		if body, found, err = historyBody(ctx, d.tx, read, e, v.Kind, v.ID, d.firstSeq(v.Kind, v.ID, e.Seq)); err != nil {
-			return err
-		}
-		if found {
-			v.Body, v.BodyFrom = body, bodyFromHistory
-			return nil
-		}
+	if body, found, err = historyBody(ctx, d.tx, read, e, v.Kind, v.ID, d.firstSeq(v.Kind, v.ID, e.Seq)); err != nil {
+		return err
+	}
+	if found {
+		v.Body, v.BodyFrom = body, bodyFromHistory
+		return nil
 	}
 	if e.Type == "comment.created" {
 		body, ok, err := firstRevisionBody(ctx, d.tx, v.ID, e.CreatedAt)

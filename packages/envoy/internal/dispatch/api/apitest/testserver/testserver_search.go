@@ -21,7 +21,7 @@ func searchTestInput(options apitest.SearchTestOptions) search.SearchDepsInput {
 }
 
 func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
-	deps.SearchItemsWorkerRuns = options.SearchItemsWorkerRuns
+	deps.DrainSearchItemsFirst = !options.SearchItemsWorkerRuns
 }
 
 func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTest) {

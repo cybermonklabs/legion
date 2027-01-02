@@ -14,6 +14,9 @@ import (
 
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
+// OpenAPITestHooksDocumentPath is the ignored aggregate output for the test hooks, which this build alone renders.
+const OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
+
 func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) {
 	hooked := &server{Server: &core.Server{Deps: everyRouteDeps()}}
 	routes := slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook.Marked() })
@@ -29,7 +32,10 @@ func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("write the test hooks' document: %w", err)
 	}
-	return append(files, OpenAPIFile{Path: OpenAPITestHooksDocumentPath, Bytes: rendered}), nil
+	return append(files, OpenAPIFile{
+		Path: OpenAPITestHooksDocumentPath, Bytes: rendered,
+		WrittenBy: "`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy",
+	}), nil
 }
 
 func openAPIHooksInfo() openapi31.Info {
