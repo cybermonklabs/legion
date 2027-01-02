@@ -43,13 +43,14 @@ bun_script_test(
     tools = ["node"],
 )
 
-# The rules of judge.ts, and the texts that new-texts.ts makes for it.
+# The rules of judge.ts, the texts that new-texts.ts makes for it, and the shorter ones of shorten.ts.
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = [
         "judge.test.ts",
         "new-texts.test.ts",
+        "shorten.test.ts",
     ],
     data = [
         "args.ts",
@@ -57,7 +58,10 @@ bun_test(
         "lines.ts",
         "new-texts.ts",
         "package.json",
+        "page-documents.ts",
+        "shorten.ts",
         "tsconfig.json",
+        "//packages/proof-editor:scripts/markdown-forms.ts",
         "//packages/proof-editor:scripts/markdown-texts.ts",
     ],
     install = False,
@@ -75,12 +79,16 @@ _COMPARISON = [
     "args.ts",
     "corpus-texts.ts",
     "differential.sh",
+    "editor-writes.ts",
     "judge.ts",
     "lines.ts",
     "new-texts.ts",
+    "page-documents.ts",
+    "shorten.ts",
     ":differential_head",
     ":differential_head_editor",
     "//packages/envoy/internal/dispatch/pmdoc:differential_corpus",
+    "//packages/proof-editor:scripts/markdown-forms.ts",
     "//packages/proof-editor:scripts/markdown-texts.ts",
 ]
 
@@ -106,8 +114,8 @@ _TOOLS = [
     "source_tree",
 ]
 
-# The comparison of pmdoc's reading with the browser editor's, run from the pmdoc package in the
-# sandbox, on the fixed texts and on new ones. Its base is the commit the change lands onto
+# The comparison of pmdoc's reading and writing with the browser editor's, run from the pmdoc package
+# in the sandbox, on the fixed texts and on new ones. Its base is the commit the change lands onto
 # (LEGION_BASE_SHA in Bazel's client environment, or the no-base fact CI_COMPARISON_KIND=none), whose
 # files the change_base repositories pmdoc_base and pmdoc_editor_base read (MODULE.bazel).
 # differential.bzl builds pmdoc's test binary and the editor's bundle from those files, and the two
@@ -158,8 +166,8 @@ with_tools_test(
     tools = _TOOLS,
 )
 
-# gen/differential.sh on new texts alone, with an editor that reads each heading as level 1: a fault
-# that the base has too, a new one, and one of a run with no base.
+# The rules of gen/differential.sh on new texts: each case gives it a reader, a writer or a page with
+# a known fault, at the head, at the base or at both.
 with_tools_test(
     name = "differential_rules",
     size = "small",
@@ -215,7 +223,8 @@ pmdoc_differential_base(
     reading = "//packages/envoy/internal/dispatch/pmdoc:differential_test.go",
 )
 
-# The head's editor as one file, with its block schema and its texts (editor-build.sh).
+# The head's editor as files of their own for reading and for writing, with its block schema and its
+# texts (editor-build.sh).
 bun_output(
     name = "differential_head_editor",
     srcs = [
@@ -223,9 +232,13 @@ bun_output(
         "differential.ts",
         "editor-build.sh",
         "engine.ts",
+        "headless-writer.ts",
         "lines.ts",
         "package.json",
+        "page-window.ts",
+        "page-writer.ts",
         "tsconfig.json",
+        "//packages/design:srcs",
         "//packages/envoy/internal/dispatch/pmdoc:differential_corpus",
         "//packages/proof-editor:srcs",
     ],
@@ -247,7 +260,10 @@ pmdoc_differential_base_editor(
         "args.ts",
         "differential.ts",
         "editor-build.sh",
+        "headless-writer.ts",
         "lines.ts",
+        "page-window.ts",
+        "page-writer.ts",
     ],
 )
 
