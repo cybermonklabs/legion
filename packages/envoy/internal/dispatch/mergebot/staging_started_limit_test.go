@@ -499,3 +499,87 @@ func TestStagingBuildWhoseTestCannotStartStalls(t *testing.T) {
 		})
 	}
 }
+
+// A bound GitHub run whose listing fails, while its listed checks passed and its verdict waits for
+// the window to judge a changed input, is a started run whose reads fail: the pass fails, and 6
+// hours 31 minutes after the send the run is lost with no result. The wait for the window's
+// judgment does not hide the failed listing, which would keep the push past its test limit.
+func TestStagingABoundRunWhoseListingFailsWhileItsVerdictWaitsEndsAtItsTestLimit(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("the push did not bind its running run: %+v", s)
+	}
+	if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending='new-window-input',completed='' where repo=$1`, stagingRepo); err != nil {
+		t.Fatal(err)
+	}
+	r.atStagingCommit(passingChecks(), verdictStatus)
+	r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: errors.New("listing unavailable")}
+	r.ageSend(t, s, 1, "6 hours 29 minutes")
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	wantWaiting(t, r, "6 hours 29 minutes after the send")
+	r.ageSend(t, s, 1, "6 hours 31 minutes")
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if got := r.first(t); got.Verdict != "" || len(got.Pushes) != 2 || !slices.Equal(got.Pushes[0].Cancelled, []string{unendedRunWork}) ||
+		got.Pushes[1].Reason != mergebot.PushOutsideCancel {
+		t.Fatalf("6 hours 31 minutes after the send the run was not lost as %q with its push run again: %+v; logs %s", unendedRunWork, got, r.logs.String())
+	}
+}
+
+// causeWriteRefused refuses the first write of a failure's cause, and keeps the cause it refused.
+type causeWriteRefused struct {
+	mergebot.BotStore
+	mu      sync.Mutex
+	refused []mergebot.RunCause
+}
+
+func (s *causeWriteRefused) RecordRunCause(ctx context.Context, c mergebot.RunCause) (bool, error) {
+	s.mu.Lock()
+	first := len(s.refused) == 0
+	if first {
+		s.refused = append(s.refused, c)
+	}
+	s.mu.Unlock()
+	if first {
+		return false, errors.New("the store refused the cause")
+	}
+	return s.BotStore.RecordRunCause(ctx, c)
+}
+
+// A listed check that fails at the test limit, while the push's run still runs, fails the group
+// also where the store refuses the first write of the failure's cause: that pass fails, and the
+// next pass writes the cause and the verdict. A failed write is no failed read: the test limit
+// does not lose the run on it, which would test the commit again.
+func TestStagingAFailureAtTheTestLimitWhoseCauseWriteFailsFailsTheGroupAtTheNextPass(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	holdRecoveryPushes(r)
+	r.g.jobs[100] = []mergebot.RunJob{{CheckRunID: 100001, Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"},
+		{Name: "report", HeadSHA: "sha", Status: "in_progress"}}
+	r.atStagingCommit([]mergebot.StagingCheck{check(100001, mergebot.CIOKCheck, actionsApp, ""), check(2, "pr-title", actionsApp, "success")}, verdictStatus)
+	s := r.steps(t, 2)
+	if s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("staging = %+v; want one push whose bound run runs", s)
+	}
+	sentAgo(t, r, s, 6*60+31)
+	r.g.mu.Lock()
+	failed := &r.g.jobs[100][0]
+	failed.Status, failed.Conclusion, failed.Steps, failed.FailedSteps = "completed", "failure", 1, 1
+	r.g.mu.Unlock()
+	r.atStagingCommit([]mergebot.StagingCheck{check(100001, mergebot.CIOKCheck, actionsApp, "failure"), check(2, "pr-title", actionsApp, "success")}, verdictStatus)
+	store := &causeWriteRefused{BotStore: r.s}
+	r.b.Store = store
+	if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
+		t.Fatalf("staging = %+v; want the push kept where the write of its failure's cause failed; logs %s", s, r.logs.String())
+	}
+	store.mu.Lock()
+	refused := slices.Clone(store.refused)
+	store.mu.Unlock()
+	if len(refused) != 1 || refused[0].Run != 100 {
+		t.Fatalf("refused causes %+v; want the one cause of run 100 that the test limit's pass wrote", refused)
+	}
+	requireRed(t, r.steps(t, 1))
+}
