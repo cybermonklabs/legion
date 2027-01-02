@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/dispatchops/tokens"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -16,6 +19,7 @@ import (
 func TokenOperations(server func() *core.Server) []routing.Binding {
 	handle := tokenHandlers{server}
 	return []routing.Binding{
+		routing.Bind(tokens.List, handle.list, routing.Hooks{}),
 		routing.Bind(tokens.Create, handle.create, routing.Hooks{}),
 		routing.Bind(tokens.Change, handle.change, routing.Hooks{
 			AuthorizeRequestKey:    handle.authorizeChange,
@@ -25,6 +29,29 @@ func TokenOperations(server func() *core.Server) []routing.Binding {
 }
 
 type tokenHandlers struct{ server func() *core.Server }
+
+func (h tokenHandlers) list(ctx context.Context, in *tokens.ListInput) (*tokens.ListAnswer, error) {
+	person, err := tokenOwner(in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	page, err := tokens.Pages.Open(in.Page())
+	if err != nil {
+		return nil, err
+	}
+	rows, total, err := (&Server{Server: h.server()}).agentTokenPage(ctx, person.ID, page)
+	if err != nil {
+		return nil, err
+	}
+	answer := &tokens.ListAnswer{}
+	answer.Body.Total = total
+	answer.Body.Items, answer.Body.Next = keyset.Cut(page.Page, rows, tokenPlace)
+	return answer, nil
+}
+
+func tokenPlace(token tokens.Token) keyset.Place {
+	return keyset.Place{keyset.IntegerValue(token.CreatedAt.UnixMicro()), keyset.UUIDValue(uuid.MustParse(token.ID))}
+}
 
 func (h tokenHandlers) create(ctx context.Context, in *tokens.CreateInput) (*tokens.CreateAnswer, error) {
 	person, err := tokenOwner(in.Callers())

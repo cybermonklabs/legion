@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/tokens"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -165,6 +167,15 @@ func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, tokens)
 }
 
+var agentTokensReached = `
+	select ` + agentTokenColumns + `
+	from agent_tokens
+	where owner = $1 and ` + agentTokenInReach("$2", "$3", "$4") + `
+	union all
+	select ` + agentReadTokenColumns + `
+	from agent_read_tokens
+	where owner = $1`
+
 func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToken, error) {
 	reach, err := s.agentTokenReachOf(r.Context())
 	if err != nil {
@@ -172,16 +183,7 @@ func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 	}
 	ctx, tokens := r.Context(), []model.AgentToken{}
 	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, `
-			select `+agentTokenColumns+`
-			from agent_tokens
-			where owner = $1 and `+agentTokenInReach("$2", "$3", "$4")+`
-			union all
-			select `+agentReadTokenColumns+`
-			from agent_read_tokens
-			where owner = $1
-			order by created_at desc
-		`, owner, reach.every, reach.own, reach.sees)
+		rows, err := q.Query(ctx, agentTokensReached+` order by created_at desc`, owner, reach.every, reach.own, reach.sees)
 		if err != nil {
 			return err
 		}
@@ -194,6 +196,42 @@ func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 		return nil, fmt.Errorf("list agent tokens: %w", err)
 	}
 	return tokens, nil
+}
+
+func (s *Server) agentTokenPage(ctx context.Context, owner string, page resource.PlacePage) ([]tokens.Token, int, error) {
+	reach, err := s.agentTokenReachOf(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	behind, place := page.Behind(6)
+	arguments := append([]any{owner, reach.every, reach.own, reach.sees, page.Fetch()}, place...)
+	rows, total := []tokens.Token{}, 0
+	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+		read, err := q.Query(ctx, `with reached as (`+agentTokensReached+`)
+			select page.*, tally.total
+			from (select count(*) as total from reached) tally
+			left join (select * from reached where `+behind+` order by `+page.Order.Terms()+` limit $5) page on true
+			order by `+page.Order.Terms(), arguments...)
+		if err != nil {
+			return err
+		}
+		defer read.Close()
+		for read.Next() {
+			if values := read.RawValues(); values[0] == nil {
+				return read.Scan(append(make([]any, len(values)-1), &total)...)
+			}
+			token, err := scanAgentToken(read, &total)
+			if err != nil {
+				return err
+			}
+			rows = append(rows, tokens.Token(token))
+		}
+		return read.Err()
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("list a page of agent tokens: %w", err)
+	}
+	return rows, total, nil
 }
 
 type createAgentTokenInput struct {
@@ -601,9 +639,10 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanAgentToken(row rowScanner) (model.AgentToken, error) {
+func scanAgentToken(row rowScanner, behind ...any) (model.AgentToken, error) {
 	var token model.AgentToken
-	if err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.Projects, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.RevokedBy, &token.ExpiresAt); err != nil {
+	columns := []any{&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.Projects, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.RevokedBy, &token.ExpiresAt}
+	if err := row.Scan(append(columns, behind...)...); err != nil {
 		return model.AgentToken{}, fmt.Errorf("scan agent token: %w", err)
 	}
 	return token, nil
