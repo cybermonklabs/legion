@@ -158,6 +158,9 @@ func handoverSuccessors(ctx context.Context, d *listenerDeps, sessionID string, 
 				}
 			}
 		}
+		if !recorded {
+			break
+		}
 		from = next
 	}
 	slices.Sort(successors)

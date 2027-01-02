@@ -3735,6 +3735,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A successor that is missing in the answer has its reply refused for good, so where one of the three cannot be read, or who serves a group of roles, the lookup is unavailable and never a shorter chain, and Dispatch has the reply tried again.
   Where nobody has ever written who serves a group, and no place of a move stands in the log, the role service has no link, and the listener does not ask it, so such a stack does not depend on the service.
   The service links two sessions of one principal alone, so its word is enough for a session that has neither a list nor a known-session record; a list or a record that names another principal still takes a session out.
+  Where the listener knows no principal of the asked session, it takes the service's one answer for the whole chain and asks no further, since only the service compares the principals of its links.
   For an edge, and for a caller whose token lacks a private project, the lookup reads no list.
   The listener's own records also decide what such a caller may see, and a list can name newer rights than they do.
   A listener of some projects alone does not ask the role service either, since a chain can name sessions of other projects, and Dispatch asks no such listener.

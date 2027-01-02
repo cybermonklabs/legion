@@ -140,6 +140,12 @@ func TestWhoReplacedASessionIsJoinedFromTheListenersRecordsAndTheRoleServicesLin
 		t.Helper()
 		scope := namedScope(sidesPerson, "INFRA")
 		for _, claim := range []struct{ session, previous string }{{replaced, ""}, {successor, replaced}} {
+			presence, noPresence := native.EncodePresence(native.Presence{SessionID: claim.session, ClientInstanceID: "epoch-1"})
+			key, noKey := native.PresenceKey(claim.session, "epoch-1")
+			if err := errors.Join(noPresence, noKey); err != nil {
+				t.Fatal(err)
+			}
+			rolestoretest.Put(t, rig.admin, native.PresenceBucket, key, presence)
 			if answer := rig.claimsItself(t, claim.session, role, scope, native.RoleClaimModeHard, claim.previous); answer.Result != native.RoleClaimResultHeld {
 				t.Fatalf("%s claims %s: %+v", claim.session, role, answer)
 			}
@@ -193,13 +199,23 @@ func TestWhoReplacedASessionIsJoinedFromTheListenersRecordsAndTheRoleServicesLin
 	names("at a listener of some projects alone", second)
 	rig.deps.sides.service = service
 
-	const onThePath, heir = "ses_sides_began_on_the_new_path", "ses_sides_heir_of_it"
+	const onThePath, heir, grandheir = "ses_sides_began_on_the_new_path", "ses_sides_heir_of_it", "ses_sides_grandheir_of_it"
 	replacedAtTheService("INFRA.fifth", onThePath, heir)
+	replacedAtTheService("INFRA.sixth", heir, grandheir)
+	namesForOneOfTheNewPath := func(when, principal string) {
+		t.Helper()
+		_, answered, err := successorsForDispatch(testwait.Context(t), rig.deps, rig.harness.config.logger, listenerwire.SessionsSuccessorsRequest{RequestID: "request-3", SessionID: onThePath})
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", when, err, rig.serviceLogs)
+		}
+		if got := answered.(listenerwire.SessionsSuccessorsAnswer).Successors; !slices.Equal(got.Successors, []string{grandheir, heir}) || got.Principal != principal {
+			t.Errorf("%s: %+v, want %s and %s for %q", when, got, grandheir, heir, principal)
+		}
+	}
+	namesForOneOfTheNewPath("for a session that the listener has neither a record nor a list of", "")
 	rights, verified := listRights(t, oauthwire.Introspection{Person: sidesPerson, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{"INFRA"}})
 	newListLane(t, rig.url, rig.harness.client.JS()).stores(t, onThePath, ownList(rights))
-	if _, got, err := successorsForDispatch(testwait.Context(t), rig.deps, rig.harness.config.logger, listenerwire.SessionsSuccessorsRequest{RequestID: "request-3", SessionID: onThePath}); err != nil || !slices.Equal(got.Successors, []string{heir}) || got.Principal != verified {
-		t.Errorf("for a session that has a list and never registered with a listener: %+v (%v), want %s for %s", got, err, heir, verified)
-	}
+	namesForOneOfTheNewPath("for a session that has a list and never registered with a listener", verified)
 
 	rig.stopService(t)
 	saysThatItDoesNotKnow("while the role service does not answer")
