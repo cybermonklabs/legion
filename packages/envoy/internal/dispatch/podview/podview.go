@@ -260,6 +260,26 @@ func (r *Reader) Read(ctx context.Context, sessions []Session) ([]Reading, error
 	return readings, nil
 }
 
+// StoredReadings answers Read from memory, where that holds the series of each of sessions. It starts no read, joins none and
+// stands behind no lock, so false says to ask Read. The spend and the last turn are in the database, so a reader that
+// shows them answers nothing from memory.
+func (r *Reader) StoredReadings(sessions []Session) ([]Reading, bool) {
+	if r.metrics != nil || !r.seriesMu.TryLock() {
+		return nil, false
+	}
+	defer r.seriesMu.Unlock()
+	now := r.now()
+	readings := make([]Reading, 0, len(sessions))
+	for _, session := range sessions {
+		kept, ok := r.series[session]
+		if !ok || now.Sub(kept.at) >= SeriesTTL {
+			return nil, false
+		}
+		readings = append(readings, kept.reading(session, r.cfg.Project))
+	}
+	return readings, true
+}
+
 func (r *Reader) podSeries(ctx context.Context, sessions []Session) (map[Session]podSeries, error) {
 	optionalDeadline := time.Now().Add(optionalSeriesTimeout)
 	now := r.now()

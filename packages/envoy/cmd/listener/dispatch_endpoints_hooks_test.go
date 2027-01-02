@@ -60,6 +60,25 @@ func TestARemovalThatTheKnownSessionRecordDoesNotHoldIsUnavailable(t *testing.T)
 	if topics := recorded(); slices.Contains(topics, topic) || !slices.Contains(topics, kept) {
 		t.Fatalf("the record of %s holds the topics %v after the removal, want %s without %s", follower, topics, kept, topic)
 	}
+
+	rows, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	if err := rows.Delete(follower); err != nil {
+		t.Fatalf("delete the interest row of %s: %v", follower, err)
+	}
+	testwait.Eventually(t, "the listener's copy to drop the row", func() bool {
+		held, _ := rig.ask(t, native.DispatchEndpointInterestsList, map[string]any{"subject": kept})["interests"].([]any)
+		return len(held) == 0
+	})
+	unanswered.Store(true)
+	requireSameJSON(t, "a removal that takes nothing while the record is not written", rig.ask(t, unfollow, removal),
+		map[string]any{"outcome": listenerwire.DispatchOutcomeRemoved, "removed": []string{}})
+	const line = "known-session record not written after an interest change"
+	if lines := linesIn(rig.harness.logs.String(), line, map[string]any{"session_id": follower}); len(lines) != 1 {
+		t.Errorf("the listener logged %q %d times for %s, want once", line, len(lines), follower)
+	}
 }
 
 func TestTheResolveAsksTheLeaderForASessionThatItsCopyLacks(t *testing.T) {

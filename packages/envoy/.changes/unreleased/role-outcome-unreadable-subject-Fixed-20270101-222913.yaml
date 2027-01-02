@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A page of a role no longer fails as a whole when the stream's leader lists the outcome of one copy and cannot return it, as from a storage block that does not open.
+  The role stores now read such an outcome as unreadable, as they already did for three spoiled values, so a page passes over that copy and hands out the role's other messages.
+  Before, each page of the role answered unavailable until the block opened again or another server led the stream.
+time: 2027-01-01T22:29:13Z
+custom:
+    Issue: role-outcome-unreadable-subject

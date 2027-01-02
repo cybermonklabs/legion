@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -192,6 +193,10 @@ const censusAuthors = `unnest($1::text[], $2::text[], $3::timestamptz[]) stored 
 
 var inlineAuthors = `(` + storedAuthors + `) stored`
 
+var censusAuthorsRead = `select stored.kind, stored.id, stored.at from (` + storedAuthors + `
+	union all
+	` + agreedHistory + `) stored`
+
 var answeredHistory = `select answered.kind, answered.id, answered.made_at from graph_nodes answered
 		where answered.kind = '` + graphstore.KindPerson + `' and exists (
 			select 1 from graph_tuples t
@@ -204,8 +209,16 @@ var writtenHistory = `select writer.kind, writer.id, writer.made_at
 	where writer.kind in ('` + graphstore.KindPerson + `', '` + graphstore.KindSession + `') and exists (
 		select 1 from graph_tuples t
 		where t.to_kind = writer.kind and t.to_kind <> '` + graphstore.KindValue + `' and t.to_id = writer.id
-		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `', '` + graphstore.TupleKeptBy + `')
+		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `')
 		  and t.from_kind = '` + refs.BlockNodeKind + `')`
+
+var agreedHistory = `select agreed.kind, agreed.id, agreed.made_at
+	from graph_nodes agreed
+	where agreed.kind = '` + graphstore.KindPerson + `' and agreed.id in (
+		select held.login from ` + agreements.OnDecisions + ` held
+		union all
+		select lower(e.actor->>'id') from events e
+		where e.type = 'decision.kept' and e.actor->>'kind' = 'user' and e.issue_key is not null)`
 
 func currentAuthors(holders string) string {
 	return `select written.to_kind, written.to_id, written.at
@@ -241,7 +254,9 @@ func storedOwners(authors string) string {
 // ask a session opened, every session that follows an ask now, and every session an
 // ask.follower_added event ever named (asks.Follow), so a follower added and removed before the
 // store existed is held to a node as well. A node is history and never goes, so a session that once
-// followed still owes it. The same holds of a session that asked: every session an ask.opened event
+// followed still owes it. So does every session a thread.follower_added or thread.follower_removed
+// event named: a leave is a link of the thread's first comment to the session too, and can be its
+// first. The same holds of a session that asked: every session an ask.opened event
 // named as the ask's author is read too, so a session that asked still owes its node whatever
 // becomes of the ask's row, and the log keeps addressing it. And every session that wrote a
 // decision, a reading or an ask the store
@@ -299,11 +314,12 @@ func recordedSessions(authors string) string {
 		union all
 		select f.session_id, null, f.since from ask_followers f
 		union all
-		select case when e.type in ('ask.follower_added', 'comment.delivery') then e.payload->>'session_id'
+		select case when e.type in ('ask.follower_added', 'thread.follower_added', 'thread.follower_removed', 'comment.delivery')
+		              then e.payload->>'session_id'
 		            when e.payload->'author'->>'kind' = 'session' then e.payload->'author'->>'id' end,
 		       e.id, e.created_at
 		from events e
-		where e.type in ('ask.follower_added', 'ask.opened')
+		where e.type in ('ask.follower_added', 'thread.follower_added', 'thread.follower_removed', 'ask.opened')
 		   or (e.type = 'comment.delivery' and e.payload->>'state' in ` + model.DeliveryTakenStatesSQL + `)
 		union all
 		select stored.id, null, stored.at from ` + authors + ` where stored.kind = '` + graphstore.KindSession + `'
@@ -389,7 +405,7 @@ type storedWriters struct {
 }
 
 func readStoredAuthors(ctx context.Context, tx pgx.Tx) (*storedWriters, error) {
-	rows, err := tx.Query(ctx, `select stored.kind, stored.id, stored.at from `+inlineAuthors)
+	rows, err := tx.Query(ctx, censusAuthorsRead)
 	if err != nil {
 		return nil, fmt.Errorf("read who wrote the decisions, readings and asks the store holds: %w", err)
 	}

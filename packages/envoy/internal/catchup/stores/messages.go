@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/kvpublish"
@@ -47,6 +48,13 @@ func (s *Store) readExact(ctx context.Context, stream string, seq uint64) (bus.E
 	})
 	got.Info = after
 	return got, err
+}
+
+// ReadCIEvent asks once for the CI event at seq. The login may ask that store for nothing else, so no identity and no
+// bounds come with it: the caller compares what it gets with the reference that named seq.
+func (s *Store) ReadCIEvent(ctx context.Context, seq uint64) (bus.StreamValue, error) {
+	got, err := bus.ReadExactValue(ctx, s.api, cievidence.CopiesStream, seq)
+	return got.Value, err
 }
 
 // ReadMailbox reads only seq from the mailboxes. Identity and bounds accompany a missing number.

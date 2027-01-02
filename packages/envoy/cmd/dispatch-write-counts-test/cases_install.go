@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 )
-
-const removalScript = "packages/envoy/internal/dispatch/store/migrations/20261224022140_embeddings_write_counts.down.sql"
 
 const refuseTheUpdateTrigger = `
 	create function write_counts_refuse_update() returns event_trigger language plpgsql as $$
@@ -34,6 +31,9 @@ const refuseTheUpdateTrigger = `
 
 const dropTheRefusal = `drop event trigger write_counts_refuse_update; drop function write_counts_refuse_update()`
 
+// servingBehindAHolder bounds the boot of a server while another session holds embeddings: a boot
+// that waits for that lock takes the runner's
+// three minutes and fails.
 const servingBehindAHolder = 2 * time.Minute
 
 func holdEmbeddings(ctx context.Context, c *caseRun) (func() error, error) {
@@ -61,33 +61,14 @@ func holdEmbeddings(ctx context.Context, c *caseRun) (func() error, error) {
 	}, nil
 }
 
-func removeTheCounts(ctx context.Context, c *caseRun) error {
-	script, err := os.ReadFile(filepath.Join(c.root, removalScript))
-	if err != nil {
-		return err
-	}
-	for try := 1; ; try++ {
-		conn, err := pgx.Connect(ctx, c.dsn)
-		if err != nil {
-			return err
-		}
-		_, err = conn.Exec(ctx, string(script))
-		_ = conn.Close(context.Background())
-		if err == nil {
-			return nil
-		}
-		if try == 10 || !strings.Contains(err.Error(), "lock timeout") {
-			return fmt.Errorf("run the removal script: %w", err)
-		}
-		time.Sleep(time.Second)
-	}
-}
-
 type writerWrite struct {
 	Started   time.Time `json:"started"`
 	Committed time.Time `json:"committed_by"`
 }
 
+// writer is a session that inserts a comment's row of embeddings in a
+// transaction of its own every 100 ms until stopped, and keeps each
+// write's start and a clock read after its commit.
 type writer struct {
 	mu       sync.Mutex
 	writes   []writerWrite
@@ -201,6 +182,24 @@ func duplicateObject(err error) bool {
 		err != nil && sqlstatetest.InText(err.Error(), pgerrcode.DuplicateObject)
 }
 
+// caseI checks the install of the triggers after boot (Verification's case i).
+//
+// On a database without the triggers, as the migrations leave it, a writer starts and a session of
+// the case holds embeddings; two servers of the build boot behind the holder and serve within
+// servingBehindAHolder (i/serves_behind_holder), log refused attempts (i/refused_logged) and
+// install nothing while held (i/none_while_held). Once the holder leaves, a server installs them
+// and logs so (i/installed_line), and pg_trigger reads the three with one coverage start
+// (i/pg_trigger, i/coverage_start). The writer, which wrote throughout, is not counted for a write
+// that committed before the coverage start, and is counted for one whose transaction started at or
+// after it (i/previous_build), the case waiting for such a write.
+//
+// The servers are then stopped, so no maintenance pass runs beside the case's own attempts, and the
+// triggers dropped. An attempt whose UPDATE trigger the database refuses leaves no trigger and no
+// coverage start (i/atomic). Two attempts of the build, the server's own install function, are
+// let go at once just before their lock (lockBarrier): each ends in success or already installed,
+// with one creator and one coverage start, and three triggers carry it (i/race); none answers
+// duplicate_object, none of their statements ended in it, answered or retried (lockBarrier), and
+// no server logged one (i/race_duplicate_object).
 func caseI(ctx context.Context, c *caseRun) error {
 	first, err := c.startServer(ctx, "first", serverReadiness)
 	if err != nil {
@@ -212,7 +211,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 	if err := first.stop(); err != nil {
 		return err
 	}
-	if err := removeTheCounts(ctx, c); err != nil {
+	if _, err := c.pool.Exec(ctx, dropTheTriggers); err != nil {
 		return err
 	}
 	w := startWriter(ctx, c)
@@ -284,7 +283,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 	}
 	writes, err := w.finish()
 	if err != nil {
-		return fmt.Errorf("the writer of the build before: %w", err)
+		return fmt.Errorf("the writer: %w", err)
 	}
 	rows, err := countRows(ctx, c.pool)
 	if err != nil {
@@ -312,7 +311,7 @@ func caseI(ctx context.Context, c *caseRun) error {
 		}
 	}
 	if before == 0 || after == 0 {
-		return fmt.Errorf("the writer of the build before committed %d writes before the coverage start and started %d after it; the case needs both", before, after)
+		return fmt.Errorf("the writer committed %d writes before the coverage start and started %d after it; the case needs both", before, after)
 	}
 
 	for _, process := range servers {

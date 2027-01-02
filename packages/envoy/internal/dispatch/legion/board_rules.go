@@ -274,9 +274,9 @@ type Waiting struct {
 
 // WaitingInput is what CardWaiting reads of one issue: the daemon's phase, the column the issue
 // is on, its place in the daemon's waiting line from 1 (nil for an issue the line does not name),
-// the issues that hold it, which both readers take from the admission block's blocked list
-// (WaitingLine.BlockedBy), whether that list lacks one the reader may not see, when it entered
-// its phase, and the wait the daemon recorded of it.
+// the issues that hold it, from the admission block's blocked list (WaitingLine.BlockedBy),
+// whether that list lacks one the reader may not see, when it entered its phase, and the wait the
+// daemon recorded of it.
 type WaitingInput struct {
 	Phase           string
 	Column          string

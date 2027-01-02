@@ -95,16 +95,6 @@ func ReferenceSpans(body string) [][]int {
 	return spans
 }
 
-// Extract parses Dispatch links from body. A dashboard URL of any of origins is the reference its
-// page names; links at any other address stay URL references so a post never loses an ordinary
-// external link. It reads what text cites, which the graph indexes, so a reference past the bounds
-// the index keys (InBound) names nothing there: a `dispatch://` one is dropped, a dashboard page
-// whose block is past them names its document (pageInBound), and one whose document or item is past
-// them is the URL it is, as one that names no page is.
-func Extract(body string, origins Origins) []Ref {
-	return Refs(ExtractAt(body, origins))
-}
-
 // Refs is the references of located, without their offsets.
 func Refs(located []Located) []Ref {
 	refs := make([]Ref, len(located))
@@ -123,8 +113,7 @@ func Refs(located []Located) []Ref {
 // refs.Reader.Mentions. The seed scans addresses only, all of which this rule keeps.
 // What still reads the whole scan is delivery, which tells a party in code from one in prose by
 // the fact itself (api.commentPartiesOf), and the readers of a text that index nothing:
-// Extract, ExtractAt and mentions.Mentions answer every reference,
-// marked.
+// ExtractAt and mentions.Mentions answer every reference, marked.
 //
 // It answers located itself where the body writes none it drops, which is the common text, so no
 // write copies a scan it keeps whole.
@@ -153,8 +142,15 @@ func (l Located) indexed() bool {
 	return !l.InCode || l.Address
 }
 
-// ExtractAt is Extract with each reference's byte offset into body, so a caller can find the
-// block a mention sits in. Trailing punctuation the grammar trims never moves the start.
+// ExtractAt parses Dispatch links from body. A dashboard URL of any of origins is the reference its
+// page names; links at any other address stay URL references so a post never loses an ordinary
+// external link. It reads what text cites, which the graph indexes, so a reference past the bounds
+// the index keys (InBound) names nothing there: a `dispatch://` one is dropped, a dashboard page
+// whose block is past them names its document (pageInBound), and one whose document or item is past
+// them is the URL it is, as one that names no page is.
+//
+// Each reference carries its byte offset into body, so a caller can find the block a mention sits
+// in. Trailing punctuation the grammar trims never moves the start.
 func ExtractAt(body string, origins Origins) []Located {
 	return extractAt(body, origins, true)
 }
@@ -166,6 +162,8 @@ func ExtractAtWithReferenceImages(body string, origins Origins, drawnImages func
 	return located
 }
 
+// extractAt is ExtractAt, holding what each reference names to the bounds the index keys when
+// bounded (ExtractAt's reading of text, InBound) and not when not (ParseRef's of a request).
 func extractAt(body string, origins Origins, bounded bool) []Located {
 	located, _ := ExtractSpans(body, origins, ReferenceSpans(body), bounded)
 	return located
@@ -398,7 +396,7 @@ func pickerPunctuation(b byte) bool {
 	return '!' <= b && b <= '/' || ':' <= b && b <= '@' || '[' <= b && b <= '`' || '{' <= b && b <= '~'
 }
 
-// LocateSpan is what raw, one reference span as SpanReference leaves it, names as Extract reads
+// LocateSpan is what raw, one reference span as SpanReference leaves it, names as ExtractAt reads
 // it: a `dispatch://` address that parses, held to the bounds the index keys when bounded
 // (InBound), else nothing; a page of the dashboard at one of origins (parseServer), held to the
 // bounds when bounded (pageInBound); and any other URL as itself, Kind "url", so a post never
@@ -440,7 +438,7 @@ func pageInBound(ref Ref) (Ref, bool) {
 // (linkAddress): a word written straight after the link, `[@Bob](dispatch://agent/abc)hello`,
 // is the link's next word to every renderer, never more of its address. What is left of a span
 // is trimmed as any span is (trimReference), so `[w](dispatch://CORE-1.)` reads CORE-1 as
-// `(see dispatch://CORE-1.)` does. Every reader of a span reads it here: Extract and mentions.Mentions,
+// `(see dispatch://CORE-1.)` does. Every reader of a span reads it here: ExtractAt and mentions.Mentions,
 // the head cuts (mentions.HeadRefs' cutReferences) and the address spans pmdoc keeps whole (DispatchSpans). Its twin
 // is `spanReference` in @legion/contracts' `reference-spans.ts`.
 func SpanReference(body string, start, end int) string {
@@ -502,7 +500,7 @@ func countIn(s, substr string) int {
 	return count
 }
 
-// ReferenceAt is the reference that starts at offset of body, cut as Extract cuts one: the span of
+// ReferenceAt is the reference that starts at offset of body, cut as ExtractAt cuts one: the span of
 // the reference grammar there (referenceLength), cut where a link's address ends and less what
 // trails it in prose (SpanReference). offset is a Located.Offset of body. Where no reference
 // starts at offset, it is empty.

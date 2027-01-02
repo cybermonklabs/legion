@@ -533,6 +533,12 @@ func agentPodTestServer(t *testing.T, body string) *httptest.Server {
 
 func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.HandlerFunc) *podview.Reader {
 	t.Helper()
+	return heldPodTestReader(t, bindings, series, func(string) {})
+}
+
+// heldPodTestReader calls hold inside each query of Monitoring, with "bindings" or "series".
+func heldPodTestReader(t *testing.T, bindings []map[string]string, series http.HandlerFunc, hold func(read string)) *podview.Reader {
+	t.Helper()
 	now := time.Now()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -543,6 +549,7 @@ func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.
 		query := r.PostForm.Get("query")
 		switch {
 		case strings.Contains(query, "kube_customresource_sandbox_info"):
+			hold("bindings")
 			items = append(items, map[string]any{
 				"metric": map[string]string{"project_id": "example-project", "cluster": "example-cluster", "namespace": "pod-owner-metrics", "job": "pod-owner-metrics", "podview_exporter_health": "1"},
 				"value":  []any{now.Unix(), "1"},
@@ -560,6 +567,7 @@ func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.
 				items = append(items, map[string]any{"metric": labels, "value": []any{now.Unix(), "1"}})
 			}
 		default:
+			hold("series")
 			if series != nil {
 				series(w, r)
 				return

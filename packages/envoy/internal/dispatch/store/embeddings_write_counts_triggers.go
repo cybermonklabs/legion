@@ -11,6 +11,23 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// The write counts' triggers on embeddings are the server's to install, not a migration's: CREATE
+// TRIGGER takes SHARE ROW EXCLUSIVE on embeddings, which waits for every SHARE UPDATE EXCLUSIVE
+// holder, and Postgres cancels none of the long ones for it - a vacuum to prevent wraparound, a
+// manual VACUUM, a concurrent index build. A migration run ends the server's own (GiveWayKeys), and
+// one behind another for longer than the runner's retry budget (pgmigrate.LockTimeoutRetryBudget,
+// three minutes) fails the boot. The maintenance sweep instead makes one attempt each pass (api's maintenancePass), which
+// gives up within EmbeddingsWriteCountsTriggersLockTimeout, so such a holder delays the counts and
+// never the boot. A routine autovacuum holds it off too: Postgres cancels one for a lock request
+// only after deadlock_timeout (1 s by default), and an attempt gives up before then. While the
+// triggers are not installed, each attempt that waits holds the writes of embeddings queued behind
+// its request for up to its lock timeout, once a minute. Migration
+// 20261224022140_embeddings_write_counts creates the table and the function the triggers call.
+//
+// The triggers are the table's, so every session's writes count from the install's commit on,
+// whatever build wrote them: during a roll, the release before's writes count as this release's
+// do, and after a rollback the triggers stay and the build rolled back to is counted.
+
 // EmbeddingsWriteCountsTriggersLockTimeout bounds every lock wait of an attempt: every other
 // transaction's first write of embeddings queues behind its request while it waits, so the bound is far under the migration
 // runner's own (pgmigrate.LockTimeout).

@@ -1,0 +1,31 @@
+diff --git a/packages/envoy/internal/dispatch/routes/BUILD.bazel b/packages/envoy/internal/dispatch/routes/BUILD.bazel
+index a5078e4a06fbe7d5a797a7fd126c8fe243965e96..96f6cdaba12935538104250106dbd394d83d8bdf 100644
+--- a/packages/envoy/internal/dispatch/routes/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/routes/BUILD.bazel
+@@ -12,13 +12,18 @@ filegroup(
+ go_library(
+     name = "routes",
+     srcs = [
++        "api_v1_ended.go",
+         "api_v2_ended.go",
++        "app_context.go",
+         "assets.go",
+         "client_address.go",
++        "cookie_origin.go",
+         "csp_reports.go",
++        "dashboard_files.go",
+         "devsignin.go",
+         "doc.go",
+         "github_link.go",
++        "github_proxy.go",
+         "host_origins.go",
+         "mounted_paths.go",
+         "oauthstate.go",
+@@ -26,6 +31,7 @@ go_library(
+         "router.go",
+         "rum.go",
+         "service_desc.go",
++        "signin.go",
+         "testhooks.go",
+     ],
+     embedsrcs = glob(["v2/ended/**"]),  # keep

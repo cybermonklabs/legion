@@ -198,6 +198,16 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 		write.claims = append(write.claims,
 			partOf(graphstore.KindPage, page, graphstore.KindSession, session, at, cause))
 	}
+	// A role name carries no length bound (model's roleRoutePattern), and the shared agent bearer
+	// can route an issue to one: a name past what an index row of graph_tuples holds fails the write
+	// with "index row size ... exceeds ... 2704", and the issue's outbox never drains. The record
+	// goes on without it. Every node, page and tuple whose address is past the store's bound is
+	// left out, so the record still commits and the stream drains; the role's row keeps answering
+	// from the old arm, and the census counts the address as a class of its own rather than a
+	// difference (graphcensus). A role's own node, page and part_of are held to the bound where
+	// they are stated (graphstore.RoleFacts): a role whose name fits but whose page (role/<name>)
+	// does not keeps its node and loses its page, each address held to the bound on its own. The
+	// rest - a role's held_by, a session and its page, a delivered_to - are left out here.
 	write.nodes = slices.DeleteFunc(write.nodes, func(n graphstore.Node) bool {
 		return !graphstore.AddressFits(n.ID)
 	})

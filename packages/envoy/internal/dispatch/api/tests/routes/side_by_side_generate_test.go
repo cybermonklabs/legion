@@ -129,8 +129,10 @@ var sideBySideCallers = sync.OnceValue(func() []callerfixture.CapturedCaller {
 func credentialMounts() []string {
 	var mounts []string
 	for _, route := range apptest.ReadOnlyTable() {
-		if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
-			mounts = append(mounts, route.Method+" "+route.Pattern)
+		for _, mount := range callerfixture.CallerMountsOf(route) {
+			if mount.Route.CreatesCredential || len(mount.Route.CreatesCredentialStates) > 0 {
+				mounts = append(mounts, mount.Name())
+			}
 		}
 	}
 	return mounts
@@ -646,8 +648,7 @@ func TestTheRecorderSendsEachKindOfRequestADocumentEditDeclares(t *testing.T) {
 	t.Parallel()
 	const edits = "POST /api/v2/artifacts/{id}/edits"
 	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	later := sidebyside.DeclaredKinds[slices.Index(sidebyside.DeclaredKinds, sidebyside.KindSort):]
-	requireRecordedAnswers(t, recordKindsExcept(t, world, callerfixture.CapturedCallers(), append(slices.Clone(later), sidebyside.KindRefusal, sidebyside.KindGuard), edits), map[string]int{
+	requireRecordedAnswers(t, recordEarlierKinds(t, world, edits), map[string]int{
 		edits + ": " + string(sidebyside.KindKeyRepeated) + ": first":         http.StatusOK,
 		edits + ": " + string(sidebyside.KindKeyRepeated) + ": again":         http.StatusOK,
 		edits + ": " + string(sidebyside.KindKeyReused) + ": ":                http.StatusUnprocessableEntity,
@@ -664,8 +665,7 @@ func TestTheRecorderSendsTheLaterKindsOfRequestADocumentEditDeclares(t *testing.
 	t.Parallel()
 	const edits = "POST /api/v2/artifacts/{id}/edits"
 	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	earlier := sidebyside.DeclaredKinds[:slices.Index(sidebyside.DeclaredKinds, sidebyside.KindSort)]
-	requireRecordedAnswers(t, recordKindsExcept(t, world, []callerfixture.CapturedCaller{sideBySideCaller(t, admittedFirst[0])}, append(slices.Clone(earlier), sidebyside.KindCredential), edits), map[string]int{
+	requireRecordedAnswers(t, recordLaterKinds(t, world, edits), map[string]int{
 		edits + ": " + string(sidebyside.KindTwoRefusals) + ": a refused body with an Idempotency-Key":            http.StatusBadRequest,
 		edits + ": " + string(sidebyside.KindTwoRefusals) + ": the valid body under the key a refused body named": http.StatusOK,
 		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedDocument:                    http.StatusGone,
@@ -730,13 +730,30 @@ func TestTheRecorderSendsAPersonsReleaseOfATaskWithItsProof(t *testing.T) {
 	}
 }
 
-func TestTheRecorderSendsEachKindOfRequestADeleteAndARunDeclare(t *testing.T) {
+func TestTheRecorderSendsEachKindOfRequestADeleteDeclares(t *testing.T) {
 	t.Parallel()
-	const runs, deletes = "POST /api/v2/going-runs", "DELETE /api/v2/artifacts/{id}"
+	const deletes = "DELETE /api/v2/artifacts/{id}"
 	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	requireRecordedAnswers(t, recordEachKind(t, world, runs, deletes), map[string]int{
-		deletes + ": " + string(sidebyside.KindKeyRepeated) + ": first":            http.StatusNoContent,
+	requireRecordedAnswers(t, recordEarlierKinds(t, world, deletes), map[string]int{
+		deletes + ": " + string(sidebyside.KindKeyRepeated) + ": first": http.StatusNoContent,
+	})
+}
+
+func TestTheRecorderSendsTheLaterKindsOfRequestADeleteDeclares(t *testing.T) {
+	t.Parallel()
+	const deletes = "DELETE /api/v2/artifacts/{id}"
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	requireRecordedAnswers(t, recordLaterKinds(t, world, deletes), map[string]int{
 		deletes + ": " + string(sidebyside.KindHeader) + ": Accept-Encoding: gzip": http.StatusNoContent,
+	})
+}
+
+func TestTheRecorderSendsEachKindOfRequestARunDeclares(t *testing.T) {
+	t.Parallel()
+	const runs = "POST /api/v2/going-runs"
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	requireRecordedAnswers(t, recordEachKind(t, world, runs), map[string]int{
+		runs + ": " + string(sidebyside.KindKeyRepeated) + ": first": http.StatusCreated,
 	})
 }
 
@@ -762,6 +779,18 @@ func TestTheRecorderSendsEachKindOfRequestAReadDeclares(t *testing.T) {
 func recordEachKind(t *testing.T, w *callerfixture.CallerWorld, mounts ...string) []sidebyside.Request {
 	t.Helper()
 	return recordKindsExcept(t, w, callerfixture.CapturedCallers(), nil, mounts...)
+}
+
+func recordEarlierKinds(t *testing.T, w *callerfixture.CallerWorld, mount string) []sidebyside.Request {
+	t.Helper()
+	later := sidebyside.DeclaredKinds[slices.Index(sidebyside.DeclaredKinds, sidebyside.KindSort):]
+	return recordKindsExcept(t, w, callerfixture.CapturedCallers(), append(slices.Clone(later), sidebyside.KindRefusal, sidebyside.KindGuard), mount)
+}
+
+func recordLaterKinds(t *testing.T, w *callerfixture.CallerWorld, mount string) []sidebyside.Request {
+	t.Helper()
+	earlier := sidebyside.DeclaredKinds[:slices.Index(sidebyside.DeclaredKinds, sidebyside.KindSort)]
+	return recordKindsExcept(t, w, []callerfixture.CapturedCaller{sideBySideCaller(t, admittedFirst[0])}, append(slices.Clone(earlier), sidebyside.KindCredential), mount)
 }
 
 // recordKindsExcept sends each route every kind of request but those that it leaves to another test of the route.

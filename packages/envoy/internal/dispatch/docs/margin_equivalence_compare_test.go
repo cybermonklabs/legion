@@ -336,7 +336,7 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 			if effect.Markdown, err = documentMarkdown(tree); err != nil {
 				return err
 			}
-			valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
+			valid, err := pmdoc.ValidateDocument(tree, "the document's tokens")
 			if err != nil {
 				return err
 			}

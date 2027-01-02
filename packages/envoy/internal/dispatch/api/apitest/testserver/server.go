@@ -144,7 +144,7 @@ func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From,
 	guards = max(guards, apitest.ContentWriteVerdict(os.Stderr, takeContentWriteCensus()))
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
-		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
+		fmt.Fprintln(os.Stderr, "UNKNOWN: the servers of this run mounted no mutating route left undeclared WritesContent, so no route was looked for among its requests")
 	} else {
 		fmt.Fprintf(os.Stderr, "%d of the %d mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached %d routes:\n",
 			len(unreached), undeclared, reached)
@@ -187,8 +187,8 @@ type TestServerOptions struct {
 	Store               *store.Store
 	Telemetry           *telemetry.Reader
 	Settle              time.Duration
-	// RecipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
-	RecipientsAtCommit     bool
+	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
+	RecipientsByLookup     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
@@ -209,6 +209,7 @@ type TestServerOptions struct {
 	LiveSocketPingClock    clock.Clock
 	SocketAccessClock      clock.Clock
 	GoingStreamPollClock   clock.Clock
+	GoingClaimClock        clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
 	CheckInClock           checkins.Clock
@@ -216,6 +217,7 @@ type TestServerOptions struct {
 	LiveKinds              map[string]core.LiveKindForTest
 	DashboardEntry         string
 	RewriteDefine          *core.RewriteDefine
+	AskCompare             *core.AskCompare
 	TestModels             map[string]reviewer.Model
 	BuildCommit            string
 	DashboardAssets        core.DashboardAssets
@@ -342,8 +344,8 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = traced
 	}
 	broker := events.NewBroker()
-	if options.RecipientsAtCommit {
-		broker.RecordRecipients()
+	if options.RecipientsByLookup {
+		broker.LeaveRecipients()
 	}
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.IdentityTestOptions, database)
@@ -409,6 +411,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		LargeFileStorage:       options.LargeFileStorage,
 		DashboardEntry:         options.DashboardEntry,
 		RewriteDefine:          options.RewriteDefine,
+		AskCompare:             options.AskCompare,
 		BuildCommit:            options.BuildCommit,
 		GraphDepsInput:         graphInput,
 		DashboardAssets:        options.DashboardAssets,
@@ -431,6 +434,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
 	deps.SocketAccessClock = options.SocketAccessClock
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
+	deps.GoingClaimClock = options.GoingClaimClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
 	if options.CheckInClock != nil {
@@ -458,6 +462,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	failOnConflict(t, served)
+	noteMountedWrites(served)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
@@ -514,7 +519,7 @@ func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 }
 
 func DirectServer(deps core.Deps) *api.ServerForTest {
-	deps.System, deps.Requests = cmp.Or(deps.System, deps.Store), cmp.Or(deps.Requests, deps.Store)
+	deps.Requests = cmp.Or(deps.Requests, deps.Store)
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
@@ -537,6 +542,7 @@ func JoinOf(served *api.ServerForTest) func() {
 
 func AwaitBackgroundWrites(t testing.TB, srv *api.ServerForTest) {
 	t.Helper()
+	AwaitArchitectureImports(t, srv)
 	idle := make(chan struct{})
 	go func() {
 		api.ServerDetachedForTest(srv).Wait()
@@ -808,6 +814,16 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 		}
 	}
 	return nil, false
+}
+
+// AwaitArchitectureImports waits for a source import that is still running.
+func AwaitArchitectureImports(t testing.TB, srv *api.ServerForTest) {
+	t.Helper()
+	importer := api.ServerDepsForTest(srv).Architecture
+	if importer.Idle() {
+		return
+	}
+	testwait.Returns(t, "the architecture importer's imports to end", importer.Wait)
 }
 
 func AnotherProcess(t *testing.T, database *store.Store) http.Handler {

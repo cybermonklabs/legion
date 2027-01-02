@@ -29,7 +29,7 @@ var settlement = model.Actor{Kind: "system", ID: "document-settlement"}
 func afterReadFixture(t *testing.T) *answersFixture {
 	t.Helper()
 	f := newAnswersFixture(t)
-	f.exec(`update events set published_at = created_at where published_at is null`)
+	f.exec(`update event_delivery_state s set published_at = e.created_at from events e where e.id = s.id and s.published_at is null`)
 	f.send()
 	return f
 }
@@ -360,8 +360,12 @@ func TestPublishedEventsOutsideTheAfterWindowKeepNoPositionUnsettled(t *testing.
 				publishedAt: &publishedAt, destinations: []string{agentTopic(session)},
 			})
 			f.exec(`
-				insert into events (seq, type, actor, payload, notify, published_at)
-				values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now())
+				with written as (
+					insert into events (seq, type, actor, payload, notify)
+					values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false)
+					returning id
+				)
+				insert into event_delivery_state (id, published_at) select id, now() from written
 			`)
 			f.send()
 
@@ -385,12 +389,16 @@ func TestAnAfterReadReReadsLatePublicationsOnlyWithinTheWindow(t *testing.T) {
 	f := afterReadFixture(t)
 	stuck := f.comment(fixtureComment{issue: "AN-3", author: bob, body: "Shard 3 is stuck.", at: time.Now().Add(-Window - 8*time.Hour)})
 	f.commentCreated(stuck, roleTopic)
-	f.exec(`update events set published_at = null where type = 'comment.created' and payload->>'id' = $1`, stuck.ID)
+	f.exec(`update event_delivery_state set published_at = null where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)`, stuck.ID)
 	older := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Shard 2 is back.", at: time.Now().Add(-Window - 4*time.Hour)})
 	f.commentCreated(older, agentTopic(answersReader))
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, published_at)
-		values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now())
+		with written as (
+			insert into events (seq, type, actor, payload, notify)
+			values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	`)
 	f.send()
 	cursor := f.position(t)
@@ -729,12 +737,14 @@ func TestAnAfterReadProbesTheTouchedEventsRecipientsByEvent(t *testing.T) {
 	ctx := context.Background()
 	f.exec(`
 		with old as (
-			insert into events (seq, type, actor, payload, notify, created_at, published_at)
+			insert into events (seq, type, actor, payload, notify, created_at)
 			select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
-			       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
+			       jsonb_build_object('id', gen_random_uuid()::text), false, at
 			from generate_series(1, 3000) n
 			cross join lateral (select now() - interval '20 days' - make_interval(mins => n * 19) as at) old
 			returning id, created_at
+		), old_delivery as (
+			insert into event_delivery_state (id, published_at) select id, created_at from old
 		)
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 		select id, 'session', $1, 'route', 0, true, true, created_at from old
@@ -846,11 +856,15 @@ func TestAFullReadAsOfAPositionReadsTheMovedPostsByKey(t *testing.T) {
 	ctx := context.Background()
 	position := f.newest(t)
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		values (0, 'comment.delivery', '{"kind":"system","id":"relay"}',
-		        jsonb_build_object('comment_id', $1::text, 'target', 'session:' || $2::text, 'attempt', 1,
-		                           'delivery', 'btw', 'session_id', $2::text, 'state', 'sent'),
-		        false, now(), now())
+		with written as (
+			insert into events (seq, type, actor, payload, notify, created_at)
+			values (0, 'comment.delivery', '{"kind":"system","id":"relay"}',
+			        jsonb_build_object('comment_id', $1::text, 'target', 'session:' || $2::text, 'attempt', 1,
+			                           'delivery', 'btw', 'session_id', $2::text, 'state', 'sent'),
+			        false, now())
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, f.items.mention.ID, answersReader)
 	f.send()
 	moved, err := movedAfter(ctx, f.database.Pool, position)
@@ -1014,13 +1028,17 @@ func TestAnAfterReadReadsTheFailedReceiptsOfTheMessagesItTouched(t *testing.T) {
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'message.delivery', $1::jsonb,
-		       jsonb_build_object('message_id', gen_random_uuid()::text, 'attempt', 1, 'delivery', 'steer',
-		                          'session_id', $2::text, 'state', 'failed', 'error', 'The listener could not be reached.'),
-		       false, at, at
-		from generate_series(1, 3000) n
-		cross join lateral (select now() - interval '30 days' - make_interval(hours => n) as at) old
+		with written as (
+			insert into events (seq, type, actor, payload, notify, created_at)
+			select 0, 'message.delivery', $1::jsonb,
+			       jsonb_build_object('message_id', gen_random_uuid()::text, 'attempt', 1, 'delivery', 'steer',
+			                          'session_id', $2::text, 'state', 'failed', 'error', 'The listener could not be reached.'),
+			       false, at
+			from generate_series(1, 3000) n
+			cross join lateral (select now() - interval '30 days' - make_interval(hours => n) as at) old
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, f.encode(reader), answersReader)
 	target := "session:" + answersReader
 	at := time.Now()
@@ -1214,15 +1232,22 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 			       then $1::timestamptz - interval '48 hours' - make_interval(mins => n)
 			       else $1::timestamptz - make_interval(mins => n - 512) end as at
 			from generate_series(1, 520) n
+		), written as (
+			insert into events (project_key, seq, type, actor, payload, notify, created_at)
+			select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+			       jsonb_build_object('id', gen_random_uuid()::text), false, at
+			from noise
+			returning id, created_at
 		)
-		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
-		select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
-		       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
-		from noise
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, at)
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1, $1)
+		with written as (
+			insert into events (seq, type, actor, payload, notify, created_at)
+			values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $1)
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, at)
 	f.send()
 	if _, err := f.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications`); err != nil {
@@ -1351,10 +1376,14 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	f.exec(`
-		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
-		select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
-		       jsonb_build_object('id', gen_random_uuid()::text), false, now(), now()
-		from generate_series(1, 8) n
+		with written as (
+			insert into events (project_key, seq, type, actor, payload, notify, created_at)
+			select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+			       jsonb_build_object('id', gen_random_uuid()::text), false, now()
+			from generate_series(1, 8) n
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`)
 	f.exec(`insert into asks (issue_key, author, question) select $1, '{"kind":"user","id":"alice"}', 'A thread of its own?' from generate_series(1, 1000)`, f.items.onIssue.IssueKey)
 	f.exec(`insert into comments (issue_key, author, body, ask_id) select issue_key, author, 'Noted.', id from asks where question = 'A thread of its own?'`)
@@ -1473,9 +1502,13 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 	since := time.Now().Add(-7 * 24 * time.Hour)
 	sparse := func(first, count int64) {
 		f.exec(`
-			insert into events (id, seq, type, actor, payload, notify, published_at)
-			select $1::bigint + i * 100, 0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now()
-			from generate_series(0, $2::bigint - 1) i
+			with written as (
+				insert into events (id, seq, type, actor, payload, notify)
+				select $1::bigint + i * 100, 0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false
+				from generate_series(0, $2::bigint - 1) i
+				returning id
+			)
+			insert into event_delivery_state (id, published_at) select id, now() from written
 		`, first, count)
 		f.exec(`select setval('events_id_seq', $1::bigint)`, first+(count-1)*100)
 		f.send()
@@ -1535,20 +1568,28 @@ func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *te
 			since := f.now.Add(-7 * 24 * time.Hour)
 			hiddenAt, visibleAt := f.now.Add(-20*time.Minute), f.now.Add(-10*time.Minute)
 			f.exec(`
-				insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
-				select 'OP', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
-				       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
-				from generate_series(1, $2::int) n
-				cross join lateral (
-					select $1::timestamptz - interval '8 days' - make_interval(mins => n) as at
-				) old
+				with written as (
+					insert into events (project_key, seq, type, actor, payload, notify, created_at)
+					select 'OP', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+					       jsonb_build_object('id', gen_random_uuid()::text), false, at
+					from generate_series(1, $2::int) n
+					cross join lateral (
+						select $1::timestamptz - interval '8 days' - make_interval(mins => n) as at
+					) old
+					returning id, created_at
+				)
+				insert into event_delivery_state (id, published_at) select id, created_at from written
 			`, f.now, history)
 			f.writeEvent(recipientsEvent{owner: issueOwner("AN-1"), eventType: "comment.created", actor: alice,
 				payload: map[string]any{"id": "hidden-comment"}, at: hiddenAt, publishedAt: &hiddenAt})
 			f.exec(`
-				insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
-				values ('OP', $3::int + 1, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"visible-comment"}', false, $1, $1),
-				       ('OP', $3::int + 2, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2, $2)
+				with written as (
+					insert into events (project_key, seq, type, actor, payload, notify, created_at)
+					values ('OP', $3::int + 1, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"visible-comment"}', false, $1),
+					       ('OP', $3::int + 2, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2)
+					returning id, created_at
+				)
+				insert into event_delivery_state (id, published_at) select id, created_at from written
 			`, visibleAt, f.now, history)
 			f.exec(`delete from event_recipients_catch_up`)
 			f.send()
@@ -1657,14 +1698,18 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 				reader := f.openProject()
 				ctx := t.Context()
 				f.exec(`
-					insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
-					select 'OP', n, case when n % 10 = 0 then 'comment.created' else 'test.unnamed' end,
-					       '{"kind":"user","id":"alice"}'::jsonb, jsonb_build_object('id', gen_random_uuid()::text),
-					       false, at, at
-					from generate_series(1, $2::int) n
-					cross join lateral (
-						select $1::timestamptz - interval '8 days' - make_interval(secs => n) as at
-					) old
+					with written as (
+						insert into events (project_key, seq, type, actor, payload, notify, created_at)
+						select 'OP', n, case when n % 10 = 0 then 'comment.created' else 'test.unnamed' end,
+						       '{"kind":"user","id":"alice"}'::jsonb, jsonb_build_object('id', gen_random_uuid()::text),
+						       false, at
+						from generate_series(1, $2::int) n
+						cross join lateral (
+							select $1::timestamptz - interval '8 days' - make_interval(secs => n) as at
+						) old
+						returning id, created_at
+					)
+					insert into event_delivery_state (id, published_at) select id, created_at from written
 				`, f.now, history)
 				f.exec(`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, f.now.Add(time.Hour))
 				if queued > 0 {
@@ -1684,9 +1729,14 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 					`, f.now.Add(-70*time.Minute), f.now.Add(-75*time.Minute), history)
 				}
 				f.exec(`
-					insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
-					values ('OP', $3::int + 40, 'comment.created', '{"kind":"user","id":"alice"}', '{"pending":true}', false, $1, null),
-					       ('OP', $3::int + 41, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2, $2)
+					with written as (
+						insert into events (project_key, seq, type, actor, payload, notify, created_at)
+						values ('OP', $3::int + 40, 'comment.created', '{"kind":"user","id":"alice"}', '{"pending":true}', false, $1),
+						       ('OP', $3::int + 41, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2)
+						returning id, type, created_at
+					)
+					insert into event_delivery_state (id, published_at)
+					select id, created_at from written where type = 'test.unnamed'
 				`, f.now.Add(-80*time.Minute), f.now, history)
 				f.send()
 				horizon := f.newest(t)

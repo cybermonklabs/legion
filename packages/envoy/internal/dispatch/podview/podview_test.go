@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -318,6 +319,52 @@ func TestAnAnswerWithNoSchemaLeavesTheValuesUnread(t *testing.T) {
 	if got := queries.Load(); got != 2 {
 		t.Fatalf("BigQuery queries = %d, want 2: no read starts again within its ttl of a failed one", got)
 	}
+}
+
+func TestStoredReadingsAreThoseOfAFinishedReadAlone(t *testing.T) {
+	var seriesCalls, queries atomic.Int32
+	prometheus := fakePrometheus(t, map[string][]map[string]any{}, &seriesCalls)
+	defer prometheus.Close()
+	bigQuery := fakeBigQuery(t, &queries, true)
+	defer bigQuery.Close()
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	cfg := Config{Project: "example-project", Locations: exampleLocations, MonitoringAPI: prometheus.URL, BigQueryAPI: bigQuery.URL}
+	reader := New(t.Context(), cfg, prometheus.Client(), func() time.Time { return now }, nil)
+	a, b := boundSession("session-a", podA), boundSession("session-b", podB)
+	stored := func(reader *Reader, when string, want bool, sessions ...Session) []Reading {
+		t.Helper()
+		before := seriesCalls.Load()
+		readings, got := reader.StoredReadings(sessions)
+		if got != want {
+			t.Errorf("%s the readings are from memory: %t, want %t", when, got, want)
+		}
+		if asked := seriesCalls.Load() - before; asked != 0 {
+			t.Errorf("%s the stored readings asked Monitoring %d times, want never", when, asked)
+		}
+		return readings
+	}
+	stored(reader, "before the first read", false, a)
+	read, err := reader.Read(t.Context(), []Session{a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept := stored(reader, "after a read", true, a); !reflect.DeepEqual(kept, read) {
+		t.Errorf("the stored readings are %+v, want those of the read: %+v", kept, read)
+	}
+	stored(reader, "with a pod that is not read yet,", false, a, b)
+	reader.seriesMu.Lock()
+	stored(reader, "behind a lock", false, a)
+	reader.seriesMu.Unlock()
+	now = now.Add(SeriesTTL)
+	stored(reader, "once they are too old,", false, a)
+
+	cfg.SpendTable = "example-project.spend.why"
+	spends := New(t.Context(), cfg, prometheus.Client(), func() time.Time { return now }, storetest.Open(t).Pool)
+	if _, err := spends.Read(t.Context(), []Session{a}); err != nil {
+		t.Fatal(err)
+	}
+	<-spends.metrics.refreshes.DoChan(spendMetric, func() (any, error) { return nil, nil })
+	stored(spends, "with the spend in the database", false, a)
 }
 
 func TestAPodsStateIsItsEndBeforeItsPhase(t *testing.T) {

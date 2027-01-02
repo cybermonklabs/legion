@@ -485,8 +485,10 @@ func TestABeginSentWithTextOfItsOwnIsRefused(t *testing.T) {
 	sent := new(storetest.SentStatements)
 	pool := storetest.SentStore(t, store.OpenTestStore(t), sent).Pool
 	begins := map[string]func(pgx.TxOptions) (pgx.Tx, error){
-		"BeginTx":                 func(options pgx.TxOptions) (pgx.Tx, error) { return pool.BeginTx(ctx, options) },
-		"BeginTxWithAcquireBound": func(options pgx.TxOptions) (pgx.Tx, error) { return pool.BeginTxWithAcquireBound(ctx, ctx, options) },
+		"BeginTx": func(options pgx.TxOptions) (pgx.Tx, error) { return pool.BeginTx(ctx, options) },
+		"BeginTx with an acquire bound": func(options pgx.TxOptions) (pgx.Tx, error) {
+			return pool.BeginTx(store.WithAcquireBound(ctx, ctx), options)
+		},
 	}
 	before := len(sent.Statements())
 	for _, options := range []pgx.TxOptions{

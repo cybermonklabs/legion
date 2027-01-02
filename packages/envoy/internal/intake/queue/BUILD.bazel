@@ -11,12 +11,14 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/intake/queue",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/intake/backlog",
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/intake/delivery",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_config//:config",
         "@com_github_aws_aws_sdk_go_v2_service_sqs//:sqs",
         "@com_github_aws_aws_sdk_go_v2_service_sqs//types",
+        "@com_github_aws_smithy_go//:smithy-go",
+        "@com_github_aws_smithy_go//transport/http",
         "@com_github_googleapis_gax_go_v2//:gax-go",
         "@com_google_cloud_go_pubsub_v2//apiv1",
         "@com_google_cloud_go_pubsub_v2//apiv1/pubsubpb",
@@ -33,6 +35,15 @@ go_test(
     name = "queue_test",
     size = "small",  # keep
     timeout = "short",  # keep
-    srcs = ["address_test.go"],
+    srcs = [
+        "address_test.go",
+        "sqs_denial_test.go",
+    ],
     embed = [":queue"],
+    deps = [
+        "//packages/envoy/internal/intake/delivery",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_smithy_go//:smithy-go",
+        "@com_github_aws_smithy_go//transport/http",
+    ],
 )

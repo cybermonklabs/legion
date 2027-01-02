@@ -206,7 +206,19 @@ export type FollowPayload = { readonly native?: NativeSessionPayload | undefined
     }
 );
 export type Debt =
-  | { readonly kind: "card"; readonly subject: string; readonly raw: string }
+  | {
+      readonly kind: "card";
+      readonly subject: string;
+      readonly raw: string;
+      readonly handledElsewhere?:
+        | {
+            readonly from?: string | undefined;
+            readonly messageId: string;
+            readonly project: string;
+            readonly storedAt: number;
+          }
+        | undefined;
+    }
   | {
       readonly kind: "answer";
       readonly key: string;
@@ -744,7 +756,16 @@ const DispatchDeliverySchema = /* @__PURE__ */ lazySchema("DispatchDeliverySchem
 );
 const DebtSchema = /* @__PURE__ */ lazySchema("DebtSchema", () =>
   z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("card"), subject: text, raw: text }).passthrough(),
+    z
+      .object({
+        kind: z.literal("card"),
+        subject: text,
+        raw: text,
+        handledElsewhere: z
+          .object({ from: text.optional(), messageId: text, project: z.string(), storedAt: time })
+          .optional(),
+      })
+      .passthrough(),
     z
       .object({
         kind: z.literal("answer"),

@@ -593,6 +593,12 @@ func SessionOfPersonSQL(session, login string) string {
 	return `(select coalesce(bool_and(newest.login = ` + login + `), false) from (` + newestSessionOwners(session) + `) newest)`
 }
 
+// SessionOfPersonInRequestSQL is SessionOfPersonSQL for a statement that a request runs too, from which the rows of session_owners
+// are hidden (SessionOfAnotherPersonSQL). A null login passes no session.
+func SessionOfPersonInRequestSQL(session, login string) string {
+	return `(` + SessionOfAnotherPersonSQL(session, "''") + ` and not ` + SessionOfAnotherPersonSQL(session, "coalesce("+login+", '')") + `)`
+}
+
 // SessionOfPerson reports whether the newest ties of session all name login. An untied session
 // answers false, so this is not the opposite of SessionOfAnotherPerson. login is canonical
 // (model.CanonicalLogin).

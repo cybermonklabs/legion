@@ -6,63 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
-
-	textunicode "golang.org/x/text/encoding/unicode"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
-
-// IssueList holds the selectors of a standalone issue query.
-type IssueList struct {
-	Projects   []string
-	Statuses   []string
-	Labels     []string
-	Priorities []string
-}
-
-// ParseIssueList reads a standalone dispatch://issues query. Its selectors are
-// unique and sorted by UTF-16 code unit, as in the browser.
-func ParseIssueList(source string) (IssueList, bool) {
-	query, prefixed := strings.CutPrefix(source, "dispatch://issues?")
-	if !prefixed || strings.ContainsRune(query, '#') || strings.ContainsFunc(query, unicode.IsSpace) || hasControl(query) {
-		return IssueList{}, false
-	}
-	decoder := textunicode.UTF8.NewDecoder()
-	fields := searchParams(query, func(value string) string {
-		decoded, _ := decoder.String(value)
-		return decoded
-	})
-	if len(fields) == 0 {
-		return IssueList{}, false
-	}
-	list := IssueList{Projects: []string{}, Statuses: []string{}, Labels: []string{}, Priorities: []string{}}
-	for name, values := range fields {
-		for _, value := range values {
-			if value == "" || hasControl(value) {
-				return IssueList{}, false
-			}
-			switch {
-			case name == "project" && projectKeyPattern.MatchString(value):
-				list.Projects = append(list.Projects, value)
-			case name == "status" && contracts.IsIssueStatus(value):
-				list.Statuses = append(list.Statuses, value)
-			case name == "label" && strings.TrimSpace(value) != "":
-				list.Labels = append(list.Labels, value)
-			case name == "priority" && (value == "none" || len(value) == 2 && value[0] == 'P' && value[1] >= '0' && value[1] <= '3'):
-				list.Priorities = append(list.Priorities, value)
-			default:
-				return IssueList{}, false
-			}
-		}
-	}
-	for _, values := range []*[]string{&list.Projects, &list.Statuses, &list.Labels, &list.Priorities} {
-		slices.SortFunc(*values, func(a, b string) int { return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b))) })
-		*values = slices.Compact(*values)
-	}
-	return list, true
-}
 
 // parseDispatch reads a `dispatch://` reference, without its scheme, by the grammar the dashboard's
 // `parseDispatchReference` reads: a slug as written, an `@v` version, an agent's session id as
@@ -197,31 +142,6 @@ func parseArtifactSlug(value string) (string, bool) {
 	return slug, true
 }
 
-// DocumentReferenceVersion reads a version pin from an artifact reference, not
-// an API request. Callers first use ParseRef to resolve the referenced artifact.
-// A link with no pin returns zero; a supplied pin must be a positive integer.
-func DocumentReferenceVersion(ref string) (int, bool) {
-	parsed, err := url.Parse(ref)
-	if err != nil {
-		return 0, false
-	}
-	query := parsed.Query()
-	version := query.Get("version")
-	if version == "" {
-		version = query.Get("v")
-	}
-	if version == "" && parsed.Scheme == "dispatch" {
-		if _, suffix, found := strings.Cut(parsed.Path, "@v"); found {
-			version = suffix
-		}
-	}
-	if version == "" {
-		return 0, true
-	}
-	number, err := strconv.Atoi(version)
-	return number, err == nil && number > 0
-}
-
 // EncodeBlockID writes a block id as a reference's `#b-` fragment carries it: every UTF-8 byte
 // percent-encoded in upper-case hex except ASCII letters, digits and `-`, so no character a
 // reference ends at or the grammar trims, and no `@` a pin could be read from, is written bare.
@@ -290,6 +210,20 @@ func CanonicalBlockRef(value string) (Ref, bool) {
 	return located[0].Ref, true
 }
 
+// parseBlock reads `<document or item reference>#b-<block id>[@v<N>]`: a block of an issue's
+// spec, an issue's document or a project's document, optionally pinned to version N of that
+// document, or a part of an ask (`KEY/ask/<id>`, or a project document's
+// `PROJECT/artifact/<slug>/ask/<id>`), optionally pinned to revision N of the ask's parts, or a
+// block of a comment (`KEY/comment/<id>`, or a project document's
+// `PROJECT/artifact/<slug>/comment/<id>`), optionally pinned to revision N of that comment, or of
+// an issue's message (`KEY/message/<id>`), or a finding of a lens (`lens/<uuid>`). A message
+// records no revisions and a lens records no revision of its findings, so a pinned block of either
+// is no reference. The id is read with any valid percent-encoding (EncodeBlockID writes one), so
+// `%40` is an `@` in the id and a raw `@` is only ever the pin. Any other fragment, a raw `@` that
+// does not start a well-formed pin, a versioned document, an agent conversation's document, or an
+// id that is empty or does not decode names nothing. (ExtractAt holds the block's id to
+// MaxBlockIDBytes and its whole target id to MaxTargetBytes in text, InBound.) A document version
+// shows only as an `@` in the document part: no key or slug holds one.
 func parseBlock(document, fragment string) (Ref, bool) {
 	encoded, ok := strings.CutPrefix(fragment, "b-")
 	if !ok || strings.Contains(document, "@") {

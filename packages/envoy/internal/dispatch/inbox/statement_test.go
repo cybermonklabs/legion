@@ -92,12 +92,14 @@ func TestAKeptStatementIsTheStatementBuiltForItsRequest(t *testing.T) {
 					for _, owner := range owners {
 						for _, types := range [][]string{nil, {"question", "thread"}} {
 							for _, who := range []string{reader, "dispatch-agent"} {
-								requests = append(requests, Request{
-									Reader: reader, Who: model.Actor{ID: who}, State: state, WaitingOn: waitingOn,
-									Credential: credentials[who],
-									Types:      types, Issue: owner.issue, Artifact: owner.artifact, CountsOnly: counting,
-									Trees: trees, RewriteBound: time.Duration(len(requests)+1) * time.Second,
-								})
+								for _, checkIns := range []bool{false, true} {
+									requests = append(requests, Request{
+										Reader: reader, Who: model.Actor{ID: who}, State: state, WaitingOn: waitingOn,
+										Credential: credentials[who],
+										Types:      types, Issue: owner.issue, Artifact: owner.artifact, CheckIns: checkIns, CountsOnly: counting,
+										Trees: trees, RewriteBound: time.Duration(len(requests)+1) * time.Second,
+									})
+								}
 							}
 						}
 					}

@@ -1,5 +1,5 @@
 import { ApiError } from "../../api/client";
-import { defineWriteKind } from "../writes/write-store";
+import { defineWriteKind } from "../writes/write-kind";
 
 export const interruptWrite = defineWriteKind<null>({
   kept: (value): value is null => value === null,

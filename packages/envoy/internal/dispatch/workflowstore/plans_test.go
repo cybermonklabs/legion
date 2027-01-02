@@ -364,6 +364,36 @@ func TestADefaultPlanTakesALaterOwnersPlanWhole(t *testing.T) {
 	}
 }
 
+func TestIssuePlansDatesADefaultPlanWhenItPassedOverTheOwnersPlan(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const issue = "LEG-1"
+	seedIssues(t, pool, "LEG", seededIssue{issue, "todo", nil})
+	id := uuid.NewString()
+	putPlan(t, pool, defaultPlan(id, issue, 1), minute(0))
+	putPlan(t, pool, PlanWrite{
+		ID: id, Issue: issue, Generation: new(int64(1)), Source: new(PlanSourceOwner),
+		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 3},
+		Tasks:    []PlanTask{{ID: "ui", Steps: []string{"implementer"}}},
+	}, minute(1))
+	selectedAt := minute(2)
+	fallback := defaultPlan(id, issue, 1)
+	fallback.PassesOverOwner = true
+	putPlan(t, pool, fallback, selectedAt)
+	enriched := defaultPlan(id, issue, 1)
+	enriched.Tasks[0].Attesters = &[]PlanAttester{}
+	putPlan(t, pool, enriched, minute(3))
+
+	plans, err := IssuesPlans(t.Context(), pool, []string{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := plans[issue].SelectedPlan()
+	if selected == nil || selected.Plan.Source != PlanSourceDefault || !selected.Made.Equal(selectedAt) {
+		t.Fatalf("want the default plan's selection at %v, got %+v", selectedAt, selected)
+	}
+}
+
 func planLog(t *testing.T, pool *store.Pool, id string) []loggedTuple {
 	t.Helper()
 	var stated []loggedTuple
@@ -957,6 +987,36 @@ func TestIssuesPlansAnswersEachVersionOfARunsPlanAtItsOwnTime(t *testing.T) {
 			len(plan.Plan.Tasks) != 1 || !slices.Equal(plan.Plan.Tasks[0].Steps, want.steps) {
 			t.Fatalf("plan %d of LEG-1 is %s made %s, want version %d with steps %v made %s", i, planText(plan.Plan), plan.Made, want.version, want.steps, want.made)
 		}
+	}
+}
+
+// A run's plan starts as the default plan, which names no document, and then takes its owner's
+// document at version 1. The read answers the default version with no document: the owner's
+// document at version 0 would name no version of it, since versions count from 1, and a read of
+// that document version is refused. The owner's version names the document at version 1.
+func TestIssuesPlansAnswersTheDefaultVersionBeforeAnOwnersDocumentWithNone(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	id, document := uuid.NewString(), uuid.NewString()
+	putPlan(t, pool, defaultPlan(id, "LEG-1", 1), minute(10))
+	putPlan(t, pool, PlanWrite{ID: id, Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
+		Document: PlanDocument{ArtifactID: document, Version: 1},
+		Tasks:    []PlanTask{{ID: "own", Steps: []string{"implementer", "tester"}}}}, minute(30))
+	got, err := IssuesPlans(context.Background(), pool, []string{"LEG-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := got["LEG-1"].Versions
+	if len(plans) != 2 {
+		t.Fatalf("the read answered %d plans of LEG-1 (%v), want the default version and the owner's", len(plans), plans)
+	}
+	if def := plans[0]; !def.Made.Equal(minute(10)) || len(def.Plan.Tasks) != 1 || def.Plan.Tasks[0].ID != "default" || def.Plan.Document != nil {
+		t.Errorf("the first version of LEG-1's plan is %s made %s, want the default task made %s with no document",
+			planText(def.Plan), def.Made, minute(10))
+	}
+	if owner := plans[1]; !owner.Made.Equal(minute(30)) || owner.Plan.Document == nil ||
+		*owner.Plan.Document != (PlanDocument{ArtifactID: document, Version: 1}) {
+		t.Errorf("the second version of LEG-1's plan is %s made %s, want the owner's plan made %s with document %s at version 1",
+			planText(owner.Plan), owner.Made, minute(30), document)
 	}
 }
 

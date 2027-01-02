@@ -370,7 +370,7 @@ envoy_bun_test_shares(
     reads = _RUNTIME_READS,
     script = None,
     share_env = "LEGION_TEST_SESSION_SHARE",
-    shares = 400,
+    shares = 600,
     tests = [
         ":bun_test_native_session",
         ":bun_test_native_session_long",
@@ -778,6 +778,7 @@ filegroup(
 filegroup(
     name = "docs_reference_inputs",
     srcs = [
+        "src/dispatch-architect-command-list.ts",
         "src/dispatch-command.ts",
         "src/dispatch-command-help.ts",
         "src/dispatch-envoy-credential-command.ts",

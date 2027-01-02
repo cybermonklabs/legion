@@ -179,3 +179,10 @@ func (f *firstLine) add(read []byte) *serverINFO {
 	}
 	return &info
 }
+
+// HubBuildOf is the build that the server of conn named in its INFO, for a service that needs a member
+// of it beside what its HubGate checks. The bus must have dialled conn.
+func HubBuildOf(ctx context.Context, conn *nats.Conn) (natsversion.HubBuild, error) {
+	build, _, err := connectedHubBuild(ctx, conn)
+	return build, err
+}

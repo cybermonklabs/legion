@@ -113,8 +113,8 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if n := countOf(t, what+"'s transaction", tx.QueryRow(ctx, countEvents)); n != 2 {
 				t.Errorf("a transaction %s opened with no cut counts %d events, want 2", what, n)
 			}
-			if status := store.TxStatus(tx); status != 'T' || store.BackendPID(tx) == 0 {
-				t.Errorf("a transaction %s opened with no cut has the status %q on backend %d, want an open one", what, status, store.BackendPID(tx))
+			if status := store.TxStatus(tx); status != 'T' || store.ConnForTest(tx).PgConn().PID() == 0 {
+				t.Errorf("a transaction %s opened with no cut has the status %q on backend %d, want an open one", what, status, store.ConnForTest(tx).PgConn().PID())
 			}
 			_ = tx.Rollback(ctx)
 		}
@@ -873,4 +873,36 @@ func (c *cutTrace) take() cutTraced {
 	taken := c.seen
 	c.seen = cutTraced{}
 	return taken
+}
+
+func TestASnapshotReadsThePresentAndThroughAtTheCut(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedTheCut(t, database)
+	ctx := t.Context()
+	var present int
+	first := &pgx.Batch{}
+	first.Queue(countEvents).QueryRow(func(row pgx.Row) error { return row.Scan(&present) })
+	snapshot, err := database.Pool.ReadSnapshot(ctx, first)
+	if err != nil {
+		t.Fatalf("open a snapshot: %v", err)
+	}
+	defer snapshot.Rollback(ctx)
+	at := asof.At(snapshot.Tx(), mustCut(t, "2026-11-10T00:00:00Z"))
+	var batched int
+	past := &pgx.Batch{}
+	past.Queue(countEvents).QueryRow(func(row pgx.Row) error { return row.Scan(&batched) })
+	if err := at.SendBatch(ctx, past).Close(); err != nil {
+		t.Fatalf("send a batch through At: %v", err)
+	}
+	for what, read := range map[string]struct{ counts, want int }{
+		"the snapshot's first batch": {present, 2},
+		"a batch through At":         {batched, 1},
+		"a row through At":           {countOf(t, "a row through At", at.QueryRow(ctx, countEvents)), 1},
+		"a row of the snapshot":      {countOf(t, "a row of the snapshot", snapshot.QueryRow(ctx, countEvents)), 2},
+	} {
+		if read.counts != read.want {
+			t.Errorf("%s counts %d events, want %d", what, read.counts, read.want)
+		}
+	}
 }

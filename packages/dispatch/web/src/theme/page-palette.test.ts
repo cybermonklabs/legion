@@ -15,7 +15,16 @@ const STAYS_THE_APPS = [
   "focus",
   "success-hover",
 ];
-const BY_SURFACE = ["link-hover", "page-ink", "page-muted", "page-paper", "page-question"];
+const BY_SURFACE = [
+  "ink-muted",
+  "link-hover",
+  "page-hair",
+  "page-ink",
+  "page-muted",
+  "page-paper",
+  "page-question",
+  "primary-hover",
+];
 const STAYS = [...STAYS_THE_APPS, ...BY_SURFACE].sort();
 const OF_A_CHIP_WHICH_NO_RAIL_DRAWS = [
   "attention-text",
@@ -29,7 +38,7 @@ const OF_A_CHIP_WHICH_NO_RAIL_DRAWS = [
 const STAYS_ON_A_RAIL = [...STAYS, ...OF_A_CHIP_WHICH_NO_RAIL_DRAWS, "success"].sort();
 const PALETTES = [
   { palette: "page", stays: STAYS },
-  { palette: "rail", stays: STAYS_ON_A_RAIL },
+  { palette: "rail", stays: STAYS_ON_A_RAIL.filter((role) => role !== "link-hover") },
   { palette: "icon-rail", stays: STAYS_ON_A_RAIL },
 ];
 
