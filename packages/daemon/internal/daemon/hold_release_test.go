@@ -581,6 +581,7 @@ func (f *failingPositionReader) park() (release func()) {
 type pilotDispatch struct {
 	noArtifacts
 	summaries []dispatch.IssueSummary
+	rankReads atomic.Int32
 	t         testing.TB
 }
 
@@ -779,20 +780,23 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
+	board := &pilotDispatch{summaries: []dispatch.IssueSummary{
+		{Key: "CAPTURE-1", ResolvedRepo: "sjawhar/legion", Title: "todo root", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 1},
+		{Key: "CAPTURE-2", ResolvedRepo: "sjawhar/legion", Title: "backlog root", Status: "backlog", Rank: "B", HandedOver: true, LastSeq: 1},
+	}}
 	w := &workflowRuntime{
 		pool: pool, records: record.NewStore(), admission: admission, engine: engine, handlers: []intake.Handler{engine, admission}, repositories: newRepositories("CAPTURE", ghrepo.Renames{}),
-		dispatch: &pilotDispatch{summaries: []dispatch.IssueSummary{
-			{Key: "CAPTURE-1", ResolvedRepo: "sjawhar/legion", Title: "todo root", Status: "todo", Rank: "A", HandedOver: true},
-			{Key: "CAPTURE-2", ResolvedRepo: "sjawhar/legion", Title: "backlog root", Status: "backlog", Rank: "B", HandedOver: true},
-		}},
+		dispatch:        board,
 		dispatchProject: "CAPTURE", consumers: consumers, bootID: "pilot-boot", log: log,
 		holdPollInterval: 10 * time.Millisecond,
 	}
 	startFixtureRankReader(t, w)
 
-	started := time.Now()
 	if err := w.reconcile(context.Background()); err != nil {
 		t.Fatalf("reconcile: %v", err)
+	}
+	if admission.Held() {
+		t.Fatal("the reconcile held the todo root behind another project's event, want it admitted without a later read of the consumer's position")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -807,11 +811,11 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 		}
 		return slotted
 	})
-	elapsed := time.Since(started)
+	rankReads := board.rankReads.Load()
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
-	if elapsed > time.Second {
-		t.Fatalf("admission took %s, want it quick", elapsed)
+	if rankReads != 1 {
+		t.Fatalf("the admission took %d reads of the delivery rank, want 1: each read after a failed one waits for its retry", rankReads)
 	}
 
 	var backlogSlotted bool
