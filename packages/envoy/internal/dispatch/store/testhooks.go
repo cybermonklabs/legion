@@ -35,6 +35,17 @@ func (p *Pool) LivePoolForTest() (*pgxpool.Pool, error) {
 	return p.livePgx(), err
 }
 
+// RequestPoolsForTest is each request pool beside p, so a test can hold its connections.
+func (p *Pool) RequestPoolsForTest() []*pgxpool.Pool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pools := make([]*pgxpool.Pool, 0, len(p.requests))
+	for _, request := range p.requests {
+		pools = append(pools, request.pool)
+	}
+	return pools
+}
+
 // ServerTriggersForTest names the triggers that the key fill knows from a running server alone, by their table, each with the
 // table to which it adds rows.
 func ServerTriggersForTest() map[string]map[string]string { return serverTriggers }
