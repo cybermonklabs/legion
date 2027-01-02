@@ -276,21 +276,10 @@ func TestASearchAtACutGivesEachTextItsIssueAsAJoinDoes(t *testing.T) {
 	t.Parallel()
 	built := newCutIssuesCorpus(t)
 	ctx := t.Context()
-	tx, err := built.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{`set local session_replication_role = replica`, `
+	storetest.PastTheTriggers(t, built.database, "write past the triggers",
+		`
 		update public.issues i set updated_at = '2001-01-01'::timestamptz + n.place * interval '1 microsecond', title = case when n.place % 3 = 0 then '' else i.title end
-		from (select key, row_number() over (order by md5(key)) as place from public.issues where updated_at <= '` + built.cut.String() + `'::timestamptz) n where n.key = i.key`} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+		from (select key, row_number() over (order by md5(key)) as place from public.issues where updated_at <= '`+built.cut.String()+`'::timestamptz) n where n.key = i.key`)
 	for _, search := range cutIssueSearches() {
 		read := func(change func(sql string) string) apitest.StatementAnswer {
 			t.Helper()

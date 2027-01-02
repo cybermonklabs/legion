@@ -69,6 +69,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "message.delivery": true,
   "message.edited": true,
   "message.withdrawn": true,
+  "milestone.recorded": true,
   "node.changed": true,
   "plan.recorded": true,
   "priority.updated": true,

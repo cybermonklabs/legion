@@ -45,6 +45,7 @@ type TourStep struct {
 	Missing           []TourMissing
 	NoCredential      apicode.Code
 	ReplayMoves       []string
+	NeverKept         bool
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
 	Unowned           bool

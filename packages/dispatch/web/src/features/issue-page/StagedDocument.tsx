@@ -81,6 +81,7 @@ export function StagedDocument({
             artifact={artifact}
             highlight={undefined}
             highlightTerm={undefined}
+            insertions="files"
             isClosed={isClosed}
             key={artifact.id}
             onEditorConstructed={onEditorConstructed}

@@ -730,11 +730,22 @@ function me(read: Read): Json {
   };
 }
 
+const FILE_LIMITS = {
+  file_bytes: STAND_INS.fileBytes,
+  file_too_large: STAND_INS.fileTooLarge,
+};
+
 function limitSet(read: Read, template: string): Json {
+  return { ...movedRead(read, template), ...FILE_LIMITS };
+}
+
+function schemaRead(read: Read): Json {
+  const blocks = read.object("/api/v1/schema/blocks");
+  const limits = read.held("/api/v1/limits") ?? STAND_INS.limits;
   return {
-    ...movedRead(read, template),
-    file_bytes: STAND_INS.fileBytes,
-    file_too_large: STAND_INS.fileTooLarge,
+    ...without(blocks, ["store_types"]),
+    lens_kinds: [],
+    limits: { ...limits, ...FILE_LIMITS },
   };
 }
 
@@ -936,6 +947,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/projects": projectList,
   "/projects/{key}/artifacts": artifactList,
   "/related-check-stats": relatedCheckStats,
+  "/schema": schemaRead,
   "/search-results": searchResults,
 };
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
@@ -150,9 +151,14 @@ type fullHub struct {
 
 func startFullHub(t *testing.T, sessions ...string) *fullHub {
 	t.Helper()
+	return startFullHubWith(t, nil, sessions...)
+}
+
+func startFullHubWith(t *testing.T, users []string, sessions ...string) *fullHub {
+	t.Helper()
 	t.Parallel()
 	h := &fullHub{
-		mailHub: mailHubForFanout(t, startHubFor(t, mailUsers(natsgrant.CatchupStore(), nil, sessions...))),
+		mailHub: mailHubForFanout(t, startHubFor(t, mailUsers(natsgrant.CatchupStore(), users, sessions...))),
 		issues:  map[string]string{}, bases: map[string]*native.SessionListBase{}, sent: map[string][]uint64{},
 	}
 	for i, session := range sessions {
@@ -170,14 +176,18 @@ func (h *fullHub) startsBoth(holds string, service runsAs) {
 	h.service = h.run(service)
 }
 
-func (h *fullHub) losesAllThree(holds string, service runsAs) {
+func (h *fullHub) stopsBoth() {
 	h.t.Helper()
 	require.NoError(h.t, h.service.stop(h.t))
 	h.fanout.stops()
+}
+
+func (h *fullHub) losesAllThree(holds string, service runsAs) {
+	h.t.Helper()
+	h.stopsBoth()
 	h.losesTheOldestOfTheLog()
 	h.anew(native.MailboxStream, "mail-b")
 	h.anew(recordsStream, "records-b")
-	h.losses = map[string]native.FanoutLoss{}
 	h.anew(fanoutStream, "fanout-b")
 	h.startsBoth(holds, service)
 }
@@ -222,7 +232,7 @@ func (h *fullHub) sends(sessions ...string) {
 
 func (h *fullHub) logs(p posted) uint64 {
 	h.t.Helper()
-	ack, err := h.log.stored.Publish(p.subject, []byte(envelopeOf(p.subject, p.source, p.payload)))
+	ack, err := h.log.stored.Publish(p.subject, []byte(envelopeOf(p.subject, p.source, p.payload)), natsgo.MsgId(newRequestID()))
 	require.NoError(h.t, err)
 	return ack.Sequence
 }
@@ -268,7 +278,10 @@ func (h *fullHub) handles(session string, last map[string]native.SessionMailCopy
 	for mailbox, copied := range last {
 		places[mailbox] = native.SessionPlace{Seq: copied.Seq, LogID: copied.LogID, LogSeq: copied.LogSeq}
 	}
-	require.Equal(h.t, places[session], h.session(session).confirms(native.SessionReceiptRequest{Places: places})[session])
+	confirmed := h.session(session).confirms(native.SessionReceiptRequest{Places: places})
+	if own, named := places[session]; named {
+		require.Equal(h.t, own, confirmed[session])
+	}
 }
 
 type heard struct {

@@ -77,12 +77,18 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 		{apitest.ListedPerson, member, http.StatusOK, []string{"ses-private", "ses-public"}, []string{issue}},
 		{apitest.UnlistedPerson, started(apitest.UnlistedPerson), http.StatusNotFound, []string{"ses-public"}, nil},
 	} {
+		limits := reader.read("dispatch_limits", `{}`)
+		schema := apitest.DecodeBody[struct{ Limits json.RawMessage }](t,
+			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/schema", nil, reader.login))
+		if limits.Status != http.StatusOK || string(limits.Body) != string(schema.Limits) || len(schema.Limits) == 0 {
+			t.Errorf("%s's run reads the limits as %d\n%s\nwant 200 and the limits of /api/v2/schema alone\n%s", reader.login, limits.Status, limits.Body, schema.Limits)
+		}
+
 		for _, read := range []struct {
 			tool, arguments, path string
 			status                int
 		}{
 			{"dispatch_whoami", `{}`, "/api/v2/me", http.StatusOK},
-			{"dispatch_limits", `{}`, "/api/v2/limit-set", http.StatusOK},
 			{"dispatch_priorities", `{}`, "/api/v2/priorities", http.StatusOK},
 			{agentwire.ReadProgress, ofIssue, "/api/v2/issues/" + issue, reader.private},
 			{agentwire.ReadProgress, ofProject, "/api/v2/projects/" + apitest.PrivateTestProject + "/issues", reader.private},

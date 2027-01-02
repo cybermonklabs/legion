@@ -508,7 +508,7 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(envelope.topic).toBe(DISPATCH_SERVER_STARTED_SUBJECT);
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
-    emits: ["step.recorded", "plan.recorded"],
+    emits: ["step.recorded", "plan.recorded", "milestone.recorded"],
     emits_fields: [
       "handoff.recorded:waits_for",
       "result.recorded:request_id",

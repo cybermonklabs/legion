@@ -1009,6 +1009,7 @@ test("a 20 MB upload repeated while its first request runs is answered 409 KEY_I
     await slowWrites("POST", path, 5_000);
     const page = await alice.newPage();
     const attempts = await recordUploadAttempts(page, path);
+    await page.route("**/api/v2/request-keys/*/received", (route) => route.abort());
     await page.clock.install();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Artifacts" }).click();
