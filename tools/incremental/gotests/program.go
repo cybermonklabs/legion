@@ -47,23 +47,11 @@ const tick = 20 * time.Millisecond
 func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *analysis.Binary, settings map[string]string)) (*program, error) {
 	began := time.Now()
 	o := p.options.analysis(filepath.Join(p.keep, "analysis"))
-	// The analysis keeps the go command from changing to another version, unless it is told how to choose
-	// one. The build chooses as go test does, so the analysis has to choose the same. The installed go command answers this
-	// question itself only where it is asked nothing else: the one that go.mod chooses answers the rest.
-	chosen, err := command(ctx, p.root, "go", "env", "GOTOOLCHAIN")
+	settings, err := p.settle(ctx, &o)
 	if err != nil {
 		return nil, err
 	}
-	o.Env = []string{"GOTOOLCHAIN=" + chosen}
-	out, err := command(ctx, p.root, "go", "env", "-json")
-	if err != nil {
-		return nil, err
-	}
-	a := &program{dir: of.Dir}
-	if err := json.Unmarshal([]byte(out), &a.settings); err != nil {
-		return nil, err
-	}
-	o.Env = append(o.Env, workspace(a.settings))
+	a := &program{dir: of.Dir, settings: settings}
 	if err := givesToTests(a.settings["GOFLAGS"]); err != nil {
 		return nil, err
 	}
@@ -77,25 +65,51 @@ func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *anal
 			break
 		}
 	}
-	rests, complete := restsOn(p.root, a.source, a.settings)
-	a.complete = complete
-	for _, q := range rests {
-		if q.kind != "own" {
-			a.rests = append(a.rests, q)
-			continue
-		}
-		a.rests = append(a.rests, fact{q, p.own(ctx, q).Answer})
-	}
-	if given := os.Getenv("GOWORK"); given == "" || given == "auto" {
-		for _, file := range without(p.root, a.settings["GOWORK"]) {
-			a.rests = append(a.rests, fact{question{kind: "file", of: within(p.root, file)}, false})
-		}
-	}
+	a.rests, a.complete = p.restsWith(ctx, a.source, a.settings)
 	if why := changedSince(a.source, began); why != "" {
 		a.complete = why
 	}
 	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", of.Name, a.source.Stats.Analysed, a.source.Stats.Packages, time.Since(began).Seconds())
 	return a, nil
+}
+
+// settle gives the settings of the go command for the project, and lets each later one with these options keep to what it chose.
+func (p *plugin) settle(ctx context.Context, o *analysis.Options) (settings map[string]string, err error) {
+	// The analysis keeps the go command from changing to another version, unless it is told how to choose
+	// one. The build chooses as go test does, so the analysis has to choose the same. The installed go command answers this
+	// question itself only where it is asked nothing else: the one that go.mod chooses answers the rest.
+	chosen, err := command(ctx, p.root, "go", "env", "GOTOOLCHAIN")
+	if err != nil {
+		return nil, err
+	}
+	o.Env = []string{"GOTOOLCHAIN=" + chosen}
+	out, err := command(ctx, p.root, "go", "env", "-json")
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(out), &settings); err != nil {
+		return nil, err
+	}
+	o.Env = append(o.Env, workspace(settings))
+	return settings, nil
+}
+
+// restsWith gives what restsOn lists, with the answers that are known, and where no workspace was.
+func (p *plugin) restsWith(ctx context.Context, b *analysis.Binary, settings map[string]string) (rests []any, complete any) {
+	all, complete := restsOn(p.root, b, settings)
+	for _, q := range all {
+		if q.kind != "own" {
+			rests = append(rests, q)
+			continue
+		}
+		rests = append(rests, fact{q, p.own(ctx, q).Answer})
+	}
+	if given := os.Getenv("GOWORK"); given == "" || given == "auto" {
+		for _, file := range without(p.root, settings["GOWORK"]) {
+			rests = append(rests, fact{question{kind: "file", of: within(p.root, file)}, false})
+		}
+	}
+	return rests, complete
 }
 
 // workspace is the variable that keeps each later go command at what the first one found: its workspace, or none. So no later one looks, and what the
@@ -251,7 +265,7 @@ func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests
 		if len(p.CgoFiles)+len(p.Others) > 0 {
 			complete = "the C compiler and the assembler can read files for " + p.Path + " that nobody lists"
 		}
-		if p.Path == b.Path && p.Name == "main" {
+		if (p.Path == b.Path || b.Path == "") && p.Name == "main" {
 			// The go command gives this profile to the compiler for each package of the program.
 			add("file", filepath.Join(p.Dir, analysis.Profile))
 		}

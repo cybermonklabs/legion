@@ -258,7 +258,7 @@ func TestSays(t *testing.T) { all, err := fs.Glob(data, "testdata/*.in"); t.Log(
 func (h *host) expectTests(what string, units ...string) {
 	h.t.Helper()
 	slices.Sort(units)
-	if ran := slices.DeleteFunc(h.run(), func(unit string) bool { return strings.HasPrefix(unit, "program ") }); !slices.Equal(ran, units) {
+	if ran := slices.DeleteFunc(h.run(), func(unit string) bool { return strings.HasPrefix(unit, "program ") || unit == unitUntested }); !slices.Equal(ran, units) {
 		h.t.Errorf("after %s these tests ran: %q, want %q", what, ran, units)
 	}
 }

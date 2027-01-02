@@ -12,7 +12,8 @@
 // program with C or assembly of the project's own is kept only while the built program is the same file.
 //
 // For each package there is a unit "program <package>", which says what the test program is made of, and one for each process of tests, by
-// the package and the first test in it. So an edit that changes nothing in a program but a comment ends there.
+// the package and the first test in it. So an edit that changes nothing in a program but a comment ends there. One more unit compiles all packages
+// that have no tests, because go test does so too (untested.go).
 //
 // Nobody here hears these, and go test does not either:
 //   - which files a program uses that a test started. Such a process is kept only while the built test program is the same file, which is all
@@ -171,14 +172,16 @@ const (
 	aProgram = iota
 	aGroup
 	aMaker
+	anUntested
 )
 
 // work is what a unit does. beside are the tests with which one that failed before has to pass in one process, itself among them, once it passes
-// alone, and apart are those of them that run alone as well (alone.go).
+// alone, and apart are those of them that run alone as well (alone.go). packages are those without tests (untested.go).
 type work struct {
 	kind                 int
 	of                   listed
 	tests, beside, apart []string
+	packages             []string
 }
 
 func main() {
@@ -471,6 +474,9 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 }
 
 func membersOf(w work) string {
+	if w.kind == anUntested {
+		return strings.Join(w.packages, " ")
+	}
 	says := strings.Join(w.tests, " ")
 	if len(w.beside) > 0 {
 		says += " alone, and then " + strings.Join(w.beside, " ")
@@ -523,7 +529,7 @@ func (p *plugin) limits() string { return fmt.Sprintf("%v, %d beside each other"
 
 // list gives the units as the test files are now.
 func (p *plugin) list(ctx context.Context) ([]unit, error) {
-	all, err := listAll(ctx, p.root, p.options, p.patterns)
+	all, untested, err := listAll(ctx, p.root, p.options, p.patterns)
 	if err != nil {
 		return nil, err
 	}
@@ -578,6 +584,9 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 			}
 		}
 	}
+	if len(untested) > 0 && p.shard == 0 {
+		add(unit{Unit: unitUntested}, work{kind: anUntested, packages: untested})
+	}
 	p.mu.Lock()
 	p.units = found
 	p.mu.Unlock()
@@ -594,9 +603,12 @@ func (p *plugin) one(ctx context.Context, name string) ran {
 	r := ran{Unit: name, Ended: "done", Complete: true, ObservedBy: "plug-in"}
 	err := errors.New("there is no such unit in the newest list")
 	if ok {
-		if w.kind == aProgram {
+		switch w.kind {
+		case aProgram:
 			err = p.runProgram(ctx, w, &r)
-		} else {
+		case anUntested:
+			err = p.runUntested(ctx, w, &r)
+		default:
 			err = p.runTests(ctx, w, &r)
 		}
 	}

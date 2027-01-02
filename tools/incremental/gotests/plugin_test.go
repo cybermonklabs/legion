@@ -486,7 +486,7 @@ func TestPlain(t *testing.T) {}
 	h.expect("no edit")
 	_ = os.Remove(place)
 	h.write("lib/lib.go", strings.ReplaceAll(files["lib/lib.go"], `"made"`, `"made anew"`))
-	h.expect("an edit of what only the maker ran", "program m/first", "program m/uses/a", "maker m/first", "m/uses/a TestUses")
+	h.expect("an edit of what only the maker ran", unitUntested, "program m/first", "program m/uses/a", "maker m/first", "m/uses/a TestUses")
 	h.expect("no edit, once more")
 }
 

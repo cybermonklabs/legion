@@ -83,6 +83,15 @@ type Binary struct {
 // Version names the running program by its bytes, so that what an earlier one left is not taken for its own.
 func Version() (string, error) { return keys.AnalyserVersion() }
 
+// Compiled says what the compiler takes for these packages by themselves, without their tests: a Binary with its Packages and Versions alone.
+func Compiled(ctx context.Context, dir string, packages []string, o Options) (*Binary, error) {
+	listed, err := golist.Compiled(ctx, dir, packages, golist.Options{Tags: o.Tags, Race: o.Race, Env: o.Env})
+	if err != nil {
+		return nil, err
+	}
+	return &Binary{Packages: listed.Packages, Versions: listed.Versions}, nil
+}
+
 // Load analyses the test binary of the package that pattern names, from dir, or the package's own program.
 func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) {
 	listed, err := golist.Load(ctx, dir, pattern, golist.Options{Tags: o.Tags, Race: o.Race, Env: o.Env, Program: o.Program})

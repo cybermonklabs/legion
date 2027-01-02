@@ -61,6 +61,9 @@ It runs again when one of these is another one than in its last run:
 - A file, directory or variable that it asked for. This holds from the start of the process to its end.
 - A line number or the name of a function without a name, where the process was told of one, such as in a stack.
 
+Packages that have no tests are compiled together, as `go test` does it, and again when a file changes that one of them is made of.
+In the list they are one line, `packages without tests`, and that line names each one that does not compile.
+
 ## When all tests of a package run
 
 - The first time, and once after each change of `gotests` itself.

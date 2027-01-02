@@ -161,6 +161,9 @@ func FuzzSeeds(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, n int) { if n
 		"sick/sick.go":      "package sick\n\nfunc Sick() string { return \"\" }\n",
 		"sick/sick_test.go": "package sick_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/sick\"\n)\n\nfunc TestSick(t *testing.T) { sick.None() }\n",
 	}},
+	"a command without tests does not compile": {files: map[string]string{
+		"sick/main.go": "package main\n\nfunc main() { var unused int }\n",
+	}},
 	"a file of one package is no Go": {files: map[string]string{
 		"sick/sick.go":      "package sick\n\nfunc Sick( {\n",
 		"sick/sick_test.go": "package sick\n\nimport \"testing\"\n\nfunc TestSick(t *testing.T) {}\n",
@@ -211,13 +214,19 @@ func (h *host) byGoTest(flags []string) red {
 	return all
 }
 
-var failedUnit = regexp.MustCompile(`(?m)^failed\s+(?:program )?example\.com/([^\s:\[]+)(.*)$`)
+var failedUnit = regexp.MustCompile(`(?m)^failed\s+(?:` + unitUntested + `|(?:program )?example\.com/([^\s:\[]+))(.*)$`)
 
 // byEngine gives what the last run said.
 func (h *host) byEngine() red {
 	all := red{}
 	for _, one := range failedUnit.FindAllStringSubmatch(h.said, -1) {
 		why, _, _ := strings.Cut(one[2], "; it ran")
+		if one[1] == "" {
+			for _, name := range regexp.MustCompile(`example\.com/([^\s,:]+)`).FindAllStringSubmatch(why, -1) {
+				all[name[1]] = nil
+			}
+			continue
+		}
 		all[one[1]] = append(all[one[1]], regexp.MustCompile(`\b(?:Test|Example|Fuzz)\w*`).FindAllString(why, -1)...)
 	}
 	return all
