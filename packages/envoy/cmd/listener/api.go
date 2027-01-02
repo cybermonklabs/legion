@@ -600,6 +600,22 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseSend(w, err)
 			return
 		}
+		reviewAttempt := strings.HasPrefix(body.IdempotencyKey, reviewSendKeyPrefix)
+		if r.URL.Path == listenerwire.ReviewSendPath && !reviewAttempt {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a review send requires its daemon's key")
+			return
+		}
+		var reviewCreated time.Time
+		if reviewAttempt {
+			project, sender := reviewSendCaller(r, body.IdempotencyKey)
+			var valid bool
+			reviewCreated, valid = reviewSendTime(body.IdempotencyKey, project)
+			if !valid || item.SourceSession != sender || item.Source != "agent" ||
+				!request.ConnectedOnly || !optedOutOfHandoff(body) || item.Role != "" || request.Project != "" {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a review send requires its daemon's key and an exact connected session")
+				return
+			}
+		}
 		chargeItem := item
 		if aliasSource {
 			chargeItem.SourceSession = senderSession
@@ -735,7 +751,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if item.Role == "" {
+		if item.Role == "" && !reviewAttempt {
 			var answered bool
 			if target.repeat, answered = lookUpKeyedRepeat(ctx, r, w, d, record, &item, sender, body.ExpectsReply, keyed, target.unplaced(entryRead, hold)); answered {
 				return
@@ -745,6 +761,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		decision, err := decideSend(ctx, d, &target, sendDuty{
 			address: targetSession, subject: placed.subject, payload: item.Payload, connectedOnly: request.ConnectedOnly, probe: probe,
 			handOff: func(ctx context.Context) (bool, *keyedRepeat, error) {
+				if reviewAttempt {
+					return false, nil, nil
+				}
 				var stored *keyedRepeat
 				var answered bool
 				handed, stored, answered = d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
@@ -834,6 +853,16 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 				return
 			}
+			if reviewAttempt {
+				if err := reviewSendWindow(ctx, d.client, reviewCreated); err != nil {
+					if errors.Is(err, errReviewHistoryUnavailable) {
+						record.refuse(w, http.StatusConflict, outcomeSessionStopped, errReviewHistoryUnavailable.Error())
+						return
+					}
+					record.refuseBusUnavailable(w, err)
+					return
+				}
+			}
 			var original bus.StoredAck
 			publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 				if item.Role != "" {
@@ -846,7 +875,15 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
 					return original, err
 				}
-				return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+				ack, err := d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+				if err == nil && reviewAttempt && ack.Duplicate {
+					var sealed bool
+					sealed, err = reviewMarkerAt(ctx, d.client, reviewMarkerSubject(targetSession, body.IdempotencyKey), placed.msgID, ack.Sequence)
+					if sealed {
+						err = errReviewRoutedToArchitect
+					}
+				}
+				return ack, err
 			}
 			var handed *legionHandedOff
 			handed, duplicate, err = publishSend(ctx, d.client, placed.subject, publish, record, sender, &item, keyed != "")
@@ -866,6 +903,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				case <-originCtx.Done():
 				}
 				cancel()
+			}
+			if errors.Is(err, errReviewRoutedToArchitect) {
+				record.refuse(w, http.StatusConflict, outcomeSessionStopped, errReviewRoutedToArchitect.Error())
+				return
 			}
 			if err != nil {
 				wake()
@@ -4330,6 +4371,8 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	v1.HandleFunc(listenerwire.ReviewSendPath, sendHandler(d, logger))
+	v1.HandleFunc(listenerwire.ResolveReviewSendPath, resolveReviewSendHandler(d))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {

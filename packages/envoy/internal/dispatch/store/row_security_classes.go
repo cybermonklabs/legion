@@ -972,6 +972,7 @@ var RowSecurityClasses = RowSecurityList{
 	"artifact_version_pass_sweep":          {Class: RowSecurityServer, Holds: "the document that the version pass's sweep reached, with its progress and remaining row count", Surface: "content"},
 	"question_document_removals":           {Class: RowSecurityServer, Holds: "actual removed artifact identities and their removal transactions", Surface: "content", Activated: true},
 	"backlink_count_epochs":                {Class: RowSecurityServer, Holds: "the epoch that a change to an ask's counts of any project advances", Requests: true},
+	"github_review_intake":                 {Class: RowSecurityServer, Holds: "authenticated GitHub reviews and the issue event that matched each one", Requests: true},
 	"backlink_counts":                      {Class: RowSecurityServer, Holds: "the counts of references to an ask, and the projects and authors of what refers to it", Requests: true},
 	"backlink_marks":                       {Class: RowSecurityServer, Holds: "an ask whose counts changed", Requests: true},
 	"backlink_pending":                     {Class: RowSecurityServer, Holds: "an item or a document whose references a count still owes, with the name in a document's address", Requests: true},

@@ -376,6 +376,26 @@ type SendRequest struct {
 	Project       string      `json:"project,omitempty"`
 }
 
+// ReviewSendPath publishes a direct review only through a listener that guards its original key.
+const ReviewSendPath = "/v1/messages/send-review"
+
+// ResolveReviewSendPath is the daemon-only endpoint for resolving a review's original direct send.
+const ResolveReviewSendPath = "/v1/messages/resolve-review-send"
+
+// ResolveReviewSendRequest names an original direct review publication.
+type ResolveReviewSendRequest struct {
+	TargetSession  string `json:"target_session"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+// ResolveReviewSendResponse describes the original direct send.
+// A false answer precludes a later direct send under the same key.
+// When the original delivery window is unavailable, Accepted is nil and Uncertain is true.
+type ResolveReviewSendResponse struct {
+	Accepted *bool `json:"accepted"`
+	Uncertain bool `json:"uncertain,omitempty"`
+}
+
 // DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.
 type DirectSend struct {
 	MessageID string `json:"message_id"`

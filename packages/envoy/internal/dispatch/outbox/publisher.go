@@ -2663,10 +2663,14 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		carried.IssueKey, carried.Project = &record.key, record.project
 	}
 	summary := payloadSummary(carried, slug)
-	var err error
-	carried.Payload, err = topicPayload(event.Payload)
-	if err != nil {
-		return contracts.Envelope{}, fmt.Errorf("encode the topic event payload: %w", err)
+	if event.Type == model.GitHubReviewSubmitted.Type() {
+		carried.Payload = nil
+	} else {
+		payload, err := topicPayload(event.Payload)
+		if err != nil {
+			return contracts.Envelope{}, fmt.Errorf("encode the topic event payload: %w", err)
+		}
+		carried.Payload = payload
 	}
 	payload, err := json.Marshal(struct {
 		model.Event

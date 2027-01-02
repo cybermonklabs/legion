@@ -51,6 +51,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "issue.created": true,
   "issue.deployed": true,
   "issue.eligibility_changed": true,
+  "issue.github_review_submitted": true,
   "issue.pull_request_attribution_changed": true,
   "issue.pull_request_closed": true,
   "issue.released": true,

@@ -5,4 +5,5 @@ go_library(
     srcs = ["github.go"],
     importpath = "github.com/sjawhar/envoy/dispatchwire/events",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/commitid"],
 )

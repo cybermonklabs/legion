@@ -425,6 +425,9 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 		if !ok || notice.Kind == record.ProductionVerificationEndedNotice || isTaskEnd(notice) && notice.TaskFinished.CloseFreed {
 			continue
 		}
+		if notice.GitHubReview != nil && other.FirstPublish != nil && other.FirstPublish.Topic != "" {
+			continue
+		}
 		issue, ok := tree.issues[other.Issue]
 		if !ok {
 			continue

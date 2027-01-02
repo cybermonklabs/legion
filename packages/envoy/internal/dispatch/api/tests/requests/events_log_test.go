@@ -221,6 +221,93 @@ func TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes(t *testing.T)
 	}
 }
 
+func TestGitHubReviewReadbackIsHeldToItsIssue(t *testing.T) {
+	t.Parallel()
+	rig, readers := newEventLogRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.PrivateTestProject, "Pull request with a private review", nil)
+	const text = "Private review body of the verified pull request."
+	head := strings.Repeat("a", 40)
+	webhookHead := strings.Repeat("c", 40)
+	at := time.Now().UTC().Truncate(time.Second)
+	fact := wireevents.GitHubReviewSubmitted{Repo: "acme/widgets", Number: 7, RepositoryID: 800, PullID: 900,
+		Branch: "legion/" + issue, ReviewID: 701, Author: "octocat", State: "COMMENTED", Body: text,
+		ReviewedCommit: head, WebhookHead: webhookHead, WebhookHeadAt: &at, CurrentHead: head, SubmittedAt: at, DeliveryID: "review-701"}
+	ctx := t.Context()
+	tx, err := rig.Database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	actor := model.Actor{Kind: "system", ID: wireevents.GitHubReviewIntakeActor}
+	metadata := fact
+	metadata.Body = ""
+	stored, err := rig.Deps.Events.Append(ctx, tx, model.GitHubReviewSubmitted.New(model.Event{IssueKey: &issue}, actor, metadata))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into github_review_intake (repository_id, pull_id, review_id, repo, number, review, event_id)
+		values (800, 900, 701, 'acme/widgets', 7, $1, $2)`, fact, stored.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+			attribution_source, attribution_complete, pull_repository_id, pull_request_id, event_at,
+			verified_head_repository, verified_repository_head_sha, verified_repository_event_at,
+			verified_repository_pull_repository_id, verified_repository_pull_request_id)
+		values ($1, 7, $2, $3, 'main', 'open', $4, 'branch', true, 800, 900, $5, $1, $2, $5, 800, 900)`,
+		fact.Repo, head, fact.Branch, issue, at.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", issue, stored.ID)
+	for _, reader := range readers[1:] {
+		response := rig.Serve(reader.request(path))
+		authorized := reader.name == "the private project's owner"
+		if got := strings.Contains(response.Body.String(), text); got != authorized {
+			t.Errorf("%s read review body = %t, want %t (HTTP %d)", reader.name, got, authorized, response.Code)
+		}
+		if authorized && (response.Code != http.StatusOK || !strings.Contains(response.Body.String(), wireevents.GitHubReviewSubmittedEvent)) {
+			t.Fatalf("the issue owner did not read stored review event %d: HTTP %d %s", stored.ID, response.Code, response.Body)
+		}
+		if authorized && !strings.Contains(response.Body.String(), `"current_head":"`+webhookHead+`"`) {
+			t.Errorf("a newer webhook head %s lost to the old head cache: %s", webhookHead, response.Body)
+		}
+	}
+	wrongIssue := rig.Issue(t, apitest.PrivateTestProject, "Another issue in the same project", nil)
+	response := rig.Serve(readers[1].request(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", wrongIssue, stored.ID)))
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), text) {
+		t.Fatalf("the wrong issue returned review %d: HTTP %d %s", stored.ID, response.Code, response.Body)
+	}
+	for _, path := range []string{"/api/v1/issues/" + issue + "/events", "/api/v1/events/log"} {
+		response := rig.Serve(readers[1].request(path))
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), text) {
+			t.Fatalf("timeline %s exposed the review body: HTTP %d %s", path, response.Code, response.Body)
+		}
+	}
+	t.Run("current head advances without a new issue event", func(t *testing.T) {
+		moved := strings.Repeat("b", 40)
+		if _, err := rig.Database.Pool.Exec(ctx, `
+			update pull_request_heads set head_sha = $2, event_at = $3, verified_repository_head_sha = $2,
+				verified_repository_event_at = $3 where repo = $1 and number = 7`,
+			fact.Repo, moved, at.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		response := rig.Serve(readers[1].request(path))
+		var page []struct {
+			Payload wireevents.GitHubReviewSubmitted
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page) != 1 ||
+			page[0].Payload.CurrentHead != moved || page[0].Payload.ReviewedCommit != head {
+			t.Fatalf("exact review readback after head advanced returned HTTP %d %s, want current head %s and reviewed commit %s",
+				response.Code, response.Body, moved, head)
+		}
+	})
+}
+
 type eventLogReader struct {
 	name    string
 	request func(target string) *http.Request

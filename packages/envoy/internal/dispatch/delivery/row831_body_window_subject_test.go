@@ -39,12 +39,17 @@ func (*row831WebhookPublisher) MaxPayload(context.Context) (int64, bool) { retur
 
 func row831SignedPullEnvelope(t *testing.T, raw []byte, projected bool) contracts.Envelope {
 	t.Helper()
+	return row831SignedGitHubEnvelope(t, "pull_request", raw, projected)
+}
+
+func row831SignedGitHubEnvelope(t *testing.T, event string, raw []byte, projected bool) contracts.Envelope {
+	t.Helper()
 	const signingSecret = "signed-window-observer-fixture"
 	publisher := new(row831WebhookPublisher)
 	handler := webhooktest.GitHubHandler(signingSecret, "@legion", "", publisher, nil, webhooktest.WithBodies(projected))
 	send := func(secret string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
-		req.Header.Set("X-GitHub-Event", "pull_request")
+		req.Header.Set("X-GitHub-Event", event)
 		req.Header.Set("X-GitHub-Delivery", uuid.NewString())
 		digest := hmac.New(sha256.New, []byte(secret))
 		_, _ = digest.Write(raw)

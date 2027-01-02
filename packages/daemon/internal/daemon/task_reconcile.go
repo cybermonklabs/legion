@@ -290,6 +290,9 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	if snapshot.Revision < hint.Revision {
 		return workflowBehindError{issue: hint.Issue, shown: snapshot.Revision, need: hint.Revision}
 	}
+	if hint.Kind == intake.GitHubReviewSubmittedEvent {
+		return q.queueGitHubReview(ctx, snapshot, hint, events)
+	}
 	// Keep task notices before any close based on this snapshot queues a session end.
 	if snapshot.Project == q.work.dispatchProject {
 		if err := q.work.noticeTaskFinishes(ctx, snapshot); err != nil {

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A submitted GitHub review reaches the worker holding the pull request's branch. The notice
+    names the reviewer, review state, text and reviewed commit, and says when a push superseded
+    that commit. The daemon can send the review to the architect when it knows that no branch
+    worker received it. If the result is unknown, the review stays pending while other notices continue.
+    During a daemon rollback, pending reviews wait for a version that can read them. A listener
+    rollback leaves the original delivery key pending until a compatible listener can check it.
+time: 2026-12-31T07:22:54Z
+custom:
+    Issue: INFRA-6266

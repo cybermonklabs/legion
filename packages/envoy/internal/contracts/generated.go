@@ -559,6 +559,7 @@ var DispatchEventTypes = []string{
 	"issue.created",
 	"issue.deployed",
 	"issue.eligibility_changed",
+	"issue.github_review_submitted",
 	"issue.pull_request_attribution_changed",
 	"issue.pull_request_closed",
 	"issue.released",

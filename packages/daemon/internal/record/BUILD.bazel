@@ -159,6 +159,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/listenerwire",
         "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",

@@ -41,6 +41,9 @@ var ErrPublishRefused = errors.New("the listener refused the publish")
 // too (tooLargeForTheWay).
 var ErrRequestTooLarge = errors.New("the request is too large for the way to the listener")
 
+// ErrReviewSendUncertain means Envoy bars the old key and cannot prove its original outcome.
+var ErrReviewSendUncertain = errors.New("the listener no longer has the original review delivery window")
+
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
 	StateLive          = "live"
@@ -532,6 +535,14 @@ type Message struct {
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
+	return p.send(ctx, m, "/v1/messages/send")
+}
+
+func (p *HTTPPublisher) SendReview(ctx context.Context, m Message) error {
+	return p.send(ctx, m, listenerwire.ReviewSendPath)
+}
+
+func (p *HTTPPublisher) send(ctx context.Context, m Message, path string) error {
 	if m.SourceSession == "" {
 		m.SourceSession = p.sourceSession
 	}
@@ -550,7 +561,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	if m.LiveOnly {
 		send.Handoff = new(false)
 	}
-	route := p.baseURL + "/v1/messages/send"
+	route := p.baseURL + path
 	body, err := json.Marshal(send)
 	if err != nil {
 		return fmt.Errorf("encode the message to %s: %w", m.Target, err)
@@ -580,7 +591,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 			}
 		}
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
-		if m.ConnectedOnly && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusConflict) {
+		if path != listenerwire.ReviewSendPath && m.ConnectedOnly && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusConflict) {
 			return fmt.Errorf("%w: %w", ErrNoHolder, err)
 		}
 		if failure.Class == fault.Permanent {
@@ -595,6 +606,40 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		return unreadAnswer("send the message to "+m.Target, response.Status, err)
 	}
 	return nil
+}
+
+// ResolveReviewSend asks Envoy to adjudicate the original direct send before routing to an architect.
+func (p *HTTPPublisher) ResolveReviewSend(ctx context.Context, target, key string) (bool, error) {
+	body, err := json.Marshal(listenerwire.ResolveReviewSendRequest{TargetSession: target, IdempotencyKey: key})
+	if err != nil {
+		return false, err
+	}
+	route := p.baseURL + listenerwire.ResolveReviewSendPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
+	if err != nil {
+		return false, redact.RequestError(listenerServer, route, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if p.token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.token)
+	}
+	response, err := p.client.Do(req)
+	if err != nil {
+		return false, redact.RequestError(listenerServer, route, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("resolve the original review send to %s: listener returned %s", target, response.Status)
+	}
+	var result listenerwire.ResolveReviewSendResponse
+	if err := json.NewDecoder(io.LimitReader(response.Body, answerBodyLimit)).Decode(&result); err != nil ||
+		(result.Accepted == nil) != result.Uncertain {
+		return false, fmt.Errorf("listener returned no confirmed disposition of the review send to %s", target)
+	}
+	if result.Uncertain {
+		return false, ErrReviewSendUncertain
+	}
+	return *result.Accepted, nil
 }
 
 var ErrRefused = errors.New("the listener refused the message")

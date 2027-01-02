@@ -600,6 +600,12 @@ func validateNotice(issue string, value Notice) error {
 	if goal := value.GoalCheck; goal != nil && (goal.Opening == "" || value.Role != claim.RoleArchitect) {
 		return fmt.Errorf("a goal-check notice requires its opening and the architect role")
 	}
+	if (value.GitHubReview != nil) != (value.Kind == GitHubReviewNoticeKind) {
+		return fmt.Errorf("a %s notice carries a GitHub review only when it is a github-review notice", value.Kind)
+	}
+	if review := value.GitHubReview; review != nil && (!claim.IsIssueKey(review.SourceIssue) || !review.Valid()) {
+		return fmt.Errorf("a github-review notice requires an attributed issue and a submitted review")
+	}
 	return nil
 }
 

@@ -76,6 +76,18 @@ func (a *Attributor) attributeUpTo(ctx context.Context, pool *store.Pool, broker
 			if err := writeStoredAttribution(ctx, tx, broker, judged, moved, writes); err != nil {
 				return err
 			}
+			if broker != nil {
+				for _, j := range judged {
+					if j.write != writeMoveHead {
+						continue
+					}
+					reviews, err := appendReadyReviews(ctx, tx, broker, j.head.repo, j.number, nil)
+					if err != nil {
+						return err
+					}
+					moved = append(moved, reviews...)
+				}
+			}
 			finalized, err = appendStoredFinalized(ctx, tx, broker, judged)
 			return err
 		},

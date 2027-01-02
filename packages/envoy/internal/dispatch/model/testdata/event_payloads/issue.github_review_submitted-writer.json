@@ -1,0 +1,23 @@
+{
+  "type": "issue.github_review_submitted",
+  "payload": {
+    "repo": "acme/widgets",
+    "number": 7,
+    "repository_id": 800,
+    "pull_id": 900,
+    "branch": "legion/LEGION-17",
+    "review_id": 701,
+    "review_node_id": "PRR_ci_review",
+    "author": "ci-checker[bot]",
+    "author_id": 1700,
+    "author_node_id": "BOT_ci_checker",
+    "author_type": "Bot",
+    "state": "CHANGES_REQUESTED",
+    "body": "Use the returned error.\n\nThe test also needs a real failure.",
+    "reviewed_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "webhook_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "current_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "submitted_at": "2026-09-03T12:03:00Z",
+    "delivery_id": "ci-review-701"
+  }
+}

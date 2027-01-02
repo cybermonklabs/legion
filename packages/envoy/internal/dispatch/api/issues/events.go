@@ -14,11 +14,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
@@ -41,7 +43,7 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
-	issueHeld := false
+	issueHeld, reviewRead := false, false
 	if !atCut && !limited {
 		page, arguments, err := core.EventPage(r.Context(), core.IssueOwner(key), options)
 		if err != nil {
@@ -53,13 +55,13 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		kept = core.ListAnswerKeyFor(r, eventFeedRoute, key, "", basis.begun)
-		kept.Etag = s.eventFeedETag(who, basis, options, kept.Sight, trees)
-		if core.AnswerNotModified(w, r, kept.Etag) {
-			return
-		}
-		if s.ListAnswers.Answer(w, kept) {
-			return
+		reviewRead = len(options.Ids) > 0 && basis.hasReview
+		if !reviewRead {
+			kept = core.ListAnswerKeyFor(r, eventFeedRoute, key, "", basis.begun)
+			kept.Etag = s.eventFeedETag(who, basis, options, kept.Sight, trees)
+			if core.AnswerNotModified(w, r, kept.Etag) || s.ListAnswers.Answer(w, kept) {
+				return
+			}
 		}
 		issueHeld = basis.held
 	}
@@ -72,11 +74,24 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if !atCut && len(options.Ids) > 0 {
+		for i, event := range events {
+			if event.Type != wireevents.GitHubReviewSubmittedEvent {
+				continue
+			}
+			events[i], err = delivery.ReadIssueReview(r.Context(), s.Deps.Store.Pool, key, event)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			reviewRead = true
+		}
+	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
 	list := core.ScopedEvents(events)
-	if limited {
+	if limited || reviewRead {
 		w.Header().Set("Cache-Control", "private, no-store")
 		core.WriteTreesJSON(w, r, list)
 		return
@@ -111,6 +126,7 @@ type EventFeedBasis struct {
 	createdAt time.Time
 	scopes    string
 	held      bool
+	hasReview bool
 }
 
 func (s *Server) IssueEventBasis(ctx context.Context, page string, arguments []any) (EventFeedBasis, error) {
@@ -119,7 +135,7 @@ func (s *Server) IssueEventBasis(ctx context.Context, page string, arguments []a
 		query = issueEventBasisHead + page + issueEventBasisTail
 	}
 	basis := EventFeedBasis{begun: s.Hooks.BeginListRead()}
-	err := s.Deps.Store.Pool.QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes)
+	err := s.Deps.Store.Pool.QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes, &basis.hasReview)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return EventFeedBasis{}, nil
 	}
@@ -131,10 +147,12 @@ func (s *Server) IssueEventBasis(ctx context.Context, page string, arguments []a
 }
 
 var (
-	issueEventBasisHead = `select i.last_seq, i.created_at, coalesce((select md5(string_agg(` + eventScopeEvidence("p") + `, ',' order by p.seq))
-			from (select e.seq, e.type, e.payload from events e`
-	issueEventBasisTail   = `) p), '') from issues i where i.key = $1`
-	issueEventBasisNoPage = `select i.last_seq, i.created_at, ''::text from issues i where i.key = $1`
+	issueEventBasisHead = `select i.last_seq, i.created_at, coalesce(page.scopes, ''), coalesce(page.has_review, false)
+		from issues i cross join lateral (select md5(string_agg(` + eventScopeEvidence("p") + `, ',' order by p.seq)) as scopes,
+		bool_or(p.type = '` + wireevents.GitHubReviewSubmittedEvent + `') as has_review
+		from (select e.seq, e.type, e.payload from events e`
+	issueEventBasisTail   = `) p) page where i.key = $1`
+	issueEventBasisNoPage = `select i.last_seq, i.created_at, ''::text, false from issues i where i.key = $1`
 )
 
 var childEventFeedDescription = " A child event (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +

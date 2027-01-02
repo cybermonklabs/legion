@@ -1,0 +1,402 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/listenerwire"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+)
+
+func TestAReviewByAnyIdentityReachesTheBranchsRoleHolder(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "ci-app[bot]", "CHANGES_REQUESTED", true, false, false)
+}
+
+func TestAReviewOfAStaleHeadIsFlaggedStale(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "ci-app[bot]", "CHANGES_REQUESTED", true, true, false)
+}
+
+func TestAReviewWithNoBranchHolderGoesToTheArchitect(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", false, false, false)
+}
+
+func TestAPersonsReviewOnATreesPullRequestIsPublishedToTheRole(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, true)
+}
+
+func TestAReviewWhoseBranchDisconnectsDuringSendReachesTheArchitect(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "refused")
+}
+
+func TestAReviewPinnedBeforeACrashUsesTheArchitectAfterHolderLoss(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "pinned")
+}
+
+func TestAReviewWithErasedDirectHistoryRemainsUnresolved(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "unknown-history")
+}
+
+func TestAReviewRereadsTheHeadAfterPinningBeforeItsFirstSend(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "head-moved-after-pin")
+}
+
+func TestAnAcceptedReviewWithALostAnswerDoesNotReachTheArchitect(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "lost-answer")
+}
+
+func TestAReviewKeepsItsOriginalKeyWhenTheListenerRollsBack(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "predecessor-listener")
+}
+
+func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, outside bool, schedules ...string) {
+	t.Helper()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	rig := newIssueRig(t)
+	rig.sup.store, rig.sup.deps.Store = st, st
+	const repo = "acme/widgets"
+	const text = "This operation can return an error.\nPlease cover that case."
+	const at = "2026-09-03T12:03:00Z"
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const moved = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	source, sourceProject := custodyTestIssue, "LEGION"
+	if outside {
+		source, sourceProject = "SOURCE-102", "SOURCE"
+	}
+	const branch = "review-fixture/producer-chosen-branch"
+	submitted, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact := wireevents.GitHubReviewSubmitted{Repo: repo, Number: 7, RepositoryID: 800, PullID: 900, Branch: branch, ReviewID: 701,
+		Author: author, State: state, Body: text, ReviewedCommit: head, WebhookHead: head, CurrentHead: head,
+		SubmittedAt: submitted, DeliveryID: "review-701"}
+	current := head
+	if stale {
+		current = moved
+	}
+	snapshot := dispatch.WorkflowSnapshot{Issue: source, Project: sourceProject, Revision: 1, Status: "in_progress", Open: true, Labeled: true,
+		Repository: new(repo), PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 7, RepositoryID: 800,
+			PullID: 900, Head: current, State: "open"}}}
+	if held && !outside {
+		snapshot.PullRequests = nil
+	}
+	var token claim.Token
+	var session string
+	var team dispatch.WorkflowSnapshot
+	if held {
+		life, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if outside {
+			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
+				t.Fatal(err)
+			}
+		}
+		worker, machine, _ := readyExecutionWorker(t, rig, life.Epoch, "review-branch-worker")
+		token, session = worker, machine.Claim().Session
+		take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 1)
+		if outside && err == nil {
+			take, err = st.ReserveOutsideTaskTake(ctx, custodyTestIssue, take.TeamRun, source, "build", 1,
+				`{"team_issue":"LEGION-209","capability":{"repository":"acme/widgets","role":"implementer"}}`)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+			t.Fatal(err)
+		}
+		key := claim.TaskLaunch{Issue: source, Task: "build", Attempt: custodyTestAttempt, Launch: 1}
+		launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RecordTaskLaunchBranch(ctx, launch, branch); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.BindTaskProcess(ctx, launch, machine.Claim().Generation); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RecordTaskSession(ctx, launch, session); err != nil {
+			t.Fatal(err)
+		}
+		definition := dispatch.WorkflowTask{ID: "build", Role: "implementer", Type: "implementation"}
+		snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: "build", Key: "build", Role: "implementer", TeamRun: take.TeamRun, Attempt: custodyTestAttempt}}
+		snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: "build", TaskKey: "build", Current: true,
+			TeamProject: "LEGION", TeamIssue: custodyTestIssue, TeamRun: take.TeamRun, Definition: definition,
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: session, BindingID: launch.BindingID,
+				Placement: &report.Placement{Workspace: "issue", PlaceKey: source, Repository: repo}}}}}
+		team = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+			PlanTask: &dispatch.WorkflowTaskSlot{Key: "@plan", Attempt: "team-plan", TeamRun: take.TeamRun},
+			Attempts: []dispatch.WorkflowAttempt{{ID: "team-plan", TaskKey: "@plan", TeamProject: "LEGION", TeamRun: take.TeamRun, Current: true}}}
+		if !outside {
+			snapshot.PlanTask = team.PlanTask
+			snapshot.Attempts = append(snapshot.Attempts, team.Attempts...)
+		}
+	} else {
+		token = mustClaimToken(t, custodyTestIssue, claim.RoleArchitect)
+	}
+	schedule := ""
+	if len(schedules) != 0 {
+		schedule = schedules[0]
+	}
+	headMovesAfterPin := schedule == "head-moved-after-pin"
+	predecessorListener := schedule == "predecessor-listener"
+	pinnedBeforeSend := schedule == "pinned" || schedule == "unknown-history" || headMovesAfterPin || predecessorListener
+	unknownHistory := schedule == "unknown-history"
+	wantFallback := schedule == "pinned" || schedule == "refused"
+	if headMovesAfterPin {
+		current = moved
+	}
+	architect := mustClaimToken(t, custodyTestIssue, claim.RoleArchitect)
+	var gone, cutBeforeSend atomic.Bool
+	var directAttempt, resolutionAttempt, fallbackAttempt atomic.Int32
+	var readbacks atomic.Int32
+	var directKey atomic.Value
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v2/issues/" + source + "/workflow":
+			_ = json.NewEncoder(w).Encode(snapshot)
+		case "/api/v2/issues/" + custodyTestIssue + "/workflow":
+			_ = json.NewEncoder(w).Encode(team)
+		case "/api/v1/issues/" + source + "/events":
+			if r.URL.Query().Get("ids") != "4321" {
+				_, _ = io.WriteString(w, `[]`)
+				return
+			}
+			readback := fact
+			readback.ScopedRead = true
+			if readbacks.Add(1) > 1 && (!headMovesAfterPin || cutBeforeSend.Load()) {
+				readback.CurrentHead = current
+			}
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{"id": 4321, "seq": 1, "issue_key": source, "type": wireevents.GitHubReviewSubmittedEvent,
+				"actor": map[string]string{"kind": "system", "id": "delivery-github-review"}, "payload": readback}})
+		case "/v1/roles/" + string(token):
+			if gone.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":"the role is unclaimed","reason":"unclaimed"}`)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"holder": session, "holder_state": "live"})
+		case "/v1/messages/send-review":
+			if predecessorListener {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":"not found"}`)
+				return
+			}
+			fallthrough
+		case "/v1/messages/send":
+			var got listenerwire.SendRequest
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got.TargetSession != session || session == "" ||
+				got.IdempotencyKey == "" || !got.ConnectedOnly || got.Handoff == nil || *got.Handoff {
+				t.Errorf("direct session delivery = %+v, %v, want %s with a retry key", got, err, session)
+			}
+			directAttempt.Add(1)
+			if old := directKey.Load(); old != nil && got.IdempotencyKey != old {
+				t.Errorf("review retried with key %q, want original key %q", got.IdempotencyKey, old)
+			}
+			directKey.Store(got.IdempotencyKey)
+			if schedule == "refused" {
+				gone.Store(true)
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `{"error":"the session is stopped"}`)
+				return
+			}
+			sent = append(sent, got.Message)
+			if schedule == "lost-answer" {
+				gone.Store(true)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"detail":"the publication answer was lost"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{}`)
+		case "/v1/messages/resolve-review-send":
+			resolutionAttempt.Add(1)
+			if predecessorListener {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":"not found"}`)
+				return
+			}
+			var got listenerwire.ResolveReviewSendRequest
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got.TargetSession != session ||
+				got.IdempotencyKey != directKey.Load() || schedule == "" {
+				t.Errorf("resolve direct delivery = %+v, %v, want %s under the original key", got, err, session)
+			}
+			if schedule == "unknown-history" {
+				_, _ = io.WriteString(w, `{"accepted":null,"uncertain":true}`)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(listenerwire.ResolveReviewSendResponse{Accepted: new(schedule == "lost-answer")})
+		case "/v1/messages/publish":
+			var got listenerwire.PublishRequest
+			fallbackAttempt.Add(1)
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil || held && schedule == "" ||
+				got.Topic != notify.RoleTopicPrefix+string(architect) || got.Payload == nil {
+				t.Errorf("fallback publication = %+v, %v, want architect %s", got, err, token)
+			}
+			if got.Payload != nil {
+				var notice record.Notice
+				if err := json.Unmarshal([]byte(*got.Payload), &notice); err != nil {
+					t.Error(err)
+				}
+				sent = append(sent, notice.Reason)
+			}
+			_, _ = io.WriteString(w, `{"holder":"ses-architect"}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+	publisher := notify.New(server.URL, "")
+	runtime := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
+		projectID: rig.project, dispatchProject: "LEGION", log: quietLogger()}
+	send := publisher.SendReview
+	if pinnedBeforeSend {
+		send = func(ctx context.Context, message notify.Message) error {
+			if cutBeforeSend.CompareAndSwap(false, true) {
+				directKey.Store(message.IdempotencyKey)
+				gone.Store(!headMovesAfterPin && !predecessorListener)
+				return io.ErrUnexpectedEOF
+			}
+			return publisher.SendReview(ctx, message)
+		}
+	}
+	runtime.outbox = &outbox{pool: st.Pool(), records: runtime.records, dispatch: client, notices: publisher, reviewSender: send,
+		resolveReviewSend: publisher.ResolveReviewSend, supervisor: rig.sup, project: rig.project,
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+	q, err := newTaskIssueQueue(runtime, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	hint := intake.IssueHint{Issue: source, Revision: 1, Event: 4321, Kind: wireevents.GitHubReviewSubmittedEvent}
+	for pass := range 2 {
+		if err := q.reconcile(ctx, hint); err != nil {
+			t.Fatal(err)
+		}
+		drained, _ := runtime.outbox.drain(ctx, custodyTestIssue, []record.OutboxKind{record.OutboxKindGitHubReviewNotice})
+		if pass == 0 && (pinnedBeforeSend || schedule == "lost-answer" || schedule == "refused" && !drained) {
+			var pending, pinned int
+			if err := st.Pool().QueryRow(ctx, `select count(*), count(first_publish) from outbox where issue=$1 and kind=$2`,
+				custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &pinned); err != nil || pending != 1 || pinned != 1 {
+				t.Fatalf("the first run retained %d pending rows and %d first publications: %v", pending, pinned, err)
+			}
+			if _, err := st.Pool().Exec(ctx, `update outbox set next_at = now() where issue=$1 and kind=$2`, custodyTestIssue, record.OutboxKindGitHubReviewNotice); err != nil {
+				t.Fatal(err)
+			}
+		} else if !drained && !unknownHistory && !predecessorListener {
+			t.Error("the review notice lane did not drain")
+		}
+	}
+	var pending int
+	var lastError string
+	if err := st.Pool().QueryRow(ctx, `select count(*), coalesce(max(last_error), '') from outbox where issue=$1 and kind=$2`,
+		custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	if predecessorListener {
+		var kept string
+		err := st.Pool().QueryRow(ctx, `select first_publish->>'dedupe_key' from outbox where issue=$1 and kind=$2`,
+			custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&kept)
+		if err != nil || pending != 1 || kept != directKey.Load() || directAttempt.Load() != 0 ||
+			fallbackAttempt.Load() != 0 || len(sent) != 0 {
+			t.Fatalf("old listener must leave the original review pending: row key %q (%v), want %q; %d pending, %d generic sends, %d architect sends, recipients %v",
+				kept, err, directKey.Load(), pending, directAttempt.Load(), fallbackAttempt.Load(), sent)
+		}
+		return
+	}
+	if unknownHistory {
+		if pending != 1 || lastError != notify.ErrReviewSendUncertain.Error() || directAttempt.Load() != 0 ||
+			resolutionAttempt.Load() != 1 || fallbackAttempt.Load() != 0 || len(sent) != 0 {
+			t.Fatalf("erased history left %d pending rows (%s), %d direct attempts, %d resolutions and %d architect publications, recipients %v",
+				pending, lastError, directAttempt.Load(), resolutionAttempt.Load(), fallbackAttempt.Load(), sent)
+		}
+		const ordinary = "An ordinary notice queued after the unsettled review."
+		enqueueOutbox(t, st.Pool(), runtime.records, mustOutboxRow(t, custodyTestIssue, record.Notice{
+			Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: ordinary,
+		}, time.Now()))
+		_, _ = runtime.outbox.drain(ctx, custodyTestIssue, []record.OutboxKind{record.OutboxKindNotice})
+		if len(sent) != 1 || sent[0] != ordinary || directAttempt.Load() != 0 || resolutionAttempt.Load() != 1 {
+			t.Fatalf("the later architect notice must publish once while the original direct attempt remains unresolved: sent %v, direct %d, resolved %d",
+				sent, directAttempt.Load(), resolutionAttempt.Load())
+		}
+		if err := st.Pool().QueryRow(ctx, `select count(*), coalesce(max(last_error), '') from outbox where issue=$1 and kind=$2`,
+			custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &lastError); err != nil || pending != 1 || lastError != notify.ErrReviewSendUncertain.Error() {
+			t.Fatalf("the original unresolved review must remain pending after the ordinary notice: %d rows, %q, %v", pending, lastError, err)
+		}
+		return
+	}
+	if pending != 0 {
+		t.Errorf("the reviewed issue retains %d review notices after replay: %q", pending, lastError)
+	}
+	wantResolutions := int32(1)
+	if schedule == "" || headMovesAfterPin {
+		wantResolutions = 0
+	}
+	if resolutionAttempt.Load() != wantResolutions {
+		t.Errorf("%s resolved the original direct key %d times, want %d", schedule, resolutionAttempt.Load(), wantResolutions)
+	}
+	if wantFallback {
+		wantDirect := int32(1)
+		if pinnedBeforeSend {
+			wantDirect = 0
+		}
+		if directAttempt.Load() != wantDirect || fallbackAttempt.Load() != 1 {
+			t.Errorf("%s left %d direct HTTP attempts and %d architect publications, want %d and 1",
+				schedule, directAttempt.Load(), fallbackAttempt.Load(), wantDirect)
+		}
+	}
+	if schedule == "lost-answer" && (directAttempt.Load() != 1 || fallbackAttempt.Load() != 0) {
+		t.Errorf("lost direct answer left %d direct attempts and %d architect publications, want 1 and 0", directAttempt.Load(), fallbackAttempt.Load())
+	}
+	if headMovesAfterPin && (directAttempt.Load() != 1 || fallbackAttempt.Load() != 0) {
+		t.Errorf("the first send after a new head made %d direct attempts and %d architect publications, want 1 and 0", directAttempt.Load(), fallbackAttempt.Load())
+	}
+	if len(sent) != 1 {
+		t.Fatalf("review %s reached %d recipients after two deliveries, want one (%v)", state, len(sent), sent)
+	}
+	for _, part := range []string{author, state, head, current, at, text, "acme/widgets#7"} {
+		if !strings.Contains(sent[0], part) {
+			t.Errorf("the notice lacks %q: %s", part, sent[0])
+		}
+	}
+	if wantStale := stale || headMovesAfterPin; strings.Contains(sent[0], "superseded") != wantStale {
+		t.Errorf("notice about superseded head = %t, want %t: %s", strings.Contains(sent[0], "superseded"), wantStale, sent[0])
+	}
+	recipient := "session." + session
+	if fallbackAttempt.Load() != 0 {
+		recipient = notify.RoleTopicPrefix + string(architect)
+	}
+	t.Logf("source %s, recipient %s, direct HTTP attempts %d, direct resolutions %d, architect publications %d\n%s",
+		source, recipient, directAttempt.Load(), resolutionAttempt.Load(), fallbackAttempt.Load(), sent[0])
+}
