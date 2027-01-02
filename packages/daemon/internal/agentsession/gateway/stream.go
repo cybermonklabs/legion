@@ -72,6 +72,8 @@ type stream struct {
 	liveBytes    int
 	drafts       int
 	draftBytes   int
+	draftCharge  int64
+	announced    map[string]step
 	liveCharge   int64
 	liveBoundary bool
 	next         int64
@@ -96,6 +98,7 @@ func newStream(c *conn, sid uuid.UUID, next int64) *stream {
 		waiters:      map[int64][]*waiter{},
 		streamed:     map[step]bool{},
 		dropped:      map[step]bool{},
+		announced:    map[string]step{},
 	}
 	s.kickNow()
 	s.kickState()
@@ -179,21 +182,21 @@ func (s *stream) offerToolInput(l live) {
 	if !s.liveBoundary && n != 0 && s.queued[n-1].sameCall(l) {
 		last := &s.queued[n-1]
 		grown := l.charge - last.charge
-		if s.draftBytes-last.size()+size > liveBufferBytes || grown > 0 && !s.c.reserveLive(grown) {
+		if s.draftBytes-last.size()+size > liveBufferBytes || grown > 0 && !s.c.reserveDraft(grown) {
 			return
 		}
 		if grown < 0 {
-			s.c.releaseLive(-grown)
+			s.c.releaseDraft(-grown)
 		}
-		s.liveCharge += grown
+		s.draftCharge += grown
 		s.draftBytes += size - last.size()
 		*last = l
 		return
 	}
-	if s.drafts != 0 && s.draftBytes+size > liveBufferBytes || s.drafts == liveBuffer || !s.c.reserveLive(l.charge) {
+	if s.draftBytes+size > liveBufferBytes || s.drafts == liveBuffer || !s.c.reserveDraft(l.charge) {
 		return
 	}
-	s.liveCharge += l.charge
+	s.draftCharge += l.charge
 	s.queued = append(s.queued, l)
 	s.drafts++
 	s.draftBytes += size
@@ -364,8 +367,10 @@ func (s *stream) retire() {
 	s.mu.Lock()
 	s.queued, s.held = nil, nil
 	s.c.releaseLive(s.liveCharge)
+	s.c.releaseDraft(s.draftCharge)
 	s.livePackets, s.liveBytes, s.liveCharge = 0, 0, 0
-	s.drafts, s.draftBytes = 0, 0
+	s.drafts, s.draftBytes, s.draftCharge = 0, 0, 0
+	clear(s.announced)
 	s.mu.Unlock()
 	s.detach(true)
 }
@@ -454,13 +459,20 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	case l.waitUntil == nil && l.call == nil:
 		s.streamed[key] = true
 	}
+	announce, show := false, true
+	if l.call != nil {
+		_, known := s.announced[l.call.id]
+		announce, show = !known, known || len(s.announced) < liveBuffer
+		if announce && show {
+			s.announced[l.call.id] = key
+		}
+	}
 	meta := updateMeta{delta: &legionacp.Delta{After: s.next - 1, Turn: l.turn, Step: l.step, Failed: l.failed, WaitUntil: l.waitUntil}}
 	s.mu.Unlock()
 	update := acp.UpdateAgentMessageText(l.text)
 	switch {
 	case l.call != nil:
-		update = acp.UpdateToolCall(acp.ToolCallId(l.call.id), acp.WithUpdateName(l.call.name), acp.WithUpdateTitle(l.call.name),
-			acp.WithUpdateKind(toolKind(l.call.name)), acp.WithUpdateRawInput(l.call.rawInput))
+		update = draftUpdate(l.call, announce)
 	case l.failed:
 		update = acp.UpdateAgentMessageText(attemptFailedText(l.text))
 	case l.waitUntil != nil:
@@ -468,17 +480,21 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	case l.thought:
 		update = acp.UpdateAgentThoughtText(l.text)
 	}
-	s.notify(ctx, update, meta)
+	if show {
+		s.notify(ctx, update, meta)
+	}
 	s.mu.Lock()
 	if l.call != nil {
 		s.drafts--
 		s.draftBytes -= l.size()
+		s.draftCharge -= l.charge
+		s.c.releaseDraft(l.charge)
 	} else {
 		s.livePackets--
 		s.liveBytes -= l.size()
+		s.liveCharge -= l.charge
+		s.c.releaseLive(l.charge)
 	}
-	s.liveCharge -= l.charge
-	s.c.releaseLive(l.charge)
 	s.mu.Unlock()
 }
 
@@ -523,6 +539,9 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 			if u, ok := historyFailureUpdate(reply); ok {
 				s.notify(ctx, u, meta)
 			}
+			if reply.Fault == nil {
+				s.endDrafts(ctx, ev.Seq, reply.Items, func(at step) bool { return at == key })
+			}
 		}
 	case event.KindCheckpoint:
 		type recovery struct {
@@ -545,6 +564,15 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 		return
 	default:
 		if u, ok := callUpdate(ev); ok {
+			if call := u.ToolCall; call != nil {
+				s.mu.Lock()
+				_, drafted := s.announced[string(call.ToolCallId)]
+				delete(s.announced, string(call.ToolCallId))
+				s.mu.Unlock()
+				if drafted {
+					u = committedUpdate(call)
+				}
+			}
 			s.notify(ctx, u, updateMeta{seq: ev.Seq})
 		}
 	}
@@ -554,6 +582,7 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 }
 
 func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
+	s.endDrafts(ctx, seq-1, nil, func(at step) bool { return at.turn <= end.Turn })
 	if s.c.optedIn() {
 		if err := s.c.client().NotifyExtension(ctx, legionacp.MethodTurnEnded, turnEndedNote(s.sid, seq, end)); err != nil && ctx.Err() == nil {
 			s.c.g.opts.Logger.Warn("gateway: notify a turn's end", "session", s.sid, "error", err)
@@ -579,6 +608,36 @@ func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
 	s.mu.Unlock()
 	for _, w := range done {
 		w.resolve(turnEnd{seq: seq, body: end})
+	}
+}
+
+func (s *stream) endDrafts(ctx context.Context, after int64, reply []event.Item, ends func(step) bool) {
+	planned := map[string]bool{}
+	answers := map[string]event.Parts{}
+	for _, item := range reply {
+		switch item.Type {
+		case event.ItemFunctionCall:
+			planned[item.CallID] = true
+		case event.ItemFunctionCallOutput:
+			answers[item.CallID] = item.Output
+		}
+	}
+	type draft struct {
+		id string
+		at step
+	}
+	var ended []draft
+	s.mu.Lock()
+	for id, at := range s.announced {
+		if _, answered := answers[id]; ends(at) && (answered || !planned[id]) {
+			ended = append(ended, draft{id, at})
+			delete(s.announced, id)
+		}
+	}
+	s.mu.Unlock()
+	slices.SortFunc(ended, func(a, b draft) int { return strings.Compare(a.id, b.id) })
+	for _, d := range ended {
+		s.notify(ctx, endedDraft(d.id, answers[d.id]), updateMeta{delta: &legionacp.Delta{After: after, Turn: d.at.turn, Step: d.at.step}})
 	}
 }
 

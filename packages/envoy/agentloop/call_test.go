@@ -247,20 +247,25 @@ func TestCallOnToolInput(t *testing.T) {
 }
 
 // A call's last draft is, byte for byte, the arguments the Step holds: also for a call whose
-// arguments came whole in its start or with no start at all, and for one whose streamed text
-// differs from them. A call whose provider id repeats an earlier call's gets no draft, as does a
-// call the provider ran, and arguments nested deeper than draftMaxDepth are read only once they
-// close. Control: a caller that ends a call's drafts with its last read of the streamed text, or
-// that drafts every call, or that reads at any depth, fails a row.
+// arguments came whole in its start or with no start at all, for one whose streamed text differs
+// from them, and for each call whose provider id an earlier call has, whose arguments the Step
+// takes from the last such call. The streamed text of a repeated id is not drafted, since it
+// cannot be told apart from the earlier call's, and a call the provider ran gets no draft. Deep
+// arguments are drafted as they open. OnToolInput owns each draft it is given: changing one
+// leaves the Step's arguments as they were. Controls: a caller that ends a call's drafts with its
+// last read of the streamed text, that drafts the text of a repeated id or of a call the provider
+// ran, or that hands OnToolInput the Step's own bytes, fails a row.
 func TestToolInputDrafts(t *testing.T) {
 	t.Parallel()
 	type draft struct{ id, name, snapshot string }
 	read := aisdk.StreamToolInputStart{ID: "a", ToolName: "read"}
+	write := aisdk.StreamToolInputStart{ID: "a", ToolName: "write"}
 	readCall := func(input string) aisdk.StreamToolCall {
 		return aisdk.StreamToolCall{ToolCallID: "a", ToolName: "read", Input: json.RawMessage(input)}
 	}
-	deep := strings.Repeat("[", draftMaxDepth+1)
-	nested := deep + "1" + strings.Repeat("]", draftMaxDepth+1)
+	writeCall := aisdk.StreamToolCall{ToolCallID: "a", ToolName: "write", Input: json.RawMessage(`{"path":"b.txt"}`)}
+	deep := strings.Repeat("[", 100)
+	nested := deep + "1" + strings.Repeat("]", 100)
 	rows := []struct {
 		name string
 		feed func(c *caller)
@@ -277,25 +282,33 @@ func TestToolInputDrafts(t *testing.T) {
 			c.addToolInput("a", `"a.txt"}`)
 			c.endToolInput(readCall(`{"path":"a.txt"}`))
 		}, []draft{{"a", "read", `{}`}, {"a", "read", `{"path": "a.txt"}`}, {"a", "read", `{"path":"a.txt"}`}}},
-		{"a repeated provider id", func(c *caller) {
+		{"a provider id repeated after its call", func(c *caller) {
 			c.startToolInput(read)
 			c.addToolInput("a", `{"path":"a.txt"}`)
 			c.endToolInput(readCall(`{"path":"a.txt"}`))
-			c.startToolInput(aisdk.StreamToolInputStart{ID: "a", ToolName: "write"})
+			c.startToolInput(write)
+			c.addToolInput("a", `{"path":"c.txt"}`)
+			c.endToolInput(writeCall)
+		}, []draft{{"a", "read", `{"path":"a.txt"}`}, {"a", "write", `{"path":"b.txt"}`}}},
+		{"a provider id repeated while its call streams", func(c *caller) {
+			c.startToolInput(read)
+			c.startToolInput(write)
+			c.addToolInput("a", `{"path":"a.txt"}`)
 			c.addToolInput("a", `{"path":"b.txt"}`)
-			c.endToolInput(aisdk.StreamToolCall{ToolCallID: "a", ToolName: "write", Input: json.RawMessage(`{"path":"b.txt"}`)})
-		}, []draft{{"a", "read", `{"path":"a.txt"}`}}},
+			c.endToolInput(readCall(`{"path":"a.txt"}`))
+			c.endToolInput(writeCall)
+		}, []draft{{"a", "read", `{"path":"a.txt"}`}, {"a", "write", `{"path":"b.txt"}`}}},
 		{"a call the provider ran", func(c *caller) {
 			c.startToolInput(aisdk.StreamToolInputStart{ID: "s", ToolName: "web_search", ProviderExecuted: true})
 			c.addToolInput("s", `{"query":"x"}`)
 			c.endToolInput(aisdk.StreamToolCall{ToolCallID: "s", ToolName: "web_search", Input: json.RawMessage(`{"query":"x"}`), ProviderExecuted: true})
 		}, nil},
-		{"arguments nested too deep to read", func(c *caller) {
+		{"deeply nested arguments", func(c *caller) {
 			c.startToolInput(read)
 			c.addToolInput("a", deep)
 			c.addToolInput("a", strings.TrimPrefix(nested, deep))
 			c.endToolInput(readCall(nested))
-		}, []draft{{"a", "read", nested}}},
+		}, []draft{{"a", "read", deep + strings.Repeat("]", 100)}, {"a", "read", nested}}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -310,6 +323,66 @@ func TestToolInputDrafts(t *testing.T) {
 				t.Errorf("OnToolInput was given %q, want %q", got, row.want)
 			}
 		})
+	}
+	t.Run("a draft changed by OnToolInput", func(t *testing.T) {
+		t.Parallel()
+		c := &caller{onToolInput: func(_, _ string, snapshot json.RawMessage) error {
+			for i := range snapshot {
+				snapshot[i] = ' '
+			}
+			return nil
+		}}
+		call := readCall(`{"path":"a.txt"}`)
+		c.endToolInput(call)
+		if string(call.Input) != `{"path":"a.txt"}` {
+			t.Errorf("OnToolInput changed the Step's arguments to %q", call.Input)
+		}
+	})
+}
+
+// A draft of arguments that are still streaming is their text cut back to its last whole value,
+// or to the string value it is in, and closed. So each draft is JSON and holds no number, literal,
+// key or escape the model has not finished writing, however the text is split into deltas, and
+// deep nesting costs one closer per level. Text that is not JSON gets no draft. Control: a scanner
+// that takes a number as whole before a delimiter ends it drafts {"x":1e+2 as {"x":1e+2}, the
+// start of a different number.
+func TestToolInputDraftsHoldOnlyWholeValues(t *testing.T) {
+	t.Parallel()
+	rows := []struct{ text, want string }{
+		{`  `, ``},
+		{`{`, `{}`},
+		{`{"path":"a.t`, `{"path":"a.t"}`},
+		{`{"x":1e+2`, `{}`},
+		{`{"x":1e+2,`, `{"x":1e+2}`},
+		{`{"x":1e+2}`, `{"x":1e+2}`},
+		{`{"a":1,"b`, `{"a":1}`},
+		{`{"a":1,"b":`, `{"a":1}`},
+		{`{"a":1,"b":[`, `{"a":1,"b":[]}`},
+		{`[1, 2 `, `[1, 2]`},
+		{`{"a":tru`, `{}`},
+		{`{"a":true}`, `{"a":true}`},
+		{`{"a":"x\`, `{"a":"x"}`},
+		{`{"a":"x\u00`, `{"a":"x"}`},
+		{`{"a":"x\n`, `{"a":"x\n"}`},
+		{`{"a":"x\"[`, `{"a":"x\"["}`},
+		{`{"k\":[[[`, `{}`},
+		{`{"a":{"b":[1,{"c":"d`, `{"a":{"b":[1,{"c":"d"}]}}`},
+		{`{"a":]`, ``},
+		{`{"a":1}}`, ``},
+		{`{"a":1,}`, ``},
+		{strings.Repeat(`[`, 5000), strings.Repeat(`[`, 5000) + strings.Repeat(`]`, 5000)},
+	}
+	for _, row := range rows {
+		whole, split := &argumentDraft{}, &argumentDraft{}
+		whole.write(row.text)
+		for i := range len(row.text) {
+			split.write(row.text[i : i+1])
+		}
+		for how, d := range map[string]*argumentDraft{"whole": whole, "byte by byte": split} {
+			if got := string(d.snapshot()); got != row.want {
+				t.Errorf("the draft of %.40q written %s is %.60q, want %.60q", row.text, how, got, row.want)
+			}
+		}
 	}
 }
 

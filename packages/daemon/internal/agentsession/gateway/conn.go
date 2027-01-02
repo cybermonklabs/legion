@@ -22,14 +22,15 @@ import (
 )
 
 type conn struct {
-	g         *Gateway
-	id        uuid.UUID
-	callers   []tokenCaller
-	side      *acp.AgentSideConnection
-	ready     chan struct{}
-	ctx       context.Context
-	cancel    context.CancelCauseFunc
-	liveBytes atomic.Int64
+	g          *Gateway
+	id         uuid.UUID
+	callers    []tokenCaller
+	side       *acp.AgentSideConnection
+	ready      chan struct{}
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
+	liveBytes  atomic.Int64
+	draftBytes atomic.Int64
 
 	mu          sync.Mutex
 	streams     map[uuid.UUID]*stream
@@ -223,7 +224,10 @@ func (c *conn) close() {
 	clear(c.ended)
 }
 
-const liveConnectionBytes = 16 << 20
+const (
+	liveConnectionBytes  = 16 << 20
+	draftConnectionBytes = liveConnectionBytes / 4
+)
 
 func (c *conn) reserveLive(bytes int64) bool {
 	for c.ctx.Err() == nil {
@@ -240,6 +244,21 @@ func (c *conn) reserveLive(bytes int64) bool {
 }
 
 func (c *conn) releaseLive(bytes int64) { c.liveBytes.Add(-bytes) }
+
+func (c *conn) reserveDraft(bytes int64) bool {
+	for c.ctx.Err() == nil {
+		used := c.draftBytes.Load()
+		if bytes > draftConnectionBytes-used {
+			return false
+		}
+		if c.draftBytes.CompareAndSwap(used, used+bytes) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *conn) releaseDraft(bytes int64) { c.draftBytes.Add(-bytes) }
 
 func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 	c.mu.Lock()

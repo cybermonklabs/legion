@@ -134,14 +134,14 @@ func (s *session) callModel(e core.CallModel) error {
 		var written []int64
 		var pending event.Event
 		out, err := client.Call(ctx, routes, size, request, func(a modelcall.Attempt) error {
-			drafted := drafts.take()
+			drafted, issued := drafts.take()
 			if ctx.Err() != nil {
 				if !run.cancelled.Load() || a.Result.AttemptUsage() == (agentloop.Usage{}) {
 					return nil
 				}
 				a.Err, a.Code = ctx.Err(), event.CodeCancelled
 			}
-			a.Result.Step.Blocks = sessionCallIDs(a.Result.Step.Blocks, e.Turn, e.Step, drafted)
+			a.Result.Step.Blocks = sessionCallIDs(a.Result.Step.Blocks, e.Turn, e.Step, drafted, issued)
 			ev, err := modelcall.ReplyEvent(turn, step, requestSeq, a)
 			if err != nil {
 				return err

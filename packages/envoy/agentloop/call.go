@@ -46,12 +46,13 @@ type ToolChoice struct {
 // CallRequest is one model call: what to call, what to send it, the tools it is offered and the
 // limits of the call. OnText takes the reply's text as it streams. OnToolInput takes each tool
 // call's arguments as they stream: the provider's id for the call, the tool's name, and the
-// arguments so far as JSON, the partial text closed where it stops. Each snapshot is the whole of
-// the arguments to that point, a call's snapshots come in order and none repeats the one before,
-// and a call's last snapshot is, byte for byte, the arguments the Step holds for it. A call the
-// provider ran gets none, nor does a call whose provider id an earlier call of the reply has, and
-// arguments nested too deep are read only once they close. A snapshot is only a draft: the call
-// the model made is the one in the Step.
+// arguments so far as JSON, cut back to their last whole value or to the string value they are in,
+// and closed. Each snapshot is the whole of the arguments to that point, a call's snapshots come
+// in order and none repeats the one before, and a call's last snapshot is, byte for byte, the
+// arguments the Step holds for it. A call the provider ran gets none. The streamed text of a call
+// whose provider id an earlier call of the reply has is not drafted, but its last snapshot still
+// comes. OnToolInput owns each snapshot it is given. A snapshot is only a draft: the call the
+// model made is the one in the Step.
 type CallRequest struct {
 	Model        Model
 	System       string

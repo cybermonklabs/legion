@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -218,7 +219,7 @@ var callIDChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
 const maxWireCallID = 64
 
-func sessionCallIDs(blocks []agentloop.Block, turn, step int64, drafted map[string]string) []agentloop.Block {
+func sessionCallIDs(blocks []agentloop.Block, turn, step int64, drafted map[string]string, issued map[string]bool) []agentloop.Block {
 	first := 0
 	for first < len(blocks) && blocks[first].Kind != agentloop.ToolCallBlock && blocks[first].Kind != agentloop.ToolResultBlock {
 		first++
@@ -236,7 +237,10 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64, drafted map[stri
 	seen := map[callKey]bool{}
 	firstID := map[string]string{}
 	named := map[namedID]string{}
-	used := map[string]bool{}
+	used := maps.Clone(issued)
+	if used == nil {
+		used = map[string]bool{}
+	}
 	for _, id := range drafted {
 		used[id] = true
 	}
@@ -300,7 +304,7 @@ type liveCallIDs struct {
 	mu         sync.Mutex
 	turn, step int64
 	ids        map[string]string
-	used       map[string]bool
+	issued     map[string]bool
 }
 
 func (l *liveCallIDs) id(own string) string {
@@ -310,19 +314,22 @@ func (l *liveCallIDs) id(own string) string {
 		return id
 	}
 	if l.ids == nil {
-		l.ids, l.used = map[string]string{}, map[string]bool{}
+		l.ids = map[string]string{}
 	}
-	id := nextSessionCallID(l.turn, l.step, own, l.used)
-	l.ids[own], l.used[id] = id, true
+	if l.issued == nil {
+		l.issued = map[string]bool{}
+	}
+	id := nextSessionCallID(l.turn, l.step, own, l.issued)
+	l.ids[own], l.issued[id] = id, true
 	return id
 }
 
-func (l *liveCallIDs) take() map[string]string {
+func (l *liveCallIDs) take() (map[string]string, map[string]bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	ids := l.ids
-	l.ids, l.used = nil, nil
-	return ids
+	l.ids = nil
+	return ids, maps.Clone(l.issued)
 }
 
 func corePlacement(p event.Placement) core.Placement {

@@ -166,13 +166,18 @@ func (g *Gateway) Delta(session uuid.UUID, turn, step int, thought bool, text st
 }
 
 // ToolInput hands every connection streaming session a snapshot of the arguments of the tool call
-// callID while the model at turn and step writes them, as a tool_call_update with rawInput. It is
-// live only: the log never holds it, so session/load replays none, and the call's committed
-// tool_call carries its final arguments. For a slow client, a newer snapshot replaces the call's
-// snapshot when that is the last one queued, and a snapshot past the buffer is dropped. Snapshots
-// have a buffer of their own, so they never crowd out the reply's text.
+// callID while the model at turn and step writes them. It is live only: the log never holds it, so
+// session/load replays none. On each connection the call's first snapshot is a pending tool_call
+// and each later one a tool_call_update with rawInput; the call's committed form is then a
+// tool_call_update with all its fields, while a connection that saw no snapshot gets the usual
+// tool_call. A snapshot of a call that never commits is closed with status failed once the reply
+// commits without it, or at the turn's end. The rawInput of a snapshot is what the committed call's
+// projection gives its arguments. For a slow client, a newer snapshot replaces the call's snapshot
+// when that is the last one queued, and a snapshot past its own buffer or the connection's share
+// for snapshots is dropped, so snapshots never crowd out the reply's text or close a connection.
+// ToolInput keeps a copy of snapshot.
 func (g *Gateway) ToolInput(session uuid.UUID, turn, step int, callID, name string, snapshot json.RawMessage) {
-	g.offer(session, live{turn: turn, step: step, call: &liveCall{id: callID, name: name, rawInput: snapshot}})
+	g.offer(session, live{turn: turn, step: step, call: &liveCall{id: callID, name: name, rawInput: bytes.Clone(snapshot)}})
 }
 
 // AttemptFailed says the model's attempt at turn and step stopped part way and the next listed

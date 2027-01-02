@@ -1966,14 +1966,17 @@ func TestAnEventWhoseReadBackFailedStillReachesTheLiveSink(t *testing.T) {
 
 // A model call's tool arguments reach the live sink while they stream, under the id the session
 // gives the call: every snapshot comes before the reply commits, the last is the arguments the
-// tool_planned records, and the log holds none of the partial ones. Control: a driver that hands
-// the sink no snapshot leaves it none.
+// tool_planned records, and the log holds none of the partial ones. No draft starts a command: the
+// executor is asked for nothing while the arguments stream, and once the reply commits it runs the
+// one planned call once. Controls: a driver that hands the sink no snapshot leaves it none; one
+// that starts a command from a draft is seen by the executor before the reply commits.
 func TestToolInputReachesTheLiveSinkUnderTheSessionCallID(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
 	r.agent("coder", "You code.")
-	snapshots := []string{`{}`, `{"text":"kee"}`, `{"text":"keep this"}`}
+	snapshots := []string{`{}`, `{"command":"echo kee"}`, `{"command":"echo keep this"}`}
 	final := snapshots[len(snapshots)-1]
+	ex := &auditReplyExecutor{Commander: r.exec, log: r.log}
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if len(req.results()) > 0 {
 			return say("noted"), nil
@@ -1982,20 +1985,28 @@ func TestToolInputReachesTheLiveSinkUnderTheSessionCallID(t *testing.T) {
 			if req.onToolInput == nil {
 				break
 			}
-			if err := req.onToolInput("toolu.01", "notes", json.RawMessage(snapshot)); err != nil {
+			if err := req.onToolInput("toolu.01", "bash", json.RawMessage(snapshot)); err != nil {
 				return agentloop.CallResult{}, err
 			}
+			if runs := ex.runs.Load(); runs != 0 {
+				t.Errorf("the executor was asked for %d commands while the call's arguments were a draft", runs)
+			}
 		}
-		return calls(toolCall{"toolu.01", "notes", final}), nil
+		return calls(toolCall{"toolu.01", "bash", final}), nil
 	}
 	live := &liveRecord{}
-	_, stop := r.start("driver", nil, WithLiveSink(live))
-	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
-	r.send(sid, "d1", "take a note")
+	_, stop := r.start("driver", func(c *Config) {
+		c.Executor = func(context.Context, string) (executor.Commander, error) { return ex, nil }
+	}, WithLiveSink(live))
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "echo a note")
 	if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeDone {
 		t.Fatalf("turn 1 ended %+v, want done", b)
 	}
 	stop()
+	if runs := ex.runs.Load(); runs != 1 || ex.early.Load() {
+		t.Errorf("the executor ran %d commands, one before its reply committed: %v; want the planned call once, after", runs, ex.early.Load())
+	}
 	var planned []event.ToolPlanned
 	for _, ev := range r.events(sid) {
 		if bytes.Contains(ev.Body, []byte(`kee"`)) || bytes.Contains(ev.Body, []byte(`kee\"`)) {
@@ -2020,7 +2031,7 @@ func TestToolInputReachesTheLiveSinkUnderTheSessionCallID(t *testing.T) {
 		t.Fatalf("the live sink was handed %d snapshots %+v, want the model's %d", len(got), got, len(snapshots))
 	}
 	for i, in := range got {
-		want := liveToolInput{session: sid, turn: 1, step: 1, callID: planned[0].CallID, name: "notes", snapshot: snapshots[i]}
+		want := liveToolInput{session: sid, turn: 1, step: 1, callID: planned[0].CallID, name: "bash", snapshot: snapshots[i]}
 		if in != want {
 			t.Errorf("snapshot %d reached the live sink as %+v, want %+v, before the reply committed", i+1, in, want)
 		}

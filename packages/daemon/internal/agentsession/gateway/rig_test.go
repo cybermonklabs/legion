@@ -338,16 +338,31 @@ type client struct {
 	conn  *acp.ClientSideConnection
 	token string
 
-	mu      sync.Mutex
-	updates []acp.SessionNotification
-	ends    []legionacp.TurnEnded
-	changed chan struct{}
+	mu        sync.Mutex
+	updates   []acp.SessionNotification
+	ends      []legionacp.TurnEnded
+	changed   chan struct{}
+	strict    bool
+	announced map[string]bool
+	rejected  []string
 }
 
 func newClient(t *testing.T, ctx context.Context, nc net.Conn) *client {
 	c := &client{t: t, ctx: ctx, changed: make(chan struct{}, 1)}
 	c.conn = acp.NewClientSideConnection(c, nc, nc)
 	return c
+}
+
+func (c *client) beStrict() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.strict, c.announced = true, map[string]bool{}
+}
+
+func (c *client) rejections() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.rejected)
 }
 
 func (c *client) initialize() acp.InitializeResponse {
@@ -499,11 +514,21 @@ func (c *client) signal() {
 }
 
 func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
+	var refused error
 	c.mu.Lock()
 	c.updates = append(c.updates, n)
+	if c.strict {
+		switch u := n.Update; {
+		case u.ToolCall != nil:
+			c.announced[string(n.SessionId)+" "+string(u.ToolCall.ToolCallId)] = true
+		case u.ToolCallUpdate != nil && !c.announced[string(n.SessionId)+" "+string(u.ToolCallUpdate.ToolCallId)]:
+			c.rejected = append(c.rejected, string(u.ToolCallUpdate.ToolCallId))
+			refused = errors.New("tool_call_update for " + string(u.ToolCallUpdate.ToolCallId) + ", which this connection never announced with a tool_call")
+		}
+	}
 	c.mu.Unlock()
 	c.signal()
-	return nil
+	return refused
 }
 
 func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {

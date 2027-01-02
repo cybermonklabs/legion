@@ -147,11 +147,7 @@ func callUpdate(ev event.Event) (acp.SessionUpdate, bool) {
 		if err != nil {
 			return acp.SessionUpdate{}, false
 		}
-		opts := []acp.ToolCallStartOpt{acp.WithStartName(p.Name), acp.WithStartKind(toolKind(p.Name)), acp.WithStartStatus(acp.ToolCallStatusPending)}
-		if json.Valid(p.Args) {
-			opts = append(opts, acp.WithStartRawInput(p.Args))
-		}
-		return acp.StartToolCall(acp.ToolCallId(p.CallID), p.Name, opts...), true
+		return plannedCall(p.CallID, p.Name, p.Args), true
 	case event.KindToolStarted:
 		st, err := event.Decode[event.ToolStarted](ev.Body)
 		if err != nil {
@@ -180,6 +176,43 @@ func callUpdate(ev event.Event) (acp.SessionUpdate, bool) {
 		return acp.UpdateToolCall(acp.ToolCallId(r.CallID), acp.WithUpdateStatus(status), acp.WithUpdateContent(content), acp.WithUpdateRawOutput(raw)), true
 	}
 	return acp.SessionUpdate{}, false
+}
+
+func plannedCall(id, name string, args json.RawMessage) acp.SessionUpdate {
+	opts := []acp.ToolCallStartOpt{acp.WithStartName(name), acp.WithStartKind(toolKind(name)), acp.WithStartStatus(acp.ToolCallStatusPending)}
+	if json.Valid(args) {
+		opts = append(opts, acp.WithStartRawInput(args))
+	}
+	return acp.StartToolCall(acp.ToolCallId(id), name, opts...)
+}
+
+func draftUpdate(call *liveCall, announce bool) acp.SessionUpdate {
+	start := plannedCall(call.id, call.name, call.rawInput)
+	if announce {
+		return start
+	}
+	return acp.UpdateToolCall(start.ToolCall.ToolCallId, acp.WithUpdateRawInput(start.ToolCall.RawInput))
+}
+
+func committedUpdate(call *acp.SessionUpdateToolCall) acp.SessionUpdate {
+	opts := []acp.ToolCallUpdateOpt{acp.WithUpdateTitle(call.Title), acp.WithUpdateKind(call.Kind), acp.WithUpdateStatus(call.Status)}
+	if call.Name != nil {
+		opts = append(opts, acp.WithUpdateName(*call.Name))
+	}
+	if call.RawInput != nil {
+		opts = append(opts, acp.WithUpdateRawInput(call.RawInput))
+	}
+	return acp.UpdateToolCall(call.ToolCallId, opts...)
+}
+
+func endedDraft(id string, output event.Parts) acp.SessionUpdate {
+	var content []acp.ToolCallContent
+	for _, part := range output {
+		if block, ok := partBlock(part); ok {
+			content = append(content, acp.ToolContent(block))
+		}
+	}
+	return acp.UpdateToolCall(acp.ToolCallId(id), acp.WithUpdateStatus(acp.ToolCallStatusFailed), acp.WithUpdateContent(content))
 }
 
 type resultOutput struct {
