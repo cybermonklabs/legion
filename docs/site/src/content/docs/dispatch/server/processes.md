@@ -98,8 +98,8 @@ What several processes share, and what each keeps of its own:
   It then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
   It runs beside a step of `search index compaction` and does not wait for it.
   A write-out that is cut off clears no note, and a later one writes the index out again.
-  With `steps`, the step after a large join gives the old pages back in many steps of a second each, also in a process that started after that join.
-  Where they do not end after 256 such steps, the process logs the warning `dispatch: a search index still has old pages of a large join after many short steps that give them back; its next step gives them back in one go, and searches and saves wait for it`.
+  With `steps`, the step after a join that made a segment of more than 64 MB gives the old pages back in many steps of a second each, also in a process that started after that join.
+  Where they do not end after 256 such steps, or after 32 where the joined segments had at most 64 MB each, the process logs the warning `dispatch: a search index still has old pages of a large join after many short steps that give them back; its next step gives them back in one go, and searches and saves wait for it`.
 
 - With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads the pages of `search_items` into the memory of the database's machine after each start of the database (`search pages warm-up`), under the lease `search-pages-warm`.
   It holds one connection of the shared pool while it reads.
@@ -305,6 +305,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A previous build can accept the write after discarding those fields.
   Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
+
+  Deploy the Dispatch task Return receiver before enabling the daemon sender.
+  The sender includes `return=true` on each Return and keeps the same request pending if a Dispatch replica refuses that query key.
+  During rollback, keep the expanded request table so a compatible receiver can recover its original answer when it returns.
 
 - **Routes.**
   Remove a route of `/api/v1` or `/api/v2` only when nothing calls it, in the code and in what runs: [the architecture of `packages/envoy`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says how to find out.

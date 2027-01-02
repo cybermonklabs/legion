@@ -57,7 +57,7 @@ func TestACaseOfAWriteIsSentTheWriteOfItsEntry(t *testing.T) {
 	written := testserver.RegisteredRow(&core.Server{}, http.MethodPost, "/issues/{key}/handoffs")
 	row := core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/made-up-handoffs", Versions: written.Versions, Body: written.Body,
-		Shape: written.Shape, Refusals: written.Refusals, RefusalForm: written.RefusalForm,
+		Shape: written.Shape, Refusals: written.Refusals,
 		Cases: core.Cases{"issue": {Entry: written, Path: map[string]string{"key": "issue"}}},
 	}
 	cases := callerfixture.CallerMountsOf(requestkit.MountRowForTest(row)[0])
@@ -143,7 +143,7 @@ func TestADaemonsWriteThatIsACaseIsSentAKeyOfNoIssue(t *testing.T) {
 	}
 	table := requestkit.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI, Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ClaimAnswer{}},
-		By: core.CaseChoice{Value: "kind"}, RefusalForm: core.RefusalProblem,
+		By: core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{
 			"note":   entry("/issues/{key}/made-up-comments", routing.CallerSignedIn),
 			"notice": entry("/issues/{key}/made-up-notices", routing.CallerLegionDaemon),
