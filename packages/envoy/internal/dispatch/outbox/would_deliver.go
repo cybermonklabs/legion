@@ -25,6 +25,15 @@ const wouldDeliverRoutingSQL = `
 	left join issues ai on ai.key = ar.issue_key
 `
 
+const controllerFeedSQL = `
+	select exists (select 1 from public.project_controllers c where c.project_key = $1 and c.publication_revision is not null),
+	       (select coalesce(substring(pg_catalog.pg_get_triggerdef(t.oid) from ' WHEN (.*) EXECUTE FUNCTION '), 'true')
+	        from pg_catalog.pg_trigger t
+	        where t.tgrelid = 'public.events'::pg_catalog.regclass and t.tgname = 'events_controller_feed')
+`
+
+const lastEventIDSQL = `select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('public.events', 'id'))`
+
 // WouldDeliver reports whether event, were its actor to write it now, would reach an agent
 // session: whether the destinations the publisher selects for it (eventDestinations) hold a
 // session's own subject or a role's topic. The selection reads the routing a batch would read of
@@ -81,10 +90,54 @@ func WouldDeliver(ctx context.Context, db store.Queryer, notify func(model.Event
 		return false, nil, fmt.Errorf("build the envelope of a %s event: %w", event.Type, err)
 	}
 	reaches, err := reachAgentSession(ctx, db, []*batchEvent{item})
+	if err == nil && !reaches {
+		reaches, err = feedCarries(ctx, db, item.event.Project, event.Type, stored)
+	}
 	if err != nil {
 		return false, nil, err
 	}
 	return reaches, heardOwnerSubjects(item), nil
+}
+
+func feedCarries(ctx context.Context, db store.Queryer, project, eventType string, payload []byte) (bool, error) {
+	var published bool
+	var condition *string
+	if err := db.QueryRow(ctx, controllerFeedSQL, project).Scan(&published, &condition); err != nil {
+		return false, fmt.Errorf("read the controller feed of project %q: %w", project, err)
+	}
+	if !published || condition == nil {
+		return false, nil
+	}
+	var carries bool
+	err := db.QueryRow(ctx, `select coalesce((`+*condition+`), false)
+		from pg_catalog.jsonb_populate_record(null::public.events, pg_catalog.jsonb_build_object('type', $1::text, 'payload', $2::jsonb)) new`,
+		eventType, string(payload)).Scan(&carries)
+	if err != nil {
+		return false, fmt.Errorf("ask the controller feed's trigger about a %s event: %w", eventType, err)
+	}
+	return carries, nil
+}
+
+func feedsAtCommit(ctx context.Context, tx pgx.Tx) (bool, error) {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("open a savepoint to run the controller feed: %w", err)
+	}
+	var before, after int64
+	err = savepoint.QueryRow(ctx, lastEventIDSQL).Scan(&before)
+	if err == nil {
+		_, err = savepoint.Exec(ctx, `set constraints events_controller_feed immediate`)
+	}
+	if err == nil {
+		err = savepoint.QueryRow(ctx, lastEventIDSQL).Scan(&after)
+	}
+	if undone := store.RollbackAndRelease(ctx, savepoint); err == nil {
+		err = undone
+	}
+	if err != nil {
+		return false, fmt.Errorf("run the controller feed of the write before its commit: %w", err)
+	}
+	return after != before, nil
 }
 
 // WouldDeliverStored is WouldDeliver over the events stored with ids, read through db as the
@@ -117,6 +170,9 @@ func WouldDeliverStored(ctx context.Context, db store.Queryer, ids []int64) (boo
 		owners = append(owners, heardOwnerSubjects(item)...)
 	}
 	reaches, err := reachAgentSession(ctx, db, owned)
+	if tx, open := db.(pgx.Tx); open && err == nil && !reaches {
+		reaches, err = feedsAtCommit(ctx, tx)
+	}
 	if err != nil {
 		return false, nil, err
 	}

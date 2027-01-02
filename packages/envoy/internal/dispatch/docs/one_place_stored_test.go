@@ -461,6 +461,29 @@ func TestATablesRowOrColumnIsDeletedUnderATokenWhereACopyIsStored(t *testing.T) 
 	}
 }
 
+func TestAMarkOnAReviewedDocumentIsComparedWithTheDocumentAsStoredWithTwoPlaces(t *testing.T) {
+	t.Parallel()
+	first := newOnePlaceService(t)
+	for _, reviewed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the document as reviewed %t", reviewed), func(t *testing.T) {
+			stored, _ := serveStored(t, storeTwoPlaces(t, first))
+			document, _ := stored.readTokens(t)
+			if !reviewed {
+				document = "sha256:" + strings.Repeat("0", 64)
+			}
+			err := joinedWrite(stored.service, func(ctx context.Context) error {
+				_, err := stored.service.MarkQuote(WithReviewedDocument(ctx, document), stored.artifactID,
+					MarkSpec{Kind: MarkComment, ID: uuid.NewString(), By: model.Actor{Kind: "user", ID: "alice"}}, "Other.", nil)
+				return err
+			})
+			var refused *ErrPreconditionFailed
+			if reviewed != (err == nil) || errors.As(err, &refused) == reviewed {
+				t.Fatalf("a comment on the reviewed document answers %v, want it taken %t", err, reviewed)
+			}
+		})
+	}
+}
+
 func TestAPageTypesInAStoredDocumentWhileAnAgentsWriteIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

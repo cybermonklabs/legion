@@ -167,3 +167,51 @@ func TestWouldDeliverStoredJudgesTheEventsATransactionStored(t *testing.T) {
 		t.Errorf("after the rollback: reaches %t, owners %v, %v; want nothing", reaches, owners, err)
 	}
 }
+
+func TestWouldDeliverStoredFindsTheControllerFeedItsCommitWritesAndLeavesItToTheCommit(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	for _, seed := range []string{
+		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U1')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, seed); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	key := "T-1"
+	for _, published := range []bool{false, true} {
+		if published {
+			if _, err := database.Pool.Exec(ctx, `insert into project_controllers (project_key, written_at, publication_revision) values ('TT', now(), 1)`); err != nil {
+				t.Fatalf("publish the controller: %v", err)
+			}
+		}
+		var stored []int64
+		observed := store.WithStoredEvents(ctx, func(id int64) { stored = append(stored, id) })
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := model.Event{IssueKey: &key, Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Project: "TT"}, Changed: []string{"priority"}}}
+		if _, err := broker.Append(observed, tx, event); err != nil || len(stored) != 1 {
+			t.Fatalf("store the change: %v, observed %v", err, stored)
+		}
+		reaches, _, err := WouldDeliverStored(ctx, tx, stored)
+		if err != nil || reaches != published {
+			t.Errorf("a new priority with a published controller %t: reaches %t, %v; want %t", published, reaches, err, published)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the change: %v", err)
+		}
+		var feeds int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from events where type = 'controller.feed' and payload->'write'->>'event_id' = $1::bigint::text`,
+			stored[0]).Scan(&feeds); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[bool]int{false: 0, true: 1}[published]; feeds != want {
+			t.Errorf("a new priority with a published controller %t left %d feeds at its commit, want %d", published, feeds, want)
+		}
+	}
+}

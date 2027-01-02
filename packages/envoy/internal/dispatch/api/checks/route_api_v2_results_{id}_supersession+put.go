@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Going: goingapi.Declared{Row: "Explain why a result replaces another", Words: map[string]string{"id": "result", "attest_legacy_branches": "legacy branches attested", "supersedes": "replaced result"}, Example: "say the new load test result replaces the old one, which used stale data"},
+		Going: goingapi.Declared{Row: "Explain why a result replaces another", Words: map[string]string{"id": "result", "attest_legacy_branches": "legacy branches attested", "supersedes": "replaced result"}, Lookup: map[string]string{"id": "result", "supersedes": "result"}, Content: []string{"verdict", "observed", "retracted"}, Example: "say the new load test result replaces the old one, which used stale data"},
 
 		Method: http.MethodPut, Pattern: "/results/{id}/supersession", Caller: routing.Caller{Kind: routing.CallerResultSupersession}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,

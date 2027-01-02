@@ -46,6 +46,7 @@ var EndCodes = append([]string{
 	apicode.AgentCallFailed.FrameName(), apicode.AgentCallRefused.FrameName(),
 	apicode.AgentCallBudget.FrameName(), codeOutputTokens,
 	apicode.AgentGrantEnded.FrameName(), apicode.AgentWriteNotApproved.FrameName(), apicode.AgentTooLarge.FrameName(),
+	apicode.AgentDecisionTooLarge.FrameName(),
 	"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
 }, scopeMissingCodes()...)
 

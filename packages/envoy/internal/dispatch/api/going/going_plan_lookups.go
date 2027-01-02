@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -12,8 +13,10 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -56,6 +59,13 @@ func (s *Server) GoingPlanReader(ctx context.Context, q core.Queryer, person mod
 	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID},
 		Read: b.read, Catalogue: &s.GoingAPI, Get: b.Get, Was: b.callWas,
 		ListOf: question.ListOf, ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any]}
+	if rows := s.Deps.PlanListedRows; rows > 0 {
+		b.Lookups.ListOf = func(list goingapi.Operation, path string, values url.Values) goingapi.PagedList[map[string]any] {
+			paged := question.ListOf(list, path, values)
+			paged.Pages = max(rows/paged.Limit, 1)
+			return paged
+		}
+	}
 	return b, nil
 }
 
@@ -111,8 +121,12 @@ func (s *Server) RefusedGoingPlans(ctx context.Context, caller model.Actor, runs
 		if err == nil && plan != nil {
 			plan, err = s.ReleasedGoingPlan(ctx, caller, plan)
 		}
-		if err != nil {
+		switch {
+		case err != nil && ctx.Err() != nil:
 			return nil, err
+		case err != nil:
+			s.Log().Warn("dispatch: a waiting plan was left out because its read failed", "run", run, "error", err)
+			plan = nil
 		}
 		refused[run] = plan == nil
 	}
@@ -217,6 +231,12 @@ func (b *PlanBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 		return json.Marshal(struct {
 			Key string `json:"key"`
 		}{key})
+	case "result":
+		result, err := checks.ResultAs(ctx, b.server.Deps.Store.Pool, b.person, ref)
+		if err != nil {
+			return nil, goingPlanPermission(err)
+		}
+		return json.Marshal(result)
 	default:
 		return nil, fmt.Errorf("unknown plan lookup %q", kind)
 	}

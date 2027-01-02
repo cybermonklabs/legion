@@ -41,7 +41,9 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 
 // Effect is written by the ordinary route under its target lock, not inferred
 // from what a worker says happened or from a later read. Leaves says, for a call that had no Undo,
-// what its route says an Undo of the run leaves behind of it.
+// what its route says an Undo of the run leaves behind of it. Document alone is read once the write
+// landed: where the document of a call row that writes one then stood (DocumentAgain), for the rows
+// after it on that document (DocumentLeft).
 type Effect struct {
 	Kind     string                     `json:"kind"`
 	Item     string                     `json:"item"`
@@ -56,6 +58,7 @@ type Effect struct {
 	Compare  []string                   `json:"compare,omitempty"`
 	Beside   *Beside                    `json:"beside,omitempty"`
 	Leaves   goingapi.Leaves            `json:"leaves,omitempty"`
+	Document *DocumentAt                `json:"document,omitempty"`
 }
 
 type Landing struct {

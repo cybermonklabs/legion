@@ -675,6 +675,38 @@ func TestARunReadsItsFirstLineOnThePageItsWordsWereTypedOn(t *testing.T) {
 	}
 }
 
+// TestAWebSearchThatTheServerCountsAsAModelCallLeavesFewerCalls: a web search that the server
+// answers with the run's count of model calls, as it does a search through the model, leaves the
+// calls that count gives; a search that the server counts as no call leaves them as they were.
+func TestAWebSearchThatTheServerCountsAsAModelCallLeavesFewerCalls(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ used, left int }{
+		"a search through the model": {used: 2, left: 4},
+		"a search service":           {used: 0, left: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wire := &fakeWire{}
+			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+				if request.Kind != agentwire.KindWebSearch {
+					t.Errorf("an unexpected call %+v", request)
+				}
+				return agentwire.CallAnswer{Status: 200, Body: []byte(`{"results":[]}`), CallsUsed: row.used}, nil
+			}
+			run := agentwire.ClaimedRun{ID: "run-search-calls", LeaseToken: "lease-search-calls", CallLimit: 6, BudgetUsed: agentwire.Budget{Calls: 1},
+				History: []agentwire.SavedStep{{Step: 2, Kind: agentwire.StepModel}}}
+			asked := NewWork(&Agent{Wire: wire}, run).Question()
+			search := question.OutsideRead{Kind: question.OutsideWebSearch, Query: "ferry timetables"}
+			if _, err := asked.Outside(t.Context(), "Searched the web for “ferry timetables”", search); err != nil {
+				t.Fatal(err)
+			}
+			if left, bounded := asked.CallsLeft(); !bounded || left != row.left {
+				t.Errorf("after the search the run has %d calls left (bounded %t), want %d", left, bounded, row.left)
+			}
+		})
+	}
+}
+
 func TestAQuestionKnowsTheCallsItsLevelLeaves(t *testing.T) {
 	t.Parallel()
 	wire := &fakeWire{}

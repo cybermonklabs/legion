@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -52,10 +53,11 @@ func changedSinceID(t *testing.T, body []byte) string {
 }
 
 // TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain: the person's plan deletes a comment,
-// renames a document or a priority, rewords an ask, resolves an ask, or closes an issue with an open
-// question. The item changes outside the bar after the plan shows it. The approval of the plan as it
-// was shown writes nothing and releases nothing to a worker: the row shows the item as it is now and
-// waits for approval again, and the approval of that row writes its change once.
+// renames a document or a priority, rewords an ask, resolves an ask, retracts a check result, or
+// closes an issue with an open question. The item changes outside the bar after the plan shows it.
+// The approval of the plan as it was shown writes nothing and releases nothing to a worker: the row
+// shows the item as it is now and waits for approval again, and the approval of that row writes its
+// change once.
 func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T) {
 	t.Parallel()
 	for name, seed := range map[string]func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase{
@@ -160,6 +162,28 @@ func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T
 				},
 			}
 		},
+		"a_suggestion_accept_after_its_quote_changed": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			document := testserver.CreateIssueDocument(t, w.Alice, issue, "tide-notes.md", "# Tide notes\n\nHigh water at noon.\n\nLow water at six.\n")
+			id := changedSinceID(t, changedSinceWrite(t, w, "suggest", http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
+				"body": "Say when it really is.", "anchor": map[string]string{"artifact": document.ID, "quote": "High water at noon."},
+				"suggestion": map[string]string{"replace_with": "High water at one."},
+			}, http.StatusCreated))
+			path := "/api/v2/comments/" + id
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPut, path+"/state", map[string]any{"state": "accepted"}),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "change the quoted words", http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
+						"ops": []map[string]string{{"op": "replace", "find": "noon", "with": "half past noon"}}}, http.StatusOK)
+				},
+				shows: func(row goingplan.Row) bool { return row.Document != nil && row.Document.Version == 2 },
+				done: func(t *testing.T) {
+					var read struct{ Suggestion struct{ Accepted *bool } }
+					if err := json.Unmarshal(changedSinceWrite(t, w, "read the suggestion", http.MethodGet, path, nil, http.StatusOK), &read); err != nil || read.Suggestion.Accepted == nil || !*read.Suggestion.Accepted {
+						t.Errorf("the suggestion is accepted=%v (%v) after the approved accept, want true", read.Suggestion.Accepted, err)
+					}
+				},
+			}
+		},
 		"a_priority_rename": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
 			const id = "ferry-times"
 			apitest.CreateTestPriority(t, w.Alice, map[string]any{"id": id, "title": "Ferry times", "owner": "alice"}, "")
@@ -214,6 +238,28 @@ func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T
 					var read struct{ Status string }
 					if err := json.Unmarshal(changedSinceWrite(t, w, "read the issue", http.MethodGet, "/api/v2/issues/"+issue, nil, http.StatusOK), &read); err != nil || read.Status != "done" {
 						t.Errorf("the issue is %q (%v) after the approved close, want done", read.Status, err)
+					}
+				},
+			}
+		},
+		"a_retraction_after_the_same_one_outside_the_bar": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+			id := apitest.RecordResultAsSession(t, w.Handler, issue, "ses-tide-recorder", apitest.ResultBody("k1", "fail", apitest.HeadCommit, nil)).ID
+			path := "/api/v2/results/" + id + "/state"
+			const reason = "The run read last year's tide table."
+			retraction := map[string]any{"state": "retracted", "reason": reason}
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPut, path, retraction),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "retract the result", http.MethodPut, path, retraction, http.StatusOK)
+				},
+				shows: func(row goingplan.Row) bool {
+					var now struct{ Retracted *struct{ Reason string } }
+					return json.Unmarshal(row.Before, &now) == nil && now.Retracted != nil && now.Retracted.Reason == reason
+				},
+				done: func(t *testing.T) {
+					if stored, held := apitest.StoredRetraction(t, w.Db, id); !held || stored.Reason != reason {
+						t.Errorf("the result's retraction is %+v (held %v) after the approved retraction, want the one made outside the bar", stored, held)
 					}
 				},
 			}
@@ -429,11 +475,13 @@ func TestARemovalOfARecordThatNoLabelCallsComparesWhatItsWriteSetsAndNotItsTime(
 // past the pages of the priorities list that a plan reads. The plan the page reads shows nothing of
 // the priority as it is, says in fixed words that Dispatch could not read it, and is not refused as
 // gone. The priority is renamed outside the bar, and the approval of the plan as it was shown writes
-// the rename once: the write alone judges the priority.
+// the rename once: the write alone judges the priority. Its server's plans read 400 rows of a list
+// (PlanListedRows) where a server reads 3,000, so the list is 410 priorities.
 func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.T) {
 	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	seeded := question.ListedRows + 10
+	listed := 2 * question.ListedPage
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) { options.PlanListedRows = listed })
+	seeded := listed + 10
 	apitest.SeedExec(t, w.Db, "write priorities past the rows that a plan reads", `
 		with made as (
 			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -448,11 +496,13 @@ func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.
 		from made cross join lateral (values ('visibility', 'project'), ('state', 'live'), ('description', ''),
 			('owner', 'alice'), ('rank', made.attributes->>'rank'), ('title', made.attributes->>'title')) stated(kind, value)`, seeded)
 	var past struct{ Items []struct{ ID, Title string } }
-	read := fmt.Sprintf("/api/v2/priorities?limit=50&offset=%d", question.ListedRows)
+	read := fmt.Sprintf("/api/v2/priorities?limit=50&offset=%d", listed)
 	if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities past the rows a plan reads", http.MethodGet, read, nil, http.StatusOK), &past); err != nil || len(past.Items) == 0 {
-		t.Fatalf("the priorities list %d items past the first %d (%v), want some of the %d seeded", len(past.Items), question.ListedRows, err, seeded)
+		t.Fatalf("the priorities list %d items past the first %d (%v), want some of the %d seeded", len(past.Items), listed, err, seeded)
 	}
 	id, was := past.Items[0].ID, past.Items[0].Title
+	var pages atomic.Int64
+	w.DuringEachReadOf("/api/v2/priorities", func() { pages.Add(1) })
 	path, client := w.Propose(t, "rename a pier priority", apitest.CommandCall(t, http.MethodPatch, "/api/v2/priorities/"+id, map[string]any{"title": "Pier timetable"}))
 	shown := w.ReadPlan(t, path)
 	if len(shown.Rows) != 1 || shown.Rows[0].State != "waiting" || string(shown.Rows[0].Before) != "null" ||
@@ -467,5 +517,10 @@ func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.
 	apitest.ApplyCommandRows(t, client, shown.Run, []int{0})
 	if title := apitest.ReadTestPriority(t, w.Alice, id).Title; title != "Pier timetable" {
 		t.Errorf("the priority past the pages read is called %q after the approved rename, want Pier timetable", title)
+	}
+	if read, want := pages.Load(), int64(7*listed/question.ListedPage); read != want {
+		t.Errorf("the plan read %d pages of the priorities, want %d: the whole list once in each of seven passes over the plan, its build, "+
+			"the write the run tries before the approval, the read of the plan, its approval, the read of the approved plan, the listing "+
+			"of the rows to run and the check before the write", read, want)
 	}
 }

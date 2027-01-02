@@ -596,8 +596,9 @@ After each exit, the server starts the agent again 1 second later, then twice as
 Dispatch serves on while the agent is down, and the runs wait for it.
 Two kills for memory in one hour that no single run caused halve the agent's four run slots for one hour.
 Each model call of the agent has its own deadline: 45 seconds for the words of a plan, and 5 minutes without a new piece for an answer.
-When a call has not returned 30 seconds after its deadline, the agent gives up its run's lease, with the log line `dispatch: a command-bar run's model call passed its deadline and did not return, so the agent gives up its lease`, and counts a stuck goroutine.
-A run that its person stopped, or whose lease was lost, and whose work still goes on 30 seconds later counts as a stuck goroutine too.
+When a call has not returned 10 seconds after its deadline, the agent gives up its run's lease, with the log line `dispatch: a command-bar run's model call passed its deadline and did not return, so the agent gives up its lease`, and counts a stuck goroutine.
+A run that its person stopped, or whose lease was lost, and whose work still goes on 10 seconds later counts as a stuck goroutine too.
+A run's end call may take 9 seconds, one less, so a run whose end call takes its full time is not counted.
 At three stuck goroutines the agent exits, and the server starts it again.
 When the agent exits, a run whose lease is live goes back to the queue with nothing counted against it, so a deploy costs a run none of its tries.
 A run whose lease ended, because it was given up or ran out, goes back to the queue at the next claim or maintenance sweep, however long no agent held it, and that counts one stop of its work.

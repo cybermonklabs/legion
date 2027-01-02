@@ -445,6 +445,7 @@ func (s *Server) goingReviewSights(ctx context.Context, id string, person model.
 	if err != nil {
 		return sights, err
 	}
+	reader.Lookups.Lists = &goingplan.ListReads{}
 	sights.SeeReview(ctx, reader.Lookups, *plan, input.Rows)
 	return sights, nil
 }

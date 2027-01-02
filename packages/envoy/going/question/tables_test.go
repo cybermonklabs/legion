@@ -58,3 +58,27 @@ func TestTheTextUnderATableMayGiveWhatStandsOutFromTheServersCount(t *testing.T)
 		t.Errorf("the answer is %q after %d drafts, want the first draft, whose numbers the server counted, kept", outcome.Answer, len(run.inputs))
 	}
 }
+
+// TestATableThatTheWriterMakesOfTheServersCountsIsKept: a Markdown table whose numbers are the
+// server's counts of the rows it drew is kept in the first draft.
+func TestATableThatTheWriterMakesOfTheServersCountsIsKept(t *testing.T) {
+	const written = "Of the 4 open issues of OPS, 1 is P1.\n\n| Priority | Open issues |\n| --- | --- |\n| P1 | 1 |\n| P3 | 3 |"
+	rows := []map[string]any{
+		{"key": "OPS-1", "title": "Quote commas", "status": "todo", "priority": 1.0, "assignee": "gus@example.com"},
+		{"key": "OPS-2", "title": "Nightly backup", "status": "todo", "priority": 3.0, "assignee": nil},
+		{"key": "OPS-3", "title": "Harbour light", "status": "in_progress", "priority": 3.0, "assignee": nil},
+		{"key": "OPS-4", "title": "Second ferry", "status": "todo", "priority": 3.0, "assignee": "ana@example.com"},
+	}
+	listed, err := json.Marshal(map[string]any{"items": rows, "total": len(rows)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := ferryRun(written, "The table shows the open issues of OPS.")
+	run.reads["/api/v2/issues?limit=200&offset=0"] = string(listed)
+	run.yes = map[string]bool{aspectRecords: true, aspectListing: true, aspectTable: true, pickItems: true}
+	run.picks = map[string]string{pickShape: shapeTable, pickGroup: "none"}
+	outcome := ask(t, run, "a table of the open issues of OPS with their priority and assignee")
+	if outcome.Answer != written || len(run.inputs) != 1 {
+		t.Errorf("the answer is %q after %d drafts, want the first draft, whose table gives the server's counts, kept", outcome.Answer, len(run.inputs))
+	}
+}

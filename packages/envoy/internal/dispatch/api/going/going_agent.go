@@ -611,6 +611,7 @@ var GoingEndWords = map[string]string{
 	apicode.AgentGrantEnded.FrameName():       "this run no longer holds the credential it acts with",
 	apicode.AgentWriteNotApproved.FrameName(): "a change this run would write is no longer approved",
 	apicode.AgentTooLarge.FrameName():         "a call of this run was too large to send or to answer",
+	apicode.AgentDecisionTooLarge.FrameName(): "this conversation grew too long for the model to choose among this many items; Start over asks again in a new conversation",
 	goingModelCallTime:                        "the model did not answer in time",
 	goingModelRefused:                         "the model refused to plan this change",
 	goingModelContentFilter:                   "the model's content filter stopped this change",

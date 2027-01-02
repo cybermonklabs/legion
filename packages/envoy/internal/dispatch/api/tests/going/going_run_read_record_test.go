@@ -10,11 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func workerRead(t *testing.T, w testserver.CommandWitness, says, words string, saved bool, between func(), paths ...string) (string, []string) {
@@ -274,4 +276,53 @@ func TestAPlanThatNamesAListedProjectByItsNameIsWithheldOnceItsReaderLosesIt(t *
 	}
 	w.LeaveVault(t, private)
 	requireRunGoneTo(t, w.Alice, path, false, fmt.Sprintf("after alice lost VAULT, the waiting plan that names it as %q", name), name, "VAULT")
+}
+
+// TestAPlanOfAResultInAProjectThePersonCannotReadAnswersAsForAnIDNoResultHas: bob's plan retracts a
+// check result, or says that it replaces another result. While bob reads the project of the result,
+// the plan answers otherwise than for an id that no result has; once the project is private to
+// alice, it answers the same.
+func TestAPlanOfAResultInAProjectThePersonCannotReadAnswersAsForAnIDNoResultHas(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(t *testing.T, ferry, id string) agentwire.PlanChange{
+		"a_retraction": func(t *testing.T, _, id string) agentwire.PlanChange {
+			return apitest.CommandCall(t, http.MethodPut, "/api/v2/results/"+id+"/state", map[string]any{"state": "retracted", "reason": "The gate log was read wrong."})
+		},
+		"a_supersession": func(t *testing.T, ferry, id string) agentwire.PlanChange {
+			measured := map[string]string{"branch": "main", "environment": "staging"}
+			return apitest.CommandCall(t, http.MethodPut, "/api/v2/results/"+id+"/supersession", map[string]any{
+				"supersedes": ferry, "reason": "The later run read the gate log again.", "earlier_context": measured, "later_context": measured})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			recorded := func(issue string) string {
+				t.Helper()
+				apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+				return apitest.RecordResultAsSession(t, w.Handler, issue, "ses-gate-recorder", apitest.ResultBody("k1", "fail", apitest.HeadCommit, nil)).ID
+			}
+			ferry := recorded(testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost"))
+			hidden := recorded(testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour gate waits for its key"))
+			planned := func(id string) string {
+				t.Helper()
+				run := w.Claimed(t, w.Bob, "plan the check result "+id)
+				var step int
+				if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(max(step), 0) + 1 from going_run_steps where run_id = $1::uuid`, run.RunField.ID).Scan(&step); err != nil {
+					t.Fatal(err)
+				}
+				answer, refusal := apiMoveGoing.AgentListenerCallForTest(run.Listener, t.Context(), agentwire.CallRequest{Run: run.RunField.ID, LeaseToken: run.RunField.LeaseToken,
+					Step: step, Call: 1, Kind: agentwire.KindPlan, Proposal: &agentwire.PlanProposal{Summary: "Plan the check result", Changes: []agentwire.PlanChange{change(t, ferry, id)}}})
+				return strings.NewReplacer(id, "{id}", run.RunField.ID, "{run}").Replace(fmt.Sprintf("HTTP %d %s %+v", answer.Status, answer.Body, refusal))
+			}
+			missing := planned(uuid.NewString())
+			if seen := planned(hidden); seen == missing {
+				t.Fatalf("control: while bob reads VAULT his plan of its result answers %s, as for an id that no result has", seen)
+			}
+			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+			if unseen := planned(hidden); unseen != missing {
+				t.Errorf("once VAULT is private to alice bob's plan of its result answers\n%s\nwant what it answers for an id that no result has\n%s", unseen, missing)
+			}
+		})
+	}
 }

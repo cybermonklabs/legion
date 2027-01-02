@@ -446,6 +446,7 @@ func (w *issueWrite) queueFollowing(ctx context.Context) (*IssueWriteResult, err
 	}
 	w.above = issueWriteAbove{moved: moved, comments: comments}
 	w.changing.appended = append(w.changing.appended, aboveEvents...)
+	core.GoingMutation(ctx).Reopened(key, w.prepared.above.keys())
 	if w.decided.reopening {
 		now := w.server.CheckInClock().Now()
 		for _, opened := range append([]string{key}, w.prepared.above.keys()...) {

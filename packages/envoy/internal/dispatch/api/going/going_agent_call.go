@@ -269,6 +269,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		return agentwire.CallAnswer{}, refusal
 	}
 	var refused *apirefusal.AgentRefusal
+	var tooMany agentloop.TooManyParts
 	switch {
 	case errors.Is(err, goingrun.ErrCallBudget):
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallBudget, "%s", goingrun.ErrCallBudget.Error())
@@ -276,6 +277,9 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, reserved)
 	case errors.As(err, &refused):
 		return agentwire.CallAnswer{}, refused
+	case errors.As(err, &tooMany):
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentDecisionTooLarge, "with its state, the long choices of this decision take %d parts, more than the %d that one decision may ask",
+			tooMany.Parts, agentloop.MaxParts)
 	case err != nil:
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallFailed, "the decision request could not be completed")
 	}

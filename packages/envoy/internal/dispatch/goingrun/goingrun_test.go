@@ -156,22 +156,24 @@ func TestARunWhoseWorkStopsThreeTimesEnds(t *testing.T) {
 }
 
 // TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim: an agent holds two runs whose leases
-// ended, as a step that gave up its lease leaves them, and one whose lease is live. Each time it
-// exits, the live run goes back to the queue with nothing counted against it, and the other two
-// stay for the next claim, which counts each as a stop of its work. So the claim after the third
-// exit ends both AGENT_KILLED and takes the live run, as the server's stop for a deploy does too.
+// ended, as a step that gave up its lease leaves them, and one whose lease is live. When it exits,
+// the live run goes back to the queue with nothing counted against it, and the other two stay for
+// the next claim, which counts each as a stop of its work. After the server's stop for a deploy one
+// agent takes all three again, so the claim after the third stop ends both AGENT_KILLED and takes
+// the live run. After a crash each run is taken alone, by an agent that holds no other run.
 func TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		crashed bool
-	}{{"the agent exited", true}, {"the server stopped it for a deploy", false}} {
+		exits   int
+	}{{"the agent exited", true, 1}, {"the server stopped it for a deploy", false, 3}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx, pool := t.Context(), storetest.Open(t).Pool
 			ended := []string{createTestRun(t, pool, "alice").ID, createTestRun(t, pool, "bob").ID}
 			live := createTestRun(t, pool, "carol").ID
-			for exit := range 3 {
+			for exit := range tc.exits {
 				instance := fmt.Sprintf("agent-%d", exit)
 				for _, id := range append(slices.Clone(ended), live) {
 					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed == nil || claimed.ID != id {
@@ -182,6 +184,27 @@ func TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim(t *testing.T) {
 				if freed, alone, err := ReleaseInstance(ctx, pool, instance, tc.crashed); err != nil || freed != 3 || alone {
 					t.Fatalf("release %s: %d freed, alone %t, %v; want its 3 runs freed", instance, freed, alone, err)
 				}
+			}
+			if tc.crashed {
+				for i, id := range append(slices.Clone(ended), live) {
+					instance := fmt.Sprintf("alone-%d", i)
+					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed == nil || claimed.ID != id {
+						t.Fatalf("the claim of %s after the crash: %+v, %v; want %s", instance, claimed, err, id)
+					}
+					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed != nil {
+						t.Fatalf("%s took %+v, %v beside run %s; want nothing until that run saves a step", instance, claimed, err, id)
+					}
+				}
+				for id, want := range map[string]int{ended[0]: 1, ended[1]: 1, live: 0} {
+					var kills int
+					if err := pool.QueryRow(ctx, `select kills from going_runs where id = $1`, id).Scan(&kills); err != nil {
+						t.Fatal(err)
+					}
+					if kills != want {
+						t.Errorf("after the crash and the claim of each run alone, run %s counts %d stops of its work; want %d", id, kills, want)
+					}
+				}
+				return
 			}
 			for range ended {
 				if claimed, err := Claim(ctx, pool, "agent-last", 0); err != nil || claimed != nil {
@@ -475,6 +498,7 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 		{"all made", "field", "done", "done", "", true, false},
 		{"one failed", "field", "failed", "done", "", false, false},
 		{"one never written", "field", "approved", "approved", "", false, false},
+		{"one whose outcome is not known", "field", "unknown", "approved", "", false, false},
 		{"one failed after a new issue was made", "create", "failed", "done", "", true, false},
 		{"the rest left out by its person", "field", "skipped", "done", "", true, false},
 		{"turned down by its person", "", "skipped", "rejected", "", false, true},
@@ -557,7 +581,7 @@ func TestARunThatEndsUnfinishedNamesEachApprovedChangeItDidNotMake(t *testing.T)
 func TestARunThatEndsForItsWorkerNamesTheApprovedChangesItDidNotMake(t *testing.T) {
 	t.Parallel()
 	ctx, pool := t.Context(), storetest.Open(t).Pool
-	const unmade = "approved changes 2 and 3 were not made"
+	const unmade = "approved changes 2 and 3 were not made; approved change 4 is possibly done"
 	for _, tc := range []struct {
 		name, login string
 		end         func(t *testing.T, id string)
@@ -581,7 +605,8 @@ func TestARunThatEndsForItsWorkerNamesTheApprovedChangesItDidNotMake(t *testing.
 		run := createTestRun(t, pool, tc.login)
 		execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values ($1, 1, 'approved', 1, 's', 'v', '{}')`, run.ID)
 		execTest(t, pool, `insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
-			values ($1, 1, 0, '{}', '{}', 'done', '{}'), ($1, 1, 1, '{}', '{}', 'approved', '{}'), ($1, 1, 2, '{}', '{}', 'approved', '{}')`, run.ID)
+			values ($1, 1, 0, '{}', '{}', 'done', '{}'), ($1, 1, 1, '{}', '{}', 'approved', '{}'), ($1, 1, 2, '{}', '{}', 'approved', '{}'),
+			($1, 1, 3, '{}', '{}', 'unknown', '{}')`, run.ID)
 		tc.end(t, run.ID)
 		var reason string
 		if err := pool.QueryRow(ctx, `select coalesce(stop_reason, '') from going_runs where id = $1`, run.ID).Scan(&reason); err != nil {
@@ -644,6 +669,7 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 		killedUnended + "; " + unmadeChanges([]int{1}), killedAlone + "; " + unmadeChanges([]int{0, 2}),
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + "; " + unmadeChanges([]int{0, 1, 2}) + timeBudgetNext,
 		fmt.Sprintf(agentLostWords, 3*time.Minute) + "; " + unmadeChanges([]int{0, 1}) + agentLostNext,
+		killedUnended + "; " + unmadeChanges([]int{1}) + "; " + possiblyDone([]int{3}), killedAlone + "; " + possiblyDone([]int{0, 2}),
 	} {
 		if !DispatchReason(reason) {
 			t.Errorf("DispatchReason(%q) = false, want true", reason)
@@ -655,10 +681,76 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "the vault") + timeBudgetNext,
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard"),
 		killedUnended + "; " + unmadeChanges(nil), killedAlone + "; approved changes 1 and VAULT-1 were not made",
+		killedAlone + "; " + possiblyDone([]int{3}) + "; " + unmadeChanges([]int{1}),
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + "; " + possiblyDone([]int{0}) + timeBudgetNext,
+		fmt.Sprintf(agentLostWords, 3*time.Minute) + "; " + possiblyDone([]int{0, 1, 4}) + agentLostNext,
 		"AGENT_LOST: by VAULT-1", fmt.Sprintf(agentLostWords, 3*time.Minute),
 	} {
 		if DispatchReason(reason) {
 			t.Errorf("DispatchReason(%q) = true, want false", reason)
 		}
 	}
+}
+
+// TestTheRunsOfAnAgentThatDiedAreClaimedEachAloneUntilItSavesAStep: an agent dies holding two runs,
+// and neither is counted. Each is then taken only by an agent that holds no other run, and that agent
+// takes no other run, nor one queued after them, until the run saves a new step. A death while the
+// run is alone counts against it.
+func TestTheRunsOfAnAgentThatDiedAreClaimedEachAloneUntilItSavesAStep(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	first, second := createTestRun(t, pool, "alice").ID, createTestRun(t, pool, "bob").ID
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '2 minutes' where id = $1`, first)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '1 minute' where id = $1`, second)
+	claim := func(instance, want string) *Claimed {
+		t.Helper()
+		claimed, err := Claim(ctx, pool, instance, 8)
+		switch {
+		case err != nil:
+			t.Fatalf("claim for %s: %v", instance, err)
+		case want == "" && claimed != nil:
+			t.Fatalf("claim for %s took run %s; want nothing", instance, claimed.ID)
+		case want != "" && (claimed == nil || claimed.ID != want):
+			t.Fatalf("claim for %s took %+v; want run %s", instance, claimed, want)
+		}
+		return claimed
+	}
+	kills := func(id string) int {
+		t.Helper()
+		var kills int
+		if err := pool.QueryRow(ctx, `select kills from going_runs where id = $1`, id).Scan(&kills); err != nil {
+			t.Fatal(err)
+		}
+		return kills
+	}
+	saveStep := func(id string, held *Claimed) {
+		t.Helper()
+		if _, err := Step(ctx, pool, id, held.LeaseToken, NewStep{Number: 1, Kind: "model", Body: json.RawMessage(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	claim("agent-1", first)
+	claim("agent-1", second)
+	if freed, alone, err := ReleaseInstance(ctx, pool, "agent-1", true); err != nil || freed != 2 || alone {
+		t.Fatalf("the death of agent-1: %d freed, alone %t, %v; want its 2 runs freed", freed, alone, err)
+	}
+	if a, b := kills(first), kills(second); a != 0 || b != 0 {
+		t.Fatalf("the runs that agent-1 held side by side when it died count %d and %d deaths; want none", a, b)
+	}
+	later := createTestRun(t, pool, "carol").ID
+	claim("agent-2", first)
+	claim("agent-2", "")
+	if _, alone, err := ReleaseInstance(ctx, pool, "agent-2", true); err != nil || !alone {
+		t.Fatalf("the death of agent-2: alone %t, %v; want it alone with the first run", alone, err)
+	}
+	if a, b := kills(first), kills(second); a != 1 || b != 0 {
+		t.Fatalf("after agent-2 died holding the first run alone, the runs count %d and %d deaths; want 1 and 0", a, b)
+	}
+	saveStep(first, claim("agent-3", first))
+	claim("agent-3", "")
+	held := claim("agent-4", second)
+	claim("agent-4", "")
+	saveStep(second, held)
+	claim("agent-4", later)
 }

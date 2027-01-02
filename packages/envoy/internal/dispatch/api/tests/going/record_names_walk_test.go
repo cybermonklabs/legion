@@ -25,9 +25,7 @@ const walkedID = "7c1e4a2b-0000-4000-8000-000000000001"
 var bareID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 var namedAlone = map[string]string{
-	"POST /api/v2/issues/{key}/close":                "its request_id is the new id of the close request that the write makes, no record that a read holds",
-	"PUT /api/v2/results/{id}/state state=retracted": "no read lists a result by its id alone: results stand only under the checks of an issue, GET /api/v2/issues/{key}/checks, and the write names no issue",
-	"PUT /api/v2/results/{id}/supersession":          "no read lists a result by its id alone: results stand only under the checks of an issue, GET /api/v2/issues/{key}/checks, and the write names no issue",
+	"POST /api/v2/issues/{key}/close": "its request_id is the new id of the close request that the write makes, no record that a read holds",
 }
 
 type walkedWorld struct {
@@ -252,6 +250,10 @@ func (w *walkedWorld) call(operation goingapi.Operation) (goingapi.Call, error) 
 func (w *walkedWorld) read(_ context.Context, kind, reference string) (json.RawMessage, error) {
 	if kind == "project" {
 		return json.RawMessage(`{"key":"DEMO","name":"Demo"}`), nil
+	}
+	if kind == "result" {
+		return json.RawMessage(`{"issue_key":"DEMO-7","check_issue_key":"DEMO-7","check_block_id":"e2e","verdict":"fail","observed":"Words of the observed",` +
+			`"session":"ses-walked","actor":{"kind":"session","id":"ses-walked"},"created_at":"2027-01-01T09:00:00Z","retracted":null,"supersession":null,"superseded_by":null}`), nil
 	}
 	return json.RawMessage(`{"key":"` + reference + `","project":"DEMO","title":"Words of the title","status":"todo","priority":2}`), nil
 }

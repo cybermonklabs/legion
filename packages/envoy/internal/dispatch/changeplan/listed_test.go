@@ -192,6 +192,29 @@ func TestADocumentTheWordsDoNotSettleIsAskedForByTheDocumentsOfItsIssue(t *testi
 	}
 }
 
+// TestALongerDocumentNameThatBeginsWithTheRequestsVerbDoesNotWinWithoutAChoice: words that begin
+// "Edit plan" name the plan as well as the document called edit plan, so the plan asks which one;
+// where "edit plan" stands after other words it names that document alone, and it is chosen.
+func TestALongerDocumentNameThatBeginsWithTheRequestsVerbDoesNotWinWithoutAChoice(t *testing.T) {
+	t.Parallel()
+	const editPlanEntry = `{"id":"a-edit-plan","issue_key":"DEMO-7","slug":"edit-plan","name":"edit-plan.md","kind":"doc","created_by":{"kind":"person","id":"bo@example.com"}}`
+	for words, want := range map[string]string{
+		"Edit plan of DEMO-7: add this sentence at its end: “" + columnSentence + "”":        "Which document of DEMO-7",
+		"In the edit plan of DEMO-7, add this sentence at its end: “" + columnSentence + "”": `"artifact":"a-edit-plan"`,
+	} {
+		t.Run(words, func(t *testing.T) {
+			t.Parallel()
+			documents := documented(planEntry, editPlanEntry)
+			documents.reads["/api/v2/artifacts/a-edit-plan"] = `{"id":"a-edit-plan","issue_key":"DEMO-7","slug":"edit-plan","name":"edit-plan.md","kind":"doc","markdown":` +
+				quotedJSON(specMarkdown) + `,"version":3,"blocks":` + rangesOf(specMarkdown) + `}`
+			_, got := plannedListed(t, hearing(documents, ""), Request{Words: words, Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
+			if len(got) != 1 || !strings.Contains(got[0], want) {
+				t.Fatalf("plan = %s, want one line holding %s", got, want)
+			}
+		})
+	}
+}
+
 func TestAnIssueWithNoDocumentIsSaidSo(t *testing.T) {
 	t.Parallel()
 	source := hearing(documented(), "")

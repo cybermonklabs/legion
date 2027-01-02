@@ -402,8 +402,8 @@ func (w questionWork) ended(ctx context.Context, read heldRead, err error) (ques
 func (w questionWork) Hold() { w.holding = true }
 
 // CallsLeft is the run's bound of model calls less the calls it made: those counted when the run
-// was claimed and each call sent since, or the count the server gave with a decision where that is
-// more. A run that names no bound has none.
+// was claimed and each call sent since, or the count the server gave with a decision or with a web
+// search through the model where that is more. A run that names no bound has none.
 func (w questionWork) CallsLeft() (int, bool) {
 	if w.run.CallLimit <= 0 {
 		return 0, false
@@ -476,6 +476,7 @@ func (w questionWork) Outside(ctx context.Context, label string, read question.O
 	if answer.Unsaved {
 		w.unsaved.Store(true)
 	}
+	w.counted(answer.CallsUsed)
 	outside.answer = answer
 	switch keepable, err := w.keepable(outside); {
 	case err != nil:

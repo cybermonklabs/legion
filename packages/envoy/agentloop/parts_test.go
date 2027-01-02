@@ -152,7 +152,7 @@ func TestAChoiceThatOneQuestionTakesIsAskedOnceAsItIs(t *testing.T) {
 	}
 }
 
-func TestALongChoiceIsAskedInPartsAllAtOnceWithinTheServicesBounds(t *testing.T) {
+func TestALongChoiceIsAskedInPartsAFewAtOnceWithinTheServicesBounds(t *testing.T) {
 	t.Parallel()
 	const sessions = 3000
 	m := &partsModel{hold: 100 * time.Millisecond, answer: func(id string, options map[string]string, _ int) (Decision, Fault) {
@@ -210,8 +210,8 @@ func TestALongChoiceIsAskedInPartsAllAtOnceWithinTheServicesBounds(t *testing.T)
 	if !paired {
 		t.Errorf("no request holds two parts: %v", m.partRequests())
 	}
-	if len(m.asked) < 3 || m.most != len(m.asked) {
-		t.Errorf("%d requests were asked, at most %d at once; want them all at once", len(m.asked), m.most)
+	if len(m.asked) <= PartsAtOnce || m.most != PartsAtOnce {
+		t.Errorf("%d requests were asked, at most %d at once; want %d (PartsAtOnce) at once", len(m.asked), m.most, PartsAtOnce)
 	}
 	if parts < sessions/MaxChoices {
 		t.Errorf("the choice was asked in %d parts", parts)
@@ -556,6 +556,135 @@ func TestOnePartThatNamesASessionUnsurelyBesideANearSessionIsAskedAgain(t *testi
 			}
 			if got := result.Answers[partsTarget].Choice; got != want {
 				t.Errorf("the choice is %q, want %s", got, want)
+			}
+		})
+	}
+}
+
+func ferrySessions(n int) Question {
+	options := map[string]string{"none": "None of these."}
+	for i := range n {
+		options[fmt.Sprintf("session-%04d", i)] = strings.Repeat("ferry ", 12)
+	}
+	criteria, _ := json.Marshal(options)
+	return Question{Type: "choice", Instructions: "Which session?", Criteria: criteria, None: "none"}
+}
+
+func answeredNone(requests, parts *atomic.Int64) func(context.Context, map[string]Question) (DecideResult, error) {
+	return func(_ context.Context, questions map[string]Question) (DecideResult, error) {
+		requests.Add(1)
+		parts.Add(int64(len(questions)))
+		answers := map[string]Decision{}
+		for id := range questions {
+			answers[id] = Decision{Type: "choice", Choice: "none", Confidence: 1, Probabilities: map[string]float64{"none": 1}}
+		}
+		return DecideResult{Answers: answers}, nil
+	}
+}
+
+func TestADecisionWhoseLongChoicesTakeMoreThanMaxPartsIsAskedNothing(t *testing.T) {
+	t.Parallel()
+	full := MaxChoices - 1
+	for _, tc := range []struct {
+		name      string
+		state     int
+		questions map[string]Question
+		parts     int
+		asked     bool
+	}{
+		{"3,000 sessions and 1,000 bytes of state", 1_000, map[string]Question{"session": ferrySessions(3000)}, 12, true},
+		{"3,000 sessions and 20,000 bytes of state", 20_000, map[string]Question{"session": ferrySessions(3000)}, 28, true},
+		{"3,000 sessions and 29,000 bytes of state", 29_000, map[string]Question{"session": ferrySessions(3000)}, 300, false},
+		{"3,000 sessions and 30,000 bytes of state", 30_000, map[string]Question{"session": ferrySessions(3000)}, 3000, false},
+		{"MaxParts full parts", 1_000, map[string]Question{"session": ferrySessions(MaxParts * full)}, MaxParts, true},
+		{"one option more", 1_000, map[string]Question{"session": ferrySessions(MaxParts*full + 1)}, MaxParts + 1, false},
+		{"two choices whose parts together are more", 1_000,
+			map[string]Question{"a": ferrySessions(MaxParts/2*full + 1), "b": ferrySessions(MaxParts/2*full + 1)}, MaxParts + 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requests, parts atomic.Int64
+			p := Parts{State: tc.state, Tries: 1, Clear: 0.7, Ask: answeredNone(&requests, &parts)}
+			result, err := p.Batch(t.Context(), tc.questions)
+			if tc.asked {
+				if err != nil || result.Fault != "" || len(result.Answers) != len(tc.questions) {
+					t.Fatalf("Batch = %+v, %v; want an answer to each question", result, err)
+				}
+				if parts.Load() != int64(tc.parts) {
+					t.Errorf("the decision was asked in %d parts in %d requests, want %d parts", parts.Load(), requests.Load(), tc.parts)
+				}
+				return
+			}
+			var over TooManyParts
+			if !errors.As(err, &over) || over.Parts != tc.parts || requests.Load() != 0 || len(result.Answers) != 0 {
+				t.Errorf("Batch = %+v, %v after %d requests of %d parts; want TooManyParts of %d parts, no answer and no request",
+					result, err, requests.Load(), parts.Load(), tc.parts)
+			}
+		})
+	}
+}
+
+func TestOneDecisionTakesAtMostPartsAtOncePlacesOfTheCallSlots(t *testing.T) {
+	t.Parallel()
+	const callSlots = 16
+	for _, tc := range []struct {
+		name  string
+		state int
+		parts int
+		asked bool
+	}{
+		{"28 parts", 20_000, 28, true},
+		{"300 parts", 29_000, 300, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			slots := make(chan struct{}, callSlots)
+			slots <- struct{}{}
+			var guard sync.Mutex
+			held, most := 1, 1
+			place := func(ctx context.Context) (func(), error) {
+				select {
+				case slots <- struct{}{}:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				guard.Lock()
+				held++
+				most = max(most, held)
+				guard.Unlock()
+				return func() {
+					guard.Lock()
+					held--
+					guard.Unlock()
+					<-slots
+				}, nil
+			}
+			var requests, parts atomic.Int64
+			answer := answeredNone(&requests, &parts)
+			p := Parts{State: tc.state, Tries: 1, Clear: 0.7, Place: place, Ask: func(ctx context.Context, questions map[string]Question) (DecideResult, error) {
+				select {
+				case <-time.After(20 * time.Millisecond):
+				case <-ctx.Done():
+					return DecideResult{}, ctx.Err()
+				}
+				return answer(ctx, questions)
+			}}
+			_, err := p.Batch(t.Context(), map[string]Question{"session": ferrySessions(3000)})
+			guard.Lock()
+			defer guard.Unlock()
+			if tc.asked {
+				if err != nil || parts.Load() != int64(tc.parts) {
+					t.Fatalf("Batch = %v after %d parts, want %d parts answered", err, parts.Load(), tc.parts)
+				}
+				if most != PartsAtOnce {
+					t.Errorf("a decision of %d parts held %d of the %d call slots at once, the call's own among them; want %d (PartsAtOnce)",
+						tc.parts, most, callSlots, PartsAtOnce)
+				}
+				return
+			}
+			if most != 1 || requests.Load() != 0 {
+				t.Errorf("a decision of %d parts held %d of the %d call slots at once and asked %d requests (%v); want it refused with no place beside the call's own and no request",
+					tc.parts, most, callSlots, requests.Load(), err)
 			}
 		})
 	}

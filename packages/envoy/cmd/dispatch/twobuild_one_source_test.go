@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -405,6 +406,72 @@ func TestAnAnswerOfTheNewerBuildOutlivesItsFirstLeaseBesideTheOlder(t *testing.T
 		t.Fatalf("with the newer build killed, the release's sweep leaves its answer %v after it started with the endings %q; want %q",
 			releaseAnswerWindow+2*time.Second, endings, want)
 	}
+}
+
+// TestAShortAnswerOfTheOlderBuildEndsOnceAfterItStops: the release before begins a short answer,
+// held at its model once its first words are stored, and stops by SIGTERM or is killed, while the
+// newer build serves and streams the answer. Once the answer's deadline has passed by the
+// database's clock, the newer build's stream ends it: with one ending, and with every frame the
+// database holds, so the words the older build stored stay.
+func TestAShortAnswerOfTheOlderBuildEndsOnceAfterItStops(t *testing.T) {
+	t.Parallel()
+	for _, way := range []struct {
+		name   string
+		signal syscall.Signal
+	}{{"SIGTERM", syscall.SIGTERM}, {"SIGKILL", syscall.SIGKILL}} {
+		t.Run(way.name, func(t *testing.T) {
+			s := newOneSourceServers(t)
+			s.startOlder(t)
+			s.startNewer(t)
+			pool := s.builds.database.Pool
+			w := s.newWorld(t, s.older, "an answer of the older build that stops by "+way.name)
+			answer, err := w.startShortAnswer(s.older, "left by "+way.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(answer.release)
+			stored := storedTexts(t, pool, answer.id)
+			if stored == 0 {
+				t.Fatalf("the older build's answer %s streamed text but stored none", answer.id)
+			}
+			if err := s.older.Cmd.Process.Signal(way.signal); err != nil {
+				t.Fatalf("stop the older build by %s: %v", way.name, err)
+			}
+			s.older.WaitExit(t, way.name)
+			dateAnswerBack(t, pool, answer.id, releaseAnswerWindow+2*time.Second)
+			frames, err := answer.streams[len(answer.streams)-1].whole(s.ctx)
+			if err != nil {
+				t.Fatalf("the newer build's stream of the answer the older build left by %s: %v", way.name, err)
+			}
+			if err := oneTerminalFrame(frames); err != nil {
+				t.Fatalf("the newer build's stream of the answer the older build left by %s: %v", way.name, err)
+			}
+			var held int
+			if err := pool.QueryRow(t.Context(), `select count(*) from going_events where request_id = $1::uuid`, answer.id).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			shown := 0
+			for _, frame := range frames {
+				if strings.Contains(frame, " event: text ") {
+					shown++
+				}
+			}
+			if endings := answerEndings(t, pool, answer.id); len(endings) != 1 || held != len(frames) || shown < stored {
+				t.Fatalf("the answer the older build left by %s ends %q, and the newer build streamed %d of its %d frames, %d of its %d stored texts: %q; want one ending and every frame",
+					way.name, endings, len(frames), held, shown, stored, frames)
+			}
+			t.Logf("the answer the older build left by %s ends with %q", way.name, frames[len(frames)-1])
+		})
+	}
+}
+
+func storedTexts(t *testing.T, pool *store.Pool, id string) int {
+	t.Helper()
+	var texts int
+	if err := pool.QueryRow(t.Context(), `select count(*) from going_events where request_id = $1::uuid and name = 'text'`, id).Scan(&texts); err != nil {
+		t.Fatalf("read the text of answer %s: %v", id, err)
+	}
+	return texts
 }
 
 func TestTwoBuildsFollowAQuestionWhoseFollowerRowsChangedByHand(t *testing.T) {

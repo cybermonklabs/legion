@@ -185,6 +185,9 @@ func TestACallUsesTheTokenThatItsGuardMade(t *testing.T) {
 		{"no operations under a guard that names a block", apply(nil, ofBlock), 1, nil},
 		{"an edit that changes nothing, under a guard that names the document", apply(nothing, ofDocument), 2, nil},
 		{"an edit that changes nothing, under a guard that names a block", apply(nothing, ofBlock), 2, nil},
+		{"an edit of a reviewed document, under a guard that names the document", func(ctx context.Context) (string, error) {
+			return apply(nothing, ofDocument)(WithReviewedDocument(ctx, document))
+		}, 2, nil},
 		{"an edit refused by its guard on the document", apply(replace, model.EditPrecondition{Document: "sha256:another"}), 1, []model.EditPreconditionMismatch{
 			{Scope: "document", Expected: "sha256:another", Current: &document},
 		}},

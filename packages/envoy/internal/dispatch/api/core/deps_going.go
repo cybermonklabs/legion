@@ -33,5 +33,9 @@ type GoingDeps struct {
 	// while the run works (goingRunLease, going.go). Zero keeps thirty seconds; only a test sets
 	// a shorter one, so a row that holds a run past several terms of its lease runs in seconds.
 	GoingRunLease time.Duration
+	// PlanListedRows replaces the most rows that a plan's read of a list takes (question.ListedRows,
+	// 3,000). Zero keeps it; only a test sets fewer, so that a list longer than a plan reads is made
+	// of a few hundred records.
+	PlanListedRows int
 	GoingWriterTestHooks
 }

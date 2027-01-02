@@ -73,6 +73,7 @@ func (s *Server) goingRunFor(ctx context.Context, run goingrun.Run, replies []st
 	if err != nil {
 		return goingRunWithPlan{}, err
 	}
+	reader.Lookups.Lists = &goingplan.ListReads{}
 	plan, err := goingplan.PlanOf(ctx, pool, run.ID, model.CanonicalLogin(caller.ID))
 	if err != nil {
 		return goingRunWithPlan{}, err
@@ -197,6 +198,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		plan  *goingplan.Plan
 		held  bool
 		asker model.Actor
+		lists = &goingplan.ListReads{}
 	)
 	err := goingrun.WithLeasedPlan(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		if err := store.AllowIdle(ctx, tx, GoingCallTime); err != nil {
@@ -243,6 +245,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		}
 		var inserted bool
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, proposal, func() (goingplan.Plan, error) {
+			backend.Lookups.Lists = lists
 			built, err := goingplan.Build(ctx, run, proposal, backend)
 			if err == nil && !filing && carry.carries(proposal) {
 				var calls map[int]goingplan.CarriedCall
@@ -273,6 +276,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if err != nil {
 			return err
 		}
+		reader.Lookups.Lists = lists
 		if err := reader.ReleaseForAPI(ctx, plan); err != nil {
 			return err
 		}
@@ -346,8 +350,10 @@ func PlanWithoutWords(catalogue goingapi.Catalogue, plan *goingplan.Plan) *going
 // RowWithoutWords is the row without a part that can hold words of a source: its reason and its
 // source's record and words are hidden whole, and its call, its values and what it shows before,
 // after and as its target was keep only the strings its route's schema makes a key, an id or one
-// of a fixed set (goingapi.Catalogue.Bare). The row says its change again in the values left; a
-// row whose call the catalogue does not hold says only that something is hidden.
+// of a fixed set (goingapi.Catalogue.Bare). Its document keeps its version and count of deletes
+// alone, since a guess at the document's words can be checked against its token and the sha256 of
+// its text. The row says its change again in the values left; a row whose call the catalogue does
+// not hold says only that something is hidden.
 func RowWithoutWords(catalogue goingapi.Catalogue, row goingplan.Row) goingplan.Row {
 	var operation goingapi.Operation
 	call, err := goingapi.ParseCall(row.Arguments)
@@ -387,6 +393,9 @@ func RowWithoutWords(catalogue goingapi.Catalogue, row goingplan.Row) goingplan.
 			}
 		}
 		row.Source = &source
+	}
+	if row.Document != nil {
+		row.Document = &goingplan.DocumentAt{Version: row.Document.Version, DeleteCount: row.Document.DeleteCount}
 	}
 	return row
 }

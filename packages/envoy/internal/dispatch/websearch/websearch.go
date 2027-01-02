@@ -29,6 +29,14 @@ type Provider interface {
 	Search(ctx context.Context, query string) ([]Result, error)
 }
 
+// CallsModel says whether each search of the provider is a call of a model, which the run's bound
+// of model calls counts as one: true for a provider whose CallsModel method says so, as the kind
+// that searches through the command bar's model group does.
+func CallsModel(p Provider) bool {
+	model, is := p.(interface{ CallsModel() bool })
+	return is && model.CallsModel()
+}
+
 // Config is what a provider is built from: the settings the operator set for it, and the command
 // bar's own model group, which the kind that searches through the model needs.
 type Config struct {

@@ -27,5 +27,7 @@ type GoingDepsInput struct {
 	GoingRunEvents     *core.GoingRunEventSignal
 	// GoingRunLease replaces the thirty-second lease of a run; see Deps.GoingRunLease.
 	GoingRunLease time.Duration
+	// PlanListedRows replaces the rows a plan's read of a list takes; see Deps.PlanListedRows.
+	PlanListedRows int
 	core.GoingWriterTestHooks
 }
