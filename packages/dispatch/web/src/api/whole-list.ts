@@ -14,11 +14,9 @@ interface WholeListRules<Page, Row> {
   readonly keptChanging?: string;
   readonly keyOf: (row: Row) => string;
   readonly limit: number;
-  readonly pageSlot?: PageSlot;
   readonly rowsJoinAtEnd?: boolean;
   readonly rowsMoveUp?: boolean;
   readonly rowsOf: (page: Page) => readonly Row[] | null | undefined;
-  readonly sameRow?: (before: Row, after: Row) => boolean;
 }
 
 export function pageSlots(slots = PAGES_IN_FLIGHT): PageSlot {
@@ -46,16 +44,14 @@ export function wholeList<Page extends { readonly total: number }, Row>({
   keptChanging,
   keyOf,
   limit,
-  pageSlot,
   rowsJoinAtEnd = false,
   rowsMoveUp = false,
   rowsOf,
-  sameRow = () => true,
 }: WholeListRules<Page, Row>) {
   return async (
     readPage: (page: PageRequest) => Promise<Page>
   ): Promise<{ first: Page; rows: Row[] }> => {
-    const withPageSlot = pageSlot ?? pageSlots();
+    const withPageSlot = pageSlots();
     const context = readContext();
     let failure: { error: unknown } | undefined;
     const readInSlot = (offset: number) =>
@@ -96,12 +92,7 @@ export function wholeList<Page extends { readonly total: number }, Row>({
         if (previous === undefined) return true;
         const before = rowsOf(previous)?.at(-1);
         const after = rowsOf(page)?.[0];
-        return (
-          before !== undefined &&
-          after !== undefined &&
-          keyOf(before) === keyOf(after) &&
-          sameRow(before, after)
-        );
+        return before !== undefined && after !== undefined && keyOf(before) === keyOf(after);
       });
       const consistent = complete && joined;
       const order = consistent ? JSON.stringify([...rows.keys()]) : undefined;

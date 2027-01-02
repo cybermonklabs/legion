@@ -19,17 +19,16 @@ import { createAsk, createIssue, createProject } from "./api";
 import { stubProjects } from "./configurations";
 import { expectView } from "./issue-views";
 import { engineOf } from "./stub/engine";
-import { knownMisses } from "./stub/known-misses";
+import { knownMisses, openIssueListMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const session = { actor: { id: "e2e-nav", kind: "session" as const }, as: "agent" as const };
 
 const abortsUnanswered = knownMisses(
-  {
+  ...openIssueListMisses("CORE", {
     project: "stub",
-    request: "GET //stub/api/v1/issues?open=true&project=CORE",
     row: "the rail's New issue button opens the create dialog, preselecting the page's project",
-  },
+  }),
   {
     project: "stub",
     request: "GET //stub/api/v1/me/state",

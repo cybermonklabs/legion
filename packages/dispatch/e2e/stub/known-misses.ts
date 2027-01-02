@@ -16,6 +16,17 @@ export function knownMisses(...entries: KnownMiss[]): KnownMisses {
   return { entries };
 }
 
+export function openIssueListMisses(
+  key: string,
+  { project, row }: Omit<KnownMiss, "request">
+): KnownMiss[] {
+  return [
+    `limit=200&open=true&project=${key}&sort=status`,
+    `label=legion&limit=200&open=true&project=${key}&sort=rank&status=todo`,
+    `limit=250&open=true&project=${key}&sort=created`,
+  ].map((query) => ({ project, request: `GET //stub/api/v2/issues?${query}`, row }));
+}
+
 function decodedName(pair: string): string {
   const raw = pair.split("=")[0] ?? pair;
   let name = "";

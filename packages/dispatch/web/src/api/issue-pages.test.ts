@@ -8,6 +8,7 @@ import { inIssueListOrder } from "../lib/issue-order";
 import { issueStatuses } from "../lib/issue-status";
 import { everyIssue, type IssueFilters, type IssuePages } from "./issue-pages";
 import { routeUrl } from "./paths";
+import { claimedRead, readingAs } from "./read-purpose";
 
 const NOW = Date.parse("2027-01-02T00:00:00Z");
 const MINUTE_MS = 60_000;
@@ -242,7 +243,7 @@ const moves: readonly (readonly [string, () => readonly IssueSummary[], readonly
 ];
 
 test.each(moves)(
-  "when %s during the read, every other issue comes back once, whichever page it lands between",
+  "when %s during the read, the list with the changed issues read again is exact, whichever page it lands between",
   async (_, change, uncertain) => {
     const start = () =>
       server(
@@ -252,13 +253,24 @@ test.each(moves)(
       );
     const quiet = start();
     await everyIssue(quiet.pages, { open: true });
-    const wanted = keysOf(quiet.rows()).filter((key) => !uncertain.includes(key));
+    const wanted = keysOf(quiet.rows())
+      .filter((key) => !uncertain.includes(key))
+      .sort();
     for (let after = 1; after <= quiet.asked.length; after += 1) {
       const dispatch = start();
       dispatch.afterAnswer(after, () => dispatch.put(...change()));
-      const keys = keysOf(await everyIssue(dispatch.pages, { open: true }));
+      const issues = await everyIssue(dispatch.pages, { open: true });
+      const keys = keysOf(issues);
       expect(new Set(keys).size).toBe(keys.length);
-      expect(keys.filter((key) => !uncertain.includes(key)).sort()).toEqual([...wanted].sort());
+      expect(keys).toEqual(inOrder(issues));
+      expect(keys.filter((key) => !uncertain.includes(key)).sort()).toEqual(wanted);
+
+      const changed = keysOf(change());
+      const again = dispatch.rows().filter((row) => changed.includes(row.key));
+      const kept = issues.filter(({ key }) => !changed.includes(key));
+      const open = (rows: readonly IssueSummary[]) =>
+        rows.filter(({ status }) => status !== "done");
+      expect(inOrder(open([...kept, ...again]))).toEqual(inOrder(open(dispatch.rows())));
     }
   }
 );
@@ -316,6 +328,24 @@ test("two reads at once have eight pages out between them, and never more", asyn
   await dispatch.answerEach();
   expect(dispatch.mostOut()).toBe(8);
   expect((await lists).map(({ length }) => length)).toEqual([2_801, 2_801]);
+});
+
+test("background reads that get no answer leave a person's list its own places", async () => {
+  const stuck = heldServer();
+  const background = readingAs(claimedRead(20), () => everyIssue(stuck.pages, {}));
+  await turn();
+  stuck.out[0]?.resolve();
+  await turn();
+  const second = readingAs(claimedRead(20), () => everyIssue(stuck.pages, {}));
+  await turn();
+  expect(stuck.mostOut()).toBe(4);
+
+  const dispatch = server(spread(mixed));
+  expect(await everyIssue(dispatch.pages, {})).toHaveLength(2_801);
+
+  await stuck.answerEach();
+  expect(await background).toHaveLength(2_801);
+  expect(await second).toHaveLength(2_801);
 });
 
 test("a failed page fails the read at once, stops the pages that are out, and starts no later one", async () => {

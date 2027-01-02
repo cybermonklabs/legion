@@ -66,8 +66,7 @@ export function useListingRead(
     enabled: enabled && readsFirst && whole.data === undefined,
   });
   const page = first.data?.pages[0];
-  const complete =
-    page !== undefined && page.total !== null && (page.items ?? []).length >= page.total;
+  const complete = page?.next === null;
   const rows = whole.data ?? page?.items ?? undefined;
   const allIn = whole.data !== undefined || complete;
   const total = whole.data?.length ?? page?.total ?? undefined;
@@ -106,12 +105,10 @@ export function useIssueTableItems(
   {
     openRead,
     readsNames,
-    readsRegistry,
     wantsDone,
   }: {
     openRead: ListingRead | undefined;
     readsNames: boolean;
-    readsRegistry: boolean;
     wantsDone: boolean;
   }
 ) {
@@ -124,13 +121,11 @@ export function useIssueTableItems(
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
-  useIssueListClaimRoster(issueListingQuery(listing).queryKey, all);
   const text = useAgentText(all, readsNames);
   const label = readsNames ? text.label : actorLabelText;
   const agents = useMemo(() => (readsNames ? agentsOf(all) : []), [all, readsNames]);
   const names = useAgentRegistry({ sessions: agents }, readsNames);
-  const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
-  const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
+  const registry = useIssueListClaimRoster(issueListingQuery(listing).queryKey, all);
   const allItems = useMemo(
     () =>
       buildItems(

@@ -1,11 +1,11 @@
 import type { IssueSummary } from "@legion/contracts";
 import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-import type { QueryClient, QueryFunctionContext } from "@tanstack/react-query";
+import type { QueryFunctionContext } from "@tanstack/react-query";
 
 import { inIssueListOrder } from "../lib/issue-order";
 import { api } from "./client";
 import type { IssueFilters, IssuePageQuery } from "./issue-pages";
-import { type RowNames, readNamedBeside, takeNamedRows } from "./query-refresh";
+import { namedRowsToRead, type RowNames, readNamedBeside } from "./query-refresh";
 import { sameRead } from "./read-purpose";
 
 type Answers = ReadonlyMap<string, IssueSummary | undefined>;
@@ -21,29 +21,9 @@ export function issueRowsIn(data: unknown): readonly IssueSummary[] {
   ];
 }
 
-function withCachedDescendants(client: QueryClient, roots: readonly string[]): Set<string> {
-  const reached = new Set(roots);
-  if (reached.size === 0) return reached;
-  const children = new Map<string, string[]>();
-  for (const [, data] of client.getQueriesData({ queryKey: ["issues"] })) {
-    for (const { key, parent } of issueRowsIn(data)) {
-      if (parent === null) continue;
-      const known = children.get(parent);
-      if (known === undefined) children.set(parent, [key]);
-      else known.push(key);
-    }
-  }
-  for (const key of reached) {
-    for (const child of children.get(key) ?? []) reached.add(child);
-  }
-  return reached;
-}
-
 async function readNamed(
-  client: QueryClient,
   filters: IssueFilters,
   { keys, roots }: RowNames,
-  held: readonly IssueSummary[],
   signal: AbortSignal
 ): Promise<Answers> {
   const same = sameRead();
@@ -57,28 +37,38 @@ async function readNamed(
       page = await same(() => api.nextIssuePage(next, { signal }));
     }
   };
+  const byKey = async (named: readonly string[], within: IssueFilters): Promise<IssueSummary[]> => {
+    const batches = Array.from(
+      { length: Math.ceil(named.length / MAX_ISSUE_PAGE_LIMIT) },
+      (_, at) => named.slice(at * MAX_ISSUE_PAGE_LIMIT, (at + 1) * MAX_ISSUE_PAGE_LIMIT)
+    );
+    const answered = await Promise.all(
+      batches.map((key) => everyRow({ ...within, key, limit: key.length, sort: "created" }))
+    );
+    return answered.flat();
+  };
 
-  const named = [...new Set([...keys, ...withCachedDescendants(client, roots)])];
-  const answers = new Map<string, IssueSummary | undefined>(named.map((key) => [key, undefined]));
-  const batches = Array.from({ length: Math.ceil(named.length / MAX_ISSUE_PAGE_LIMIT) }, (_, at) =>
-    named.slice(at * MAX_ISSUE_PAGE_LIMIT, (at + 1) * MAX_ISSUE_PAGE_LIMIT)
+  const named = new Set([...keys, ...roots]);
+  const below = async (): Promise<IssueSummary[]> => {
+    const { advances, moved, own, ...others } = filters;
+    const parents = (await byKey(roots, {})).filter(({ progress }) => progress.children !== null);
+    const rows = await Promise.all(
+      parents.map(({ key: ancestor }) =>
+        everyRow({ ...others, ancestor, limit: MAX_ISSUE_PAGE_LIMIT, sort: "created" })
+      )
+    );
+    const found = new Map(rows.flat().map((row) => [row.key, row]));
+    for (const key of named) found.delete(key);
+    if (advances === undefined) return [...found.values()];
+    for (const key of found.keys()) answers.set(key, undefined);
+    return byKey([...found.keys()], filters);
+  };
+
+  const answers = new Map<string, IssueSummary | undefined>(
+    [...named].map((key) => [key, undefined])
   );
-  const answered = await Promise.all(
-    batches.map((key) => everyRow({ ...filters, key, limit: key.length, sort: "created" }))
-  );
+  const answered = await Promise.all([byKey([...named], filters), below()]);
   for (const row of answered.flat()) answers.set(row.key, row);
-  if (filters.advances === undefined) return answers;
-
-  const parents = roots.filter((root) => {
-    const row = answers.get(root) ?? held.find(({ key }) => key === root);
-    return row === undefined || row.progress.children !== null;
-  });
-  const below = await Promise.all(
-    parents.map((ancestor) =>
-      everyRow({ ...filters, ancestor, limit: MAX_ISSUE_PAGE_LIMIT, sort: "created" })
-    )
-  );
-  for (const row of below.flat()) answers.set(row.key, row);
   return answers;
 }
 
@@ -101,9 +91,9 @@ export async function readIssueList(
   const held = client.getQueryData<IssueSummary[]>(queryKey);
   if (query === undefined || held === undefined) return api.listIssues(filters, { signal });
 
-  const named = takeNamedRows(query);
+  const named = namedRowsToRead(query);
   if (named !== undefined) {
-    const answers = await readNamed(client, filters, named, held, signal);
+    const answers = await readNamed(filters, named, signal);
     return withAnswers(client.getQueryData<IssueSummary[]>(queryKey) ?? held, answers);
   }
 
@@ -111,13 +101,7 @@ export async function readIssueList(
   const ends = AbortSignal.any([signal, landed.signal]);
   const shown = new Map<string, IssueSummary | undefined>();
   const stop = readNamedBeside(client, query, async (rows) => {
-    const answers = await readNamed(
-      client,
-      filters,
-      rows,
-      client.getQueryData<IssueSummary[]>(queryKey) ?? held,
-      ends
-    );
+    const answers = await readNamed(filters, rows, ends);
     ends.throwIfAborted();
     for (const [key, row] of answers) shown.set(key, row);
     client.setQueryData<IssueSummary[]>(

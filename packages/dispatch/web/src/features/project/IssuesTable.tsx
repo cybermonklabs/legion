@@ -334,11 +334,7 @@ export function IssuesTable({
   const wantsDone =
     !inDone && !whole && (statusPicked.length === 0 || statusPicked.includes("done"));
   const claimPicked = (filters.find((filter) => filter.id === "claim")?.value ?? []) as string[];
-  // Which claims have lapsed is the agent registry's answer, read only while the Claimed by
-  // filter asks for it: because it is picked, or because its panel is open and counting. It names
-  // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
-  const readsRegistry = wantsFree || openFilter === "claim";
   const done = useDoneIssues(project ?? "", {
     enabled: inDone,
     flagged: flags.needsYou || flags.unread,
@@ -350,7 +346,6 @@ export function IssuesTable({
     useIssueTableItems(listing, {
       openRead: done.read ?? openRead,
       readsNames: usesAgentNames(view, openFilter),
-      readsRegistry,
       wantsDone,
     });
   const loading = issues.isPending || userState.isPending;
@@ -638,8 +633,7 @@ export function IssuesTable({
   // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
   // of rows names rows the first page may not reach.
   const pagesIn =
-    done.serverPage !== undefined ||
-    ((!wantsDone || everyIssue.data !== undefined) && issues.allIn);
+    done.serverPage !== undefined || ((!wantsDone || everyIssue.allIn) && issues.allIn);
   useEffect(() => {
     if (pagesIn && pagination.pageIndex >= Math.max(pageCount, 1))
       table.setPageIndex(Math.max(pageCount - 1, 0));

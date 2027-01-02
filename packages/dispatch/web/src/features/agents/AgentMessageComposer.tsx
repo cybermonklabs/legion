@@ -1,7 +1,11 @@
+import type { IssueSummary } from "@legion/contracts";
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import {
   hashKey,
+  type InfiniteData,
   keepPreviousData,
   type MutationKey,
+  replaceEqualDeep,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -17,6 +21,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
+import type { IssuePage } from "../../api/issue-pages";
 import { agentCommentsQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -275,6 +280,28 @@ const ISSUE_TEXT_MAX = 200;
 
 const chosenIssueKey = (issueKey: string) => ["agents", "issue-picker", "chosen", issueKey];
 
+type IssueChoicePages = InfiniteData<IssuePage, string>;
+
+const rowsIn = ({ items }: IssuePage): readonly IssueSummary[] => items ?? [];
+
+function inFewestPages(held: unknown, answer: unknown): unknown {
+  const read = answer as IssueChoicePages;
+  const pages: IssuePage[] = [];
+  const pageParams: string[] = [];
+  for (const [at, page] of read.pages.entries()) {
+    const last = pages.pop();
+    const items = [...(last === undefined ? [] : rowsIn(last)), ...rowsIn(page)];
+    if (last !== undefined && items.length <= MAX_ISSUE_PAGE_LIMIT) {
+      pages.push({ ...page, items });
+      continue;
+    }
+    if (last !== undefined) pages.push(last);
+    pages.push(page);
+    pageParams.push(read.pageParams[at] ?? "");
+  }
+  return replaceEqualDeep(held, { pageParams, pages });
+}
+
 const foldLabel = (label: string) => label.trim().toLowerCase();
 
 function askedText(typed: string): string {
@@ -294,13 +321,16 @@ function useIssueChoices(open: boolean, issueKey: string) {
     enabled: open,
     initialPageParam: "",
     placeholderData: keepPreviousData,
-    queryFn: ({ pageParam, signal }) =>
-      pageParam === ""
-        ? api.listIssuePage(
-            { open: true, sort: "status", limit: ISSUE_ROWS, ...(text === "" ? {} : { q: text }) },
-            { signal }
-          )
-        : api.nextIssuePage(pageParam, { signal }),
+    structuralSharing: inFewestPages,
+    queryFn: ({ pageParam, queryKey, signal }) => {
+      if (pageParam !== "") return api.nextIssuePage(pageParam, { signal });
+      const [first] = queryClient.getQueryData<IssueChoicePages>(queryKey)?.pages ?? [];
+      const limit = Math.max(ISSUE_ROWS, first === undefined ? 0 : rowsIn(first).length);
+      return api.listIssuePage(
+        { open: true, sort: "status", limit, ...(text === "" ? {} : { q: text }) },
+        { signal }
+      );
+    },
     getNextPageParam: ({ next }) => next,
     queryKey: ["agents", "issue-picker", "list", text],
   });
@@ -316,12 +346,7 @@ function useIssueChoices(open: boolean, issueKey: string) {
     queryKey: chosenIssueKey(issueKey),
   });
   const rows = useMemo(
-    () =>
-      new Map(
-        (list.data?.pages ?? [])
-          .flatMap(({ items }) => items ?? [])
-          .map((issue) => [issue.key, issue])
-      ),
+    () => new Map((list.data?.pages ?? []).flatMap(rowsIn).map((issue) => [issue.key, issue])),
     [list.data]
   );
   const closed = chosen.data === null;
@@ -356,6 +381,12 @@ function useIssueChoices(open: boolean, issueKey: string) {
     pick: (key: string) => {
       const issue = rows.get(key);
       if (issue === undefined) return;
+      const held = queryClient.getQueryState<IssueSummary | null>(chosenIssueKey(key));
+      const heldIsNewer =
+        held?.data == null
+          ? held !== undefined && held.dataUpdatedAt > list.dataUpdatedAt
+          : held.data.last_seq > issue.last_seq;
+      if (heldIsNewer) return;
       queryClient.setQueryData(chosenIssueKey(key), issue, { updatedAt: list.dataUpdatedAt });
     },
     reading: list.isPending || waits || readsOn || list.isFetchingNextPage,

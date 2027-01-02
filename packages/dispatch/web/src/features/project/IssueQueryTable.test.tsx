@@ -31,14 +31,13 @@ type Filters = NonNullable<Parameters<typeof api.get<"/api/v2/issues">>[2]>;
 
 interface TestPage {
   readonly items: readonly (typeof issueSummary & { readonly last_event_id: number })[];
-  readonly limit: number;
-  readonly offset: number;
+  readonly next: null;
   readonly total: number;
 }
 
 function page(title?: string): TestPage {
   const items = title === undefined ? [] : [{ ...issueSummary, title, last_event_id: 1 }];
-  return { items, limit: 250, offset: 0, total: items.length };
+  return { items, next: null, total: items.length };
 }
 
 function answerIssues(
@@ -231,8 +230,8 @@ for (const owner of ["editor", "Markdown reader"] as const) {
       const table = await screen.findByRole("region", { name: "Issues: Label untouched" });
       const row = await within(table).findByRole("link", { name: "CORE-1 Untouched issue" });
       expect(sent).toHaveLength(2);
-      expect(sent).toContainEqual(expect.objectContaining({ status: ["todo"], offset: 0 }));
-      expect(sent).toContainEqual(expect.objectContaining({ label: ["untouched"], offset: 0 }));
+      expect(sent).toContainEqual(expect.objectContaining({ status: ["todo"], sort: "created" }));
+      expect(sent).toContainEqual(expect.objectContaining({ label: ["untouched"], sort: "created" }));
       expect(within(table).getByTestId("list2-scroll")).toBeDefined();
 
       jest.useFakeTimers();
@@ -268,14 +267,14 @@ for (const owner of ["editor", "Markdown reader"] as const) {
 
       await tick(150);
       expect(sent.slice(2)).toHaveLength(2);
-      expect(sent.slice(2)).toContainEqual(expect.objectContaining({ priority: ["0"], offset: 0 }));
+      expect(sent.slice(2)).toContainEqual(expect.objectContaining({ priority: ["0"], sort: "created" }));
       expect(sent.slice(2)).toContainEqual(
         expect.objectContaining({
           project: ["CORE", "OTHER"],
           label: ["ready"],
           status: ["todo"],
           priority: ["2"],
-          offset: 0,
+          sort: "created",
         })
       );
 
@@ -283,7 +282,7 @@ for (const owner of ["editor", "Markdown reader"] as const) {
       await tick(0);
       expect(sent).toHaveLength(5);
       expect(sent[4]).toEqual(
-        expect.objectContaining({ label: ["ready"], status: ["done"], priority: ["2"], offset: 0 })
+        expect.objectContaining({ label: ["ready"], status: ["done"], priority: ["2"], sort: "closed_at" })
       );
       const changed = within(
         screen.getByRole("region", { name: "Issues: Project CORE, OTHER; Label ready" })

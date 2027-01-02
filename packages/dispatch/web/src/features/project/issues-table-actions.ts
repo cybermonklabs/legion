@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { api, issuePatchRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { everyAdvancesIssue, issueListingQuery } from "../../api/queries";
+import { advancesIssuesParams, issueListingQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import {
@@ -69,9 +69,11 @@ export function useIssueTableActions({
     setNotice({ kind: text.startsWith("Changes not saved") ? "error" : "success", text })
   );
   const listAll = () =>
-    "project" in listing
-      ? api.listIssues({ project: [listing.project], status: ["todo"] })
-      : everyAdvancesIssue({ ...listing, statuses: ["todo"] });
+    api.listIssues({
+      ...("project" in listing ? { project: [listing.project] } : advancesIssuesParams(listing)),
+      label: ["legion"],
+      status: ["todo"],
+    });
 
   const apply = async ({ key, input, write }: Patch) => {
     try {

@@ -9,7 +9,8 @@ import { pageSlots } from "./whole-list";
 
 export const ISSUE_PAGE_ROWS = 200;
 
-const withPageSlot = pageSlots(8);
+const personsPageSlot = pageSlots(8);
+const backgroundPageSlot = pageSlots(4);
 
 export type IssuePageQuery = Query<"/api/v2/issues", "get">;
 
@@ -21,7 +22,7 @@ export type IssueFilters = Omit<
 export interface IssuePage {
   readonly items: IssueSummary[] | null;
   readonly next: string | null;
-  readonly total: number | null;
+  readonly total: number;
 }
 
 export interface IssuePages {
@@ -58,6 +59,7 @@ export async function everyIssue(
   const read = async (ask: () => Promise<IssuePage>): Promise<IssuePage> => {
     try {
       await claimAhead(context);
+      const withPageSlot = context.purpose === "background" ? backgroundPageSlot : personsPageSlot;
       const page = await withPageSlot(async () => {
         try {
           ends.throwIfAborted();
@@ -67,7 +69,6 @@ export async function everyIssue(
           throw error;
         }
       });
-      if (page.total === null) throw new Error("The issue list did not report a total.");
       for (const row of page.items ?? []) {
         const held = rows.get(row.key);
         if (held === undefined || held.last_seq <= row.last_seq) rows.set(row.key, row);
@@ -87,9 +88,8 @@ export async function everyIssue(
   };
   const fromBothEnds = async (part: IssueFilters, first: IssuePage) => {
     if (first.next === null) return;
-    if ((first.total ?? 0) <= 2 * MAX_ISSUE_PAGE_LIMIT) return toTheEnd(first);
+    if (first.total <= 2 * MAX_ISSUE_PAGE_LIMIT) return toTheEnd(first);
     const seen = new Set((first.items ?? []).map(({ key }) => key));
-    const total = first.total ?? 0;
     let met = false;
     let out = 2;
     const walk = async (start: Promise<IssuePage>) => {
@@ -100,9 +100,9 @@ export async function everyIssue(
           met ||= seen.has(key);
           seen.add(key);
         }
-        met ||= page.next === null || seen.size >= total;
+        met ||= page.next === null || seen.size >= first.total;
         const coming = out * MAX_ISSUE_PAGE_LIMIT;
-        if (met || page.next === null || (out > 0 && seen.size + coming >= total)) return;
+        if (met || page.next === null || (out > 0 && seen.size + coming >= first.total)) return;
         out += 1;
         page = await after(page.next);
       }
@@ -113,7 +113,7 @@ export async function everyIssue(
     const first = await firstOf({ ...part, sort: "closed_at" });
     const from = first.items?.at(-1)?.closed_at;
     if (first.next === null || from == null) return first;
-    const left = (first.total ?? 0) - MAX_ISSUE_PAGE_LIMIT;
+    const left = first.total - MAX_ISSUE_PAGE_LIMIT;
     await Promise.all(
       closeWindows(part, from, left).map(async (window) =>
         toTheEnd(await firstOf({ ...window, sort: "closed_at" }))
@@ -146,7 +146,6 @@ export async function everyIssue(
     }
     if (walk > 0) await fromBothEnds(filters, first);
     const counted = await read(() => pages.first({ ...filters, limit: 0, sort: "created" }, ends));
-    if (counted.total === null) throw new Error("The issue list did not report a total.");
     if (rows.size === counted.total) return [...rows.values()].sort(inIssueListOrder);
   }
   throw new Error("The issues kept changing while they were read. Try again.");

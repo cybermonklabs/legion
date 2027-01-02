@@ -7,7 +7,8 @@ import { issueSummary } from "../__tests__/issue-picks";
 import { inIssueListOrder } from "../lib/issue-order";
 import { api } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
-import type { IssueFilters } from "./issue-pages";
+import { everyIssue, type IssueFilters } from "./issue-pages";
+import { documentIssueQuery } from "./issue-query";
 import { routeUrl } from "./paths";
 import { advancesIssuesQuery, projectIssuesQuery } from "./queries";
 import { DispatchQueryClient } from "./query-client";
@@ -386,8 +387,93 @@ test("a project list reads the issues below one whose inherited fields changed",
   tell(client, issueEvent("CORE-1", ["advances"]));
   await advance(300);
 
-  expect(named).toEqual([["CORE-1", "CORE-2", "CORE-3"]]);
+  expect(named).toEqual([["CORE-1"], ["CORE-1"], []]);
+  expect(api.listIssuePage).toHaveBeenLastCalledWith(
+    { ancestor: "CORE-1", limit: 250, project: ["CORE"], sort: "created" },
+    { signal: expect.any(AbortSignal) }
+  );
   expect(shown(client)).toEqual(freshList({ project: ["CORE"] }));
+});
+
+const RUNNING = ["in_progress", "testing", "needs_review", "retro"] as const;
+
+test.each([
+  {
+    between: { status: "todo" } as const,
+    filters: { advances: ["none"], status: [...RUNNING] } satisfies IssueFilters,
+    name: "no priority's list",
+    query: advancesIssuesQuery({ advances: "none", statuses: RUNNING }),
+  },
+  {
+    between: { closed_at: "2026-09-10T00:00:00Z", status: "done" } as const,
+    filters: { open: true, project: ["CORE"] } satisfies IssueFilters,
+    name: "a project's open list",
+    query: projectIssuesQuery("CORE", [], true),
+  },
+])("$name follows an issue whose parent it does not hold", async ({ between, filters, query }) => {
+  server = [
+    numbered(1, { ...family(1, null), status: "in_progress" }),
+    numbered(2, { ...family(1, "CORE-1"), ...between }),
+    numbered(3, { ...family(null, "CORE-2"), status: "in_progress" }),
+  ];
+  const client = pageClient();
+  show(client, query);
+  await advance(1_500);
+  expect(shown(client, query.queryKey).map(({ key }) => key)).toEqual(["CORE-1", "CORE-3"]);
+
+  for (const key of ["CORE-1", "CORE-2", "CORE-3"]) {
+    write(key, { advances: [{ id: PRIORITY, inherited: key !== "CORE-1" }] });
+  }
+  tell(client, issueEvent("CORE-1", ["advances"]));
+  await advance(1_500);
+  expect(shown(client, query.queryKey)).toEqual(freshList(filters));
+  expect(wholes).toHaveLength(1);
+});
+
+test("sixty issues without children that take a priority at once cost a list two requests", async () => {
+  server = rowsTo(60).map((row) => ({ ...row, ...family(null, null), status: "in_progress" }));
+  const client = pageClient();
+  const list = advancesIssuesQuery({ advances: "none", statuses: RUNNING });
+  show(client, list);
+  await advance(1_500);
+  for (const { key } of server) write(key, { advances: [{ id: PRIORITY, inherited: false }] });
+  tell(client, ...server.map(({ key }) => issueEvent(key, ["advances"])));
+  await advance(1_500);
+  expect(named).toHaveLength(2);
+  expect(shown(client, list.queryKey)).toEqual([]);
+});
+
+test("a priority's list shows a new title, claim, assignee or label beside another change", async () => {
+  const advances = [{ id: PRIORITY, inherited: false }];
+  server = rowsTo(3).map((row) => ({ ...row, advances }));
+  const client = pageClient();
+  const list = advancesIssuesQuery({ advances: PRIORITY });
+  show(client, list);
+  await advance(1_500);
+  for (const change of [{ title: "Renamed" }, { assignee: "bob" }, { labels: ["legion"] }]) {
+    write("CORE-1", change);
+    write("CORE-2", { rank: `U0000${Object.keys(change)[0]}` });
+    tell(client, issueEvent("CORE-1", Object.keys(change)), issueEvent("CORE-2", ["rank"]));
+    await advance(1_500);
+    expect(shown(client, list.queryKey)).toEqual(freshList({ advances: [PRIORITY] }));
+  }
+  expect(wholes).toHaveLength(1);
+});
+
+test("a failed read of named rows is made good by the next whole read, with no event after it", async () => {
+  server = rowsTo(3);
+  const client = pageClient();
+  show(client);
+  await advance(1_500);
+  write("CORE-1", { title: "Renamed" });
+  failing = () => true;
+  tell(client, issueEvent("CORE-1", ["title"]));
+  await advance(1_500);
+  expect(titleOf(client, "CORE-1")).toBe("Issue 1");
+  failing = () => false;
+  await advance(WHOLE_REREAD_INTERVAL_MS, 100);
+  expect(titleOf(client, "CORE-1")).toBe("Renamed");
+  expect(wholes).toHaveLength(2);
 });
 
 test("one change a second for two minutes shows each within 1.5 seconds and reads the whole list once a minute", async () => {
@@ -495,3 +581,105 @@ test("the pages of one background walk ask the budget for one start at a time", 
   await Promise.all(pages);
   expect(walk.claimedAt).toHaveLength(3);
 });
+
+const inPriority = [{ id: PRIORITY, inherited: false }];
+const twoStatuses = ["todo", "in_progress"] as const;
+const readInPages = [
+  {
+    advances: [],
+    filters: { open: true, project: ["CORE"] },
+    name: "a project's open list",
+    query: projectIssuesQuery("CORE", [], true),
+  },
+  {
+    advances: [],
+    filters: { project: ["CORE"] },
+    name: "a project's whole list",
+    query: projectIssuesQuery("CORE", []),
+  },
+  {
+    advances: inPriority,
+    filters: { advances: [PRIORITY], open: true },
+    name: "a priority's open list",
+    query: advancesIssuesQuery({ advances: PRIORITY }, true),
+  },
+  {
+    advances: [],
+    filters: { advances: ["none"], status: [...twoStatuses] },
+    name: "no priority's list",
+    query: advancesIssuesQuery({ advances: "none", statuses: twoStatuses }),
+  },
+  {
+    advances: [],
+    filters: { project: ["CORE"], status: [...twoStatuses] },
+    name: "a document's table",
+    query: documentIssueQuery({
+      labels: [],
+      priorities: [],
+      projects: ["CORE"],
+      statuses: [...twoStatuses],
+    }),
+  },
+].flatMap((list) =>
+  (["first read", "read again"] as const).flatMap((phase) =>
+    (["during", "after"] as const).map((told) => ({ ...list, phase, told }))
+  )
+);
+
+test.each(readInPages)(
+  "$name, $phase: two changes that leave the count alone are repaired by their events $told the read",
+  async ({ advances, filters, phase, query, told }) => {
+    server = rowsTo(600).map((row, at) => ({
+      ...row,
+      advances,
+      status: at < 300 ? "todo" : "in_progress",
+    }));
+    let hold: Promise<void> | undefined;
+    const page = async (address: string, signal: AbortSignal | undefined) => {
+      const { searchParams } = new URL(address, "http://dispatch.test");
+      const todo = !searchParams.has("key") && searchParams.getAll("status").join() === "todo";
+      if (todo) await hold;
+      return answerLater(address, 10, signal);
+    };
+    spyOn(api, "listIssuePage").mockImplementation((asked, { signal } = {}) =>
+      page(routeUrl("/api/v2/issues", {}, asked), signal)
+    );
+    spyOn(api, "nextIssuePage").mockImplementation((address, { signal } = {}) =>
+      page(address, signal)
+    );
+    spyOn(api, "listIssues").mockImplementation((asked = {}, { signal } = {}) =>
+      everyIssue(
+        {
+          first: (first, ends) => api.listIssuePage(first, { signal: ends }),
+          next: (address, ends) => api.nextIssuePage(address, { signal: ends }),
+        },
+        asked,
+        signal
+      )
+    );
+    const client = pageClient();
+    const queryKey: QueryKey = query.queryKey;
+    const gate = Promise.withResolvers<void>();
+    if (phase === "first read") hold = gate.promise;
+    show(client, query as Parameters<typeof show>[1]);
+    if (phase === "read again") {
+      await advance(1_500);
+      hold = gate.promise;
+      void client.invalidateQueries({ queryKey });
+    }
+    await advance(500);
+    write("CORE-300", { status: "in_progress" });
+    write("CORE-301", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
+    const events = [
+      issueEvent("CORE-300", ["status"]),
+      issueEvent("CORE-301", ["status", "closed_at"], { type: "issue.closed" }),
+    ];
+    if (told === "during") tell(client, ...events);
+    await advance(300);
+    gate.resolve();
+    await advance(1_500);
+    if (told === "after") tell(client, ...events);
+    await advance(1_500);
+    expect(shown(client, queryKey)).toEqual(freshList(filters));
+  }
+);

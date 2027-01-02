@@ -22,6 +22,7 @@ export function documentIssueQuery({ projects, labels, statuses, priorities }: I
   };
   return queryOptions({
     queryKey: [...issueQueryListKey, filters] as const,
+    meta: { readsRows: true },
     queryFn: (context) => readIssueList(context, filters),
     retry: (failures, error) =>
       failures < 2 &&

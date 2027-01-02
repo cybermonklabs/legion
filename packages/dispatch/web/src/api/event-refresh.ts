@@ -1739,6 +1739,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       rows,
       when: (data) => rowsOf<Pick<IssueSummary, "key">>(data).some((row) => row.key === key),
     },
+    {
+      queryKey: ["issues", "advances"],
+      rows,
+      when: (data) => issueRowsIn(data).some((row) => row.key === key),
+    },
   ];
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {

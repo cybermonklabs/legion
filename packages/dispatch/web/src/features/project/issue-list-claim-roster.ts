@@ -3,7 +3,7 @@ import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useEffectEvent, useMemo, useRef } from "react";
 
 import { refreshQueries } from "../../api/query-refresh";
-import { type AgentState, useAgentRegistry } from "../refs/agent-registry";
+import { type AgentRegistry, type AgentState, useAgentRegistry } from "../refs/agent-registry";
 import { claimHolders } from "./issue-filters";
 
 const HOLDER_STATES: Partial<Record<AgentState, IssueClaimHolderState>> = {
@@ -12,7 +12,10 @@ const HOLDER_STATES: Partial<Record<AgentState, IssueClaimHolderState>> = {
   unresponsive: "unresponsive",
 };
 
-export function useIssueListClaimRoster(listKey: QueryKey, rows: readonly IssueSummary[]): void {
+export function useIssueListClaimRoster(
+  listKey: QueryKey,
+  rows: readonly IssueSummary[]
+): AgentRegistry {
   const client = useQueryClient();
   const holders = useMemo(() => claimHolders(rows), [rows]);
   const registry = useAgentRegistry({ sessions: holders });
@@ -39,4 +42,5 @@ export function useIssueListClaimRoster(listKey: QueryKey, rows: readonly IssueS
     }
     if (moved.length > 0) readAgain(moved);
   }, [registry, rows]);
+  return registry;
 }

@@ -84,14 +84,17 @@ function Host({ initial, sendingNow }: { initial: string; sendingNow: () => bool
   );
 }
 
+const pickerClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
 function renderPicker({
+  client = pickerClient(),
   initial = "",
   sendingNow = () => false,
 }: {
+  client?: QueryClient;
   initial?: string;
   sendingNow?: () => boolean;
 } = {}): RenderResult {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <Host initial={initial} sendingNow={sendingNow} />
@@ -197,6 +200,49 @@ test("an issue that moves below the first page before the second is read is offe
     scrollTo(panel, 4);
     await waitFor(() => expect(shown()).toContain("CORE-99 · Work 99"));
     expect(shown().filter((name) => name === "CORE-10 · Work 10")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the rows held after a scroll are read again in one request", async () => {
+  const service = serve(many);
+  const user = userEvent.setup();
+  const client = pickerClient();
+  const view = renderPicker({ client });
+  try {
+    const { panel } = await openPicker(user);
+    await firstPageShown();
+    scrollTo(panel, 4);
+    await waitFor(() => expect(shown()).toHaveLength(101));
+    service.rows = withChange("CORE-99", { title: "Renamed" });
+    service.asked.length = 0;
+    await act(async () => client.invalidateQueries({ queryKey: ["agents", "issue-picker"] }));
+    await waitFor(() => expect(shown()).toContain("CORE-99 · Renamed"));
+    expect(shown()).toHaveLength(101);
+    expect(service.asked).toEqual([{ ...FIRST_PAGE, limit: "100" }]);
+
+    scrollTo(panel, 4);
+    await waitFor(() => expect(shown()).toHaveLength(121));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("picking an issue from an older list keeps the newer answer that it closed", async () => {
+  const service = serve(many);
+  const user = userEvent.setup();
+  const client = pickerClient();
+  const view = renderPicker({ client, initial: "CORE-3" });
+  try {
+    const { trigger } = await openPicker(user);
+    await firstPageShown();
+    service.rows = withChange("CORE-3", { last_seq: 9, status: "done" });
+    service.hold = ({ key }) => (key === undefined ? new Promise<void>(() => {}) : undefined);
+    act(() => void client.invalidateQueries({ queryKey: ["agents", "issue-picker"] }));
+    await waitFor(() => expect(shown()).toContain("CORE-3 (closed)"));
+    await user.click(optionNamed("CORE-3 (closed)"));
+    expect(trigger).toHaveTextContent("Issue: CORE-3 (closed)");
   } finally {
     view.unmount();
   }

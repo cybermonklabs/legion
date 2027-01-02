@@ -54,23 +54,30 @@ Each concern goes through one module (paths under `web/src/`):
 - Issue lists: `api/issue-pages.ts` reads every page of `GET /api/v2/issues` for projects, priorities, pinned issues, document queries and interrupted table actions.
   It follows `next` as the server gives it, without computing a page's place.
   Large lists are read by status in parallel, in fixed creation order from both ends; done issues are read in close-time windows.
-  All issue-list walks in one tab share eight page slots, and a background read claims its request budget before taking a slot so it cannot hold up a person's read.
+  The walks that a person waits for share eight page slots in one tab, and background walks share four of their own, so that background reads without an answer hold up no person's list.
+  A background read claims its request budget before it takes a slot.
   The combined rows are deduplicated and restored to status, rank, exact creation time and key order.
   A read of the undivided list's total after the parts must agree with their unique row count.
   A disagreement restarts from the fixed creation order, and three failed walks report an error instead of publishing a partial list.
+  Equal counts do not prove equal issues: one that moves into a status already read and one that closes after it was read cancel out.
+  The events of both are kept during the walk and read again after it, so such a list is right about a second later.
+  A board column has the same limit: when issues behind its first page move ahead of that page's last card before the next page is read, the column ends below its count until the events of those moves refresh it.
   The table draws its first page while the complete list loads, and holds filters, counts and actions that require the rest.
   A project's first rows also read the front of its Todo queue, so its default queue order stays correct before the complete list arrives.
   A table that shows done issues draws the open front meanwhile, because done issues come last, and reads no second complete list beside the one with every status.
   Keeping a complete walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
 - Refreshes of whole issue lists: `api/issue-list-refresh.ts` reads again only the rows that events name, with the list's filters, since a whole list takes many requests.
-  Each request's limit equals its number of keys, at most 250, because the route answers 50 rows without one.
+  `api/query-refresh.ts` keeps which rows each list still owes, and starts the whole read that follows.
+  A read by key sends its number of keys as its limit, at most 250, because the route answers 50 rows without one.
+  These reads take none of the walks' page slots.
   A row leaves the list only after every request of that read answered without it.
   While a whole read is out, the named rows are also read beside it and shown at once, and they are read again after it lands, so that it cannot put older rows over them.
   No event names the descendants whose inherited strategic priorities change.
-  So a change of an issue's strategic priorities or parent also reads the descendants that the page holds, and on a priority's list all of them.
+  So a change of an issue's strategic priorities, parent, repository or components also reads everything below it, with one `ancestor` read of up to 250 rows a page for each changed issue that has children, because the route takes one ancestor in a request.
+  On a priority's list that read leaves the priority out and reads the found issues again by key, so that an issue which no longer matches leaves the list.
   No event tells that a claim's agent ended either, so a row is read again when the agents' roster contradicts its holder's state (`features/project/issue-list-claim-roster.ts`).
-  One whole read follows the named ones, at the earliest a minute after the last whole read began, so that nothing stays wrong.
+  One whole read follows the named ones, also those that failed, at the earliest a minute after the last whole read began, so that nothing stays wrong.
 
 - An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
   A list itself keeps only the number of rows it may draw and its own press that is out, and a press whose read fails leaves that number as it was.

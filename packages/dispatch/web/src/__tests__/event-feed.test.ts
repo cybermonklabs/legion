@@ -2118,6 +2118,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issues", "query"],
+    ["issues", "advances"],
     ["issue", "CORE-1", "results"],
     ["issues", "board", "CORE"],
   ]);
@@ -2135,6 +2136,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issues", "query"],
+    ["issues", "advances"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
     ["issues", "board", "CORE"],
@@ -2155,6 +2157,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issues", "query"],
+    ["issues", "advances"],
     ["issue", "CORE-1", "results"],
     ["issues", "board", "CORE"],
   ]);
@@ -2169,6 +2172,7 @@ test("closing a pull request does not refresh verification results", () => {
     { queryKey: ["events", "CORE-1"] },
     { matchesKey: expect.any(Function), queryKey: ["issues", "project", "CORE"], rows },
     { queryKey: ["issues", "query"], rows, when: expect.any(Function) },
+    { queryKey: ["issues", "advances"], rows, when: expect.any(Function) },
     { exact: true, queryKey: ["issue", "CORE-1", "timeline"] },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
@@ -2188,6 +2192,7 @@ test("a retracted result refreshes the results of the check's issue and of the r
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issues", "query"],
+    ["issues", "advances"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
     ["issues", "board", "CORE"],
@@ -2203,6 +2208,7 @@ test("a result without a visible recording issue refreshes only the check's resu
       ["events", "CORE-1"],
       ["issues", "project", "CORE"],
       ["issues", "query"],
+      ["issues", "advances"],
       ["issue", "CORE-1", "results"],
       ["issues", "board", "CORE"],
     ]);

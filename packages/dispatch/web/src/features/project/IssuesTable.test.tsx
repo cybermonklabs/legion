@@ -650,7 +650,7 @@ test("the List's bar offers Clear filters only while something it sets back diff
 
 test("loading closed issues retains the open rows and controls, including after a refusal", async () => {
   const user = userEvent.setup();
-  const { client, listing } = table([
+  const { listing } = table([
     issue("CORE-1"),
     ...Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 2}`, { status: "done" })),
   ]);
@@ -659,13 +659,7 @@ test("loading closed issues retains the open rows and controls, including after 
   listing.mockReturnValueOnce(closed.promise);
   await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
   await user.click(screen.getByRole("option", { name: /^Done/ }));
-  await waitFor(() => {
-    const page = client.getQueryData<{ pages: { items: IssueSummary[] }[] }>([
-      ...projectIssuesQuery("CORE", []).queryKey,
-      "pages",
-    ])?.pages[0];
-    expect(page?.items).toHaveLength(200);
-  });
+  await screen.findByText("Loading closed issues…");
   expect(screen.getByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(screen.getByRole("table", { name: "Project issues table" })).toBeDefined();
   expect(screen.getByRole("searchbox", { name: "Search issues" })).toBeDefined();
@@ -773,6 +767,25 @@ test("a late Done listing applies the requested URL page instead of clamping it 
   );
   await screen.findByRole("row", { name: "CORE-52 Work CORE-52" });
   expect(screen.getByText("Page 3 of 4")).toBeDefined();
+});
+
+test("the address keeps page 3 of the closed issues while only the first page of all issues is in", async () => {
+  const done = Array.from({ length: 300 }, (_, index) =>
+    issue(`CORE-${index + 2}`, { status: "done" })
+  );
+  const whole = Promise.withResolvers<IssueSummary[]>();
+  table([issue("CORE-1")], "?status=done&page=3&size=25", {
+    first: [issue("CORE-1"), ...done],
+    full: whole.promise,
+  });
+  await screen.findByText("Loading closed issues…");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  });
+  expect(screen.getByTestId("route-search").textContent).toContain("page=3");
+  whole.resolve([issue("CORE-1"), ...done]);
+  await waitFor(() => expect(screen.queryByText("Loading closed issues…")).toBeNull());
+  expect((await screen.findByText(/^Page \d+ of \d+$/)).textContent).toBe("Page 3 of 12");
 });
 
 test("created-by sessions use their live name and state, and a null creator is Unknown", async () => {
@@ -2780,10 +2793,7 @@ test("the narrowing row counts the picked issues only once the table has loaded 
   view.unmount();
 
   const failing = Promise.withResolvers<IssueSummary[]>();
-  table([], picked, {
-    full: Promise.withResolvers<IssueSummary[]>().promise,
-    open: failing.promise,
-  });
+  table([], picked, { full: failing.promise, open: failing.promise });
   failing.reject(new Error("the listing is down"));
   expect(await screen.findByRole("button", { name: "Retry loading issues" })).toBeDefined();
   expect(await count()).toBeUndefined();
@@ -3136,7 +3146,11 @@ test("a whole read that fails while Finish reads the queue ends Finish in an err
     expect(screen.getByRole("alert").textContent).toBe("Dispatch could not read it")
   );
   await screen.findByRole("region", { name: "Interrupted table action" });
-  expect(listing).toHaveBeenCalledWith({ advances: ["ship-it"], status: ["todo"] });
+  expect(listing).toHaveBeenCalledWith({
+    advances: ["ship-it"],
+    label: ["legion"],
+    status: ["todo"],
+  });
   expect(sent).toEqual([refused, refused]);
   expect(refusedWrites(client)).toEqual([]);
 

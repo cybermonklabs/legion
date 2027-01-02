@@ -659,6 +659,7 @@ export function projectIssuesQueryKey(
 
 export const projectIssuesQuery = (project: string, labels: readonly string[], open = false) =>
   queryOptions({
+    meta: { readsRows: true },
     queryKey: [...projectIssuesQueryKey(project, labels), ...(open ? ["open"] : [])],
     queryFn: async (context) => {
       const same = sameRead();
@@ -699,7 +700,7 @@ export function boardMovesSettled(context: QueryFunctionContext, project: string
   return settled.promise;
 }
 
-const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
+export const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
   advances: [listing.advances],
   ...(listing.own ? { own: true } : {}),
   ...(listing.statuses === undefined ? {} : { status: [...listing.statuses] }),
@@ -707,12 +708,9 @@ const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
   ...(open ? { open: true } : {}),
 });
 
-export function everyAdvancesIssue(listing: AdvancesListing, open = false) {
-  return api.listIssues(advancesIssuesParams(listing, open));
-}
-
 export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
   queryOptions({
+    meta: { readsRows: true },
     queryKey: [
       "issues",
       "advances",

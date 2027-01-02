@@ -40,22 +40,10 @@ const cellKey = (project: string, filters: BoardFilters, { status, lane }: Board
   [...boardFilterKey(project, filters), status, lane === undefined ? "all" : lane] as const;
 
 export type BoardClaimWarning = "refilling" | "unreachable";
-export type BoardPage = Omit<IssuePage, "total"> & {
-  readonly total: number;
-  readonly claimWarning?: BoardClaimWarning;
-};
+export type BoardPage = IssuePage & { readonly claimWarning?: BoardClaimWarning };
 export interface BoardCount {
   readonly total: number;
   readonly claimWarning?: BoardClaimWarning;
-}
-
-function boardPage({ items, next, total }: IssuePage): BoardPage {
-  if (total === null) {
-    throw new Error(
-      "the Board's issue page answered no total, which only a changed_after read may"
-    );
-  }
-  return { items, next, total };
 }
 
 export type BoardPageParam = {
@@ -108,10 +96,10 @@ async function readCell(
   const page = () =>
     next === undefined ? first() : read(() => api.nextIssuePage(next, { signal }));
   if (param?.warning !== undefined) {
-    return { ...boardPage(await page()), claimWarning: param.warning };
+    return { ...(await page()), claimWarning: param.warning };
   }
   try {
-    return boardPage(await page());
+    return await page();
   } catch (error) {
     if (filters.claim !== "takeable" || !(error instanceof ApiError) || error.status !== 503) {
       throw error;
@@ -123,7 +111,7 @@ async function readCell(
           ? "unreachable"
           : undefined;
     if (warning === undefined) throw error;
-    return { ...boardPage(await first("unclaimed")), claimWarning: warning };
+    return { ...(await first("unclaimed")), claimWarning: warning };
   }
 }
 

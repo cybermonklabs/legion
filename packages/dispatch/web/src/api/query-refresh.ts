@@ -138,17 +138,12 @@ interface DeferredCheck {
   readonly requestedAt: number;
 }
 
-interface NamedFetch {
-  readonly rows: RowNames;
-  taken: boolean;
-}
-
 interface RowsReader {
   readonly read: (rows: RowNames) => Promise<void>;
   out: boolean;
 }
 
-const namedFetches = new WeakMap<object, NamedFetch>();
+const namedFetches = new WeakMap<object, RowNames>();
 
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
 // `fetch` action), which queries have a fetch of all they hold out (`walks`), the moment each owed
@@ -173,7 +168,7 @@ interface SchedulerState {
   readonly answered: Map<string, number>;
   readonly heals: Map<string, number>;
   readonly lacks: Map<string, Reach>;
-  readonly paying: Map<string, NamedFetch | "whole">;
+  readonly paying: Map<string, Reach>;
   readonly readers: Map<string, RowsReader>;
   readonly wanted: Map<string, RowNames>;
   readonly wholes: Map<string, number>;
@@ -469,7 +464,7 @@ function acceptedReaches(checks: readonly ReachCheck[], data: unknown, query: Qu
   return accepted;
 }
 
-function beginPaying(state: SchedulerState, hash: string, named: NamedFetch | undefined): void {
+function beginPaying(state: SchedulerState, hash: string, named: RowNames | undefined): void {
   state.paying.set(hash, named ?? "whole");
   state.lacks.delete(hash);
   if (named !== undefined) {
@@ -492,12 +487,12 @@ function settlePaying(
   if (paid === undefined) return;
   state.paying.delete(hash);
   const lacked = state.lacks.get(hash);
+  if (paid !== "whole") healLater(state, queryClient, query);
   if (!landed) {
-    const unpaid = paid === "whole" ? paid : paid.rows;
-    state.lacks.set(hash, joinedReach(lacked === undefined ? [unpaid] : [lacked, unpaid]));
-    want(state, hash, [unpaid]);
+    state.lacks.set(hash, joinedReach(lacked === undefined ? [paid] : [lacked, paid]));
+    want(state, hash, [paid]);
   } else if (paid !== "whole") {
-    if (paid.taken) healLater(state, queryClient, query);
+    return;
   } else if (lacked === undefined) {
     state.wanted.delete(hash);
   } else if (lacked !== "whole") {
@@ -523,12 +518,8 @@ function healLater(state: SchedulerState, queryClient: QueryClient, query: Query
   );
 }
 
-export function takeNamedRows(query: Query): RowNames | undefined {
-  const { fetchMeta } = query.state;
-  const named = fetchMeta === null ? undefined : namedFetches.get(fetchMeta);
-  if (named === undefined) return undefined;
-  named.taken = true;
-  return named.rows;
+export function namedRowsToRead({ state: { fetchMeta } }: Query): RowNames | undefined {
+  return fetchMeta === null ? undefined : namedFetches.get(fetchMeta);
 }
 
 export function readNamedBeside(
@@ -751,8 +742,8 @@ function fetchOwed(
   const lacked = state.lacks.get(query.queryHash) ?? "whole";
   forgive(state, query.queryHash);
   const meta = {};
-  if (lacked !== "whole" && query.state.data !== undefined) {
-    namedFetches.set(meta, { rows: lacked, taken: false });
+  if (lacked !== "whole" && query.meta?.readsRows === true && query.state.data !== undefined) {
+    namedFetches.set(meta, lacked);
   }
   readingAs(context, () => {
     void query.fetch(undefined, { cancelRefetch: false, meta }).catch(() => undefined);

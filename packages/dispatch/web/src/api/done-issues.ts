@@ -98,6 +98,7 @@ export const donePageQuery = (
 export const everyDoneIssueQuery = (project: string, window: ClosedWindow | undefined) =>
   queryOptions({
     ...ofOneProject,
+    meta: { ...ofOneProject.meta, readsRows: true },
     queryKey: [...doneIssuesKey(project), "every", windowEnds(window)],
     queryFn: async (context) => {
       const same = sameRead();

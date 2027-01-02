@@ -493,6 +493,15 @@ export function isNoRoute(error: unknown): boolean {
   );
 }
 
+type IssuePageAnswer = Omit<IssuePage, "total"> & { readonly total: number | null };
+
+function issuePage(answer: IssuePageAnswer | readonly unknown[]): IssuePage {
+  if ("length" in answer) throw notOfferedYetError();
+  const { total } = answer;
+  if (total === null) throw new Error("The issue list did not report a total.");
+  return { ...answer, total };
+}
+
 export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
 }
@@ -1853,10 +1862,7 @@ export class DispatchApiClient {
     query: IssuePageQuery,
     { signal }: { signal?: AbortSignal } = {}
   ): Promise<IssuePage> {
-    const answer = await this.get("/api/v2/issues", {}, query, { signal, trees: false });
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    if (answer.total === null) throw new Error("The issue list did not report a total.");
-    return answer;
+    return issuePage(await this.get("/api/v2/issues", {}, query, { signal, trees: false }));
   }
 
   async nextIssuePage(
@@ -1867,15 +1873,13 @@ export class DispatchApiClient {
       address,
       { signal },
       undefined,
-      (response) => response.json() as Promise<IssuePage>,
+      (response) => response.json() as Promise<IssuePageAnswer>,
       undefined,
       undefined,
       "exchange",
       false
     );
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    if (answer.total === null) throw new Error("The issue list did not report a total.");
-    return answer;
+    return issuePage(answer);
   }
 
   search(
