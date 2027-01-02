@@ -319,14 +319,15 @@ func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
 }
 
 type introducedCICheck struct {
-	blockID string
-	check   CheckAttributes
-	held    string
+	blockID  string
+	check    CheckAttributes
+	held     string
+	reworded bool
 }
 
 func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICheck {
 	var introduced []introducedCICheck
-	var held map[string]CheckAttributes
+	var held map[string]*pmdoc.Node
 	for _, node := range nodes {
 		block := CheckBlockOf(node)
 		check := CheckAttributesOfBlock(block)
@@ -334,15 +335,31 @@ func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICh
 			continue
 		}
 		if held == nil {
-			held = heldCheckAttributes(prior)
+			held = heldCheckNodes(prior)
 		}
 		before, ok := held[block.BlockID]
-		if ok && before.ruled() == check.ruled() {
+		if !ok {
+			introduced = append(introduced, introducedCICheck{blockID: block.BlockID, check: check})
 			continue
 		}
-		introduced = append(introduced, introducedCICheck{blockID: block.BlockID, check: check, held: before.CICheck})
+		earlier := CheckAttributesOf(before)
+		if earlier.ruled() != check.ruled() {
+			introduced = append(introduced, introducedCICheck{blockID: block.BlockID, check: check, held: earlier.CICheck})
+			continue
+		}
+		if CarriesCICheck(check) && !equalChildren(before, node) {
+			introduced = append(introduced, introducedCICheck{blockID: block.BlockID, check: check, held: earlier.CICheck, reworded: true})
+		}
 	}
 	return introduced
+}
+
+func heldCheckNodes(prior *pmdoc.Node) map[string]*pmdoc.Node {
+	held := map[string]*pmdoc.Node{}
+	for _, before := range checkBlockNodes(prior) {
+		held[before.ID()] = before
+	}
+	return held
 }
 
 func heldCheckAttributes(prior *pmdoc.Node) map[string]CheckAttributes {
@@ -356,6 +373,9 @@ func heldCheckAttributes(prior *pmdoc.Node) map[string]CheckAttributes {
 
 func refuseCICheckText(introduced []introducedCICheck) error {
 	for _, block := range introduced {
+		if block.reworded {
+			continue
+		}
 		if CarriesCICheck(block.check) {
 			rule := CICheckRule(block.check)
 			if rule == "" && introducesCIOK(block.check, block.held) {
@@ -433,7 +453,11 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 		if rule == "" {
 			continue
 		}
-		if r.repair(node, block.BlockID, repair(check)) {
+		judge := r.repair
+		if rule == ciCheckRuleRecorded {
+			judge = r.repairJudgedWords
+		}
+		if judge(node, block.BlockID, repair(check)) {
 			r.events = append(r.events, settlementEvent{event: documentOwnerEvent(model.BlockInvalid, owner, artifactID, actor, model.BlockInvalidEventPayload{
 				BlockID:     block.BlockID,
 				Reason:      rule,

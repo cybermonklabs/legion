@@ -205,6 +205,19 @@ func (s *Server) DiscoverIssueChecks(
 			}
 		}
 	}
+	ordinary := make(map[string]bool)
+	if atCut {
+		for index := range checks {
+			if view.Check != "" && checks[index].BlockID != view.Check {
+				continue
+			}
+			held, err := words.hasOrdinaryResult(ctx, s.Deps.Store.Pool, &checks[index])
+			if err != nil {
+				return IssueCheckResults{}, reader, err
+			}
+			ordinary[checks[index].BlockID] = held
+		}
+	}
 	if !view.EveryResult {
 		for index := range checks {
 			withholdUnseenResults(ctx, &checks[index], compared[index])
@@ -229,11 +242,7 @@ func (s *Server) DiscoverIssueChecks(
 	for index := range checks {
 		check := &checks[index]
 		if atCut {
-			ordinary, err := words.hasOrdinaryResult(ctx, s.Deps.Store.Pool, check)
-			if err != nil {
-				return IssueCheckResults{}, reader, err
-			}
-			ci := ValidCICheck(*check, ordinary)
+			ci := ValidCICheck(*check, ordinary[check.BlockID])
 			if view.Standing {
 				keepResultsThatMayStand(check)
 			}

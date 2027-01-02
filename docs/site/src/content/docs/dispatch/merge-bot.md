@@ -315,6 +315,13 @@ record's reader sends: one listing of the keys of each of the issue's pull reque
 one get of each key the listings find. What the reader asks again where such a get finds no message
 is not counted.
 
+A check that carries `ci_check` is ordinary, and CI does not prove it, while it holds a result recorded by hand against its words.
+Its words are its body and every attribute but `branches`: a change of `branches` alone, or another Markdown spelling of the same body, keeps them.
+A write that gives such a check `ci_check`, or that keeps its `ci_check` and gives it back the words of a hand result, is refused with `400 INVALID_CI_CHECK`.
+Where a browser edit leaves such a check with `ci_check`, settlement takes the `ci_check` off and records a `block.invalid` event that names the rule.
+A hand result is refused as CI's to prove (`409 CHECK_PROVED_BY_CI`) only where the check holds no result recorded by hand against its words.
+To make such a check CI's, change its words: the results recorded before stay as its history.
+
 For a check that the build-service staging run must prove, set
 `ci_check="bazel://package:target"`. Add `#TestCase` for a specific case, as in
 `ci_check="bazel://package:target#TestCase"`. Use the case name from the target report,
