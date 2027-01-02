@@ -46,15 +46,13 @@ The candidate numbers its contract entries in the order of `owner_order.txt`, wh
 The target runs only on x86_64, where the `omp` tool runs.
 
 `live_proofs()` also makes `//scripts:pane_environment_tmux_test` of [`pane-environment-tmux.sh`](../pane-environment-tmux.md#pane-environment-tmuxsh), the one pane proof that needs no root, small with the 60-second deadline.
-By hand, its run ([`lib/pane-rig.sh`](./pane-rig.md#libpane-rigsh)) builds `legion`, `legiond` and a `nats-server` with the host `go`, and reads the PostgreSQL that `LEGION_E2E_PG_DSN` names.
+By hand, its run ([`lib/pane-rig.sh`](./pane-rig.md#libpane-rigsh)) builds `legion`, `legiond` and `daemonneeds` with the host `go`, and reads the PostgreSQL that `LEGION_E2E_PG_DSN` names.
 The target hands the script each of these instead, so this run too builds nothing and reaches no network:
 
 | input | how the target hands it |
 | :--- | :--- |
 | `legion` and `legiond` | `//packages/daemon/cmd/legion` and `//packages/daemon/cmd/legiond`, in `LEGION_TEST_BUILD_LEGION` and `LEGION_TEST_BUILD_LEGIOND` |
-| the broker | `//bazel/tools:nats_server_2_15_4`, in `LEGION_E2E_NATS_BIN` |
+| the services that a daemon needs | `//packages/daemon/internal/daemonneeds/cmd/daemonneeds`, in `LEGION_TEST_BUILD_DAEMONNEEDS` |
 | the database | a PostgreSQL server of the target's own (the `postgres` service), in `LEGION_TEST_PG_DSN`, which the rig takes as `LEGION_E2E_PG_DSN` |
 | the loopback guard's PostgreSQL client library | the `loopback_libpq` tool, in `LOOPBACK_LIBPQ` |
-| jq, psql and tmux | the pinned tools of those names (`jq`, `postgresql`, `tmux`) |
-
-Its `legion.yaml` names no project, so the daemon's boot resolves no git, jj or gh, and the target declares none.
+| git, jj, gh, jq, psql and tmux | the pinned tools of those names (`git`, `jj`, `gh`, `jq`, `postgresql`, `tmux`) |

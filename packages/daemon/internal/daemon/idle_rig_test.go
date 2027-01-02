@@ -582,7 +582,7 @@ func (r *idleWakeRig) boot() {
 		r.options.daemonHooks(&o)
 	}
 	go func() {
-		done <- run(ctx, r.cfg, logger, bootEnviron(t, r.cfg, o))
+		done <- run(ctx, r.cfg, logger, bootEnviron(r.owner(), r.cfg, o))
 	}()
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done
@@ -988,8 +988,6 @@ func (r *idleWakeRig) roleToken(issue idleRigIssue, role claim.Role) claim.Token
 	return token
 }
 
-// reportTask has Dispatch take the report of the task of the issue's role, so that the task is no
-// longer unfinished, and waits until the daemon has read the issue's workflow with that report.
 func (r *idleWakeRig) reportTask(issue idleRigIssue) {
 	r.t.Helper()
 	if none := r.reportRoleTask(issue, issue.role); none != "" {
@@ -997,10 +995,6 @@ func (r *idleWakeRig) reportTask(issue idleRigIssue) {
 	}
 }
 
-// reportRunningTasks reports the task of each running role of the rig's issues to which the daemon
-// bound a launch, but for the issues it is told to leave: a started agent's task with no report holds
-// its pod in a release with no bound, and the release tests weigh turns and background work. A task with
-// no launch bound was not started, so it holds no pod.
 func (r *idleWakeRig) reportRunningTasks(leave ...idleRigIssue) {
 	r.t.Helper()
 	claims := r.claimsByToken()

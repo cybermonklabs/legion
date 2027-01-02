@@ -1024,7 +1024,7 @@ build created is, a record the bucket expires reads `gone` too, so a period shor
 takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon, as
 the 2h of a bucket `envoy-infra buckets` creates covers the default 1h, no record goes early, and the period
 decides only how long past the horizon a gone holder keeps its role, so it belongs well inside the
-horizon. A Legion role whose session the daemon's clean stop deletes is `gone` at once rather than at the end of the
+horizon. A session whose own process deletes it at its stop is `gone` at once rather than at the end of the
 live window, so a soft claim under another session id can take the role without waiting the window out; a soft
 claim replaces the holder, it does not release the claim.
 
@@ -5664,7 +5664,7 @@ whatever the session's record says by then. A message it did not take gets the s
 report, keyed on the message's dedupe key as below. So does a message whose read got no answer, with
 WARN `listener got no answer when it asked how far the session's consumer has read, so the listener
 reports the session's wake now`. That is the window between a Legion role's
-process ending and the daemon's clean stop of its session reaching the listener: the record still
+process ending and the end of its session's registration at the listener: the record still
 stood, so the message was acknowledged at once before this hold and nothing woke the role
 (dispatch://INFRA-9190). The hold counts against the cap below (64 held at once): a message that
 finds the cap reached is decided at once on the consumer's read and logs WARN `listener could not hold a copy

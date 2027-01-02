@@ -44,7 +44,6 @@ func (a afterRecord) empty() bool {
 	return a.emptyButFailures() && len(a.failures) == 0
 }
 
-// emptyButFailures holds nothing to do after the write but report its role failures, which change nothing.
 func (a afterRecord) emptyButFailures() bool {
 	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil &&
 		!a.architectExit

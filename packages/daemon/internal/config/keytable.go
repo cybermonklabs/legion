@@ -152,7 +152,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "consumer_names", Default: "`fixed`", RequiredBy: "no",
-			Description: "Only `fixed` is accepted: `legion-go-<project>-dispatch`, `-wake`, `-kept`, the two readers of the project's own wakes (`-wake-project` and `-private-wake`), the four more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch` and `-private-project`) and the hand-off consumer's `legion-go-<token>-answers`. An absent key, or one with no value (null), uses the default. `fresh` is not supported: the daemon's database pool refuses the statements outside a transaction that fresh names need. Write `consumer_names: fixed`, or remove the key. An empty string or any other value is refused.",
+			Description: "Only `fixed` is accepted: `legion-go-<project>-dispatch`, `-wake`, `-kept`, the two readers of the project's own wakes (`-wake-project` and `-private-wake`), the four others of the project's own intake (`-project`, `-project-access`, `-private-dispatch` and `-private-project`) and the hand-off consumer's `legion-go-<token>-answers`. An absent key, or one with no value (null), uses the default. `fresh` is not supported: the daemon's database pool refuses the statements outside a transaction that fresh names need. Write `consumer_names: fixed`, or remove the key. An empty string or any other value is refused.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.ConsumerNames = v }),
 		},
 		{
@@ -162,7 +162,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "scoped_nats_intake", Default: "none: the daemon refuses a file that does not set it to `true`", RequiredBy: "yes",
-			Description: "Use single-filter durable calls and scoped replies, as the broker entry `daemon/-/-` of the daemon allows. Only that entry gives a daemon its rights to the Envoy role service, so `false` is refused. A static NATS user needs the calls that `daemon/-/*` allows.",
+			Description: "Use single-filter durable calls and scoped replies, as the broker entry `daemon/-/-` of the daemon allows. Only that entry gives a daemon its rights to the Envoy role service, so `false` is refused.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ScopedNATSIntake = v }),
 		},
 		{
@@ -256,13 +256,13 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.NatsNkeySeedFile = v }),
 		},
 		{
-			Name: "nats_daemon_nkey_seed_file", Default: "the daemon connects to NATS with no nkey user of its own", RequiredBy: "no",
-			Description: "The file holding the NATS nkey user seed for the daemon's own connection, readable by its owner alone, which no agent receives.",
+			Name: "nats_daemon_nkey_seed_file", Default: "none: the daemon refuses to start with a seed of its own", RequiredBy: "no",
+			Description: "The file holding a NATS nkey user seed for the daemon's own connection. A daemon that has one does not start: a seed gives no right to the Envoy role service, which needs `nats_daemon_service_token_file`.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.NatsDaemonNkeySeedFile = v }),
 		},
 		{
-			Name: "nats_daemon_service_token_file", Default: "the daemon's own connection presents an nkey seed, or no credential", RequiredBy: "no",
-			Description: "The file holding the token the daemon's own NATS connection presents, as user `service`, to a hub whose connections the NATS auth service admits: a projected Kubernetes ServiceAccount token for that service's audience, read afresh at each connect, whose account the broker's `BROKER_NATS_SERVICES` lists under a `daemon/-/*` entry, or under a `daemon/-/-` entry with `scoped_nats_intake`. It outranks the variable `NATS_DAEMON_SERVICE_TOKEN_FILE`, which names the file otherwise. No agent receives it; a daemon seed setting beside it refuses boot naming both, and a refusal of the token is waited out.",
+			Name: "nats_daemon_service_token_file", Default: "the file that the variable `NATS_DAEMON_SERVICE_TOKEN_FILE` names", RequiredBy: "when `NATS_DAEMON_SERVICE_TOKEN_FILE` is not set: the daemon always uses the Envoy role service, and the NATS auth service gives the rights to it to this token alone",
+			Description: "The file holding the token the daemon's own NATS connection presents, as user `service`, to a hub whose connections the NATS auth service admits: a projected Kubernetes ServiceAccount token for that service's audience, read afresh at each connect, whose account the broker's `BROKER_NATS_SERVICES` lists under a `daemon/-/-` entry. Under a `daemon/-/*` entry the account has no right to the role service, and the daemon waits, not ready. The key outranks the variable `NATS_DAEMON_SERVICE_TOKEN_FILE`, which names the file otherwise. No agent receives it; a daemon seed setting beside it refuses boot naming both, and a refusal of the token is waited out.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.NatsDaemonServiceTokenFile = v }),
 		},
 		{

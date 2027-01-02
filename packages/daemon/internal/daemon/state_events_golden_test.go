@@ -153,9 +153,6 @@ func (r *stateGoldenRig) onFixedClock(t *testing.T, at *time.Time) *time.Time {
 	return &fixed
 }
 
-// taskMoved gives the fixed time of a task's last move. A seeded run's start is the wall clock a
-// few minutes before its step (recordtest's SeedAt), not a time the database stamped in a window, so
-// each live time takes the fixed time of the step whose state first shows it, and keeps it after.
 func (r *stateGoldenRig) taskMoved(at *time.Time) *time.Time {
 	if at == nil {
 		return nil

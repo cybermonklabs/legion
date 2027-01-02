@@ -21,11 +21,11 @@ partitions, one test per part and a test suite of the parts: it runs a judge (co
 trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
 
 live_proofs also makes pane-environment-tmux.sh, the one pane proof that needs no root, a test
-(pane_environment_tmux_test). Run by hand, it builds legion, legiond and a nats-server with the
-host go and reads the PostgreSQL LEGION_E2E_PG_DSN names. The target hands it Bazel's legion and
-legiond in LEGION_TEST_BUILD_LEGION and LEGION_TEST_BUILD_LEGIOND, nats-server 2.15.4 in
-LEGION_E2E_NATS_BIN, the postgres service's server in LEGION_TEST_PG_DSN, and the pinned jq, psql
-and tmux, plus libpq for the loopback guard, so it too builds nothing and reaches no network.
+(pane_environment_tmux_test). Run by hand, it builds legion, legiond and daemonneeds with the
+host go and reads the PostgreSQL LEGION_E2E_PG_DSN names. The target hands it Bazel's builds in
+LEGION_TEST_BUILD_LEGION, LEGION_TEST_BUILD_LEGIOND and LEGION_TEST_BUILD_DAEMONNEEDS, the
+postgres service's server in LEGION_TEST_PG_DSN, and the pinned jq, psql and tmux, plus libpq for
+the loopback guard, so it too builds nothing and reaches no network.
 """
 
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
@@ -39,6 +39,7 @@ _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
 _LOOPBACKHOST = "//packages/envoy/internal/testnats/cmd/loopbackhost"
 _LEGION = "//packages/daemon/cmd/legion"
 _LEGIOND = "//packages/daemon/cmd/legiond"
+_DAEMONNEEDS = "//packages/daemon/internal/daemonneeds/cmd/daemonneeds"
 
 _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
@@ -286,9 +287,9 @@ def live_proofs():
         size = "small",
         deadline = _DEADLINES["small"],
         data = [
+            _DAEMONNEEDS,
             _LEGION,
             _LEGIOND,
-            _NATS_SERVER,
             "daemon-contract.sh",
             "//packages/contracts:daemon_api_fixtures",
             "//packages/pi-envoy:package.json",
@@ -296,10 +297,10 @@ def live_proofs():
             "//scripts/e2e/lib:reads_pane_rig",
         ],
         env = {
-            "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
+            "LEGION_TEST_BUILD_DAEMONNEEDS": _runfile(_DAEMONNEEDS),
             "LEGION_TEST_BUILD_LEGION": _runfile(_LEGION),
             "LEGION_TEST_BUILD_LEGIOND": _runfile(_LEGIOND),
         },
         services = ["postgres"],
-        tools = ["jq", "loopback_libpq", "postgresql", "tmux"],
+        tools = ["gh", "git", "jj", "jq", "loopback_libpq", "postgresql", "tmux"],
     )

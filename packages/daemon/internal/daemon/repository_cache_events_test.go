@@ -622,8 +622,6 @@ func TestARepositoryCacheNoticeReachesTheRepositoryCacheWithNoGitHubRead(t *test
 	}
 }
 
-// noticedRuntime is the fake runtime with repository caches: it records each push notice
-// the daemon passes on.
 type noticedRuntime struct {
 	*fake.Runtime
 	*noticedChanges

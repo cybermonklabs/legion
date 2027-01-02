@@ -11,13 +11,17 @@
 bazel test --config=ci //scripts:stage1_skeleton_test
 ```
 
-Bazel runs the `legion` binary it built, with a declared tmux, the pinned `psql`, and its own PostgreSQL service that requires passwords over TCP.
+Bazel runs the `legion` binary it built, with the declared tmux, Git, jj and gh, the pinned `psql`, and its own PostgreSQL service that requires passwords over TCP.
 It does not need a checkout at runtime, a job database, Docker or a host Go compiler.
 Python reads the service's URL with the `loopback_libpq` tool's declared client library ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)).
 
-A direct run needs a checkout, Go, jq, curl, Python 3, tmux, and `psql` with libpq, the PostgreSQL client library.
+A direct run needs a checkout, Go, Git, jj, gh, jq, curl, Python 3, tmux, and `psql` with libpq, the PostgreSQL client library.
+The daemon refuses a gh that is a script; `LEGION_GH_PATH` then names the real one.
 It builds `legion` and checks its revision against the checkout.
 If tmux on `PATH` is a mise shim, the script resolves the real binary before changing `HOME`.
+
+The daemon also refuses to start without a NATS server with Envoy's stream, the Envoy role service, a Dispatch, a secrets broker and its two GitHub Apps.
+[`daemon_needs_serve`](./lib/rig.md#librigsh) serves stand-ins of all of them for every daemon of the run, and the run appends the keys that lead to them to each `legion.yaml`.
 
 The daemon supervises its agents under tmux, and it refuses to start without what a launch needs
 — tmux on `PATH`, an `operator_token_file`, and an OMP to run
@@ -80,8 +84,7 @@ the latch is one-way and the booting process's own, so every start begins unlatc
 
 After the first boot, the run also reads `legion state`'s `P0:` line and requires it to carry `P0 bound 3 in force, 3 in legion.yaml; none set while the daemon runs`: `admission_p0_bound: 3` from its `legion.yaml` as the bound in force and in `legion.yaml`, with none set while the daemon runs.
 It then runs `legion project set-p0-bound --bound 0 --reason …` and requires exit 1 with the daemon's `400 Bad Request (INVALID_P0_BOUND)` named on stderr, the code the CLI prints beside a coded refusal's status.
-Stage 1's daemon has no `dispatch_url`, so it runs no workflow and refuses every valid live change `P0_BOUND_UNAVAILABLE`, and an invalid bound `INVALID_P0_BOUND` first;
-this step proves the configured bound and the floor of 1 on the real binary, so it reads neither the counts the `P0:` line gives before the bound nor the words of the refusal.
+This step proves the configured bound and the floor of 1 on the real binary, so it reads neither the counts the `P0:` line gives before the bound nor the words of the refusal.
 
 The script stops its daemons and proxy before it drops its database.
 A successful run leaves no database behind; if the drop fails, the proof fails.

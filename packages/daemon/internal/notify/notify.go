@@ -532,10 +532,6 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 
 var ErrRefused = errors.New("the listener refused the message")
 
-// messageRefusal reads a send's 400 or 413 answer the way a publish reads it
-// (fault.EnvoyPublishFailure): with the listener's reason in its body, the listener refused the
-// message itself, and the same message is refused however often it is sent. Any other answer, and a
-// 400 or 413 with no reason, is no such refusal.
 func messageRefusal(status int, body []byte, cause error) (ErrMessageRefused, bool) {
 	if status != http.StatusBadRequest && status != http.StatusRequestEntityTooLarge {
 		return ErrMessageRefused{}, false

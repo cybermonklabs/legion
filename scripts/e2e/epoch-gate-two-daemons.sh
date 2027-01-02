@@ -32,6 +32,7 @@ mkdir -p "$work/logs" "$work/base" "$work/a-state" "$work/b-state" "$work/base-s
 export LEGION_E2E_RUN="$work"
 a_pid='' b_pid='' old_pid='' a_keeper_pid='' b_keeper_pid='' old_keeper_pid=''
 a_port='' b_port='' old_port='' db_host=''
+daemon_needs_pid='' daemon_needs_environment=()
 database=''
 database_created=''
 ok=''
@@ -46,7 +47,7 @@ cleanup() {
       wait "$pid" 2>/dev/null || true
     fi
   done
-  for pid in "${a_keeper_pid:-}" "${b_keeper_pid:-}" "${old_keeper_pid:-}"; do
+  for pid in "${a_keeper_pid:-}" "${b_keeper_pid:-}" "${old_keeper_pid:-}" "${daemon_needs_pid:-}"; do
     if [ -n "$pid" ]; then kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   done
   if [ -n "$database_created" ]; then
@@ -102,6 +103,7 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   mkdir -p "$head_bin"
   cp -L -- "$TEST_SRCDIR/${LEGION_EPOCH_BIN:?}" "$head_bin/legion"
   cp -L -- "$TEST_SRCDIR/${LEGION_EPOCH_DAEMON_BIN:?}" "$head_bin/legiond"
+  cp -L -- "$TEST_SRCDIR/${LEGION_EPOCH_NEEDS_BIN:?}" "$head_bin/daemonneeds"
   contracts=$("$head_bin/legion" version --contracts)
   [ "$("$head_bin/legiond" version --contracts)" = "$contracts" ] ||
     fail 'the declared launcher and daemon report different contracts'
@@ -112,12 +114,13 @@ else
   base_bin=$work/base-bin
   base_root=$work/base
   git -C "$root" archive "$base" | tar -x -C "$base_root"
-  go -C "$root/packages/daemon" build -o "$head_bin/" ./cmd/legion ./cmd/legiond
+  go -C "$root/packages/daemon" build -o "$head_bin/" ./cmd/legion ./cmd/legiond ./internal/daemonneeds/cmd/daemonneeds
   go -C "$base_root/packages/daemon" build -o "$base_bin/" ./cmd/legion ./cmd/legiond
   head_contract=$(bash "$root/scripts/daemon-contract.sh")
   base_contract=$(bash "$base_root/scripts/daemon-contract.sh")
 fi
 daemon_rig_plugin "$root" "$work/head-home" "$work/head-omp" "$work/operator-token" "$project" "$head_contract"
+daemon_needs_serve "$head_bin/daemonneeds" "$work/needs" "$project"
 keep_port a_keeper a_port
 keep_port b_keeper b_port
 daemons=(a b)
@@ -140,6 +143,7 @@ state_dir: $state
 operator_token_file: $token
 worker_wakes_per_minute: 0
 EOF
+  cat "$work/needs/$project.yaml" >>"$work/$name.yaml"
 done
 
 sql() { psql_env LEGION_E2E_PG_DSN -X -qAt -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c "$1"; }
@@ -168,7 +172,7 @@ read_epoch() {
   jq -Rsc '[split("\n")[] | fromjson? | objects | select(.msg == "legion daemon took the leader epoch of its project") | .epoch] | if length == 1 then .[0] else error("expected exactly one epoch line") end' "$log"
 }
 
-start_kept a a_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE HOME="$work/head-home" XDG_STATE_HOME="$work/a-xdg" PATH="$(legion_path "$work/a-state")" LEGION_OMP_PATH="$work/head-omp" "$head_bin/legion" start --config "$work/a.yaml"
+start_kept a a_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE "${daemon_needs_environment[@]}" HOME="$work/head-home" XDG_STATE_HOME="$work/a-xdg" PATH="$(legion_path "$work/a-state")" LEGION_OMP_PATH="$work/head-omp" "$head_bin/legion" start --config "$work/a.yaml"
 wait_health "$a_pid" "$a_port" A
 e=$(read_epoch "$work/logs/a.log")
 row=$(sql "select epoch from leader where project = '$project'")
@@ -180,7 +184,7 @@ hold=$(sql "select pid from pg_stat_activity where application_name like 'legion
 [[ "$hold" =~ ^[0-9]+$ ]] || fail "expected exactly one hold backend for A, found: $hold"
 [ "$(sql "select pg_terminate_backend($hold, 10000)")" = t ] || fail 'could not end A hold backend'
 
-start_kept b b_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE HOME="$work/head-home" XDG_STATE_HOME="$work/b-xdg" PATH="$(legion_path "$work/b-state")" LEGION_OMP_PATH="$work/head-omp" "$head_bin/legion" start --config "$work/b.yaml"
+start_kept b b_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE "${daemon_needs_environment[@]}" HOME="$work/head-home" XDG_STATE_HOME="$work/b-xdg" PATH="$(legion_path "$work/b-state")" LEGION_OMP_PATH="$work/head-omp" "$head_bin/legion" start --config "$work/b.yaml"
 wait_health "$b_pid" "$b_port" B
 b_epoch=$(read_epoch "$work/logs/b.log")
 [ "$b_epoch" -eq "$((e+1))" ] || fail "B epoch $b_epoch, expected $((e+1))"
@@ -194,7 +198,7 @@ a_pid=''
 jq -Rse --argjson before "$e" --argjson after "$b_epoch" '[split("\n")[] | fromjson? | objects | select(.msg == "legion daemon was deposed: another boot of its project took a newer leader epoch" and .epoch == $before and .storedEpoch == $after)] | length == 1' "$work/logs/a.log" >/dev/null || fail 'A did not log the deposal with both epochs'
 [ "$(sql "select stopped_at is null from daemon_boot where id = $boot")" = t ] || fail 'A stamped its boot after the newer epoch'
 
-start_kept a a_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE HOME="$work/head-home" XDG_STATE_HOME="$work/a-xdg" PATH="$(legion_path "$work/a-state")" LEGION_OMP_PATH="$work/head-omp" "$head_bin/legion" start --config "$work/a.yaml"
+start_kept a a_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE "${daemon_needs_environment[@]}" HOME="$work/head-home" XDG_STATE_HOME="$work/a-xdg" PATH="$(legion_path "$work/a-state")" LEGION_OMP_PATH="$work/head-omp" "$head_bin/legion" start --config "$work/a.yaml"
 wait_health "$a_pid" "$a_port" 'A restart'
 restart=$(jq -Rsc '[split("\n")[] | fromjson? | objects | select(.msg == "legion daemon took the leader epoch of its project") | .epoch] | if length == 2 then .[1] else error("expected two A epochs") end' "$work/logs/a.log")
 [ "$restart" -eq "$((e+2))" ] || fail "A restart epoch $restart, expected $((e+2))"
@@ -210,7 +214,7 @@ if [ -z "$base" ]; then
   ok=1
   exit 0
 fi
-start_kept old old_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE HOME="$work/base-home" XDG_STATE_HOME="$work/base-xdg" PATH="$(legion_path "$work/base-state")" LEGION_OMP_PATH="$work/base-omp" "$base_bin/legion" start --config "$work/old.yaml"
+start_kept old old_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE "${daemon_needs_environment[@]}" HOME="$work/base-home" XDG_STATE_HOME="$work/base-xdg" PATH="$(legion_path "$work/base-state")" LEGION_OMP_PATH="$work/base-omp" "$base_bin/legion" start --config "$work/old.yaml"
 wait_health "$old_pid" "$old_port" 'merge-base daemon'
 "$base_bin/legion" state --json --port "$old_port" --operator-token-file "$work/base-token" >"$work/base-state.json" ||
   fail 'merge-base daemon state did not answer'

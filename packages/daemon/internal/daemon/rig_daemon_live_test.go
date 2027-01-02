@@ -662,7 +662,7 @@ func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof 
 	}
 	ctx := context.Background()
 	if _, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS"); errors.Is(err, jetstream.ErrStreamNotFound) {
-		testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+		testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>", "private.*.notifications.>"}})
 	} else if err != nil {
 		t.Fatalf("read the stream ENVOY_NOTIFICATIONS of the run's NATS: %v", err)
 	}

@@ -111,7 +111,6 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
 }
 
-// prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
 	p.agentRegistry, p.agentRuns, p.agentProgramOf = nil, nil, nil
 	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
@@ -315,8 +314,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	recorder := registryRecorder(cfg, p, st, log)
 	restoreRegistry := func(ctx context.Context) {
-		// A session registered while the restore runs starts after this read, so no session the
-		// restore dates at the read can rank above it.
 		read := recorder
 		readAt := read.Now()
 		read.Now = func() time.Time { return readAt }
@@ -546,9 +543,6 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	return nil
 }
 
-// outboxStopRow takes, for a person's or the controller's stop, an id of its own from the outbox's sequence,
-// past every id the sequence handed out before it: a start row at or below it was queued before the stop and
-// does not start the stopped claim (supervise.Deps.StopRow, spec R36).
 func outboxStopRow(st *store.Store) func(context.Context) (int64, error) {
 	return func(ctx context.Context) (int64, error) {
 		var row int64

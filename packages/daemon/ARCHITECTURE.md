@@ -1292,16 +1292,19 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that the daemon forgot for it when it recorded them as told.
   A decision stays away while the approval that replaced it stands in its gate.
 
-- One side serves the roles of a stack for the daemon: the Envoy role service where `role_service` is set, else the Envoy listener.
-  Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes to that side through `notify.Roles`.
-  One place chooses the side, for the outbox and for the clear of a session alike (`roles` in `internal/daemon/daemon_credentials.go`).
-  The daemon never tries the other side after a call that failed.
-  The first side can have the message although no answer came, the two sides share no record of a key, and a role's holder on one side is not its holder on the other, so a second try could deliver twice or clear a session that still holds its role.
-  A sender asks it one thing about that side, `WaitsForAnswer`: whether the daemon keeps for every role message what it waits for, and alerts on it, or only for a message past its hour.
-  The controller's check (`internal/controller/liveness.go`) asks the same side: the listener with a request of its own, and the role service through the senders' client.
-  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener on every stack.
+- The Envoy role service serves the roles for the daemon.
+  Each role message, and each question who holds a role that a sender, the clear of a session or the controller's check rests on, goes to it through `notify.Roles`.
+  One place makes that client, for all of them (`roles` in `internal/daemon/daemon_credentials.go`).
+  The daemon never sends a role message through the Envoy listener after a call that failed.
+  The role service can have the message although no answer came, and the listener shares no record of a key with it, so a second try there could deliver twice.
+  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener.
 
-- A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`, a `410` from the listener), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
+- The daemon does not start without what the role service needs: `dispatch_url`, `scoped_nats_intake: true` and its own NATS service token.
+  It reaches the role service over the NATS connection of its workflow.
+  The auth service gives the rights to the role service to a service token alone, under the broker entry `daemon/-/-`.
+  The first two are checked at every load of `legion.yaml` (`checkRoleServiceNeeds` in `internal/config/config.go`), and the token where the start reads its credentials (`readBoot` in `internal/daemon/bootreads.go`), which `legion config check` runs too.
+
+- A role message that the role service keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
   The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
   The first one leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told the decisions since.
@@ -1322,7 +1325,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - An answer that does not come, cannot be read, says `unavailable` or is an error that refuses nothing never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
-  Where the role service gave it, one alert opens once a message has waited 15 minutes for an answer that decides something.
+  One alert opens once a message has waited 15 minutes for an answer that decides something.
   A refusal of the role service for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour.
   An answer that decides nothing never takes the place of a setup fault that the message already waits for (`SettleSendFault` in `internal/record/send_fault.go`).
   An attempt that fails in the daemon before it has an answer changes nothing of what the message waits for.
@@ -1330,19 +1333,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The row keeps that time beside what it waits for, and nothing that makes a waiting row due earlier goes below it, also after a restart (`ExpediteOutbox` in `internal/record/store_outbox_leases.go`).
 
 - A message about an agent's work, which is a hook prompt, a phase-ended message or a kept prompt to an agent of a task, waits an hour for a session (`KeptForRole` in `internal/record/outbox.go`).
-  The daemon tests that hour on the answer, with the listener as with the role service.
+  The daemon tests that hour on the answer.
   Past it, a refusal of the message or no holder of the role ends it, and so does the daemon's own refusal to send to a claim that records a session it does not hold (`heldBack` in `internal/daemon/outbox.go`).
-  An answer that decides nothing never ends it: after a change of the side, the message would else end though the new side was never asked.
-  A daemon that presents its broker token to the listener names its own session, `legion-daemon:<P>`, as their sender, so Envoy keeps each of them for its hour, and that answer ends the outbox row.
-  A daemon with an `envoy_token_file` names no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole` in `internal/daemon/kept_role_message.go`).
-  With the listener, such a message that is past its hour and has no decision opens the alert `role_send_overdue`, one for all of them.
-  With the listener, such a message leaves that alert only when it goes out or ends, or when it gets a refusal or the hold of a project release (`settleSendFault` in `internal/daemon/send_fault.go`).
-  It writes one `LEGION FLEET ALERT` for all such rows, once also after a restart.
-  `roles` is how many roles wait, `oldestRole` the one that has waited longest, `waitingSince` since when, and `lastAnswer` what it last got: `no_answer`, `unreadable`, the listener's own word such as `delivery_failed`, or an error such as `error_503`.
-  A new start of the role closes it for no row, though the hour of that row then runs again from the ready of its session.
-  Look at the Envoy listener and at its NATS server; for `error_401` at the daemon's token, and for `error_421` at the address the daemon has for the listener.
-  A wait for the launch of the role leaves it there, since that wait asks nobody and the message is past its hour already.
-  With the role service, that wait takes the message out of the alerts too, since the message then waits for the launch and for no answer.
+  An answer that decides nothing never ends it: after an outage that is longer than the hour, the message would else end though nobody decided about it.
+  The daemon names its own session, `legion-daemon:<P>`, as their sender, so Envoy keeps each of them for its hour, and that answer ends the outbox row.
+  A wait for the launch of the role takes the message out of the alerts, since the message then waits for the launch and for no answer.
 
   - At any age, such a message ends before a send only where its role's claim failed or is over, or where the work that it is about has ended (`keptRoleMessageWorkOver` in `internal/daemon/kept_role_message.go`).
     The work has ended where the issue's own work has, as the grant of a claim tests it too (`record.WorkEnded`), where a new run or a next change of the issue started, or where the record shows that this message has nothing left to say.
@@ -1354,7 +1349,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
     That event names an entry and no run, so an entry that also has a run from before the hook does not count there.
     A run that reported and was stopped before its step ended leaves no such event: once its step has started again, the daemon sends the prompt.
     A role that works more than one task of the issue still gets the prompt, since the row does not say which task it is for.
-    A prompt that the listener refuses for what it holds (400 or 413) ends at any age with an ERROR line, `outbox row's message is refused for what it holds and dropped`, and with no comment.
+    A prompt that is refused for what it holds ends at any age with an ERROR line, `outbox row's message is refused for what it holds and dropped`, and with no comment.
 
   - A new run is one that started after the message was queued (`run_retros.started_at`), or whose first step did.
     `RunBeganAfter` in `internal/record/run_retro.go` holds the whole rule.
@@ -1376,27 +1371,23 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Each effect that says who holds a role still compares and raises in its own transaction, since a newer holder can be seen between the answer and the effect: the clear of a claim's session, and the record of whom a message reached (`store.RaiseRoleEpoch`).
   Where the raise at the answer fails, the caller still gets the answer, since a send that was taken must not go out again for it.
   The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
-  The daemon takes no epoch from the listener's own answers, so without `role_service` the table stays empty and this check refuses nothing.
   The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
   A retry in a new session of a worker that a task holds makes that write before it starts the worker past its stop, so a refused clear leaves the worker stopped and with its session.
 
-- Each attempt of a role send has one key: a send takes a new key after a refusal of the side that serves the roles, and once after a take by another session; every other retry keeps the key.
+- Each attempt of a role send has one key: a send takes a new key after a refusal, and once after a take by another session; every other retry keeps the key.
   The role service answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
-  At the role service a refusal is the answer `refused`, or its error 400, 403 or 409.
-  At the listener it is a 400, 403, 404, 409 or 413 of the publish route whose body the daemon read, whatever that body says: a proxy in front of the listener can answer the same.
-  Diagnostic text is bounded, but the publisher reads the complete response under its existing request timeout before it marks a refusal; a read error beyond the diagnostic prefix keeps the outcome unknown.
-  A 5xx or a 504 can follow a message the listener stored, and a 401 or a 421 is no answer of the role service, so each keeps the key.
+  A refusal is the answer `refused` of the role service, or its error 400, 403 or 409.
+  Every other error, and an answer that does not come or cannot be read, can follow a message that the role service stored, so each keeps the key.
   A held role message applies terminal and registration decisions to its final claim snapshot before publication.
   A failed launch follows the existing undelivered disposition; a launch that still can register waits until it records a target session.
   A queued claim that retains a known session can still receive the message.
-  Once the target is known, the message goes out only while the holder read of that side names no other session, so a take needs a holder change between that read and the publish.
+  Once the target is known, the message goes out only while the role service names no other session as the holder, so a take needs a holder change between that read and the publish.
   The outbox's one publish path makes each outbox attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no outbox executor makes another key.
   The executor of the notice about a closed child's failed check makes that same key itself, when it keeps the notice's first message with the architect it goes to.
   The answer loop derives its forward key from its question's durable refusal count and raises that count on a recorded refusal, without an outbox lease.
-  A forwarded question may be stored for its agent, so the loop starts no answer to it until the side says what became of the forward: it sends the same key again, also once the agent has stopped.
+  A forwarded question may be stored for its agent, so the loop starts no answer to it until the role service says what became of the forward: it sends the same key again, also once the agent has stopped.
   Only a refusal, or the end of the message before its agent read it, gives the question back to the loop, and the write that counts a refusal gives it back.
-  Where a listener serves the role, a refusal proves less: the listener looks for a copy that it keeps, and not for one that a former holder got, so the person who asked can then get an answer from the agent and one from the loop.
-  The role service refuses a wrong setup before it looks for a stored message, so the same can happen after such a refusal.
+  The role service refuses a wrong setup before it looks for a stored message, so after such a refusal the person who asked can get an answer from the agent and one from the loop.
   A repeat can be the first copy that is stored, for a stopped agent that still counts as live or for a new session of the role: the question is then with that session, the loop never answers it, and the person waits for that session.
   Every retry of one row under one key sends the bytes the first attempt of that row under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then; a copy that an earlier release queued is a row of its own, which normally goes out first under the copied attempt's key with the bytes it composes.
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.

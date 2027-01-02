@@ -364,16 +364,14 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	if settings.Runtime.Name != "tmux" || settings.Runtime.Kubernetes != nil {
 		t.Errorf("runtime = %+v, want tmux with no kubernetes block", settings.Runtime)
 	}
-	if settings.GitHubApps != nil {
-		t.Errorf("github_apps = %+v, want none", settings.GitHubApps)
-	}
 	top := keysOf(t, encoded)
-	for key, want := range map[string]string{"provider_keys": "[]", "omp_launch_prefix": "[]", "nats_urls": "[]", "repository_renames": "[]", "projects": "{}", "capabilities": `{"decided":{}}`} {
+	for key, want := range map[string]string{"provider_keys": "[]", "omp_launch_prefix": "[]", "repository_renames": "[]", "capabilities": `{"decided":{}}`,
+		"projects": `{"LEGION":{"memory":{"config_files":[]},"experiments":[],"production_check":"tester","default_steps":["planner","implementer","tester","reviewer","acceptance:owner"],"deploys":[]}}`} {
 		if got := string(top[key]); got != want {
 			t.Errorf("%s = %s, want %s", key, got, want)
 		}
 	}
-	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps", "native_nats_urls"} {
+	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "native_nats_urls"} {
 		if raw, present := top[absent]; present {
 			t.Errorf("%s = %s, want absent", absent, raw)
 		}
@@ -500,7 +498,7 @@ func TestSettingsOfLeavesOutTheTLSFiles(t *testing.T) {
 	const cert = "/fixture/daemon-tls-certificate.pem"
 	const key = "/fixture/daemon-tls-private.key"
 	const url = "https://daemon.example.test:13370"
-	const configFile = minimalSettingsFile + "daemon_url: " + url + "\ntls_cert_file: " + cert + "\ntls_key_file: " + key + "\n"
+	configFile := minimalSettingsFile + "daemon_url: " + url + "\ntls_cert_file: " + cert + "\ntls_key_file: " + key + "\n"
 	for _, tc := range []struct{ name, setting, path string }{
 		{"certificate", "tls_cert_file", cert},
 		{"key", "tls_key_file", key},

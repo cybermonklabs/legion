@@ -276,6 +276,7 @@ cleanup() {
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
+  stop_pid "${daemon_needs_pid:-}"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
 

@@ -62,7 +62,7 @@ func (r *busRig) boot(tune ...func(*overrides)) {
 		change(&o)
 	}
 	if r.serves != nil {
-		rolestandin.ThroughBy(r.t, r.serves, r.cfg.NatsURLs[0], r.cfg.Project, rigListener(r.t, r.cfg))
+		rolestandin.ThroughBy(r.t, r.serves, r.cfg.NatsURLs[0], r.cfg.Project, listenerOf(r.t, r.cfg))
 	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
 }
@@ -306,8 +306,6 @@ func dispatchHandled(t *testing.T, js jetstream.JetStream, project string, seq u
 	})
 }
 
-// dispatchAcknowledged waits until the Dispatch reader acknowledges the message that publish sends.
-// It does not wait for earlier messages: the reader returns an event of a busy issue with a growing delay.
 func dispatchAcknowledged(t *testing.T, js jetstream.JetStream, project string, publish func() uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -326,7 +324,6 @@ func dispatchAcknowledged(t *testing.T, js jetstream.JetStream, project string, 
 		if err != nil {
 			t.Fatalf("%s did not acknowledge stream message %s: %v", reader, seq, err)
 		}
-		// $JS.ACK.<stream>.<reader>.<delivery count>.<stream sequence>.<consumer sequence>.<time>.<pending>
 		if tokens := strings.Split(answer.Subject, "."); len(tokens) == 9 && tokens[5] == seq && string(answer.Data) == "+ACK" {
 			return
 		}

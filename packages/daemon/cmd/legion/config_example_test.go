@@ -55,10 +55,11 @@ func stageShippedExample(t *testing.T, edit func(string) string) string {
 	dir := t.TempDir()
 	config := filepath.Join(dir, "legion.yaml")
 	for name, contents := range map[string]string{
-		config:           edit(string(example)),
-		"operator-token": "operator\n",
-		"dispatch-token": "dispatch\n",
-		"envoy-token":    "envoy\n",
+		config:               edit(string(example)),
+		"operator-token":     "operator\n",
+		"dispatch-token":     "dispatch\n",
+		"envoy-token":        "envoy\n",
+		"nats-service-token": legiontest.ServiceToken(),
 		"kubeconfig": `apiVersion: v1
 kind: Config
 clusters: [{name: example, cluster: {server: "https://192.0.2.20:6443"}}]
@@ -77,7 +78,7 @@ current-context: legion-daemon
 	return config
 }
 
-var shippedExampleCheckOK = "Config OK: project=WIDGETS design-gate-steps=spec\n" +
+var shippedExampleCheckOK = "Config OK: project=WIDGETS design-gate-steps=spec nats-daemon-service-account=" + legiontest.ServiceAccount + "\n" +
 	productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS") + modelsNoneLine +
 	defaultCacheLine +
 	"plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"

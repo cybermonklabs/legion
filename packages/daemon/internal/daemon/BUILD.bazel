@@ -241,6 +241,7 @@ go_test(
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/config/configtest",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/taskgraph",

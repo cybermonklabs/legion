@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "daemonneeds",
+    srcs = [
+        "daemonneeds.go",
+        "github.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/daemonneeds",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/notify/rolestandin",
+        "//packages/daemon/internal/testnkeys",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)

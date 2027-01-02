@@ -11,7 +11,7 @@ pane_uid=''
 pane_home=''
 pgpass=''
 client_key=''
-nats_seed=''
+nats_token=''
 pane_user_box_source=''
 
 pane_user_box_provision() {
@@ -185,10 +185,12 @@ pane_user_box_daemon() {
   pane_user_box_keys
   export HOME=$daemon_home
   pane_rig_legion=$legion_binary
-  pane_rig_settings=("nats_daemon_nkey_seed_file: $nats_seed" "$@")
+  pane_rig_settings=("$@")
   pane_rig_prerequisites
   pane_rig_build
   pane_rig_services
+  [ "$(stat -c '%a %U' "$nats_token")" = "600 $daemon_user" ] ||
+    fail "the daemon's NATS service token $nats_token is $(stat -c '%a %U' "$nats_token"), and only the daemon user may read it"
   pane_rig_daemon "$pane_account"
 }
 
@@ -197,7 +199,7 @@ pane_user_box_keys() {
   begin the-daemons-keys
   pgpass=$daemon_home/.pgpass
   client_key=$daemon_home/.postgresql/postgresql.key
-  nats_seed=$work/nats-daemon.seed
+  nats_token=$work/needs/nats-service-token
   operators_pgpass=$HOME/.pgpass
   [ -s "$operators_pgpass" ] ||
     fail "$operators_pgpass holds no password for the cluster, and the provisioning writes it there"
@@ -207,25 +209,10 @@ pane_user_box_keys() {
     cp "$operators_pgpass" "$pgpass"
     printf 'the client key of this run, which no pane may read: %s\n' \
       "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" >"$client_key"
-    pane_user_box_nats_seed >"$nats_seed"
   )
-  chmod 0600 "$pgpass" "$client_key" "$nats_seed"
-  [ -s "$nats_seed" ] || fail "the daemon's NATS seed was not written"
-  note "the daemon's keys: $(find "$pgpass" "$client_key" "$nats_seed" -printf '%p %M %u; ')"
+  chmod 0600 "$pgpass" "$client_key"
+  note "the daemon's keys: $(find "$pgpass" "$client_key" -printf '%p %M %u; ')"
   pass
-}
-
-pane_user_box_nats_seed() {
-  python3 -c '
-import base64
-import binascii
-import os
-import struct
-
-# The two prefix bytes of a user seed: the seed prefix (18 << 3) carrying the top bits of the user
-# prefix (20 << 3), and what is left of that prefix in the next byte.
-raw = bytes([(18 << 3) | ((20 << 3) >> 5), ((20 << 3) & 31) << 3]) + os.urandom(32)
-print(base64.b32encode(raw + struct.pack("<H", binascii.crc_hqx(raw, 0))).decode().rstrip("="))'
 }
 
 pane_user_box_gone() { [ "$(proc_start "$1")" != "$2" ]; }

@@ -119,6 +119,7 @@ cleanup() {
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
+  stop_pid "${daemon_needs_pid:-}"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
 
@@ -190,6 +191,8 @@ envoy_url: http://127.0.0.1:$port_listener
 envoy_token_file: $work/envoy-token
 nats_urls:
   - nats://$nats_host:$port_nats
+scoped_nats_intake: true
+nats_daemon_service_token_file: $work/needs/nats-service-token
 dispatch_url: http://127.0.0.1:$port_dispatch
 dispatch_token_broker: true
 dispatch_token_file: $work/dispatch-token

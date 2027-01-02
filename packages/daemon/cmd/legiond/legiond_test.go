@@ -20,13 +20,13 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/control"
+	"github.com/sjawhar/legion/daemon/internal/daemonneeds"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/statelock"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -107,7 +107,11 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 	legions := legionState(t)
 	dsn := testpg.Clone(t, "state_lock")
 	plantBrokenSidecars(t, legions)
-	_, natsURL := testnats.StartInProcess(t)
+	needs, err := daemonneeds.Start(t.TempDir(), daemonneeds.Options{}, "FIRST", "SECOND")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(needs.Stop)
 	dir := testtmp.Dir(t, control.SocketName)
 	t.Setenv("PATH", workerbin.LauncherDir(dir)+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	home := t.TempDir()
@@ -159,8 +163,10 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 	defer func() { _ = fd.Close() }()
 	defer func() { _ = listener.Close() }()
 	config := filepath.Join(home, "first.yaml")
-	body := fmt.Sprintf("project: FIRST\nport: %d\npostgres_dsn: %s\nstate_dir: %s\noperator_token_file: %s\nnats_urls: [%s]\n", port, dsn, dir, token, natsURL)
-	if err := os.WriteFile(config, []byte(body), 0600); err != nil {
+	body := func(project string) []byte {
+		return fmt.Appendf(nil, "project: %s\nport: %d\npostgres_dsn: %s\nstate_dir: %s\noperator_token_file: %s\n%s", project, port, dsn, dir, token, needs.Keys(project))
+	}
+	if err := os.WriteFile(config, body("FIRST"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	log, err := os.Create(filepath.Join(home, "daemon.log"))
@@ -170,7 +176,7 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 	defer func() { _ = log.Close() }()
 	binary := buildLegion(t)
 	cmd := exec.Command(binary, "start", "--config", config)
-	cmd.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
+	cmd.Env = append(append(os.Environ(), needs.Environment()...), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
 	cmd.ExtraFiles = []*os.File{fd}
 	cmd.Stderr = log
 	if err := cmd.Start(); err != nil {
@@ -223,13 +229,13 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 		}
 	}
 	second := filepath.Join(home, "second.yaml")
-	if err := os.WriteFile(second, []byte(strings.Replace(body, "project: FIRST", "project: SECOND", 1)), 0600); err != nil {
+	if err := os.WriteFile(second, body("SECOND"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if checkSecond {
 		otherState := t.TempDir()
 		other := exec.CommandContext(ctx, binary, "start", "--config", second)
-		other.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "XDG_STATE_HOME="+otherState)
+		other.Env = append(append(os.Environ(), needs.Environment()...), "HOME="+home, "LEGION_OMP_PATH="+omp, "XDG_STATE_HOME="+otherState)
 		output, err := other.CombinedOutput()
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), fmt.Sprintf("pid %d", cmd.Process.Pid)) || strings.Contains(string(output), "took its project's hold") {
@@ -254,7 +260,7 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 		}
 	}
 	replacement := exec.Command(binary, "start", "--config", second)
-	replacement.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
+	replacement.Env = append(append(os.Environ(), needs.Environment()...), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
 	replacement.ExtraFiles = []*os.File{fd}
 	replacement.Stderr = log
 	if err := replacement.Start(); err != nil {
@@ -289,7 +295,7 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 		}
 	}
 	restart := exec.Command(binary, "restart", "SECOND")
-	restart.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
+	restart.Env = append(append(os.Environ(), needs.Environment()...), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
 	restart.ExtraFiles = []*os.File{fd}
 	restart.Stderr = log
 	if err := restart.Start(); err != nil {
@@ -357,7 +363,7 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 		t.Fatalf("daemon log does not show control-only stop by legiond: %s", logged)
 	}
 	third := exec.Command(binary, "start", "--config", second)
-	third.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
+	third.Env = append(append(os.Environ(), needs.Environment()...), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
 	third.ExtraFiles = []*os.File{fd}
 	third.Stderr = log
 	if err := third.Start(); err != nil {

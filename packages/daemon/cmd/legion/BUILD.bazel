@@ -248,6 +248,7 @@ go_test(
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/config/configtest",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/daemon",

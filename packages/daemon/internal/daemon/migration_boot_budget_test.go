@@ -182,9 +182,6 @@ func TestDaemonShutdownCancelsABlockedMigration(t *testing.T) {
 	})
 }
 
-// outboxMigrationWaits is whether a session waits for the access exclusive lock on outbox that the migration takes. It
-// reads the locks of its own database alone: pg_locks holds those of every database on the server, and two clones of
-// one template give outbox the same oid.
 func outboxMigrationWaits(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 	var waiting bool
 	err := pool.QueryRow(ctx, `select exists(select 1 from pg_locks where relation='outbox'::regclass and mode='AccessExclusiveLock' and not granted

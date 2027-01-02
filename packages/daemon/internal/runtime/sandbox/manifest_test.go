@@ -1015,7 +1015,6 @@ func TestEachRolesAgentIsToldAStateHomeOfItsOwn(t *testing.T) {
 	}
 }
 
-// buildLockOf is the pod's CodeGraph build lock as @bopstack/pi-codegraph and the image's codegraph read it from env.
 func buildLockOf(env map[string]string) string {
 	if lock := env["CODEGRAPH_BUILD_LOCK"]; lock != "" {
 		return lock

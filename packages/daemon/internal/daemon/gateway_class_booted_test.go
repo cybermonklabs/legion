@@ -177,8 +177,6 @@ func (r *markBoot) publishIssueEvent(key string, seq int, payload map[string]any
 	r.publishLogged(key, issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
 }
 
-// publishLogged publishes event and keeps it in key's event log too: the issue worker reads that log from the
-// revision it records through the one it is shown, and takes a gap in it as an unread history.
 func (r *markBoot) publishLogged(key string, event map[string]any) (stored json.RawMessage, eventID string) {
 	r.t.Helper()
 	stored, eventID = r.board.storeNext(event)
@@ -578,7 +576,6 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		first := r.bootIDs()[0]
 		r.d.stop()
 		r.board.lists = true
-		// The change the daemon missed while it was down is in the issue's log at the revision the listing shows.
 		payload, at := priorityPayload(r.board, own, 5, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority", "resolved_priority")
 		r.board.sequence(own, "U", 5)
 		missed, _ := r.board.storeNext(issueUpdatedEvent(r.cfg.Project, own, 5, payload, at))

@@ -141,6 +141,13 @@ start_scratch_dispatch() {
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
 
+scratch_role_service() {
+  go -C "$root/packages/daemon" build -o "$work/daemonneeds" ./internal/daemonneeds/cmd/daemonneeds ||
+    fail "packages/daemon/internal/daemonneeds/cmd/daemonneeds did not build"
+  daemon_needs_serve "$work/daemonneeds" "$work/needs" -nats "nats://$nats_host:$port_nats" \
+    -envoy "http://${listener_host:-127.0.0.1}:$port_listener" -envoy-token-file "$work/envoy-token" "$project"
+}
+
 scratch_legion_config() {
   cat <<EOF
 project: $project
@@ -153,6 +160,8 @@ envoy_url: http://$listener_host:$port_listener
 envoy_token_file: $work/envoy-token
 nats_urls:
   - nats://$nats_host:$port_nats
+scoped_nats_intake: true
+nats_daemon_service_token_file: $work/needs/nats-service-token
 dispatch_url: http://127.0.0.1:$port_dispatch
 # The daemon's own Dispatch calls present the token it trades at the run's broker
 # (lib/dispatch-broker.sh); dispatch_token_file is the panes' bearer alone.

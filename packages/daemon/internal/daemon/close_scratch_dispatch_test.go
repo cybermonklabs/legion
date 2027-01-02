@@ -1538,8 +1538,6 @@ func TestACloseWhoseAttemptFailedAsksNothingOverAReopen(t *testing.T) {
 	}
 }
 
-// architectClosesTheCurrentRoot applies the architect's close_root to the issue as it stands, so
-// the close request it queues carries the issue's current generation.
 func architectClosesTheCurrentRoot(t *testing.T, pool *store.Pool, engine *workflow.Engine, issue string) {
 	t.Helper()
 	result, err := intake.ApplyFact(context.Background(), pool, "api", "close-current",
@@ -1555,7 +1553,6 @@ type scratchProtectedMerge struct {
 	commit  string
 }
 
-// recordScratchProtectedMerges records attributed delivery and the owning task for native pulls.
 func recordScratchProtectedMerges(t *testing.T, database string, merges ...scratchProtectedMerge) {
 	t.Helper()
 	recordScratchProtectedMergesIn(t, database, "acme/widgets", 1, merges...)

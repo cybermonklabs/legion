@@ -12,6 +12,8 @@ retry_port=
 proxy_pid=
 proxy_port=
 second_port=
+daemon_needs_pid=
+daemon_needs_environment=()
 ok=
 database=
 database_created=
@@ -24,7 +26,7 @@ mkdir -p "$work/logs"
 cleanup() {
   local log process
   local -a processes=("$pid" "$retry_daemon_pid" "$daemon_pid" "$second_daemon_pid"
-    "$proxy_pid" "$daemon_keeper_pid" "$retry_keeper_pid" "$second_keeper_pid")
+    "$proxy_pid" "$daemon_needs_pid" "$daemon_keeper_pid" "$retry_keeper_pid" "$second_keeper_pid")
   for process in "${processes[@]}"; do
     if [ -n "$process" ]; then
       stop_pid "$process"
@@ -128,6 +130,7 @@ host_legion() {
   command -v tmux >/dev/null || fail "tmux is required for a direct stage 1 run"
   go build -o "$work/legion" ./cmd/legion
   go build -o "$work/legiond" ./cmd/legiond
+  go build -o "$work/daemonneeds" ./internal/daemonneeds/cmd/daemonneeds
   bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" | sed 's/^/   /'
 }
 
@@ -141,6 +144,7 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   [ -x "$daemon" ] || fail "the declared legiond binary is not executable: $daemon"
   cp -L -- "$binary" "$work/legion"
   cp -L -- "$daemon" "$work/legiond"
+  cp -L -- "$TEST_SRCDIR/${LEGION_STAGE1_NEEDS_BIN:?the stage 1 target must declare the daemonneeds binary}" "$work/daemonneeds"
   [ -x "${LEGION_TEST_TMUX:?the stage 1 target must declare tmux}" ] ||
     fail "the declared tmux is not executable: $LEGION_TEST_TMUX"
   export LEGION_TMUX_PATH="$LEGION_TEST_TMUX"
@@ -214,9 +218,10 @@ database_created=1
 . "$root/scripts/e2e/lib/daemon-rig.sh"
 daemon_rig_plugin "$root" "$work/home" "$work/omp" "$work/operator-token" "$project" "$contract"
 export LEGION_OMP_PATH="$work/omp"
-pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
-retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
-second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")
+daemon_needs_serve "$work/daemonneeds" "$work/needs" "$project" "${project}R"
+pane_home=(env -u OMP_PROFILE -u PI_PROFILE "${daemon_needs_environment[@]}" HOME="$work/home" PATH="$(legion_path "$work/state")")
+retry_home=(env -u OMP_PROFILE -u PI_PROFILE "${daemon_needs_environment[@]}" HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
+second_home=(env -u OMP_PROFILE -u PI_PROFILE "${daemon_needs_environment[@]}" HOME="$work/home" PATH="$(legion_path "$work/second-state")")
 
 cat >"$work/legion.yaml" <<EOF
 project: $project
@@ -228,22 +233,8 @@ admission_p0_bound: 3
 # Keep wake pacing off so a start does not wait for a pacing turn.
 worker_wakes_per_minute: 0
 envoy_url: http://legion:fixture-envoy-password@127.0.0.1:9020
-projects:
-  FIXTURE: {}
-github_apps:
-  implement:
-    app_id: "1001"
-    private_key: |
-      -----BEGIN PRIVATE KEY-----
-      fixture
-      -----END PRIVATE KEY-----
-  review:
-    app_id: "1002"
-    private_key: |
-      -----BEGIN PRIVATE KEY-----
-      fixture
-      -----END PRIVATE KEY-----
 EOF
+cat "$work/needs/$project.yaml" >>"$work/legion.yaml"
 
 sed '/^postgres_dsn: /d' "$work/legion.yaml" >"$work/bad.yaml"
 cat >>"$work/bad.yaml" <<EOF
@@ -315,6 +306,7 @@ read_port_file "$work/proxy.port" "$proxy_pid" proxy_port ||
 mkdir -p "$work/retry-state"
 sed -f /dev/stdin "$work/legion.yaml" >"$work/retry.yaml" <<EOF
 s#^project: .*#project: ${project}R#
+s#^  $project: {}#  ${project}R: {}#
 s#^port: .*#port: $retry_port#
 /^postgres_dsn: /d
 s#^state_dir: .*#state_dir: $work/retry-state#

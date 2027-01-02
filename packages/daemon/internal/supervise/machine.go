@@ -444,14 +444,7 @@ type Deps struct {
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
 	TaskSessionOwed         func(context.Context, Delivery) (bool, error)
-	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
-	// the claim's task process start (ErrTaskStartPaced) and its turn has come, or the pod update round that the
-	// start waited for has ended. It runs on the machine, so it must not wait for the roster's pass. The daemon
-	// calls passed once that pass has ended, whatever it started. Nil leaves task process starts unpaced.
-	TaskStartDue func(c Claim, passed func())
-	// PodRoundWanted asks the daemon to decide the update round of the issue's pod now rather than at its next
-	// sweep: a start of the claim waits for that round, the round opened on the claim, or the claim answered it.
-	// It runs after the write of that ask lands and the machine's lock is free. Nil leaves rounds to the sweep.
+	TaskStartDue            func(c Claim, passed func())
 	PodRoundWanted          func(issue string)
 	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
 	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
@@ -472,29 +465,19 @@ type Deps struct {
 	SessionStoreFault       func(c Claim, detail string)
 	RoleHolder              func(ctx context.Context, role string) (notify.Holder, error)
 	ProviderErrorRunReached func(c Claim, reason string)
-	// RoleFailed takes each failed start and each lost process of the claim's launches once the claim's write
-	// that counted it is made, for the issue's record in Dispatch. It runs on the machine, so it must not wait
-	// for Dispatch. Nil records nothing.
-	RoleFailed           func(RoleFailure)
-	PromptAnswersReached func(ctx context.Context, c Claim, reason string) (bool, error)
-	ClaimWriteRefused    func(WriteRefusal)
-	Paused               func() (int64, bool)
-	PausedController     func() (int64, bool)
-	PauseStands          func(ctx context.Context, pause int64) error
-	PauseLaunchOwed      func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
-	Worker               func(context.Context) context.Context
-	BoundWrite           func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
-	BeforeStartCut       func(ctx context.Context, request RequestEnd)
-	BeforeProcessStart   func(ctx context.Context, c Claim)
-	// StopRow takes an outbox row id of its own when a person or the controller stops a claim. The stop writes
-	// it as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
-	// Nil takes no row: the mark then holds back only rows up to the claim's own last start row.
-	StopRow func(ctx context.Context) (int64, error)
-	// LiftStop lowers the stored stop mark to 0 for a start written after the stop (Machine.liftStop). A claim
-	// write keeps the greater of the stored mark and its own, so that a save from a snapshot older than a stop
-	// does not lower it; the lift is this write of its own, which lowers a stored mark no newer than mark. Nil
-	// writes nothing beyond the claim write.
-	LiftStop func(ctx context.Context, token claim.Token, mark int64) error
+	RoleFailed              func(RoleFailure)
+	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
+	ClaimWriteRefused       func(WriteRefusal)
+	Paused                  func() (int64, bool)
+	PausedController        func() (int64, bool)
+	PauseStands             func(ctx context.Context, pause int64) error
+	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
+	Worker                  func(context.Context) context.Context
+	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	BeforeStartCut          func(ctx context.Context, request RequestEnd)
+	BeforeProcessStart      func(ctx context.Context, c Claim)
+	StopRow                 func(ctx context.Context) (int64, error)
+	LiftStop                func(ctx context.Context, token claim.Token, mark int64) error
 }
 
 func (d Deps) check() error {
@@ -581,8 +564,7 @@ type Machine struct {
 	evictionWaiting atomic.Bool
 	onQuiescent     func(*Machine)
 
-	keptPlace wakepace.KeptPlace
-	// taskStartLet is the held task process start that the wake pacing let out; the next start spends it.
+	keptPlace    wakepace.KeptPlace
 	taskStartLet *wake
 	pacedRetro   bool
 
@@ -1156,11 +1138,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	return nil
 }
 
-// keepUnopened keeps why a request ended that the daemon made for the session of an agent's launcher. Where the claim
-// has taken the session and only what follows is missing, as after a write the store did not answer, the launch is kept
-// in owed, and the request that comes with the launcher's next state is no repeat. Else the refusal becomes the claim's
-// last start failure, which the daemon's state shows until the session is ready. The same refusal is written once, and
-// none is written over a row that the machine has to read again first.
 func (m *Machine) keepUnopened(ctx context.Context, what string, owed *uint64, generation uint64, session string, refused error) error {
 	if m.opened(generation, session) && (owed == &m.registerOwed || SaidReady(m.claim.State)) {
 		*owed = generation
@@ -1177,7 +1154,6 @@ func (m *Machine) keepUnopened(ctx context.Context, what string, owed *uint64, g
 	return m.persist(ctx)
 }
 
-// opened says that the launch of that generation runs and the claim has registered its session.
 func (m *Machine) opened(generation uint64, session string) bool {
 	return generation == m.claim.Generation && m.claim.HoldsSession(session) && HoldsCapability(m.claim.State)
 }
@@ -2709,8 +2685,6 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		}
 		if exact {
 			c := m.claim
-			// A task's start request makes an exact claim's launches. An architect whose exit left its issue
-			// nothing open has no task to start it, so its run of unproductive exits launches it again.
 			unproductive := c.Role == claim.RoleArchitect && c.ArchitectExitStep == ArchitectExitRelaunch
 			asked := requested && c.Role == claim.RoleArchitect && c.Start.Generation != 0 && !c.ProcessEndedAt().IsZero()
 			if !unproductive && !asked || c.Pending != nil && c.Pending.TaskLaunch != nil {
@@ -3262,10 +3236,6 @@ func (m *Machine) stopStart(why string, cause error) bool {
 	return cut
 }
 
-// stopStartBefore cancels the start in flight unless it began from a later outbox row than row or attempt names
-// another start. stands, where given, is judged under startMu right before the cancel, which a start takes to
-// begin (startable): a start that began after the request was first judged, such as one in the tree its issue
-// moved to, is cancelled only while the request still stands, and an error from stands cancels nothing.
 func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt string, stands func() error) (bool, error) {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
@@ -3349,7 +3319,6 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 	return errors.Join(err, m.persist(ctx))
 }
 
-// recordAwaitedPod records the pod whose update round the start waits for, and says whether that wait is new.
 func (m *Machine) recordAwaitedPod(cause error) bool {
 	prior := m.awaitsPod
 	m.awaitsPod = nil
@@ -3366,8 +3335,6 @@ func (m *Machine) recordAwaitedPod(cause error) bool {
 	return !kept
 }
 
-// wantPodRound asks for the decision of the issue's pod update round once the claim's next whole write lands
-// and the lock is free, so that the decision reads that write and finds no decision of the claim running.
 func (m *Machine) wantPodRound() {
 	if m.deps.PodRoundWanted != nil && m.claim.Issue != "" {
 		m.podRoundWakeOwed = true
@@ -3938,7 +3905,6 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 		m.claim.DeathCharged = true
 		o := m.deathOutcome(cause)
 		if Charges(o) && slices.Contains(unready, m.claim.State) {
-			// Its start failed, so it counts, and the next one waits, as after each other failed start.
 			m.claim.PendingCause = ""
 			return m.finishTaskLaunchFailure(ctx, o)
 		}

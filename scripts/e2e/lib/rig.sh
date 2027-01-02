@@ -365,6 +365,23 @@ start_process() {
   record_start "$!" || started_at[$!]=gone
 }
 
+daemon_needs_serve() {
+  local program=$1 dir=$2
+  mkdir -p "$dir"
+  start_process daemon_needs "$program" -dir "$dir" "${@:3}"
+  await_start daemon_needs "$daemon_needs_pid" 60 "the services that a daemon needs" test -e "$dir/ready"
+  daemon_needs_environment=(
+    AGENT_SECRETS_URL="$(daemon_needs_value "$dir" AGENT_SECRETS_URL)"
+    AGENT_SECRETS_MACHINE_IDENTITY="$(daemon_needs_value "$dir" AGENT_SECRETS_MACHINE_IDENTITY)"
+    AGENT_SECRETS_MACHINE_TOKEN_FILE="$(daemon_needs_value "$dir" AGENT_SECRETS_MACHINE_TOKEN_FILE)"
+    HTTPS_PROXY="$(daemon_needs_value "$dir" HTTPS_PROXY)"
+    NO_PROXY="$(daemon_needs_value "$dir" NO_PROXY)"
+    SSL_CERT_FILE="$(daemon_needs_value "$dir" SSL_CERT_FILE)"
+  )
+}
+
+daemon_needs_value() { awk -v wanted="$2" 'index($0, wanted "=") == 1 { print substr($0, length(wanted) + 2) }' "$1/environment"; }
+
 start_event_bus() {
   local log=$evidence/logs/nats.log bus_address
   start_process nats "$1" -envoy-stream -p -1 -store_dir "$2"

@@ -293,9 +293,6 @@ const (
 	stopEnd
 	closeEnd
 	exitEnd
-	// askedStopEnd is the stop a person (legion claims stop) or the project's controller asked for. It ends the
-	// session as stopEnd does, and it also marks the claim stopped (Claim.StopHolds), so that no start route
-	// starts the role again until a start that lifts the mark.
 	askedStopEnd
 )
 
@@ -386,9 +383,6 @@ func (m *Machine) liftStopAt(ctx context.Context, takePosition *int64) error {
 	return m.persist(ctx)
 }
 
-// liftStop lifts the claim's stop mark (StopHolds) for a start written after the stop. The store keeps the greater
-// of its stored mark and a claim write's, so that a save from a snapshot older than a stop does not lower it; the
-// lift is therefore its own write (Deps.LiftStop), made before the mark leaves the claim.
 func (m *Machine) liftStop(ctx context.Context) error {
 	mark := m.claim.StoppedStartRow
 	if mark == 0 {
@@ -403,8 +397,6 @@ func (m *Machine) liftStop(ctx context.Context) error {
 	return nil
 }
 
-// askedStopKind is the end a stop asked by by makes: a person's or the controller's stop marks the claim
-// stopped, except the daemon's own controller, which its keeper starts again.
 func (m *Machine) askedStopKind(ctx context.Context, by Asker) (endKind, error) {
 	if by == AskedByDaemon || m.claim.Role == claim.RoleController {
 		return stopEnd, nil
@@ -441,14 +433,6 @@ func (m *Machine) endKeepsTask(kind endKind) bool {
 	return false
 }
 
-// endReportsOver reports whether an end's write reports the claim's durable state where the write leaves the claim
-// over (ClaimOver): a stop of a worker or an architect, its own exit or another end of its process, or the daemon's
-// end of its session, on a done issue. The claim then runs no process, and a claim that holds task custody is not
-// launched again on a done issue but to start the issue's own retro task (RetroAfterClose), whose new launch a
-// release does not stop, so the daemon's task observation of that state wakes the issue's task reconcile, which
-// releases a task the claim no longer works; an architect's claim holds an owner's task so. An end that leaves the
-// claim queued on an open issue reports nothing, as before. The controller's claim has no issue and holds no task; a
-// child architect's asked stop reports in any case (ended).
 func (m *Machine) endReportsOver(kind endKind) bool {
 	if m.claim.Role == claim.RoleController {
 		return false
@@ -456,9 +440,6 @@ func (m *Machine) endReportsOver(kind endKind) bool {
 	return kind == stopEnd || kind == askedStopEnd || kind == exitEnd || kind == daemonEnd
 }
 
-// overWrite makes the claim write write and reports the claim's queued state where the store answers that the write
-// left it over. A write the database did not take owes that report to the write that lands, which makes it only
-// where its own answer is over (makeOwedReports).
 func (m *Machine) overWrite(ctx context.Context, write func(context.Context) error) error {
 	if err := write(ctx); err != nil {
 		if m.owedWrite != nil {

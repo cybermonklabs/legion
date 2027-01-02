@@ -85,6 +85,7 @@ tool_harness_test(
     data = [
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legiond",
+        "//packages/daemon/internal/daemonneeds/cmd/daemonneeds",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
@@ -93,10 +94,14 @@ tool_harness_test(
     env = {
         "LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_STAGE1_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+        "LEGION_STAGE1_NEEDS_BIN": "$(rlocationpath //packages/daemon/internal/daemonneeds/cmd/daemonneeds)",
     },
     services = ["postgres"],
     tags = ["x86_64"],
     tools = [
+        "gh",
+        "git",
+        "jj",
         "jq",
         "loopback_libpq",
         "postgresql",
@@ -112,6 +117,7 @@ tool_harness_test(
         "//bazel/postgres:legion_schema",
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legiond",
+        "//packages/daemon/internal/daemonneeds/cmd/daemonneeds",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
@@ -121,10 +127,13 @@ tool_harness_test(
     env = {
         "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+        "LEGION_EPOCH_NEEDS_BIN": "$(rlocationpath //packages/daemon/internal/daemonneeds/cmd/daemonneeds)",
         "LEGION_EPOCH_SCHEMA": "$(rlocationpath //bazel/postgres:legion_schema)",
     },
     services = ["postgres"],
     tools = [
+        "gh",
+        "git",
         "jj",
         "jq",
         "loopback_libpq",
@@ -140,7 +149,6 @@ tool_harness_test(
     data = [
         "e2e/approved-version-news.sh",
         "e2e/claude-backend-tmux.sh",
-        "e2e/clean-session-stop-tmux.sh",
         "e2e/envoy-session-delivery.sh",
         "e2e/envoy-session-states.sh",
         "e2e/forward-count.sh",

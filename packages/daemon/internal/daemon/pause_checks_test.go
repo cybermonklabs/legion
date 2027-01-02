@@ -58,9 +58,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	q := "Q" + randomSuffix(t)
 	qRow := r.enqueue(q+"-1", record.SuperviseRequest{Op: "start", Tree: q + "-1", Role: claim.RoleImplementer, Generation: 1,
 		Task: "Q's own start.", WakeKind: pods.WakeRoleMessage})
-	// D's work comes by task launch: the task workflow owns a ready phase worker's step
-	// (workflow/catch_up.go claimReady), and the task-synchronized engine resumes no positional step by
-	// rule (workflow/resume.go).
 	work := r.taskWork()
 	work.give(W, claim.RoleImplementer)
 	trace := r.traced()
@@ -391,9 +388,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	}
 	queued := r.issue(roles + 1)
 	queuedArchitect := r.token(queued, claim.RoleArchitect)
-	// Each role's work but the parked one's comes by task launch: the task workflow owns its step
-	// (workflow/catch_up.go claimReady), and the task-synchronized engine resumes no positional step by
-	// rule (workflow/resume.go).
 	work := r.taskWork()
 	for n := 1; n <= roles; n++ {
 		if n != parked {
@@ -634,8 +628,6 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	r.seed(r.taskRoot(issues[2]), inIssueWorkspace(r.running(issues[2], claim.RoleImplementer, supervise.StateIdle)))
 	r.seed(r.taskRoot(issues[3]), r.readyInIssueWorkspace(issues[3], claim.RoleImplementer))
 	r.seed(r.root(issues[4], phase.Implementing), r.unfinished(issues[4], claim.RoleImplementer))
-	// S's and T's work comes by task launch: the task-synchronized engine resumes no positional step by
-	// rule (workflow/resume.go).
 	work := r.taskWork()
 	work.give(issues[2], claim.RoleImplementer)
 	work.give(issues[3], claim.RoleImplementer)
@@ -796,11 +788,6 @@ func TestPauseKeepsThePods(t *testing.T) {
 		inPodRound(r.running(turning, claim.RoleArchitect, supervise.StateWorking), opened))
 	r.seed(r.root(closed, phase.Implementing), r.running(closed, claim.RoleImplementer, supervise.StateIdle))
 	trace := r.traced()
-	// The test is about a round that stands when the pause lands. A sweep can find stopped's round
-	// complete before the pause, and that replacement is no fault of the pause. So each replacement
-	// call waits here until the pause has landed. The held call then replaces nothing: its last word
-	// reads the pause, or its bound (orphanSweep) runs out while it waits. This test is no evidence
-	// that the last word reads the pause; TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod is.
 	landed := make(chan struct{})
 	var land sync.Once
 	defer land.Do(func() { close(landed) })
@@ -878,13 +865,6 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 	r.seed(r.root(issue, phase.Implementing), running)
 	r.rt.ScriptIssuePod(issue, running.Locator.Sandbox.PodUID)
 	trace := r.traced()
-	// The round is due from the boot on: its drift breaks the pod. So a sweep soon after the boot
-	// can replace the pod before the pause lands, and that replacement is no fault of the pause. Each
-	// replacement call waits here until the pause has landed, as in TestPauseKeepsThePods. The held
-	// call then replaces nothing: its last word reads the pause, or its bound (orphanSweep) runs out
-	// while it waits. Once the pause has landed the calls no longer wait, so each sweep while paused
-	// meets the checks below unheld. This test is no evidence that the last word reads the pause;
-	// TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod is.
 	landed := make(chan struct{})
 	var land sync.Once
 	defer land.Do(func() { close(landed) })

@@ -1093,6 +1093,8 @@ dispatch_token_broker: true
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
+scoped_nats_intake: true
+nats_daemon_service_token_file: ./nats-service-token
 projects:
   WIDGETS: {}
 github_apps:
@@ -1119,6 +1121,8 @@ YAML
   } > "$1"
 }
 
+jwt_part() { printf '%s' "$1" | base64 -w 0 | tr '+/' '-_' | tr -d '='; }
+
 config_check() {
   local dir=$cache_dir/config variant out status f
   rm -rf "$dir"
@@ -1127,6 +1131,9 @@ config_check() {
     printf 'x\n' > "$dir/$f"
     chmod 0600 "$dir/$f"
   done
+  printf '%s.%s.unsigned\n' "$(jwt_part '{"alg":"none"}')" \
+    "$(jwt_part "{\"sub\":\"system:serviceaccount:legion:daemon\",\"exp\":$(($(date +%s) + 3600))}")" > "$dir/nats-service-token"
+  chmod 0600 "$dir/nats-service-token"
   cat > "$dir/kubeconfig" << 'KUBECONFIG'
 apiVersion: v1
 kind: Config

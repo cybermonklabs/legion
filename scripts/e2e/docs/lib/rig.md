@@ -142,6 +142,15 @@ Each item below names a function, then what it does.
 
   waits, bounded, for CMD to succeed while PID lives, and fails naming NAME's log the moment PID exits
 
+- `daemon_needs_serve PROGRAM DIR [-nats URL] [-envoy URL -envoy-token-file FILE] PROJECT...`
+
+  starts PROGRAM, a build of `packages/daemon/internal/daemonneeds/cmd/daemonneeds`, as the service `daemon_needs`, and waits until it serves what every daemon needs before it starts: NATS with Envoy's stream, the role service, a Dispatch that lists no issue, the secrets broker, and a GitHub with the two Apps and the repository `example/widgets`.
+  Dispatch names that repository for every issue, so the launch of a claim has one to check out.
+  The caller appends `DIR/PROJECT.yaml` to that project's `legion.yaml`, and starts the daemon with the `NAME=VALUE` entries of `daemon_needs_environment`.
+  With `-nats` the services use the caller's own NATS server.
+  With `-envoy` the caller's own listener decides about the roles, and without it nobody holds a role.
+  A caller that runs its own Dispatch and broker takes only `DIR/nats-service-token`, for `nats_daemon_service_token_file`.
+
 - `start_event_bus NATSD STORE`
 
   starts NATSD (`packages/envoy/internal/testnats/cmd/natsd`) as the service `nats` on a port of its own choice, with its JetStream store in STORE, waits until it has provisioned `ENVOY_NOTIFICATIONS`, and sets `nats_url`

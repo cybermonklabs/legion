@@ -22,7 +22,6 @@
 ["TestAClaimBeingCompactedIsBusyUntilTheCompactionEnds"]	300
 ["TestAClaimCauseTimeIsRecordedAgainForTheSameText"]	300
 ["TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession"]	300
-["TestAClaimThatDoesNotHoldItsSessionSendsNoStopOfIt"]	300
 ["TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds"]	300
 ["TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce"]	300
 ["TestAClaimWithNoRecordCountsByItsReadyTime"]	300
@@ -85,7 +84,6 @@
 ["TestADaemonDecisionWhoseRecordIsOwedActsAndTheRepairWritesIt"]	300
 ["TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing"]	300
 ["TestADeadWorkerIsRestartedInItsSessionAndToldWhyItDied"]	300
-["TestADeathBeforeAnyRegistrationStopsNoSession"]	300
 ["TestADeathBeforeReadyIsALaunchFailureNotADeath"]	300
 ["TestADeathChargedBeforeARestartIsNotChargedAgainAfterIt"]	300
 ["TestADeathDuringAReservedCleanupRelaunchesNothingAndChargesNoBudget"]	300
@@ -177,7 +175,6 @@
 ["TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds"]	300
 ["TestALaunchWhoseSpecCannotBeBuiltIsALaunchFailure"]	300
 ["TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain"]	300
-["TestALauncherReportedExitStopsTheSession"]	300
 ["TestALetGoTakesARestoredDoubtBack"]	300
 ["TestALetOutKeptPlaceCannotBeKeptAgain"]	300
 ["TestALocallyFinishedPromptThenAResendWithOtherNewsCreditsNoNews"]	300
@@ -398,7 +395,6 @@
 ["TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNamesNoDelivery"]	300
 ["TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn"]	300
 ["TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskAtTheTurnEndItsShimReplays"]	300
-["TestARestartedHoldersStopIsNotCutShortByTheEndOfItsDecision"]	300
 ["TestARestartedLaunchPrefersItsSavedPlaceToTheBootsCarriedPlace"]	300
 ["TestARestoredDoubtEndsAtItsOwnResult"]	300
 ["TestARestoredDoubtGoesOutAgainWhenNoResultComes"]	300
@@ -925,7 +921,6 @@
 ["TestTheRetryOfARefusedRefreshWaitsUnderTheLanesOwnKind"]	300
 ["TestTheRootArchitectsRuleSupersedesNoTaskOfAnotherRole"]	300
 ["TestTheRunAClaimServes"]	300
-["TestTheSessionStopFollowsTheProbeNotTheClosedStream"]	300
 ["TestTheShimsAnswerToASendAfterTheWaitRanOutChargesTheSlowStartOnce"]	300
 ["TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce"]	300
 ["TestTheStartLineGivesEachValueAsOneShellWord"]	300

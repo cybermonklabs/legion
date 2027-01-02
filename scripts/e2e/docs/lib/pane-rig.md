@@ -1,6 +1,6 @@
 # lib/pane-rig.sh
 
-The run every pane proof makes: a Legion daemon under `runtime: tmux`, on a database, a nats-server and a tmux server of the run's own, with a stub Oh My Pi that reports what a pane sees, and the `legion claims` calls that open and stop a pane.
+The run every pane proof makes: a Legion daemon under `runtime: tmux`, on a database and a tmux server of the run's own and on stand-ins of the services that a daemon needs ([`daemon_needs_serve`](./rig.md#librigsh)), with a stub Oh My Pi that reports what a pane sees, and the `legion claims` calls that open and stop a pane.
 [`pane-environment-tmux.sh`](../pane-environment-tmux.md#pane-environment-tmuxsh), [`pane-user-sudo.sh`](../pane-user-sudo.md#pane-user-sudosh) and [`pane-user-hostile.sh`](../pane-user-hostile.md#pane-user-hostilesh) share the run around their panes here.
 
 ```sh
@@ -13,7 +13,7 @@ The daemon is started inside a tmux server of the run's own, because what a pane
 Its own PATH and its `pane_env` PATH both lead with the daemon's launcher directory ([`legion_path`](./rig.md#librigsh)) and are two different strings, so a pane that inherited the daemon's own is read as the failure it is.
 Behind that directory both carry the run's links to the real `python3` and `tmux` ([`lib/host-tools.sh`](./host-tools.md#libhost-toolssh)), which `pane_rig_setup` makes while HOME is still the caller's: the daemon, the outer tmux server and the panes run under the run's own HOME, the outer pane starts `python3` by name, and `LEGION_TMUX_PATH` names the first `tmux` on that PATH.
 
-Five inputs a caller may set before the run:
+Four inputs a caller may set before the run:
 
 - `pane_rig_legion`
 
@@ -23,11 +23,6 @@ Five inputs a caller may set before the run:
 - `pane_rig_settings`
 
   settings of the caller's own, one line each, written into this run's `legion.yaml` at its top level
-
-- `pane_rig_with_project`
-
-  has this run's `legion.yaml` name the run's own project under `projects`, with two Apps under `github_apps`, each a `token_command` that refuses, and no `dispatch_url`.
-  The project makes the boot resolve the host's git, jj and gh and run the credential fix-up of the shared clones; with no workflow nothing runs either App's command, writes a pane a gh file or reaches GitHub
 
 - `pane_rig_print_logs`
 
@@ -48,10 +43,10 @@ Each item below names a function, then what it does.
 
 - `pane_rig_prerequisites`
 
-  the tools (`python3`, `jq`, `tmux`, `psql`, `curl`, and `go` unless the run is handed both `legion` and a `nats-server`), `LEGION_E2E_PG_DSN`, which it holds to a loopback server ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)), and the tmux the daemon runs its panes under.
+  the tools (`python3`, `jq`, `tmux`, `psql`, `curl`, `git`, `jj`, `gh`, and `go` unless the run is handed both `legion` and `daemonneeds`), `LEGION_E2E_PG_DSN`, which it holds to a loopback server ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)), and the tmux the daemon runs its panes under.
   Under `bazel test` (`TEST_SRCDIR` set), `LEGION_E2E_PG_DSN` is the server of the target's `postgres` service, which it names in `LEGION_TEST_PG_DSN`.
   `jq` is `scripts/daemon-contract.sh`'s, which the gate's plugin manifests take the daemon API contract from; the rig reads its own JSON with Python.
-  The nats-server is `pane_rig_services`' to take or build.
+  The daemon's boot resolves the host's git, jj and gh, and refuses a gh that is a script, so the rig hands a `LEGION_GH_PATH` of the caller's on to the daemon.
   Every input of the caller's that the run refuses, it refuses here, `LEGION_TEST_BUILD_LEGION` without `LEGION_TEST_BUILD_LEGIOND` among them
 
 - `pane_rig_build`
@@ -61,7 +56,8 @@ Each item below names a function, then what it does.
 
 - `pane_rig_services`
 
-  takes the nats-server `LEGION_E2E_NATS_BIN` names, or else builds the one `packages/envoy` links, the nats-server fork's release, whatever nats-server the host has (`lib/nats-server.sh`'s `require_nats_server`, described under [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)), starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
+  takes the `daemonneeds` that `LEGION_TEST_BUILD_DAEMONNEEDS` names, or else builds it from the checkout, starts the stand-ins with it, and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named.
+  The stand-in of GitHub holds the one repository `example/widgets`, and each pane's working directory is its issue's checkout of it, `workspaces/example/widgets/<issue>` in the state directory
 
 - `pane_rig_daemon [PANE_USER]`
 
@@ -82,7 +78,7 @@ Each item below names a function, then what it does.
 - `pane_rig_spawn TREE ISSUE ROLE`
 
   opens one pane, for the claim on ROLE of ISSUE in TREE, and prints that claim's token.
-  A daemon with no workflow holds a tree's lifecycle from the moment its root claim is admitted, so a run's first spawn is the tree's own issue and its architect
+  A tree's lifecycle begins when its root claim is admitted, so a run's first spawn is the tree's own issue and its architect
 
 - `pane_rig_claim TOKEN`, `pane_rig_pane_pid TOKEN` and `pane_rig_report TOKEN`
 
@@ -97,7 +93,7 @@ Each item below names a function, then what it does.
 - `pane_rig_teardown STATUS`
 
   what the `EXIT` trap runs, which never fails, since a teardown that did would hide the condition that failed:
-  the daemon by its recorded pid and start time (SIGTERM, then SIGKILL only if that same process still runs after the 20-second grace), the daemon's private tmux server and the outer one by their sockets, whose directory it then removes, the port keeper, the nats-server by its process group, and the run's own database dropped.
+  the daemon by its recorded pid and start time (SIGTERM, then SIGKILL only if that same process still runs after the 20-second grace), the daemon's private tmux server and the outer one by their sockets, whose directory it then removes, the port keeper, the stand-ins by their process group, and the run's own database dropped.
   Nothing else on the box is signalled, and the work directory of a run that did not pass is kept and named
 
 - `pane_rig_hostile ISSUE`, `pane_rig_hostile_act WORD` and `pane_rig_hostile_said ISSUE NAME`
@@ -107,6 +103,6 @@ Each item below names a function, then what it does.
 
 - `pane_rig_listed`, `pane_rig_stop_daemon`, `pane_rig_start_daemon`, `pane_rig_launch_daemon` and `pane_rig_config_check`
 
-  every claim the daemon serves, bounded to a minute; the stop and start of the run's daemon over the same state directory, database and nats-server, and that start with no wait for the daemon to answer, for a caller that reads the boot while it runs; and `legion config check` as the daemon's user on the run's `legion.yaml`.
+  every claim the daemon serves, bounded to a minute; the stop and start of the run's daemon over the same state directory, database and stand-ins, and that start with no wait for the daemon to answer, for a caller that reads the boot while it runs; and `legion config check` as the daemon's user on the run's `legion.yaml`.
   The start gives tmux the words `/bin/sh -c` and the command, with each path in single quotes, since tmux runs a command given as one string through the account's login shell when the environment names no `SHELL`, and that shell can refuse `-c`.
   Each start records the daemon's start time with the pid tmux names for it, and the stop and the teardown send each signal through `freeze_if` held to that start and wait on `proc_start`, so a daemon that has ended, or a process that took its pid since, gets no signal

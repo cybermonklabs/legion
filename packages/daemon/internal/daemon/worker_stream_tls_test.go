@@ -88,8 +88,6 @@ func TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort(t *testing.T) {
 	_ = conn.Close()
 }
 
-// writeDaemonCertificate writes a self-signed certificate for 127.0.0.1 and its key, so the
-// certificate is also the only CA a client of the test needs.
 func writeDaemonCertificate(t *testing.T) (certFile, keyFile string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

@@ -53,7 +53,7 @@ func TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut(t *testing.
 	o.githubAPI = repositoriesGitHub(t)
 	o.orphanSweep = sweepStallTick
 	o.stopBudget = time.Second
-	rolestandin.Through(t, cfg.NatsURLs[0], cfg.Project, rigListener(t, cfg))
+	rolestandin.Through(t, cfg.NatsURLs[0], cfg.Project, listenerOf(t, cfg))
 	before := testnats.Connections(t)
 
 	cancel, done, logs := runLogging(t, cfg, o)

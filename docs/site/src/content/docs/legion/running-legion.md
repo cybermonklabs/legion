@@ -1268,36 +1268,32 @@ What each part is for:
   `state-read-credential` contract refuses this key: where Dispatch does not yet present this bearer, another state reader presents
   no credential the state API accepts, or you cannot mount the file first and add the key in the
   same change as the daemon release, stop and ask the Legion owner.
-- **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
-  seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`role_service`** (optional) is which side serves the roles of the daemon's stack: `true` for the
-  Envoy role service, `false` (the default) for the Envoy listener. That side takes each message of
-  the daemon to a role and answers who holds a role. The daemon never tries the other side after a
-  failed call. `true` needs `dispatch_url`, `nats_daemon_service_token_file` or
-  `NATS_DAEMON_SERVICE_TOKEN_FILE`, `scoped_nats_intake: true`, a `daemon/-/-` entry of the broker,
-  and the daemon's row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES`. Set it only on a daemon
-  image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more: the label says that the
-  image's daemon was tested against the role service itself. Its release also has to hold the migration
-  whose name ends in `readmitted_approval_step_key`: without it, the daemon can lose an approval.
-  The daemon asks one question at its start: a missing row ends the start with an error that names
-  that setting, and no answer keeps the daemon waiting and not ready.
-  Before you set it or take it out again, stop and ask the Legion owner: the auth service, the role
-  service, the listeners and the daemon change in an order.
+- **`nats_nkey_seed_file`** (optional) is the NATS nkey user seed for the agents, in a file only its owner can read.
+- **`nats_daemon_nkey_seed_file`** is refused: a seed gives the daemon's own connection no right to the Envoy role service.
+  Give the daemon its service token, `nats_daemon_service_token_file`.
+- **The Envoy role service** takes each message of the daemon to a role and answers who holds a role.
+  The daemon does not start without the three settings that this needs, and its error names the one that is missing: `dispatch_url`, `scoped_nats_intake: true`, and `nats_daemon_service_token_file` or `NATS_DAEMON_SERVICE_TOKEN_FILE`.
+  Beside them it needs a `daemon/-/-` entry of the broker, and the daemon's row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES`.
+  The daemon asks one question at its start: a missing row ends the start with an error that names that setting, and no answer keeps the daemon waiting and not ready.
+  Before you start a daemon on a stack whose Legion roles the listener still serves, stop and ask the Legion owner: the auth service, the role service, the listeners and the daemon change in an order.
+- **`role_service`** (optional) changes nothing: `true` is accepted, and `false` is refused, since the daemon always uses the role service.
+  Leave the key out.
+- **`scoped_nats_intake`** is required, and `true` is its one value: the daemon reads its events through consumers of its own project alone, as its `daemon/-/-` entry of the broker allows.
 - **`consumer_names`** (optional) accepts only `fixed`, the default.
   The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`, and the two readers of the project's own wakes, `-wake-project` and `-private-wake`.
-  With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.
+  It also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.
   The hand-off consumer uses `legion-go-<token>-answers`, where `<token>` is the project's letters and digits in lower case.
   An absent key or one with no value (null) uses the default.
   The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
   Write `consumer_names: fixed`, or remove the key.
   An empty string or any other value is refused.
   `legion state` reports `fixed` as `settings.consumer_names`.
-- **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
-  ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
+- **`nats_daemon_service_token_file`** names the file of the daemon's own projected
+  ServiceAccount token, which its NATS connection presents, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
+  The daemon does not start without it or the variable `NATS_DAEMON_SERVICE_TOKEN_FILE`.
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of 3600, and list
-  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
-  `daemon/-/-` with `scoped_nats_intake: true`.
+  the daemon's account under a `daemon/-/-` entry of the broker's `BROKER_NATS_SERVICES`.
   The kubelet replaces a token when around 80 percent of its life is over, so a token that lives
   less than 50 minutes may be replaced with less than 10 minutes left, and the daemon may have to wait for the later one.
   The shorter a token lives, the longer that wait can be, and a hub that draws the length of each login
@@ -1307,8 +1303,9 @@ What each part is for:
   It reads private intake only for its account's exchange projects.
   The scoped grant lets the daemon delete neither reader of its own project's wakes,
   `legion-go-<project>-wake-project` for the public subject and `-private-wake` for the private one.
-  The daemon reads the file again at each connect. The key outranks the variable
-  `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
+  The daemon reads the file again at each connect.
+  The key outranks the variable.
+  Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
   the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
   of the token.
@@ -2348,7 +2345,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   the project's own private and public wake subjects).
   [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what the
   notices carry and what the daemon does with each.
-  With `scoped_nats_intake` there is a line for each of the four more consumers the daemon opens
+  There is a line too for each of the other consumers of the daemon
   (`-project`, `-project-access`, `-private-dispatch` and `-private-project`).
   Each line counts waiting messages, including messages delivered and awaiting acknowledgement,
   messages awaiting delivery and events the daemon will acknowledge without acting on.

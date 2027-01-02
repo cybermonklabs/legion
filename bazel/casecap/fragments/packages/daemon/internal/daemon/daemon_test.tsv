@@ -586,7 +586,7 @@
 ["TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait"]	120
 ["TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken"]	120
 ["TestNoEnvoyBearerIsHandedOutWithoutTheKey"]	120
-["TestNoLaunchCarriesTheDaemonSeed"]	120
+["TestNoLaunchCarriesTheDaemonsServiceToken"]	120
 ["TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken"]	120
 ["TestOneAppForBothRolesReadsARepositorysInstallationOnce"]	120
 ["TestOneBrokerTokenServesDispatchAndTheListener"]	120
@@ -736,7 +736,6 @@
 ["TestRunServesTheStateOfItsOwnBoot"]	120
 ["TestRunStopsInsideAPodGraceWhileItRelaunchesAnUnfinishedLaunch"]	120
 ["TestRunStopsWithTheErrorWhenItsIntakeEnds"]	120
-["TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt"]	120
 ["TestRunsLastWaitForTheGatewayClassLaneIsBounded"]	120
 ["TestSandboxOptionsCarryTheAgentSecretsBlock"]	120
 ["TestSandboxOptionsReadProjectRulesRetirementOptIn"]	120

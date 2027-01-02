@@ -37,7 +37,7 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 		"bind": f.Bind, "advertise_host": f.AdvertiseHost, "port": f.Port, "worker_stream_port": f.WorkerStreamPort,
 		"daemon_url": f.DaemonURL, "envoy_url": f.EnvoyURL, "envoy_token_file": f.EnvoyTokenFile,
 		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_broker": true,
-		"nats_urls": f.NatsURLs, "scoped_nats_intake": true, "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0,
+		"nats_urls": f.NatsURLs, "scoped_nats_intake": true, "nats_daemon_service_token_file": serviceTokenFile(t), "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0,
 		"projects": map[string]any{f.Project: map[string]any{}}, "admission_cap": 10,
 		"github_apps": map[string]any{
 			"implement": map[string]string{"app_id": "1", "private_key": "implement-test-key"},

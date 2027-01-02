@@ -223,7 +223,7 @@ A run that must show the review App acting as itself takes the broker route.
 
 1. Starts Postgres, the Dispatch identity issuer, the Dispatch broker stand-in ([`lib/dispatch-broker.sh`](lib/dispatch-broker.md)), the compose project's NATS, buckets and listener, and Dispatch ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_scratch_dispatch`).
 
-2. Makes the project with the test repository as its default repository, installs `--source`'s `pi-envoy` and `pi-legion` into the run's profile, and starts the daemon with the keys every scratch rig's daemon takes (`scratch_legion_config`) and the run's App block.
+2. Makes the project with the test repository as its default repository, installs `--source`'s `pi-envoy` and `pi-legion` into the run's profile, serves Envoy's role service (`scratch_role_service`), and starts the daemon with the keys every scratch rig's daemon takes (`scratch_legion_config`) and the run's App block.
 
 3. Installs the counter's outbox audit in the daemon's store, before any issue exists.
 

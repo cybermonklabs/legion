@@ -22,7 +22,7 @@ The throwaway container provisioning and the start of the daemon user's run shar
 
 - `pane_user_box_daemon LABEL SLUG EVIDENCE SETTING…`
 
-  starts the daemon user's half: lays out the run, writes the daemon's own keys (`~/.pgpass`, `~/.postgresql/postgresql.key`, the daemon NATS seed) mode `0600` under the run's `HOME`, builds nothing (taking the binary the sudo rule names) and starts `pane_rig_daemon` under the pane user with each SETTING in `legion.yaml`
+  starts the daemon user's half: lays out the run, writes the daemon's own keys (`~/.pgpass`, `~/.postgresql/postgresql.key`) mode `0600` under the run's `HOME`, takes the `legion` the sudo rule names, holds the daemon's NATS service token to mode `0600`, and starts `pane_rig_daemon` under the pane user with each SETTING in `legion.yaml`
 
 - `pane_user_box_nothing_left`, `pane_user_box_gone PID START` and `pane_user_box_ancestors_of DIR`
 

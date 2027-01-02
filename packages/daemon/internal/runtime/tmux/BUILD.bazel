@@ -151,6 +151,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/config/configtest",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",

@@ -303,7 +303,6 @@ var twoTreeHashes struct {
 	done []twoTreeHashed
 }
 
-// twoTreeDigest hashes one unchanged file once: each boot asks for the digest of the same few large programs.
 func twoTreeDigest(t *testing.T, path string) string {
 	t.Helper()
 	file, err := os.Open(path)
@@ -439,7 +438,6 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		env = append(env, "LEGION_CLAUDE_PATH="+h.claudeLauncher, "LEGION_BUN_PATH="+h.claude.Bun,
 			"LEGION_CLAUDE_PLUGIN_DIR="+filepath.Join(h.work, "claude-active"))
 	}
-	// The daemon judges its config at each start. This check only names the program that refuses it.
 	if checked := server.Digests["legion"]; h.configChecked != checked {
 		h.configChecked = checked
 		check := exec.CommandContext(testwait.Context(h.t), path, "config", "check", "--config", cfg)
@@ -544,7 +542,6 @@ func (h *twoTreeHarness) await(what string, ready func() bool) {
 	}
 }
 
-// install puts the program from at to, unless it stands there already. A build's programs never change during a run.
 func (h *twoTreeHarness) install(from, to string) {
 	h.t.Helper()
 	if h.installed[to] == from {
