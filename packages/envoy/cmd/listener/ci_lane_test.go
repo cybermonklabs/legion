@@ -131,6 +131,14 @@ func requireDelivered(t *testing.T, listener *listenerProcess, event, delivery s
 	}
 }
 
+func deliverUntilTaken(t *testing.T, listener *listenerProcess, delivery string, body []byte) {
+	t.Helper()
+	testwait.Until(t, "the listener to take the delivery "+delivery, func() (string, bool) {
+		status, answer := postSignedDelivery(t, listener, "workflow_job", delivery, body)
+		return strconv.Itoa(status) + " " + answer, status >= 200 && status <= 299
+	})
+}
+
 func streamMessages(t testing.TB, js natsgo.JetStreamContext, stream string) []*natsgo.RawStreamMsg {
 	t.Helper()
 	info, err := js.StreamInfo(stream, testnats.MaxWait(t))
@@ -320,7 +328,7 @@ func deliverUntilUnfollowed(t *testing.T, listener *listenerProcess, js natsgo.J
 	t.Helper()
 	testwait.Until(t, "an event that nobody follows to store no notification", func() (stored []string, unfollowed bool) {
 		before := len(githubLaneSubjects(t, js))
-		requireDelivered(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-completed"))
+		deliverUntilTaken(t, listener, uuid.NewString(), recordedDelivery(t, "workflow_job-completed"))
 		posted++
 		stored = githubLaneSubjects(t, js)[before:]
 		return stored, len(stored) == 0

@@ -131,7 +131,7 @@ func TestTheListenerStoresACIEventForASessionWhoseListNamesTheRepositorysFormerN
 	deliverUntilUnfollowed(t, listener, client.JS())
 	before := len(githubLaneSubjects(t, client.JS()))
 	listLane{client: client}.stores(t, "ses_a", list)
-	requireDelivered(t, listener, "workflow_job", uuid.NewString(), []byte(copyEpochJob))
+	deliverUntilTaken(t, listener, uuid.NewString(), []byte(copyEpochJob))
 	want := []string{"notifications.github.acme.widgets.ci.receipt", widgetsJobs, "notifications.github.acme.old-widgets.ci.workflow_job.completed"}
 	if got := githubLaneSubjects(t, client.JS())[before:]; !slices.Equal(got, want) {
 		t.Fatalf("the log holds the receipt and the references on %v, want %v", got, want)

@@ -9,9 +9,9 @@ body: |-
   listener first reads the lists after its start, and while the newest list of a session cannot be
   read or decoded. A listener needs no new right for this. No session gets its mail from the service
   yet.
-  Each listener that receives GitHub's webhook now reads the lists, with CI copies or without. The
-  listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT=true`) may not read them: it says so in one
-  line at its start and takes followers from the interest bucket alone.
+  Each listener that receives GitHub's webhook now reads the lists, with CI copies or without. One that
+  also has `ENVOY_NO_SESSION_CONSUMER_GRANT=true` may not read them: it says so in one line at its start
+  and takes followers from the interest bucket alone.
 time: 2027-01-02T05:00:00Z
 custom:
   Issue: INFRA-8632
