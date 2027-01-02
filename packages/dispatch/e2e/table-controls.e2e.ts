@@ -3144,7 +3144,7 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     reads.path = `/api/v1/issues/${issue.key}/references`;
     await page.goto(`/issues/${issue.key}/artifacts`);
     await expect(
-      page.locator("summary").filter({ hasText: /^Referenced by \(1\)$/ })
+      page.getByRole("button", { exact: true, name: "Referenced by (1)" })
     ).toBeVisible();
     reads.mode = "fail";
     await createMessage(source.key, { body: `Also dispatch://${issue.key}.` });
