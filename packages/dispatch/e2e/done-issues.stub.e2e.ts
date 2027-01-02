@@ -214,7 +214,7 @@ const openView = async (page: Page, view: "Done" | "Open") => {
 
 for (const view of ["Done", "Open"] as const) {
   // SLOW(>=2s): 2.0 to 3.2 s in a gVisor pod - one load of the page at each of two widths
-  test(`in ${view} no key breaks${view === "Done" ? ", and no row is taller than two lines" : ""} @phone @webkit`, async ({
+  test(`${view === "Done" ? "in Done no key breaks, and no row is taller than two lines" : "in Open a key breaks only where Title needs its room"} @phone @webkit`, async ({
     hasTouch,
     page,
   }) => {
@@ -307,7 +307,7 @@ for (const [view, widths] of [
 
 for (const view of ["Done", "Open"] as const) {
   // SLOW(>=2s): 2.4 s in Chromium and 3.1 s in WebKit in a gVisor pod - one load of the page at each of two widths
-  test(`in ${view} each title starts on the first line of its row, and its second line says that it goes on @webkit`, async ({
+  test(`in ${view} each title starts on the first line of its row, and its second line says that it goes on with nothing drawn over it @webkit`, async ({
     page,
   }) => {
     for (const width of [1440, 390]) {
@@ -321,13 +321,27 @@ for (const view of ["Done", "Open"] as const) {
             const { top } = (link.closest("[title]") ?? link).getBoundingClientRect();
             const height = Number.parseFloat(getComputedStyle(link).lineHeight);
             const lineOf = (drawn: DOMRect) => Math.floor((drawn.top - top) / height);
+            const wordsDrawn = [...words.getClientRects()].filter((drawn) => lineOf(drawn) < 2);
             const lines = [...words.getClientRects()].map(lineOf);
-            const beside = [
+            const parts = [
               ...(link.parentElement?.querySelectorAll(
                 "a:not([data-issue-link]), [data-testid^=issue-progress-]"
               ) ?? []),
-            ].map((part) => lineOf(part.getBoundingClientRect()));
+            ];
+            const beside = parts.map((part) => lineOf(part.getBoundingClientRect()));
             return {
+              drawnOverTheTitle: parts
+                .filter((part) => {
+                  const { bottom, left, right, top } = part.getBoundingClientRect();
+                  return wordsDrawn.some(
+                    (drawn) =>
+                      drawn.left < right &&
+                      drawn.right > left &&
+                      drawn.top < bottom - 2 &&
+                      drawn.bottom > top + 2
+                  );
+                })
+                .map((part) => part.textContent),
               endsUnsaid: Math.max(...lines) > 1 && !lines.includes(1),
               onFirstLine: lines[0] === 0,
               parentAndCounts:
@@ -345,6 +359,7 @@ for (const view of ["Done", "Open"] as const) {
       );
       expect(titles, `at ${width} px`).toEqual(
         rows.map(({ parent, progress, title }) => ({
+          drawnOverTheTitle: [],
           endsUnsaid: false,
           onFirstLine: true,
           parentAndCounts:
