@@ -67,7 +67,6 @@ begin
     exists (select from github_snippet_files where repository = new.repository))
   then
     update github_repository_generations set generation = generation + 1 where repository = new.repository;
-    perform pg_notify('dispatch_github_authority', '');
   end if;
   insert into github_repository_generations as g
     (repository, visibility_repository_id, visibility, visibility_generation, visibility_checked_at)
@@ -88,7 +87,6 @@ create function public.github_repository_files_clear() returns trigger
 as $$
 begin
   perform pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0);
-  delete from github_snippet_refs where repository = new.repository;
   delete from github_snippet_files where repository = new.repository;
   return null;
 end
