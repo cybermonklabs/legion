@@ -13629,7 +13629,9 @@ function installEnvoyToolExecute(
               const unlisted = isUnread
                 ? leaving.filter(
                     (topic) =>
-                      !removed.includes(topic) && !keeps(topic) && !isInboxOrRoleTopic(topic)
+                      !removed.includes(topic) &&
+                      !topicForms(topic).some(keeps) &&
+                      !isInboxOrRoleTopic(topic)
                   )
                 : [];
               const observed = shortRegistryKeysFor(target);
