@@ -54,6 +54,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Ref":                    "the declaration's reference",
 		"Hooks":                  "the lookups of a module operation's binding, which no row has",
 		"HumaReads":              "who reads a module operation's request, which the mount decides and no row states",
+		"PassedOver":             "what Huma would read past in a module operation's request, which no row states",
 		"HandlerKey":             "the declaration's handler key, which binds its handler",
 		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers":   "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",

@@ -132,6 +132,8 @@ type ApiRoute struct {
 	OfRow         RowAddress    `json:"-" dispatch:"private"`
 	Ref           RouteRef      `json:"-" dispatch:"private"`
 	Hooks         routing.Hooks `json:"-" dispatch:"private"`
+
+	PassedOver func(*http.Request) error `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {
