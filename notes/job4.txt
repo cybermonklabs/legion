@@ -1,0 +1,68 @@
+cd packages/envoy || exit 1; mkdir -p /work/out; bad=0; echo "HEAD $(git rev-parse HEAD)"; D=internal/dispatch/docs
+show() { grep -aE '\.go:[0-9]+:[0-9]+: ' $1 | head -n 5; grep -aE '_test\.go:[0-9]+: ' $1 | grep -av 'cloned from' | cut -c1-330 | sort | uniq -c | head -n 24; grep -aE '^(--- |FAIL|ok|panic)|^ +--- ' $1 | head -n 40; }
+run() { local name=$1 want=$2; shift 2; "$@" >/work/out/$name.log 2>&1 && got=green || got=red; echo "RUN $name $got, want $want"; [ "$got" = "$want" ] || { bad=1; echo "BAD: $name"; }; show /work/out/$name.log; }
+broken() { local name=$1 file=$2 from=$3; shift 3; sed -i "$from" $file; git diff -U0 | grep -E '^[-+][^-+]'; run "$name" red "$@"; git checkout -q -- $file; }
+go vet ./$D >/work/out/vet-plain.log 2>&1 && go vet -tags testhooks ./internal/dispatch/... >/work/out/vet.log 2>&1 && echo "VET green" || { bad=1; echo "BAD: vet"; tail -n 20 /work/out/vet*.log | cut -c1-300; }
+LAND='^(TestWaitingEditsOfSeveralPartsLandAtAnOpening|TestWaitingEditsOfSeveralPartsLandOnceTheMissingOnesArrive)$'
+PASTE='^TestAWaitingPasteAndItsReplacementAreJudgedTogether$'
+JOIN='^TestACopyJoinsDeletedTextOnlyWhereItStillHoldsTooManyItems$'
+run lands green go test -count=2 -v -timeout 10m -run "$LAND" ./$D
+run paste green go test -tags testhooks -count=2 -v -timeout 10m -run "$PASTE" ./$D
+run joins green go test -count=2 -v -timeout 10m -run "$JOIN" ./$D
+broken first-part-only $D/guarded_markers.go '/^func applyGuardedUpdates/,/^}/ s/range updates {/range updates[:min(1, len(updates))] {/' go test -count=1 -v -timeout 10m -run "$LAND" ./$D
+broken no-hold $D/guarded_markers.go 's/partsToCome.Store(index < len(updates)-1)/partsToCome.Store(index < 0)/' go test -tags testhooks -count=1 -v -timeout 10m -run "$PASTE" ./$D
+broken joins-always $D/tree.go 's/!parks(joined) \&\& tooMany(joined)/tooMany(joined)/' go test -count=1 -v -timeout 10m -run "$JOIN" ./$D
+cat > $D/zz_time_test.go <<'G'
+//go:build !race
+
+package docs
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestTimeOfReadyParts(t *testing.T) {
+	const letters = 120_000
+	for _, rows := range []int{1, 4, 8} {
+		ctx, database := context.Background(), storetest.Open(t)
+		room := createDocument(t, database, "Earlier.")
+		p, base := NewPgVersioned(database), makeGuardedHistory(t, false).base
+		appendUpdates(t, p, room, base)
+		for index := range rows {
+			client := crdt.ClientID(73 + index)
+			storeWaitingRow(t, database, room, lettersWithGaps(client, letters, letters))
+			page := copyPageDocument(t, base, client)
+			text := firstPageText(t, elementOfType(t, page.GetXmlFragment(fragmentName), "paragraph"))
+			appendUpdates(t, p, room, docspeer.Transact(page, func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "y", nil) }))
+		}
+		service := newTestServiceOn(t, database)
+		service.settle = time.Hour
+		started := time.Now()
+		if err := service.warmLiveDocument(ctx, room); err != nil {
+			t.Fatal(err)
+		}
+		opened := time.Since(started)
+		waitForLandedAppends(t, service, room)
+		text, err := service.Text(ctx, room)
+		if got := strings.Count(text, "x"); err != nil || got != rows*letters {
+			t.Errorf("%d rows: %d letters, %v", rows, got, err)
+		}
+		t.Logf("TIME rows=%d opening=%v", rows, opened)
+	}
+}
+G
+run time-held green go test -count=1 -v -timeout 15m -run '^TestTimeOfReadyParts$' ./$D
+sed -i 's/partsToCome.Store(index < len(updates)-1)/partsToCome.Store(index < 0)/' $D/guarded_markers.go
+run time-not-held green go test -count=1 -v -timeout 15m -run '^TestTimeOfReadyParts$' ./$D
+git checkout -q -- $D/guarded_markers.go; rm $D/zz_time_test.go
+run docs green go test -tags testhooks -count=1 -timeout 60m ./$D
+run api-documents green go test -tags testhooks -count=1 -timeout 30m ./internal/dispatch/api/tests/documents/...
+echo "JUDGED done, bad=$bad"; exit $bad

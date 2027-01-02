@@ -1,0 +1,19 @@
+cd packages/envoy || exit 1; mkdir -p /work/out; bad=0; echo "HEAD $(git rev-parse HEAD)"; D=internal/dispatch/docs
+show() { grep -aE '\.go:[0-9]+:[0-9]+: ' $1 | head -n 5; grep -aE '_test\.go:[0-9]+: ' $1 | grep -av 'cloned from' | cut -c1-330 | sort | uniq -c | head -n 24; grep -aE '^(--- |FAIL|ok|panic)|^ +--- ' $1 | head -n 40; }
+run() { local name=$1 want=$2; shift 2; "$@" >/work/out/$name.log 2>&1 && got=green || got=red; echo "RUN $name $got, want $want"; [ "$got" = "$want" ] || { bad=1; echo "BAD: $name"; }; show /work/out/$name.log; }
+broken() { local name=$1 file=$2 from=$3; shift 3; sed -i "$from" $file; git diff -U0 | grep -E '^[-+][^-+]'; run "$name" red "$@"; git checkout -q -- $file; }
+go vet ./$D >/work/out/vet-plain.log 2>&1 && go vet -tags testhooks ./$D >/work/out/vet.log 2>&1 && echo "VET green" || { bad=1; echo "BAD: vet"; tail -n 20 /work/out/vet*.log | cut -c1-300; }
+N="go test -count=1 -v -timeout 5m -run ^TestWaitingEditsOfSeveralPartsLandOnceTheMissingOnesArrive\$ ./$D"
+run lands green go test -count=2 -v -timeout 10m -run '^TestWaitingEditsOfSeveralPartsLandOnceTheMissingOnesArrive$' ./$D
+broken first-part-only $D/guarded_markers.go '/^func applyGuardedUpdates/,/^}/ s/range updates {/range updates[:min(1, len(updates))] {/' $N
+cat > $D/zz_large_test.go <<'G'
+//go:build !race
+
+package docs
+
+import "testing"
+
+func TestTheLargeWaitingEditsLand(t *testing.T) { landWaitingEdits(t, false, 600_000, 440_000) }
+G
+run large green go test -count=1 -v -timeout 15m -run '^TestTheLargeWaitingEditsLand$' ./$D; rm $D/zz_large_test.go
+echo "LANDS done, bad=$bad"; exit $bad

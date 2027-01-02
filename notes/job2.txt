@@ -1,0 +1,45 @@
+cd packages/envoy || exit 1; mkdir -p /work/out; bad=0; echo "HEAD $(git rev-parse HEAD)"; D=internal/dispatch/docs
+show() { grep -aE '\.go:[0-9]+:[0-9]+: ' $1 | head -n 5; grep -aE '_test\.go:[0-9]+: ' $1 | grep -av 'cloned from' | cut -c1-330 | sort | uniq -c | head -n 24; grep -aE '^(--- (FAIL|PASS): TestADocumentRestores|--- (FAIL|PASS): TestSmallWaiting|--- (FAIL|PASS): TestACompactionBeside|--- FAIL|FAIL|ok|panic)|^ +--- FAIL|DATA RACE' $1 | sort | uniq -c | head -n 40; echo "PASSED $(grep -acE '^ *--- PASS' $1)"; }
+run() { local name=$1 want=$2; shift 2; "$@" >/work/out/$name.log 2>&1 && got=green || got=red; echo "RUN $name $got, want $want"; [ "$got" = "$want" ] || { bad=1; echo "BAD: $name"; }; show /work/out/$name.log; }
+go vet ./$D >/work/out/vet-plain.log 2>&1 && go vet -tags testhooks ./$D ./internal/dispatch/api/tests/documents >/work/out/vet.log 2>&1 && echo "VET green" || { bad=1; echo "BAD: vet"; tail -n 20 /work/out/vet*.log | cut -c1-300; }
+T='^(TestADocumentRestoresItsWaitingEditsRowByRow|TestSmallWaitingPartsAreJoinedInTheOrderOfTheirRows|TestACompactionBesideALargeWaitingPartLeavesTheDocumentAsItIs)$'
+sed -i 's/end < len(updates) && size+len(updates\[end\]) <= maxJoinedBytes/end < len(updates)/' $D/guarded_markers.go; git diff -U0 | grep -E '^[-+][^-+]' 
+run joined-all red go test -count=1 -v -run "$T" ./$D
+git checkout -q -- $D/guarded_markers.go
+cat > $D/zz_copy_test.go <<'G'
+//go:build !race
+
+package docs
+
+import (
+	"testing"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestWhatACopyHolds(t *testing.T) {
+	for _, letters := range []int{1, 1000, 1_000_000} {
+		database := storetest.Open(t)
+		room := createDocument(t, database, "Earlier.")
+		service := newTestServiceOn(t, database)
+		seedServiceText(t, service, room, "Earlier.")
+		storeWaitingRow(t, database, room, lettersWithGaps(73, letters, letters))
+		loaded, err := service.loadForWrite(t.Context(), room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fork, err := buildFork(crdt.NewClientID(), loaded.Update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stats := fork.PendingStats()
+		t.Logf("COPY letters=%d structs=%d items=%d guarded=%d markers=%d", letters, fork.StructCount(), stats.Items, stats.Guarded, guardedMarkerCount(t, database, room))
+	}
+}
+G
+run copy green go test -count=1 -v -run '^TestWhatACopyHolds$' ./$D; rm $D/zz_copy_test.go
+run docs green go test -tags testhooks -count=1 -timeout 50m -v ./$D
+run documents green go test -tags testhooks -count=1 -timeout 30m -v ./internal/dispatch/api/tests/documents
+echo "WAITING done, bad=$bad"; exit $bad
