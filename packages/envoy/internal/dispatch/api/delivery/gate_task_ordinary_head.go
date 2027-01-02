@@ -38,8 +38,8 @@ var ordinaryHeadBase = `case when b.default_branch = h.base_ref then coalesce(` 
 // that commit; its move owes the issue again (repository_base_changed), and the next settle decides.
 //
 // A pull request on another base, whose base_ref is not the default branch, uses that base's own
-// classification: Dispatch records no tip for that branch, so the read is against GitHub's head of
-// it (ordinaryTaskHead). A merge of that base carries the passes; a merge of the default branch
+// classification: Dispatch may hold no commit of that branch or an old one, so the read is against
+// GitHub's head of it (ordinaryTaskHead). A merge of that base carries the passes; a merge of the default branch
 // into it is an ordinary commit. A failed read of the branch leaves the decision open and writes
 // nothing, as it does for the default branch.
 //

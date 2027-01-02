@@ -45,7 +45,7 @@ func TestFirstTaskLaunchOutsideTheMergeWindowTakesGitHubsDefaultHeadAsItsReviewB
 		{name: "outside_the_window_for_a_task_whose_work_no_task_takes_in", untaken: true},
 		{name: "inside_the_window", window: true, wantBase: windowBase},
 		{name: "inside_the_window_after_a_lost_push", window: true, wantBase: windowBase,
-			then: `update workflow_task_readiness_base_tips set sha = null where repo = $1`},
+			then: `update workflow_task_readiness_base_tips set sha = null, pushed_sha = null where repo = $1`},
 		{name: "inside_the_window_before_it_read_the_renamed_default_branch", window: true, wantBase: windowBase,
 			then: `update repository_default_branches set default_branch = 'trunk' where repo = $1`},
 	} {
@@ -129,7 +129,7 @@ func TestFirstTaskLaunchOutsideTheMergeWindowTakesGitHubsDefaultHeadAsItsReviewB
 // with a review base (workflowstore.MergeEvidence). Outside the merge window, every new launch of
 // a joined input, one after a retired launch too, and each new launch of a check that attests it
 // takes the head of the default branch that GitHub answers then. Inside the window, each takes the
-// window's base_sha and makes no read.
+// commit that the window followed last and makes no read.
 func TestLaunchesOfAJoinedInputAndItsChecksTakeAReviewBaseOutsideTheMergeWindow(t *testing.T) {
 	t.Parallel()
 	windowBase, githubHead := strings.Repeat("b", 40), strings.Repeat("d", 40)

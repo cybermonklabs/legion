@@ -455,7 +455,7 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, bat
 	return err
 }
 
-func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string, priorMovedAt *time.Time) (bool, error) {
+func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, followed, prior string, priorMovedAt *time.Time) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
@@ -471,7 +471,7 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 	if err := tx.QueryRow(ctx, `
 		select coalesce((select followed_branch = $2 and followed_commit = $3 and base_moved_at is not distinct from $4::timestamptz
 			from merge_window_repositories where repo = $1 for update), false)`,
-		repo, branch, prior, priorMovedAt).Scan(&still); err != nil || !still {
+		repo, followed, prior, priorMovedAt).Scan(&still); err != nil || !still {
 		return false, err
 	}
 	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false, false); err != nil {

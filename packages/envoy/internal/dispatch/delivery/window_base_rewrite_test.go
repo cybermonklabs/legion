@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -350,6 +352,62 @@ func newestCommitOfMain(t *testing.T, r *WindowReconcile) string {
 	return sha
 }
 
+// TestARenameThatTheWindowReadsFirstReadsTheRepositoryAgain renames the default branch where no other reader learned it.
+func TestARenameThatTheWindowReadsFirstReadsTheRepositoryAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, base string }{
+		{"the new branch stands at another commit", "base-2"},
+		{"the new branch stands at the same commit", "base"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := baseRewriteRig(t)
+			_, before := windowReadAt(t, t.Context(), r.pool)
+			renameDefaultBranch(fake, "trunk", row.base, "behind")
+			if err := callPastPageRetries(t, r, func() error { return r.Repair(t.Context()) }); err != nil {
+				t.Fatal(err)
+			}
+			if _, after := windowReadAt(t, t.Context(), r.pool); !after.After(before) {
+				t.Errorf("after the pass that read the new name, the last whole read is still that of %v", before)
+			}
+		})
+	}
+}
+
+// TestALostForcePushBesideARenameIsMarked loses a force push of the branch that is the default one at the next pass.
+func TestALostForcePushBesideARenameIsMarked(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"main", "trunk"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			r, fake := baseRewriteRig(t)
+			if err := pgx.BeginFunc(t.Context(), r.pool, func(tx pgx.Tx) error {
+				_, err := RecordTaskBaseTip(t.Context(), tx, "acme/widgets", "trunk", "base", time.Now())
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			renameDefaultBranch(fake, branch, "base-2", "diverged")
+			if err := callPastPageRetries(t, r, func() error { return r.Repair(t.Context()) }); err != nil {
+				t.Fatal(err)
+			}
+			var marked string
+			if err := r.pool.QueryRow(t.Context(), `select coalesce(string_agg(base_ref, ', '), 'none') from merge_window_base_force_pushes
+				where repo = 'acme/widgets'`).Scan(&marked); err != nil || marked != branch {
+				t.Errorf("the branches with a force push are %s (%v), want %s", marked, err, branch)
+			}
+		})
+	}
+}
+
+func renameDefaultBranch(fake *windowTestGitHub, branch, base, comparison string) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	fake.branch, fake.base, fake.comparison = branch, base, comparison
+	fake.pulls = []map[string]any{windowTestPull(7, branch), windowTestPull(8, branch)}
+	fake.direct[7], fake.direct[8] = windowTestPull(7, branch), windowTestPull(8, branch)
+}
+
 // TestAPassTakesNoCommitThatTheLastPushLeftBehind lets the window's pass read from GitHub a commit that a push left
 // behind seconds before. The newest commit stays as the pushes left it: not known after a lost push, until GitHub
 // answers the commit that the last push named. The repository is not one whose readiness a task waits on.
@@ -360,8 +418,10 @@ func TestAPassTakesNoCommitThatTheLastPushLeftBehind(t *testing.T) {
 		name               string
 		before, while      []push
 		answer, comparison string
+		late               string
 		want               string
 	}{
+		{name: "GitHub answers a lost push, then the one before it", before: []push{{"base", "base-2"}}, answer: "base-3", late: "base-2", want: "base-3"},
 		{name: "GitHub answers a lost push after the next one", before: []push{{"base-2", "base-3"}}, answer: "base-2"},
 		{name: "GitHub answers the last push after a lost one", before: []push{{"base-2", "base-3"}}, answer: "base-3", want: "base-3"},
 		{name: "two pushes come in while the pass compares the first with the commit before", while: []push{{"base", "base-2"}, {"base-2", "base-3"}},
@@ -375,7 +435,8 @@ func TestAPassTakesNoCommitThatTheLastPushLeftBehind(t *testing.T) {
 			apply := func(pushes []push) {
 				for _, p := range pushes {
 					if wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, fmt.Sprintf(
-						`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":"false"}`, p.before, p.after)); err != nil {
+						`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":"false","pushed_at":%q}`,
+						p.before, p.after, time.Now().Add(time.Second).UTC().Format(time.RFC3339))); err != nil {
 						t.Errorf("record the push from %s to %s: wrote %t, %v", p.before, p.after, wrote, err)
 					}
 				}
@@ -392,6 +453,14 @@ func TestAPassTakesNoCommitThatTheLastPushLeftBehind(t *testing.T) {
 			fake.mu.Unlock()
 			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
 				t.Fatalf("the pass: %v", err)
+			}
+			if row.late != "" {
+				if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+					_, err := RecordTaskBaseTip(ctx, tx, "acme/widgets", "main", row.late, time.Now().Add(time.Second))
+					return err
+				}); err != nil {
+					t.Fatalf("the late answer: %v", err)
+				}
 			}
 			if got := newestCommitOfMain(t, r); got != row.want {
 				t.Errorf("the newest commit of main is %q, want %q", got, row.want)

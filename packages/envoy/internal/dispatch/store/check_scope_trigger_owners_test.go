@@ -115,7 +115,7 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 			seed: mergeWindowOfOne + `; ` + hidePullRequests + `;
 				set local session_replication_role = replica;
 				insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ('HIDDEN-1', gen_random_uuid(), gen_random_uuid(), false)`,
-			statement: `update workflow_task_readiness_base_tips set sha = repeat('e', 40) where repo = 'example/one'`,
+			statement: `update workflow_task_readiness_base_tips set sha = repeat('e', 40), observed_at = clock_timestamp() where repo = 'example/one'`,
 			want:      "HIDDEN-1",
 			owedIn:    "check_states_owed",
 		},
@@ -124,7 +124,7 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 			seed: mergeWindowOfOne + `; ` + hidePullRequests + `;
 				set local session_replication_role = replica;
 				insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ('HIDDEN-1', gen_random_uuid(), gen_random_uuid(), true)`,
-			statement: `update workflow_task_readiness_base_tips set sha = repeat('e', 40) where repo = 'example/one'`,
+			statement: `update workflow_task_readiness_base_tips set sha = repeat('e', 40), observed_at = clock_timestamp() where repo = 'example/one'`,
 			want:      "HIDDEN-1",
 			owedIn:    "check_states_owed",
 		},

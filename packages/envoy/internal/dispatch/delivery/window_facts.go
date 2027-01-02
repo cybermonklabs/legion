@@ -96,8 +96,9 @@ func windowChecksSourceCauseKey(head string, legacy bool) string {
 	return "event-checks@" + head
 }
 
-// WindowRepository is a repository's row of merge_window_repositories: its default branch and
-// that branch's head, the names its rulesets require (status-check contexts and code-scanning
+// WindowRepository is what Dispatch holds of a repository that the merge window reads: its default
+// branch and the newest known commit of it, from their own tables, and from the repository's row of
+// merge_window_repositories the names its rulesets require (status-check contexts and code-scanning
 // tools), what else the reconcile's last complete read found of those rules (Rules, unread where a
 // read of an earlier release recorded the row), what their pull_request rules require of reviews,
 // whether a complete read of this release wrote those (ReviewsRead: false on a row an older
@@ -615,8 +616,8 @@ func windowReviewer(login string) string {
 	return strings.TrimSuffix(login, "[bot]")
 }
 
-// ReadWindowRepository answers repo's row of merge_window_repositories, nil where no read recorded
-// one.
+// ReadWindowRepository answers repo's default branch, its newest known commit and its row of
+// merge_window_repositories, nil where no read recorded a row.
 func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*WindowRepository, error) {
 	var repository WindowRepository
 	var followed bool
