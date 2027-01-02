@@ -224,6 +224,9 @@ func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts
 }
 
 func isKeptRoleDeadLetter(sessionID string, msg bus.SessionMessage, item contracts.Envelope) bool {
+	if identifiedSessionNotice(sessionID, msg.Subject, msg.Header.Get(nats.MsgIdHdr), item) {
+		return strings.HasPrefix(item.PayloadSummary, "Envoy dropped your message to role ")
+	}
 	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
 		msg.Subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != msg.Subject ||
 		!strings.HasPrefix(item.PayloadSummary, "Envoy dropped your message to role ") {
