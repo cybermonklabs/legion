@@ -114,6 +114,7 @@ const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
+const RECENTS_SHOWN = 5;
 const LONG_FILES_LIST_ID = "search-long-files";
 const LONG_FILES_HEADING_ID = "search-long-files-heading";
 const MORE_LONG_FILES_ID = "search-option-more-long-files-";
@@ -644,7 +645,7 @@ function PaletteContents({
   const [filters, setFilters] = useState<SearchBarFilters>({});
   const scope = useBarScope(query, openedAt);
   const whoAmI = useQuery(whoAmIQuery());
-  const [recents] = useState(() => readRecents(whoAmI.data?.login));
+  const [recents] = useState(() => readRecents(whoAmI.data?.login).slice(0, RECENTS_SHOWN));
   const { actions } = openedAt;
   const takeCaret = useTakeCaret(early, inputRef);
   const searchText = query.trim();
@@ -965,16 +966,18 @@ function PaletteContents({
               </p>
             }
           >
-            <GoingCard
-              input={cardInput}
-              inputRef={inputRef}
-              key={`${project}\0${login}\0${searchText}`}
-              login={login}
-              project={project}
-              started={pausedAt}
-              stopRef={stopAnswer}
-              words={searchText}
-            />
+            <div className="shrink-0 p-3" data-testid="going-answer-slot">
+              <GoingCard
+                input={cardInput}
+                inputRef={inputRef}
+                key={`${project}\0${login}\0${searchText}`}
+                login={login}
+                project={project}
+                started={pausedAt}
+                stopRef={stopAnswer}
+                words={searchText}
+              />
+            </div>
           </Suspense>
         ) : null}
         {resultRows === 0 ? null : (
