@@ -78,7 +78,11 @@ func (r *runner) nextDue() (first journal.Overdue, due time.Time) {
 	for _, known := range r.calls {
 		if known.counts() {
 			waits = true
-			earlier(journal.Overdue{ID: string(known.id), Name: known.name(), Title: known.title, Since: known.since, Limit: r.settings.Limits.of(known.facts)})
+			limit := r.settings.Limits.of(known.facts)
+			if r.settings.RoleType == "controller" && !known.facts.Waits {
+				limit = time.Second
+			}
+			earlier(journal.Overdue{ID: string(known.id), Name: known.name(), Title: known.title, Since: known.since, Limit: limit})
 		}
 	}
 	if !waits {
