@@ -1221,7 +1221,35 @@ func TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport(t *testing.T) 
 
 // dependencySwapKeepsAttestationTargets makes onA need the report of a, and onM the protected merge of m.
 func dependencySwapKeepsAttestationTargets(t *testing.T, onA, onM string) {
-	r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
+	var holdIssue string
+	held := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+		holdIssue = r.cfg.Project + "-999999"
+		r.tune = func(o *overrides) {
+			o.taskQueue = func(queue *taskIssueQueue) {
+				prepare := queue.prepare
+				queue.prepare = func(ctx context.Context, issue string) error {
+					if issue == holdIssue {
+						select {
+						case held <- struct{}{}:
+						default:
+						}
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+					if prepare == nil {
+						return nil
+					}
+					return prepare(ctx, issue)
+				}
+			}
+		}
+	}, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
 	base := r.repo.Head(t, "main")
 	link := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	needs := map[string]string{onA: "a", onM: "m"}
@@ -1388,7 +1416,32 @@ func dependencySwapKeepsAttestationTargets(t *testing.T, onA, onM string) {
 		confirmed.Placement == nil || confirmed.Placement.Revision != protected {
 		t.Fatalf("confirm %s with current readiness: %+v, %v", onM, confirmed, err)
 	}
-	dispatchAcknowledged(t, r.js, r.cfg.Project, deliver)
+	hold := busEvent{ID: 999999, Key: holdIssue, Type: report.TaskChangedEvent, Seq: 1, At: time.Now(),
+		Actor: map[string]any{"kind": "system", "id": "ack-gap-control"}, Payload: map[string]any{}}
+	holdSubject := "notifications.dispatch.issue." + r.cfg.Project + "." + hold.Key + "." + hold.Type
+	holdBody, err := json.Marshal(dispatchEnvelope(holdSubject, hold.ID, hold.raw()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := r.js.Publish(t.Context(), holdSubject, holdBody)
+	if err != nil {
+		t.Fatalf("publish the older event: %v", err)
+	}
+	testwait.Receive(t, "the other issue's event to enter its queue and stay unacknowledged", held)
+	var replaySequence uint64
+	dispatchAcknowledged(t, r.js, r.cfg.Project, func() uint64 {
+		replaySequence = deliver()
+		return replaySequence
+	})
+	consumer, err := r.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+r.cfg.Project+"-dispatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := consumer.CachedInfo()
+	if info.AckFloor.Stream >= older.Sequence || older.Sequence >= replaySequence {
+		t.Fatalf("ACK gap premise: floor %d, held event %d, acknowledged replay %d", info.AckFloor.Stream, older.Sequence, replaySequence)
+	}
+	t.Logf("ACK gap proved: floor %d, held event %d, acknowledged replay %d", info.AckFloor.Stream, older.Sequence, replaySequence)
 	finishTwin(onM, protected, late)
 	attempts := taskAttempts(view(), onM)
 	if len(attempts) != 1 || attempts[0].ID != late.start.Run || len(attempts[0].Launches) != 1 {
