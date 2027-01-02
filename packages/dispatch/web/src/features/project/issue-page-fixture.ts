@@ -1,27 +1,8 @@
-import type { IssueSummary, IssueSummaryPage } from "@legion/contracts";
-import { ISSUE_PAGE_ROWS } from "../../api/issue-pages";
+import type { IssueSummary } from "@legion/contracts";
+import { issueListAnswer } from "../../__tests__/issue-list-answers";
+import type { IssuePageQuery } from "../../api/issue-pages";
+import { routeUrl } from "../../api/paths";
 
-interface PageRequest {
-  readonly limit: number;
-  readonly offset: number;
-}
-
-export function issuePageOf(
-  rows: readonly IssueSummary[],
-  { limit, offset }: PageRequest
-): IssueSummaryPage {
-  return { issues: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
-}
-
-export const readsWhole = ({ limit }: Pick<PageRequest, "limit">): boolean =>
-  limit !== ISSUE_PAGE_ROWS;
-
-export function pageRequests<T extends PageRequest>(pages: {
-  readonly mock: { readonly calls: readonly (readonly [T])[] };
-}): { readonly first: T[]; readonly whole: T[] } {
-  const asked = pages.mock.calls.map(([options]) => options);
-  return {
-    first: asked.filter((options) => !readsWhole(options)),
-    whole: asked.filter(readsWhole),
-  };
+export function issuePageOf(rows: readonly IssueSummary[], query: IssuePageQuery) {
+  return issueListAnswer(rows, routeUrl("/api/v2/issues", {}, query));
 }

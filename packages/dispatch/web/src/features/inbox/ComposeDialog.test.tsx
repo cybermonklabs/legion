@@ -11,6 +11,7 @@ import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
+import { issueListAnswer } from "../../__tests__/issue-list-answers";
 import { issue } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
@@ -21,6 +22,7 @@ import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, agentMessageRequest, api } from "../../api/client";
+import { routeUrl } from "../../api/paths";
 import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
@@ -263,15 +265,16 @@ async function pickRecipients(user: UserEvent, names: readonly string[]): Promis
 }
 
 function mockIssueList() {
-  return spyOn(api, "listIssues").mockResolvedValue(
-    [issue, { ...issue, key: "CORE-2", title: "Follow up" }].map((entry) => ({
-      ...entry,
-      open_asks: 0,
-      progress: { children: null, tasks: null },
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    }))
+  const rows = [issue, { ...issue, key: "CORE-2", title: "Follow up" }].map((entry) => ({
+    ...entry,
+    open_asks: 0,
+    progress: { children: null, tasks: null },
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  }));
+  return spyOn(api, "listIssuePage").mockImplementation(async (query) =>
+    issueListAnswer(rows, routeUrl("/api/v2/issues", {}, query))
   );
 }
 

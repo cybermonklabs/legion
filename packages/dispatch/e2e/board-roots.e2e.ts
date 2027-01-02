@@ -35,7 +35,7 @@ function harnessCall<T>(
 }
 
 async function boardOrder(sent: SentRequest[], login: string): Promise<string[]> {
-  const path = `/api/v1/issues?project=${PROJECT}`;
+  const path = `/api/v2/issues?limit=250&project=${PROJECT}&sort=status`;
   const issues = await harnessCall(sent, `harness as ${login}`, { method: "GET", path }, () =>
     listIssues(PROJECT, { login })
   );
@@ -188,7 +188,8 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
       } else if (
         moveAnswered &&
         method === "GET" &&
-        url.pathname === `/api/v2/projects/${PROJECT}/issues` &&
+        url.pathname === "/api/v2/issues" &&
+        url.searchParams.get("project") === PROJECT &&
         url.searchParams.get("roots") === "true" &&
         url.searchParams.get("status") === "todo"
       ) {

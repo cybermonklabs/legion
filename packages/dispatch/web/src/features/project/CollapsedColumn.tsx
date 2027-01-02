@@ -23,7 +23,7 @@ export function CollapsedColumn({
     id: lane === undefined ? `status:${column.status}` : laneColumnId(column.status, lane),
   });
   const label = statusLabel(column.status);
-  const { data: count } = useQuery(
+  useQuery(
     boardCountQuery(scope.project, scope.filters, {
       status: column.status,
       ...(lane === undefined ? {} : { lane }),
@@ -43,9 +43,9 @@ export function CollapsedColumn({
         className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-lg border px-1 py-3 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-rail"
       >
-        <Pill>{count?.total ?? "–"}</Pill>
+        <Pill>{column.total ?? "–"}</Pill>
         <StatusRail
-          elementTiming={count === undefined ? undefined : "board-empty"}
+          elementTiming={column.total === undefined ? undefined : "board-empty"}
           status={column.status}
         />
       </div>

@@ -19,11 +19,13 @@ import {
   REFUSAL,
   REFUSED_NOTE,
 } from "../../__tests__/draft-matrix-fixture";
+import { issueListAnswer } from "../../__tests__/issue-list-answers";
 import { panelOf, pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import { routeUrl } from "../../api/paths";
 import { AuthGate } from "../../app";
 import type { ReplyTarget } from "../conversation/composer-model";
 import type { SentRequest } from "../conversation/send-request";
@@ -144,7 +146,9 @@ async function openAgents(): Promise<Page> {
     spyOn(api, "listAgents").mockResolvedValue([planner]),
     spyOn(api, "listAgentPods").mockResolvedValue([]),
     messages,
-    spyOn(api, "listIssues").mockResolvedValue([coreIssue]),
+    spyOn(api, "listIssuePage").mockImplementation(async (query) =>
+      issueListAnswer([coreIssue], routeUrl("/api/v2/issues", {}, query))
+    ),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];

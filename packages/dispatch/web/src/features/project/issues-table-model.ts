@@ -4,6 +4,7 @@ import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import { carriesEveryLabel } from "../../components/list/label-match";
 import type { LayoutColumns } from "../../components/table-layout";
 import { inWindow, readWindow } from "../../lib/closed-window";
+import { isQueued } from "../../lib/issue-order";
 import {
   type IssueStatus,
   issueStatuses,
@@ -313,8 +314,6 @@ export function issueQueryStart(query: IssueListQuery): IssueQueryStart {
 export const ISSUE_ROWS_WAIT = "once every issue is in";
 const sortText = (sorting: SortingState) =>
   sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
-export const isQueued = (issue: Pick<IssueSummary, "status" | "labels">) =>
-  issue.status === "todo" && (issue.labels ?? []).some((label) => label.toLowerCase() === "legion");
 export function buildItems(
   issues: readonly IssueSummary[],
   label: (actor: Actor) => string,
@@ -573,13 +572,23 @@ export function narrowsNothing(view: View): boolean {
     view.filters.every(({ id, value }) => id === "status" && isDefaultStatus(value))
   );
 }
-export function viewAnsweredByRead(view: View, everyIssue: boolean, rowsIn: number): boolean {
+export function viewAnsweredByRead(
+  view: View,
+  everyIssue: boolean,
+  rowsIn: number,
+  queueRows?: number
+): boolean {
+  const queueOrder =
+    queueRows !== undefined &&
+    view.sorting.length === 1 &&
+    view.sorting[0]?.id === "queue" &&
+    !view.sorting[0].desc;
   return (
-    view.sorting.length === 0 &&
+    (view.sorting.length === 0 || queueOrder) &&
     view.grouping.length === 0 &&
     narrowsNothing(view) &&
     view.filters.length === (everyIssue ? 0 : 1) &&
-    pageStartsIn(view, rowsIn)
+    (queueOrder ? (view.page + 1) * view.pageSize <= queueRows : pageStartsIn(view, rowsIn))
   );
 }
 export function pageStartsIn(view: View, rowsIn: number): boolean {

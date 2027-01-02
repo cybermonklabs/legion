@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: the turn of a wheel and the press that moves no focus below are events user-event has no form for.
+// biome-ignore lint/style/noRestrictedImports: the turn of a wheel, the scroll of a list and the press that moves no focus below are events user-event has no form for.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
@@ -56,6 +56,7 @@ function SingleHost({
   marks,
   onCreate,
   onQueryChange,
+  onScrollEnd,
   onTriggerFocus,
   optionLabel,
   options,
@@ -68,6 +69,7 @@ function SingleHost({
   marks?: ListMarks;
   onCreate?: (value: string) => boolean;
   onQueryChange?: (query: string) => void;
+  onScrollEnd?: () => void;
   onTriggerFocus?: (from: Element | null) => void;
   optionLabel?: (value: string) => string | undefined;
   options: string[];
@@ -98,6 +100,7 @@ function SingleHost({
           setHanded((before) => [...before, picked]);
         }}
         onQueryChange={onQueryChange}
+        onScrollEnd={onScrollEnd}
         onTriggerFocus={onTriggerFocus}
         open={open}
         optionLabel={optionLabel}
@@ -1539,6 +1542,38 @@ test("a character typed on the closed trigger opens the list with it in the sear
       "frontend",
     ]);
     expect(screen.getByTestId("handed").textContent).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a list is at its end once its last option is whole in view, with only the panel's own padding below it", async () => {
+  const user = userEvent.setup();
+  let ends = 0;
+  const view = render(
+    <SingleHost
+      onScrollEnd={() => {
+        ends += 1;
+      }}
+      options={STATUSES}
+    />
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "Epic" });
+    await user.click(trigger);
+    const panel = panelOf(trigger);
+    const scrollTo = (below: number) => {
+      Object.defineProperties(panel, {
+        clientHeight: { configurable: true, value: 286 },
+        scrollHeight: { configurable: true, value: 1_286 },
+        scrollTop: { configurable: true, value: 1_000 - below, writable: true },
+      });
+      fireEvent.scroll(panel);
+    };
+    scrollTo(44);
+    expect(ends, "a whole option is still below").toBe(0);
+    scrollTo(4);
+    expect(ends, "ArrowDown leaves the padding below the last option").toBe(1);
   } finally {
     view.unmount();
   }

@@ -534,7 +534,7 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
     const traffic = watchTraffic(page);
     const reads = {
       pinned: (url: URL) =>
-        url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
+        url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true",
       projects: (url: URL) => url.pathname === "/api/v1/projects",
       waitingCount: isCountRead,
     };
@@ -605,7 +605,7 @@ test("pin: a pin from another tab shows in this tab's sidebar within 2 s with on
       const url = new URL(request.url());
       if (
         request.method() === "GET" &&
-        url.pathname === "/api/v1/issues" &&
+        url.pathname === "/api/v2/issues" &&
         url.searchParams.get("pinned") === "true"
       ) {
         pinnedReads += 1;
@@ -816,20 +816,30 @@ test("project default: a project's default moved to this reader reads her Inbox 
   }
 });
 
-// The Board draws each column from `GET /api/v2/projects/{key}/issues`, one read for a cell's
-// page and one for its count (`web/src/api/board-reads.ts`). The project page's table reads
-// `GET /api/v1/issues?project=`, which no Board column sends, so a counter on that path counts
-// none of the Board's reads whatever the Board does. The floor below, not the ceiling, is what
-// keeps this row able to fail: the two controls under it move the counter off the Board's path
-// and take the Board off the page, and each must break that floor.
+// The project page's table reads the Board's route with `open=true`, which no Board column sends,
+// so a counter on those reads counts none of the Board's. The collapsed Done column sends the same
+// request as the table's tab Done, so the floor leaves it out and the ceiling adds it. The floor,
+// not the ceiling, is what keeps this row able to fail: each of the two controls below must break it.
 const BOARD_CELL_READS = 7;
 
 type CountedRead = (url: URL) => boolean;
 
-const boardCellRead: CountedRead = (url) => url.pathname === "/api/v2/projects/CORE/issues";
+const projectListRead: CountedRead = ({ pathname, searchParams }) =>
+  pathname === "/api/v2/issues" && searchParams.get("project") === "CORE";
+
+const columnRead: CountedRead = (url) =>
+  projectListRead(url) &&
+  url.searchParams.has("status") &&
+  url.searchParams.get("sort") === "status" &&
+  !url.searchParams.has("open");
+
+const doneColumnRead: CountedRead = (url) =>
+  columnRead(url) && url.searchParams.get("status") === "done";
+
+const boardCellRead: CountedRead = (url) => columnRead(url) && !doneColumnRead(url);
 
 const projectTableRead: CountedRead = (url) =>
-  /^\/api\/v[12]\/issues$/.test(url.pathname) && url.searchParams.get("project") === "CORE";
+  projectListRead(url) && url.searchParams.get("open") === "true";
 
 async function projectBoard(
   browser: Browser,
@@ -852,8 +862,12 @@ async function projectBoard(
     await page.setViewportSize({ height: 3_200, width: 1280 });
     const traffic = watchTraffic(page);
     let cellReads = 0;
+    let doneReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && counted(new URL(request.url()))) cellReads += 1;
+      if (request.method() !== "GET") return;
+      const url = new URL(request.url());
+      if (counted(url)) cellReads += 1;
+      if (doneColumnRead(url)) doneReads += 1;
     });
     await page.clock.install();
     await page.goto("/projects/CORE");
@@ -888,6 +902,7 @@ async function projectBoard(
       .toBe(true);
     await drainRefreshWindow(page, traffic);
     cellReads = 0;
+    doneReads = 0;
 
     const startedAt = Date.now();
     for (const [index, issue] of issues.entries()) {
@@ -896,12 +911,15 @@ async function projectBoard(
     }
     await expect(shown(last.key, `${last.title} renamed`)).toBeVisible({ timeout: 2_000 });
     await drainRefreshWindow(page, traffic);
-    console.log(`REFETCH-BOARD [${testInfo.project.name}] counted reads: ${cellReads}`);
+    console.log(
+      `REFETCH-BOARD [${testInfo.project.name}] counted reads: ${cellReads}, and ${doneReads} of Done`
+    );
     saw?.(cellReads);
     expect(cellReads, "reads of the counted path in the window").toBeGreaterThan(0);
-    expect(cellReads, "the counted path's reads against the budget").toBeLessThanOrEqual(
-      BOARD_CELL_READS
-    );
+    expect(
+      cellReads + doneReads,
+      "the counted path's reads against the budget"
+    ).toBeLessThanOrEqual(BOARD_CELL_READS);
   } finally {
     await alice.close();
   }

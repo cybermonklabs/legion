@@ -21,11 +21,11 @@ interface WholeListRules<Page, Row> {
   readonly sameRow?: (before: Row, after: Row) => boolean;
 }
 
-export function pageSlots(): PageSlot {
+export function pageSlots(slots = PAGES_IN_FLIGHT): PageSlot {
   let pagesOut = 0;
   const waiting: (() => void)[] = [];
   return async <Page>(read: () => Promise<Page>): Promise<Page> => {
-    if (pagesOut < PAGES_IN_FLIGHT) {
+    if (pagesOut < slots) {
       pagesOut += 1;
     } else {
       const place = Promise.withResolvers<void>();

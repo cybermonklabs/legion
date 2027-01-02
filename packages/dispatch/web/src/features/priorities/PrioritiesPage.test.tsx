@@ -28,6 +28,7 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
+import { inIssueListOrder } from "../../lib/issue-order";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -148,7 +149,8 @@ function answerListing(issues: readonly IssueSummary[]) {
       })
       .map(({ moved_at, moved_by, ...row }) =>
         options.moved ? { ...row, moved_at, moved_by } : row
-      );
+      )
+      .sort(inIssueListOrder);
 }
 
 function Address() {
@@ -166,10 +168,18 @@ function page(
     at = "/priorities",
     box,
     history = "memory",
-  }: { at?: string; box?: number; history?: "memory" | "window" } = {}
+    whole,
+  }: {
+    at?: string;
+    box?: number;
+    history?: "memory" | "window";
+    whole?: Promise<IssueSummary[]>;
+  } = {}
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(answer);
-  const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
+  const listing = spyOn(api, "listIssues").mockImplementation(
+    async (options = {}) => whole ?? answerListing(issues)(options)
+  );
   const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
     issuePageOf(await answerListing(issues)(options), options)
   );
@@ -428,7 +438,7 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
     status: ["in_progress", "testing", "needs_review", "retro"],
     open: true,
     limit: 200,
-    offset: 0,
+    sort: "status",
   });
   expect(
     listing.mock.calls
@@ -495,12 +505,24 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   for (const name of ["Updated", ...OTHER_COLUMNS])
     expect(within(backlogMenu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
-  expect(listing).toHaveBeenCalledWith({
+  expect(listing).toHaveBeenCalledWith(
+    {
+      advances: ["any"],
+      own: true,
+      status: ["backlog", "icebox"],
+      moved: true,
+      open: true,
+    },
+    { signal: expect.any(AbortSignal) }
+  );
+  expect(pages).toHaveBeenCalledWith({
     advances: ["any"],
     own: true,
     status: ["backlog", "icebox"],
     moved: true,
     open: true,
+    limit: 200,
+    sort: "status",
   });
 
   const moved = await cellsOf(backlog, "CORE-9 Work CORE-9");
@@ -548,6 +570,80 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   expect(faultReads.length).toBeGreaterThan(0);
   expect(faultReads.every(([options]) => options?.status !== undefined)).toBe(true);
 });
+
+test.each([
+  {
+    tab: "none",
+    view: "n",
+    label: "Active under no priority",
+    advances: [],
+    status: "in_progress",
+    statuses: ["in_progress", "testing", "needs_review", "retro"],
+    extra: {},
+  },
+  {
+    tab: "backlog",
+    view: "k",
+    label: "Priority work in backlog or icebox",
+    advances: ["legion-first"],
+    status: "backlog",
+    statuses: ["backlog", "icebox"],
+    extra: { own: true, moved: true },
+  },
+] as const)(
+  "the $tab fault list draws its first page while its whole response is held",
+  async ({ tab, view, label, advances, status, statuses, extra }) => {
+    const user = userEvent.setup();
+    const rows = Array.from({ length: 201 }, (_, index) =>
+      issue(`CORE-${index + 1}`, [...advances], {
+        rank: String(index + 1).padStart(3, "0"),
+        status,
+      })
+    );
+    const whole = Promise.withResolvers<IssueSummary[]>();
+    const { listing, pages } = page(FIFTEEN, rows, true, {
+      at: `/priorities?tab=${tab}&${view}.size=25`,
+      whole: whole.promise,
+    });
+    try {
+      const list = await screen.findByRole("table", { name: `${label} table` });
+      await within(list).findByRole("row", { name: "CORE-1 Work CORE-1" });
+      const drawn = () =>
+        [...list.querySelectorAll<HTMLElement>("[data-issue-row]")].map(
+          (row) => row.dataset.issueRow
+        );
+      expect(drawn().slice(0, 3)).toEqual(["CORE-1", "CORE-2", "CORE-3"]);
+      const query = {
+        advances: [tab === "none" ? "none" : "any"],
+        ...extra,
+        status: [...statuses],
+        open: true,
+      };
+      expect(pages).toHaveBeenCalledWith({ ...query, limit: 200, sort: "status" });
+      expect(listing).toHaveBeenCalledWith(query, { signal: expect.any(AbortSignal) });
+      const region = screen.getByRole("region", { name: label });
+      expect(
+        within(region).getByText(/Loading the rest of the issues… 200 of 201 in\./)
+      ).toBeDefined();
+      expect(within(region).queryByRole("group", { name: "Issues by status" })).toBeNull();
+      expect(within(region).getByTestId("issues-table-pager").textContent).not.toMatch(/\bof\b/);
+
+      await act(async () => whole.resolve(rows));
+      await within(region).findByRole("group", { name: "Issues by status" });
+      expect(drawn().slice(0, 3)).toEqual(["CORE-1", "CORE-2", "CORE-3"]);
+      expect(within(region).getByText("201 of 201 issues")).toBeDefined();
+      expect(within(region).getByText("Page 1 of 9")).toBeDefined();
+      for (let page = 0; page < 8; page += 1) {
+        await user.click(within(region).getByRole("button", { name: "Next ›" }));
+      }
+      await within(list).findByRole("row", { name: "CORE-201 Work CORE-201" });
+      expect(drawn()).toEqual(["CORE-201"]);
+      expect(within(region).getByText("Page 9 of 9")).toBeDefined();
+    } finally {
+      await act(async () => whole.resolve(rows));
+    }
+  }
+);
 
 test("a Priority column shown on a fault list stays shown across a tab switch and the page drawn again", async () => {
   const user = userEvent.setup();

@@ -90,6 +90,15 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
 export const MIN_REFETCH_INTERVAL_MS = 1_000;
 
+export const WHOLE_REREAD_INTERVAL_MS = 60_000;
+
+export interface RowNames {
+  readonly keys: readonly string[];
+  readonly roots: readonly string[];
+}
+
+type Reach = RowNames | "whole";
+
 /**
  * Which queries a refresh reaches: every query `queryKey` matches (by prefix unless `exact`),
  * filtered by `matchesKey` before considering any response. With `when`, it reaches only those
@@ -108,6 +117,7 @@ export interface RefreshTarget {
   readonly matchesKey?: (key: QueryKey) => boolean;
   readonly when?: RefreshCheck;
   readonly discardData?: true;
+  readonly rows?: RowNames;
 }
 
 /** A test of one query's answer (`RefreshTarget.when`): its data, the query, and the client the
@@ -117,11 +127,28 @@ export interface RefreshTarget {
  *  that called it has ended. */
 export type RefreshCheck = (data: unknown, query: Query, client?: QueryClient) => boolean;
 
+interface ReachCheck {
+  readonly rows: Reach;
+  readonly when: RefreshCheck;
+}
+
 interface DeferredCheck {
+  readonly checks: readonly ReachCheck[];
   readonly named: boolean;
   readonly requestedAt: number;
-  readonly when: readonly RefreshCheck[];
 }
+
+interface NamedFetch {
+  readonly rows: RowNames;
+  taken: boolean;
+}
+
+interface RowsReader {
+  readonly read: (rows: RowNames) => Promise<void>;
+  out: boolean;
+}
+
+const namedFetches = new WeakMap<object, NamedFetch>();
 
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
 // `fetch` action), which queries have a fetch of all they hold out (`walks`), the moment each owed
@@ -144,6 +171,12 @@ interface SchedulerState {
   readonly owners: Map<string, Set<() => void>>;
   readonly begun: Map<string, number>;
   readonly answered: Map<string, number>;
+  readonly heals: Map<string, number>;
+  readonly lacks: Map<string, Reach>;
+  readonly paying: Map<string, NamedFetch | "whole">;
+  readonly readers: Map<string, RowsReader>;
+  readonly wanted: Map<string, RowNames>;
+  readonly wholes: Map<string, number>;
   reads: number;
   discardedAt: number | undefined;
   telling: boolean;
@@ -231,16 +264,22 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     deferred: new Map(),
     discardedAt: undefined,
     inboxTimer: undefined,
+    heals: new Map(),
+    lacks: new Map(),
     named: new Set(),
     owed: new Map(),
     owners: new Map(),
+    paying: new Map(),
+    readers: new Map(),
     reads: 0,
     started: new Map(),
     settled: new Map(),
     telling: false,
     timers: new Map(),
     unhold: undefined,
+    wanted: new Map(),
     walks: new Set(),
+    wholes: new Map(),
   };
   schedulers.set(queryClient, state);
   const cache = queryClient.getQueryCache();
@@ -280,6 +319,13 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.answered.delete(hash);
       forgive(state, hash);
       state.deferred.delete(hash);
+      window.clearTimeout(state.heals.get(hash));
+      state.heals.delete(hash);
+      state.lacks.delete(hash);
+      state.paying.delete(hash);
+      state.readers.delete(hash);
+      state.wanted.delete(hash);
+      state.wholes.delete(hash);
       tellReadWatchers(state, queryClient);
       return;
     }
@@ -291,6 +337,11 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       // A next or previous page's read starts no fetch of the pages the query holds. Where it
       // cancels one, as TanStack's default does, those pages are owed again.
       if (action.meta?.fetchMore === undefined) {
+        beginPaying(
+          state,
+          hash,
+          action.meta === undefined ? undefined : namedFetches.get(action.meta)
+        );
         state.started.set(hash, Date.now());
         state.walks.add(hash);
         state.reads += 1;
@@ -301,8 +352,12 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       }
       return;
     }
+    if (action.type === "invalidate") state.lacks.set(hash, "whole");
     if (action.type === "setState") tellReadWatchers(state, queryClient);
-    if (query.state.fetchStatus === "idle") state.walks.delete(hash);
+    if (query.state.fetchStatus === "idle") {
+      state.walks.delete(hash);
+      settlePaying(state, queryClient, query, action.type === "success");
+    }
     if (
       query.meta?.refreshAfterSettle === true &&
       (action.type === "error" || (action.type === "success" && action.manual !== true))
@@ -330,12 +385,15 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       const check = state.deferred.get(hash);
       state.deferred.delete(hash);
       const data = query.state.data;
-      if (data !== undefined && check?.when.some((when) => when(data, query)) === true) {
-        owe(state, query, check.requestedAt);
-        // Another listener may take the stale mark for this failure's own and clear it, as the
-        // "Referenced by" list does, so the debt stands until `drive` marks the query again.
-        state.owed.set(hash, Math.max(state.owed.get(hash) ?? -Infinity, check.requestedAt));
-        if (check.named) putFirst(state, hash);
+      if (check !== undefined && data !== undefined) {
+        const reaches = acceptedReaches(check.checks, data, query);
+        if (reaches.length > 0) {
+          owe(state, query, check.requestedAt, reaches);
+          // Another listener may take the stale mark for this failure's own and clear it, as the
+          // "Referenced by" list does, so the debt stands until `drive` marks the query again.
+          state.owed.set(hash, Math.max(state.owed.get(hash) ?? -Infinity, check.requestedAt));
+          if (check.named) putFirst(state, hash);
+        }
       }
     }
     if (action.type === "success" && action.manual !== true) {
@@ -344,9 +402,12 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         state.deferred.delete(hash);
         const started = state.started.get(hash);
         const composedAfter = started !== undefined && started > check.requestedAt;
-        if (!composedAfter && check.when.some((when) => when(query.state.data, query))) {
-          owe(state, query, check.requestedAt);
-          if (check.named) putFirst(state, hash);
+        if (!composedAfter) {
+          const reaches = acceptedReaches(check.checks, query.state.data, query);
+          if (reaches.length > 0) {
+            owe(state, query, check.requestedAt, reaches);
+            if (check.named) putFirst(state, hash);
+          }
         }
       }
     }
@@ -367,6 +428,158 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
  */
 export function trackQueryFetches(queryClient: QueryClient): void {
   schedulerFor(queryClient);
+}
+
+function joinedRows(rows: readonly RowNames[]): RowNames {
+  return {
+    keys: [...new Set(rows.flatMap(({ keys }) => keys))],
+    roots: [...new Set(rows.flatMap(({ roots }) => roots))],
+  };
+}
+
+function namedRows(reaches: readonly Reach[]): RowNames[] {
+  return reaches.filter((reach): reach is RowNames => reach !== "whole");
+}
+
+function joinedReach(reaches: readonly Reach[]): Reach {
+  const rows = namedRows(reaches);
+  return rows.length === reaches.length ? joinedRows(rows) : "whole";
+}
+
+function want(state: SchedulerState, hash: string, reaches: readonly Reach[]): void {
+  const rows = namedRows(reaches);
+  const wanted = state.wanted.get(hash);
+  if (rows.length > 0) {
+    state.wanted.set(hash, joinedRows(wanted === undefined ? rows : [wanted, ...rows]));
+  }
+}
+
+function lackAll(state: SchedulerState, hash: string): void {
+  state.lacks.set(hash, "whole");
+  state.wanted.delete(hash);
+}
+
+function acceptedReaches(checks: readonly ReachCheck[], data: unknown, query: Query): Reach[] {
+  const accepted: Reach[] = [];
+  for (const { rows, when } of checks) {
+    if (!when(data, query)) continue;
+    accepted.push(rows);
+    if (rows === "whole") break;
+  }
+  return accepted;
+}
+
+function beginPaying(state: SchedulerState, hash: string, named: NamedFetch | undefined): void {
+  state.paying.set(hash, named ?? "whole");
+  state.lacks.delete(hash);
+  if (named !== undefined) {
+    state.wanted.delete(hash);
+    return;
+  }
+  state.wholes.set(hash, Date.now());
+  window.clearTimeout(state.heals.get(hash));
+  state.heals.delete(hash);
+}
+
+function settlePaying(
+  state: SchedulerState,
+  queryClient: QueryClient,
+  query: Query,
+  landed: boolean
+): void {
+  const hash = query.queryHash;
+  const paid = state.paying.get(hash);
+  if (paid === undefined) return;
+  state.paying.delete(hash);
+  const lacked = state.lacks.get(hash);
+  if (!landed) {
+    const unpaid = paid === "whole" ? paid : paid.rows;
+    state.lacks.set(hash, joinedReach(lacked === undefined ? [unpaid] : [lacked, unpaid]));
+    want(state, hash, [unpaid]);
+  } else if (paid !== "whole") {
+    if (paid.taken) healLater(state, queryClient, query);
+  } else if (lacked === undefined) {
+    state.wanted.delete(hash);
+  } else if (lacked !== "whole") {
+    state.wanted.set(hash, lacked);
+  }
+}
+
+function healLater(state: SchedulerState, queryClient: QueryClient, query: Query): void {
+  const hash = query.queryHash;
+  if (state.heals.has(hash)) return;
+  const now = Date.now();
+  const due = (state.wholes.get(hash) ?? now) + WHOLE_REREAD_INTERVAL_MS;
+  state.heals.set(
+    hash,
+    window.setTimeout(
+      () => {
+        state.heals.delete(hash);
+        owe(state, query, Date.now());
+        drive(state, queryClient, hash);
+      },
+      Math.min(WHOLE_REREAD_INTERVAL_MS, Math.max(0, due - now))
+    )
+  );
+}
+
+export function takeNamedRows(query: Query): RowNames | undefined {
+  const { fetchMeta } = query.state;
+  const named = fetchMeta === null ? undefined : namedFetches.get(fetchMeta);
+  if (named === undefined) return undefined;
+  named.taken = true;
+  return named.rows;
+}
+
+export function readNamedBeside(
+  queryClient: QueryClient,
+  { queryHash: hash }: Query,
+  read: (rows: RowNames) => Promise<void>
+): () => void {
+  const state = schedulers.get(queryClient);
+  if (state === undefined) return () => {};
+  const reader: RowsReader = { out: false, read };
+  state.readers.set(hash, reader);
+  driveBeside(state, queryClient, hash);
+  return () => {
+    if (state.readers.get(hash) === reader) state.readers.delete(hash);
+  };
+}
+
+function waitsBeside(state: SchedulerState, hash: string): boolean {
+  return state.wanted.has(hash) && state.readers.get(hash)?.out === false;
+}
+
+function driveBeside(state: SchedulerState, queryClient: QueryClient, hash: string): void {
+  if (!waitsBeside(state, hash)) return;
+  const budget = backgroundBudget();
+  if (budget === undefined) readBeside(state, queryClient, hash, backgroundRead());
+  else if (!state.claiming) void startWithin(budget, state, queryClient);
+}
+
+function readBeside(
+  state: SchedulerState,
+  queryClient: QueryClient,
+  hash: string,
+  context: ReadContext
+): void {
+  const reader = state.readers.get(hash);
+  const rows = state.wanted.get(hash);
+  if (reader === undefined || rows === undefined) return;
+  state.wanted.delete(hash);
+  reader.out = true;
+  const next = Date.now() + MIN_REFETCH_INTERVAL_MS;
+  void readingAs(context, () => reader.read(rows))
+    .catch(() => undefined)
+    .then(() => {
+      window.setTimeout(
+        () => {
+          reader.out = false;
+          driveBeside(state, queryClient, hash);
+        },
+        Math.max(0, next - Date.now())
+      );
+    });
 }
 
 /** An owner's hold on one query (`ownQuery`). */
@@ -431,16 +644,27 @@ export function ownQuery(
  *  owes a fetch begun after `requestedAt`. A fetch out settles by clearing the stale mark, so the
  *  debt is what keeps the query stale when nothing renders it once that fetch lands (`drive`). A
  *  static query and a search held after its timeout (`heldAfterSearchTimeout`) owe nothing. */
-function owe(state: SchedulerState, query: Query, requestedAt: number): void {
+function owe(
+  state: SchedulerState,
+  query: Query,
+  requestedAt: number,
+  reaches: readonly Reach[] = ["whole"]
+): void {
+  const hash = query.queryHash;
+  const lacked =
+    state.lacks.get(hash) ??
+    (query.state.isInvalidated && !state.paying.has(hash) ? "whole" : undefined);
   query.invalidate();
   if (
     query.isStatic() ||
     heldAfterSearchTimeout(query) ||
     (!query.isActive() && query.state.fetchStatus === "idle")
   ) {
+    lackAll(state, hash);
     return;
   }
-  const hash = query.queryHash;
+  state.lacks.set(hash, joinedReach(lacked === undefined ? reaches : [lacked, ...reaches]));
+  want(state, hash, reaches);
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
 }
 
@@ -471,6 +695,7 @@ function canRefresh(state: SchedulerState, query: Query): boolean {
     // fetches when the reader asks for it again.
     forgive(state, hash);
     query.invalidate();
+    lackAll(state, hash);
     return false;
   }
   return true;
@@ -523,9 +748,14 @@ function fetchOwed(
   query: Query,
   context: ReadContext = state.asked.get(query.queryHash) ?? backgroundRead()
 ): void {
+  const lacked = state.lacks.get(query.queryHash) ?? "whole";
   forgive(state, query.queryHash);
+  const meta = {};
+  if (lacked !== "whole" && query.state.data !== undefined) {
+    namedFetches.set(meta, { rows: lacked, taken: false });
+  }
   readingAs(context, () => {
-    void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+    void query.fetch(undefined, { cancelRefetch: false, meta }).catch(() => undefined);
   });
 }
 
@@ -536,8 +766,16 @@ async function startWithin(
 ): Promise<void> {
   state.claiming = true;
   try {
-    while (readyRequests(state, queryClient).length > 0) {
-      let granted = await budget.claim(() => readyRequests(state, queryClient).map(startsOf));
+    const beside = () => [...state.wanted.keys()].filter((hash) => waitsBeside(state, hash));
+    while (beside().length > 0 || readyRequests(state, queryClient).length > 0) {
+      let granted = await budget.claim(() => [
+        ...beside().map(() => 1),
+        ...readyRequests(state, queryClient).map(startsOf),
+      ]);
+      for (const hash of beside().slice(0, granted)) {
+        granted -= 1;
+        readBeside(state, queryClient, hash, claimedRead(1));
+      }
       for (const queries of readyRequests(state, queryClient)) {
         const left = startsOf(queries);
         if (left > granted) break;
@@ -606,7 +844,10 @@ function oweWhereDue(
   const now = Date.now();
   notifyManager.batch(() => {
     for (const query of queryClient.getQueryCache().getAll()) {
-      if (query.state.fetchStatus !== "idle" || !query.observers.some(due)) {
+      const out = state.paying.get(query.queryHash);
+      const joinsWhole =
+        query.state.fetchStatus !== "idle" && (out === undefined || out === "whole");
+      if (joinsWhole || !query.observers.some(due)) {
         readingAs(backgroundRead(), () => goOn(query));
         continue;
       }
@@ -708,15 +949,18 @@ export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, del
   if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
 }
 
+interface Reached {
+  readonly checks: ReachCheck[];
+  readonly reaches: Reach[];
+}
+
 function queriesReached(
   queryClient: QueryClient,
   targets: readonly RefreshTarget[] | undefined,
   discard: Set<Query>
-): Map<Query, true | RefreshCheck[]> {
+): Map<Query, Reached> {
   const cache = queryClient.getQueryCache();
-  // One entry per query, however many targets reach it: `true` when one reaches it whatever its
-  // data, else every predicate that does.
-  const reached = new Map<Query, true | RefreshCheck[]>();
+  const reached = new Map<Query, Reached>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
       // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
@@ -728,25 +972,25 @@ function queriesReached(
       if (isSourceBindingQuery(query)) {
         continue;
       }
-      reached.set(query, true);
+      reached.set(query, { checks: [], reaches: ["whole"] });
     }
   } else {
     for (const target of targets) {
       // Each check is handed this client, whenever it runs: at once below, or on the response of
       // a fetch out, which the cache's subscription judges it by.
-      const { when } = target;
-      const check: RefreshCheck | undefined =
-        when === undefined ? undefined : (data, query) => when(data, query, queryClient);
+      const { rows = "whole", when } = target;
       for (const query of cache.findAll({ exact: target.exact, queryKey: target.queryKey })) {
-        const current = reached.get(query);
         if (target.matchesKey?.(query.queryKey) === false) {
           continue;
         }
         if (target.discardData === true) discard.add(query);
-        if (current === true) {
-          continue;
+        const current = reached.get(query) ?? { checks: [], reaches: [] };
+        reached.set(query, current);
+        if (when === undefined) {
+          current.reaches.push(rows);
+        } else {
+          current.checks.push({ rows, when: (data, judged) => when(data, judged, queryClient) });
         }
-        reached.set(query, check === undefined ? true : [...(current ?? []), check]);
       }
     }
   }
@@ -765,35 +1009,37 @@ export function refreshQueries(
     tellReadWatchers(state, queryClient);
   }
   const discard = new Set<Query>();
-  const judged = (from: readonly RefreshTarget[] | undefined, byEvent: boolean): Query[] => {
-    const due: Query[] = [];
-    for (const [query, condition] of queriesReached(queryClient, from, discard)) {
+  const judged = (
+    from: readonly RefreshTarget[] | undefined,
+    byEvent: boolean
+  ): Map<Query, readonly Reach[]> => {
+    const due = new Map<Query, readonly Reach[]>();
+    for (const [query, { checks, reaches }] of queriesReached(queryClient, from, discard)) {
       if (isLiveQuery(query)) {
         continue;
       }
-      if (condition !== true) {
+      if (checks.length > 0 && !reaches.includes("whole")) {
         // A fetch is out: its response replaces the data here, so the test waits for it.
         if (query.state.fetchStatus !== "idle") {
           const pending = state.deferred.get(query.queryHash);
           state.deferred.set(query.queryHash, {
+            checks: [...(pending?.checks ?? []), ...checks],
             named: byEvent || pending?.named === true,
             requestedAt: Math.max(pending?.requestedAt ?? requestedAt, requestedAt),
-            when: [...(pending?.when ?? []), ...condition],
           });
-          continue;
-        }
-        if (!condition.some((when) => when(query.state.data, query))) {
-          continue;
+        } else {
+          reaches.push(...acceptedReaches(checks, query.state.data, query));
         }
       }
-      due.push(query);
+      if (reaches.length > 0) due.set(query, reaches);
     }
     return due;
   };
   // Judge all checks ready now before any mark or fetch, so this refresh's marks decide none.
   // A check with a fetch out is judged on its answer, after this refresh's marks.
-  const ofEvents = new Set(judged(named, true));
-  const accepted = [...new Set([...ofEvents, ...judged(targets, false)])];
+  const ofEvents = judged(named, true);
+  const ofOthers = judged(targets, false);
+  const accepted = [...new Set([...ofEvents.keys(), ...ofOthers.keys()])];
   // A refresh's reads may be sent a few at a time, in the order it owes them: what the reader sees
   // goes first. The sort is stable, so each part keeps its order.
   accepted.sort(
@@ -824,8 +1070,12 @@ export function refreshQueries(
     );
   }
   for (const query of accepted) {
-    owe(state, query, discard.has(query) ? dropped : requestedAt);
+    owe(state, query, discard.has(query) ? dropped : requestedAt, [
+      ...(ofEvents.get(query) ?? []),
+      ...(ofOthers.get(query) ?? []),
+    ]);
     drive(state, queryClient, query.queryHash);
+    driveBeside(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {
       listener();
     }

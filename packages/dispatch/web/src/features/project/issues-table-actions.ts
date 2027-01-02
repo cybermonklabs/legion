@@ -70,8 +70,8 @@ export function useIssueTableActions({
   );
   const listAll = () =>
     "project" in listing
-      ? api.listIssues({ project: listing.project })
-      : everyAdvancesIssue(listing);
+      ? api.listIssues({ project: [listing.project], status: ["todo"] })
+      : everyAdvancesIssue({ ...listing, statuses: ["todo"] });
 
   const apply = async ({ key, input, write }: Patch) => {
     try {

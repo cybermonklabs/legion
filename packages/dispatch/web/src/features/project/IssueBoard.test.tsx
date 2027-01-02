@@ -6,7 +6,7 @@ import type {
   StatusChangeAnswer,
   UserState,
 } from "@legion/contracts";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the mouse and pointer presses that drive dnd-kit, the key inside one of those drags, and the clicks whose boolean return it reads
@@ -25,6 +25,7 @@ import { testBoardMoveView } from "../../__tests__/board-move-view";
 import {
   answerBoardReads,
   type BoardFixtureIssue,
+  cardBehind,
   installBoardViewport,
   showColumnEnd,
 } from "../../__tests__/board-reads";
@@ -36,6 +37,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
+import { issueListAnswer } from "../../__tests__/issue-list-answers";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { pick, pickNamed } from "../../__tests__/list-picks";
@@ -53,7 +55,7 @@ import {
 } from "../../api/board-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { boardMoveMutationKey } from "../../api/queries";
+import { boardMoveMutationKey, projectsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
@@ -94,6 +96,11 @@ function CurrentRoute(): ReactNode {
 
 function Navigation({ into }: { into: { go?: NavigateFunction } }): null {
   into.go = useNavigate();
+  return null;
+}
+
+function ProjectsRead(): null {
+  useQuery(projectsQuery());
   return null;
 }
 
@@ -150,6 +157,20 @@ function renderBoard(
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const { list: listIssues, requests } = answerBoardReads(list, state);
+  answerRequests(
+    http.get("/api/v1/projects", () =>
+      Response.json([
+        {
+          created_at: "2026-09-10T00:00:00Z",
+          gated_steps: [],
+          key: "CORE",
+          name: "Core",
+          open_asks: 0,
+          proven_sessions: false,
+        },
+      ])
+    )
+  );
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
   const navigation: { go?: NavigateFunction } = {};
   const tree = (edges: boolean | undefined, board = true) => (
@@ -158,6 +179,7 @@ function renderBoard(
         <KeymapProvider>
           <CurrentRoute />
           <Navigation into={navigation} />
+          <ProjectsRead />
           {board && <IssueBoard lanes={lanes} project="CORE" showEdges={edges} />}
         </KeymapProvider>
       </QueryClientProvider>
@@ -616,12 +638,12 @@ test("opening the board does not read the entire project to draw a collapsed Don
     expect(within(board).getByRole("region", { name: "Done (collapsed)" })).toHaveTextContent(
       "220"
     );
-    expect(whole.mock.calls.filter(([params]) => params?.project === "CORE")).toEqual([]);
+    expect(whole.mock.calls.filter(([params]) => params?.project?.includes("CORE"))).toEqual([]);
     expect(
       requests
         .filter((params) => params.get("status") === "done")
         .map((params) => params.get("limit"))
-    ).toEqual(["1"]);
+    ).toEqual(["0"]);
     expect(requests.every((params) => params.has("limit"))).toBe(true);
     setShowEdges(true);
     const done = await screen.findByRole("region", { name: "Done" });
@@ -687,20 +709,18 @@ test("a board card's opened labels stay open after the card moves to another col
       const old = boardPageQuery("CORE", {}, { status: "todo" }).queryKey;
       const updated = boardPageQuery("CORE", {}, { status: "in_progress" }).queryKey;
       queryClient.setQueryData(old, {
-        pages: [{ items: [], limit: 50, offset: 0, total: 0, next: null }],
-        pageParams: [0],
+        pages: [{ items: [], total: 0, next: null }],
+        pageParams: [null],
       });
       queryClient.setQueryData(updated, {
         pages: [
           {
             items: [issue({ labels, status: "in_progress" })],
-            limit: 50,
-            offset: 0,
             total: 1,
             next: null,
           },
         ],
-        pageParams: [0],
+        pageParams: [null],
       });
     });
 
@@ -1023,7 +1043,7 @@ test("Shift+J uses the next page to move the last loaded card down one position"
       )
     );
     expect(
-      requests.some((params) => params.get("status") === "todo" && params.get("offset") === "50")
+      requests.some((params) => params.get("status") === "todo" && cardBehind(params) === "CORE-50")
     ).toBe(true);
   } finally {
     cleanup();
@@ -1071,13 +1091,13 @@ function pagedTodoColumn(container?: HTMLElement) {
   let refreshReads = 0;
   const board = renderBoard({}, undefined, rows, undefined, undefined, container);
   answerRequests(
-    http.get("/api/v2/projects/:key/issues", async ({ request }) => {
+    http.get("/api/v2/issues", async ({ request }) => {
       const params = new URL(request.url).searchParams;
       if (params.get("status") !== "todo") return;
-      if (params.get("offset") === "50") {
+      if (cardBehind(params) === "CORE-50") {
         nextReads += 1;
         await nextPage.promise;
-        return Response.json({ items: rows.slice(50), total: rows.length, limit: 50, offset: 50 });
+        return Response.json(issueListAnswer(rows, request.url));
       }
       if (refresh === undefined) return;
       refreshReads += 1;
@@ -1732,7 +1752,7 @@ async function pickIntoP3Lane(others: readonly IssueSummary[], p1 = Promise.reso
       reads[level] = Promise.withResolvers();
       await act(async () => {
         onlineManager.setOnline(false);
-        read.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")));
+        read.reject(new NetworkError("/api/v2/issues", new TypeError("Failed to fetch")));
         await settle();
       });
       await afterFrameAndTasks();
@@ -3235,11 +3255,11 @@ test("label picks send every selection to the API and retain only AND matches", 
     await openFilters();
     await pickOption("Labels", "frontend");
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend"], project: ["CORE"] })
     );
     await pickOption("Labels", "docs");
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend", "docs"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend", "docs"], project: ["CORE"] })
     );
     expect(await screen.findByText("Guidance")).toBeTruthy();
     expect(screen.queryByText("Navigation")).not.toBeInTheDocument();
@@ -3266,7 +3286,7 @@ test("restores every filter from the URL and writes changes back to it", async (
     await screen.findByText("Guidance");
     await openFilters();
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["docs"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["docs"], project: ["CORE"] })
     );
     const labels = screen.getByRole("button", { name: "Filter by label" });
     expect(labels.textContent).toBe("Labelsdocs");
@@ -3276,7 +3296,7 @@ test("restores every filter from the URL and writes changes back to it", async (
 
     await pickOption("Labels", "frontend");
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["docs", "frontend"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["docs", "frontend"], project: ["CORE"] })
     );
     expect(screen.getByTestId("location-search").textContent).toBe("?label=docs&label=frontend");
 
@@ -4473,7 +4493,7 @@ for (const apart of ["columns", "lanes"] as const) {
       await waitFor(() => expect(cardsOf(from)).toEqual(["CORE-1", "CORE-2"]));
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       answerRequests(
-        http.get("/api/v2/projects/:key/issues", async ({ request }) => {
+        http.get("/api/v2/issues", async ({ request }) => {
           const params = new URL(request.url).searchParams;
           if (
             params.get("status") === from.status &&
@@ -4514,11 +4534,13 @@ async function todoColumnOf(rows: BoardFixtureIssue[], filters: BoardFilters = {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const entry = filters.claim === undefined ? "/projects/CORE" : "/projects/CORE?unclaimed=1";
   const board = renderBoard({}, undefined, rows, entry, undefined, undefined, queryClient);
-  const laterPages: [offset: string | null, purpose: string | null][] = [];
+  const laterPages: [behind: string, purpose: string | null][] = [];
   answerRequests(
-    http.get("/api/v2/projects/:key/issues", ({ request }) => {
-      const offset = new URL(request.url).searchParams.get("offset");
-      if (offset !== "0") laterPages.push([offset, request.headers.get("Dispatch-Web-Read")]);
+    http.get("/api/v2/issues", ({ request }) => {
+      const behind = cardBehind(new URL(request.url).searchParams);
+      if (behind !== undefined) {
+        laterPages.push([behind, request.headers.get("Dispatch-Web-Read")]);
+      }
     })
   );
   const drawn = (card: string) =>
@@ -4560,6 +4582,28 @@ const todoCards = (count: number) =>
     })
   );
 
+test("a column of three pages draws each card once, in order, and ends at the last one", async () => {
+  const cards = todoCards(120);
+  const column = await todoColumnOf(cards);
+  const todo = screen.getByRole("region", { name: "Todo" });
+  try {
+    for (const last of ["CORE-100", "CORE-120"]) {
+      column.showEnd();
+      await column.drawn(last);
+      await afterFrameAndTasks();
+    }
+    expect(
+      [...todo.querySelectorAll<HTMLElement>("[data-board-card]")].map(
+        (card) => card.dataset.boardCard
+      )
+    ).toEqual(cards.map(({ key }) => key));
+    expect(within(todo).queryByRole("button", { name: /more Todo cards/ })).toBeNull();
+    expect(column.laterPages.map(([behind]) => behind)).toEqual(["CORE-50", "CORE-100"]);
+  } finally {
+    column.end();
+  }
+});
+
 test("the page that a background refresh adds under the drawn end of a column is read in the background, and the page of a scroll to the end is the person's", async () => {
   const cards = todoCards(101);
   const rows = cards.slice(0, 50);
@@ -4569,15 +4613,15 @@ test("the page that a background refresh adds under the drawn end of a column is
     rows.push(...cards.slice(50, 100));
     await column.refresh();
     await column.drawn("CORE-100");
-    expect(column.laterPages.splice(0)).toEqual([["50", "background"]]);
+    expect(column.laterPages.splice(0)).toEqual([["CORE-50", "background"]]);
 
     rows.push(...cards.slice(100));
     await column.refresh();
     await afterFrameAndTasks();
-    expect(column.laterPages.splice(0)).toEqual([["50", "background"]]);
+    expect(column.laterPages.splice(0)).toEqual([["CORE-50", "background"]]);
     column.showEnd();
     await column.drawn("CORE-101");
-    expect(column.laterPages).toEqual([["100", "interactive"]]);
+    expect(column.laterPages).toEqual([["CORE-100", "interactive"]]);
   } finally {
     column.end();
   }
@@ -4585,28 +4629,21 @@ test("the page that a background refresh adds under the drawn end of a column is
 
 test("the page that a background refresh adds to an Unclaimed column whose claims can no longer be checked is read in the background", async () => {
   const registry = spyOn(api, "listAgents").mockReturnValue(new Promise(() => undefined));
-  const rows = todoCards(60).map(
-    (card, index): BoardFixtureIssue =>
-      index < 50
-        ? card
-        : {
-            ...card,
-            claim: { actor: { id: "holding-session", kind: "session" }, at: eventTime },
-            holder_state: "live",
-          }
-  );
+  const rows = todoCards(60);
+  const made = rows.splice(50);
   const column = await todoColumnOf(rows, { claim: "takeable" });
   try {
     column.showEnd();
+    rows.push(...made);
     answerRequests(
-      http.get("/api/v2/projects/:key/issues", ({ request }) => {
+      http.get("/api/v2/issues", ({ request }) => {
         if (new URL(request.url).searchParams.get("claim") !== "takeable") return;
         return Response.json({ code: "ENVOY_UNAVAILABLE", error: "no roster" }, { status: 503 });
       })
     );
     await column.refresh();
     await column.drawn("CORE-60");
-    expect(column.laterPages).toEqual([["50", "background"]]);
+    expect(column.laterPages).toEqual([["CORE-50", "background"]]);
   } finally {
     column.end();
     registry.mockRestore();

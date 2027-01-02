@@ -1,208 +1,296 @@
-import { expect, test } from "bun:test";
-import type { IssueSummary, IssueSummaryPage } from "@legion/contracts";
-import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import type { IssueStatus, IssueSummary } from "@legion/contracts";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { issuePageOf } from "../features/project/issue-page-fixture";
-import { everyIssue } from "./issue-pages";
 
-const rank = (place: number) => String(place).padStart(4, "0");
-const rankAfter = (place: number) => `${rank(place)}V`;
+import { issueListAnswer } from "../__tests__/issue-list-answers";
+import { issueSummary } from "../__tests__/issue-picks";
+import { inIssueListOrder } from "../lib/issue-order";
+import { issueStatuses } from "../lib/issue-status";
+import { everyIssue, type IssueFilters, type IssuePages } from "./issue-pages";
+import { routeUrl } from "./paths";
 
-const issue = (number: number, change: Partial<IssueSummary> = {}) =>
-  ({
-    key: `CORE-${number}`,
-    rank: rank(number),
-    status: number <= 251 ? "todo" : "in_progress",
-    ...change,
-  }) as IssueSummary;
+const NOW = Date.parse("2027-01-02T00:00:00Z");
+const MINUTE_MS = 60_000;
 
-const keys = (from: number, to: number) =>
-  Array.from({ length: to - from + 1 }, (_, index) => `CORE-${from + index}`);
+afterEach(() => {
+  setSystemTime();
+});
+
+const rank = (place: number) => String(place).padStart(6, "0");
+
+const issue = (number: number, change: Partial<IssueSummary> = {}): IssueSummary => ({
+  ...issueSummary,
+  closed_at: change.status === "done" ? new Date(NOW - number * MINUTE_MS).toISOString() : null,
+  created_at: new Date(NOW - 1_000_000 * MINUTE_MS + ((number * 7919) % 20_000)).toISOString(),
+  key: `CORE-${number}`,
+  last_seq: 1,
+  rank: rank(number),
+  status: "todo",
+  ...change,
+});
+
 const keysOf = (issues: readonly IssueSummary[]) => issues.map(({ key }) => key);
 
-const statusPlace = ({ status }: IssueSummary) =>
-  (ISSUE_STATUSES as readonly string[]).indexOf(status);
-const inListOrder = (a: IssueSummary, b: IssueSummary) =>
-  statusPlace(a) - statusPlace(b) || a.rank.localeCompare(b.rank);
+const spread = (counts: Partial<Record<IssueStatus, number>>): IssueSummary[] => {
+  let number = 0;
+  return Object.entries(counts).flatMap(([status, count]) =>
+    Array.from({ length: count }, () => issue(++number, { status: status as IssueStatus }))
+  );
+};
 
-interface Change {
-  readonly leaves?: string;
-  readonly puts?: readonly IssueSummary[];
-}
-
-function issueList(count: number) {
-  let rows = Array.from({ length: count }, (_, index) => issue(index + 1));
+function server(initial: readonly IssueSummary[]) {
+  let rows = [...initial];
+  const asked: URLSearchParams[] = [];
+  const answered: (() => void)[] = [];
+  const answer = async (address: string) => {
+    asked.push(new URL(address, "http://dispatch.test").searchParams);
+    const page = issueListAnswer(rows, address);
+    for (const then of answered) then();
+    return page;
+  };
+  const pages: IssuePages = {
+    first: (query) => answer(routeUrl("/api/v2/issues", {}, query)),
+    next: answer,
+  };
   return {
-    page: (page: Pick<IssueSummaryPage, "limit" | "offset">) => issuePageOf(rows, page),
-    change({ leaves, puts = [] }: Change) {
-      const replaced = new Set([leaves, ...puts.map(({ key }) => key)]);
-      rows = [...rows.filter(({ key }) => !replaced.has(key)), ...puts].sort(inListOrder);
+    asked,
+    pages,
+    put(...changed: readonly IssueSummary[]) {
+      const keys = new Set(keysOf(changed));
+      rows = [...rows.filter(({ key }) => !keys.has(key)), ...changed];
+    },
+    rows: () => rows,
+    afterAnswer(count: number, run: () => void) {
+      let seen = 0;
+      answered.push(() => {
+        seen += 1;
+        if (seen === count) run();
+      });
     },
   };
 }
 
-test.each([
-  [0, 1],
-  [1, 1],
-  [249, 1],
-  [250, 2],
-  [251, 2],
-  [499, 3],
-  [5655, 23],
-])("a list of %i issues comes back whole and in order from %i pages", async (count, pages) => {
-  const list = issueList(count);
-  let asked = 0;
-  const issues = await everyIssue(async (page) => {
-    asked += 1;
-    return list.page(page);
-  });
-  expect(keysOf(issues)).toEqual(keys(1, count));
-  expect(asked).toBe(pages);
-});
+const inOrder = (rows: readonly IssueSummary[]) => keysOf([...rows].sort(inIssueListOrder));
 
-const toLaterPage = issue(20, { rank: rankAfter(550), status: "in_progress" });
-const toFirstPage = issue(500, { rank: rankAfter(5), status: "todo" });
-const atFront = issue(601, { rank: rankAfter(0), status: "todo" });
-const atEnd = issue(601);
+const mixed = { triage: 30, backlog: 1_120, todo: 260, in_progress: 90, retro: 1, done: 1_300 };
 
-interface ChangedList {
-  readonly name: string;
-  readonly before?: Change;
-  readonly change: Change;
-  readonly expected: string[];
-}
-
-const changedLists: ChangedList[] = [
-  {
-    name: "one already read moves to a later page",
-    change: { puts: [toLaterPage] },
-    expected: [...keys(1, 19), ...keys(21, 550), "CORE-20", ...keys(551, 600)],
-  },
-  {
-    name: "one not yet read moves to the first page",
-    change: { puts: [toFirstPage] },
-    expected: [...keys(1, 5), "CORE-500", ...keys(6, 499), ...keys(501, 600)],
-  },
-  {
-    name: "one is created at the front",
-    change: { puts: [atFront] },
-    expected: ["CORE-601", ...keys(1, 600)],
-  },
-  {
-    name: "one moves to a later page, one moves to the first and one is created at the front",
-    change: { puts: [toLaterPage, toFirstPage, atFront] },
-    expected: [
-      "CORE-601",
-      ...keys(1, 5),
-      "CORE-500",
-      ...keys(6, 19),
-      ...keys(21, 499),
-      ...keys(501, 550),
-      "CORE-20",
-      ...keys(551, 600),
-    ],
-  },
-  {
-    name: "one already read leaves, another moves to a later page and one joins at the end",
-    change: { leaves: "CORE-10", puts: [toLaterPage, atEnd] },
-    expected: [...keys(1, 9), ...keys(11, 19), ...keys(21, 550), "CORE-20", ...keys(551, 601)],
-  },
-  {
-    name: "a row tied with its last on status and rank takes that row's place and one joins",
-    before: {
-      puts: [251, 252].map((number) => issue(number, { rank: rank(250), status: "todo" })),
+test.each<[string, IssueFilters, Partial<Record<IssueStatus, number>>]>([
+  ["no issue", { open: true }, {}],
+  ["one page", { open: true }, { backlog: 120, todo: 130 }],
+  ["one row more than a page", { open: true }, { backlog: 120, todo: 131 }],
+  ["open issues in many statuses", { open: true }, mixed],
+  ["every issue", {}, mixed],
+  ["one long status", { status: ["backlog"] }, mixed],
+  ["two named statuses", { status: ["in_progress", "backlog"] }, mixed],
+  ["done issues", { status: ["done"] }, mixed],
+  [
+    "done issues of a window",
+    {
+      closed_from: new Date(NOW - 2_700 * MINUTE_MS).toISOString(),
+      closed_to: new Date(NOW - 1_600 * MINUTE_MS).toISOString(),
+      status: ["done"],
     },
-    change: { leaves: "CORE-10", puts: [toLaterPage, atEnd] },
-    expected: [...keys(1, 9), ...keys(11, 19), ...keys(21, 550), "CORE-20", ...keys(551, 601)],
-  },
-  {
-    name: "its last row's rank moves it one place down, one already read leaves and one joins",
-    change: { leaves: "CORE-10", puts: [issue(250, { rank: rankAfter(251) }), atEnd] },
-    expected: [...keys(1, 9), ...keys(11, 249), "CORE-251", "CORE-250", ...keys(252, 601)],
-  },
-  {
-    name: "its last row's status moves it one place down, one already read leaves and one joins",
-    change: { leaves: "CORE-10", puts: [issue(250, { status: "in_progress" }), atEnd] },
-    expected: [...keys(1, 9), ...keys(11, 249), "CORE-251", "CORE-250", ...keys(252, 601)],
-  },
-  {
-    name: "one not yet read moves to the first page and one already read leaves",
-    change: { leaves: "CORE-10", puts: [toFirstPage] },
-    expected: [...keys(1, 5), "CORE-500", ...keys(6, 9), ...keys(11, 499), ...keys(501, 600)],
-  },
-  {
-    name: "one already read moves to a later page and one is created at the front",
-    change: { puts: [toLaterPage, atFront] },
-    expected: ["CORE-601", ...keys(1, 19), ...keys(21, 550), "CORE-20", ...keys(551, 600)],
-  },
-];
-
-test.each(changedLists)(
-  "every issue comes back once when, after the first page, $name",
-  async ({ before = {}, change, expected }) => {
-    const list = issueList(600);
-    list.change(before);
-    let asked = 0;
-    const issues = await everyIssue(async (page) => {
-      const answer = list.page(page);
-      asked += 1;
-      if (asked === 1) list.change(change);
-      return answer;
-    });
-    expect(keysOf(issues)).toEqual(expected);
+    mixed,
+  ],
+])(
+  "a list of %s comes back whole, once each and in the list's order",
+  async (_, filters, counts) => {
+    setSystemTime(NOW);
+    const dispatch = server(spread(counts));
+    const { asked, pages, rows } = dispatch;
+    const issues = await everyIssue(pages, filters);
+    const wanted = rows().filter(
+      ({ closed_at: at, status }) =>
+        (filters.status?.includes(status) ?? true) &&
+        (filters.open !== true || status !== "done") &&
+        (filters.closed_from === undefined || (at !== null && at >= filters.closed_from)) &&
+        (filters.closed_to === undefined || (at !== null && at < filters.closed_to))
+    );
+    expect(keysOf(issues)).toEqual(inOrder(wanted));
+    expect(asked.every((params) => ["0", "250"].includes(params.get("limit") ?? ""))).toBe(true);
+    expect(asked.some((params) => params.has("offset"))).toBe(false);
   }
 );
 
-test("the issue where two pages meet comes back as the later page gave it, in one walk", async () => {
-  const list = issueList(600);
-  const asked: number[] = [];
-  const issues = await everyIssue(async (page) => {
-    const answer = list.page(page);
-    asked.push(page.offset);
-    if (asked.length === 1) list.change({ puts: [issue(250, { title: "Renamed" })] });
-    return answer;
-  });
-  expect(issues[249]?.title).toBe("Renamed");
-  expect(keysOf(issues)).toEqual(keys(1, 600));
-  expect(asked).toEqual([0, 249, 498]);
+test("a list of one page is one request, and a list of two has a final count", async () => {
+  const one = server(spread({ backlog: 250 }));
+  await everyIssue(one.pages, { open: true });
+  expect(one.asked).toHaveLength(1);
+  const two = server(spread({ todo: 500 }));
+  await everyIssue(two.pages, { status: ["todo"] });
+  expect(two.asked).toHaveLength(3);
+  expect(two.asked.at(-1)?.get("limit")).toBe("0");
 });
 
-test("a list that changes in every walk fails after the third", async () => {
-  const list = issueList(600);
-  let walks = 0;
-  const walk = everyIssue(async (page) => {
-    const answer = list.page(page);
-    if (page.offset === 0) {
-      walks += 1;
-      list.change({ leaves: `CORE-${walks}` });
+test("a server that reports more rows without next fails instead of returning its first page", async () => {
+  const partial = spread({ todo: 50 });
+  const pages: IssuePages = {
+    first: async ({ limit }) => ({
+      items: limit === 0 ? [] : partial,
+      next: null,
+      total: 600,
+    }),
+    next: async () => {
+      throw new Error("there is no next address to follow");
+    },
+  };
+  await expect(everyIssue(pages, { status: ["todo"] })).rejects.toThrow("kept changing");
+});
+
+test("issues closed in the same second, or all at once, are all in the list", async () => {
+  setSystemTime(NOW);
+  const closed_at = new Date(NOW - 5_000).toISOString();
+  const together = spread({ done: 700 }).map((row) => ({ ...row, closed_at }));
+  const { pages } = server(together);
+  expect(keysOf(await everyIssue(pages, { status: ["done"] }))).toEqual(inOrder(together));
+});
+
+test("an issue closed after this browser's clock says now is in the list", async () => {
+  setSystemTime(NOW - 3_000 * MINUTE_MS);
+  const { pages, rows } = server(spread({ done: 900 }));
+  expect(keysOf(await everyIssue(pages, { status: ["done"] }))).toEqual(inOrder(rows()));
+});
+
+test("a status that this build does not know is in the list", async () => {
+  const unknown = Array.from({ length: 3 }, (_, index) =>
+    issue(5_000 + index, { status: "parked" as IssueStatus })
+  );
+  const { pages } = server([...spread(mixed), ...unknown]);
+  const issues = await everyIssue(pages, {});
+  expect(keysOf(issues).filter((key) => keysOf(unknown).includes(key))).toHaveLength(3);
+});
+
+test("a row that joins while the parts are out makes the reader try again", async () => {
+  const dispatch = server(spread({ backlog: 600 }));
+  dispatch.afterAnswer(1, () => dispatch.put(issue(900, { status: "backlog" })));
+  const issues = await everyIssue(dispatch.pages, { status: ["backlog"] });
+  expect(keysOf(issues).sort()).toEqual(keysOf(dispatch.rows()).sort());
+});
+
+test("a count that changes on every walk fails after three walks", async () => {
+  const dispatch = server(spread({ todo: 600 }));
+  let counts = 0;
+  const pages: IssuePages = {
+    ...dispatch.pages,
+    first: async (query, signal) => {
+      if (query.limit === 0) {
+        counts += 1;
+        dispatch.put(issue(1_000 + counts));
+      }
+      return dispatch.pages.first(query, signal);
+    },
+  };
+  await expect(everyIssue(pages, { status: ["todo"] })).rejects.toThrow("kept changing");
+  expect(counts).toBe(3);
+});
+
+test("an unread issue that moves into a status already read is recovered without an event", async () => {
+  const moved = issue(1_100, { status: "todo", created_at: new Date(NOW).toISOString() });
+  const dispatch = server([...spread({ backlog: 500, todo: 599 }), moved]);
+  const oldStatus = Promise.withResolvers<void>();
+  const pages: IssuePages = {
+    first: async (query, signal) => {
+      if (query.status?.[0] === "todo") await oldStatus.promise;
+      return dispatch.pages.first(query, signal);
+    },
+    next: async (address, signal) => {
+      const page = await dispatch.pages.next(address, signal);
+      if (
+        new URL(address, "http://dispatch.test").searchParams.get("status") === "backlog" &&
+        page.next === null
+      ) {
+        dispatch.put({ ...moved, status: "backlog", last_seq: 2 });
+        oldStatus.resolve();
+      }
+      return page;
+    },
+  };
+  const issues = await everyIssue(pages, { open: true });
+  expect(keysOf(issues).sort()).toEqual(keysOf(dispatch.rows()).sort());
+  expect(issues.find(({ key }) => key === moved.key)?.status).toBe("backlog");
+  expect(dispatch.asked.filter((query) => query.get("limit") === "0")).toHaveLength(2);
+});
+
+const size = 2 * 250 + 320;
+const moves: readonly (readonly [string, () => readonly IssueSummary[], readonly string[]])[] = [
+  [
+    "one moves to an earlier status",
+    () => [issue(700, { last_seq: 2, rank: rank(0), status: "backlog" })],
+    [],
+  ],
+  ["one moves to a later status", () => [issue(3, { last_seq: 2, status: "retro" })], []],
+  ["one moves to the front of its status", () => [issue(200, { last_seq: 2, rank: "0" })], []],
+  ["one moves to the end of its status", () => [issue(200, { last_seq: 2, rank: "9" })], []],
+  ["one closes", () => [issue(40, { last_seq: 2, status: "done" })], ["CORE-40"]],
+  [
+    "one closes, one moves and one is created",
+    () => [
+      issue(40, { last_seq: 2, status: "done" }),
+      issue(3, { last_seq: 2, status: "retro" }),
+      issue(9_000, { created_at: new Date(NOW).toISOString() }),
+    ],
+    ["CORE-40", "CORE-3", "CORE-9000"],
+  ],
+];
+
+test.each(moves)(
+  "when %s during the read, every other issue comes back once, whichever page it lands between",
+  async (_, change, uncertain) => {
+    const start = () =>
+      server(
+        Array.from({ length: size }, (_row, index) =>
+          issue(index + 1, { status: index < 400 ? "todo" : "in_progress" })
+        )
+      );
+    const quiet = start();
+    await everyIssue(quiet.pages, { open: true });
+    const wanted = keysOf(quiet.rows()).filter((key) => !uncertain.includes(key));
+    for (let after = 1; after <= quiet.asked.length; after += 1) {
+      const dispatch = start();
+      dispatch.afterAnswer(after, () => dispatch.put(...change()));
+      const keys = keysOf(await everyIssue(dispatch.pages, { open: true }));
+      expect(new Set(keys).size).toBe(keys.length);
+      expect(keys.filter((key) => !uncertain.includes(key)).sort()).toEqual([...wanted].sort());
     }
-    return answer;
-  });
-  await expect(walk).rejects.toThrow();
-  expect(walks).toBe(3);
+  }
+);
+
+test("an issue that two pages hold stands in the list as its newest page gave it", async () => {
+  const dispatch = server(spread({ todo: 400, in_progress: 400 }));
+  dispatch.afterAnswer(1, () => dispatch.put(issue(1, { last_seq: 5, title: "Renamed" })));
+  const issues = await everyIssue(dispatch.pages, { open: true });
+  expect(issues.find(({ key }) => key === "CORE-1")?.title).toBe("Renamed");
+  expect(issues).toHaveLength(800);
 });
 
-function heldPages() {
-  const list = issueList(1460);
-  const asked: number[] = [];
+function heldServer() {
+  const { asked, pages } = server(spread(mixed));
   const out: ReturnType<typeof Promise.withResolvers<void>>[] = [];
+  const signals: AbortSignal[] = [];
   let mostOut = 0;
+  const held = async <Page>(signal: AbortSignal, answer: () => Promise<Page>): Promise<Page> => {
+    const hold = Promise.withResolvers<void>();
+    out.push(hold);
+    signals.push(signal);
+    mostOut = Math.max(mostOut, out.length);
+    const page = answer();
+    try {
+      await hold.promise;
+    } finally {
+      out.splice(out.indexOf(hold), 1);
+    }
+    return page;
+  };
+  const heldPages: IssuePages = {
+    first: (query, signal) => held(signal, () => pages.first(query, signal)),
+    next: (address, signal) => held(signal, () => pages.next(address, signal)),
+  };
   return {
     asked,
     out,
+    signals,
+    pages: heldPages,
     mostOut: () => mostOut,
-    async readPage(page: Pick<IssueSummaryPage, "limit" | "offset">) {
-      const held = Promise.withResolvers<void>();
-      asked.push(page.offset);
-      out.push(held);
-      mostOut = Math.max(mostOut, out.length);
-      try {
-        await held.promise;
-      } finally {
-        out.splice(out.indexOf(held), 1);
-      }
-      return list.page(page);
-    },
     async answerEach() {
       await turn();
       while (out.length > 0) {
@@ -213,81 +301,86 @@ function heldPages() {
   };
 }
 
-test("two walks at once have four pages out between them, and never more", async () => {
-  const pages = heldPages();
-  const walks = Promise.all([everyIssue(pages.readPage), everyIssue(pages.readPage)]);
-  await pages.answerEach();
-  expect(pages.mostOut()).toBe(4);
-  expect((await walks).map(keysOf)).toEqual([keys(1, 1460), keys(1, 1460)]);
+test("two reads at once have eight pages out between them, and never more", async () => {
+  setSystemTime(NOW);
+  const dispatch = heldServer();
+  const lists = Promise.all([everyIssue(dispatch.pages, {}), everyIssue(dispatch.pages, {})]);
+  await dispatch.answerEach();
+  expect(dispatch.mostOut()).toBe(8);
+  expect((await lists).map(({ length }) => length)).toEqual([2_801, 2_801]);
 });
 
-async function failedWalk(failure: Error) {
-  const pages = heldPages();
-  const ended = everyIssue(pages.readPage).then(
-    () => undefined,
-    (error: unknown) => error
-  );
-  await turn();
-  pages.out[0]?.resolve();
-  await turn();
-  pages.out[1]?.reject(failure);
-  await pages.answerEach();
-  await ended;
-}
-
-test("the walk after a failed one has four pages out again", async () => {
-  await failedWalk(new Error("refused"));
-  const pages = heldPages();
-  const walk = everyIssue(pages.readPage);
-  await pages.answerEach();
-  expect(pages.mostOut()).toBe(4);
-  expect(keysOf(await walk)).toEqual(keys(1, 1460));
-});
-
-test("pages that answer out of order still meet in offset order", async () => {
-  const list = issueList(600);
-  const later = Promise.withResolvers<void>();
-  const issues = await everyIssue(async (page) => {
-    if (page.offset === 249) await later.promise;
-    if (page.offset === 498) later.resolve();
-    return list.page(page);
-  });
-  expect(keysOf(issues)).toEqual(keys(1, 600));
-});
-
-test("a failed page rejects while other pages stay held and its queued page never starts", async () => {
-  const pages = heldPages();
+test("a failed page fails the read at once, stops the pages that are out, and starts no later one", async () => {
+  const dispatch = heldServer();
   const failure = new Error("refused");
   const ended: unknown[] = [];
-  const walk = everyIssue(pages.readPage).then(
+  const list = everyIssue(dispatch.pages, {}).then(
     () => ended.push(undefined),
     (error: unknown) => ended.push(error)
   );
-  try {
-    await turn();
-    expect(pages.asked).toEqual([0]);
-    pages.out[0]?.resolve();
-    await turn();
-    expect(pages.asked).toEqual([0, 249, 498, 747, 996]);
-    pages.out[1]?.reject(failure);
-    await turn();
-    expect(ended).toHaveLength(1);
-    expect(ended[0]).toBe(failure);
-    expect(pages.out).toHaveLength(3);
-  } finally {
-    await pages.answerEach();
-    await walk;
-  }
-  expect(pages.asked).toEqual([0, 249, 498, 747, 996]);
+  await turn();
+  dispatch.out[0]?.resolve();
+  await turn();
+  expect(dispatch.asked).toHaveLength(9);
+  dispatch.out[1]?.reject(failure);
+  await turn();
+  expect(ended).toEqual([failure]);
+  expect(dispatch.signals.slice(1).every(({ aborted }) => aborted)).toBe(true);
+  await dispatch.answerEach();
+  await list;
+  expect(dispatch.asked).toHaveLength(9);
+
+  const later = heldServer();
+  const whole = everyIssue(later.pages, {});
+  await later.answerEach();
+  expect(later.mostOut()).toBe(8);
+  expect(await whole).toHaveLength(2_801);
 });
 
 test("a failed first page keeps its error and starts no later page", async () => {
   const failure = new Error("first page refused");
-  const asked: number[] = [];
-  const walk = everyIssue(async ({ offset }) => {
-    asked.push(offset);
-    throw failure;
-  });
-  await expect(walk).rejects.toBe(failure);
-  expect(asked).toEqual([0]);
+  let asked = 0;
+  const list = everyIssue(
+    {
+      first: async () => {
+        asked += 1;
+        throw failure;
+      },
+      next: async () => {
+        throw new Error("no page comes before the first");
+      },
+    },
+    { open: true }
+  );
+  await expect(list).rejects.toBe(failure);
+  expect(asked).toBe(1);
+});
+
+test("the caller's signal stops the pages that are out and every later one", async () => {
+  const dispatch = heldServer();
+  const caller = new AbortController();
+  const list = everyIssue(dispatch.pages, {}, caller.signal).catch((error: unknown) => error);
+  await turn();
+  dispatch.out[0]?.resolve();
+  await turn();
+  const left = new Error("the page left");
+  caller.abort(left);
+  expect(dispatch.signals.every(({ aborted }) => aborted)).toBe(true);
+  await dispatch.answerEach();
+  expect(await list).toBe(left);
+  expect(dispatch.asked).toHaveLength(9);
+});
+
+test("the page's order is the order in which Dispatch lists issues", () => {
+  const created = "2026-12-01T10:00:00";
+  const wanted = [
+    issue(1, { rank: "b", status: issueStatuses[0] }),
+    issue(2, { rank: "B", status: "todo" }),
+    issue(3, { created_at: `${created}Z`, rank: "a", status: "todo" }),
+    issue(10, { created_at: `${created}.4Z`, rank: "a", status: "todo" }),
+    issue(4, { created_at: `${created}.400001Z`, rank: "a", status: "todo" }),
+    issue(5, { created_at: `${created}.4000010Z`, rank: "a", status: "todo" }),
+    issue(6, { rank: "A", status: "done" }),
+  ];
+  expect(keysOf([...wanted].reverse().sort(inIssueListOrder))).toEqual(keysOf(wanted));
 });

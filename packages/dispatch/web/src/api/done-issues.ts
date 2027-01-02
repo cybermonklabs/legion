@@ -3,6 +3,7 @@ import { queryOptions } from "@tanstack/react-query";
 
 import { type ClosedWindow, windowEnds } from "../lib/closed-window";
 import { api, isReadRefusal } from "./client";
+import { readIssueList } from "./issue-list-refresh";
 import type { Query } from "./paths";
 import { boardMovesSettled, projectIssuesQueryKey } from "./queries";
 import { queryRetry } from "./query-client";
@@ -52,7 +53,7 @@ export const issueCountQuery = (project: string, statuses: readonly string[]) =>
       const same = sameRead();
       await boardMovesSettled(context, project);
       const { total } = await same(() =>
-        readIssues(project, { limit: 1, status: [...statuses] }, context.signal)
+        readIssues(project, { limit: 0, sort: "status", status: [...statuses] }, context.signal)
       );
       return { total };
     },
@@ -103,10 +104,10 @@ export const everyDoneIssueQuery = (project: string, window: ClosedWindow | unde
       await boardMovesSettled(context, project);
       const { from, to } = windowEnds(window);
       return same(() =>
-        api.listIssues({
-          closed_before: to,
-          closed_since: from,
-          project,
+        readIssueList(context, {
+          closed_to: to,
+          closed_from: from,
+          project: [project],
           status: ["done"],
         })
       );

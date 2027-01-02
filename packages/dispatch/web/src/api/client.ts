@@ -17,7 +17,6 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
-  IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -95,6 +94,7 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import { everyIssue, type IssueFilters, type IssuePage, type IssuePageQuery } from "./issue-pages";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -565,6 +565,7 @@ export function isInvalidQuery(error: unknown): error is ApiError {
 
 export function isRetryableQueryError(error: unknown): boolean {
   return (
+    !(error instanceof ApiError && error.status === 410) &&
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
@@ -1797,26 +1798,46 @@ export class DispatchApiClient {
     );
   }
 
-  async listIssues(
-    query: Omit<Query<"/api/v1/issues", "get">, "project"> & { project?: string } = {}
-  ) {
-    const answer = await this.read(
-      "/api/v1/issues",
-      {},
+  listIssues(query: IssueFilters = {}, { signal }: { signal?: AbortSignal } = {}) {
+    return everyIssue(
       {
-        ...query,
-        project: query.project === undefined ? undefined : [query.project],
-      }
+        first: (page, ends) => this.listIssuePage(page, { signal: ends }),
+        next: (address, ends) => this.nextIssuePage(address, { signal: ends }),
+      },
+      query,
+      signal
     );
-    return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
+
   async listIssuePage(
-    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
-  ): Promise<IssueSummaryPage> {
-    const answer = await this.read("/api/v1/issues", {}, query);
+    query: IssuePageQuery,
+    { signal }: { signal?: AbortSignal } = {}
+  ): Promise<IssuePage> {
+    const answer = await this.get("/api/v2/issues", {}, query, { signal, trees: false });
     if (Array.isArray(answer)) throw notOfferedYetError();
+    if (answer.total === null) throw new Error("The issue list did not report a total.");
     return answer;
   }
+
+  async nextIssuePage(
+    address: string,
+    { signal }: { signal?: AbortSignal } = {}
+  ): Promise<IssuePage> {
+    const answer = await this.exchange(
+      address,
+      { signal },
+      undefined,
+      (response) => response.json() as Promise<IssuePage>,
+      undefined,
+      undefined,
+      "exchange",
+      false
+    );
+    if (Array.isArray(answer)) throw notOfferedYetError();
+    if (answer.total === null) throw new Error("The issue list did not report a total.");
+    return answer;
+  }
+
   search(
     query: string,
     options: Omit<Query<"/api/v2/search-results", "get">, "q"> = {},

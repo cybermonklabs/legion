@@ -1,6 +1,6 @@
 import type { IssueSummary } from "@legion/contracts";
 import { hashKey, notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
   type BoardCellAddress,
   type BoardClaimWarning,
@@ -12,11 +12,13 @@ import {
   withTotalChanged,
 } from "../../api/board-reads";
 import { failedRead } from "../../api/query-client";
+import { holdHandOff } from "../../components/focus-place";
 import { issueStatuses } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
 import { cardsInPages, withCardByRank } from "./board-lanes";
 import { laneColumnId, priorityLanes } from "./board-model";
 import type { BoardMoveView } from "./board-moves";
+import { useStillListed } from "./still-listed";
 
 export const boardCellId = ({ status, lane }: BoardCellAddress) =>
   lane === undefined ? `status:${status}` : laneColumnId(status, lane);
@@ -94,13 +96,20 @@ interface CellSnapshot {
 }
 
 interface BoardProjection {
-  readonly snapshot: Record<string, CellSnapshot>;
+  readonly snapshot: Readonly<Record<string, CellSnapshot>>;
   readonly loading: boolean;
   readonly reading: boolean;
   readonly empty: boolean;
   readonly error: Error | null;
   readonly claimWarning: BoardClaimWarning | undefined;
+  readonly foundNone: boolean;
 }
+
+const NOTHING_SHOWN: Pick<BoardProjection, "empty" | "loading" | "snapshot"> = {
+  empty: false,
+  loading: true,
+  snapshot: {},
+};
 
 function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
   const { project, filters } = scope;
@@ -132,7 +141,10 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       changed = true;
       states.set(hash, { active, data, error });
     }
-    if (!changed && previous !== undefined && previous.reading === reading) return previous;
+    if (!changed && previous !== undefined) {
+      if (previous.reading !== reading) previous = { ...previous, reading };
+      return previous;
+    }
     const loaded = cells.map((each) => {
       const page = states.get(each.page);
       const pages = page?.active ? (page.data as BoardPages | undefined) : undefined;
@@ -140,6 +152,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     });
     const snapshot: Record<string, CellSnapshot> = {};
     let total = 0;
+    let answered = 0;
     let awaiting = 0;
     let error: Error | null = null;
     let claimWarning: BoardClaimWarning | undefined;
@@ -150,6 +163,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       claimWarning ??= page?.active ? latest?.claimWarning : counted?.claimWarning;
       const failure = (page?.active ? page.error : count?.error) ?? null;
       total += size ?? 0;
+      answered += Number(size !== undefined);
       awaiting += Number(size === undefined && failure === null);
       error ??= failure;
       snapshot[id] = {
@@ -164,6 +178,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       empty: awaiting === 0 && total === 0 && error === null,
       error,
       claimWarning,
+      foundNone: answered > 0 && total === 0,
     };
     return previous;
   };
@@ -181,7 +196,26 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
 export function useBoardProjection(scope: BoardReadScope): BoardProjection {
   const client = useQueryClient();
   const watch = useMemo(() => watchBoardCache(client, scope), [client, scope]);
-  return useSyncExternalStore(watch.subscribe, watch.read, watch.read);
+  const answer = useSyncExternalStore(watch.subscribe, watch.read, watch.read);
+  const { error, foundNone, loading, snapshot } = answer;
+  const listed = useStillListed(scope.project, foundNone && !loading ? snapshot : undefined);
+  const doubted = foundNone && !listed;
+  const trusted = useRef<{ readonly answer: BoardProjection; readonly scope: BoardReadScope }>(
+    undefined
+  );
+  const kept = trusted.current?.scope === scope ? trusted.current.answer : NOTHING_SHOWN;
+  useLayoutEffect(() => {
+    if (!doubted) trusted.current = { answer, scope };
+  }, [answer, doubted, scope]);
+  const holdsFocus = doubted && !kept.loading;
+  useLayoutEffect(() => (holdsFocus ? holdHandOff() : undefined), [holdsFocus]);
+  if (!doubted) return answer;
+  return {
+    ...answer,
+    empty: kept.empty && error === null,
+    loading: kept.loading,
+    snapshot: kept.snapshot,
+  };
 }
 
 interface MoveReceipt {
@@ -219,6 +253,12 @@ export function placeInBoardCache(
     const count = client.getQueryData(countKey);
     const change = after.length - before.length - leaving;
     if (pages !== undefined) {
+      let held = 0;
+      const places = pages.pages.map(({ items }) => {
+        const place = held;
+        held += items?.filter(own).length ?? 0;
+        return place;
+      });
       void client.cancelQueries({ queryKey: pagesKey, exact: true });
       client.setQueryData<BoardPages>(pagesKey, {
         pageParams: pages.pageParams,
@@ -226,7 +266,7 @@ export function placeInBoardCache(
           ...withTotalChanged(page, change),
           items: (page.items ?? [])
             .filter((card) => !own(card) && !moved.has(card.key))
-            .reduce(withCardByRank, after.slice(page.offset, pages.pages[index + 1]?.offset)),
+            .reduce(withCardByRank, after.slice(places[index], places[index + 1])),
         })),
       });
     }

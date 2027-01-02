@@ -31,39 +31,45 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, a document's issue query, the priorities and a project's documents.
+- Lists that come in pages: `api/whole-list.ts` reads every page of the priorities and a project's documents into one array.
   A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
   The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
   After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
-  A walk that fails a check starts again, and after three walks the read of a priority list fails, since a partial list would look complete.
-  Those checks miss three combinations of changes within one walk.
-  When a row moves from a later page to an earlier one while another leaves and a third joins, the walk lacks the row that moved and holds the one that left.
-  When a row joins among the rows already read while another of them leaves, the walk lacks the one that joined and holds the one that left.
-  When the row that two pages share moves down while another leaves and a third joins, the walk lacks a row that did not change.
   A project's documents come oldest first, so none of them moves and a new one comes last.
   Their walk therefore counts when it holds as many rows as its first page's total, so that documents an agent adds during it never make it start again.
   After three walks that deletions disturbed, the read of the documents gives its last walk instead of failing, since the read that the last deletion's event brings corrects the page.
   A person can move a priority, and its route has no other order to ask for, so a walk of the priorities that took more than one page counts only when the next walk gives the same rows in the same order.
   When only that second reading is missing after three walks, a fourth walk gives it, so one change alone never makes the read fail.
-  All paged reads of a priority's issues and of the documents' issue queries in a tab share four page slots, which bounds what one tab asks of the server.
-  Each read of another list has four of its own, so that reads which get no answer hold up no later one.
+  Each read has four page slots of its own, so that reads which get no answer hold up no later one.
 
 - A project's done issues: `api/done-issues.ts`, which `features/project/done-issues-data.ts` reads in one of two ways.
   In the view's own order, newest close first with no narrowing but a Closed window, the server pages, and each row brings the facts of its plan.
   In any other order, and with any other filter, the browser sorts and filters one whole list, and reads the facts by key for the rows of the table's page, because the whole list has no facts and a project can have thousands of done issues.
   The page asks for the newer values of the route only while one build serves (`readDeployment`), its own or another, since a server of the build before refuses them; until then it lists the whole and leaves the facts empty.
   After a rollback the one build that serves can be such a server: its first refusal stands until a reload, because each further try would take the rows away while it waits.
-  `GET /api/v2/issues` answers a project that the reader lost with an empty list, as it answers a project with no done issue.
-  So the view believes an empty answer only after a read of the projects that started later still lists the project, and shows that it loads until then.
-  The tab that is not open holds its count of 0 back by the same rule.
+  `GET /api/v2/issues` answers a project that the reader lost with an empty list, as it answers a project with no matching issue.
+  The Done view and the board therefore believe an empty answer only after a read of the projects that started later still lists the project.
+  Until then they retain their previous rows or show loading, and the Done tab that is not open holds its count of 0 back by the same rule.
 
-- Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages, for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
-  It also compares the status and the rank of the row that two pages share, so that a shared row that moved down cannot hide a row that did not change.
-  An issue that itself moves or joins while another leaves, within one walk, can still be missing from that walk, and the one that left can still be in it.
-  A document's issue query (`api/issue-query.ts`) reads pages through the same reader, from the issue collection that filters rows by the reader's access.
-  An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
-  Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's open issues.
-  Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
+- Issue lists: `api/issue-pages.ts` reads every page of `GET /api/v2/issues` for projects, priorities, pinned issues, document queries and interrupted table actions.
+  It follows `next` as the server gives it, without computing a page's place.
+  Large lists are read by status in parallel, in fixed creation order from both ends; done issues are read in close-time windows.
+  All issue-list walks in one tab share eight page slots, and a background read claims its request budget before taking a slot so it cannot hold up a person's read.
+  The combined rows are deduplicated and restored to status, rank, exact creation time and key order.
+  A read of the undivided list's total after the parts must agree with their unique row count.
+  A disagreement restarts from the fixed creation order, and three failed walks report an error instead of publishing a partial list.
+  The table draws its first page while the complete list loads, and holds filters, counts and actions that require the rest.
+  A project's first rows also read the front of its Todo queue, so its default queue order stays correct before the complete list arrives.
+  Keeping a complete walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
+
+- Refreshes of whole issue lists: `api/issue-list-refresh.ts` reads again only the rows that events name, with the list's filters, since a whole list takes many requests.
+  Each request's limit equals its number of keys, at most 250, because the route answers 50 rows without one.
+  A row leaves the list only after every request of that read answered without it.
+  While a whole read is out, the named rows are also read beside it and shown at once, and they are read again after it lands, so that it cannot put older rows over them.
+  No event names the descendants whose inherited strategic priorities change.
+  So a change of an issue's strategic priorities or parent also reads the descendants that the page holds, and on a priority's list all of them.
+  No event tells that a claim's agent ended either, so a row is read again when the agents' roster contradicts its holder's state (`features/project/issue-list-claim-roster.ts`).
+  One whole read follows the named ones, at the earliest a minute after the last whole read began, so that nothing stays wrong.
 
 - An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
   A list itself keeps only the number of rows it may draw and its own press that is out, and a press whose read fails leaves that number as it was.

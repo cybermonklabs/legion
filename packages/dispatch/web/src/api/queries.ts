@@ -27,7 +27,6 @@ import {
   type QueryState,
   queryOptions,
   replaceEqualDeep,
-  skipToken,
 } from "@tanstack/react-query";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
@@ -49,8 +48,9 @@ import {
   readsOnePerson,
   withoutAsks,
 } from "./inbox-one-read";
-import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
+import { readIssueList } from "./issue-list-refresh";
 import { ASK_THREAD_KEY } from "./item-refusals";
+import { listingFirstPage, queuedListingFirstPage } from "./listing-first-page";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
@@ -651,8 +651,8 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
       const same = sameRead();
       await boardMovesSettled(context, project);
       return same(() =>
-        api.listIssues({
-          project,
+        readIssueList(context, {
+          project: [project],
           ...(labels.length ? { label: [...labels] } : {}),
           ...(open ? { open: true } : {}),
         })
@@ -695,17 +695,7 @@ const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
 });
 
 export function everyAdvancesIssue(listing: AdvancesListing, open = false) {
-  const params = advancesIssuesParams(listing, open);
-  if (
-    listing.advances === "none" ||
-    listing.advances === "any" ||
-    listing.own ||
-    listing.statuses?.length ||
-    listing.moved
-  ) {
-    return api.listIssues(params);
-  }
-  return everyIssue((page) => api.listIssuePage({ ...params, ...page }));
+  return api.listIssues(advancesIssuesParams(listing, open));
 }
 
 export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
@@ -719,11 +709,8 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
       ...(listing.moved ? ["moved"] : []),
       ...(open ? ["open"] : []),
     ] as unknown[],
-    queryFn: () => everyAdvancesIssue(listing, open),
+    queryFn: (context) => readIssueList(context, advancesIssuesParams(listing, open)),
   });
-
-const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
-  api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
 
 export const issueListingQuery = (listing: IssueListing, open = false) =>
   "project" in listing
@@ -733,7 +720,15 @@ export const issueListingQuery = (listing: IssueListing, open = false) =>
 export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
   infiniteQueryOptions({
     queryKey: [...issueListingQuery(listing, open).queryKey, "pages"],
-    queryFn: "project" in listing ? skipToken : () => advancesIssuePage(listing, open),
+    queryFn: async (context) => {
+      if ("advances" in listing) return listingFirstPage(advancesIssuesParams(listing, open));
+      const { project } = listing;
+      const same = sameRead();
+      await boardMovesSettled(context, project);
+      return same(() =>
+        queuedListingFirstPage({ project: [project], ...(open ? { open: true } : {}) })
+      );
+    },
     initialPageParam: 0,
     getNextPageParam: (): number | undefined => undefined,
   });

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import type { IssueSummary } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+
+import { isQueued } from "../../lib/issue-order";
 import {
   buildItems,
   clearPicked,
@@ -8,7 +10,6 @@ import {
   compareGroups,
   defaultView,
   facetCounts,
-  isQueued,
   issueQueryStart,
   matchesFilters,
   matchesSearch,
@@ -441,6 +442,16 @@ test("only a view its read answers in the server's order draws before the whole 
     { ...opened, page: 9 },
   ];
   for (const view of waits) expect(viewAnsweredByRead(view, false, rowsIn)).toBe(false);
+});
+
+test("the default queue view draws only pages within its confirmed queue prefix", () => {
+  expect(viewAnsweredByRead(defaultView, false, 200, 50)).toBe(true);
+  expect(viewAnsweredByRead({ ...defaultView, page: 1 }, false, 200, 60)).toBe(false);
+  expect(viewAnsweredByRead({ ...defaultView, page: 1 }, false, 200, 100)).toBe(true);
+  expect(
+    viewAnsweredByRead({ ...defaultView, sorting: [{ id: "queue", desc: true }] }, false, 200, 100)
+  ).toBe(false);
+  expect(viewAnsweredByRead({ ...defaultView, search: "needle" }, false, 200, 100)).toBe(false);
 });
 
 test("document table addresses express only departures from each query's starting view", () => {

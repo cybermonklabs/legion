@@ -4,10 +4,11 @@ import { act } from "@testing-library/react";
 import { http } from "msw";
 import { ApiError } from "../api/client";
 import { type IntersectionControl, installIntersectionObserver } from "./intersection-observer";
+import { issueListAnswer } from "./issue-list-answers";
 import { answerRequests } from "./network";
 
 interface ListOptions {
-  readonly project?: string;
+  readonly project?: readonly string[];
   readonly label?: readonly string[];
 }
 
@@ -37,6 +38,11 @@ export function showColumnEnd(column: HTMLElement): void {
   });
 }
 
+export function cardBehind(params: URLSearchParams): string | undefined {
+  const token = params.get("page_token");
+  return token === null ? undefined : (JSON.parse(token) as IssueSummary).key;
+}
+
 export type BoardFixtureIssue = IssueSummary & { readonly holder_state?: "gone" | "live" };
 
 export function answerBoardReads(initial: BoardFixtureIssue[], state: UserState = {}) {
@@ -46,49 +52,39 @@ export function answerBoardReads(initial: BoardFixtureIssue[], state: UserState 
   });
   const requests: URLSearchParams[] = [];
   answerRequests(
-    http.get("/api/v2/issues", () => Response.json({ items: [], limit: 1, offset: 0, total: 0 })),
     http.get("/api/v2/projects/:key/labels", () =>
       Response.json({ labels: [...new Set(initial.flatMap((issue) => issue.labels ?? []))].sort() })
     ),
-    http.get("/api/v2/projects/:key/issues", async ({ params: path, request }) => {
+    http.get("/api/v2/issues", async ({ request }) => {
       const params = new URL(request.url).searchParams;
       requests.push(params);
-      const project = String(path.key);
       const labels = params.getAll("label");
       let rows: BoardFixtureIssue[];
       try {
-        rows = await list({ project, ...(labels.length === 0 ? {} : { label: labels }) });
+        rows = await list({
+          project: params.getAll("project"),
+          ...(labels.length === 0 ? {} : { label: labels }),
+        });
       } catch (error) {
         if (!(error instanceof ApiError)) throw error;
         return Response.json({ code: error.code, error: error.message }, { status: error.status });
       }
-      const statuses = params.getAll("status");
-      const priorities = params.getAll("priority");
-      const query = params.get("q")?.toLowerCase() ?? "";
-      const matching = rows.filter(
-        (issue) =>
-          (statuses.length === 0 || statuses.includes(issue.status)) &&
-          (priorities.length === 0 ||
-            priorities.includes(String(issue.priority ?? issue.resolved_priority ?? "none"))) &&
-          (params.get("unread") !== "true" ||
-            issue.last_seq > (state[issue.key]?.last_read_seq ?? 0)) &&
-          (query === "" ||
-            issue.key.toLowerCase().includes(query) ||
-            issue.title.toLowerCase().includes(query)) &&
-          (params.get("roots") !== "true" || issue.parent === null) &&
-          (params.get("open_asks") !== "true" || issue.open_asks > 0) &&
-          (params.get("claim") !== "takeable" ||
-            issue.claim === null ||
-            issue.holder_state === "gone")
-      );
-      const limit = Number(params.get("limit") ?? 50);
-      const offset = Number(params.get("offset") ?? 0);
-      return Response.json({
-        items: matching.slice(offset, offset + limit),
-        total: matching.length,
-        limit,
-        offset,
-      });
+      const matching = rows
+        .filter(
+          (issue) =>
+            (params.get("unread") !== "true" ||
+              issue.last_seq > (state[issue.key]?.last_read_seq ?? 0)) &&
+            (params.get("roots") !== "true" || issue.parent === null) &&
+            (params.get("open_asks") !== "true" || issue.open_asks > 0) &&
+            (params.get("claim") !== "takeable" ||
+              issue.claim === null ||
+              issue.holder_state === "gone")
+        )
+        .map((issue) => ({
+          ...issue,
+          resolved_priority: issue.priority ?? issue.resolved_priority,
+        }));
+      return Response.json(issueListAnswer(matching, request.url));
     })
   );
   return { list, requests };

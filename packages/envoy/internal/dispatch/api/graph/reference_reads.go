@@ -78,6 +78,7 @@ var ReferenceReadRoutesV2 = []SingleRead{
 	{Route: "GET /api/v2/asks", Query: "source={source}"},
 	{Route: "GET /api/v2/comments/{id}"},
 	{Route: "GET /api/v2/issues/{key}"},
+	{Route: "GET /api/v2/issues/{key}/artifacts", Query: "slug={slug}"},
 	{Route: "GET /api/v2/messages/{id}"},
 	{Route: "GET /api/v2/projects/{key}/architecture"},
 	{Route: "GET /api/v2/projects/{key}/artifacts", Query: "issue=none&slug={slug}"},

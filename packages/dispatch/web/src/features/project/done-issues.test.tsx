@@ -22,7 +22,7 @@ import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
 import { doneIssuesKey, issueCountQuery } from "../../api/done-issues";
 import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
-import { projectsQuery } from "../../api/queries";
+import { listingFirstPageQuery, projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
@@ -370,7 +370,7 @@ test("Done names the level of an inherited priority alone, and its source on hov
 });
 
 test.each([
-  ["a server that does not know the new values", { older: true }],
+  ["a server that refuses the facts", { refusesFacts: true }],
   ["two builds that serve at once", { builds: ["/assets/index-a.js", "/assets/index-b.js"] }],
 ] as const)("%s gives the done issues newest close first, and no error", async (_, server) => {
   answerDoneReads({ issues: doneIssues(3), ...server });
@@ -380,6 +380,16 @@ test.each([
   await waitFor(() => expect(keysShown()).toEqual(["CORE-3", "CORE-2", "CORE-1"]));
   expect(screen.getByRole("columnheader", { name: /Closed/ })).toBeVisible();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a server that does not know the new values makes Done say that it could not load, and list nothing", async () => {
+  const server = answerDoneReads({ issues: doneIssues(60), older: true });
+  openProject();
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not load/);
+  noWordOfTheProject();
+  expect(keysShown()).toEqual([]);
+  expect(pagesAsked(server)).toEqual([["0", "50"]]);
 });
 
 test("Finished's address opens Done's table for a reader of the Board, who keeps the Board", async () => {
@@ -706,7 +716,7 @@ test.each([
     const client = openProject();
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: "Open 0" }));
-    server.issues = [doneIssue(1, { closed_at: null, status: "todo" })];
+    server.issues = [doneIssue(251, { closed_at: null, status: "todo" }), ...doneIssues(250)];
     act(() => void client.invalidateQueries());
     expect(await screen.findByRole("tab", { name: "Open 1" })).toBeVisible();
 
@@ -715,8 +725,12 @@ test.each([
     else server.hold = { wholes: whole.promise };
     await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
     await user.click(screen.getByRole("option", { name: /^Done/ }));
+    if (read === "waits") {
+      const { queryKey } = listingFirstPageQuery({ project: "CORE" });
+      await waitFor(() => expect(client.getQueryData(queryKey)?.pages[0]?.items).toHaveLength(200));
+    }
     expect(await screen.findByText(says)).toBeVisible();
-    expect(keysShown()).toEqual(["CORE-1"]);
+    expect(keysShown()).toEqual(["CORE-251"]);
     expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
     whole.resolve();
   }
@@ -864,7 +878,7 @@ test("a tab that a deploy left behind asks the one build that serves for the fac
     expect(server.wholes).toEqual([]);
   }));
 
-test("a tab that a rollback left ahead keeps its rows, and does not ask for the facts again", () =>
+test("a tab that a rollback left ahead of its server's orders says that Done could not load, and does not ask for the facts again", () =>
   afterADeploy(() =>
     inABrowser(() =>
       onFakeClock(async () => {
@@ -872,6 +886,26 @@ test("a tab that a rollback left ahead keeps its rows, and does not ask for the 
           builds: ["/assets/index-before.js"],
           issues: doneIssues(2),
           older: true,
+        });
+        openProject();
+        await onRealTurns(() => screen.queryByRole("alert") !== null, "the error is shown");
+
+        await tick(60_000);
+        expect(screen.getByRole("alert")).toHaveTextContent(/^Could not load/);
+        expect(keysShown()).toEqual([]);
+        expect(pagesAsked(server)).toEqual([["0", "50"]]);
+      })
+    )
+  ));
+
+test("a tab whose server refuses the facts keeps its rows, and does not ask for the facts again", () =>
+  afterADeploy(() =>
+    inABrowser(() =>
+      onFakeClock(async () => {
+        const server = answerDoneReads({
+          builds: ["/assets/index-before.js"],
+          issues: doneIssues(2),
+          refusesFacts: true,
         });
         openProject();
         await onRealTurns(() => keysShown().length === 2, "the issues are listed");

@@ -37,6 +37,7 @@ import {
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+import { issueListAnswer } from "./issue-list-answers";
 
 type Api = ReturnType<typeof createApiClient>;
 
@@ -2041,16 +2042,18 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
 });
 
 test("API client encodes list filters and artifact version query parameters", async () => {
-  const stub = stubFetch();
+  const stub = stubFetch(({ path }) =>
+    Response.json(path.startsWith("/api/v2/issues?") ? issueListAnswer([], path) : {})
+  );
   const api = createApiClient(stub.fetch);
 
   await api.listIssues({
     pinned: true,
     open: true,
-    project: "CORE",
+    project: ["CORE"],
     status: ["in progress"],
     parent: "CORE-1",
-    updated_since: "2026-09-10T12:00:00Z",
+    updated_from: "2026-09-10T12:00:00Z",
     label: ["frontend", "docs"],
   });
   await api.getIssueEvents("CORE-1", { after: 3, limit: 20 });
@@ -2059,7 +2062,7 @@ test("API client encodes list filters and artifact version query parameters", as
   await api.listComments("CORE-1", "spec");
 
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/issues?pinned=true&open=true&project=CORE&status=in+progress&parent=CORE-1&updated_since=2026-09-10T12%3A00%3A00Z&label=frontend&label=docs",
+    "/api/v2/issues?pinned=true&open=true&project=CORE&status=in+progress&parent=CORE-1&updated_from=2026-09-10T12%3A00%3A00Z&label=frontend&label=docs&sort=created&limit=250",
     "/api/v1/issues/CORE-1/events?after=3&limit=20",
     "/api/v1/issues/CORE-1/events?before=40&order=desc",
     "/api/v1/issues/CORE-1/events?ids=42%2C10",
@@ -2465,7 +2468,7 @@ test("a GitHub read answered 404 GITHUB_APP_NOT_INSTALLED is final, as 503 GITHU
   }
 });
 
-test("isRetryableQueryError does not retry a deleted document's 410", async () => {
+test("isRetryableQueryError does not retry a 410", async () => {
   const answered = (code: string) =>
     createApiClient(
       stubFetch(() =>
@@ -2489,7 +2492,7 @@ test("isRetryableQueryError does not retry a deleted document's 410", async () =
   expect(isRetryableQueryError(deleted)).toBe(false);
   const other = await answered("GONE");
   expect(isArtifactDeleted(other)).toBe(false);
-  expect(isRetryableQueryError(other)).toBe(true);
+  expect(isRetryableQueryError(other)).toBe(false);
 });
 
 test("a removed document is the by-id text read's 404 of either build's code, and no other 404", async () => {
@@ -2591,6 +2594,9 @@ test("API client reaches every remaining documented endpoint", async () => {
       request.path.startsWith("/api/v1/issues/CORE-1/asks?")
     ) {
       return Response.json([]);
+    }
+    if (request.path.startsWith("/api/v2/issues?")) {
+      return Response.json(issueListAnswer([], request.path));
     }
     if (request.path === "/api/v1/asks/ask-1") {
       return Response.json({
@@ -2696,7 +2702,7 @@ test("API client reaches every remaining documented endpoint", async () => {
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects"],
-    ["GET", "/api/v1/issues"],
+    ["GET", "/api/v2/issues?sort=created&limit=250"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],

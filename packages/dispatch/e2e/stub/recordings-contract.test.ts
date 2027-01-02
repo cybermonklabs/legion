@@ -996,13 +996,16 @@ describe("every committed recording answers what the generated contract declares
   });
 
   test("each recorded /api/v1 and /api/v2 read is held to its own version's document", () => {
-    const board = "/api/v2/projects/INFRA/issues";
+    const labels = "/api/v2/projects/INFRA/labels";
+    expect(contractFor(labels)).toBe(v2);
+    expect(routeOf(v2, labels)).toBe("/api/v2/projects/{key}/labels");
+    const board = "/api/v2/issues";
     expect(contractFor(board)).toBe(v2);
-    expect(routeOf(v2, board)).toBe("/api/v2/projects/{key}/issues");
-    expect(contractFor("/api/v1/projects/INFRA/issues")).toBe(v1);
-    expect(contractFor("/api/v3/projects/INFRA/issues")).toBeUndefined();
+    expect(routeOf(v2, board)).toBe(board);
+    expect(contractFor("/api/v1/projects/INFRA/labels")).toBe(v1);
+    expect(contractFor("/api/v3/projects/INFRA/labels")).toBeUndefined();
     expect(contractFor("/auth/whoami")).toBeUndefined();
-    const pointer = schemaPointer(v2.id, "/api/v2/projects/{key}/issues", "get", "200");
+    const pointer = schemaPointer(v2.id, board, "get", "200");
     const page = ajv.getSchema(pointer);
     expect(page, pointer).toBeDefined();
     expect(page?.({ items: [], limit: 50, offset: 0, total: 0, next: null })).toBe(true);
@@ -1013,10 +1016,16 @@ describe("every committed recording answers what the generated contract declares
     "stub/hover-preview/hovering-a-board-card-previews-the-issue-and-moving-onto-the-card-keeps-it-open.har";
   const boardRecording = (): { har: Har; read: HarEntry } => {
     const har = JSON.parse(readFileSync(join(recordings, boardRow), "utf8")) as Har;
-    const read = har.log.entries.find(
-      ({ request, response }) =>
-        new URL(request.url).pathname === "/api/v2/projects/CORE/issues" && response.status === 200
-    );
+    const read = har.log.entries.find(({ request, response }) => {
+      const { pathname, searchParams } = new URL(request.url);
+      return (
+        pathname === "/api/v2/issues" &&
+        searchParams.get("project") === "CORE" &&
+        searchParams.get("sort") === "status" &&
+        searchParams.get("limit") !== "0" &&
+        response.status === 200
+      );
+    });
     if (read === undefined) throw new Error(`${boardRow} holds no Board column read`);
     return { har, read };
   };
@@ -1181,7 +1190,7 @@ describe("every committed recording answers what the generated contract declares
 
   test("a recording run keeps each read and each write of both versions that carries no secret", async () => {
     const asked = [
-      ["GET", "/api/v2/projects/CORE/issues?status=todo"],
+      ["GET", "/api/v2/issues?project=CORE&status=todo"],
       ["PATCH", "/api/v2/issues/CORE-1"],
       ["POST", "/api/v2/issues/CORE-1/comments"],
       ["DELETE", "/api/v2/me/push-subscriptions/one"],

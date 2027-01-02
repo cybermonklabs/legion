@@ -318,7 +318,7 @@ test("an empty Pinned list offers Retry when pinning an issue fails to refresh i
   await page.setViewportSize({ height: 900, width: 1440 });
   await api.createProject({ key: "CORE", name: "Core" });
   const issue = await api.createIssue({ project: "CORE", title: "First pinned issue" });
-  const pinned = "**/api/v1/issues?pinned=true";
+  const pinned = "**/api/v2/issues?pinned=true*";
   let fail = false;
   await page.route(pinned, async (route) => {
     if (fail) await route.fulfill({ status: 503, json: { message: "Unavailable" } });
@@ -328,7 +328,7 @@ test("an empty Pinned list offers Retry when pinning an issue fails to refresh i
   await page.goto(`/issues/${issue.key}`);
   const initial = await first;
   expect(initial.ok()).toBe(true);
-  expect(await initial.json()).toEqual([]);
+  expect(await initial.json()).toMatchObject({ items: [], next: null, total: 0 });
   const nav = page.getByRole("navigation", { name: "Navigation" });
   const pin = page.getByRole("button", { name: "Pin issue", exact: true });
   await expect(pin).toBeVisible();

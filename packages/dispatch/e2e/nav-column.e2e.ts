@@ -47,10 +47,12 @@ function covered(box: Locator): Promise<string[]> {
   });
 }
 
+const PINNED_READ = "/api/v2/issues?pinned=true&sort=created&limit=250";
+
 const sections = [
   { label: "Projects", retry: "projects", path: "/api/v1/projects", links: 4 },
   { label: "Pinned agents", retry: "agents", path: "/api/v1/me/agents/state", links: 2 },
-  { label: "Pinned", retry: "pinned", path: "/api/v1/issues?pinned=true", links: 6 },
+  { label: "Pinned", retry: "pinned", path: "/api/v2/issues?pinned=true*", links: 6 },
 ] as const;
 
 const INBOX_WITH_COLUMN_READS = [
@@ -60,9 +62,9 @@ const INBOX_WITH_COLUMN_READS = [
   "/api/v1/issues/CORE-1/summary",
   "/api/v1/issues/OPS-1/summary",
   "/api/v1/issues/WEB-1/summary",
-  "/api/v1/issues?pinned=true",
   "/api/v1/me/agents/state",
   "/api/v1/projects",
+  PINNED_READ,
   "/api/v2/me/inbox",
   "/api/v2/priorities?limit=0",
 ];
@@ -355,9 +357,7 @@ function navigationCases() {
     await expect(nav.locator('a[href^="/agents/"][href$="/live"]')).toHaveCount(2);
     expect((await summaries).ok(), "Inbox reference batch").toBe(true);
     await page.waitForLoadState("networkidle");
-    expect(reads.filter((path) => path.startsWith("/api/v1/issues?"))).toEqual([
-      "/api/v1/issues?pinned=true",
-    ]);
+    expect(reads.filter((path) => /^\/api\/v[12]\/issues\?/.test(path))).toEqual([PINNED_READ]);
     const made = reads.flatMap((read) => eachRead(new URL(read, page.url())));
     const plannerAgain = width < 1280 ? [`/api/v1/agents/states?id=${sessionIds.planner}`] : [];
     const openQuestion =
@@ -438,7 +438,7 @@ for (const move of [false, true]) {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    const path = "**/api/v1/issues?pinned=true";
+    const path = "**/api/v2/issues?pinned=true*";
     let failed = true;
     const release = Promise.withResolvers<void>();
     await page.route(path, async (route) => {

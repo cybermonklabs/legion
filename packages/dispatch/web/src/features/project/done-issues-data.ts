@@ -159,7 +159,7 @@ export function useDoneIssues(
     () => (answer?.items ?? []).filter(({ status }) => status === "done"),
     [answer]
   );
-  const isError = error !== null && !isInvalidQuery(error);
+  const isError = error !== null && !(paging && isInvalidQuery(error));
   const { refetch } = source;
   const recount = failedCount?.refetch;
   const retrying = isError && (source.isFetching || failedCount?.isFetching === true);

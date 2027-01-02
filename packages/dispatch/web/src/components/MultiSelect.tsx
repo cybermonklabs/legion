@@ -37,6 +37,8 @@ import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { PagePalette, useTooltips } from "./tooltips";
 
+const LIST_END_ROOM_PX = 16;
+
 function fold(value: string | undefined): string {
   return (value ?? "").trim().toLocaleLowerCase();
 }
@@ -635,7 +637,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           onOpenChange={onOpenChange}
           onScroll={({ currentTarget }) => {
             const { clientHeight, scrollHeight, scrollTop } = currentTarget;
-            if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
+            if (scrollHeight - clientHeight - scrollTop <= LIST_END_ROOM_PX) onScrollEnd?.();
           }}
           open
           returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}

@@ -195,7 +195,8 @@ test("the priority list opened on a card just picked into another lane stays ope
     const trigger = listTrigger(card("Lane card"), `Priority of ${issue.key}`);
     await expectQueriesSettled(page, traffic, () => expect(trigger).toBeVisible());
     const laneRead = (lane: string) => (read: URL) =>
-      read.pathname === "/api/v2/projects/CORE/issues" &&
+      read.pathname === "/api/v2/issues" &&
+      read.searchParams.get("project") === "CORE" &&
       read.searchParams.get("priority") === lane;
     const oldLane = await holdReads(page, laneRead("3"));
     const newLane = await holdReads(page, laneRead("0"));
@@ -251,7 +252,8 @@ test("Shift+K in a lane with more cards than are loaded moves a card by one plac
     );
     await expectQueriesSettled(page, traffic, () => expect(trigger).toBeVisible());
     const laneRead = (level: string) => (read: URL) =>
-      read.pathname === "/api/v2/projects/CORE/issues" &&
+      read.pathname === "/api/v2/issues" &&
+      read.searchParams.get("project") === "CORE" &&
       read.searchParams.get("priority") === level;
     const oldLane = await holdReads(page, laneRead("0"));
     const newLane = await holdReads(page, laneRead("3"));

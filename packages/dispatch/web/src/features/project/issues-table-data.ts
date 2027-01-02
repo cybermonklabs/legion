@@ -7,6 +7,7 @@ import { openIssueStatuses } from "../../lib/issue-status";
 import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { claimHolders } from "./issue-filters";
+import { useIssueListClaimRoster } from "./issue-list-claim-roster";
 import { buildItems, createdBy } from "./issues-table-model";
 
 const agentsOf = (issues: readonly IssueSummary[]): readonly string[] => [
@@ -40,14 +41,12 @@ export function listsQueued(listing: IssueListing): boolean {
   );
 }
 
-export function readsInPages(listing: IssueListing): listing is AdvancesListing {
-  return "advances" in listing && (listing.statuses === undefined || listing.advances === "none");
-}
-
 export interface ListingRead {
   readonly data: readonly IssueSummary[] | undefined;
   readonly allIn: boolean;
   readonly total: number | undefined;
+  readonly firstPageRows?: number;
+  readonly queueRows?: number;
   readonly isPending: boolean;
   readonly isError: boolean;
   readonly error: Error | null;
@@ -59,13 +58,16 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   const whole = useQuery({ ...issueListingQuery(listing, open), enabled });
   const first = useInfiniteQuery({
     ...listingFirstPageQuery(listing, open),
-    enabled: enabled && readsInPages(listing) && whole.data === undefined,
+    enabled: enabled && whole.data === undefined,
   });
   const page = first.data?.pages[0];
-  const complete = page !== undefined && (page.issues ?? []).length >= page.total;
-  const rows = whole.data ?? page?.issues ?? undefined;
+  const complete =
+    page !== undefined && page.total !== null && (page.items ?? []).length >= page.total;
+  const rows = whole.data ?? page?.items ?? undefined;
   const allIn = whole.data !== undefined || complete;
-  const total = whole.data?.length ?? page?.total;
+  const total = whole.data?.length ?? page?.total ?? undefined;
+  const firstPageRows = page?.firstPageRows;
+  const queueRows = listsQueued(listing) ? page?.queueRows : firstPageRows;
   const { error, isError, refetch } = whole;
   const retrying = isError && whole.isFetching;
   return useMemo(
@@ -73,13 +75,15 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
       data: rows,
       allIn,
       total,
+      firstPageRows,
+      queueRows,
       isPending: rows === undefined && !isError,
       isError,
       error,
       retrying,
       refetch: () => refetch(),
     }),
-    [rows, allIn, total, isError, error, retrying, refetch]
+    [rows, allIn, total, firstPageRows, queueRows, isError, error, retrying, refetch]
   );
 }
 
@@ -107,12 +111,13 @@ export function useIssueTableItems(
   }
 ) {
   const everyIssue = useListingRead(listing, false, wantsDone);
-  const doneLoaded = wantsDone && everyIssue.data !== undefined;
+  const doneLoaded = wantsDone && everyIssue.allIn;
   const openIssues = useListingRead(listing, true, openRead === undefined && !doneLoaded);
   const issues = doneLoaded ? everyIssue : (openRead ?? openIssues);
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
+  useIssueListClaimRoster(issueListingQuery(listing).queryKey, all);
   const text = useAgentText(all, readsNames);
   const label = readsNames ? text.label : actorLabelText;
   const agents = useMemo(() => (readsNames ? agentsOf(all) : []), [all, readsNames]);

@@ -25,12 +25,14 @@ import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { boardProjectKey } from "../../api/board-reads";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import {
   membersQuery,
   projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectsQuery,
 } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -90,7 +92,6 @@ function renderPage(
 ) {
   const { list: boardIssues } = answerBoardReads([]);
   answerRequests(
-    http.get("/api/v1/issues", () => Response.json([])),
     http.get("/api/v2/dashboard-builds", () =>
       Response.json({
         items: [{ entry: "/assets/index-current.js", serving: true }],
@@ -98,8 +99,7 @@ function renderPage(
         offset: 0,
         total: 1,
       })
-    ),
-    http.get("/api/v2/issues", () => Response.json({ items: [], limit: 1, offset: 0, total: 0 }))
+    )
   );
   const getProjectAsksWaitingCount = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({
     count: blockedOnYou,
@@ -2154,7 +2154,7 @@ test("a move refused on one project's board leaves no refusal above the board th
     ]
   );
   page.boardIssues.mockImplementation(async ({ project } = {}) =>
-    project === "OTHER" ? [todo("OTHER-1", "Bravo")] : [todo("CORE-1", "Alpha")]
+    project?.includes("OTHER") ? [todo("OTHER-1", "Bravo")] : [todo("CORE-1", "Alpha")]
   );
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new ApiError(409, { code: "CONFLICT", error: "CORE-1 is blocked by CORE-2" })
@@ -2174,6 +2174,128 @@ test("a move refused on one project's board leaves no refusal above the board th
     page.restore();
     restoreViewport();
     window.localStorage.removeItem(viewKey);
+  }
+});
+
+const NO_ISSUES = "No issues in this project.";
+
+async function boardWithProjectsHeld(first: readonly IssueSummary[]) {
+  const viewKey = "dispatch.project.issue-view:alice";
+  window.localStorage.setItem(viewKey, "board");
+  const viewport = installBoardViewport();
+  const page = renderPage("/projects/CORE/issues");
+  const cards = Promise.withResolvers<IssueSummary[]>();
+  page.boardIssues.mockImplementation(() => cards.promise);
+  await screen.findByRole("heading", { name: "Core" });
+  const listed = page.queryClient.getQueryData(projectsQuery().queryKey) ?? [];
+  expect(listed.map(({ key }) => key)).toEqual(["CORE"]);
+  const projects = Promise.withResolvers<typeof listed>();
+  page.listProjects.mockImplementation(() => projects.promise);
+  let saidEmpty = false;
+  const note = (records: readonly MutationRecord[]) => {
+    saidEmpty ||= records
+      .flatMap(({ addedNodes, oldValue, target }) => [
+        oldValue,
+        target.textContent,
+        ...Array.from(addedNodes, ({ textContent }) => textContent),
+      ])
+      .some((text) => text?.includes(NO_ISSUES));
+  };
+  const watch = new MutationObserver(note);
+  watch.observe(document.body, {
+    characterData: true,
+    characterDataOldValue: true,
+    childList: true,
+    subtree: true,
+  });
+  cards.resolve([...first]);
+  return {
+    ...page,
+    listed,
+    projects,
+    saidEmpty() {
+      note(watch.takeRecords());
+      return saidEmpty;
+    },
+    end() {
+      watch.disconnect();
+      projects.resolve([]);
+      page.restore();
+      viewport.restore();
+      window.localStorage.removeItem(viewKey);
+    },
+  };
+}
+
+test("the Board of a project without issues says so only once a list of projects asked after its answer names the project", async () => {
+  const page = await boardWithProjectsHeld([]);
+  try {
+    await waitFor(() => expect(page.listProjects).toHaveBeenCalledTimes(2));
+    expect(page.saidEmpty()).toBe(false);
+    await act(async () => page.projects.resolve(page.listed));
+    expect(await screen.findByText(NO_ISSUES)).toBeTruthy();
+    expect(page.saidEmpty()).toBe(true);
+  } finally {
+    page.end();
+  }
+});
+
+test("the Board of a project that the reader cannot read says of no column that it is empty, and gives way to the not-found page", async () => {
+  const page = await boardWithProjectsHeld([]);
+  try {
+    await waitFor(() => expect(page.listProjects).toHaveBeenCalledTimes(2));
+    const board = screen.getByRole("region", { name: "Loading project board" });
+    expect(within(board).getAllByTestId("board-column-rail")).toHaveLength(2);
+    expect(within(board).queryAllByText("0")).toEqual([]);
+    expect(within(board).queryAllByText("Nothing here")).toEqual([]);
+    expect(screen.queryByText(NO_ISSUES)).toBeNull();
+    await act(async () => page.projects.resolve([]));
+    expect(await screen.findByRole("heading", { name: "Page not found" })).toBeTruthy();
+    expect(page.saidEmpty()).toBe(false);
+  } finally {
+    page.end();
+  }
+});
+
+test("a Board whose project the reader loses keeps its cards until the not-found page takes its place", async () => {
+  const page = await boardWithProjectsHeld([todo("CORE-1", "Alpha")]);
+  try {
+    await screen.findByRole("article", { name: "CORE-1 Alpha" });
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
+    expect(page.listProjects).toHaveBeenCalledTimes(1);
+    page.boardIssues.mockResolvedValue([]);
+    await act(() => page.queryClient.refetchQueries({ queryKey: boardProjectKey("CORE") }));
+    await waitFor(() => expect(page.listProjects).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("article", { name: "CORE-1 Alpha" })).toBeTruthy();
+    expect(screen.queryByText(NO_ISSUES)).toBeNull();
+    await act(async () => page.projects.resolve([]));
+    expect(await screen.findByRole("heading", { name: "Page not found" })).toBeTruthy();
+    expect(screen.queryByRole("article", { name: "CORE-1 Alpha" })).toBeNull();
+    expect(page.saidEmpty()).toBe(false);
+  } finally {
+    page.end();
+  }
+});
+
+test("a Board whose project the reader loses is not called empty for a list of projects asked before the loss", async () => {
+  const page = await boardWithProjectsHeld([todo("CORE-1", "Alpha")]);
+  try {
+    await screen.findByRole("article", { name: "CORE-1 Alpha" });
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
+    const before = Promise.withResolvers<typeof page.listed>();
+    page.listProjects.mockImplementationOnce(() => before.promise);
+    act(() => void page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
+    await waitFor(() => expect(page.listProjects).toHaveBeenCalledTimes(2));
+    page.boardIssues.mockResolvedValue([]);
+    await act(() => page.queryClient.refetchQueries({ queryKey: boardProjectKey("CORE") }));
+    await act(async () => before.resolve(page.listed));
+    await waitFor(() => expect(page.listProjects).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole("article", { name: "CORE-1 Alpha" })).toBeTruthy();
+    await act(async () => page.projects.resolve([]));
+    expect(await screen.findByRole("heading", { name: "Page not found" })).toBeTruthy();
+    expect(page.saidEmpty()).toBe(false);
+  } finally {
+    page.end();
   }
 });
 

@@ -1,17 +1,9 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useEffect } from "react";
 
-import {
-  type BoardCellAddress,
-  type BoardFilters,
-  type BoardPageParam,
-  boardPageQuery,
-} from "../../api/board-reads";
+import { type BoardCellAddress, type BoardFilters, boardPageQuery } from "../../api/board-reads";
 import { armHeldControl, pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { queryContinuation } from "../../components/row-paging";
-
-const pageOffset = (param: BoardPageParam): string =>
-  String(typeof param === "number" ? param : param.offset);
 
 export function useBoardCellRead(
   end: RefObject<HTMLElement | null>,
@@ -45,8 +37,12 @@ export function useBoardCellRead(
       ? "refresh"
       : undefined;
   return {
-    after: queryContinuation(queryClient, query, pageOffset, { data, fetchStatus }, (page) =>
-      page?.claimWarning === undefined ? "claimed" : "unclaimed"
+    after: queryContinuation(
+      queryClient,
+      query,
+      ({ page }) => String(page),
+      { data, fetchStatus },
+      (first) => (first?.claimWarning === undefined ? "claimed" : "unclaimed")
     ),
     reading,
   };

@@ -91,7 +91,7 @@ async function openAgents(
     ),
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listAgentPods").mockResolvedValue([]),
-    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listIssuePage").mockResolvedValue({ items: [], next: null, total: 0 }),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]),
   ];

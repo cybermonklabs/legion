@@ -1,122 +1,195 @@
 import { expect, test } from "bun:test";
 import type { IssueSummary } from "@legion/contracts";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, type QueryKey } from "@tanstack/react-query";
 import { http } from "msw";
-import { issue } from "../__tests__/issue-picks";
+import { issueListAnswer } from "../__tests__/issue-list-answers";
+import { issueSummary } from "../__tests__/issue-picks";
 import { answerRequests } from "../__tests__/network";
-import { issuePageOf } from "../features/project/issue-page-fixture";
-import type { AdvancesListing } from "../features/project/issues-table-data";
 import { advancesIssuesQuery, issueListingQuery, projectIssuesQuery } from "./queries";
 
-const rows: IssueSummary[] = Array.from({ length: 251 }, (_, index) => ({
-  ...issue,
-  key: `CORE-${index + 1}`,
-  number: index + 1,
-  rank: String(index).padStart(4, "0"),
-  open_asks: 0,
-  progress: { tasks: null, children: null },
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
-  title: `Work ${index + 1}`,
-}));
+const PAGE_AND_ONE = 251;
+const shipIt = { id: "ship-it", inherited: false };
+
+let numbered = 0;
+
+const issues = (count: number, change: Partial<IssueSummary>, project = "CORE"): IssueSummary[] =>
+  Array.from({ length: count }, () => {
+    numbered += 1;
+    return {
+      ...issueSummary,
+      created_at: new Date(Date.UTC(2026, 8, 9) - numbered * 60_000).toISOString(),
+      key: `${project}-${numbered}`,
+      rank: String(numbered).padStart(4, "0"),
+      title: `Work ${numbered}`,
+      ...change,
+    };
+  });
+
+const parked = issues(PAGE_AND_ONE, {
+  advances: [shipIt],
+  labels: ["urgent"],
+  status: "backlog",
+});
+const queued = issues(PAGE_AND_ONE, { advances: [shipIt], labels: ["urgent"], status: "todo" });
+const inheriting = issues(2, { advances: [{ ...shipIt, inherited: true }], status: "todo" });
+const unplanned = issues(PAGE_AND_ONE, { advances: [], status: "in_progress" });
+const elsewhere = issues(
+  2,
+  { advances: [{ id: "cut-costs", inherited: false }], status: "retro" },
+  "OTHER"
+);
+const closed = issues(PAGE_AND_ONE, {
+  advances: [shipIt],
+  closed_at: "2026-09-10T00:00:00Z",
+  labels: ["urgent"],
+  status: "done",
+});
+const rows = [...parked, ...queued, ...inheriting, ...unplanned, ...elsewhere, ...closed];
+const shipping = [...parked, ...queued, ...inheriting, ...closed];
+
+const withMove = (issue: IssueSummary): IssueSummary =>
+  issue.status === "backlog"
+    ? {
+        ...issue,
+        moved_at: "2026-09-10T00:00:00Z",
+        moved_by: { id: "alice", kind: "user" },
+      }
+    : issue;
 
 function answerIssues() {
-  const sent: Record<string, string>[] = [];
+  const offered = new Set<string>();
+  const sent: { readonly address: string; readonly query: URLSearchParams }[] = [];
   answerRequests(
-    http.get("/api/v1/issues", ({ request }) => {
-      const query = new URL(request.url).searchParams;
-      sent.push(Object.fromEntries(query));
+    http.get("/api/v2/issues", ({ request }) => {
+      const { pathname, search, searchParams: query } = new URL(request.url);
+      sent.push({ address: `${pathname}${search}`, query });
+      const page = issueListAnswer(rows, request.url);
+      if (page.next !== null) offered.add(page.next);
       return Response.json(
-        query.has("limit")
-          ? issuePageOf(rows, {
-              limit: Number(query.get("limit")),
-              offset: Number(query.get("offset")),
-            })
-          : rows
+        query.get("moved") === "true" ? { ...page, items: page.items.map(withMove) } : page
       );
     })
   );
-  return sent;
+  return { offered, sent };
 }
 
-async function readAdvances(listing: AdvancesListing) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    return await client.fetchQuery(advancesIssuesQuery(listing));
-  } finally {
-    client.clear();
-  }
-}
+const WALK_PARAMETERS: ReadonlySet<string> = new Set([
+  "closed_from",
+  "closed_to",
+  "limit",
+  "page_token",
+  "sort",
+  "status",
+]);
 
-test.each([{ advances: "ship-it" }, { advances: "ship-it", statuses: [] }])(
-  "reads $advances in bounded pages with statuses=$statuses",
-  async (listing) => {
-    const sent = answerIssues();
-    expect(await readAdvances(listing)).toEqual(rows);
-    expect(sent).toEqual([
-      { advances: "ship-it", limit: "250", offset: "0" },
-      { advances: "ship-it", limit: "250", offset: "249" },
-    ]);
-  }
-);
-
-const excluded: {
+interface Listing {
   readonly name: string;
-  readonly listing: AdvancesListing;
-  readonly query: Record<string, string>;
-}[] = [
-  { name: "no priority", listing: { advances: "none" }, query: { advances: "none" } },
-  { name: "any priority", listing: { advances: "any" }, query: { advances: "any" } },
+  readonly options: ReturnType<typeof issueListingQuery>;
+  readonly key: QueryKey;
+  readonly filters: Readonly<Record<string, string[]>>;
+  readonly wanted: IssueSummary[];
+}
+
+const listings: Listing[] = [
+  {
+    name: "a named priority",
+    options: advancesIssuesQuery({ advances: "ship-it" }),
+    key: ["issues", "advances", "ship-it"],
+    filters: { advances: ["ship-it"] },
+    wanted: shipping,
+  },
+  {
+    name: "a named priority with an empty list of statuses",
+    options: advancesIssuesQuery({ advances: "ship-it", statuses: [] }),
+    key: ["issues", "advances", "ship-it", "status"],
+    filters: { advances: ["ship-it"] },
+    wanted: shipping,
+  },
+  {
+    name: "no priority",
+    options: advancesIssuesQuery({ advances: "none" }),
+    key: ["issues", "advances", "none"],
+    filters: { advances: ["none"] },
+    wanted: unplanned,
+  },
+  {
+    name: "any priority",
+    options: advancesIssuesQuery({ advances: "any" }),
+    key: ["issues", "advances", "any"],
+    filters: { advances: ["any"] },
+    wanted: [...parked, ...queued, ...inheriting, ...elsewhere, ...closed],
+  },
   {
     name: "own issues",
-    listing: { advances: "ship-it", own: true },
-    query: { advances: "ship-it", own: "true" },
+    options: advancesIssuesQuery({ advances: "ship-it", own: true }),
+    key: ["issues", "advances", "ship-it", "own"],
+    filters: { advances: ["ship-it"], own: ["true"] },
+    wanted: [...parked, ...queued, ...closed],
   },
   {
     name: "named statuses",
-    listing: { advances: "ship-it", statuses: ["todo"] },
-    query: { advances: "ship-it", status: "todo" },
+    options: advancesIssuesQuery({ advances: "ship-it", statuses: ["todo"] }),
+    key: ["issues", "advances", "ship-it", "status", "todo"],
+    filters: { advances: ["ship-it"], status: ["todo"] },
+    wanted: [...queued, ...inheriting],
   },
   {
     name: "moved issues",
-    listing: { advances: "ship-it", moved: true },
-    query: { advances: "ship-it", moved: "true" },
+    options: advancesIssuesQuery({ advances: "ship-it", moved: true }),
+    key: ["issues", "advances", "ship-it", "moved"],
+    filters: { advances: ["ship-it"], moved: ["true"] },
+    wanted: shipping.map(withMove),
+  },
+  {
+    name: "a priority's open issues",
+    options: advancesIssuesQuery({ advances: "ship-it", own: false, moved: false }, true),
+    key: ["issues", "advances", "ship-it", "open"],
+    filters: { advances: ["ship-it"], open: ["true"] },
+    wanted: [...parked, ...queued, ...inheriting],
+  },
+  {
+    name: "a project",
+    options: issueListingQuery({ project: "CORE" }),
+    key: ["issues", "project", "CORE"],
+    filters: { project: ["CORE"] },
+    wanted: [...parked, ...queued, ...inheriting, ...unplanned, ...closed],
+  },
+  {
+    name: "a project's open issues with a label",
+    options: projectIssuesQuery("CORE", ["urgent"], true),
+    key: ["issues", "project", "CORE", "labels", ["urgent"], "open"],
+    filters: { project: ["CORE"], label: ["urgent"], open: ["true"] },
+    wanted: [...parked, ...queued],
   },
 ];
 
-test.each(excluded)("keeps the existing whole request for $name", async ({ listing, query }) => {
-  const sent = answerIssues();
-  expect(await readAdvances(listing)).toEqual(rows);
-  expect(sent).toEqual([query]);
-});
+test.each(listings)(
+  "the list of $name comes back whole under its cache key, with its filters on every request",
+  async ({ filters, key, options, wanted }) => {
+    const { offered, sent } = answerIssues();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      expect(wanted.length).toBeGreaterThan(250);
+      expect(await client.fetchQuery(options)).toEqual(wanted);
+      expect(client.getQueryData<IssueSummary[]>(key)).toEqual(wanted);
 
-test("an open priority query walks the open list under its existing cache key", async () => {
-  const sent = answerIssues();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    const options = advancesIssuesQuery({ advances: "ship-it", own: false, moved: false }, true);
-    expect(await client.fetchQuery(options)).toEqual(rows);
-    expect(client.getQueryData<IssueSummary[]>(["issues", "advances", "ship-it", "open"])).toEqual(
-      rows
-    );
-    expect(sent).toEqual([
-      { advances: "ship-it", open: "true", limit: "250", offset: "0" },
-      { advances: "ship-it", open: "true", limit: "250", offset: "249" },
-    ]);
-  } finally {
-    client.clear();
+      for (const { query } of sent) {
+        for (const [name, values] of Object.entries(filters)) {
+          expect(query.getAll(name)).toEqual(values);
+        }
+        expect(
+          [...query.keys()].filter((name) => !(name in filters) && !WALK_PARAMETERS.has(name))
+        ).toEqual([]);
+      }
+      const continued = sent.filter(({ query }) => query.has("page_token"));
+      expect(continued.length).toBeGreaterThan(0);
+      expect(continued.filter(({ address }) => !offered.has(address))).toEqual([]);
+      expect(sent.map(({ query }) => query.get("limit"))).toEqual([
+        ...sent.slice(1).map(() => "250"),
+        "0",
+      ]);
+    } finally {
+      client.clear();
+    }
   }
-});
-
-test("project listings keep their whole requests and label and open filters", async () => {
-  const sent = answerIssues();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    expect(await client.fetchQuery(issueListingQuery({ project: "CORE" }))).toEqual(rows);
-    expect(await client.fetchQuery(projectIssuesQuery("CORE", ["urgent"], true))).toEqual(rows);
-    expect(sent).toEqual([{ project: "CORE" }, { project: "CORE", label: "urgent", open: "true" }]);
-  } finally {
-    client.clear();
-  }
-});
+);

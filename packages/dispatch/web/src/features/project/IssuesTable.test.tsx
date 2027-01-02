@@ -12,6 +12,7 @@ import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { issueListAnswer } from "../../__tests__/issue-list-answers";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { lateEndings } from "../../__tests__/late-endings";
 import { optionNames, pickNamed } from "../../__tests__/list-picks";
@@ -31,6 +32,7 @@ import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { useTableLayout } from "../../components/table-layout";
+import { inIssueListOrder } from "../../lib/issue-order";
 import { newSendKey } from "../../lib/send-key";
 import { runningAgent } from "../credentials/agent-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -42,7 +44,7 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { plainWrite } from "../writes/write-kind";
 import { IssuesTable } from "./IssuesTable";
-import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
+import { issuePageOf } from "./issue-page-fixture";
 import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
 import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
@@ -129,6 +131,7 @@ function table(
   {
     agents,
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    first,
     full,
     open,
     whole,
@@ -136,6 +139,7 @@ function table(
   }: {
     agents?: Promise<Agent[]>;
     client?: QueryClient;
+    first?: readonly IssueSummary[];
     full?: Promise<IssueSummary[]>;
     open?: Promise<IssueSummary[]>;
     whole?: Promise<IssueSummary[]>;
@@ -158,25 +162,46 @@ function table(
   const answered = (options: {
     open?: boolean;
     advances?: string[];
+    project?: string[];
+    status?: string[];
   }): IssueSummary[] | Promise<IssueSummary[]> => {
     if (!options.open && full) return full;
     if (options.open && open) return open;
-    return [...issues, ...parents].filter(
-      (issue) =>
+    return [...issues, ...parents].filter((issue) => {
+      const advanced = (issue.advances ?? []).map(({ id }) => id);
+      return (
         (!options.open || issue.status !== "done") &&
+        (options.project === undefined ||
+          options.project.includes(issue.key.slice(0, issue.key.lastIndexOf("-")))) &&
+        (options.status === undefined || options.status.includes(issue.status)) &&
         (options.advances === undefined ||
-          (issue.advances ?? []).some((relation) => options.advances?.includes(relation.id)))
-    );
+          options.advances.some((id) =>
+            id === "none"
+              ? advanced.length === 0
+              : id === "any"
+                ? advanced.length > 0
+                : advanced.includes(id)
+          ))
+      );
+    });
   };
   const listing = spyOn(api, "listIssues").mockImplementation((options = {}) =>
-    Promise.resolve(answered(options))
+    Promise.resolve(whole ?? answered(options))
   );
+  const pageRows = async (options: Parameters<typeof answered>[0]) =>
+    (first ?? (await answered(options))).map((row) => ({
+      ...row,
+      created_at: row.created_at ?? "2026-09-10T00:00:00Z",
+    }));
   const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
-    issuePageOf(
-      await (whole !== undefined && readsWhole(options) ? whole : answered(options)),
-      options
-    )
+    issuePageOf(await pageRows(options), options)
   );
+  const nextPage = spyOn(api, "nextIssuePage").mockImplementation(async (address) => {
+    const options = {
+      open: new URL(address, "http://dispatch.test").searchParams.get("open") === "true",
+    };
+    return issueListAnswer(await pageRows(options), address);
+  });
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const registry = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) =>
     statesOf(await (agents ?? []))(sessions, roles)
@@ -219,13 +244,14 @@ function table(
     client.clear();
     listing.mockRestore();
     pages.mockRestore();
+    nextPage.mockRestore();
     state.mockRestore();
     registry.mockRestore();
     viewer.mockRestore();
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   });
-  return { client, listing, pages, registry, view };
+  return { client, listing, nextPage, pages, registry, view };
 }
 
 async function groupRowsBy(user: UserEvent, option: string) {
@@ -624,12 +650,23 @@ test("the List's bar offers Clear filters only while something it sets back diff
 
 test("loading closed issues retains the open rows and controls, including after a refusal", async () => {
   const user = userEvent.setup();
-  const { listing } = table([issue("CORE-1")]);
+  const { client, listing } = table([
+    issue("CORE-1"),
+    ...Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 2}`, { status: "done" })),
+  ]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   const closed = Promise.withResolvers<IssueSummary[]>();
   listing.mockReturnValueOnce(closed.promise);
   await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
   await user.click(screen.getByRole("option", { name: /^Done/ }));
+  await waitFor(() => {
+    const page = client.getQueryData<{ pages: { items: IssueSummary[] }[] }>([
+      ...projectIssuesQuery("CORE", []).queryKey,
+      "pages",
+    ])?.pages[0];
+    expect(page?.items).toHaveLength(200);
+  });
+  expect(screen.getByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(screen.getByRole("table", { name: "Project issues table" })).toBeDefined();
   expect(screen.getByRole("searchbox", { name: "Search issues" })).toBeDefined();
   closed.reject(new Error("closed listing refused"));
@@ -1940,11 +1977,12 @@ function firstPageBehindQueueHead() {
   });
   restores.push(() => send.mockRestore());
   const rows = rowsBehindQueueHead(200);
+  const first = rows.map((row) => (row.key === "CORE-201" ? { ...row, rank: "z" } : row));
   const later = Promise.withResolvers<void>();
   table(
     rows,
     "?size=25",
-    { whole: later.promise.then(() => rows) },
+    { first, whole: later.promise.then(() => [...rows].sort(inIssueListOrder)) },
     { listing: { advances: "ship-it" } }
   );
   return { later, sent };
@@ -2018,7 +2056,7 @@ test("Start next and Next say the issues could not be loaded once the whole read
   const advances = [{ id: "ship-it", inherited: false }];
   const rows = Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 1}`, { advances }));
   const again = Promise.withResolvers<IssueSummary[]>();
-  const { pages } = table(
+  const { listing } = table(
     rows,
     "?size=25&page=8",
     { whole: Promise.reject(new Error("offline")) },
@@ -2038,9 +2076,7 @@ test("Start next and Next say the issues could not be loaded once the whole read
       expect(button).not.toHaveAttribute("aria-busy");
       expect(button).toHaveAccessibleDescription("Could not load issues.");
     }
-    pages.mockImplementation(async (options) =>
-      issuePageOf(readsWhole(options) ? await again.promise : rows, options)
-    );
+    listing.mockImplementation(() => again.promise);
     await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
     for (const button of held) {
       await waitFor(() => expect(button).toHaveAttribute("aria-busy", "true"));
@@ -2486,7 +2522,7 @@ const priorityRows = [
 ];
 
 test("the List sorts an inherited P0 with its own P0s, above P2", async () => {
-  table(priorityRows, "?sort=priority,key");
+  table(priorityRows, "?sort=priority,key", undefined, { listing: { project: "ACME" } });
   await screen.findByRole("row", { name: "ACME-2 Work ACME-2" });
   expect(listedKeys(), "List sorted by Priority").toEqual(["ACME-1", "ACME-2", "ACME-3"]);
 });
@@ -2669,11 +2705,12 @@ test("a scoped table lists the issues the server answers for the priority, over 
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(listedKeys().sort()).toEqual(["CORE-2", "OPS-3"]);
   expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
-  expect(pageRequests(pages)).toEqual({
-    first: [{ advances: ["PRI-7"], open: true, limit: 200, offset: 0 }],
-    whole: [{ advances: ["PRI-7"], open: true, limit: 250, offset: 0 }],
-  });
-  expect(listing).not.toHaveBeenCalled();
+  expect(pages.mock.calls.map(([options]) => options)).toEqual([
+    { advances: ["PRI-7"], open: true, limit: 200, sort: "status" },
+  ]);
+  expect(listing.mock.calls.map(([options]) => options)).toEqual([
+    { advances: ["PRI-7"], open: true },
+  ]);
   expect(screen.getByRole("table", { name: "Priority issues table" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
   expect(localStorage.getItem("dispatch.project-table.priority-work")).toBe(
@@ -2905,12 +2942,15 @@ test("a listing that names its statuses is read with them alone, never with ever
     stateKey: "k",
   });
   await screen.findByRole("table", { name: "Priority issues table" });
-  expect(listing).toHaveBeenCalledWith({
-    advances: ["any"],
-    status: ["backlog", "icebox"],
-    moved: true,
-    open: true,
-  });
+  expect(listing).toHaveBeenCalledWith(
+    {
+      advances: ["any"],
+      status: ["backlog", "icebox"],
+      moved: true,
+      open: true,
+    },
+    { signal: expect.any(AbortSignal) }
+  );
   expect(listing.mock.calls.every(([options]) => options?.status !== undefined)).toBe(true);
   expect(screen.queryByText("Loading closed issues…")).toBeNull();
 });
@@ -3056,7 +3096,7 @@ test("a Finish whose table leaves the page while it reads the list writes nothin
   expect(patches).not.toHaveBeenCalled();
 });
 
-test("a page that fails while Finish reads the whole list ends Finish in an error with no write but the retry, and Finish again sends the rest", async () => {
+test("a whole read that fails while Finish reads the queue ends Finish in an error with no write but the retry, and Finish again sends the rest", async () => {
   const user = userEvent.setup();
   const rows = rowsBehindQueueHead(250);
   const sent: PatchSent[] = [];
@@ -3070,7 +3110,7 @@ test("a page that fails while Finish reads the whole list ends Finish in an erro
     rewrite(rows, key, { rank: `A-${key}` });
     return savedIssue(key);
   });
-  const { client, pages } = table(rows, "?size=25", undefined, {
+  const { client, listing } = table(rows, "?size=25", undefined, {
     listing: { advances: "ship-it" },
   });
   await screen.findByRole("group", { name: "Issues by status" });
@@ -3086,16 +3126,17 @@ test("a page that fails while Finish reads the whole list ends Finish in an erro
   expect(sent).toEqual([refused]);
 
   let unread = true;
-  pages.mockImplementation(async (options) => {
-    if (unread && !options.open && options.offset > 0)
+  listing.mockImplementation(async (options = {}) => {
+    if (unread && !options.open && options.status?.includes("todo"))
       throw new ApiError(500, { error: "Dispatch could not read it" });
-    return issuePageOf(rows, options);
+    return rows;
   });
   await pressFinish(user);
   await waitFor(() =>
     expect(screen.getByRole("alert").textContent).toBe("Dispatch could not read it")
   );
   await screen.findByRole("region", { name: "Interrupted table action" });
+  expect(listing).toHaveBeenCalledWith({ advances: ["ship-it"], status: ["todo"] });
   expect(sent).toEqual([refused, refused]);
   expect(refusedWrites(client)).toEqual([]);
 
@@ -3557,8 +3598,8 @@ test("Queue places stay hidden while the whole read is held and then show the co
   const release = Promise.withResolvers<void>();
   table(
     rows,
-    "",
-    { whole: release.promise.then(() => rows) },
+    "?size=25",
+    { whole: release.promise.then(() => [...rows].sort(inIssueListOrder)) },
     {
       listing: { advances: "ship-it" },
       layout: { key: "held-queue-places", opens: ["key", "title", "queue"] },
@@ -3566,20 +3607,96 @@ test("Queue places stay hidden while the whole read is held and then show the co
   );
   try {
     await screen.findByText(/Loading the rest of the issues… 200 of 201 in/);
-    const drawn = await waitFor(() => {
-      const row = document.querySelector<HTMLElement>("[data-issue-row]");
-      if (row === null) throw new Error("No issue row is drawn");
-      return row;
-    });
-    const number = Number(drawn.dataset.issueRow?.slice("CORE-".length));
+    const drawn = await issueRowOf("CORE-1");
+    expect(listedKeys().slice(0, 2)).toEqual(["CORE-201", "CORE-1"]);
     expect(screen.queryAllByTitle("Legion starts issues in this order")).toHaveLength(0);
     await act(async () => release.resolve());
     await waitFor(() =>
-      expect(within(drawn).getByTitle("Legion starts issues in this order")).toHaveTextContent(
-        `#${number + 1}`
-      )
+      expect(within(drawn).getByTitle("Legion starts issues in this order")).toHaveTextContent("#2")
     );
+    expect(listedKeys().slice(0, 2)).toEqual(["CORE-201", "CORE-1"]);
+    expect(
+      within(drawnRow("CORE-201")).getByTitle("Legion starts issues in this order")
+    ).toHaveTextContent("#1");
   } finally {
     await act(async () => release.resolve());
+  }
+});
+
+test("a project's first rows render in queue order while its whole response is held, including ranked todo pages beyond the status page", async () => {
+  const user = userEvent.setup();
+  const unqueued = Array.from({ length: 260 }, (_, index) =>
+    issue(`CORE-${index + 1}`, { rank: `a${String(index).padStart(3, "0")}` })
+  );
+  const queued = [
+    issue("CORE-301", { labels: ["legion"], rank: "b003" }),
+    issue("CORE-302", { labels: ["legion"], rank: "b001" }),
+    issue("CORE-303", { labels: ["legion"], rank: "b002" }),
+  ];
+  const rows = [...unqueued, ...queued];
+  const whole = Promise.withResolvers<IssueSummary[]>();
+  const { listing, nextPage, pages } = table(rows, "?size=25", { whole: whole.promise });
+  try {
+    await screen.findByRole("row", { name: "CORE-302 Work CORE-302" });
+    expect(listedKeys().slice(0, 6)).toEqual([
+      "CORE-302",
+      "CORE-303",
+      "CORE-301",
+      "CORE-1",
+      "CORE-2",
+      "CORE-3",
+    ]);
+    expect(listing).toHaveBeenCalledWith(
+      { project: ["CORE"], open: true },
+      { signal: expect.any(AbortSignal) }
+    );
+    expect(pages.mock.calls.map(([query]) => query)).toEqual([
+      { project: ["CORE"], open: true, limit: 200, sort: "status" },
+      { project: ["CORE"], open: true, status: ["todo"], limit: 250, sort: "rank" },
+    ]);
+    expect(nextPage).toHaveBeenCalledTimes(1);
+    const address = new URL(nextPage.mock.calls[0]?.[0] ?? "", "http://dispatch.test");
+    expect(address.pathname).toBe("/api/v2/issues");
+    expect(address.searchParams.get("page_token")).not.toBeNull();
+    expect(address.searchParams.has("offset")).toBe(false);
+    expect(address.searchParams.get("sort")).toBe("rank");
+    expect(address.searchParams.getAll("status")).toEqual(["todo"]);
+    expect(screen.getByText(/Loading the rest of the issues… 203 of 263 in\./)).toBeDefined();
+    expect(screen.queryByRole("group", { name: "Issues by status" })).toBeNull();
+    expect(screen.getByTestId("issues-table-pager").textContent).not.toMatch(/\bof\b/);
+    expect(screen.getByTestId("route-search").textContent).not.toContain("sort=");
+    expect(screen.queryAllByTitle("Legion starts issues in this order")).toHaveLength(0);
+
+    await act(async () => whole.resolve([...rows].sort(inIssueListOrder)));
+    await screen.findByRole("group", { name: "Issues by status" });
+    expect(listedKeys().slice(0, 6)).toEqual([
+      "CORE-302",
+      "CORE-303",
+      "CORE-301",
+      "CORE-1",
+      "CORE-2",
+      "CORE-3",
+    ]);
+    for (const [key, place] of [
+      ["CORE-302", "#1"],
+      ["CORE-303", "#2"],
+      ["CORE-301", "#3"],
+    ] as const) {
+      expect(
+        within(drawnRow(key)).getByTitle("Legion starts issues in this order")
+      ).toHaveTextContent(place);
+    }
+    expect(screen.getByText("Page 1 of 11")).toBeDefined();
+    expect(screen.getByText("263 of 263 issues")).toBeDefined();
+    for (let page = 0; page < 10; page += 1) {
+      await user.click(screen.getByRole("button", { name: "Next ›" }));
+    }
+    await screen.findByRole("row", { name: "CORE-260 Work CORE-260" });
+    expect(listedKeys()).toEqual(Array.from({ length: 13 }, (_, index) => `CORE-${index + 248}`));
+    expect(screen.getByText("Page 11 of 11")).toBeDefined();
+    expect(pages).toHaveBeenCalledTimes(2);
+    expect(nextPage).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => whole.resolve([...rows].sort(inIssueListOrder)));
   }
 });

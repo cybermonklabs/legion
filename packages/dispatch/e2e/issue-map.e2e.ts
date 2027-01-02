@@ -46,7 +46,8 @@ test("Children lists the same direct children without loading a map @phone", asy
   expect(
     traffic.requests
       .filter(
-        ({ method, path }) => method === "GET" && /^\/api\/v1\/issues\?(?:.*&)?project=/.test(path)
+        ({ method, path }) =>
+          method === "GET" && /^\/api\/v[12]\/issues\?(?:.*&)?project=/.test(path)
       )
       .map(({ path }) => path),
     "project-wide issue reads after opening the Children tab"
