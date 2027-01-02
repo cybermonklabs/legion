@@ -1,12 +1,15 @@
-"""verdict.py runs.csv --limit-ms N [--five weighted|mean|plain] [--draws N] [--seed N] [--last-cold T] [--stopped FILE] [--list FILE]
-The tester's verdict on the folded form, from the plan's words ("No slower", comment 60bb3925, as of 1 January, 23:12Z) and runs.csv alone.
+"""verdict.py runs.csv --limit-ms N [--level L] [--batches 3|4] [--stopped FILE] [--list FILE] [--alone] [--draws N] [--end-draws N] [--seed N] [--five mean|weighted|plain] [--looks L,L]
+The tester's verdict on the folded form, from the plan's words ("No slower", comment 60bb3925, as of 2 January, 04:24Z) and runs.csv alone.
+The one look at the end: --level .04 --draws 20000 --end-draws 20000 (.05 if there is no reserve). The reserve, only after "open": --level .01 --batches 4 (or 3).
 Columns: search, row, failed in production, form, cold, together, round, ms, status, same, matches, pages read[, group]. No header.
 Rounds 0 to 49 count. 50 to 69 are searches asked again, and decide only "today in every round, folded in none". 70 (added searches, row "6 added") and 99 (controls) are left out.
 Five at a time belongs to another measurement. Batch 1 is search 1 to 400, batch 2 is 501 to 900, the reserve is 1001 to 1400 (and 1501 to 1900) and counts with --batches 3 (or 4) only; the numbers between them are added searches. What is left out is counted in LEFT.
 A round = cold + together + round number. It counts only if each search that this way of running asks has both forms in it.
---stopped: lines "cold,together,round,cause in the folded form (true/false)"; these rounds never count, and a cause in the folded form is "not passed".
---five: how "each row weighs the same" is read in "all five together": weighted = each search weighs 1/(searches of its row); mean = the mean of the five rows' own measures; plain = by number.
-Choices of mine: a search is swapped in all ways of running at once; draws for an interval are made within each row; the upper end is the draws' 95 % point."""
+--stopped: lines "cold,together,round,cause in the folded form (true/false)", written by hand from the measuring program's list of breaks and its log. Such a round never counts, and a cause in the folded form is "not passed". A break with its cause elsewhere, after which the round was asked to its end, needs no line.
+--five: how "each row weighs the same" is read in "all five together": mean = the mean of the five rows' own measures (the plan's words); weighted = each search weighs 1/(searches of its row); plain = by number.
+An end of an interval: each folded time is shortened by the same factor in every row, and the two forms swap at random, single searches one at a time and whole groups eight at a time. The end is the factor at which the gap that is left is as rare as the level.
+"Slower" and missing answers: a whole group swaps its forms in all four ways of running at once. "Slower" decides nothing.
+A run without an answer counts with the time limit, and a pair is left out only if neither form answers."""
 import argparse, csv, sys
 from collections import defaultdict
 import numpy as np
