@@ -186,6 +186,11 @@ const (
 	heldLink = `left join lateral (
 			select r.created_at, r.created_version, r.source_seq, r.source_event from text_links r where ` + isNamedTextLink + ` limit 1
 		) held on true`
+
+	// isLinkToTheTarget finds the rows b of text_links that lead from the text of p to its target through the index
+	// text_links_to alone. No other one begins with these columns.
+	isLinkToTheTarget = `(b.to_kind, b.to_id collate "C", b.from_kind, b.from_id) >= (p.to_kind, p.to_id, p.from_kind, p.from_id)
+				and (b.to_kind, b.to_id collate "C", b.from_kind, b.from_id) <= (p.to_kind, p.to_id, p.from_kind, p.from_id)`
 )
 
 func comparedLines(last, counts string) string {
@@ -263,8 +268,7 @@ func compareWholeTexts(ofText string) string {
 		from (select r.from_kind, case when r.known then r.from_id::uuid end as from_id, r.to_kind, r.to_id, r.created_at, r.source_seq from part r where r.known) p
 		left join events e on e.id = p.source_seq
 		where not exists (
-			select from text_links b where b.to_kind = p.to_kind and b.to_id = (p.to_id collate "C") and b.from_kind = p.from_kind and b.from_id = p.from_id
-				and b.block_id <> '' offset 0)
+			select from text_links b where ` + isLinkToTheTarget + ` and b.block_id <> '' offset 0)
 	),
 	wrong as materialized (
 		select p.from_kind, p.from_id, ` + textStandsOpen + ` as waits, ` + wrongColumns + ` as columns from due p ` + heldLink + `
@@ -287,13 +291,13 @@ func (s textLinkSource) compareLeft(ofText string) string {
 	wrong as materialized (
 		select p.from_kind, p.from_id, ` + textStandsOpen + ` as waits, case
 			when p.block_id = '' and exists (
-				select from refs r where r.from_kind = p.from_kind and r.from_id = p.from_id::text and r.to_kind = p.to_kind and r.to_id = p.to_id offset 0)
+				select from refs r where (r.from_kind, r.from_id, r.to_kind, r.to_id) >= (p.from_kind, p.from_id::text, p.to_kind, p.to_id)
+					and (r.from_kind, r.from_id, r.to_kind, r.to_id) <= (p.from_kind, p.from_id::text, p.to_kind, p.to_id) offset 0)
 				and not exists (
-				select from text_links b where b.to_kind = p.to_kind and b.to_id = (p.to_id collate "C") and b.from_kind = p.from_kind and b.from_id = p.from_id
-					and b.block_id <> '' offset 0)
+				select from text_links b where ` + isLinkToTheTarget + ` and b.block_id <> '' offset 0)
 				or p.block_id <> '' and p.kind <> '` + graphstore.TupleDecidedBy + `' and exists (
-				select from ` + s.links + ` l where l.` + s.item + ` = p.from_id and l.block_id = p.block_id and l.to_kind = p.to_kind and l.to_id = p.to_id
-					and l.kind = p.kind offset 0)
+				select from ` + s.links + ` l where (l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind) >= (p.from_id, p.block_id, p.to_kind, p.to_id, p.kind)
+					and (l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind) <= (p.from_id, p.block_id, p.to_kind, p.to_id, p.kind) offset 0)
 			then '{}'::text[] else array['left over'] end as columns
 		from part p
 	)` + comparedLines(`p.from_id::text, p.block_id, p.kind, p.to_kind, p.to_id`, `

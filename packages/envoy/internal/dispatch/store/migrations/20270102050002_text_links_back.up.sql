@@ -28,7 +28,8 @@
 --
 -- PostgreSQL keeps the plan that a session made for its first call, and that call may have had one row. So the
 -- function joins by nested loops alone, each of which looks up one key in an index, and it brings no two lists of
--- links together.
+-- links together. A comparison of rows names the whole key of one index, so that no plan can take another one, whose
+-- first columns find every link of the text or every link to its target.
 --
 -- A trigger with transition tables takes no list of columns. An update of the keys alone ends in the first query, and
 -- writes nothing.
@@ -84,8 +85,9 @@ begin
   if tg_op = 'DELETE' then
     with taken as (
       delete from public.block_refs r using gone g
-      where g.from_kind = 'artifact' and g.block_id <> '' and r.artifact_id = g.from_id and r.block_id = g.block_id
-        and r.to_kind = g.to_kind and r.to_id = g.to_id and r.kind = g.kind
+      where g.from_kind = 'artifact' and g.block_id <> ''
+        and (r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind) >= (g.from_id, g.block_id, g.to_kind, g.to_id, g.kind)
+        and (r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind) <= (g.from_id, g.block_id, g.to_kind, g.to_id, g.kind)
       returning r.artifact_id, r.node_kind, r.node_address, r.kind, r.to_kind, r.to_id
     ),
     version as materialized (
@@ -110,16 +112,20 @@ begin
       if strpos(texts, ',' || of_kind || ' ') > 0 then
         execute format('
           delete from public.%I r using gone g
-          where g.from_kind = %L and g.block_id <> '''' and r.%I = g.from_id and r.block_id = g.block_id
-            and r.to_kind = g.to_kind and r.to_id = g.to_id and r.kind = g.kind', of_kind || '_block_refs', of_kind, of_kind || '_id');
+          where g.from_kind = %L and g.block_id <> ''''
+            and (r.%I, r.block_id, r.to_kind, r.to_id, r.kind) >= (g.from_id, g.block_id, g.to_kind, g.to_id, g.kind)
+            and (r.%I, r.block_id, r.to_kind, r.to_id, r.kind) <= (g.from_id, g.block_id, g.to_kind, g.to_id, g.kind)',
+          of_kind || '_block_refs', of_kind, of_kind || '_id', of_kind || '_id');
       end if;
     end loop;
 
     delete from public.refs r using (select distinct g.from_kind, g.from_id, g.to_kind, g.to_id from gone g) g
-    where r.from_kind = g.from_kind and r.from_id = g.from_id::text and r.to_kind = g.to_kind and r.to_id = g.to_id
+    where (r.from_kind, r.from_id, r.to_kind, r.to_id) >= (g.from_kind, g.from_id::text, g.to_kind, g.to_id)
+      and (r.from_kind, r.from_id, r.to_kind, r.to_id) <= (g.from_kind, g.from_id::text, g.to_kind, g.to_id)
       and not exists (
         select from public.text_links t
-        where t.to_kind = g.to_kind and t.to_id = (g.to_id collate "C") and t.from_kind = g.from_kind and t.from_id = g.from_id
+        where (t.to_kind, t.to_id collate "C", t.from_kind, t.from_id) >= (g.to_kind, g.to_id, g.from_kind, g.from_id)
+          and (t.to_kind, t.to_id collate "C", t.from_kind, t.from_id) <= (g.to_kind, g.to_id, g.from_kind, g.from_id)
           and (t.from_kind <> 'ask' or t.block_id = '' or exists (
             select from public.ask_blocks q where q.ask_id = t.from_id and q.block_id = t.block_id and q.type = 'question'))
         offset 0);

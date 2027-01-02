@@ -49,9 +49,9 @@ func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 		{"a long list without statistics", 1500, 1500 * 1500 / 10, namingEightEach, false, nil},
 		{"a long list without statistics and no other document", 1500, 1500 * 1500 / 10, otherDocuments{0, "1"}, false, nil},
 		{"a short list with statistics", 8, 500, namingEightEach, true, nil},
-		{"a short list without statistics", 8, 500, namingEightEach, false, listedWrite.deleteReadThroughItsTargets},
+		{"a short list without statistics", 8, 500, namingEightEach, false, listedWrite.deleteNamingItsDocumentInText},
 		{"a short list without statistics in a table small enough to read whole", 8, 5000, otherDocuments{100, namingEightEach.named}, false, nil},
-		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, false, listedWrite.deleteComparingEachColumn},
+		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, false, listedWrite.deleteNamingItsDocumentInText},
 	} {
 		t.Run(stored.name, func(t *testing.T) {
 			t.Parallel()
@@ -106,20 +106,10 @@ func (w listedWrite) deleteNamingItsDocumentByAConstant() explaintest.Statement 
 	`, Args: []any{w.document, blockIDs, kinds, toKinds, toIDs}}
 }
 
-func (w listedWrite) deleteComparingEachColumn() explaintest.Statement {
-	_, _, toKinds, toIDs := pairColumns(listedPairs(1, w.links))
-	return explaintest.Statement{SQL: `
-		with p as materialized (
-			select 'artifact'::text as from_kind, $1::uuid as from_id, named.* from unnest($2::text[], $3::text[]) as named (to_kind, to_id))
-		delete from text_links r using p
-		where r.from_kind = p.from_kind and r.from_id = p.from_id and r.to_kind = p.to_kind and r.to_id = p.to_id
-	`, Args: []any{w.document, toKinds, toIDs}}
-}
-
-func (w listedWrite) deleteReadThroughItsTargets() explaintest.Statement {
+func (w listedWrite) deleteNamingItsDocumentInText() explaintest.Statement {
 	_, _, _, toIDs := pairColumns(listedPairs(1, w.links))
 	return explaintest.Statement{SQL: `
-		delete from text_links where from_kind = 'artifact' and from_id = $1::uuid and to_kind = 'issue' and to_id collate "C" = any($2::text[])
+		delete from text_links where from_kind = 'artifact' and from_id::text = $1::text and to_kind = 'issue' and to_id collate "C" = any($2::text[])
 	`, Args: []any{w.document, toIDs}}
 }
 

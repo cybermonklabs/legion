@@ -296,7 +296,7 @@ func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want
 // document for each named link, one of these statements handles over a hundred million rows.
 func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 	t.Parallel()
-	const links, rowsForEach = 13107, 16
+	const links, rowsForEach = 13107, 20
 	database := storetest.Open(t)
 	ctx := context.Background()
 	setup, err := database.Pool.Begin(ctx)

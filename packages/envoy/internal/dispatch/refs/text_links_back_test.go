@@ -86,10 +86,8 @@ func (w *linkWorld) saveLinks(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 		_, err := tx.Exec(ctx, settleWholeTextLinksStatement, text.Kind, text.ID, kinds, ids, at)
 		return err
 	}
-	var event int64
-	if err := tx.QueryRow(ctx, `insert into events (issue_key, seq, type, actor, payload, notify)
-		select 'LNK-1', max(seq) + 1, $1, '{"kind":"user","id":"alice"}', '{}', false from events where issue_key = 'LNK-1' returning id`,
-		[]string{"comment.created", "references.published"}[random.IntN(2)]).Scan(&event); err != nil {
+	event, err := newEvent(ctx, tx, []string{"comment.created", "references.published"}[random.IntN(2)])
+	if err != nil {
 		return err
 	}
 	return Stamp(ctx, tx, text.Kind, text.ID, event)
@@ -103,7 +101,7 @@ func (w *linkWorld) saveLinks(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 func TestBothBuildsSaveTheSameTextsInTurn(t *testing.T) {
 	t.Parallel()
 	w := newLinkWorld(t)
-	w.ownNodes = true
+	w.likeServers = true
 	w.mustRun(t)
 	var race raceOfWrites
 	saved := make(chan error, 2)
@@ -136,4 +134,15 @@ func TestBothBuildsSaveTheSameTextsInTurn(t *testing.T) {
 	}
 	race.requireFewDeadlocks(t, "the saves of both builds")
 	w.requireEqualAfterTheJob(t, "after the saves of both builds")
+	if t.Failed() {
+		for _, statement := range []string{
+			`select 'new ' || from_id || ' ' || block_id || ' ' || kind || ' ' || to_id || ' ' || created_at || ' ' || coalesce(source_seq::text, '-') || ' ' || coalesce(source_event::text, '-') from text_links where from_kind = 'artifact' order by 1`,
+			`select 'old ' || artifact_id || ' ' || block_id || ' ' || kind || ' ' || to_id || ' ' || created_at || ' ' || coalesce(source_seq::text, '-') || ' ' || coalesce(node_address, '-') from block_refs order by 1`,
+			`select 'fact ' || seq || ' ' || from_id || ' ' || kind || ' ' || to_id || ' ' || at || ' ' || coalesce(legacy_source_seq::text, '-') || ' ' || source_event || ' ' || asserted from graph_tuples where from_kind = 'block' order by seq`,
+		} {
+			for _, line := range linesIn(t, w.database.Pool, statement) {
+				t.Log("DEBUG", line)
+			}
+		}
+	}
 }
