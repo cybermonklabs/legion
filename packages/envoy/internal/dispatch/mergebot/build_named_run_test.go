@@ -570,6 +570,10 @@ func (f *flakyRecords) PendingMainFailureRecords(context.Context, string, int64,
 	return nil, nil
 }
 
+func (f *flakyRecords) PendingGitHubMainFailureRecords(context.Context, string, int) ([]MainFailureBatch, error) {
+	return nil, nil
+}
+
 func (f *flakyRecords) RecordMainFailures(_ context.Context, _ string, batch MainFailureBatch, failures map[string]string) error {
 	if !batch.Flaky {
 		return errors.New("a flaky batch wrote failures of main")

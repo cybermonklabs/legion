@@ -34,12 +34,22 @@
     "n": {
       "type": "integer"
     },
+    "named": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "named_of": {
+      "type": "integer"
+    },
     "reason": {
       "enum": [
         "first",
         "outside_cancel",
         "runs_again",
-        "retry"
+        "retry",
+        "second_run"
       ],
       "type": "string"
     },
