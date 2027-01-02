@@ -104,7 +104,7 @@ type nullForms struct {
 	*NullHead
 }
 
-type pointerBase struct {
+type PointerBase struct {
 	Base string `json:"base"`
 }
 
@@ -113,7 +113,7 @@ type NullTail struct {
 }
 
 type pointerMembers struct {
-	pointerBase
+	PointerBase
 	*NullHead
 	*NullTail
 	Own string `json:"own"`
