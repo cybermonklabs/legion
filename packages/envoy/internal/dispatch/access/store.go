@@ -167,8 +167,15 @@ func lockProject(ctx context.Context, tx pgx.Tx, key string) error {
 // ReadProject answers who may see project key and who changes that, as viewer reads it: viewer is
 // the visibility argument every read binds (refs.VisibilityArg), and a project it does not see
 // answers ErrProjectNotFound, exactly as a key no project holds.
-func ReadProject(ctx context.Context, q store.Queryer, key string, viewer any) (model.ProjectAccess, error) {
-	return readProject(ctx, q, key, `p.key = $1 and `+ProjectClause("p.key", "$2"), key, viewer)
+//
+// It reads as the tables' owner, since the policies of a request's role hide a private project from an administrator whom its
+// list doesn't name. So viewer alone decides what the caller gets.
+func ReadProject(ctx context.Context, q store.Queryer, key string, viewer any) (answer model.ProjectAccess, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) (err error) {
+		answer, err = readProject(ctx, q, key, `p.key = $1 and `+ProjectClause("p.key", "$2"), key, viewer)
+		return err
+	})
+	return answer, err
 }
 
 // readProjectWritten is ReadProject for an access write's own answer: it runs inside the write,
