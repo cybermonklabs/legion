@@ -204,8 +204,14 @@ func (s *Server) DescribeAsk(
 	if err != nil {
 		return CommentThreadTarget{}, err
 	}
-	return CommentThreadTarget{
+	target := CommentThreadTarget{
 		AskID: askID, AskQuestion: facts.Question, AskState: facts.State, AskOpen: facts.RowOpen, AskMoved: facts.Moved,
-		AskChangedTo: facts.ChangedTo, AskAuthorSession: facts.Session,
-	}, nil
+		AskAuthorSession: facts.Session,
+	}
+	if !facts.RowOpen && facts.IssueKey != nil {
+		if target.AskChangedTo, err = asks.ChangedTo(ctx, q, *askID, *facts.IssueKey); err != nil {
+			return CommentThreadTarget{}, err
+		}
+	}
+	return target, nil
 }

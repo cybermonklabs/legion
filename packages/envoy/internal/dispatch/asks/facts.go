@@ -39,9 +39,6 @@ type Facts struct {
 	Scope *string
 	// Opened says that an event opened the ask.
 	Opened bool
-	// ChangedTo is the dispatch:// address of the item the ask became by a change of its kind, the
-	// last of a chain of such changes, or "" where its kind never changed.
-	ChangedTo string
 
 	slug *string
 }
@@ -66,8 +63,7 @@ var FactsStatement = `
 		case when a.block_id is not null then a.block_artifact_id::text end,
 		a.kind, a.question, a.state, a.row_open, a.turn, a.moved,
 		case when a.author->>'kind' = 'session' then a.author->>'id' end,
-		` + refs.AskScopeColumn(`a`, `sp`) + `::text, a.document_slug, ` + events.AskOpenedEventExistsSQL + `,
-		coalesce(` + graphstore.ItemMovedToSQL(`'`+graphstore.KindAsk+`'`, `a.id::text`, func(string, string) string { return `true` }) + `, '')
+		` + refs.AskScopeColumn(`a`, `sp`) + `::text, a.document_slug, ` + events.AskOpenedEventExistsSQL + `
 	from ` + rows.Judged(rows.ID, rows.IssueKey, rows.ArtifactID, rows.ProjectKey, rows.DocumentSlug, rows.BlockID, rows.BlockArtifactID,
 	rows.Anchor, rows.Kind, rows.Question, rows.State, rows.RowOpen, rows.Turn, rows.Moved, rows.Author) + ` a
 	` + refs.AskScopeJoin(`a`, `sp`) + `
@@ -81,8 +77,32 @@ func FactsUnchecked(ctx context.Context, q store.Queryer, id string) (Facts, err
 	}
 	var f Facts
 	err := q.QueryRow(ctx, FactsStatement, id).Scan(&f.ID, &f.IssueKey, &f.ArtifactID, &f.Project, &f.BlockArtifactID,
-		&f.Kind, &f.Question, &f.State, &f.RowOpen, &f.Turn, &f.Moved, &f.Session, &f.Scope, &f.slug, &f.Opened, &f.ChangedTo)
+		&f.Kind, &f.Question, &f.State, &f.RowOpen, &f.Turn, &f.Moved, &f.Session, &f.Scope, &f.slug, &f.Opened)
 	return f, err
+}
+
+// ChangedTo is the dispatch:// address of the item that the ask with the id, on issue, became by a
+// change of its kind, the last of a chain of such changes, or "" where its kind never changed.
+func ChangedTo(ctx context.Context, q store.Queryer, id, issue string) (string, error) {
+	var kind, item string
+	err := q.QueryRow(ctx, `select moved.kind, moved.id from public.item_moved_to('`+graphstore.KindAsk+`', $1::text) moved
+		where moved.kind is not null`, id).Scan(&kind, &item)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("follow the changes of kind of the ask %s: %w", id, err)
+	case kind != graphstore.KindAsk && kind != graphstore.KindComment:
+		return "dispatch://" + kind + "/" + item, nil
+	}
+	var key *string
+	if err := q.QueryRow(ctx, `select issue_key from `+kind+`s where id = $1::uuid`, item).Scan(&key); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("read the issue of the %s %s: %w", kind, item, err)
+	}
+	if key != nil {
+		issue = *key
+	}
+	return "dispatch://" + issue + "/" + kind + "/" + item, nil
 }
 
 // WaitsOn is the person whom the ask waits on, or "" where that is nobody. The ask need not be
