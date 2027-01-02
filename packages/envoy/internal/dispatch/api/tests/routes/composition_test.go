@@ -233,6 +233,33 @@ func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
 	}
 }
 
+// TestTheRouteListNamesAnOperationThatReleasesItsRefusals: RouteDeclarations reads the routes with no server
+// to put an operation's hooks into its row.
+func TestTheRouteListNamesAnOperationThatReleasesItsRefusals(t *testing.T) {
+	t.Parallel()
+	ofProject := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject}
+	for _, listed := range []struct {
+		why      string
+		bind     func(method, path string, policy routing.Policy) routing.Binding
+		releases bool
+	}{
+		{"with WithholdsStoredSuccess", withholding[keyInPath], true},
+		{"without it", ruled[keyInPath], false},
+	} {
+		t.Run(listed.why, func(t *testing.T) {
+			binding := listed.bind(http.MethodPost, "/projects/{key}/paints", ofProject)
+			var routes []core.Route
+			for _, composed := range app.Build([]app.Module{apptest.Serving("scratch", binding)}, core.Deps{}).Routes {
+				routes = append(routes, composed.Route)
+			}
+			declared := api.RouteDeclarations(routes)
+			if len(declared) != 1 || declared[0].Path != "/api/v2/projects/{key}/paints" || declared[0].ReleasesRefusals != listed.releases {
+				t.Errorf("the list holds %+v, want the one operation, which releases its refusals: %t", declared, listed.releases)
+			}
+		})
+	}
+}
+
 type keyInPath struct {
 	Key string `path:"key"`
 }
