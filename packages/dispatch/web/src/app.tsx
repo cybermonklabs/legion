@@ -969,6 +969,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
               collapsed={marginFolded}
               onCollapsedChange={foldMargin}
               railRight={panelDocks ? PANEL_DOCKED_WIDTH : undefined}
+              sheetRight={panelBeside && isCompactViewport ? PANEL_DOCKED_WIDTH : undefined}
               onWidthChange={setMarginWidth}
               width={marginWidth}
             />
