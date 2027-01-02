@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  In the live view of an agent that Legion's launcher runs over the Agent Client Protocol, `/model <name>` and `/effort <level>` in the message box change the setting, as a choice under the box does. No words reach the agent. With a value that the agent does not offer, nothing is sent, and the view names the values.
+time: 2027-01-02T11:32:19Z
+custom:
+  Issue: INFRA-8609
