@@ -38,9 +38,9 @@ func TestANumberThatAnItemGivesForSomethingElseIsRefused(t *testing.T) {
 // TestATableThatTheWriterMakesHoldsOnlyNumbersThatDispatchComputed: a Markdown table that the
 // writer makes itself gives no number that only an item states, or that nothing states, in any
 // form: a whole number, a decimal, a number joined to its unit, a number in a later sentence of
-// a cell, a number in a row with no bar and a number in the words of a link. Each row is judged
-// whole, before any judgment of a sentence: the table is refused and written again, here as a
-// sentence that links the item.
+// a cell, a number in a row with no bar, a number in the words of a link and a number in bold or
+// italics. Each row is judged whole, before any judgment of a sentence: the table is refused and
+// written again, here as a sentence that links the item.
 func TestATableThatTheWriterMakesHoldsOnlyNumbersThatDispatchComputed(t *testing.T) {
 	for name, table := range map[string]string{
 		"a whole number":                   "| Sailings a day |\n| --- |\n| 3 |",
@@ -51,6 +51,9 @@ func TestATableThatTheWriterMakesHoldsOnlyNumbersThatDispatchComputed(t *testing
 		"a number in a link's words":       "| Sailings a day |\n| --- |\n| [3 sailings](1) |",
 		"a number alone in a link's words": "| Sailings a day |\n| --- |\n| [3](1) |",
 		"a decimal in a link's words":      "| Mean wait |\n| --- |\n| [7.5 days](1) |",
+		"a number in bold":                 "| Sailings a day |\n| --- |\n| __3__ |",
+		"a decimal in bold":                "| Mean wait |\n| --- |\n| __7.5 days__ |",
+		"a number in italics":              "| Sailings a day |\n| --- |\n| _3_ |",
 	} {
 		t.Run(name, func(t *testing.T) {
 			run := berthRun("What [FERRY-7](1) says:\n\n"+table, "[FERRY-7](1) has 3 sailings a day.")
@@ -80,8 +83,8 @@ func TestATableThatTheWriterMakesMayNameKeysLinksAndDays(t *testing.T) {
 
 // TestATableThatTheWriterMakesTakesNoNumberFromAnIDOrATime: the digits of a session's id in the
 // facts and of a time in the rows that Dispatch drew give no number to a row of the writer's own
-// table. A row that gives a date, or a time as the rows write it, or that links its item by its
-// title, stays.
+// table. A row that gives a date, or a time as the rows write it, or an id such as ses_01a2d1d8,
+// or that links its item by its title, stays.
 func TestATableThatTheWriterMakesTakesNoNumberFromAnIDOrATime(t *testing.T) {
 	a := newAnswer(nil, Request{Words: "what does the lane session hold", Now: noon})
 	a.facts = []string{`The agent session "lane" (0192e4f1-9a2b-7c3d-8e4f-5a6b7c8d9e0f) holds FERRY-7.`}
@@ -93,6 +96,7 @@ func TestATableThatTheWriterMakesTakesNoNumberFromAnIDOrATime(t *testing.T) {
 		"| FERRY-7 | 35 minutes since the update |":                         true,
 		"| FERRY-7 | due 3 December |":                                      false,
 		"| FERRY-7 | due 2026-12-03 |":                                      false,
+		"| ses_01a2d1d8 | due 2026-12-03 |":                                 false,
 		"| FERRY-7 | updated 18 November, 09:35 UTC |":                      false,
 		"| [Ferry 2 of the harbour](dispatch://FERRY-7) | due 3 December |": false,
 	} {

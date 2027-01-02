@@ -172,7 +172,7 @@ func givesACount(text string, counts map[int64]bool) bool {
 var (
 	numberForm    = regexp.MustCompile(`[0-9]+(?:[.,][0-9]+)*`)
 	groupedDigits = regexp.MustCompile(`^[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?$`)
-	notNumbers    = regexp.MustCompile(`\]\([^()\s]*\)|\[[0-9]+\](?:[^(0-9]|$)|[A-Za-z][A-Za-z0-9+.-]*://[^\s|)]+|\b[A-Z][A-Z0-9]*-[0-9]+\b|` +
+	notNumbers    = regexp.MustCompile(`\]\([^()\s]*\)|(?:\[[0-9]+\])+(?:[^(0-9]|$)|[A-Za-z][A-Za-z0-9+.-]*://[^\s|)]+|\b[A-Z][A-Z0-9]*-[0-9]+\b|\b[A-Za-z][A-Za-z0-9]*_\w+\b|` +
 		`\b[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b|(?:\b|T)[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?`)
 	hexIDs = regexp.MustCompile(`\b[0-9a-f]*[a-f][0-9a-f]*\b`)
 )
@@ -180,7 +180,8 @@ var (
 // NumberForms yields each number that text writes, in the form that it writes it: every run of
 // digits with the points and commas between them, such as 7.5 in "7.5 days" or 9 in "9d", and
 // 1200 for 1,200. A run of digits that is part of a key such as DEMO-7, of an id such as a
-// session's or a commit's, of the target of a link, of a date or of a time is no number of it.
+// session's, a commit's or ses_01a2d1d8, of a reference such as [2], of the target of a link, of
+// a date or of a time is no number of it.
 // The words of a link are read as any other words.
 func NumberForms(text string) iter.Seq[string] {
 	return func(yield func(string) bool) {
