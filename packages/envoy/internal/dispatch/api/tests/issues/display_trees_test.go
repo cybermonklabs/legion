@@ -95,7 +95,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 	commentID := apitest.DecodeBody[model.Comment](t, comment).ID
 
 	message := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
-		map[string]any{"body": messageBody}, "alice")
+		map[string]any{"body": messageBody, "target": "session:s1", "delivery": "btw"}, "alice")
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create message: status=%d body=%s", message.Code, message.Body.String())
 	}
@@ -178,8 +178,9 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 				t.Errorf("GET %s without the header carries trees: %s", log.target, bare.Body.String())
 			}
 			type event struct {
-				Type  string                     `json:"type"`
-				Trees map[string]json.RawMessage `json:"trees"`
+				Type    string                     `json:"type"`
+				Payload json.RawMessage            `json:"payload"`
+				Trees   map[string]json.RawMessage `json:"trees"`
 			}
 			var events []event
 			answer := apitest.TreesRequest(t, handler, log.target, true)
@@ -197,16 +198,23 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			} else if err := json.Unmarshal(answer.Body.Bytes(), &events); err != nil {
 				t.Fatalf("decode %s: %v", log.target, err)
 			}
-			want := map[string]json.RawMessage{
-				"comment.created": pmdoc.DisplayJSONWithout(commentBody, pmdoc.DisplayLatest, nil),
-				"message.created": pmdoc.DisplayJSONWithout(messageBody, pmdoc.DisplayLatest, nil),
-			}
+			commentTree, messageTree := pmdoc.DisplayJSONWithout(commentBody, pmdoc.DisplayLatest, nil), pmdoc.DisplayJSONWithout(messageBody, pmdoc.DisplayLatest, nil)
 			seen := map[string]bool{}
 			for _, event := range events {
-				if tree, carried := want[event.Type]; carried {
-					seen[event.Type] = true
+				if event.Type == "comment.created" {
+					var payload struct {
+						ID string `json:"id"`
+					}
+					if err := json.Unmarshal(event.Payload, &payload); err != nil {
+						t.Fatalf("decode a comment.created payload %s: %v", event.Payload, err)
+					}
+					name, tree := "comment.created", commentTree
+					if payload.ID == messageID {
+						name, tree = "the message's comment.created", messageTree
+					}
+					seen[name] = true
 					if !bytes.Equal(event.Trees["payload.body"], tree) {
-						t.Errorf("%s trees[payload.body] = %s, want %s", event.Type, event.Trees["payload.body"], tree)
+						t.Errorf("%s trees[payload.body] = %s, want %s", name, event.Trees["payload.body"], tree)
 					}
 				}
 				if event.Type == "ask.opened" || event.Type == "ask.answered" {
@@ -224,7 +232,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 					}
 				}
 			}
-			for _, kind := range []string{"comment.created", "message.created", "ask.opened", "ask.answered"} {
+			for _, kind := range []string{"comment.created", "the message's comment.created", "ask.opened", "ask.answered"} {
 				if !seen[kind] {
 					t.Errorf("%s carried no %s", log.target, kind)
 				}
@@ -506,7 +514,7 @@ func TestAnArtifactPayloadCarriesNoApprovalTreeThoughItsReadDoes(t *testing.T) {
 		t.Fatalf("request changes: status=%d body=%s", review.Code, review.Body.String())
 	}
 
-	apitest.RequireDisplayTree(t, handler, "/api/v1/artifacts/"+document.ID,
+	apitest.RequireDisplayTree(t, handler, "/api/v2/artifacts/"+document.ID,
 		"approval.reason", "approval.reason_tree")
 
 	target := "/api/v1/issues/" + issue.Key + "/events"

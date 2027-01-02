@@ -1,9 +1,8 @@
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-
-import { focusOnDocument, watchFocusLeaving } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
+import { focusOnDocument, watchFocusLeaving } from "../lib/roving";
 import { pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
 import { linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
 import { CopyNote } from "./CopyNote";
