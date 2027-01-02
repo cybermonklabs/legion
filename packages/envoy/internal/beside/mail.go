@@ -311,17 +311,16 @@ func (m *Mail) put(d *delivery, message Message) {
 	message.Key, message.Role = d.envelope.DedupeKey, firstOf(d.role, roleOf(d.envelope))
 	m.received(d, message)
 	if m.cfg.terminal != nil {
-		received := *m.recent[0]
-		received.Text = terminalText(message)
-		m.cfg.terminal(received, func(err error) {
+		m.recent[0].Text = terminalText(message)
+		m.cfg.terminal(*m.recent[0], func(err error) {
 			go func() {
-				if err != nil {
-					m.settled(message.ID, "waiting")
-					d.done(err)
-					return
+				if err == nil {
+					err = m.saveHandled(message.ID)
 				}
-				m.finish(d, message.ID)
-				m.settled(message.ID, "")
+				if err == nil {
+					m.settled(message.ID, "")
+				}
+				d.done(err)
 			}()
 		})
 		return
@@ -348,12 +347,7 @@ func (m *Mail) put(d *delivery, message Message) {
 }
 
 func (m *Mail) finish(d *delivery, id string) {
-	var err error
-	if m.cfg.handled != nil {
-		if err = m.cfg.handled.add(id, false); err != nil {
-			m.cfg.Log.Error("that the conversation has a message is not on the disk", "message", id, "error", err)
-		}
-	}
+	err := m.saveHandled(id)
 	if d.done != nil {
 		d.done(err)
 		return
@@ -361,6 +355,17 @@ func (m *Mail) finish(d *delivery, id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.close(d)
+}
+
+func (m *Mail) saveHandled(id string) error {
+	if m.cfg.handled == nil {
+		return nil
+	}
+	err := m.cfg.handled.add(id, false)
+	if err != nil {
+		m.cfg.Log.Error("that the conversation has a message is not on the disk", "message", id, "error", err)
+	}
+	return err
 }
 
 func (m *Mail) withdrawn(id string) {

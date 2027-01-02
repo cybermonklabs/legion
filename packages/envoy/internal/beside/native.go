@@ -100,6 +100,9 @@ func (p *paths) joinNative(ctx context.Context, rights nativeclient.Rights) (*na
 		stop()
 		return nil, err
 	}
+	if l.terminal != nil {
+		l.native.Store(n)
+	}
 	close(n.ready)
 	p.serve(n.session)
 	go n.work(ctx)

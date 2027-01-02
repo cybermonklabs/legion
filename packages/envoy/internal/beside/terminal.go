@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 	wire "github.com/sjawhar/envoy/listenerwire/native"
@@ -58,6 +59,7 @@ type NativeTerminalConfig struct {
 	Lookup       func(string) (string, bool)
 	Sources      json.RawMessage
 	Replaced     []string
+	FixedRole    string
 	State        json.RawMessage
 	Handled      []HandledRecord
 	SaveState    func(json.RawMessage) error
@@ -85,10 +87,18 @@ func StartNativeTerminal(ctx context.Context, cfg NativeTerminalConfig, token *c
 	case path != pathNative:
 		return nil, nativeclient.ErrOldPath
 	}
+	var role string
+	if cfg.FixedRole != "" {
+		name, err := contracts.RoleClaimOf(cfg.FixedRole)
+		if err != nil || !wire.ValidRole(name.Role) {
+			return nil, errors.New("Legion's fixed role has an invalid name")
+		}
+		role = name.Key
+	}
 	r := cfg.Registration
 	t := &NativeTerminal{cfg: cfg, registration: r}
 	l := &link{
-		Settings: Settings{NativeNATSURLs: cfg.Servers, Log: slog.Default()},
+		Settings: Settings{NativeNATSURLs: cfg.Servers, Role: role, Log: slog.Default()},
 		session:  r.SessionID, terminal: t, changed: make(chan struct{}, 1),
 		sources: func() json.RawMessage { return cfg.Sources },
 		put:     t.tell, takeBack: cfg.Withdraw, withdraw: cfg.Withdraw, forget: cfg.Withdraw,
@@ -109,9 +119,11 @@ func StartNativeTerminal(ctx context.Context, cfg NativeTerminalConfig, token *c
 		}
 	}
 	l.asked.Conversations = append(without(l.asked.Conversations, []string{l.session}), l.session)
-	for _, topic := range r.Topics {
-		if topic = fullTopic(topic); !slices.Contains(l.asked.Topics, topic) {
-			l.asked.Topics = append(l.asked.Topics, topic)
+	if l.isNew {
+		for _, topic := range r.Topics {
+			if topic = fullTopic(topic); !slices.Contains(l.asked.Topics, topic) {
+				l.asked.Topics = append(l.asked.Topics, topic)
+			}
 		}
 	}
 	records := &handled{log: l.Log, known: map[string]HandledRecord{}, save: cfg.SaveHandled}
@@ -134,7 +146,6 @@ func StartNativeTerminal(ctx context.Context, cfg NativeTerminalConfig, token *c
 		return nil, err
 	}
 	t.side = side
-	l.native.Store(side)
 	for _, word := range l.wants().News {
 		l.say(word)
 	}
@@ -180,10 +191,21 @@ func (t *NativeTerminal) UpdateToken(token *cipherclient.Token) error {
 }
 
 // Stop gives this process's presence back and leaves its list and mail for its next start.
-func (t *NativeTerminal) Stop() { t.end.Do(t.side.end) }
+func (t *NativeTerminal) Stop(ctx context.Context) {
+	wait := stopWait
+	if deadline, has := ctx.Deadline(); has {
+		wait = max(0, min(wait, time.Until(deadline)))
+	}
+	t.end.Do(func() { t.side.finish(wait, true, false) })
+}
 
 // Connected reports whether the native receiver can receive mail.
 func (t *NativeTerminal) Connected() bool { return t.side.fault() == "" }
+
+// Recent returns the newest messages the terminal receiver received.
+func (t *NativeTerminal) Recent(limit int) []Received {
+	return t.link.mail.Recent(max(0, limit))
+}
 
 // Register updates the terminal presence used in the next native heartbeat.
 func (t *NativeTerminal) Register(r listenerwire.SubscribeRequest) listenerwire.SubscribeResponse {

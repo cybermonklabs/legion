@@ -128,7 +128,11 @@ func runSession(ctx context.Context, config sessionConfig, components sessionCom
 	}
 	deliveryDone = startWorker(sessionCtx, cancelSession, "delivery", delivery.Run)
 	observed := observedRegistrar{Registrar: registrar, status: inbound.status}
-	if err := components.socket(sessionCtx, config.socketPath, config.registration.SessionID, observed, delivery.Recent); err != nil {
+	recent := delivery.Recent
+	if controller, ok := inbound.Inbound.(*transport.Controller); ok {
+		recent = func(limit int) []abi.Message { return controller.Recent(limit, delivery.Recent) }
+	}
+	if err := components.socket(sessionCtx, config.socketPath, config.registration.SessionID, observed, recent); err != nil {
 		return fmt.Errorf("start local socket: %w", err)
 	}
 	if err := components.serve(sessionCtx, config.socketPath); err != nil && !errors.Is(err, context.Canceled) {

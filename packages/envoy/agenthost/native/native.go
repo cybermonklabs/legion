@@ -76,26 +76,36 @@ func (h *host) Run(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() { defer close(done); h.drain(workers) }()
 	defer func() { cancel(); <-done }()
-	side, err := h.open(ctx)
+	life, stop := context.WithCancel(context.WithoutCancel(ctx))
+	defer stop()
+	side, err := h.open(ctx, life)
 	h.mu.Lock()
+	if err == nil && h.current != nil {
+		err = side.UpdateToken(h.current)
+	}
 	h.side, h.startErr = side, err
-	latest := h.current
 	close(h.ready)
 	h.mu.Unlock()
+	if side != nil {
+		defer func() {
+			h.mu.Lock()
+			h.ended = true
+			h.mu.Unlock()
+			cleanup, cancel := context.WithTimeout(life, 2*time.Second)
+			defer cancel()
+			cancelStore := context.AfterFunc(cleanup, stop)
+			defer cancelStore()
+			side.Stop(cleanup)
+		}()
+	}
 	if err != nil {
 		return err
-	}
-	defer side.Stop()
-	if latest != nil {
-		if err := side.UpdateToken(latest); err != nil {
-			return err
-		}
 	}
 	<-ctx.Done()
 	return ctx.Err()
 }
 
-func (h *host) open(ctx context.Context) (*beside.NativeTerminal, error) {
+func (h *host) open(ctx, life context.Context) (*beside.NativeTerminal, error) {
 	records, err := h.cfg.Store.Load(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load native records: %w", err)
@@ -139,16 +149,17 @@ func (h *host) open(ctx context.Context) (*beside.NativeTerminal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return beside.StartNativeTerminal(ctx, beside.NativeTerminalConfig{
+	return beside.StartNativeTerminal(life, beside.NativeTerminalConfig{
 		Registration: listenerwire.SubscribeRequest(h.cfg.Registration), Build: h.cfg.Build, Servers: h.cfg.Settings.NativeNatsURLs,
 		Broker: h.cfg.Broker, Lookup: h.cfg.Lookup, Sources: sourceJSON, Replaced: replaced, State: state, Handled: handled,
-		SaveState: func(state json.RawMessage) error { return h.save(ctx, stateRecord, state) },
+		FixedRole: h.cfg.FixedRole,
+		SaveState: func(state json.RawMessage) error { return h.save(life, stateRecord, state) },
 		SaveHandled: func(record beside.HandledRecord) error {
 			encoded, err := json.Marshal(record)
 			if err != nil {
 				return err
 			}
-			return h.save(ctx, handledRecord, encoded)
+			return h.save(life, handledRecord, encoded)
 		},
 		Deliver: h.put, Withdraw: h.withdraw,
 	}, token)
@@ -262,6 +273,9 @@ func (h *host) live(ctx context.Context) (*beside.NativeTerminal, error) {
 	case <-h.ready:
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		if h.ended {
+			return nil, &agentsocket.Error{Code: "no_session", Detail: "the native registration has ended"}
+		}
 		return h.side, h.startErr
 	}
 }
@@ -274,8 +288,8 @@ func (h *host) End(ctx context.Context) error {
 	h.mu.Lock()
 	h.ended = true
 	h.mu.Unlock()
-	side.Stop()
-	return nil
+	side.Stop(ctx)
+	return ctx.Err()
 }
 
 func (h *host) Subscribe(string) error { return nil }
@@ -293,6 +307,19 @@ func (h *host) Connected() bool {
 }
 
 func (h *host) Flush(ctx context.Context) error { return h.cfg.Store.FlushState(ctx) }
+
+func (h *host) Recent(limit int) []abi.Message {
+	h.mu.Lock()
+	side := h.side
+	h.mu.Unlock()
+	out := []abi.Message{}
+	if side != nil {
+		for _, message := range side.Recent(limit) {
+			out = append(out, abi.Message(message))
+		}
+	}
+	return out
+}
 
 func (h *host) Register(ctx context.Context, r abi.Registration) (abi.Answer, error) {
 	if r.SessionID != h.cfg.Session {

@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/envoysettings",
         "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/cipherclient",
     ],
 )
 

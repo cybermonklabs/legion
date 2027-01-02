@@ -42,22 +42,36 @@ const (
 	testMessage   = `{"format":1,"event_id":"example-event","source_event_id":"fixture-send","topic":"notifications.agent.ses_native_host","source":"agent","source_session":"ses_example_sender","dedupe_key":"fixture-dedupe","issued_at":1798896000000,"trace_id":"fixture-trace","payload":"hello native session","payload_summary":"hello native session"}`
 )
 
-var openNative = New
-
 func TestNativeSessionSignsIn(t *testing.T) {
 	rig := startHub(t)
-	_, stop := rig.run(t, newSink(), newStore(t), "native")
+	var replaces []string
+	for number := range 17 {
+		replaces = append(replaces, fmt.Sprintf("ses_native_earlier_%d", number))
+	}
+	inbound, stop := rig.run(t, newSink(), newStore(t), "native", replaces...)
 	defer stop()
 	beat := take(t, rig.beats)
 	if beat.Presence.SessionID != testSession || beat.Presence.Title != "Native fixture" {
 		t.Fatalf("heartbeat named %#v", beat.Presence)
 	}
-	if got := take(t, rig.trades); got != "legacy native" {
-		t.Fatalf("broker path request = %q, want legacy native", got)
+	if got := take(t, rig.trades); got.paths != "legacy native" || !slices.Equal(strings.Fields(got.replaces), replaces[:16]) {
+		t.Fatalf("first broker request = %+v, want both paths and the first 16 replaced sessions", got)
+	}
+	client := inbound.(*host).cfg.Broker
+	token, err := client.Token(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Drop(token)
+	if _, err := client.Token(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := take(t, rig.trades); got.paths != "legacy native" || got.replaces != "" {
+		t.Fatalf("broker request after admission = %+v, want both paths without replaced sessions", got)
 	}
 	t.Run("legacy token has no native connection", func(t *testing.T) {
 		cfg := rig.config(t, newSink(), newStore(t), "legacy")
-		inbound, err := openNative(cfg)
+		inbound, err := New(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,9 +86,12 @@ func TestNativeSessionSignsIn(t *testing.T) {
 func TestNativeSessionShowsAndSettlesMail(t *testing.T) {
 	rig := startHub(t)
 	sink := newSink()
-	store := newStore(t)
-	_, stop := rig.run(t, sink, store, "native")
+	store := &heldFlush{Store: newStore(t), entered: make(chan struct{}, 1), allow: make(chan struct{})}
+	inbound, stop := rig.run(t, sink, store, "native")
 	defer stop()
+	release := sync.OnceFunc(func() { close(store.allow) })
+	defer release()
+	recent := inbound.(*host).Recent
 	take(t, rig.beats)
 	rig.publish(t, testMessage)
 	got := take(t, sink.messages)
@@ -85,7 +102,51 @@ func TestNativeSessionShowsAndSettlesMail(t *testing.T) {
 		t.Fatalf("hub had receipt %d before the display settled", n)
 	}
 	got.settle(abi.Evidence{Status: abi.Applied})
+	take(t, store.entered)
+	if inbox := recent(50); len(inbox) != 1 || inbox[0].ID != got.msg.ID || inbox[0].State != "waiting" {
+		t.Fatalf("inbox while saving: %+v", inbox)
+	}
+	if n := rig.mail.Handled(); n != 0 {
+		t.Fatalf("hub had receipt %d before the record was flushed", n)
+	}
+	release()
 	await(t, "hub receipt", func() bool { return rig.mail.Handled() == 1 })
+	await(t, "saved inbox row", func() bool {
+		inbox := recent(50)
+		return len(inbox) == 1 && inbox[0].State == "saved"
+	})
+}
+
+type heldFlush struct {
+	abi.Store
+	handled atomic.Bool
+	entered chan struct{}
+	allow   chan struct{}
+}
+
+func (s *heldFlush) Append(ctx context.Context, record abi.Record) error {
+	if err := s.Store.Append(ctx, record); err != nil {
+		return err
+	}
+	if record.Kind == handledRecord {
+		s.handled.Store(true)
+	}
+	return nil
+}
+
+func (s *heldFlush) FlushState(ctx context.Context) error {
+	if s.handled.Load() {
+		select {
+		case s.entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-s.allow:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.Store.FlushState(ctx)
 }
 
 func TestNativeSessionRestartDoesNotShowSettledMail(t *testing.T) {
@@ -148,7 +209,7 @@ func TestNativeSessionWaitsWhenStoreCannotBeRead(t *testing.T) {
 	sink := newSink()
 	store := &fileStore{path: t.TempDir()}
 	cfg := rig.config(t, sink, store, "native")
-	inbound, err := openNative(cfg)
+	inbound, err := New(cfg)
 	if err == nil {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
@@ -235,15 +296,18 @@ func (s *fileStore) Append(ctx context.Context, record abi.Record) error {
 
 func (*fileStore) FlushState(context.Context) error { return nil }
 
+type tradeRequest struct{ paths, replaces string }
+
 type hub struct {
 	urls           []string
 	context        string
 	admin          *nats.Conn
 	mail           *mailtest.Service
 	beats          chan native.HeartbeatRequest
-	trades         chan string
+	trades         chan tradeRequest
 	dropReceipts   atomic.Bool
 	missedReceipts atomic.Int64
+	ends           atomic.Int64
 }
 
 func startHub(t *testing.T) *hub {
@@ -264,7 +328,7 @@ func startHub(t *testing.T) *hub {
 		t.Fatal(err)
 	}
 	t.Cleanup(admin.Close)
-	r := &hub{urls: cluster.URLs(), context: contextID, admin: admin, mail: mailtest.New(t, testSession), beats: make(chan native.HeartbeatRequest, 16), trades: make(chan string, 16)}
+	r := &hub{urls: cluster.URLs(), context: contextID, admin: admin, mail: mailtest.New(t, testSession), beats: make(chan native.HeartbeatRequest, 16), trades: make(chan tradeRequest, 16)}
 	grant, err := natsgrant.NativeSession(testSession, contextID)
 	if err != nil {
 		t.Fatal(err)
@@ -363,6 +427,7 @@ func (h *hub) reply(t *testing.T, msg *nats.Msg) {
 		}
 		answer := native.HeartbeatAnswer{RequestID: beat.RequestID, Presence: native.HeartbeatPresenceStands, Mail: h.mail.Mail()}
 		if beat.End != "" {
+			h.ends.Add(1)
 			answer.Presence, answer.Mail = native.HeartbeatPresenceEnded, nil
 		} else {
 			select {
@@ -397,7 +462,11 @@ func (h *hub) publish(t *testing.T, body string) {
 	}
 }
 
-func (h *hub) config(t *testing.T, sink abi.Sink, store abi.Store, path string) transport.Config {
+func (h *hub) config(t *testing.T, sink abi.Sink, store abi.Store, path string, replaces ...string) transport.Config {
+	return h.configOnPath(t, sink, store, func() string { return path }, replaces...)
+}
+
+func (h *hub) configOnPath(t *testing.T, sink abi.Sink, store abi.Store, path func() string, replaces ...string) transport.Config {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil || r.PostForm.Get("session") != testSession || r.Header.Get("DPoP") == "" {
@@ -405,22 +474,32 @@ func (h *hub) config(t *testing.T, sink abi.Sink, store abi.Store, path string) 
 			return
 		}
 		select {
-		case h.trades <- r.PostForm.Get("envoy_paths"):
+		case h.trades <- tradeRequest{r.PostForm.Get("envoy_paths"), r.PostForm.Get("envoy_replaces")}:
 		default:
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"access_token":%q,"token_type":"DPoP","expires_in":3600,"envoy_path":%q,"authority":%s}`, testAccess, path, testAuthority)
+		fmt.Fprintf(w, `{"access_token":%q,"token_type":"DPoP","expires_in":3600,"envoy_path":%q,"authority":%s}`, testAccess, path(), testAuthority)
 	}))
 	t.Cleanup(server.Close)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := cipherclient.New(cipherclient.Config{BrokerURL: cipheraddr.New(server.URL), Key: key, Subject: fixtureIdentity{}, Session: testSession, Paths: []string{"legacy", "native"}, NoLauncherCredential: true, HTTP: server.Client()})
+	cfg := transport.Config{
+		Session: testSession, Build: "fixture-build", Settings: envoysettings.Settings{NativeNatsURLs: h.urls},
+		Sink: sink, Store: store, Registration: abi.Registration{SessionID: testSession, Title: "Native fixture"},
+		Credential: &cipherclient.Config{BrokerURL: cipheraddr.New(server.URL), Key: key, Subject: fixtureIdentity{}, NoLauncherCredential: true, HTTP: server.Client()},
+		Native: transport.NativeCapabilities{DurableRecords: true, ConfirmsDurableWrites: true, RemovalRequestsAndReports: true,
+			LibraryAdmitsAgents: true, LibrarySessionMailR7ToR11: true, LibraryRoleMail: true, TakesBackQueued: true},
+		Replaces: replaces,
+	}
+	var registry transport.Registry
+	registry.Register(transport.Native, New)
+	cfg.Broker, err = registry.SessionBroker(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return makeFixtureConfig(client, h.urls, sink, store)
+	return cfg
 }
 
 type fixtureIdentity struct{}
@@ -430,16 +509,14 @@ func (fixtureIdentity) Token(context.Context) (string, string, error) {
 }
 func (fixtureIdentity) Describe() string { return "fixture identity" }
 
-func makeFixtureConfig(client *cipherclient.Client, urls []string, sink abi.Sink, store abi.Store) transport.Config {
-	return transport.Config{
-		Session: testSession, Broker: client, Build: "fixture-build", Settings: envoysettings.Settings{NativeNatsURLs: urls},
-		Sink: sink, Store: store, Registration: abi.Registration{SessionID: testSession, Title: "Native fixture"},
-	}
+func (h *hub) run(t *testing.T, sink abi.Sink, store abi.Store, path string, replaces ...string) (abi.Inbound, func()) {
+	t.Helper()
+	return startFixture(t, h.config(t, sink, store, path, replaces...))
 }
 
-func (h *hub) run(t *testing.T, sink abi.Sink, store abi.Store, path string) (abi.Inbound, func()) {
+func startFixture(t *testing.T, cfg transport.Config) (abi.Inbound, func()) {
 	t.Helper()
-	inbound, err := openNative(h.config(t, sink, store, path))
+	inbound, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
