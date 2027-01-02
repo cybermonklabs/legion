@@ -106,7 +106,8 @@ func TestCheckersOfAFailedJobLearnWhichCIFixIsActive(t *testing.T) {
 		t.Fatalf("UNKNOWN: the Return did not record one fix %s of %s: %+v", fix, work, view.CIFailures)
 	}
 	for check, checker := range checkers {
-		rows, err := f.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
+		rows, err := f.Database.Pool.Query(t.Context(), `select c.body from comments c join comment_mentions m on m.comment_id = c.id
+			where c.issue_key = $1 and m.target = $2 order by c.created_at, c.id`,
 			f.Issue.Key, "session:"+checker.Token)
 		if err != nil {
 			t.Fatal(err)

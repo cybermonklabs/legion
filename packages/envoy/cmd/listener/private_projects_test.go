@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -122,6 +123,8 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
 	rig.deps.delivery.privateProjects = private.current
+	rig.deps.delivery.takeoverFaults = rig.harness.config.takeoverFaults
+	recordFreedRoles(rig.deps.registry, *rig.deps.delivery)
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	rig.deps.dispatchPrincipal = listenerListedSubject
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
@@ -529,6 +532,76 @@ func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t 
 			t.Errorf("PRIV's holder received %s, want the publish %s", frames[0].item.EventID, published.EventID)
 		}
 	})
+}
+
+func TestAnUnsubscribeNamesARemovedPrivateTopicOnlyToACallerThatMayReadIt(t *testing.T) {
+	t.Parallel()
+	type send = func(method, path, body string) *httptest.ResponseRecorder
+	withToken := func(t *testing.T, rig *edgeRig, token string) send {
+		return func(method, path, body string) *httptest.ResponseRecorder {
+			return rig.call(t, method, token, path, body)
+		}
+	}
+	const id = "ses_unsubscribed"
+	ordinary := func(caller func(t *testing.T, rig *privateRig) send) func(t *testing.T) (send, *store.Registry) {
+		return func(t *testing.T) (send, *store.Registry) {
+			rig := newPrivateRig(t)
+			rig.makePrivate(t, "PRIV")
+			return caller(t, rig), rig.deps.registry
+		}
+	}
+	service := func(name string) func(t *testing.T) (send, *store.Registry) {
+		return ordinary(func(t *testing.T, rig *privateRig) send { return rig.services(t)[name] })
+	}
+	for _, row := range []struct {
+		name  string
+		open  func(t *testing.T) (send, *store.Registry)
+		reads bool
+	}{
+		{"no credential", service("open loopback"), false},
+		{"the shared bearer", service("the shared bearer"), false},
+		{"an identity token", service("an identity token"), false},
+		{"a token that names INFRA alone", ordinary(func(t *testing.T, rig *privateRig) send {
+			return withToken(t, rig.edgeRig, rig.personToken(id, "INFRA"))
+		}), false},
+		{"a token that names INFRA alone, at an edge", func(t *testing.T) (send, *store.Registry) {
+			rig := newEdgeRigServing(t, []string{"INFRA"})
+			return withToken(t, rig, rig.personToken(id, "INFRA")), rig.deps.registry
+		}, false},
+		{"a token that names PRIV", ordinary(func(t *testing.T, rig *privateRig) send {
+			return withToken(t, rig.edgeRig, rig.personToken(id, "INFRA", "PRIV"))
+		}), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			call, registry := row.open(t)
+			inbox := contracts.AgentSubject("PRIV", id)
+			requireStatus(t, call(http.MethodPost, subscribeRoute, consumerRegistration(id, "epoch-1", infraEvent)), http.StatusOK, "the registration")
+			for _, named := range [][]string{{infraEvent, contracts.LegacyAgentSubject(id)}, {inbox}} {
+				if _, err := registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine"}, []string{inbox}); err != nil {
+					t.Fatal(err)
+				}
+				body, err := json.Marshal(listenerwire.UnsubscribeRequest{SessionID: id, Topics: named})
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer := call(http.MethodPost, "/v1/interests/unsubscribe", string(body))
+				requireStatus(t, answer, http.StatusOK, "the unsubscribe")
+				want := slices.DeleteFunc(slices.Clone(named), func(topic string) bool { return topic == inbox })
+				if row.reads {
+					want = append(want, inbox)
+				}
+				var removal listenerwire.UnsubscribeResponse
+				if err := json.Unmarshal(answer.Body.Bytes(), &removal); err != nil || removal.Removed == nil || !slices.Equal(removal.Removed, want) {
+					t.Errorf("an unsubscribe of %q is answered %s (%v), want removed %q", named, answer.Body, err, want)
+				}
+				stored, _, err := registry.FromLeader(testwait.Context(t), id)
+				if err != nil || slices.Contains(stored.Topics, inbox) || slices.Contains(stored.Topics, infraEvent) {
+					t.Errorf("the session follows %q after an unsubscribe of %q (%v), want neither %s nor %s", stored.Topics, named, err, inbox, infraEvent)
+				}
+			}
+		})
+	}
 }
 
 func TestARegistrationReleasesTheRoleAndDropsTheTopicsOfAProjectMadePrivate(t *testing.T) {

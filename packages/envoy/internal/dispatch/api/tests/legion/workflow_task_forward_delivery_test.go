@@ -283,6 +283,7 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 }
 
 func TestLateFailedTaskReportRecordsOnlyTheDeliveredDefect(t *testing.T) {
+	t.Parallel()
 	checkLateTaskDefect(t, false)
 }
 

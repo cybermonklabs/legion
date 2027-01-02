@@ -26,11 +26,11 @@ func (s *Server) QueueStampedEvent(queue WriteQueue, event model.Event, fromKind
 func (s *Server) QueueLoggedEvent(queue WriteQueue, event model.Event, logins *events.Logins, fromKind, fromID string) (*model.Event, error) {
 	appended := new(model.Event)
 	return appended, queue.Queue(func(b *store.WriteBatch) error {
-		return s.QueueLoggedEventOn(b, event, logins, fromKind, fromID, func(written model.Event) { *appended = written })
+		return s.queueLoggedEventOn(b, event, logins, fromKind, fromID, func(written model.Event) { *appended = written })
 	})
 }
 
-func (s *Server) QueueLoggedEventOn(
+func (s *Server) queueLoggedEventOn(
 	b *store.WriteBatch, event model.Event, logins *events.Logins, fromKind, fromID string, appended func(model.Event),
 ) error {
 	if err := s.Deps.Events.QueueAppendWithLogins(b, event, logins, appended); err != nil {

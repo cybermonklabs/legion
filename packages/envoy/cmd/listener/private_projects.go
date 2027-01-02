@@ -99,9 +99,9 @@ import (
 // Registration continuity is checked before dropRefusedStored holds the session's stored
 // interests and role claims to that rule. Where the listener found a newer registration, or has
 // no known-session store open, a registration with a broker token is refused without that.
-// With no store open, one without a broker token is answered known_record_unreadable, or 403
-// where the session's entry names a key. Wildcard interests stay accepted and their messages are
-// judged at delivery.
+// With no store open, or over a record that does not decode, one without a broker token is answered
+// known_record_unreadable, or 403 where the session's entry names a key. Wildcard interests stay
+// accepted and their messages are judged at delivery.
 //
 // registration_repair_failed (narrowRecorded, dropRefusedStored): a listener could not narrow the
 // session's recorded projects to those the token of its registration names
@@ -911,6 +911,10 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	return h.refusesAny(contracts.SubjectProjects(topic))
 }
 
+func (h *privateHold) hidesTopic(topic string) (bool, error) {
+	return h.refusesAny(contracts.SubjectProjects(topic))
+}
+
 func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string, string, error) {
 	var refused []string
 	for _, topic := range topics {
@@ -1091,6 +1095,10 @@ func (h *privateHold) shownRecord(records session.KnownLook, sessionID string, e
 }
 
 func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
+	return h.hidesSessionIn(known.Look(), sessions, sessionID)
+}
+
+func (h *privateHold) hidesSessionIn(records session.KnownLook, sessions *session.SessionRegistry, sessionID string) (bool, error) {
 	if !h.mayHide() {
 		return false, nil
 	}
@@ -1098,12 +1106,13 @@ func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *ses
 	if err != nil {
 		entry = session.SessionEntry{}
 	}
-	return h.hidesEntry(sessions, known, sessionID, entry)
+	return h.hidesEntry(records, sessions, sessionID, entry)
 }
 
 func (h *privateHold) hidesNamed(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
-	hidden, err := h.hidesSession(sessions, known, sessionID)
-	if (hidden || errors.Is(err, errPrivateProjectsUnknown)) && known.Look().Err() != nil {
+	records := known.Look()
+	hidden, err := h.hidesSessionIn(records, sessions, sessionID)
+	if (hidden || errors.Is(err, errPrivateProjectsUnknown)) && records.Err() != nil {
 		return false, h.unjudged(sessionID, errSessionUnjudged)
 	}
 	return hidden, err
@@ -1113,12 +1122,13 @@ func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *sess
 	if !h.mayHide() {
 		return false, nil
 	}
-	hidden, err := h.hidesEntry(sessions, known, sessionID, read)
+	records := known.Look()
+	hidden, err := h.hidesEntry(records, sessions, sessionID, read)
 	if hidden || err != nil {
 		return hidden, err
 	}
 	if kept, revision, readErr := sessions.GetRevision(sessionID); readErr == nil || revision != 0 {
-		return h.hidesEntry(sessions, known, sessionID, kept)
+		return h.hidesEntry(records, sessions, sessionID, kept)
 	}
 	return false, nil
 }
@@ -1151,11 +1161,10 @@ func (h *privateHold) shownRow(item store.Interest) store.Interest {
 	return item
 }
 
-func (h *privateHold) hidesEntry(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
+func (h *privateHold) hidesEntry(records session.KnownLook, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (bool, error) {
 	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
 		return h.hidesSessionScope(sessionID, entryScope(entry))
 	}
-	records := known.Look()
 	record, recorded, _ := records.Lookup(sessionID)
 	return h.hidesRecorded(records, sessionID, entry, record, recorded, true)
 }
@@ -1164,9 +1173,10 @@ func (h *privateHold) shownSessions(sessions *session.SessionRegistry, known *se
 	if !h.mayHide() {
 		return ids, nil
 	}
+	records := known.Look()
 	shown := make([]string, 0, len(ids))
 	for _, id := range ids {
-		hidden, err := h.hidesSession(sessions, known, id)
+		hidden, err := h.hidesSessionIn(records, sessions, id)
 		if err != nil {
 			return nil, err
 		}
@@ -1195,17 +1205,17 @@ func (h *privateHold) roles(roles []string) ([]string, error) {
 	return shown, nil
 }
 
-func (h *privateHold) topics(sessionID string, topics []string) ([]string, error) {
+func (h *privateHold) topics(topics []string) ([]string, error) {
 	if h == nil {
 		return topics, nil
 	}
 	shown := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		refused, err := h.topicRefused(sessionID, topic)
+		hidden, err := h.hidesTopic(topic)
 		if err != nil {
 			return nil, err
 		}
-		if !refused {
+		if !hidden {
 			shown = append(shown, topic)
 		}
 	}

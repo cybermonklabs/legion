@@ -210,6 +210,7 @@ type Admission struct {
 	clearTried    bool
 	pending       *pendingRegistrationMove
 	clears        bool
+	unread        bool
 }
 
 func (a Admission) Revision() uint64 { return a.revision }
@@ -246,8 +247,23 @@ func (a Admission) HeldKey() string { return a.admitted.record.KeyThumbprint }
 // before this admission.
 func (a Admission) Received() []string { return a.admitted.record.tokenProjects().Received() }
 
+// Record answers the session's record as it stood before this admission: an empty one where the
+// store holds none, or one of which nothing decodes.
+func (a Admission) Record() KnownSession { return a.admitted.record }
+
 // Recorded says that the store holds a record of the session, one that does not decode included.
 func (a Admission) Recorded() bool { return a.admitted.found }
+
+// Unread says that the store holds a record of the session of which nothing decodes, so nobody can
+// tell which projects, principal or key it names. A record that decodes in part names them.
+func (a Admission) Unread() bool { return a.unread }
+
+// LeavingRecord is the admission of a registration that leaves the session's record as it stands:
+// RecordRegistrationWithin answers ErrKnownSessionsUnavailable for it, as where the bucket is not open.
+func (a Admission) LeavingRecord() Admission { return Admission{notOpen: true, unread: a.unread} }
+
+// LeavesRecord says that the admission is one of LeavingRecord over a record that does not decode.
+func (a Admission) LeavesRecord() bool { return a.notOpen && a.unread }
 
 func (a Admission) Holds(projects TokenProjects, brokerToken bool, keyThumbprint string) bool {
 	return a.holds && a.admitted.record.ScopeHolds(projects, brokerToken, keyThumbprint)
@@ -473,8 +489,10 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 			return judgedRegistration{}, (Admission{revision: held.revision}).writtenSince(sessionID)
 		}
 	}
+	unread := false
 	switch {
 	case errors.Is(err, errKnownUndecodable):
+		unread = !held.found
 		held.found, held.damaged, held.unreadAt = true, true, held.revision
 	case errors.Is(err, kvchunk.ErrDamaged):
 	case err != nil:
@@ -490,7 +508,7 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 	if err != nil {
 		return judgedRegistration{}, err
 	}
-	judged.admission = Admission{revision: held.revision, streamCreated: streamCreated, admitted: held, pending: pending}
+	judged.admission = Admission{revision: held.revision, streamCreated: streamCreated, admitted: held, pending: pending, unread: unread}
 	judged.named = held.record.PrincipalRecorded
 	if held.record.Scope != nil {
 		judged.replaces = held.record.Scope.registration

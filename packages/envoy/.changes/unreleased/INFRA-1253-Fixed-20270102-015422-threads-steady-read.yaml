@@ -1,0 +1,5 @@
+kind: Fixed
+body: In the Threads tab, a thread that you read while Waiting on me is on no longer keeps its Unread mark. Its row stays in the list until you close the thread, as before.
+time: 2027-01-02T01:54:22Z
+custom:
+  Issue: INFRA-1253

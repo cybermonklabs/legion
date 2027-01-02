@@ -113,7 +113,7 @@ func probeUnread(w http.ResponseWriter, code, sessionID string, err error) int {
 }
 
 func recordedSession(hold *privateHold, sessionID string, entry session.SessionEntry, known session.KnownSession, state string) (listenerwire.StoppedSessionInfo, error) {
-	topics, err := hold.topics(sessionID, known.Topics)
+	topics, err := hold.topics(known.Topics)
 	if err != nil {
 		return listenerwire.StoppedSessionInfo{}, err
 	}

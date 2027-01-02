@@ -158,7 +158,11 @@ type InterestPlan struct {
 	// included. A plan with none leaves the merge as it is. A row or a known-session record that
 	// still holds one, until the session's next registration, counts the session as no recipient
 	// for it (cmd/listener's recipientCounts).
-	LeftOut    []string
+	LeftOut []string
+	// DropsDir says that the row keeps the directory of the registration itself, also where that
+	// names none. Without it the stored directory stands for a registration that names none
+	// (mergeForUpsert).
+	DropsDir   bool
 	Revision   uint64
 	WasStopped bool
 	read       interestRead

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -29,14 +31,40 @@ func unanswered(pod *corev1.Pod) bool {
 	return status != nil && !status.Ready && status.State.Running != nil
 }
 
-// frozen says that the launcher answered since its container started, and no longer does.
-func frozen(pod *corev1.Pod) bool {
+func frozenFrom(pod *corev1.Pod) (time.Time, bool) {
 	if !unanswered(pod) {
-		return false
+		return time.Time{}, false
 	}
-	ready := podCondition(pod, corev1.PodReady)
-	return ready != nil && ready.Status == corev1.ConditionFalse &&
-		ready.LastTransitionTime.After(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time)
+	markedByKubelet := podCondition(pod, corev1.ContainersReady)
+	if markedByKubelet == nil || markedByKubelet.Status != corev1.ConditionFalse ||
+		!markedByKubelet.LastTransitionTime.After(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) {
+		return time.Time{}, false
+	}
+	return markedByKubelet.LastTransitionTime.Add(oneWholeProbe(pod)), true
+}
+
+func oneWholeProbe(pod *corev1.Pod) time.Duration {
+	for _, c := range pod.Spec.Containers {
+		if c.Name == runtime.IssuePodContainer && c.ReadinessProbe != nil {
+			return time.Duration(c.ReadinessProbe.PeriodSeconds+c.ReadinessProbe.TimeoutSeconds) * time.Second
+		}
+	}
+	return 0
+}
+
+func (r *Runtime) frozen(pod *corev1.Pod) bool {
+	from, stopped := frozenFrom(pod)
+	return stopped && !r.now().Before(from)
+}
+
+func (r *Runtime) lookAgainAfter(wait time.Duration, token claim.Token) {
+	time.AfterFunc(wait, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.observer != nil {
+			r.observer.mark(token)
+		}
+	})
 }
 
 // DeleteIssuePod ends a pod that somebody asked the daemon to end. That is no failure of the pod, so it counts for
@@ -143,7 +171,10 @@ func (r *Runtime) endIf(ctx context.Context, lost func(*corev1.Pod) bool, loc ru
 // in the time that a start has, counted from the start of its container. Only the pod's own status counts, so
 // a daemon that has just started judges a pod as any other does.
 func (r *Runtime) lost(pod *corev1.Pod) bool {
-	return frozen(pod) || unanswered(pod) &&
+	if _, stopped := frozenFrom(pod); stopped {
+		return r.frozen(pod)
+	}
+	return unanswered(pod) &&
 		r.now().Sub(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) >= r.bootTimeout
 }
 

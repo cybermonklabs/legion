@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "@legion/contracts";
 import {
   CancelledError,
   QueryClient,
@@ -24,10 +25,11 @@ import { issueMapQuery } from "../api/issue-map";
 import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import {
   advancesIssuesQuery,
-  agentMessagesQuery,
+  agentCommentsQuery,
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
+  issueMilestonesQuery,
   issueQuery,
   issueResultsQuery,
   issueStepsQuery,
@@ -44,7 +46,6 @@ import {
   userStateQuery,
 } from "../api/queries";
 import { ownQuery, refreshQueries } from "../api/query-refresh";
-import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
 import { knownSessionQuery } from "../features/refs/known-sessions";
@@ -54,7 +55,7 @@ import {
   documentSummaryQuery,
   issueSummaryQuery,
 } from "../features/refs/reference-queries";
-import { askQuery, commentQuery, messageQuery } from "../features/refs/reference-target";
+import { askQuery, commentQuery } from "../features/refs/reference-target";
 import { replyRow } from "../features/threads/replies-fixture";
 import { asInboxAnswers } from "./network";
 
@@ -78,7 +79,8 @@ const READS = {
   },
   otherAdvancesWork: { key: advancesIssuesQuery({ advances: "oss-verify" }, true).queryKey },
   agentsPicker: { key: ["agents", "issue-picker"] },
-  agentConversation: { key: agentMessagesQuery("planner").queryKey },
+  agentConversation: { key: agentCommentsQuery("planner").queryKey },
+  otherAgentConversation: { key: agentCommentsQuery("reviewer").queryKey },
   answers: { key: ["me", "answers"] },
   architecture: { key: ["architecture", "CORE"] },
   ask: { key: askQuery("ask-1").queryKey },
@@ -100,7 +102,6 @@ const READS = {
   },
   comments: { key: ["comments", "CORE-1"] },
   components: { key: ["components", "CORE"] },
-  conversationMessages: { key: ["issue-messages", "CORE-1"] },
   conversationTree: { key: ["conversation-tree", "CORE-1"] },
   decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
@@ -134,7 +135,7 @@ const READS = {
   labelledProjectList: { key: projectIssuesQuery("CORE", ["ui"]).queryKey },
   log: { key: ["events", "CORE-1"] },
   map: { key: issueMapQuery("CORE-1").queryKey },
-  message: { key: messageQuery("CORE-1", "message-1").queryKey },
+  movedComment: { key: commentQuery("message-2").queryKey },
   messageBlock: {
     data: { edges: [], node: { id: "message/message-0#b1", kind: "block" } },
     key: blockQuery("dispatch://CORE-1/message/message-0#b-b1").queryKey,
@@ -154,7 +155,7 @@ const READS = {
   },
   otherDocumentPage: { data: { id: "artifact-2" }, key: ["artifact-ref", "CORE/notes-md"] },
   otherHandoffs: { key: ["handoffs", "CORE-9"] },
-  otherIssueMessage: { key: messageQuery("CORE-9", "message-9").queryKey },
+  otherMovedComment: { key: commentQuery("message-9").queryKey },
   otherProjectAsks: { key: ["asks", "OTHER-1"] },
   otherProjectList: { key: projectIssuesQuery("OTHER", []).queryKey },
   otherResults: { key: issueResultsQuery("CORE-9").queryKey },
@@ -195,7 +196,7 @@ const READS = {
   replies: { key: myRepliesOwnerQuery({ artifact: "artifact-replies" }).queryKey },
   results: { key: issueResultsQuery("CORE-1").queryKey },
   rootComment: { key: commentQuery("root-1").queryKey },
-  rootMessage: { key: messageQuery("CORE-1", "message-0").queryKey },
+  movedRoot: { key: commentQuery("message-0").queryKey },
   searchAnswer: { key: ["search", "zarquon", { keywords_only: true }] },
   specBlock: {
     data: {
@@ -508,7 +509,7 @@ const rules: Record<string, Rule> = {
         "inboxCount",
         "userState",
         "components",
-        "message",
+        "movedComment",
         "ask",
         "comment",
         "issuePanel",
@@ -958,19 +959,35 @@ const rules: Record<string, Rule> = {
       "inboxCount",
     ],
   },
-  "a message refreshes the issue's message reads, and the Replies of those in its thread": {
-    event: event("message.created", { id: "message-2", thread_logins: ["alice"] }),
-    refreshes: [
-      "detail",
-      "log",
-      "message",
-      "rootMessage",
-      "conversationMessages",
-      "replies",
-      "inboxCount",
-    ],
-    spares: ["otherIssueMessage", "inbox", "pinned", "projects", "ask", "summary", "userState"],
-  },
+  "a message a base process appends refreshes the comment reads of the same id, and the Replies of those in its thread":
+    {
+      event: event("message.created", {
+        id: "message-2",
+        in_reply_to: "message-0",
+        target: "session:planner",
+        thread_logins: ["alice"],
+      }),
+      refreshes: [
+        "detail",
+        "log",
+        "movedComment",
+        "movedRoot",
+        "comments",
+        "agentConversation",
+        "replies",
+        "inboxCount",
+      ],
+      spares: [
+        "otherMovedComment",
+        "otherAgentConversation",
+        "inbox",
+        "pinned",
+        "projects",
+        "ask",
+        "summary",
+        "userState",
+      ],
+    },
   "a withdrawal refreshes the stopped session's conversation even for a role-targeted message": {
     event: event("message.withdrawn", {
       message_id: "message-2",
@@ -979,12 +996,19 @@ const rules: Record<string, Rule> = {
       attempt: 2,
       turn_id: "turn-1",
     }),
-    refreshes: ["agentConversation", "conversationMessages", "message", "rootMessage"],
-    spares: ["otherIssueMessage", "inbox", "pinned", "replies", "inboxCount", "userState"],
+    refreshes: ["agentConversation", "comments", "movedComment"],
+    spares: [
+      "otherMovedComment",
+      "otherAgentConversation",
+      "inbox",
+      "pinned",
+      "replies",
+      "inboxCount",
+    ],
   },
   "a message in a thread the viewer has no row in leaves the viewer's Replies alone": {
     event: event("message.created", { id: "message-2", thread_logins: ["bob"] }),
-    refreshes: ["message"],
+    refreshes: ["movedComment"],
     spares: ["replies", "inboxCount"],
   },
   "the viewer's own message refreshes the viewer's Replies": {
@@ -998,7 +1022,7 @@ const rules: Record<string, Rule> = {
   },
   "a message that does not say whose Replies it moves refreshes the viewer's": {
     event: event("message.answered", { id: "message-2", in_reply_to: "message-0" }),
-    refreshes: ["replies", "inboxCount", "rootMessage"],
+    refreshes: ["replies", "inboxCount", "movedRoot"],
     spares: ["inbox"],
   },
   "a reply refreshes the comment it replies to, and no Inbox row": {
@@ -1010,7 +1034,89 @@ const rules: Record<string, Rule> = {
       thread_logins: [],
     }),
     refreshes: ["comment", "rootComment", "comments"],
-    spares: ["inbox", "ask", "asks", "answers", "replies", "inboxCount", "steps"],
+    spares: [
+      "inbox",
+      "ask",
+      "asks",
+      "answers",
+      "replies",
+      "inboxCount",
+      "steps",
+      "agentConversation",
+    ],
+  },
+  "an issue comment that mentions a session refreshes that session's conversation": {
+    event: event("comment.created", {
+      anchor: null,
+      ask_id: null,
+      id: "comment-1",
+      mentions: [{ delivery: "btw", session_id: "planner", target: "session:planner" }],
+      thread_logins: [],
+    }),
+    refreshes: ["agentConversation", "comment", "comments"],
+    spares: ["otherAgentConversation", "inbox"],
+  },
+  "a direct post's comment refreshes its session's conversation, and no issue's or document's read":
+    {
+      event: event(
+        "comment.created",
+        {
+          anchor: null,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: "planner",
+          id: "comment-1",
+          mentions: [{ delivery: "steer", session_id: "planner", target: "session:planner" }],
+          thread_logins: ["alice"],
+        },
+        { artifact_id: null, issue_key: null, project: undefined }
+      ),
+      refreshes: ["agentConversation", "comment", "inboxThreads", "replies", "inboxCount"],
+      spares: ["otherAgentConversation", "comments", "detail", "docAsks", "inbox"],
+    },
+  "a withdrawal of a direct post refreshes the stopped session's conversation": {
+    event: event(
+      "comment.withdrawn",
+      {
+        attempt: 1,
+        comment_id: "comment-1",
+        direct_session_id: "planner",
+        session_id: "planner",
+        target: "session:planner",
+        turn_id: "turn-1",
+      },
+      { artifact_id: null, issue_key: null, project: undefined }
+    ),
+    refreshes: ["agentConversation", "comment"],
+    spares: ["otherAgentConversation", "comments", "detail"],
+  },
+  "a withdrawal of an issue comment refreshes the stopped session's conversation even for a role mention":
+    {
+      event: event("comment.withdrawn", {
+        attempt: 2,
+        comment_id: "comment-1",
+        session_id: "planner",
+        target: "role:planner",
+        turn_id: "turn-1",
+      }),
+      refreshes: ["agentConversation", "comment", "comments", "log"],
+      spares: ["otherAgentConversation", "inbox"],
+    },
+  "a direct post taken as the session's turn refreshes its conversation": {
+    event: event(
+      "comment.accepted",
+      {
+        accepted_as: "user_turn",
+        attempt: 1,
+        comment_id: "comment-1",
+        direct_session_id: "planner",
+        session_id: "planner",
+        target: "session:planner",
+      },
+      { artifact_id: null, issue_key: null, project: undefined }
+    ),
+    refreshes: ["agentConversation", "comment"],
+    spares: ["otherAgentConversation", "comments"],
   },
   "a reply on an ask refreshes the ask, its Inbox row and Done's answers read": {
     event: event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" }),
@@ -1363,7 +1469,7 @@ const rules: Record<string, Rule> = {
       in_reply_to: "message-0",
       reply_block: { block_id: "b1", node: "message/message-0#b1" },
     }),
-    refreshes: ["messageBlock", "rootMessage"],
+    refreshes: ["messageBlock", "movedRoot"],
     spares: ["commentBlock", "otherCommentBlock"],
   },
   "an edit of an ask anchored in an issue's spec refreshes the spec's panel": {
@@ -1754,7 +1860,7 @@ const rules: Record<string, Rule> = {
   "a correction of a message in a thread the viewer has no row in leaves the viewer's Inbox thread rows alone":
     {
       event: event("message.edited", { id: "message-0", target: null, thread_logins: ["bob"] }),
-      refreshes: ["conversationMessages", "messageBlock"],
+      refreshes: ["comments", "movedRoot", "messageBlock"],
       spares: ["inboxThreads", "replies", "inboxCount"],
     },
   "a correction of a comment in a thread the viewer has no row in leaves the viewer's Inbox thread rows alone":
@@ -1793,26 +1899,48 @@ test.each(Object.entries(rules))("%s", (_name, rule) => {
 });
 
 test.each([
-  ["an issue root", "CORE-1", "role:planner", ["issue-messages", "CORE-1"], false],
-  ["an issue reply", "CORE-1", "role:planner", ["issue-messages", "CORE-1"], true],
-  ["a direct reply", null, "session:other", ["broadcast", "broadcast-1"], true],
+  ["an issue root", "message.withdrawn", "CORE-1", "role:planner", ["comments", "CORE-1"], false],
+  ["an issue reply", "message.withdrawn", "CORE-1", "role:planner", ["comments", "CORE-1"], true],
+  [
+    "a direct reply",
+    "message.withdrawn",
+    null,
+    "session:other",
+    ["broadcast", "broadcast-1"],
+    true,
+  ],
+  [
+    "an issue comment",
+    "comment.withdrawn",
+    "CORE-1",
+    "role:planner",
+    ["comments", "CORE-1"],
+    false,
+  ],
+  ["a comment reply", "comment.withdrawn", "CORE-1", "role:planner", ["comments", "CORE-1"], true],
+  [
+    "a direct post's reply",
+    "comment.withdrawn",
+    null,
+    "session:other",
+    ["broadcast", "broadcast-1"],
+    true,
+  ],
 ] as const)(
-  "a withdrawal of %s refreshes the stopped session and each conversation holding the message",
-  (_name, issueKey, target, ownerRead, isReply) => {
+  "a withdrawal of %s (%s) refreshes the stopped session and each conversation holding the post",
+  (_name, type, issueKey, target, ownerRead, isReply) => {
     const queryClient = new QueryClient();
-    const stopped = agentMessagesQuery("planner").queryKey;
-    const reviewer = agentMessagesQuery("reviewer").queryKey;
-    const root = { id: "message-1", target: "session:reviewer" };
-    const withdrawn = { id: "message-2", target };
-    const matching = isReply
-      ? [{ message: root, replies: [{ ...withdrawn, in_reply_to: root.id }] }]
-      : [{ message: withdrawn }];
+    const stopped = agentCommentsQuery("planner").queryKey;
+    const reviewer = agentCommentsQuery("reviewer").queryKey;
+    const root = { id: "message-1", replies: [] };
+    const withdrawn = { id: "message-2", replies: [] };
+    const matching = isReply ? [{ ...root, replies: [{ id: withdrawn.id }] }] : [withdrawn];
     const reads = [
       { data: [], key: stopped, stale: true },
       { data: matching, key: reviewer, stale: true },
       {
-        data: [{ message: { id: "unrelated", target: "session:other" } }],
-        key: agentMessagesQuery("other").queryKey,
+        data: [{ id: "unrelated", replies: [] }],
+        key: agentCommentsQuery("other").queryKey,
         stale: false,
       },
       { data: matching, key: [...stopped, "page"], stale: false },
@@ -1821,10 +1949,12 @@ test.each([
     ];
     for (const { data, key } of reads) queryClient.setQueryData(key, data);
 
+    const post =
+      type === "message.withdrawn" ? { message_id: withdrawn.id } : { comment_id: withdrawn.id };
     const incoming = event(
-      "message.withdrawn",
-      { attempt: 1, message_id: withdrawn.id, session_id: "planner", target, turn_id: "turn-1" },
-      { issue_key: issueKey }
+      type,
+      { attempt: 1, ...post, session_id: "planner", target, turn_id: "turn-1" },
+      { artifact_id: null, issue_key: issueKey }
     );
     refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
 
@@ -1904,7 +2034,7 @@ const correctedReads: readonly (readonly [string, readonly Correction[], readonl
   [
     "the issue's message reads, which the Conversation and every reference to a message draw",
     messageCorrections,
-    ["conversationMessages", "message", "rootMessage"],
+    ["comments", "movedRoot"],
   ],
   [
     "every answer the search palette keeps, and every set of reference-target names naming an address of the post's issue",
@@ -2031,6 +2161,7 @@ test("closing a pull request does not refresh verification results", () => {
     { queryKey: ["events", "CORE-1"] },
     { matchesKey: expect.any(Function), queryKey: ["issues", "project", "CORE"] },
     { queryKey: ["issues", "query"], when: expect.any(Function) },
+    { exact: true, queryKey: ["issue", "CORE-1", "timeline"] },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
 });
@@ -2387,6 +2518,26 @@ test("references.published refreshes each read that its document's index can cha
   expect(refreshed.map(([key]) => key)).toEqual(reads.slice(0, 8).map(([key]) => key));
 });
 
+test.each([
+  "comment.created",
+  "comment.delivery",
+  "comment.accepted",
+  "comment.withdrawn",
+] as const)("a live %s of a direct post requests no reload", (type) => {
+  const direct = { artifact_id: null, issue_key: null, project: undefined };
+  const payload =
+    type === "comment.created"
+      ? { anchor: null, direct_session_id: "planner", id: "comment-1", thread_logins: [] }
+      : {
+          attempt: 1,
+          comment_id: "comment-1",
+          direct_session_id: "planner",
+          session_id: "planner",
+          target: "session:planner",
+        };
+  expect(reloadsOnLive(event(type, payload, direct))).toEqual([]);
+});
+
 test("a controller feed copy refreshes no reads and requests no reload", () => {
   const incoming = eventsByType["controller.feed"];
   expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
@@ -2426,7 +2577,7 @@ test("an event reads the count of a tab again only when it can move an issue bet
 });
 
 test.each(["step.recorded", "plan.recorded"] as const)(
-  "a %s refreshes Done for the issue's project without a reload",
+  "a %s refreshes its issue's timeline and Done for the issue's project without a reload",
   (type) => {
     const incoming = eventsByType[type];
     expect(reloadsOnLive(incoming)).toEqual([]);
@@ -2434,11 +2585,79 @@ test.each(["step.recorded", "plan.recorded"] as const)(
     const read = (...rest: unknown[]) => [...doneIssuesKey("CORE"), ...rest];
     const withFacts = [read("page", {}, 50, 0), read("facts", "CORE-1")];
     const withoutFacts = [read("every", {}), [...doneIssuesKey("OTHER"), "page", {}, 50, 0]];
-    for (const key of [...withFacts, ...withoutFacts]) client.setQueryData(key, {});
+    const timelines = [
+      ["issue", "CORE-1", "timeline"],
+      ["issue", "CORE-1", "timeline", "more"],
+    ];
+    for (const key of [...withFacts, ...withoutFacts, ...timelines]) client.setQueryData(key, {});
     refreshQueries(client, eventRefreshTargets(incoming, "alice"));
     const again = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated;
     expect(withFacts.map(again)).toEqual([true, true]);
     expect(withoutFacts.map(again)).toEqual([false, false]);
+    expect(timelines.map(again), "the issue's timeline alone reads again").toEqual([true, false]);
+  }
+);
+
+const TIMELINE_KEY = { exact: true, queryKey: ["issue", "CORE-1", "timeline"] };
+
+test.each([
+  ["a pull request that opens", () => eventsByType["issue.pull_request_attribution_changed"]],
+  ["a pull request that merges or closes", () => eventsByType["pull_request.finalized"]],
+  ["a pull request Dispatch closes", () => eventsByType["issue.pull_request_closed"]],
+  ["a new document", () => eventsByType["artifact.created"]],
+  ["a document version", () => eventsByType["artifact.version"]],
+  ["a renamed document", () => eventsByType["artifact.renamed"]],
+  ["a removed document", () => eventsByType["artifact.removed"]],
+  ["a restored document", () => eventsByType["artifact.restored"]],
+  ["a retired document", () => eventsByType["document.retired"]],
+  ["a task that moves", () => eventsByType["workflow.task.changed"]],
+  ["the issue closing", () => eventsByType["issue.closed"]],
+  ["the issue opening again", () => event("issue.updated", { changed: ["status"], key: "CORE-1" })],
+  ["a new due date", () => event("issue.updated", { changed: ["due_date"], key: "CORE-1" })],
+  ["a new title", () => event("issue.updated", { changed: ["title"], key: "CORE-1" })],
+] as const)("%s refreshes the issue's timeline", (_fact, incoming) => {
+  expect(eventRefreshTargets(incoming(), "alice")).toContainEqual(TIMELINE_KEY);
+});
+
+test.each([
+  ["a change of labels", () => event("issue.updated", { changed: ["labels"], key: "CORE-1" })],
+  ["a comment", () => eventsByType["comment.created"]],
+] as const)("%s does not refresh the issue's timeline", (_fact, incoming) => {
+  expect(eventRefreshTargets(incoming(), "alice")).not.toContainEqual(TIMELINE_KEY);
+});
+
+test.each(["child.added", "child.removed", "child.status"] as const)(
+  "a %s refreshes its issue's timeline and each timeline that lists its issue as a child",
+  (type) => {
+    const targets = eventRefreshTargets(eventsByType[type], "alice");
+    expect(targets).toContainEqual(TIMELINE_KEY);
+    const listing = targets.filter(
+      (target) =>
+        target.when !== undefined && target.matchesKey?.(["issue", "ROOT-1", "timeline"]) === true
+    );
+    expect(listing).toHaveLength(1);
+    const lists = (keys: readonly string[] | undefined) =>
+      listing[0]?.when?.(
+        keys === undefined ? undefined : { child_issues: keys.map((key) => ({ key })) },
+        undefined as never
+      );
+    expect([
+      listing[0]?.matchesKey?.(["issue", "ROOT-1", "steps"]),
+      lists(["CORE-2", "CORE-1"]),
+      lists(["CORE-9"]),
+      lists(undefined),
+    ]).toEqual([false, true, false, false]);
+  }
+);
+
+test.each(["child.added", "child.removed", "child.status"] as const)(
+  "a %s reads again a timeline that lists the child it names but not the child's parent, as past the cap on listed descendants",
+  (type) => {
+    const listing = eventRefreshTargets(eventsByType[type], "alice").find(
+      (target) =>
+        target.when !== undefined && target.matchesKey?.(["issue", "ROOT-1", "timeline"]) === true
+    );
+    expect(listing?.when?.({ child_issues: [{ key: "CORE-2" }] }, undefined as never)).toBe(true);
   }
 );
 
@@ -2463,13 +2682,85 @@ test("an issue status event refreshes its schedule and leaves reminder history a
   client.clear();
 });
 
-test("a milestone record refreshes only its issue reads and requests no reload", () => {
+test("a milestone record refreshes only its issue reads, its milestones among them, and requests no reload", () => {
   const incoming = eventsByType["milestone.recorded"];
   expect(reloadsOnLive(incoming)).toEqual([]);
   expect(eventRefreshTargets(incoming, "alice")).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "milestones"] },
   ]);
+});
+
+test.each(["issue.updated", "issue.closed"] as const)(
+  "%s of an issue in a milestone, or one a milestone waits for, reads that milestone list again and leaves other lists alone",
+  (type) => {
+    const client = new QueryClient();
+    const holds = issueMilestonesQuery("ROOT-1").queryKey;
+    const waits = issueMilestonesQuery("ROOT-2").queryKey;
+    const other = issueMilestonesQuery("ROOT-3").queryKey;
+    const none = { issues: [], milestones: [], omitted_issues: 0 };
+    client.setQueryData(holds, [{ id: "m1", issues: ["CORE-1"], waits_for: none }] as never);
+    client.setQueryData(waits, [
+      { id: "m2", issues: [], waits_for: { ...none, issues: ["CORE-1"] } },
+    ] as never);
+    client.setQueryData(other, [{ id: "m3", issues: ["CORE-9"], waits_for: none }] as never);
+    const changed = event(type, issue({ ancestors: [], changed: ["status"], status: "done" }));
+    expect(changed.issue_key).toBe("CORE-1");
+    refreshQueries(client, eventRefreshTargets(changed, "alice"));
+    expect([holds, waits, other].map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    client.clear();
+  }
+);
+
+test.each(["ask.answered", "ask.resolved", "ask.opened", "ask.edited", "ask.asked_of"] as const)(
+  "%s of a question a milestone waits for reads that milestone list again, on another issue too, and leaves other lists alone",
+  (type) => {
+    const client = new QueryClient();
+    const waits = issueMilestonesQuery("ROOT-2").queryKey;
+    const other = issueMilestonesQuery("ROOT-3").queryKey;
+    const none = { asks: [], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 };
+    client.setQueryData(waits, [
+      { id: "m2", issues: [], waits_for: { ...none, asks: ["ask-1"] } },
+    ] as never);
+    client.setQueryData(other, [
+      { id: "m3", issues: [], waits_for: { ...none, asks: ["ask-9"] } },
+    ] as never);
+    const incoming = eventsByType[type];
+    expect(incoming.payload).toMatchObject({ id: "ask-1" });
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    expect([waits, other].map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([
+      true,
+      false,
+    ]);
+    client.clear();
+  }
+);
+
+test("a plan record reads the issue's milestones again, and a run record does not", () => {
+  const plan = eventRefreshTargets(
+    {
+      ...eventsByType["milestone.recorded"],
+      payload: { issue: "CORE-1" },
+      type: "plan.recorded",
+    } as never,
+    "alice"
+  );
+  const run = eventRefreshTargets(
+    {
+      ...eventsByType["milestone.recorded"],
+      payload: { changed: ["ended_at"], id: "run-1", issue: "CORE-1" },
+      type: "step.recorded",
+    } as never,
+    "alice"
+  );
+  const milestones = { exact: true, queryKey: ["issue", "CORE-1", "milestones"] };
+  expect(plan).toContainEqual(milestones);
+  expect(run).not.toContainEqual(milestones);
 });
 
 test.each(["check_in.changed", "check_in.reminded"] as const)(
@@ -2622,6 +2913,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "child.added": event("child.added", { child_key: "CORE-2" }),
   "child.removed": event("child.removed", { child_key: "CORE-2" }),
   "child.status": event("child.status", { child_key: "CORE-2", from: "todo", to: "done" }),
+  "comment.accepted": event("comment.accepted", {
+    comment_id: "comment-1",
+    target: "session:planner",
+  }),
   "comment.anchor_refreshed": event("comment.anchor_refreshed", { anchor: null, id: "comment-1" }),
   "comment.answered": event("comment.answered", { anchor: null, id: "comment-1" }),
   "comment.created": event("comment.created", { anchor: null, id: "comment-1" }),
@@ -2630,6 +2925,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "comment.edited": event("comment.edited", { anchor: null, id: "comment-1" }),
   "comment.reopened": event("comment.reopened", { anchor: null, id: "comment-1" }),
   "comment.resolved": event("comment.resolved", { anchor: null, id: "comment-1" }),
+  "comment.withdrawn": event("comment.withdrawn", {
+    comment_id: "comment-1",
+    target: "session:planner",
+    session_id: "planner",
+  }),
   "decision.kept": event("decision.kept", {
     artifact_id: "artifact-3",
     block_id: "b-1",

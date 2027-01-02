@@ -822,6 +822,101 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 	}
 }
 
+func TestAnAdmissionIsUnreadOnlyWhereNothingOfTheRecordDecodes(t *testing.T) {
+	t.Parallel()
+	const sessionID, principal, key = "ses_known_unread", "person:ada@example.com", "the-registrations-key"
+	record := func(topics int) KnownSession {
+		return KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("unread", topics), Principal: principal,
+			KeyThumbprint: key, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PRIV"}})}
+	}
+	put := func(t *testing.T, kv nats.KeyValue, value string) {
+		t.Helper()
+		if _, err := kv.Put(sessionID, []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name             string
+		store            func(t *testing.T, known *KnownSessions, kv nats.KeyValue)
+		unread, recorded bool
+	}{
+		{"no record", func(*testing.T, *KnownSessions, nats.KeyValue) {}, false, false},
+		{"a record stored whole", func(t *testing.T, known *KnownSessions, _ nats.KeyValue) {
+			if err := register(t, known, record(10)); err != nil {
+				t.Fatal(err)
+			}
+		}, false, true},
+		{"a chunked record missing a chunk", func(t *testing.T, known *KnownSessions, kv nats.KeyValue) {
+			if err := register(t, known, record(400)); err != nil {
+				t.Fatal(err)
+			}
+			chunks := kvchunktest.LiveChunkKeys(t, kv)
+			if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+				t.Fatal(err)
+			}
+		}, false, true},
+		{"a chunked record whose head alone decodes", func(t *testing.T, known *KnownSessions, _ nats.KeyValue) {
+			watcher := known.watch()
+			kv, epoch := watcher.Handle()
+			whole := record(400)
+			whole.LastSeen, whole.PrincipalRecorded = known.now().UnixMilli(), true
+			body, err := json.Marshal(whole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = bytes.Replace(body, []byte(`"last_seen":`), []byte(`"last_seen":"at ",`+`"was":`), 1)
+			written, err := known.writeRecord(testwait.Context(t), watcher, kv, epoch, sessionID, whole, body, nil, kvchunk.Layout{},
+				func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+					return kv.PutWithin(ctx, sessionID, value)
+				}, nil)
+			if err != nil || !written.Stored || !written.Layout.Chunked() {
+				t.Fatalf("store the record in chunks: %+v, %v", written, err)
+			}
+		}, false, true},
+		{"a record that does not decode", func(t *testing.T, _ *KnownSessions, kv nats.KeyValue) { put(t, kv, `{"session_id":`) }, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known, kv := openKnownOn(t, conn, stillNow()), rawKnown(t, conn)
+			row.store(t, known, kv)
+			ctx := testwait.Context(t)
+			judged, _, err := known.JudgeRegistration(ctx, sessionID, principal, nil)
+			if err != nil {
+				t.Fatalf("judge the registration: %v", err)
+			}
+			admitted, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+			if err != nil {
+				t.Fatalf("admit the registration: %v", err)
+			}
+			for what, admission := range map[string]Admission{"the judgement": judged, "the admission": admitted} {
+				if admission.Unread() != row.unread || admission.Recorded() != row.recorded {
+					t.Errorf("%s says unread %t, recorded %t, want %t, %t", what, admission.Unread(), admission.Recorded(), row.unread, row.recorded)
+				}
+				if names := slices.Equal(admission.Received(), []string{"PRIV"}) && admission.HeldKey() == key; names != (row.recorded && !row.unread) {
+					t.Errorf("%s names the projects %v and the key %q", what, admission.Received(), admission.HeldKey())
+				}
+			}
+
+			before, beforeErr := kv.Get(sessionID)
+			leaving := admitted.LeavingRecord()
+			if leaving.LeavesRecord() != row.unread || admitted.LeavesRecord() {
+				t.Errorf("the admission leaves an unread record %t, and %t before LeavingRecord, want %t and false", leaving.LeavesRecord(), admitted.LeavesRecord(), row.unread)
+			}
+			if err := known.RecordRegistrationWithin(ctx, leaving, KnownSession{SessionID: sessionID}, nil); !errors.Is(err, ErrKnownSessionsUnavailable) {
+				t.Errorf("a registration that leaves the record as it stands is recorded with %v, want ErrKnownSessionsUnavailable", err)
+			}
+			after, afterErr := kv.Get(sessionID)
+			if beforeErr == nil && (afterErr != nil || after.Revision() != before.Revision()) || beforeErr != nil && afterErr == nil {
+				t.Errorf("the bucket holds %v (%v) after a registration that leaves the record as it stands, want %v (%v)", after, afterErr, before, beforeErr)
+			}
+			if err := known.RecordRegistrationWithin(ctx, admitted, record(10), nil); err != nil {
+				t.Errorf("record the admitted registration: %v", err)
+			}
+		})
+	}
+}
+
 func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmission(t *testing.T) {
 	t.Parallel()
 	const (

@@ -81,11 +81,65 @@ func sessionFile(home string) string {
 	return filepath.Join(home, ".omp", "agent", "sessions", "--work--", "2026-12-30T05-36-54-907Z_"+conversation+".jsonl")
 }
 
-// ways are the ways of the launcher to the sessions database: by the URL in the file that the role reads, or by
-// a URL of its own.
-var ways = map[string]func(dsn string) string{
-	"by the role's URL": nil,
-	"by its own URL":    func(dsn string) string { return dsn },
+// ways are the ways of the launcher to the conversation: in the sessions database by the URL in the file that the
+// role reads, there by a URL of its own, or in the file in the home of the role.
+var ways = map[string]func(*testing.T) (*ohmypi.OhMyPi, func(rows ...string)){
+	"by the role's URL": func(t *testing.T) (*ohmypi.OhMyPi, func(rows ...string)) { return inTheDatabase(t, nil) },
+	"by its own URL": func(t *testing.T) (*ohmypi.OhMyPi, func(rows ...string)) {
+		return inTheDatabase(t, func(dsn string) string { return dsn })
+	},
+	"in its file": inAFile,
+}
+
+// inAPane is the program of a role whose files the launcher sees.
+func inAPane(home string) (*ohmypi.OhMyPi, error) {
+	return ohmypi.Prepare(ohmypi.Settings{
+		Program:     []string{"/opt/omp/bin/omp", "acp"},
+		Environment: []string{"HOME=" + home, ompsessions.StorageVariable + "=" + ompsessions.FileStorage},
+		Directory:   "/work",
+		SeesFiles:   true,
+	})
+}
+
+// inAFile is inTheDatabase for a conversation in a file, in a home whose directory of Oh My Pi is a symlink.
+func inAFile(t *testing.T) (*ohmypi.OhMyPi, func(rows ...string)) {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(home, ".omp")); err != nil {
+		t.Fatal(err)
+	}
+	program, err := inAPane(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := sessionFile(home)
+	return program, func(rows ...string) {
+		t.Helper()
+		flag := os.O_APPEND
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			rows = append([]string{header}, rows...)
+		}
+		if len(rows) == 0 {
+			return
+		}
+		if rows[0] == header {
+			flag = os.O_TRUNC
+		}
+		err := os.MkdirAll(filepath.Dir(path), 0o700)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|flag, 0o600)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, err = file.WriteString(strings.Join(rows, "\n") + "\n")
+		if err := errors.Join(err, file.Close()); err != nil {
+			t.Error(err)
+		}
+	}
 }
 
 // inTheDatabase keeps the conversation in a sessions database, and gives the way to add rows to it. Rows that
@@ -295,6 +349,10 @@ func TestEndingOfATurn(t *testing.T) {
 			failure: answered(`{"message":"Every model cools down.","retryable":true,"code":"model_cooldown","retryAtMs":1798693200000}`),
 			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "model_cooldown", Message: "Every model cools down.", Retryable: &yes, RetryAt: time.UnixMilli(1798693200000).UTC()}},
 		},
+		"a conversation that Oh My Pi has closed, so it can run no further turn": {
+			failure: &acp.RequestError{Code: -32002, Message: "Resource not found: " + conversation, Data: json.RawMessage(`{"uri":"` + conversation + `"}`)},
+			want:    journal.Ending{Reason: launcherwire.EndReasonInterrupted},
+		},
 		"an error that says nothing of the model": {
 			failure: &acp.RequestError{Code: -32602, Message: "Invalid params"},
 			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "-32602", Message: "Invalid params"}},
@@ -312,11 +370,11 @@ func TestEndingOfATurn(t *testing.T) {
 			want:     journal.Ending{Reason: launcherwire.EndReasonCompleted},
 		},
 	}
-	for way, url := range ways {
+	for way, open := range ways {
 		for name, tc := range cases {
 			t.Run(way+", "+name, func(t *testing.T) {
 				t.Parallel()
-				program, keep := inTheDatabase(t, url)
+				program, keep := open(t)
 				keep(question, earlier, shorter)
 				agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
 				agent.Put(conversation, "an old message")
@@ -337,6 +395,99 @@ func TestEndingOfATurn(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestATurnThatOhMyPiStartsItself(t *testing.T) {
+	t.Parallel()
+	const line = `{"sessionId":"` + conversation + `","turnId":"b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b","moreWorkOwed":false,"stopReason":`
+	for name, tc := range map[string]struct {
+		rows   []string
+		end    string
+		reason launcherwire.EndReason
+		code   string
+	}{
+		"that completes":    {rows: []string{better}, end: `"end_turn"}`, reason: launcherwire.EndReasonCompleted},
+		"that a stop ended": {rows: []string{better}, end: `"cancelled"}`, reason: launcherwire.EndReasonStopped},
+		"that failed, before its rows are written": {end: `"end_turn","error":{"code":-32603,"message":"529 scripted failure","data":{"httpStatus":529}}}`,
+			reason: launcherwire.EndReasonFailed, code: "529"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, keep := inTheDatabase(t, nil)
+			keep(question, good)
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+			agent.Put(conversation, "an old message")
+			if _, err := program.Open(t.Context(), agentruntest.Connect(t, agent), conversation); err != nil {
+				t.Fatal(err)
+			}
+			start := program.Extension("_omp/turn/start", json.RawMessage(`{"sessionId":"`+conversation+`","turnId":"b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b","cause":"agent","detail":"async-result"}`))
+			if !start.Running || start.Result {
+				t.Errorf("the start of the turn says %+v", start)
+			}
+			keep(tc.rows...)
+			if end := program.Extension("_omp/turn/end", json.RawMessage(line+tc.end)); !end.Result || end.Running {
+				t.Errorf("the end of the turn says %+v", end)
+			}
+			if got := program.Ending(acp.PromptResponse{}, nil); got.Reason != tc.reason || got.Error.Code != tc.code || got.CostUSD != 0.25*float64(len(tc.rows)) {
+				t.Errorf("the turn ended as %+v, want %s %s and what this turn alone cost", got, tc.reason, tc.code)
+			}
+			keep(strings.Replace(busy, `"type":"message",`, `"type":"message","timestamp":"2026-12-30T05:37:04.887Z",`, 1))
+			if got := program.Ending(acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil); got.Reason != launcherwire.EndReasonCompleted {
+				t.Errorf("the turn of the next prompt ended as %+v, by a late row of the turn before", got)
+			}
+		})
+	}
+}
+
+// Without the first flag, Oh My Pi holds back each turn it starts itself until the next prompt. Without the second, it
+// does not say that a call to another agent runs, so the launcher takes its time for that of a call of the model.
+func TestOhMyPiIsAskedForItsOwnTurnsAndForItsCallsToOtherAgents(t *testing.T) {
+	t.Parallel()
+	sent, err := json.Marshal(prepare(t).Capabilities())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked struct {
+		Meta struct {
+			Omp struct {
+				AgentTurns        bool `json:"agentTurns"`
+				AgentMessageCalls bool `json:"agentMessageCalls"`
+			} `json:"omp"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns || !asked.Meta.Omp.AgentMessageCalls {
+		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself and for its calls to other agents: %v", sent, err)
+	}
+}
+
+// A job's ID starts again with each process of Oh My Pi, so the time of its start is part of what names it.
+func TestTheBackgroundJobsAreThoseOfOhMyPisNewestList(t *testing.T) {
+	program := prepare(t)
+	lists := func(jobs string) []agentrun.Job {
+		program.Extension("_omp/jobs", json.RawMessage(`{"sessionId":"`+conversation+`","jobs":[`+jobs+`]}`))
+		return program.Background()
+	}
+	const (
+		command  = `{"id":"sleep-1","type":"bash","label":"sleep 300","startedAt":1767142800000}`
+		again    = `{"id":"sleep-1","type":"bash","label":"sleep 300","startedAt":1767142900000}`
+		subagent = `{"id":"Reader","type":"task","label":"Read the file","startedAt":1767142801000}`
+	)
+	if got := program.Background(); len(got) != 0 {
+		t.Errorf("before the first list the jobs are %+v", got)
+	}
+	first := lists(command + "," + subagent)
+	if len(first) != 2 || first[0].Name != "sleep-1 (sleep 300)" || first[1].Name != "Reader (Read the file)" {
+		t.Fatalf("the jobs are %+v, want the command and the subagent", first)
+	}
+	if got := lists(subagent); len(got) != 1 || got[0].ID != first[1].ID {
+		t.Errorf("after the command ended the jobs are %+v, want the subagent", got)
+	}
+	if got := lists(again); len(got) != 1 || got[0].ID == first[0].ID {
+		t.Errorf("the job %+v of a later process has the ID of an earlier one, %q", got, first[0].ID)
+	}
+	if got := lists(""); len(got) != 0 {
+		t.Errorf("after an empty list the jobs are %+v", got)
 	}
 }
 
@@ -524,7 +675,7 @@ func TestACompactionCountsForOneTurn(t *testing.T) {
 // Oh My Pi says only in a sentence that it compacted the conversation, and its conversation shows it.
 func TestCompactionIsDoneWhenTheConversationShowsIt(t *testing.T) {
 	t.Parallel()
-	for way, url := range ways {
+	for way, open := range ways {
 		for name, tc := range map[string]struct {
 			rows []string
 			says string
@@ -535,7 +686,7 @@ func TestCompactionIsDoneWhenTheConversationShowsIt(t *testing.T) {
 		} {
 			t.Run(way+", "+name, func(t *testing.T) {
 				t.Parallel()
-				program, keep := inTheDatabase(t, url)
+				program, keep := open(t)
 				keep(question, earlier, strings.Replace(shorter, "86168235", "b0", 1))
 				agent := &agentruntest.Agent{ConfigDir: t.TempDir(), Play: func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if turn.Text() != "/compact Keep the role word." {
@@ -863,6 +1014,78 @@ func TestACommandOfOhMyPiIsSavedOnceAndRunsOnce(t *testing.T) {
 	}
 }
 
+// TestTheGateCountsATurnThatOhMyPiStartsItself closes turn admission on an idle agent, and Oh My Pi then starts a turn
+// itself. The gate says that a turn is open and that input came, and it does not cancel the turn, which ends as Oh My
+// Pi says.
+func TestTheGateCountsATurnThatOhMyPiStartsItself(t *testing.T) {
+	t.Parallel()
+	program, keep := inTheDatabase(t, nil)
+	keep(question, good)
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	agent.Put(conversation, "an old message")
+	runs, socket := launch(t, program, agent)
+	orders := testwait.Receive(t, "the orders of the agent", runs.orders)
+	if got, want := orders.CloseAdmission(), (agentrun.Admission{Closed: true}); got != want {
+		t.Fatalf("the close was answered %+v, want %+v", got, want)
+	}
+
+	const id = "b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b"
+	agent.Notify("_omp/turn/start", map[string]any{"sessionId": conversation, "turnId": id, "cause": "agent", "detail": "async-result"})
+	open := testwait.Until(t, "the open turn in the journal", func() (journal.Turn, bool) {
+		var saved struct{ Open journal.Turn }
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(socket), "journal", "state.json"))
+		if err != nil || json.Unmarshal(data, &saved) != nil {
+			return journal.Turn{}, false
+		}
+		return saved.Open, saved.Open.ID != ""
+	})
+	if open.Kind != journal.KindProgram || open.Stopped || open.Settled {
+		t.Errorf("the journal has the open turn %+v, want one of the program that nothing stopped", open)
+	}
+	if got, want := orders.AdmissionStatus(), (agentrun.Admission{Closed: true, TurnOpen: true, InputSinceClose: true}); got != want {
+		t.Errorf("during the turn the gate says %+v, want %+v", got, want)
+	}
+
+	keep(better)
+	agent.Notify("_omp/turn/end", map[string]any{"sessionId": conversation, "turnId": id, "moreWorkOwed": false, "stopReason": acp.StopReasonEndTurn})
+	if end := testwait.Receive(t, "the end of the turn", runs.ended); end.Turn != open.ID || end.Reason != launcherwire.EndReasonCompleted {
+		t.Errorf("the turn %s ended as %+v, want it completed", open.ID, end)
+	}
+	if got, want := orders.AdmissionStatus(), (agentrun.Admission{Closed: true, InputSinceClose: true}); got != want {
+		t.Errorf("after the turn the gate says %+v, want %+v", got, want)
+	}
+	for _, request := range agent.Requests() {
+		if request.Method == acp.AgentMethodSessionCancel || request.Method == acp.AgentMethodSessionPrompt {
+			t.Errorf("Oh My Pi got %s, want neither a cancel nor a prompt", request.Method)
+		}
+	}
+}
+
+// TestTheGateCountsAJobOfOhMyPi closes turn admission, and Oh My Pi then lists a background job, and later none. The gate
+// says that a job runs for as long as the newest list has it, and the list is no input.
+func TestTheGateCountsAJobOfOhMyPi(t *testing.T) {
+	t.Parallel()
+	program, keep := inTheDatabase(t, nil)
+	keep(question, good)
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	agent.Put(conversation, "an old message")
+	runs, _ := launch(t, program, agent)
+	orders := testwait.Receive(t, "the orders of the agent", runs.orders)
+	if got, want := orders.CloseAdmission(), (agentrun.Admission{Closed: true}); got != want {
+		t.Fatalf("the close was answered %+v, want %+v", got, want)
+	}
+	lists := func(want agentrun.Admission, jobs ...map[string]any) {
+		t.Helper()
+		agent.Notify("_omp/jobs", map[string]any{"sessionId": conversation, "jobs": append([]map[string]any{}, jobs...)})
+		testwait.Until(t, fmt.Sprintf("the gate to say %+v after a list of %d jobs", want, len(jobs)), func() (agentrun.Admission, bool) {
+			got := orders.AdmissionStatus()
+			return got, got == want
+		})
+	}
+	lists(agentrun.Admission{Closed: true, JobsRunning: true}, map[string]any{"id": "sleep-1", "type": "bash", "label": "sleep 300", "startedAt": 1767142800000})
+	lists(agentrun.Admission{Closed: true})
+}
+
 func TestClientsGetNoPlanMode(t *testing.T) {
 	t.Parallel()
 	program := prepare(t)
@@ -916,23 +1139,27 @@ func TestTheQuestionAsksForTheConversationsOfTheDirectory(t *testing.T) {
 	}
 }
 
-// Without the database, the launcher would never see a message in the conversation, and would start its turn again
+// Where the launcher cannot read the conversation, it would never see a message in it, and would start its turn again
 // with each repeat of the message.
-func TestAStartWithoutTheSessionsDatabaseIsRefused(t *testing.T) {
+func TestAStartWhoseConversationTheLauncherCannotReadIsRefused(t *testing.T) {
 	t.Parallel()
 	url := ompsessions.DSNFileVariable + "=/run/legion/url"
 	for name, tc := range map[string]struct {
-		storage []string
-		names   string
+		storage   []string
+		seesFiles bool
+		names     string
 	}{
-		"no store is named":          {[]string{url}, ompsessions.StorageVariable},
-		"files":                      {[]string{url, ompsessions.StorageVariable + "=file"}, ompsessions.StorageVariable},
-		"a database without its URL": {[]string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, ompsessions.DSNFileVariable},
+		"no store is named":                            {[]string{url}, false, ompsessions.StorageVariable},
+		"no store is named, and it sees the files":     {[]string{url}, true, ompsessions.StorageVariable},
+		"files that it does not see":                   {[]string{url, ompsessions.StorageVariable + "=file"}, false, ompsessions.StorageVariable},
+		"a database without its URL":                   {[]string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, false, ompsessions.DSNFileVariable},
+		"a database without its URL, beside the files": {[]string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, true, ompsessions.DSNFileVariable},
 	} {
 		_, err := ohmypi.Prepare(ohmypi.Settings{
 			Program:     []string{"/opt/omp/bin/omp", "acp"},
 			Environment: append([]string{"HOME=" + t.TempDir()}, tc.storage...),
 			Directory:   "/work",
+			SeesFiles:   tc.seesFiles,
 		})
 		if err == nil || !strings.Contains(err.Error(), tc.names) {
 			t.Errorf("%s: got %v, want an error that names %s", name, err, tc.names)
@@ -942,28 +1169,44 @@ func TestAStartWithoutTheSessionsDatabaseIsRefused(t *testing.T) {
 
 func TestConversationShowsAMessage(t *testing.T) {
 	t.Parallel()
-	for way, url := range ways {
+	for way, open := range ways {
 		t.Run(way, func(t *testing.T) {
 			t.Parallel()
-			showsAMessage(t, url)
+			showsAMessage(t, open)
 		})
 	}
 }
 
 func TestAConversationThatCannotBeReadIsNoAnswer(t *testing.T) {
 	t.Parallel()
-	program := prepareWith(t, "postgres://nobody@127.0.0.1:1/none?connect_timeout=1", environment(t.TempDir(), "/tmp/a7/sessions-url"))
-	if found, err := program.Shows(conversation, []string{"m-1"}); err == nil {
-		t.Errorf("Shows without the database = %+v and no error: the launcher then gives the message again", found)
+	home := t.TempDir()
+	sessions := filepath.Dir(filepath.Dir(sessionFile(home)))
+	if err := os.MkdirAll(filepath.Dir(sessions), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if place, err := program.Place(conversation, agentrun.Sought{ID: "205cda59"}); err == nil {
-		t.Errorf("Place without the database = %+v and no error", place)
+	if err := os.WriteFile(sessions, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := inAPane(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for without, program := range map[string]*ohmypi.OhMyPi{
+		"the database":           prepareWith(t, "postgres://nobody@127.0.0.1:1/none?connect_timeout=1", environment(t.TempDir(), "/tmp/a7/sessions-url")),
+		"the directory of files": files,
+	} {
+		if found, err := program.Shows(conversation, []string{"m-1"}); err == nil {
+			t.Errorf("Shows without %s = %+v and no error: the launcher then gives the message again", without, found)
+		}
+		if place, err := program.Place(conversation, agentrun.Sought{ID: "205cda59"}); err == nil {
+			t.Errorf("Place without %s = %+v and no error", without, place)
+		}
 	}
 }
 
-func showsAMessage(t *testing.T, url func(dsn string) string) {
+func showsAMessage(t *testing.T, open func(*testing.T) (*ohmypi.OhMyPi, func(rows ...string))) {
 	text := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
-	program, keep := inTheDatabase(t, url)
+	program, keep := open(t)
 	if found, err := program.Shows(conversation, []string{"m-1"}); found.ID != "" || err != nil {
 		t.Fatalf("a conversation that is not kept yet: %+v, %v", found, err)
 	}
