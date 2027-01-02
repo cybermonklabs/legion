@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Dispatch takes a wait that an agent saved before its process ended, when the wait arrives after the daemon reported that end.
+  Dispatch refused it before, and the agent's task started again at once instead of at the end of the wait.
+  A wait for a launch that the daemon retired, or whose scope ended, is still refused.
+time: 2027-01-02T08:30:00Z
+custom:
+  Issue: INFRA-8609

@@ -46,9 +46,10 @@ type PullRequestReview struct {
 // are every failed check name there, PassedChecks every name that passed, RunningChecks every name
 // still running and NotPassedChecks, by name, why each name that reads neither passed nor failed
 // does (cievents.WindowChecks, windowCheckLists), and Unread holds mergewindow.UnreadChecks while
-// the last read of that head's CI record failed or found none. The stack is known at a head when
-// StackHead and StackBase are that head and its base_ref, and StackNumber nil there means no
-// stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
+// the last read of that head's CI record failed or found none, or is older than that record. Such an
+// older read leaves ChecksHead and the lists empty, and fills CheckRuns, NotPassedChecks and
+// RequiredCheckStart. The stack is known at a head when StackHead and StackBase are that head and
+// its base_ref, and StackNumber nil there means no stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
 // or, in a row an event created, that no event or read has given yet, until a read or an event
 // carries it. Unread is sorted, each name once. UnreadCauses keeps the last failed answer.
 // GitHubReadiness is the observation from the independent readiness reader. ReadinessBeforePush is
@@ -761,19 +762,20 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				f.addCause(fact, cause)
 			}
 		}
+		var view cievents.WindowChecks
+		if settlement != nil && f.EventCIEvidence {
+			if err := json.Unmarshal(settlement, &view); err != nil {
+				return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, p.Head.HeadSHA, err)
+			}
+			f.CheckRuns, f.NotPassedChecks = windowPullRequestCheckRuns(view), view.NotPassed
+		}
+		if requiredCheckStart != nil {
+			f.RequiredCheckStart = *requiredCheckStart
+		}
 		if checksHead != nil {
 			f.ChecksHead = *checksHead
-			if requiredCheckStart != nil {
-				f.RequiredCheckStart = *requiredCheckStart
-			}
 			if f.EventCIEvidence {
-				var view cievents.WindowChecks
-				if err := json.Unmarshal(settlement, &view); err != nil {
-					return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-				}
 				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
-				f.CheckRuns = windowPullRequestCheckRuns(view)
-				f.NotPassedChecks = view.NotPassed
 			} else {
 				var view cirecord.Summary
 				if err := json.Unmarshal(settlement, &view); err != nil {
@@ -834,7 +836,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
 			(select d.owed_at from merge_window_repairs d where d.repo = $1 and d.number = h.number and (d.read_owed or d.reason <> 'mergeable')),
-			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving, first.required_check_started_at,
+			case when c.current then c.head_sha end, c.settlement, coalesce(c.unread or not c.current, true), mode.serving, first.required_check_started_at,
 			` + linkedFrom + `, ` + claim + `,
 			f.labels,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
@@ -859,8 +861,9 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				select head_sha, settlement, unread from pull_request_event_window_checks
 				where mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
 			)
-			select head_sha, settlement, unread from candidate
-			where case when mode.serving then ci_window_evidence_current($1, head_sha, settlement) else true end
+			select head_sha, settlement, unread,
+				case when mode.serving then ci_window_evidence_current($1, head_sha, settlement) else true end as current
+			from candidate
 		) c on true
 		left join pull_request_window_check_first_reads first on first.repo = $1 and first.number = h.number and first.head_sha = c.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
