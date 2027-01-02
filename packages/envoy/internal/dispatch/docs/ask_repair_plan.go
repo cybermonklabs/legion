@@ -10,7 +10,7 @@ import (
 
 func askRepairStep(plan askRepairPlan) string {
 	step := ", so delete the blocks to drop, all in one document edit (dispatch doc-edit, deleting a block " +
-		"by its id; one edit holding one delete per block), which keeps the question's paragraphs and the " +
+		"by its id, with the document token of a read; one edit holding one delete per block), which keeps the question's paragraphs and the " +
 		"first list after them, and keeps the same of every decision nested in the blocks it keeps, deleting " +
 		"whole a nested decision the rule leaves nothing of" +
 		"; the blocks to delete are " + strings.Join(plan.drop, ", ")

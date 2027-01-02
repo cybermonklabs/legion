@@ -218,7 +218,7 @@ func refuseDroppedOptionItem(list, item *pmdoc.Node, option model.AskOption) err
 		Reason: fmt.Sprintf("the edit drops the option %s, whose list item holds more than its plain line, "+
 			"and the ask-edit route does not delete what a person wrote under an option; its item reads %s; "+
 			"send that option back with this edit, or remove what the item holds with a document edit first "+
-			"(dispatch doc-edit, deleting a block by its id)",
+			"(dispatch doc-edit, deleting a block by its id, with the document token of a read)",
 			strconv.Quote(option.Label), strconv.Quote(strings.TrimSpace(markdown))),
 	}
 }
