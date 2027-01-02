@@ -76,9 +76,11 @@ type Message struct {
 	Duplicate  *bool         `json:"duplicate,omitempty"`
 }
 
-// CommentDocument is the part of GET /api/v1/artifacts/{id} that names a comment's document.
+// CommentDocument is the part of GET /api/v2/artifacts/{id} that names a comment's document: its
+// project and slug, and the issue that owns it, or nil for a project document.
 type CommentDocument struct {
-	ID      string `json:"id"`
-	Project string `json:"project"`
-	Slug    string `json:"slug"`
+	ID       string  `json:"id"`
+	Project  string  `json:"project"`
+	Slug     string  `json:"slug"`
+	IssueKey *string `json:"issue_key,omitempty"`
 }

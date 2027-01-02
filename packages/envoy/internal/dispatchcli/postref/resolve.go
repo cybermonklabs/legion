@@ -20,10 +20,12 @@ type Document struct {
 	Slug    string
 }
 
-// Resolved is the whole id of a post, and the project document that its address named, or nil.
+// Resolved is the whole id of a post, the project document that its address named, or nil, and
+// the comment that the resolution read, or nil when it read none.
 type Resolved struct {
 	ID       string
 	Document *Document
+	Comment  *posts.Comment
 }
 
 // CommentID resolves the comment that value names, as today's comment commands do. A value that is
@@ -69,7 +71,7 @@ func CommentID(ctx context.Context, x dispatchcli.Exec, value string) (Resolved,
 	if err := CheckStand(ref, value, commentStand(id, read.Comment), documentID); err != nil {
 		return Resolved{}, err
 	}
-	return Resolved{ID: id, Document: document}, nil
+	return Resolved{ID: id, Document: document, Comment: &read.Comment}, nil
 }
 
 // CommentThread resolves the comment whose thread a follow, an unfollow or a list of followers
