@@ -81,7 +81,7 @@ Where a pull request whose head branch is in the repository itself is open at a 
 Each deciding pull request is decided twice: where the two reads differ, the writer stores and posts nothing for that head and keeps its marks for a later pass.
 A success is posted only while each deciding pull request's newest stored decision is the one in the run and the pull request is still open at that head.
 A run whose conclusion, title, summary and revision are already posted is not handed to the publisher again.
-An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head.
+An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head, and a move marks those at the head it left as well as those at the head it reached.
 Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which is logged once for each pull request of each post and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the decision `revision`; the publisher logs its own lines under `dispatch: check publisher:`.
 
 ## Checks that prove no check
