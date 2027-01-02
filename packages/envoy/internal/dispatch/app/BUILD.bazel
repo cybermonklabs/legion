@@ -17,6 +17,7 @@ go_library(
         "priorities.go",
         "sets.go",
         "table_testhooks.go",
+        "test_reports.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
     visibility = [

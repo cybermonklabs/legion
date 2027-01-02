@@ -105,8 +105,8 @@ func partitionsOf(t *testing.T, database *store.Store, tables []string) []string
 }
 
 // keptRecord names the record in which a write keeps by design the key that it was sent: the run
-// whose context.issue POST /api/v2/going-runs records, or the test report that stores a declared
-// check of the key as sent and refuses it.
+// whose context.issue POST /api/v2/going-runs records, or the test report in which POST
+// /api/v2/projects/{key}/test-reports stores a declared check of the key as sent and refuses it.
 type keptRecord struct {
 	run    string
 	report int64
