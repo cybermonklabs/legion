@@ -43,6 +43,10 @@ var errUnwritten = errors.New("Oh My Pi did not say that it has written the turn
 // RoleText is the file with the role's text. Model is the model, or empty for the one of Oh My Pi's own
 // settings. ToolServers are the tool servers that the agent gets beside those of its own settings.
 //
+// RoleFiles is the directory for the skills and the task agents of the role where roles share a home, as in the tmux
+// panes of one person. Oh My Pi loads them beside those in its own directory, and a skill of the role stands in for
+// one of the same name. When RoleFiles is empty, they go into Oh My Pi's own directory.
+//
 // The environment says whether Oh My Pi keeps its conversation in the sessions database or in a file. SeesFiles is
 // true where the launcher sees the files in the home of the role, as in a tmux pane. In a pod it does not, so there
 // the conversation must be in the database. Sessions is the URL by which the launcher itself reaches that database,
@@ -54,6 +58,7 @@ type Settings struct {
 	Directory   string
 	Socket      string
 	RoleText    string
+	RoleFiles   string
 	Model       string
 	ToolServers []acp.McpServer
 	Sessions    string
@@ -122,9 +127,9 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	return o, nil
 }
 
-// Skills names Oh My Pi's own directory of skills.
+// Skills names the directory of the role's skills. Oh My Pi reads task agents from the directory agents beside it.
 func (o *OhMyPi) Skills() (host, directory string) {
-	return "omp", filepath.Join(o.agentDir, "skills")
+	return "omp", filepath.Join(cmp.Or(o.settings.RoleFiles, o.agentDir), "skills")
 }
 
 // Command starts Oh My Pi, which uses each tool without a question. The model has no tool that asks a
@@ -133,6 +138,10 @@ func (o *OhMyPi) Command() agentrun.Command {
 	argv := append(slices.Clone(o.settings.Program), "--approval-mode", "yolo", "--append-system-prompt", o.settings.RoleText)
 	if o.settings.Model != "" {
 		argv = append(argv, "--model", o.settings.Model)
+	}
+	if o.settings.RoleFiles != "" {
+		_, skills := o.Skills()
+		argv = append(argv, "--extension", o.settings.RoleFiles, "--skill", skills)
 	}
 	return agentrun.Command{
 		Argv:        argv,
