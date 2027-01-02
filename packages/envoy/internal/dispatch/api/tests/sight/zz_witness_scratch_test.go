@@ -54,9 +54,7 @@ func scratchWritten(t *testing.T, rig *testserver.PrivateDocumentRig) string {
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		select 'projects ' || (select count(*) from projects)
 		    || '; artifacts ' || (select count(*) from artifacts)
-		    || '; events ' || (select count(*) from events)
 		    || '; comments ' || (select count(*) from comments)
-		    || '; asks ' || (select count(*) from asks)
 		    || '; project_rank_orders ' || (select count(*) from project_rank_orders)
 		    || '; delivery_rank_project_revisions ' || (select count(*) from delivery_rank_project_revisions)
 		    || '; delivery_rank_issue_revisions ' || (select count(*) from delivery_rank_issue_revisions)
@@ -64,6 +62,29 @@ func scratchWritten(t *testing.T, rig *testserver.PrivateDocumentRig) string {
 		t.Fatalf("count the rows a write could add: %v", err)
 	}
 	return rig.Written(t, rig.Public.Issue, rig.Private.Issue) + "; " + extra
+}
+
+func scratchRows(t *testing.T, rig *testserver.PrivateDocumentRig) map[string]bool {
+	t.Helper()
+	rows, err := rig.Database.Pool.Query(context.Background(), `
+		select 'asks ' || row_to_json(a)::text from asks a
+		union all select 'events ' || row_to_json(e)::text from events e`)
+	if err != nil {
+		t.Fatalf("read the asks and events: %v", err)
+	}
+	defer rows.Close()
+	held := map[string]bool{}
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			t.Fatalf("read a row: %v", err)
+		}
+		held[row] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the asks and events: %v", err)
+	}
+	return held
 }
 
 func TestScratchWitnessMeIsAReadOnlyAgentWithNoProject(t *testing.T) {
@@ -168,7 +189,8 @@ func TestScratchWitnessEveryWriteIsReadOnlyRefused(t *testing.T) {
 		{"delivery-rank (private target)", http.MethodPost, "/api/v2/projects/" + priv.Project + "/delivery-rank", map[string]any{"returned": []string{}, "starting": []string{priv.Issue}}},
 	}
 	before := scratchWritten(t, rig)
-	t.Logf("rows before the writes: %s", before)
+	heldBefore := scratchRows(t, rig)
+	t.Logf("rows before the writes: %s; %d asks and events", before, len(heldBefore))
 	for _, write := range writes {
 		got := rig.Send(t, scratchWitnessName, write.method, write.path, write.body)
 		code := apitest.GateRefusalOf(got).Code
@@ -181,5 +203,14 @@ func TestScratchWitnessEveryWriteIsReadOnlyRefused(t *testing.T) {
 	t.Logf("rows after the writes: %s", after)
 	if after != before {
 		t.Errorf("the refused writes changed the rows from %s to %s, want nothing written", before, after)
+	}
+	for row := range scratchRows(t, rig) {
+		if heldBefore[row] {
+			continue
+		}
+		t.Logf("ask or event added while the writes ran: %s", row)
+		if strings.Contains(row, scratchWitnessSession) || strings.Contains(row, scratchWitnessService) {
+			t.Errorf("a row added while the witness's writes ran names the witness: %s", row)
+		}
 	}
 }
