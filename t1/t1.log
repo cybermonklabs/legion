@@ -1,0 +1,196 @@
+legion-remote-test: 04:20:34Z +0s ref abbb4dc7d8bb6ac1cc62ce4c52d19fb46431d551, run 20270102T041653Z-abbb4dc7d8bb-7b96, class build-nosandbox-spot, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2, 60 CPUs visible, kernel 6.18.66+, AppArmor cri-containerd.apparmor.d (enforce)
+legion-remote-test: 04:20:34Z +0s bucket: theorem-build-io-us-central1, this pod's BUILD_IO_BUCKET
+legion-remote-test: 04:20:34Z +0s image holds 20 of the 21 apt packages, not postgresql-client-18
+legion-remote-test: 04:20:37Z +3s deb set: postgresql-client-18 from gs://theorem-build-io-us-central1/out/legion/assets/debs/d13c5d8dcf6892a5358f378f22cde42e8eb3395e07447cf703fb380cc4fb1e06.tar, installed by apt from its signed PGDG index, nothing fetched
+legion-remote-test: 04:20:37Z +3s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+legion-remote-test: 04:20:37Z +3s asset copy: go1.27.5.linux-amd64.tar.gz from gs://theorem-build-io-us-central1/out/legion/assets/sha256/174b28eaedab…, no fetch from go.dev
+go version go1.27.5 linux/amd64
+legion-remote-test: 04:20:39Z +5s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 02edb411aecc…): downloading
+legion-remote-test: 04:20:39Z +5s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 04:20:39Z +5s toolchain: go1.27.5, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.53.0, tmux 3.5a, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e
+legion-remote-test: 04:20:39Z +5s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 04:20:55Z +21s source: from the build I/O bucket over Private Google Access, no fetch from github.com: in/legion-remote-test/src/history-6d567b37450152e64377b0ae0527b8159f608bbf-20270102.bundle, in/legion-remote-test/src/run-20270102T041653Z-abbb4dc7d8bb-7b96.bundle and 1 tip pack(s); 285587 non-blob objects across the staged histories
+legion-remote-test: 04:21:00Z +26s checked out abbb4dc7d8bb6ac1cc62ce4c52d19fb46431d551 Merge branch 'main' into legion/INFRA-9373
+legion-remote-test: 04:21:00Z +26s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 04:21:00Z +26s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1255, shared_preload_libraries [pg_textsearch], nats-server 2.15.4 with JetStream
+legion-remote-test: 04:21:00Z +26s the sidecar allows 10 prepared transactions
+legion-remote-test: 04:21:01Z +27s go cache: restored gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/sh.tar.gz, generation 1798863554345574: 23772608 compressed bytes, 757 entries, in 1 s; expired test results and refreshed trim.txt
+legion-remote-test: 04:21:05Z +31s go module cache: gs://theorem-build-io-us-central1/out/legion/gomod/1b8ff6aaa8dcc268437e6e49fc3aeb3c768c324f271bd8271c4987b31ffbcb9a.tar as the command's first GOPROXY, file:///work/gomodproxy
+legion-remote-test: 04:21:06Z +32s setup done: since the pod started its network received 1116086128 bytes and sent 2591134 bytes, every interface but lo
+legion-remote-test: 04:21:06Z +32s running in . as uid 1000: U=https://github.com/cybermonklabs/legion.git; B=refs/heads/INFRA-10495/scratch-t1; last=; idle=0; export GIT_TERMINAL_PROMPT=0
+while [ $idle -lt 120 ]; do
+  h=$(git ls-remote $U $B 2>/tmp/lserr | cut -f1); [ -s /tmp/lserr ] && { cat /tmp/lserr; idle=$((idle+5)); }
+  if [ -n "$h" ] && [ "$h" != "$last" ]; then
+    git fetch -q --depth=1 $U $h && git checkout -qf $h && { echo "=== LOOP $h"; s=$SECONDS; if [ -f zz-loop.sh ]; then bash zz-loop.sh 2>&1; fi; echo "=== DONE $h exit $? in $((SECONDS-s)) s"; }
+    last=$h; idle=0
+  else sleep 15; idle=$((idle+1)); [ $((idle%3)) = 0 ] && echo "=== idle $idle"; fi
+done
+legion-remote-test: the test command runs on CPUs 35-46
+=== LOOP 366618581de74244ca7c487dbc8899313d4e96a2
+== vet testhooks
+# github.com/sjawhar/envoy/internal/dispatch/store [github.com/sjawhar/envoy/internal/dispatch/store.test]
+internal/dispatch/store/row_security_direct_posts_fill_test.go:78:5: tableReadByStamp redeclared in this block
+	internal/dispatch/store/key_fill_first_keys_lock_generator_test.go:12:5: other declaration of tableReadByStamp
+internal/dispatch/store/row_security_direct_posts_fill_test.go:81:6: TestAStepPutAsideHoldsEachTableWhoseStampReadsIt redeclared in this block
+	internal/dispatch/store/key_fill_first_keys_lock_generator_test.go:15:6: other declaration of TestAStepPutAsideHoldsEachTableWhoseStampReadsIt
+internal/dispatch/store/lock_bound_batch_test.go:31:12: undefined: retryLockBoundBatch
+internal/dispatch/store/lock_bound_batch_test.go:59:12: undefined: retryLockBoundBatch
+vet exit 1
+== vet testhooks,multiprocess
+# github.com/sjawhar/envoy/internal/dispatch/store [github.com/sjawhar/envoy/internal/dispatch/store.test]
+internal/dispatch/store/row_security_direct_posts_fill_test.go:78:5: tableReadByStamp redeclared in this block
+	internal/dispatch/store/key_fill_first_keys_lock_generator_test.go:12:5: other declaration of tableReadByStamp
+internal/dispatch/store/row_security_direct_posts_fill_test.go:81:6: TestAStepPutAsideHoldsEachTableWhoseStampReadsIt redeclared in this block
+	internal/dispatch/store/key_fill_first_keys_lock_generator_test.go:15:6: other declaration of TestAStepPutAsideHoldsEachTableWhoseStampReadsIt
+internal/dispatch/store/lock_bound_batch_test.go:31:12: undefined: retryLockBoundBatch
+internal/dispatch/store/lock_bound_batch_test.go:59:12: undefined: retryLockBoundBatch
+vet exit 1
+== vet twobuild,upkeepbuild,testhooks
+# github.com/sjawhar/envoy/internal/dispatch/store [github.com/sjawhar/envoy/internal/dispatch/store.test]
+internal/dispatch/store/row_security_direct_posts_fill_test.go:78:5: tableReadByStamp redeclared in this block
+	internal/dispatch/store/key_fill_first_keys_lock_generator_test.go:12:5: other declaration of tableReadByStamp
+internal/dispatch/store/row_security_direct_posts_fill_test.go:81:6: TestAStepPutAsideHoldsEachTableWhoseStampReadsIt redeclared in this block
+	internal/dispatch/store/key_fill_first_keys_lock_generator_test.go:15:6: other declaration of TestAStepPutAsideHoldsEachTableWhoseStampReadsIt
+internal/dispatch/store/lock_bound_batch_test.go:31:12: undefined: retryLockBoundBatch
+internal/dispatch/store/lock_bound_batch_test.go:59:12: undefined: retryLockBoundBatch
+vet exit 1
+=== DONE 366618581de74244ca7c487dbc8899313d4e96a2 exit 0 in 314 s
+=== LOOP d21372f1874135d5e6dc56b40a056e69f5090d4b
+== vet testhooks
+vet exit 0
+== vet e2e,testhooks
+vet exit 0
+== vet bazel,testhooks
+vet exit 0
+== smalls
+exit 1
+packages [('issuerecords', 'pass', 12.75), ('reviewer', 'pass', 11.392), ('textversions', 'pass', 69.616), ('texttreefill', 'pass', 70.501), ('inbox/integration', 'pass', 108.629), ('workflowstore', 'pass', 110.994), ('store/storetest', 'fail', 126.337), ('sessionanswers', 'pass', 161.317), ('issuetree', 'fail', 190.064)]
+tests {'pass': 606, 'skip': 8, 'fail': 2} subtests {'pass': 1095, 'fail': 2, 'skip': 1}
+SKIP TestTheEvidenceOfAFunctionChild request_evidence_test.go:166: STORETEST_FUNCTION_EVIDENCE_CHILD is not set: this test is the child of TestTheEvidenceOfAFunctionHoldsItsArgumentsAndReads
+SKIP TestAProcessEndsWithOneWhereARequestLosesAnIndexChild request_indexes_test.go:1251: STORETEST_INDEX_CHECK_CHILD is not set: this test is the child of TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPass
+SKIP TestAProcessCountsCatalogueDeferredFunctionsChild request_indexes_test.go:1295: STORETEST_CATALOGUE_DEFER_CHILD is not set: this test is the child of TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFact
+SKIP TestAProcessSkipsStatementsSentByTestsAloneChild request_indexes_test.go:1438: STORETEST_TESTS_ALONE_CHILD is not set: this test is the child of TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSender
+SKIP TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders request_indexes_test.go:1344: storetest: dispatch_test_run_f086f6703a48e427_8d45f8dffacceae9 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 317
+SKIP TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPasses request_indexes_test.go:1201: storetest: dispatch_test_run_f086f6703a48e427_98328fa8bdf4fa27 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 314
+SKIP TestAProcessWritesTheEvidenceOfItsJudgementWhereItIsAskedTo request_evidence_test.go:62: storetest: dispatch_test_run_f086f6703a48e427_3da69dcaf82d3a13 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 286m
+SKIP TestStatementTimings statement_timing_test.go:38: DISPATCH_BENCH_DATABASE_URL must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset
+FAIL TestConversationReadsAChainOf1000LevelsInAnIssueOf5000ItemsInTime
+     conversation_scale_test.go:233: storetest: dispatch_test_run_a4e518e05afa3731_8981d26f7206d100 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 400ms
+     conversation_scale_test.go:233: a chain of 1,000 levels in an issue of 5,000 items, first page: reads=30 p50=192.943593ms p90=204.610452ms
+     conversation_scale_test.go:233: a chain of 1,000 levels in an issue of 5,000 items, first page: p90 204.610452ms, past the bound of 200ms
+     conversation_scale_test.go:233: a chain of 1,000 levels in an issue of 5,000 items, last page: reads=30 p50=170.581105ms p90=196.235734ms
+FAIL TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence/in_a_test
+     request_indexes_test.go:1276: the child summary did not count the catalogue-deferred function:
+     request_indexes_test.go:1310: storetest: dispatch_test_run_9f9d2f4b7bf0098e_0cf6b7b93d0f3ff1 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 220ms
+     request_indexes_test.go:1278: the process wrote [], want one process.json in a directory of its own
+FAIL TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence/in_a_Fill
+     request_indexes_test.go:1276: the child summary did not count the catalogue-deferred function:
+     request_indexes_test.go:1302: storetest: dispatch_test_run_2f39b29c84536799_bb51702de7a20aa6 cloned from dispatch_template_run_2f39b29c84536799_52644c0436df84d9 in 212ms
+     request_indexes_test.go:1278: the process wrote [], want one process.json in a directory of its own
+FAIL TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence
+     request_indexes_test.go:1266: storetest: dispatch_test_run_f086f6703a48e427_c0f18568a944c5a0 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 408ms
+== asof
+exit 0
+packages [('asof', 'pass', 88.381)]
+tests {'pass': 57} subtests {'pass': 655, 'fail': 0, 'skip': 0}
+== refs
+exit 0
+packages [('refs', 'pass', 171.243)]
+tests {'pass': 439, 'skip': 2} subtests {'pass': 953, 'fail': 0, 'skip': 0}
+SKIP TestExcerptStatementPlans excerpt_statement_plans_test.go:23: DISPATCH_BENCH_DATABASE_URL must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset
+SKIP TestStatementTimings statement_timing_test.go:27: DISPATCH_BENCH_DATABASE_URL must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset
+== graphcensus
+exit 0
+packages [('graphcensus', 'pass', 127.489)]
+tests {'pass': 116} subtests {'pass': 72, 'fail': 0, 'skip': 0}
+== outbox
+exit 1
+packages [('outbox', 'fail', 528.842)]
+tests {'pass': 773, 'fail': 2} subtests {'pass': 1772, 'fail': 0, 'skip': 0}
+FAIL TestTheOutboxKeepsTheModelsPublishOrder
+     publish_order_model_test.go:1050: model replay unavailable: pinned quint not on PATH: exec: "quint": executable file not found in $PATH. Run the Bazel target that declares Quint and its evaluator.
+FAIL TestTheOutboxKeepsTheModelsDeliveryPaths
+     publish_order_delivery_model_test.go:1155: model replay unavailable: pinned quint not on PATH: exec: "quint": executable file not found in $PATH. Run the Bazel target that declares Quint and its evaluator.
+== store
+exit 1
+packages [('store', 'fail', 31.256)]
+tests {'pass': 46, 'fail': 1} subtests {'pass': 87, 'fail': 1, 'skip': 0}
+FAIL TestAKeyFillEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit/in_the_pages_of_followers
+     key_fill_bound_generator_test.go:38: 0 first runs were slow (<nil>), want one or more, or the limit was never met
+FAIL TestAKeyFillEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit
+== api-asks
+exit 0
+packages [('api/tests/asks', 'pass', 285.248)]
+tests {'pass': 493} subtests {'pass': 949, 'fail': 0, 'skip': 0}
+== api-conversations
+exit 1
+packages [('api/tests/conversations', 'fail', 311.139)]
+tests {'pass': 893, 'fail': 1} subtests {'pass': 1767, 'fail': 2, 'skip': 0}
+FAIL TestALimitedMemberWritesToAnAgentOfTheirProjectAndReadsItsAnswer/messages
+     limited_member_test.go:563: storetest: dispatch_test_run_65db411785bb0d6a_1008ff31be7a8ef9 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 136ms
+     limited_member_test.go:648: bob's write to s1 under a key answers {"id":"112bc8a2-c18b-4e28-8501-88dbc1a92bd3","issue_key":null,"author":{"kind":"user","id":"bob@example.com","proven":true},"body":"Is the crane free?","target":"session:s1","in_reply_to":null,"broadcast_id":null,"created_at":"2027-01-02T05:00:16.003427Z","edited_at":null,"deleted_at":null,"deleted_by":null,"deliveries":[{"message_id":"112bc8a2-c18b-4e
+FAIL TestALimitedMemberWritesToAnAgentOfTheirProjectAndReadsItsAnswer/comments
+     limited_member_test.go:563: storetest: dispatch_test_run_65db411785bb0d6a_e696f78d521013f4 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 148ms
+     limited_member_test.go:648: bob's write to s1 under a key answers {"id":"3ed54245-1d73-48df-8c47-ee254e0ed47f","issue_key":null,"artifact_id":null,"direct_session_id":"s1","broadcast_id":null,"author":{"kind":"user","id":"bob@example.com","proven":true},"body":"Is the crane free?","anchor":null,"reply_to":null,"answers":null,"ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":
+FAIL TestALimitedMemberWritesToAnAgentOfTheirProjectAndReadsItsAnswer
+== api-delivery
+exit 1
+packages [('api/tests/delivery', 'fail', 195.199)]
+tests {'pass': 401, 'fail': 2} subtests {'pass': 1055, 'fail': 6, 'skip': 0}
+FAIL TestABaseSenderTakesNoReleaseOneAttempt/the_delete_of_a_message
+     release_one_base_senders_test.go:107: the base's the delete of a message takes [], want its own rows alone, [6728d64a-25af-40fa-958a-fcdc099ac5e5 ca76582a-1e7b-4ca3-801b-d94d6b524fa7] of {direct:ea70e6d1-be2d-4e59-8a31-2205aac9ac43 broadcastCopy:22b7a4a3-b529-467f-8e4a-b98403113532 carried:ca76582a-1e7b-4ca3-801b-d94d6b524fa7 retried:6728d64a-25af-40fa-958a-fcdc099ac5e5 both:6bd2bcbd-1e20-43a6-8250-80bbf1fed489}
+FAIL TestABaseSenderTakesNoReleaseOneAttempt/the_message_relay
+     release_one_base_senders_test.go:107: the base's the message relay takes [], want its own rows alone, [6728d64a-25af-40fa-958a-fcdc099ac5e5 ca76582a-1e7b-4ca3-801b-d94d6b524fa7] of {direct:ea70e6d1-be2d-4e59-8a31-2205aac9ac43 broadcastCopy:22b7a4a3-b529-467f-8e4a-b98403113532 carried:ca76582a-1e7b-4ca3-801b-d94d6b524fa7 retried:6728d64a-25af-40fa-958a-fcdc099ac5e5 both:6bd2bcbd-1e20-43a6-8250-80bbf1fed489}
+FAIL TestABaseSenderTakesNoReleaseOneAttempt/recordPendingMessageDelivery
+     release_one_base_senders_test.go:107: the base's recordPendingMessageDelivery takes [], want its own rows alone, [6728d64a-25af-40fa-958a-fcdc099ac5e5 ca76582a-1e7b-4ca3-801b-d94d6b524fa7] of {direct:ea70e6d1-be2d-4e59-8a31-2205aac9ac43 broadcastCopy:22b7a4a3-b529-467f-8e4a-b98403113532 carried:ca76582a-1e7b-4ca3-801b-d94d6b524fa7 retried:6728d64a-25af-40fa-958a-fcdc099ac5e5 both:6bd2bcbd-1e20-43a6-8250-80bbf1fed489}
+FAIL TestABaseSenderTakesNoReleaseOneAttempt/readOwedAttempts_and_adoptAttempt,_of_a_message
+     release_one_base_senders_test.go:107: the base's readOwedAttempts and adoptAttempt, of a message takes [], want its own rows alone, [6728d64a-25af-40fa-958a-fcdc099ac5e5 ca76582a-1e7b-4ca3-801b-d94d6b524fa7] of {direct:ea70e6d1-be2d-4e59-8a31-2205aac9ac43 broadcastCopy:22b7a4a3-b529-467f-8e4a-b98403113532 carried:ca76582a-1e7b-4ca3-801b-d94d6b524fa7 retried:6728d64a-25af-40fa-958a-fcdc099ac5e5 both:6bd2bcbd-1e20-43a6
+FAIL TestABaseSenderTakesNoReleaseOneAttempt
+     release_one_base_senders_test.go:86: storetest: dispatch_test_run_aee1d2752f711459_d537f1f59cd7d491 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 101ms
+FAIL TestAPostThatIsGoneEndsWithoutAComment/an_older_build_deletes_the_message,_during_the_send
+     undelivered_post_test.go:207: storetest: dispatch_test_run_aee1d2752f711459_cfd2270170f771ba cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 107ms
+     undelivered_post_test.go:224: the end left the undelivered comments ["TEST-1: Dispatch did not deliver the comment dispatch://TEST-1/comment/891d5b79-c352-45dd-ad8c-8435a91dc1b5 to the role `legion-test-planner`. It was first tried at 2027-01-02 05:03 UTC, and Dispatch stopped at 2027-01-02 05:03 UTC: no session took it in time (`expired`). To deliver it, find the session that should hold this role, and send it the w
+FAIL TestAPostThatIsGoneEndsWithoutAComment/an_older_build_deletes_the_message,_before_the_send
+     undelivered_post_test.go:207: storetest: dispatch_test_run_aee1d2752f711459_067e94e201afd8f6 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 100ms
+     undelivered_post_test.go:224: the end left the undelivered comments ["TEST-1: Dispatch did not deliver the comment dispatch://TEST-1/comment/2596b25f-af47-4ddb-8d28-3738ffa768c8 to the role `legion-test-planner`. It was first tried at 2027-01-02 05:03 UTC, and Dispatch stopped at 2027-01-02 05:03 UTC: no session took it in time (`expired`). To deliver it, find the session that should hold this role, and send it the w
+FAIL TestAPostThatIsGoneEndsWithoutAComment
+== api-documents
+exit 0
+packages [('api/tests/documents', 'pass', 267.877)]
+tests {'pass': 409, 'skip': 2} subtests {'pass': 2963, 'fail': 0, 'skip': 0}
+SKIP TestEditTimeHold edit_time_measure_hooks_test.go:928: EDIT_TIME_SHAPES is not set; packages/envoy/scripts/edit-time.sh sets it
+SKIP TestFiftyRewritesThroughTheRoute fifty_rewrites_hooks_test.go:20: EDIT_TIME_RUNS is not set; packages/envoy/scripts/edit-time.sh sets it
+== api-graph
+exit 0
+packages [('api/tests/graph', 'pass', 157.176)]
+tests {'pass': 293} subtests {'pass': 348, 'fail': 0, 'skip': 0}
+== api-inbox
+exit 0
+packages [('api/tests/inbox', 'pass', 90.271)]
+tests {'pass': 145} subtests {'pass': 266, 'fail': 0, 'skip': 0}
+== api-issues
+exit 1
+packages [('api/tests/issues', 'fail', 276.255)]
+tests {'pass': 598, 'fail': 1} subtests {'pass': 2149, 'fail': 0, 'skip': 0}
+FAIL TestReleaseOneSendsNoStatementThatNamesAMessageTable
+     release_one_statements_test.go:36: storetest: dispatch_test_run_ed52d8f5e04448c1_f8f7d56469c2c492 cloned from dispatch_shared_v1_0408e8c8d4606a03_a942b37ccfaf in 83ms
+     release_one_statements_test.go:38: the server does not preload pg_stat_statements (shared_preload_libraries = "pg_textsearch"): run this test in //packages/envoy/internal/dispatch/api/tests/issues:pg_stat_test
+== api-requests
+exit 0
+packages [('api/tests/requests', 'pass', 159.735)]
+tests {'pass': 493} subtests {'pass': 1209, 'fail': 0, 'skip': 0}
+== api-rest
+exit 1
+packages [('api/tests/rest', 'fail', 339.682)]
+tests {'pass': 574, 'skip': 2, 'fail': 2} subtests {'pass': 1854, 'fail': 0, 'skip': 0}
+SKIP TestAKeyedCommitCostsTheSameWhileAnotherSessionHoldsFiveThousandLocks mark_cost_measure_test.go:22: set DISPATCH_MARK_COST_MEASURE=1 to measure what a keyed commit costs
+SKIP TestCountedFailedImportKeepsOnlyHistory reason_802_close_test.go:593: set LEGION_TEST_FAILED_HISTORY_PRODUCER to the compiled daemon test binary
+FAIL TestEachCodeKeepsItsRenderedBytes
+     code_renderings_test.go:141: missing code-renderings file v2-MILESTONE_INPUT-400.v1-none.txt: run this test with -update-code-renderings to write it
+     code_renderings_test.go:141: missing code-renderings file v2-MILESTONE_NOT_FOUND-404.v1-none.txt: run this test with -update-code-renderings to write it
+     code_renderings_test.go:141: missing code-renderings file v2-MILESTONE_TASK_CONFLICT-409.v1-none.txt: run this test with -update-code-renderings to write it
+FAIL TestCommentAcceptancesHoldExactlyTheCommentsWithAnAcceptedAttempt
+     direct_post_acceptances_test.go:44: storetest: dispatch_test_run_5a002cc81eb44228_3c54a897761b94fd cloned from dispatch_template_run_5a002cc81eb44228_4f3eba58b58d1bc9 in 124ms
+     direct_post_acceptances_test.go:82: comment_acceptances holds [5cb51a44-c57e-4dcb-934c-811619d7e527 7a2c9e40-5d1b-4f63-8e75-1a2b3c4d5e01], want the comments S took [5cb51a44-c57e-4dcb-934c-811619d7e527 652ac247-430b-4671-94ba-fa33e7fe0acc 7a2c9e40-5d1b-4f63-8e75-1a2b3c4d5e01]
+     direct_post_acceptances_test.go:85: the comments with an accepted attempt are [5cb51a44-c57e-4dcb-934c-811619d7e527 7a2c9e40-5d1b-4f63-8e75-1a2b3c4d5e01], want [5cb51a44-c57e-4dcb-934c-811619d7e527 652ac247-430b-4671-94ba-fa33e7fe0acc 7a2c9e40-5d1b-4f63-8e75-1a2b3c4d5e01]
+== api-routes

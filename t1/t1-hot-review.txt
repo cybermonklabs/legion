@@ -1,0 +1,100 @@
+Head 8376393986d8337fd6d5d38c5a5bd18be581bbf0
+82 hot files; 20 taken (15 whole, 5 in part); 62 stay whole in T.
+
+Tests T's own migration, readiness, retirement, statement counts or API: 18
+packages/envoy/cmd/dispatch/migrate_test.go	proves T's migrations and release passes
+packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_setting_test.go	holds the sums of T's statements
+packages/envoy/internal/dispatch/readiness/native_attempt_keys_upgrade_test.go	expects no wait for release 1's copy of the messages and its writers, which release 1 does wait for
+packages/envoy/cmd/dispatch/readyz_test.go	expects no wait for release 1's copy of the messages, which release 1 does wait for
+packages/envoy/cmd/dispatch/roles_multiprocess_test.go	adds the job that drops the message tables
+packages/envoy/internal/dispatch/readiness/readiness_test.go	expects no wait for release 1's copy of the messages and its writers, which release 1 does wait for
+packages/envoy/cmd/dispatch/step_boot_test.go	records no receipt of release 1's pass over the writers, for which release 1 waits
+packages/envoy/internal/dispatch/store/migrations_written_once_test.go	names T's migrations
+packages/envoy/internal/dispatch/store/row_security_materialize_test.go	names T's migrations
+packages/envoy/internal/dispatch/store/retired_indexes_test.go	expects T's retirement of the vector index of message_block
+packages/envoy/internal/dispatch/store/retired_indexes_hooks_test.go	expects T's retirement of the vector index of message_block
+packages/envoy/internal/dispatch/api/tests/issues/projection_migrations_guard_test.go	drops the message tables from the lists that it guards
+packages/envoy/internal/dispatch/store/dispatch_reader_test.go	takes a column of message_send_request_keys off the list that the read role must not see
+packages/envoy/cmd/dispatch/coverage_counts_test.go	reads the coverage report without message_block, a member that T takes out of the API
+packages/envoy/cmd/dispatch/twobuild_seed_test.go	runs release 1 beside its base or after it; T deletes it, or turns its base into release 1, with the pins
+packages/envoy/internal/dispatch/api/tests/issues/projection_sql_guard_test.go	drops the message tables from the lists that it guards
+packages/envoy/internal/dispatch/store/testhooks.go	leaves out the retired indexes of the message tables, a list that T's product code adds
+packages/envoy/internal/dispatch/store/request_role_first_run_test.go	names T's migrations
+
+Deleted with the subject or its script: 5
+scripts/e2e/dispatch-historical-search-two-builds.sh	deleted: it starts a build from before release 1
+packages/envoy/internal/dispatch/store/moved_post_writers_test.go	deleted with the copy of the messages that it proves
+packages/envoy/internal/dispatch/store/storetest/locks.go	deletes ReleaseInTurn, which the tests of the bridge and the copy still call
+scripts/e2e/lib/start-settings.test.ts	drops the entry of a script that T deletes
+packages/envoy/internal/dispatch/outbox/delivery_intents_fill_deadlock_test.go	deleted with the key fill of messages
+
+Would drop proof of behavior release 1 still has: 35
+packages/envoy/internal/dispatch/api/tests/search/search_oracle_test.go	drops the message arm of the oracle; release 1's index still has message rows
+packages/envoy/internal/dispatch/store/content_surface_test.go	drops the message tables from the row policies that it proves; release 1 keeps those policies
+packages/envoy/internal/dispatch/store/storetest/request_calls.go	drops the proof of dispatch_message_search_keys, which stands on release 1
+packages/envoy/internal/dispatch/embedqueue/testhooks.go	drops message_block from the kinds that the queue and its report count; release 1 still counts it
+packages/envoy/internal/dispatch/store/key_fill_fixtures_test.go	drops the key fill of the message tables, or proves another table's in its place; release 1 still fills them
+packages/envoy/internal/dispatch/store/key_fill_timing_test.go	drops the key fill of the message tables, or proves another table's in its place; release 1 still fills them
+packages/envoy/internal/dispatch/store/row_security_missing_sources_table_test.go	drops the message tables from the row policies, keys and stamps that it proves, or proves comments in their place; release 1 keeps them
+packages/envoy/internal/dispatch/store/row_security_propagation_lookup_test.go	drops the message tables from the row policies, keys and stamps that it proves, or proves comments in their place; release 1 keeps them
+packages/envoy/internal/dispatch/store/content_required_parents_test.go	drops the message tables from the row policies that it proves; release 1 keeps those policies
+packages/envoy/internal/dispatch/api/tests/search/related_terms_test.go	drops messages from the inputs of the term counts, where release 1 still reads it
+packages/envoy/internal/dispatch/store/queue_trigger_owners_test.go	drops the queue rows of a message and of its bridge
+packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	drops messages from the inputs of the term counts, where release 1 still reads it
+packages/envoy/internal/dispatch/api/tests/checks/check_constraints_test.go	drops the check rules of message_deliveries, which stand on release 1
+packages/envoy/internal/dispatch/store/meaning_vectors_owners_test.go	drops the vectors of message_block, which release 1 keeps
+packages/envoy/internal/dispatch/store/message_recipient_decision_test.go	proves the recipient rule on comments in place of messages; release 1 keeps the rule on both
+packages/envoy/internal/dispatch/store/storetest/request_indexes.go	drops the exception for dispatch_message_search_keys, which stands on release 1
+packages/envoy/internal/dispatch/store/row_security_late_items_test.go	drops the message tables from the row policies, keys and stamps that it proves, or proves comments in their place; release 1 keeps them
+packages/envoy/internal/dispatch/store/derived_row_triggers_test.go	proves the trigger on the comments' dismissals in place of the one on the messages', which release 1 keeps
+packages/envoy/internal/dispatch/store/session_history_reader_test.go	proves the keys of comments in place of messages, or opens the schema before T; release 1 keeps both
+packages/envoy/internal/dispatch/store/key_fill_error_author_test.go	drops the key fill of the message tables, or proves another table's in its place; release 1 still fills them
+packages/envoy/internal/dispatch/store/row_security_first_keys_lock_test.go	drops the message tables from the row policies, keys and stamps that it proves, or proves comments in their place; release 1 keeps them
+packages/envoy/internal/dispatch/refs/kept_counts_cases_test.go	drops the marks that the message block tables make in the kept counts
+packages/envoy/internal/dispatch/api/tests/conversations/message_delete_deadlock_test.go	proves the delete beside the key fill of comments in place of messages; release 1 fills both
+packages/envoy/internal/dispatch/store/row_security_stamp_comparison_test.go	drops the message tables from the row policies, keys and stamps that it proves, or proves comments in their place; release 1 keeps them
+packages/envoy/internal/dispatch/store/refs_decisions_forms_migrations_test.go	drops the queue rows of the message side
+packages/envoy/internal/dispatch/store/refs_forms_migrations_test.go	drops the queue rows of the message side
+packages/envoy/internal/dispatch/store/refs_grammar_migrations_test.go	drops the queue rows of the message side
+packages/envoy/internal/dispatch/store/row_security_missing_sources_test.go	drops the message tables from the row policies, keys and stamps that it proves, or proves comments in their place; release 1 keeps them
+packages/envoy/internal/dispatch/store/user_threads_migrations_test.go	drops the threads that a message opens; release 1 keeps their triggers
+packages/envoy/internal/dispatch/embedqueue/coverage_oracle_test.go	drops message_block from the kinds that the queue and its report count; release 1 still counts it
+packages/envoy/internal/dispatch/store/graph_edges_restatements_test.go	drops the arms of the message tables, which release 1's view has
+packages/envoy/internal/dispatch/store/row_security_direct_posts_fill_test.go	drops the message tables from the row policies, keys and stamps that it proves, or proves comments in their place; release 1 keeps them
+packages/envoy/internal/dispatch/store/row_security_message_closure_test.go	drops the message tables from the row policies, keys and stamps that it proves, or proves comments in their place; release 1 keeps them
+packages/envoy/internal/dispatch/store/session_tuples_background_test.go	proves the keys of comments in place of messages, or opens the schema before T; release 1 keeps both
+packages/envoy/internal/dispatch/store/row_security_triggers_test.go	drops the message tables from the row policies, keys and stamps that it proves, or proves comments in their place; release 1 keeps them
+
+Taken in part: 5
+packages/envoy/internal/dispatch/store/key_fill_unsourced_test.go	in T1 in part: T keeps the end of the line that turns the bridge off, which release 1 has
+packages/envoy/internal/dispatch/store/row_security_stamp_columns_test.go	in T1 in part: T keeps the end of the states and the test of messages, which release 1 still stamps
+packages/envoy/internal/dispatch/store/migration_locks_test.go	in T1 in part: T keeps the name of an older build, for which its migrations ask
+packages/envoy/internal/dispatch/store/row_security_metadata_test.go	in T1 in part: T keeps a call whose form T changes, and the fill of messages in the list of fills, which release 1 has
+packages/envoy/internal/dispatch/store/row_security_lock_order_test.go	in T1 in part: T keeps a call whose form T changes
+
+Contains no test to move: 2
+docs/testing/bazel-test-services.md
+packages/envoy/internal/dispatch/store/storetest/BUILD.bazel
+
+Blocked by a helper required for release 1 coverage: 1
+packages/envoy/internal/dispatch/outbox/delivery_intents_old_build_test.go	stands on the new rig of delivery_intents_rig_test.go, which no longer writes a real message; delivery_intents_fill_deadlock_test.go, which proves release 1's key fill of messages, needs one
+
+Taken whole: 15
+packages/envoy/internal/dispatch/sessionanswers/main_query_test.go
+packages/envoy/internal/dispatch/api/tests/search/search_test.go
+packages/envoy/internal/dispatch/api/tests/conversations/message_publish_cutoff_test.go
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go
+packages/envoy/internal/dispatch/api/tests/search/search_meaning_residency_test.go
+packages/envoy/internal/dispatch/store/row_security_lost_copies_test.go
+packages/envoy/internal/dispatch/api/tests/rest/id_prefix_test.go
+packages/envoy/internal/dispatch/store/key_fill_turn_test.go
+packages/envoy/internal/dispatch/sessionanswers/answers_fixture_test.go
+packages/envoy/internal/dispatch/reviewer/record_test.go
+packages/envoy/internal/dispatch/asof/indexes_test.go
+packages/envoy/internal/dispatch/asof/send_request_keys_test.go
+packages/envoy/internal/dispatch/embedqueue/coverage_counts_test.go
+packages/envoy/cmd/dispatch/search_ranking_bm25_test.go
+packages/envoy/internal/dispatch/sessionanswers/changes_test.go
+
+Red with T1; the plain base passed the same load: 1
+packages/envoy/internal/dispatch/store/row_security_key_lookups_test.go	red in two component index cases on release 1 with T1; the plain base passes four times under the same test load

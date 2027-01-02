@@ -1,0 +1,30 @@
+Candidate 0d3473e5de1e093d9b0fc178aa7b22e36ac21650
+Base abbb4dc7d8bb6ac1cc62ce4c52d19fb46431d551
+
+The changed declaration scan lists 74 non-test declarations in selected Go files. The caller scan found 575 textual references, including false positives for generic names such as Store and message. The older-build scan is in t1-helper-audit-flagged.txt. Direct API helper calls and the relevant older-build operations were then read from this candidate's Git tree.
+
+Removed:
+- api/apitest/testserver/direct_post_acts.go: CarriedMessage feeds release_one_base_senders_test.go, which selects actual message_deliveries with the pinned older sender's predicates. The changed seed removed the rows that test must select. It also serves conversations and REST tests. Keep the entire helper at the base version.
+- api/apitest/testserver/kept_delivery_expiry.go: SeedKeptAttempt feeds undelivered_post_test.go, whose older-build cases update messages.deleted_at before or during a send. The changed seed removed those messages, so the delete did nothing. Keep the entire helper at the base version.
+- The eight-file outbox rig group was already removed. The unchanged delivery_intents_fill_deadlock_test.go calls baseMessage to write a quoted reply into real message rows. T's changed rig removes that method.
+
+Retained cross-package helpers:
+- CommitKeyedDelivery: all five callers are changed conversation/request tests. They exercise release 1's replay and delivery; none runs an older server or deletes message rows through an older writer.
+- DeliveredPosts: the sole use is the selected requests/as_of_threads_test.go. It compares reads at past positions and does not start an older server.
+- DismissedScaleMessagePairs: used by the selected Inbox scale seed and by plain/v1_same_answers_test.go and roundtrips/read_round_trip_seed_test.go. These compare route answers and read round trips. No caller starts an older server or deletes the message side. The latter two packages must run at the final head.
+- StrandKeyedSends: sole caller TestTheDeliverySweepSettlesWhatItCannotSend. It tests the current sweep, keeps the combined pending count over both delivery tables, and invokes no older process. The whole delivery package must pass after the two restorations.
+- BaseShapedPost: the two REST callers exercise event readers and session visibility of a node with old graph metadata. They inspect comments and graph nodes, and invoke no older server or older delete. The REST package must run with the corrected helpers.
+- olderDirectMessage: only used to seed NoProject row-access cases. These execute current routes and inspect authorization; no older process or older delete acts on the seeded message.
+
+Retained package-local helpers with old-build references:
+- seedOneOfEveryKind in texttreefill: window_test.go inserts an older saved rebuild cursor. It resumes the current fill; no older process reads or deletes the fixture.
+- seedResume: shared with roles_multiprocess_test.go's TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne, which restarts processes of this build. The multiprocess Bazel suite passed at d5b9577f3eb, with the same changed worker source.
+- correctPost/writeIssueMessage in textversions: callers store historical message events and read their comment representations. The whole package passed in the first trial. No caller runs an older server or modifies the seeded messages through an older writer.
+- sessionanswers fixture methods editMessage/deleteMessage/commandDelivery write comment state plus historical message event payloads. The entire package passed in the first trial; callers read current session answers and run no older server.
+- seedMessage in outbox and insertScopeMessage in refs feed current lookup/publication/scope tests. Their package runs passed apart from the two missing-Quint cases; both Quint targets subsequently passed in Bazel.
+
+Browser helpers:
+- seedBulkAgentThreads has one caller, inbox-mark-all.e2e.ts. Its Bazel shard passed at d5b9577f3eb.
+- Every setCreatedAt call in the candidate passes comments. None names an older server or a message-table delete.
+
+No additional older-server/delete dependency was identified. This is a source audit, not proof that every caller passed. Final-head test evidence is recorded separately.

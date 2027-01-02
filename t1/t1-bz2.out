@@ -1,0 +1,10 @@
+legion-remote-test: class build-nosandbox-spot, picked for --bazel: under gVisor, a Bazel action that gets a network namespace of its own fails
+legion-remote-test: no .github/ci-images.yaml at 8376393986d8337fd6d5d38c5a5bd18be581bbf0: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 8376393986d8337fd6d5d38c5a5bd18be581bbf0, each held to its sha256
+legion-remote-test: source bundle: steps 20270102T053418Z-8376393986d8-b709 auth=0.5 list=0.5 mirror=109.6 refs=163.0 bundles=65.8 lookup=1.6 upload=5.5
+legion-remote-test: source bundle: staged 20270102T053418Z-8376393986d8-b709 in 347 s; the pod reads in/legion-remote-test/src/history-6d567b37450152e64377b0ae0527b8159f608bbf-20270102.bundle, in/legion-remote-test/src/run-20270102T053418Z-8376393986d8-b709.bundle and 1 tip pack(s) from the build I/O bucket of its region over Private Google Access
+legion-remote-test: job builds/legion-rt-4fwsd: bazel at 8376393986d8 on build-nosandbox-spot (native), test container 16 CPU 101035Mi; run 20270102T053418Z-8376393986d8-b709
+legion-remote-test: following the log into runs/t1-bz2.log
+legion-remote-test: waiting: the manager theorem-multikueue holds the Job, and no worker has admitted it yet
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker theorem-us-central1
+legion-remote-test: attempt 1: pod legion-rt-4fwsd-bt24c on node gke-theorem-us-centr-nap-andard-60-ls-ff19748a-b8th runs the test
