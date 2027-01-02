@@ -827,7 +827,8 @@ func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessa
 		held, err := operatorControllerHolds(ctx, tx, message.Project, project, role, session)
 		return failedEventOwner{}, held, err
 	}
-	if untrusted || !claim.KeyOfProject(message.Project, recipient.Issue) {
+	_ = untrusted
+	if !claim.KeyOfProject(message.Project, recipient.Issue) {
 		return failedEventOwner{}, true, nil
 	}
 	return failedEventOwner{issue: recipient.Issue, claim: recipient.Token, role: recipient.Role}, true, nil
