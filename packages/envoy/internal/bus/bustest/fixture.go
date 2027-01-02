@@ -146,7 +146,7 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 		}
 	}
 	if synced {
-		if err := ProvisionSyncedPrivateProjects(js, replicas); err != nil {
+		if err := ProvisionSyncedPrivateProjects(js, replicas); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
 			return err
 		}
 	}
