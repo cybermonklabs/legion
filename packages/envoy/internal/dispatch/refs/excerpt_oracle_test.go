@@ -2208,7 +2208,7 @@ func (twins excerptTwins) histories(t *testing.T) {
 				number := max(1, latest-random.IntN(2))
 				step = fmt.Sprintf("the reconciliation's record of its read of version %d", number)
 				write = func(tx pgx.Tx, _ excerptBuild, document string) []Target {
-					moved, err := RecordExcerpts(ctx, tx, document, number, cut.excerpts)
+					moved, err := recordAllExcerpts(ctx, tx, document, number, cut.excerpts)
 					if err != nil {
 						t.Fatalf("record version %d: %v", number, err)
 					}

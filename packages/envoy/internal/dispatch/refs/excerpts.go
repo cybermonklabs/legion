@@ -49,23 +49,31 @@ func MentionExcerpts(markdown string, blocks []pmdoc.BlockOffset, located []text
 	return excerpts
 }
 
-func RecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+// RecordExcerpts writes the excerpts of version on at most most of the document's references, and answers
+// those whose served excerpt moved. more says that it left some. A reference that it wrote needs no write
+// again, so the caller repeats the call until none is left, and only that last call records that the
+// document's excerpts are those of version.
+func RecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt, most int) (moved []Target, more bool, err error) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
 	batch := &pgx.Batch{}
 	restoreTimeout := store.QueueStatementTimeout(batch, excerptWriteStatementTimeout)
 	restorePlan := store.QueueListPlan(batch, len(ids))
-	var moved []Target
-	batch.Queue(recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts).Query(func(rows pgx.Rows) error {
-		var err error
-		moved, err = scanTargets(rows, nil)
+	batch.Queue(recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts, most).Query(func(rows pgx.Rows) error {
+		var kind, id *string
+		_, err := pgx.ForEachRow(rows, []any{&more, &kind, &id}, func() error {
+			if kind != nil && id != nil {
+				moved = append(moved, Target{Kind: *kind, ID: *id})
+			}
+			return nil
+		})
 		return err
 	})
 	restorePlan()
 	restoreTimeout()
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, fmt.Errorf("record reference excerpts of %s: %w", fromID, err)
+		return nil, false, fmt.Errorf("record reference excerpts of %s: %w", fromID, err)
 	}
-	return moved, nil
+	return moved, more, nil
 }
 
 const excerptWriteStatementTimeout = 150 * time.Second
@@ -141,7 +149,10 @@ func excerptNeedsWrite(cut string) string {
 		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (` + cut + `.block_id, ` + cut + `.text)))`
 }
 
-var recordRuleWrites = `
+// recordRuleWrites is the write of a version's excerpts behind the CTEs e and document. bound ends the
+// query of the references to write, and last is a condition on the two writes that end the document's debt.
+func recordRuleWrites(bound, last string) string {
+	return `
 	cut as materialized (
 		select r.from_kind, r.from_id, r.to_kind, r.to_id, e.block_id, e.text,
 		       case when r.excerpt_version is not null then r.excerpt_text end as served_text,
@@ -151,7 +162,7 @@ var recordRuleWrites = `
 			where from_kind = 'artifact' and from_id = $1::text and (select recorded from document)
 		) r
 		full join e on e.kind = r.to_kind and e.id = r.to_id
-		where ` + excerptNeedsWrite("e") + `
+		where ` + excerptNeedsWrite("e") + bound + `
 	),
 	written as (
 		update refs r
@@ -164,30 +175,39 @@ var recordRuleWrites = `
 	),
 	checked as (
 		insert into reference_excerpt_freshness as f (artifact_id, version)
-		select $1::text::uuid, $2 from document where recorded and unchecked
+		select $1::text::uuid, $2 from document where recorded and unchecked` + last + `
 		` + raiseFreshness + `
 	),
 	settled as (
 		delete from reference_excerpt_owed o
-		where o.artifact_id = $1::text::uuid and o.version <= $2 and (select recorded from document)
-	)
-	select w.to_kind, w.to_id from written w
-	where (w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)
-	order by w.to_kind, w.to_id`
+		where o.artifact_id = $1::text::uuid and o.version <= $2 and (select recorded from document)` + last + `
+	)`
+}
 
+const movedByRecord = `(w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)`
+
+// The full join of cut also holds the excerpts with no reference. They are never written, so they must
+// not count among the references that one call takes.
 var recordExcerptsStatement = `
 	` + unnestedExcerpts + `,
 	document as (
 		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) <= $2 as recorded,
 		       ` + freshnessBelowVersion + ` as unchecked
-	),` + recordRuleWrites
+	),` + recordRuleWrites(` and num_nonnulls(r.to_id) = 1
+		limit $7`, ` and (select count(*) from cut) < $7`) + `
+	select (select count(*) from cut) >= $7, w.to_kind, w.to_id
+	from (select 1) one left join written w on ` + movedByRecord + `
+	order by w.to_kind, w.to_id`
 
 var queueRecordExcerptsStatement = `
 	` + unnestedExcerpts + `,
 	document as (
 		select true as recorded,
 		       ` + freshnessBelowVersion + ` as unchecked
-	),` + recordRuleWrites
+	),` + recordRuleWrites("", "") + `
+	select w.to_kind, w.to_id from written w
+	where ` + movedByRecord + `
+	order by w.to_kind, w.to_id`
 
 var recordDifferingExcerptsStatement = `
 	with p(from_kind, from_id, to_kind, to_id, block_id, text) as materialized (

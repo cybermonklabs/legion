@@ -250,7 +250,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 // refs_forms_owed before it writes the post's block state, and the block-index drains write the
 // block state before they settle refs_forms_owed, so two of them that ran at once on the same post
 // would take the two rows in opposite orders and deadlock. A forms drain started while a writer
-// holds the post's row waits for it, and indexes the post once it is released.
+// holds the post's row tries for it again and again, and indexes the post once it is released.
 func TestADrainOfADirectPostWaitsForItsRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -285,32 +285,22 @@ func TestADrainOfADirectPostWaitsForItsRow(t *testing.T) {
 	if err := LockCommentOwners(ctx, holder, []string{post}); err != nil {
 		t.Fatalf("take the direct post's row: %v", err)
 	}
+	tries := &storetest.StatementArgsRecorder{}
+	drains := storetest.Traced(t, database.Pool, tries, nil)
 	drained := make(chan drainAnswer, 1)
 	go func() {
-		indexed, err := ReindexOwed(ctx, database.Pool, Owed{Queue: RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}, testOrigins)
+		indexed, err := ReindexOwed(ctx, drains, Owed{Queue: RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}, testOrigins)
 		drained <- drainAnswer{indexed: indexed, err: err}
 	}()
-	type seen struct {
-		answer  drainAnswer
-		early   bool
-		waiting int
-	}
-	got := testwait.Until(t, "the forms drain to queue behind the direct post's row, or to answer", func() (seen, bool) {
+	testwait.Until(t, "the forms drain to try for the direct post's row again after it did not get it", func() (struct{}, bool) {
 		select {
 		case answer := <-drained:
-			return seen{answer: answer, early: true}, true
+			t.Fatalf("the forms drain answered (indexed %v, error %v) while a writer held the direct post's row: it takes no lock of the post, so a block-index drain of it can run at the same time",
+				answer.indexed, answer.err)
 		default:
 		}
-		waiting, err := storetest.LockWaiters(ctx, holder)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return seen{waiting: waiting}, waiting > 0
+		return struct{}{}, len(tries.Matching("from comments", "for no key update", "nowait")) > 1
 	})
-	if got.early {
-		t.Fatalf("the forms drain answered (indexed %v, error %v) while a writer held the direct post's row: it takes no lock of the post, so a block-index drain of it can run at the same time",
-			got.answer.indexed, got.answer.err)
-	}
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the direct post's row: %v", err)
 	}

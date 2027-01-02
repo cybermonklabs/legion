@@ -177,7 +177,7 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 		"A paragraph that cites nothing, edited."), 2001), "")
 	reconciliation := func(tx pgx.Tx, document string, number int, cut cutText) int64 {
 		return refsUpdatesOf(t, tx, func() {
-			if _, err := RecordExcerpts(ctx, tx, document, number, cut.excerpts); err != nil {
+			if _, err := recordAllExcerpts(ctx, tx, document, number, cut.excerpts); err != nil {
 				t.Fatalf("record version %d of %s: %v", number, document, err)
 			}
 		})
@@ -359,7 +359,7 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 
 	recorded := map[Target]model.GraphExcerpt{{Kind: "issue", ID: "CORE-1"}: {BlockID: "b-CORE-1", Text: "the cut of CORE-1, recorded"}}
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		if _, err := RecordExcerpts(ctx, tx, ours.id, 2, recorded); err != nil {
+		if _, err := recordAllExcerpts(ctx, tx, ours.id, 2, recorded); err != nil {
 			t.Fatalf("record version 2 of %s: %v", ours.id, err)
 		}
 		writePhase(t, tx, "record version 2 of "+previous.id+" as the release before does", func(b *store.WriteBatch) {

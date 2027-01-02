@@ -454,6 +454,71 @@ func TestTheCloseOfADeletedRoomEndsAtItsLimitAndIsTriedAgain(t *testing.T) {
 	requireHoldEnds(t, counts, "deleted-room", 1, 0)
 }
 
+// TestALongListOfExcerptsIsRecordedInPartsThatStand stops the second step of each of three runs. What the first
+// step of a run wrote stands, so the next run goes on from there. But a part does not say that the rest fits in the
+// limit, so the three ends are in a row.
+func TestALongListOfExcerptsIsRecordedInPartsThatStand(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, writer := blockIndexService(t)
+	var cited strings.Builder
+	for issue := range 9 {
+		fmt.Fprintf(&cited, " dispatch://CORE-%d", 101+issue)
+	}
+	document := writeIndexedDocument(t, database, writer, "long-list", "This paragraph cites"+cited.String()+".\n")
+	settle(t, database, document)
+	if _, err := database.Pool.Exec(ctx, `
+		with stale as (delete from reference_excerpt_freshness where artifact_id = $1::text::uuid)
+		update refs set excerpt_version = null, excerpt_block_id = null, excerpt_text = null
+		where from_kind = 'artifact' and from_id = $1::text
+	`, document); err != nil {
+		t.Fatalf("take the document's excerpts away: %v", err)
+	}
+	service := newExcerptService(t, database, nil)
+	service.excerptBatchSize = 2
+	counts := limitSteps(service, quickHold)
+	markdown, blocks, err := service.TextWithBlocks(ctx, document)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+	mentions := refs.NewReader(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"}, "artifact", document, testOrigins).Mentions(markdown)
+	excerpts := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), mentions, testOrigins)
+	record := func() (excerptRecordOutcome, error) {
+		return service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: 1}, excerpts, &markdown, pmdoc.ServedSchema())
+	}
+	requireWritten := func(what string, want int, fresh bool) {
+		t.Helper()
+		var written, all int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) filter (where excerpt_version = 1 and excerpt_text is not null), count(*)
+			from refs where from_kind = 'artifact' and from_id = $1`, document).Scan(&written, &all); err != nil {
+			t.Fatal(err)
+		}
+		if freshness := excerptFreshnessOf(t, database, document); written != want || all != 9 || (freshness != nil) != fresh {
+			t.Fatalf("%s: %d of %d excerpts stand, and the document is fresh at %v; want %d of 9, and it fresh: %t", what, written, all, derefOrNil(freshness), want, fresh)
+		}
+	}
+
+	steps := 0
+	service.afterExcerptLock = func(string) {
+		if steps++; steps%2 == 0 {
+			pastTheLimit(t)
+		}
+	}
+	for run := 1; run <= 3; run++ {
+		if _, err := record(); !stoppedAtLimit(err) {
+			t.Fatalf("run %d answered %v, want its second step stopped at the limit", run, err)
+		}
+		requireWritten(fmt.Sprintf("after run %d", run), 2*run, false)
+	}
+	requireHoldEnds(t, counts, "reference-excerpts", 3, 1)
+	service.afterExcerptLock = nil
+	if outcome, err := record(); err != nil || outcome != excerptRecorded {
+		t.Fatalf("the run with no stop answered %v (%v), want the excerpts recorded", outcome, err)
+	}
+	requireWritten("after the run with no stop", 9, true)
+}
+
 func TestThreeEndsInARowAreCountedForADocumentPutOffBeforeTheServerStarted(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

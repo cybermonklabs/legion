@@ -2,8 +2,11 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,7 +44,7 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 		t.Fatalf("drift before recording = %#v, %v; want the document at version 1", drifted, err)
 	}
 	excerpt := model.GraphExcerpt{BlockID: "b1", Text: "see dispatch://CORE-1"}
-	moved, err := RecordExcerpts(ctx, database.Pool, document, 1, map[Target]model.GraphExcerpt{{Kind: "issue", ID: "CORE-1"}: excerpt})
+	moved, err := recordAllExcerpts(ctx, database.Pool, document, 1, map[Target]model.GraphExcerpt{{Kind: "issue", ID: "CORE-1"}: excerpt})
 	if err != nil {
 		t.Fatalf("record: %v", err)
 	}
@@ -74,6 +77,109 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	requireFreshness(t, database.Pool, "the marking", document, 1)
 	if marked, err := MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 0 {
 		t.Fatalf("marking again = %d, %v; want none, owed rows being not stale", marked, err)
+	}
+}
+
+func recordAllExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+	moved, more, err := RecordExcerpts(ctx, q, fromID, version, excerpts, math.MaxInt32)
+	if more {
+		return nil, errors.New("one write without a bound left some of the document's excerpts")
+	}
+	return moved, err
+}
+
+// TestExcerptsWrittenInPartsAreThoseOfOneWrite writes version 2 on a document that holds each kind of stored
+// excerpt, once two references at a time and once whole. The writes in parts leave the document owed until the
+// last of them, and then the two hold the same. Version 2 also has two excerpts with no reference, as many as
+// one call takes, which must not keep the document owed for good.
+func TestExcerptsWrittenInPartsAreThoseOfOneWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	createReferenceProject(t, tx, "CORE")
+	cut := map[Target]model.GraphExcerpt{
+		{Kind: "issue", ID: "CORE-98"}: {BlockID: "b98", Text: "no reference"},
+		{Kind: "issue", ID: "CORE-99"}: {BlockID: "b99", Text: "no reference"},
+	}
+	stored := func(slug string) string {
+		document, _ := createReferenceArtifact(t, tx, "", "CORE", slug)
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := tx.Exec(ctx, sql, args...); err != nil {
+				t.Fatalf("write the document %s: %v", slug, err)
+			}
+		}
+		exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'v1', '[]'), ($1, 2, 'v2', '[]')`, document)
+		for number, held := range []struct {
+			version       *int
+			block, served string
+			of            string
+		}{
+			{nil, "", "", "owed"}, {nil, "", "", "owed"}, {nil, "", "", "owed"}, {nil, "", "", "owed and no longer cited"},
+			{new(1), "b5", "the same", "unchanged"}, {new(1), "b6", "before", "changed"},
+			{new(1), "b7", "before", "no longer cited"}, {new(2), "b8", "of version 2", "of version 2"},
+		} {
+			target := Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", number+1)}
+			exec(`insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text)
+				values ('artifact', $1, $2, $3, $4, nullif($5, ''), nullif($6, ''))`,
+				document, target.Kind, target.ID, held.version, held.block, held.served)
+			switch held.of {
+			case "owed", "changed":
+				cut[target] = model.GraphExcerpt{BlockID: fmt.Sprintf("b%d", number+1), Text: "of version 2"}
+			case "unchanged":
+				cut[target] = model.GraphExcerpt{BlockID: held.block, Text: held.served}
+			}
+		}
+		exec(`insert into reference_excerpt_owed (artifact_id, version) values ($1, 2)`, document)
+		return document
+	}
+	whole, parts := stored("whole"), stored("parts")
+	read := func(document string) (rows []string, owed, fresh bool) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `
+			select array(select format('%s: version %s, %s, %s', to_id, excerpt_version, excerpt_block_id, excerpt_text)
+			             from refs where from_kind = 'artifact' and from_id = $1 order by to_id),
+			       exists (select from reference_excerpt_owed where artifact_id = $1::uuid),
+			       exists (select from reference_excerpt_freshness where artifact_id = $1::uuid and version = 2)`, document,
+		).Scan(&rows, &owed, &fresh); err != nil {
+			t.Fatal(err)
+		}
+		return rows, owed, fresh
+	}
+
+	movedWhole, err := recordAllExcerpts(ctx, tx, whole, 2, cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var movedInParts []Target
+	for call := 1; ; call++ {
+		moved, more, err := RecordExcerpts(ctx, tx, parts, 2, cut, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		movedInParts = append(movedInParts, moved...)
+		if last := call == 4; more == last {
+			t.Fatalf("call %d of two references at a time says that it left some: %t, want the fourth to end the six to write", call, more)
+		}
+		if _, owed, fresh := read(parts); owed != more || fresh == more {
+			t.Fatalf("after call %d the document is owed %t and fresh %t, want it owed until the last call alone", call, owed, fresh)
+		}
+		if !more {
+			break
+		}
+	}
+	slices.SortFunc(movedInParts, func(a, b Target) int { return strings.Compare(a.ID, b.ID) })
+	if len(movedWhole) == 0 || !slices.Equal(movedInParts, movedWhole) {
+		t.Errorf("the writes in parts moved %v, and the whole one %v", movedInParts, movedWhole)
+	}
+	wanted, _, _ := read(whole)
+	if got, _, _ := read(parts); len(wanted) != 8 || !slices.Equal(got, wanted) {
+		t.Errorf("the writes in parts left\n%s\nand the whole one\n%s", strings.Join(got, "\n"), strings.Join(wanted, "\n"))
 	}
 }
 
@@ -260,7 +366,7 @@ func TestTheNextRetryDropsTheBackoffOfADocumentThatOwesNothing(t *testing.T) {
 			t.Fatalf("defer %s: %v", document, err)
 		}
 	}
-	if _, err := RecordExcerpts(ctx, database.Pool, settled, 1, nil); err != nil {
+	if _, err := recordAllExcerpts(ctx, database.Pool, settled, 1, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	var due time.Time
@@ -286,7 +392,7 @@ func TestTheNextRetryDropsTheBackoffOfADocumentThatOwesNothing(t *testing.T) {
 	if len(left) != 1 || left[0] != owed {
 		t.Fatalf("backoff rows left = %v; want only the owed document %s", left, owed)
 	}
-	if _, err := RecordExcerpts(ctx, database.Pool, owed, 1, nil); err != nil {
+	if _, err := recordAllExcerpts(ctx, database.Pool, owed, 1, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	if next, err := NextExcerptRetry(ctx, database.Pool); err != nil || !next.IsZero() {
@@ -358,7 +464,7 @@ func TestAMentionLeftOwedAnExcerptNotifies(t *testing.T) {
 		}
 	}
 	document := owedDocument(t, database, "design")
-	record := func() error { _, err := RecordExcerpts(ctx, database.Pool, document, 1, nil); return err }
+	record := func() error { _, err := recordAllExcerpts(ctx, database.Pool, document, 1, nil); return err }
 	if channel := next(); channel != owedChannel {
 		t.Fatalf("an inserted mention owed an excerpt announced itself on %s, want %s", channel, owedChannel)
 	}
@@ -406,7 +512,7 @@ func TestRecordExcerptsReportsTheMentionsWhoseExcerptMoved(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, 'a version', '[]')`, document, version); err != nil {
 			t.Fatalf("write version %d: %v", version, err)
 		}
-		moved, err := RecordExcerpts(ctx, database.Pool, document, version, excerpts)
+		moved, err := recordAllExcerpts(ctx, database.Pool, document, version, excerpts)
 		if err != nil {
 			t.Fatalf("record version %d: %v", version, err)
 		}
@@ -472,7 +578,7 @@ func TestRecordExcerptsKeepsAnExcerptOfTheSameVersion(t *testing.T) {
 		t.Fatalf("write the document's mentions: %v", err)
 	}
 
-	moved, err := RecordExcerpts(ctx, tx, document, 2, map[Target]model.GraphExcerpt{
+	moved, err := recordAllExcerpts(ctx, tx, document, 2, map[Target]model.GraphExcerpt{
 		{Kind: "issue", ID: "CORE-1"}: {BlockID: "b1", Text: "a new cut"},
 		{Kind: "issue", ID: "CORE-2"}: {BlockID: "b2", Text: "a new cut"},
 		{Kind: "issue", ID: "CORE-3"}: {BlockID: "b3", Text: "a new cut"},

@@ -184,23 +184,23 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 		}
 		defer leave()
 		missing := true
-		err = s.underDocumentLock(ctx, "deleted-room", artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, _ bool) (bool, error) {
+		err = s.underDocumentLock(ctx, "deleted-room", artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, _ bool) (documentWork, error) {
 			missing = false
 			if !owner.Removed && !owner.Retired {
-				return true, nil
+				return documentDone, nil
 			}
 			if err := store.AllowIdle(ctx, tx, s.store.Pool.TurnLimits().Hold); err != nil {
-				return false, err
+				return documentLeft, err
 			}
 			if owner.Removed {
 				s.closeDeletedRoomSockets(artifactID)
 			}
 			if err := s.Evict(ctx, artifactID); err != nil {
-				return false, err
+				return documentLeft, err
 			}
 			// There is nothing to store, and a close that outlived the session is done all the same.
 			_ = tx.Rollback(ctx)
-			return true, nil
+			return documentDone, nil
 		})
 		if err != nil || !missing {
 			return err

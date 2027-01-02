@@ -173,6 +173,7 @@ type Service struct {
 	markingRule         int
 	blockIndexBound     int
 	blockBatchSize      int
+	excerptBatchSize    int
 	blockPassRun        time.Duration
 	blockPasses         blockPasses
 	formsDutyIdle       time.Duration
@@ -321,31 +322,43 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	return owner, open, nil
 }
 
+// documentWork says how far a step under a document's lock got (underDocumentLock).
+type documentWork int
+
+const (
+	// documentLeft: nothing of the step is stored.
+	documentLeft documentWork = iota
+	// documentPart: the step is stored, and another one has more to do.
+	documentPart
+	// documentDone: the step is stored, and the document needs no other.
+	documentDone
+)
+
 // underDocumentLock runs work as one background step that holds the lock of the document's owner,
-// and commits when work answers that it is done with the document. A document that is gone has no
-// work.
-func (s *Service) underDocumentLock(ctx context.Context, step, artifactID string, work func(ctx context.Context, tx pgx.Tx, owner artifactOwner, open bool) (done bool, err error)) error {
+// and commits unless work answers documentLeft. A document that is gone has no work.
+func (s *Service) underDocumentLock(ctx context.Context, step, artifactID string, work func(ctx context.Context, tx pgx.Tx, owner artifactOwner, open bool) (documentWork, error)) error {
 	var owner artifactOwner
-	var open, done bool
+	var open, gone bool
+	var got documentWork
 	return s.store.Pool.InBackground(ctx, store.BackgroundStep{
 		Name: step, Subject: artifactID,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
-			if done = errors.Is(err, pgx.ErrNoRows); done {
+			if gone = errors.Is(err, pgx.ErrNoRows); gone {
 				return nil
 			}
 			return err
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
-			if done {
+			if gone {
 				return tx.Rollback(ctx)
 			}
-			if done, err = work(ctx, tx, owner, open); err != nil || done {
+			if got, err = work(ctx, tx, owner, open); err != nil || got != documentLeft {
 				return err
 			}
 			return tx.Rollback(ctx)
 		},
-		Completes: func() bool { return done },
+		Completes: func() bool { return gone || got == documentDone },
 	})
 }
 
@@ -415,6 +428,7 @@ func New(deps Deps) *Service {
 		origins:           deps.Origins,
 		settle:            settle,
 		blockBatchSize:    blockBatchSize,
+		excerptBatchSize:  referenceExcerptWrites,
 		blockPassRun:      defaultBlockPassRun,
 		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
