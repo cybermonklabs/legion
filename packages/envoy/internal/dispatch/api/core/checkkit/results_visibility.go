@@ -2,15 +2,21 @@ package checkkit
 
 import (
 	"context"
-
+	"maps"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, compared comparison) {
-	withheld := core.WithheldResults(ctx, check.Results)
+func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, compared comparison, derived map[string]bool) {
+	withheld := map[string]bool{}
+	maps.Copy(withheld, core.WithheldResults(ctx, check.Results))
+	for _, result := range check.Results {
+		if derived[result.ID] {
+			withheld[result.ID] = true
+		}
+	}
 	if len(withheld) == 0 {
 		return
 	}

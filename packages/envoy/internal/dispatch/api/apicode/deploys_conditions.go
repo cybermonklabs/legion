@@ -9,7 +9,8 @@ var (
 	DeployRecorderRowNotGranted = Condition{"deploy recorder is not granted the requested repository and program"}
 	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
-	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
+	// DeployOlderThanCurrent is a deploy older than the program's current deploy, or one of a repository whose deploys are closed
+	// to the caller.
 	DeployOlderThanCurrent = Condition{"deploy older than its program's current one"}
 	// DeployReceiptWriterNotGranted is an Apply receipt from a caller that is not the configured
 	// recorder of the repository and program it names.

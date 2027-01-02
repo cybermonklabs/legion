@@ -109,6 +109,7 @@ type ComparisonReader struct {
 	storedPulls       delivery.StoredCommitPulls
 	recordedAnswer    bool
 	mergesCompared    bool
+	closed            map[string]bool
 }
 
 type applyKey struct {
@@ -123,9 +124,11 @@ const NoCommitNamed = ""
 
 // comparison is what a check's results are compared with. at is the issue's own repository as the
 // read of its merges took it (mergeTargetOf): whether the read crossed names, and the name it asks
-// GitHub about the repository's branches and commits under (mergeRepository.asked).
+// GitHub about the repository's branches and commits under (mergeRepository.asked). pulls holds the
+// pull request of each of bases, by the repository of its row, where those are pull requests.
 type comparison struct {
 	bases        []model.CheckBasis
+	pulls        []delivery.PullRequestKey
 	at           mergeRepository
 	branchMerge  mergeAnswer
 	linked       []model.CheckBasis
@@ -295,6 +298,9 @@ func (c *ComparisonReader) comparedWith(ctx context.Context, check displaymodel.
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
 	scope := CiRepoScope(check)
+	if c.closed[scope] {
+		return comparedInClosed(check)
+	}
 	key := comparisonKeyFor(check, scope)
 	for {
 		if c.headGeneration != c.Fills.Generation {

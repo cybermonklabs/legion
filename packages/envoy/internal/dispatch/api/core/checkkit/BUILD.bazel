@@ -31,6 +31,7 @@ go_library(
         "results_delivery_currency.go",
         "results_deploys.go",
         "results_head_bases.go",
+        "results_hidden_rows.go",
         "results_linked.go",
         "results_merge.go",
         "results_pass_stands.go",
