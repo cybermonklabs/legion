@@ -842,3 +842,24 @@ func TestACopyWithoutItsHubTakesTheOperatorsRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestScratchAnOlderReleaseOnADatabaseWithTheNewTables(t *testing.T) {
+	t.Parallel()
+	loginURL := storetest.URL(t)
+	conn := connectTo(t, loginURL)
+	if _, err := conn.Exec(t.Context(), `create table login_database (one boolean primary key default true check (one), id uuid not null default gen_random_uuid());
+		insert into login_database default values;
+		create table login_contacts (broker_url text primary key, answered_at timestamptz not null, passed_at timestamptz);
+		insert into nats_login_schema_migrations (version, name, checksum) values (7, '0007_login_program.up.sql', '478b2ff00b5a5c15fc23639f95ee2830f089d99ce2019ba4d5d13ef4074ac903')`); err != nil {
+		t.Fatal(err)
+	}
+	out := runBrokerCommand(t, buildBroker(t), loginURL, "http://127.0.0.1:9", 1, versionsCommand)
+	t.Logf("SCRATCH versions of the older release:\n%s", out)
+	if !strings.Contains(out, "versions: NO FILE version 7") || !strings.HasSuffix(strings.TrimSpace(out), "versions: NOT OK") {
+		t.Errorf("SCRATCH the older release's versions did not refuse the database")
+	}
+	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+	s.start(t, []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + loginURL})
+	s.session(t, "ses_on_an_older_release").requireAdmittedOn(t, "native")
+	t.Log("SCRATCH the older release started on the database and let a session in")
+}
