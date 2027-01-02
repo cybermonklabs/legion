@@ -143,7 +143,11 @@ func (s simStoragePostgres) call(ctx context.Context, operation string) {
 }
 
 func (s simStoragePostgres) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	s.call(ctx, strings.Join(strings.Fields(data.SQL), " "))
+	operation := strings.Join(strings.Fields(data.SQL), " ")
+	if data.SQL == openingsQuery {
+		operation = "list of the openings"
+	}
+	s.call(ctx, operation)
 	return ctx
 }
 
@@ -368,6 +372,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 			"bind lookup":           2,
 			"lease query":           2,
 			"read listing barrier":  1,
+			"list of the openings":  1,
 			"stream metadata":       1,
 			"leader read":           placed,
 			"leader read cut short": interrupted,

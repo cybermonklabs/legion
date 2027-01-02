@@ -2725,7 +2725,12 @@ The six share one module, which pins their dependency versions, and one image; t
   A plan, step or role-holder change can change whether an absent-job result counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
-- No Dispatch process reads the CI of every open head from GitHub on a timer: the CI verify (`internal/dispatch/cireconcile`) reads only the heads that a listener's verify or read request names.
+- No Dispatch process reads the CI of every open head from GitHub on a timer: the CI verify (`internal/dispatch/cireconcile`) reads only the heads that a listener's verify or read request names, and the head of a pull request that opened or reopened where Dispatch's own record of it is not whole.
+  The listener keeps nothing of the CI that ran before there was a pull request, and its record shows no gap for it.
+  So the write of an `opened` or `reopened` event marks the row (`ci_read_whole_sha`), and the CI verify writes the commit's earlier runs from Dispatch's own record into the listener's.
+  It does so at the first CI message after the opening, or after 2 minutes: before that message, a run that the opening is about to replace would read as the whole result.
+  Dispatch's record shows no gap for a run from before the lane's start, so a commit that can be older than the start is read from GitHub.
+  Those reads take passes of the CI repair (`cievents.TakeOpeningPass`), so both stay within one bound, and an opening that finds no pass waits in its row.
   Only the merge window's readiness sweep asks GitHub for checks every 5 minutes, those of its merge candidates, in both serving modes.
   While `ci-lane legacy` serves, Dispatch decides by the listener's record, and a result whose event was lost can stay wrong there until a later event, a listener's request or a CI backfill has its commit read.
   A record that has ended, 7 days after its last write (`bus.CIStateBucketMaxAge`), comes back only with a new CI run at the commit, because the listener folds a backfill's answers only into records that it holds.

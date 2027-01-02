@@ -5,9 +5,9 @@ body: |-
   GitHub the calls that it counts under `ci_verify`. What operators do differently: keep
   `ENVOY_CI_VERIFY` on at every listener through the switch and after `ci-lane legacy`, turn it on
   where it is off, and run `ci-lane legacy` before a roll back to an older release. The listener needs
-  no change. A commit gets no result event from the listener if it stopped being its pull request's
-  head while its CI ran (the pull request was closed, or a push moved it on), became the head again,
-  and no new check arrives there. A new CI run at the commit brings the event. A commit of which no CI
+  no change. A commit gets no result event from the listener if a push moved its pull request on while
+  the commit's CI ran, a later push made it the head again, and no new check arrives there. A new CI
+  run at the commit brings the event. A commit of which no CI
   message arrived at all gets no event from the listener either: start a new CI run at it, or start
   the work that waits for it again by hand. A new commit of a pull request from a fork gets none,
   because GitHub's CI messages for it name no pull request, and a new CI run does not change that:

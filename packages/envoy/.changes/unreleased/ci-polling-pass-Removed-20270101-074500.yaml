@@ -2,7 +2,8 @@ kind: Removed
 body: |-
   Dispatch no longer runs the CI reconcile, the loop that read the CI of open heads from GitHub on a
   timer, in either CI serving mode. The CI verify loop stays: it reads only the commits that the webhook
-  listener asks for, so leave `ENVOY_CI_VERIFY` as it is. The way back from `ci-lane serve` now has two
+  listener asks for and, where Dispatch's own record is not complete, those that a pull request opens
+  with, so leave `ENVOY_CI_VERIFY` as it is. The way back from `ci-lane serve` now has two
   steps: run `envoy-dispatch ci-lane legacy`, which restores the readers of the listener's CI record at
   once, and then roll every Dispatch process back to the release before this one, which holds the CI
   reconcile. Between the two, each check at a commit that had no CI message for 7 days reads unknown,

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const gitHubGraphQLCeiling = 6875
@@ -373,6 +374,47 @@ func TestAPassCountsForTheOldAndTheNewProcess(t *testing.T) {
 			}
 			if got := rig.usesOf(statusesAloneShare(installation)); got != row.statusesAlone {
 				t.Errorf("github_send_allowances holds %d passes that read statuses alone, want %d", got, row.statusesAlone)
+			}
+		})
+	}
+}
+
+// A pass for the commits of opened pull requests counts in both tables as a pass of the repair does. With 17
+// passes in either table alone there is none, and the other gets no use.
+func TestAPassForOpeningsCountsForTheOldAndTheNewProcess(t *testing.T) {
+	t.Parallel()
+	const (
+		older  = `insert into ci_repair_passes (started_at) select clock_timestamp() - n * interval '1 minute' from generate_series(1, $1::integer) n`
+		shared = `insert into github_send_allowances (share, minute, used) values ('ci-repair-passes', date_trunc('minute', clock_timestamp()), $1)`
+	)
+	for _, row := range []struct {
+		name, insert string
+		before       int
+		taken        bool
+		old, passes  int
+	}{
+		{name: "16 passes of an older process", insert: older, before: CIRepairPassesPerHour - 1, taken: true, old: CIRepairPassesPerHour, passes: 1},
+		{name: "17 passes of an older process", insert: older, before: CIRepairPassesPerHour, old: CIRepairPassesPerHour},
+		{name: "16 passes in the shared table", insert: shared, before: CIRepairPassesPerHour - 1, taken: true, old: 1, passes: CIRepairPassesPerHour},
+		{name: "17 passes in the shared table", insert: shared, before: CIRepairPassesPerHour, passes: CIRepairPassesPerHour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			if _, err := pool.Exec(t.Context(), row.insert, row.before); err != nil {
+				t.Fatal(err)
+			}
+			taken, err := TakeOpeningPass(t.Context(), pool)
+			if err != nil || taken != row.taken {
+				t.Errorf("the pass was taken: %t (%v), want %t", taken, err, row.taken)
+			}
+			var old, passes int
+			if err := pool.QueryRow(t.Context(), `select (select count(*) from ci_repair_passes),
+				(select coalesce(sum(used), 0) from github_send_allowances where share = $1)`, passShare.Key).Scan(&old, &passes); err != nil {
+				t.Fatal(err)
+			}
+			if old != row.old || passes != row.passes {
+				t.Errorf("ci_repair_passes holds %d passes and github_send_allowances %d, want %d and %d", old, passes, row.old, row.passes)
 			}
 		})
 	}

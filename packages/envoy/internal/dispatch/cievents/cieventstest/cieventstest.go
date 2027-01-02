@@ -16,6 +16,7 @@ package cieventstest
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -191,6 +192,41 @@ func (w *Writer) RunObjects(repo, sha string, objects ...map[string]any) {
 		}
 		raws = append(raws, w.raw(contracts.GithubCheckRun, repo, action, map[string]any{
 			"action": action, "check_run": run, "repository": repository(repo),
+		}))
+	}
+	Apply(w.t, w.pool, raws...)
+}
+
+// WorkflowRunObjects writes each of objects, workflow runs as GitHub's REST answer or delivery carries
+// them, as its workflow_run delivery of repo, its head_sha set to sha, in one batch.
+func (w *Writer) WorkflowRunObjects(repo, sha string, objects ...map[string]any) {
+	w.t.Helper()
+	raws := make([]cievents.Raw, 0, len(objects))
+	for _, object := range objects {
+		run := maps.Clone(object)
+		run["head_sha"] = sha
+		action := "in_progress"
+		if run["status"] == "completed" {
+			action = "completed"
+		}
+		raws = append(raws, w.raw(contracts.GithubWorkflowRun, repo, action, map[string]any{
+			"action": action, "workflow_run": run, "repository": repository(repo),
+		}))
+	}
+	Apply(w.t, w.pool, raws...)
+}
+
+// SuiteObjects writes each of objects, check suites as GitHub's REST answer or delivery carries them, as
+// its completed check_suite delivery of repo, its head_sha set to sha, in one batch. A suite whose runs
+// RunObjects wrote keeps their created_at.
+func (w *Writer) SuiteObjects(repo, sha string, objects ...map[string]any) {
+	w.t.Helper()
+	raws := make([]cievents.Raw, 0, len(objects))
+	for _, object := range objects {
+		suite := maps.Clone(object)
+		suite["head_sha"], suite["created_at"] = sha, stamp(w.createdAt(repo, sha, numberOf(object["id"]), w.now))
+		raws = append(raws, w.raw(contracts.GithubCheckSuite, repo, "completed", map[string]any{
+			"action": "completed", "check_suite": suite, "repository": repository(repo),
 		}))
 	}
 	Apply(w.t, w.pool, raws...)
