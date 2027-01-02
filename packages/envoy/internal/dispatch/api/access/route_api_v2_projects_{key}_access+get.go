@@ -12,7 +12,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/access", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, AdminsReach: true,
+		Sight: routing.SightPath, AdminsReach: true, OnRequestPool: true,
 		Description: "Read who may see the project and who changes that: its owner, its visibility (public or private), " +
 			"the people and groups its list names, the people it names who have not signed in, and its Slack channels. " +
 			"A restricted member reads only their own entry and the owner's: `people` names at most the two of them, " +
