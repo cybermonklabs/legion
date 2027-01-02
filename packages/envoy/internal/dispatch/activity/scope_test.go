@@ -63,6 +63,9 @@ func TestTheScopeHoldsTheIssuesOfOneProjectThatTheViewerReads(t *testing.T) {
 		if got := scope.Issues; len(got) != len(c.keys) || !equalKeys(got, c.keys) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.keys)
 		}
+		if scope.Viewer.Person != reads.Person || !scope.Viewer.Reads("ACT") {
+			t.Errorf("%s: the scope carries the viewer %+v, want the one it was resolved for", c.name, scope.Viewer)
+		}
 	}
 	if _, err := Resolve(t.Context(), database.Pool, reads, "ACT", Selector{Root: "OTH-1"}); !errors.Is(err, ErrRootNotFound) {
 		t.Errorf("a root of another project: got %v, want ErrRootNotFound", err)
