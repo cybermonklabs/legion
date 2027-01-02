@@ -22,7 +22,6 @@ const (
 	minimumPullSizeSamples = 50
 	minimumFirstRunSamples = 50
 	largePullRatio         = 1.5
-	pullSizeHistoryAge     = 90 * 24 * time.Hour
 )
 
 // TaskForSigns carries the runs already visible on a task and its pull-request references.
@@ -133,7 +132,7 @@ func readLargePullSigns(ctx context.Context, q store.Queryer, viewer model.Viewe
 	}
 	all := access.SeesEveryRow(viewer)
 	statement := largePullSignsSQL
-	args := []any{repos, numbers, delivery.PullSizeHistory, minimumPullSizeSamples, largePullRatio, asOf.Add(-pullSizeHistoryAge), asOf}
+	args := []any{repos, numbers, delivery.PullSizeHistory, minimumPullSizeSamples, largePullRatio, asOf.Add(-delivery.PullSizeHistoryAge), asOf}
 	if !all {
 		statement = visibleLargePullSignsSQL
 		args = append(args, access.VisibilityArgument(viewer))

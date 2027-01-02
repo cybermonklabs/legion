@@ -22,6 +22,9 @@ import (
 // PullSizeHistory is the number of usable merged pull requests in a repository's size model.
 const PullSizeHistory = 200
 
+// PullSizeHistoryAge is the oldest merge admitted to the size model and its backfill.
+const PullSizeHistoryAge = 90 * 24 * time.Hour
+
 const pullSizeBatch = 50
 
 type pullSizeObservation struct {
@@ -130,6 +133,8 @@ func PullSizeWindowSQL(repoSQL, repositoryIDSQL, limitSQL, restriction string) s
 	return query
 }
 
+// The repository scan seeks to the next unread repository key. Each repository's fill
+// uses the merged_at index range before applying the size history limit.
 var unreadPullSizes = `
 	with recursive unread as not materialized (
 		select lower(p.repo) as repo from pull_request_heads p
@@ -143,13 +148,14 @@ var unreadPullSizes = `
 		) next_repo
 	)
 	select r.repo, array_agg(p.number order by p.merged_at desc, p.number desc)
-	from unread_repos r cross join lateral (` + PullSizeWindowSQL("r.repo", "", "$2", "") + `) p
+	from unread_repos r cross join lateral (` + PullSizeWindowSQL("r.repo", "", "$2", "p.merged_at between $3::timestamptz and $4::timestamptz") + `) p
 	where p.unread and p.pull_repository_id > 0 and p.pull_request_id > 0
 		and (p.size_read_tried_at is null or p.size_read_tried_at <= now() - interval '24 hours')
 	group by r.repo order by r.repo <= $1, r.repo limit 1`
 
 func (r *Reconcile) reconcilePullSizes(ctx context.Context) error {
-	rows, err := r.pool.Query(ctx, unreadPullSizes, r.pullSizeRepoAfter, PullSizeHistory)
+	asOf := r.clock.Now()
+	rows, err := r.pool.Query(ctx, unreadPullSizes, r.pullSizeRepoAfter, PullSizeHistory, asOf.Add(-PullSizeHistoryAge), asOf)
 	if err != nil {
 		return err
 	}

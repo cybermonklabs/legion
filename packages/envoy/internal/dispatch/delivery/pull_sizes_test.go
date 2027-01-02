@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,7 +25,7 @@ import (
 
 const sizeHistoryRepoID = 11
 
-var sizeHistoryCreated = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+var sizeHistoryCreated = time.Now().UTC().Truncate(time.Second).Add(-7 * 24 * time.Hour)
 var sizeHistoryHead = strings.Repeat("a", 40)
 
 func sizeHistoryMerged(number int) time.Time {
@@ -107,6 +109,54 @@ func TestPullSizeHistoryBoundsAndContinues(t *testing.T) {
 		t.Errorf("two passes used %d GitHub requests, want 5", got)
 	}
 	count(200)
+}
+
+func TestPullSizeHistoryOnlyFillsMergesInModelWindow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	asOf := time.Now().UTC().Truncate(time.Second)
+	oldest := asOf.Add(-90 * 24 * time.Hour)
+	seedUnreadPullSizes(t, pool, 3, 4)
+	if _, err := pool.Exec(ctx, `update pull_request_heads p
+		set merged_at = sample.merged_at, pull_created_at = sample.merged_at - interval '1 hour'
+		from (values (1, $1::timestamptz), (2, $2::timestamptz), (3, $3::timestamptz)) sample(number, merged_at)
+		where p.repo = 'acme/widgets' and p.number = sample.number`,
+		oldest.Add(-time.Second), oldest, asOf.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	var requests atomic.Int32
+	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
+		requests.Add(1)
+		var body struct{ Query string }
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if strings.Count(body.Query, ":pullRequest(") != 1 || !strings.Contains(body.Query, "p2:pullRequest(number:2)") {
+			t.Errorf("requested %s, want only pull request 2 at the 90-day boundary", body.Query)
+		}
+		pull := sizeHistoryAnswer(2, 4)
+		pull["mergedAt"], pull["createdAt"] = oldest, oldest.Add(-time.Hour)
+		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{
+			"fullDatabaseId": sizeHistoryRepoID, "p2": pull,
+		}}})
+	})
+	r := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	r.clock = clocktest.New(asOf)
+	if err := r.reconcilePullSizes(ctx); err != nil {
+		t.Errorf("fill returned %v", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Errorf("fill made %d GitHub requests, want one", got)
+	}
+	var filled []int
+	var deferred int
+	if err := pool.QueryRow(ctx, `select array_agg(number order by number) filter (where file_counts is not null),
+		count(*) filter (where size_read_tried_at is not null) from pull_request_heads`).
+		Scan(&filled, &deferred); err != nil || !slices.Equal(filled, []int{2}) || deferred != 0 {
+		t.Fatalf("fill saved %v and deferred %d, want [2] and no deferrals: %v", filled, deferred, err)
+	}
 }
 
 func TestPullSizeHistoryStopsAtRateLimit(t *testing.T) {
@@ -600,7 +650,8 @@ func TestPullSizeHistoryReadsBounded(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	const repos = 20
 	seedPullSizeHistory(t, pool, repos, true)
-	fill := explaintest.Statement{SQL: unreadPullSizes, Args: []any{"", PullSizeHistory}}
+	asOf := time.Now()
+	fill := explaintest.Statement{SQL: unreadPullSizes, Args: []any{"", PullSizeHistory, asOf.Add(-PullSizeHistoryAge), asOf}}
 	var repo string
 	var numbers []int
 	if err := pool.QueryRow(ctx, fill.SQL, fill.Args...).Scan(&repo, &numbers); err != nil ||
@@ -654,11 +705,14 @@ func seedPullSizeHistory(t testing.TB, pool *store.Pool, repos int, oldTail bool
 		(repo, number, state, head_sha, base_ref, pull_repository_id, pull_request_id, pull_created_at, merged_at,
 			file_counts, file_counts_head_sha, file_counts_base_ref)
 		select 'bench/repo-' || r, n, 'merged', $3, 'main', r, n,
-			now() - interval '1 month' - n * interval '1 second',
-			now() - interval '1 week' + n * interval '1 second',
+			sample.merged_at - interval '1 day', sample.merged_at,
 			case when ($1::boolean and n <= 9800) or (r = 1 and n = 10000) then null else '{60,40,4}'::bigint[] end,
 			$3, 'main'
-		from generate_series(1,$2::integer) r cross join generate_series(1,10000) n`, oldTail, repos, sizeHistoryHead)
+		from generate_series(1,$2::integer) r cross join generate_series(1,10000) n
+		cross join lateral (
+			select now() - case when $1::boolean and n <= 9800 then interval '120 days' else interval '1 week' end
+				+ n * interval '1 second' as merged_at
+		) sample`, oldTail, repos, sizeHistoryHead)
 	if want := int64(repos * 10000); err != nil || inserted.RowsAffected() != want {
 		t.Fatalf("seeded %d pull rows, want %d: %v", inserted.RowsAffected(), want, err)
 	}
@@ -680,7 +734,8 @@ func BenchmarkPullSizeHistoryRead(b *testing.B) {
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			pool, ctx := storetest.Open(b).Pool, b.Context()
-			statement := explaintest.Statement{SQL: unreadPullSizes, Args: []any{"", PullSizeHistory}}
+			asOf := time.Now()
+			statement := explaintest.Statement{SQL: unreadPullSizes, Args: []any{"", PullSizeHistory, asOf.Add(-PullSizeHistoryAge), asOf}}
 			seedPullSizeHistory(b, pool, 20, tc.oldTail)
 			var repo string
 			var numbers []int

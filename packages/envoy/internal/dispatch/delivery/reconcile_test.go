@@ -138,7 +138,7 @@ func TestReconcileKeepsDeliveryFreshWhenPullSizeHistoryIsUnavailable(t *testing.
 	pool, ctx := deliveryTestPool(t)
 	if _, err := pool.Exec(ctx, `insert into pull_request_heads
 		(repo, number, head_sha, base_ref, state, pull_repository_id, pull_request_id, merged_at)
-		values ('acme/widgets', 42, repeat('a', 40), 'main', 'merged', 11, 42, now() - interval '90 days')`); err != nil {
+		values ('acme/widgets', 42, repeat('a', 40), 'main', 'merged', 11, 42, now() - interval '1 day')`); err != nil {
 		t.Fatalf("store the merged head: %v", err)
 	}
 	const replayed = 43
