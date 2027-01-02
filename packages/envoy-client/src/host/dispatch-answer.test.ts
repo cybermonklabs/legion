@@ -490,37 +490,22 @@ describe("sendDispatchAnswer", () => {
   );
 });
 
-type Build = "keeps one answer" | "knows follow-ups";
-
 const FIRST = "It is not clear yet.";
 const SAVED_KEY = "0b0f6a52-6c1d-4a53-9b7e-6a1c6b1f2d3e";
 const ASKED = `?follow_up=true ${SAVED_KEY}:v2`;
-const PLAIN = ` ${SAVED_KEY}:v2:plain`;
-const FOLLOW_UP_UNKNOWN = {
-  code: "QUERY_KEY_UNKNOWN",
-  error: 'this route does not declare the query key "follow_up"; it declares session',
-  key: "follow_up",
-  declared: ["session"],
-};
 
-async function secondAnswer(
-  builds: readonly [Build, ...Build[]],
-  {
-    stored = [FIRST],
-    lost = [],
-    refusal,
-    said = { body: ANSWER },
-  }: {
-    readonly stored?: string[];
-    readonly lost?: readonly number[];
-    readonly refusal?: Response;
-    readonly said?: { readonly body: string } | { readonly error: string };
-  } = {}
-) {
+async function secondAnswer({
+  stored = [FIRST],
+  lost = [],
+  said = { body: ANSWER },
+}: {
+  readonly stored?: string[];
+  readonly lost?: readonly number[];
+  readonly said?: { readonly body: string } | { readonly error: string };
+} = {}) {
   const requests: string[] = [];
   const held = new Map([[SAVED_KEY, { request: "/api/v1", answer: { status: 200, body: {} } }]]);
-  const answered = (build: Build, asked: boolean, words: string) => {
-    if (build === "keeps one answer") return { status: 200, body: { body: stored[0] } };
+  const answered = (asked: boolean, words: string) => {
     if (!asked) return { status: 200, body: { body: stored[0], duplicate: true } };
     if (stored.includes(words)) return { status: 200, body: { body: words, duplicate: true } };
     stored.push(words);
@@ -528,21 +513,18 @@ async function secondAnswer(
   };
   const dispatch = ({ pathname, search }: URL, init: RequestInit | undefined) => {
     const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
-    const build = builds[Math.min(requests.length, builds.length - 1)] as Build;
     requests.push(`${search} ${key}`);
     expect(pathname).toBe(`/api/v2/comments/${POST}/replies`);
     expect(key).toMatch(IDEMPOTENCY_KEY_PATTERN);
-    if (refusal !== undefined) return refusal.clone();
-    const asked = search === "?follow_up=true";
-    if (asked && build === "keeps one answer") {
-      return Response.json(FOLLOW_UP_UNKNOWN, { status: 400 });
-    }
     const request = `${pathname}${search} ${String(init?.body)}`;
     const { body: words, error } = JSON.parse(String(init?.body));
     if (error !== undefined && stored.length === 0) {
       return Response.json({ comment_id: POST, state: "failed", error, duplicate: true });
     }
-    const first = held.get(key) ?? { request, answer: answered(build, asked, words) };
+    const first = held.get(key) ?? {
+      request,
+      answer: answered(search === "?follow_up=true", words),
+    };
     held.set(key, first);
     if (first.request !== request) {
       return Response.json({ code: IDEMPOTENCY_KEY_REUSED, error: "reused" }, { status: 422 });
@@ -566,56 +548,15 @@ async function secondAnswer(
 
 describe("a session's second answer to a comment of an issue", () => {
   const BOTH = [FIRST, ANSWER];
-  test.each<
-    [
-      string,
-      readonly [Build, ...Build[]],
-      Parameters<typeof secondAnswer>[1],
-      readonly string[],
-      readonly string[],
-    ]
-  >([
-    [
-      "a build that keeps one answer names the first",
-      ["keeps one answer"],
-      {},
-      [ASKED, PLAIN],
-      [FIRST],
-    ],
-    ["a build that knows follow-ups stores it", ["knows follow-ups"], {}, [ASKED], BOTH],
-    [
-      "a newer build after the refusal stores it",
-      ["keeps one answer", "knows follow-ups"],
-      {},
-      [ASKED, PLAIN, ASKED],
-      BOTH,
-    ],
-    [
-      "an older build after a stored answer that was lost adds nothing",
-      ["knows follow-ups", "keeps one answer"],
-      { lost: [1] },
-      [ASKED, ASKED, PLAIN],
-      BOTH,
-    ],
-    [
-      "a plain try whose answer was lost starts again",
-      ["keeps one answer", "knows follow-ups"],
-      { lost: [2] },
-      [ASKED, PLAIN, ASKED],
-      BOTH,
-    ],
-    [
-      "an answer that an earlier build stored under the plain key is stored once",
-      ["knows follow-ups"],
-      { stored: [FIRST, ANSWER] },
-      [ASKED],
-      BOTH,
-    ],
-  ])("%s", async (_, builds, options, requests, stored) => {
-    expect(await secondAnswer(builds, options)).toEqual({
+  test.each<[string, Parameters<typeof secondAnswer>[0], readonly string[]]>([
+    ["is stored after the first", {}, [ASKED]],
+    ["is stored once where the answer to it was lost", { lost: [1] }, [ASKED, ASKED]],
+    ["is stored once where an earlier build stored it", { stored: [FIRST, ANSWER] }, [ASKED]],
+  ])("%s", async (_, options, requests) => {
+    expect(await secondAnswer(options)).toEqual({
       end: "stored",
       requests: [...requests],
-      stored: [...stored],
+      stored: BOTH,
       told: [],
     });
   });
@@ -623,39 +564,12 @@ describe("a session's second answer to a comment of an issue", () => {
   test.each<[string, string[]]>([
     ["whose mention the bus dropped a repeat of", []],
     ["after a stored answer", [FIRST]],
-  ])("a failure report %s is one request, whichever build answers", async (_, stored) => {
-    const said = { error: "the command failed" };
-    for (const build of ["keeps one answer", "knows follow-ups"] as const) {
-      expect(await secondAnswer([build, "keeps one answer"], { stored, said })).toEqual({
-        end: "stored",
-        requests: [` ${SAVED_KEY}:v2`],
-        stored,
-        told: [],
-      });
-    }
-  });
-
-  test("a build that knows follow-ups between two that do not leaves the session told", async () => {
-    const { end, requests, stored, told } = await secondAnswer([
-      "keeps one answer",
-      "knows follow-ups",
-      "keeps one answer",
-    ]);
-    expect({ end, requests, stored }).toEqual({
-      end: "refused",
-      requests: [ASKED, PLAIN, ASKED],
-      stored: [FIRST],
+  ])("a failure report %s is one request without follow_up", async (_, stored) => {
+    expect(await secondAnswer({ stored, said: { error: "the command failed" } })).toEqual({
+      end: "stored",
+      requests: [` ${SAVED_KEY}:v2`],
+      stored,
+      told: [],
     });
-    expect(told).toEqual([expect.stringContaining(ANSWER)]);
-  });
-
-  test.each([
-    ["another query key", { ...FOLLOW_UP_UNKNOWN, key: "session" }, 400],
-    ["the comment itself", { code: "INVALID_COMMENT", error: "no", key: "follow_up" }, 400],
-    ["the key at another status", FOLLOW_UP_UNKNOWN, 422],
-  ])("a refusal of %s is final", async (_, body, status) => {
-    const refusal = Response.json(body, { status });
-    const { end, requests } = await secondAnswer(["knows follow-ups"], { refusal });
-    expect({ end, requests }).toEqual({ end: "refused", requests: [ASKED] });
   });
 });

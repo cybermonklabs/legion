@@ -502,12 +502,22 @@ export const WRITE_ROWS = {
         .nullish(),
     })
   ),
+  agentComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentComment", () =>
+    writeObject({
+      id: commentFields.id,
+      deliveries: z
+        .array(
+          z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
+        )
+        .nullish(),
+    })
+  ),
   directReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.directReply", () =>
     writeObject({
       id: commentFields.id,
       body: commentFields.body,
-      reply_to: commentFields.reply_to,
-      answers: commentFields.answers,
+      reply_to: commentFields.reply_to.optional(),
+      answers: commentFields.answers.optional(),
       duplicate: z.boolean().optional(),
     })
   ),
@@ -519,9 +529,7 @@ export const WRITE_ROWS = {
       duplicate: z.boolean().optional(),
     })
   ),
-  deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () =>
-    writeObject({ duplicate: z.boolean().optional() })
-  ),
+  deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () => writeObject({})),
   acceptMessageDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptMessageDelivery", () =>
     writeObject({
       message_id: z.string(),

@@ -221,6 +221,16 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 ## Invariants
 
+- The shell runner accepts one command at a time for each session.
+Each host supplies the session identity, working directory and shell environment.
+  Hosts check the sender before invoking the runner.
+  The runner checks for a managed worker, shutdown and a session change before execution.
+  The command releases its place when it exits.
+  A slow handover to the agent cannot hold the reply or block the next command.
+  If the session closed before the report was ready, the reply says that the agent did not receive the output.
+  A timeout or host shutdown stops the command's process group.
+  Stopping a model turn does not.
+
 - Every inbound envelope renders through `renderInbound`, which never throws on a frame: a throw would fail every delivery of it.
   On the native path a card writes its sender's role with that role's project, which it reads from the sender's claim: the message's own project is the one it was sent to.
 
@@ -266,10 +276,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   On the relay the message's frame stays open for that time.
   On native the `owed` record of the answer also holds the delivery that it answers, so Envoy hears at once that the message is handled, and later mail does not wait.
   The next start sends an answer that is still owed, whether or not its message comes again, and the completion follows once Dispatch has the answer or has refused it for good.
-  A try is one request in all but three cases: the client's own repeats are off, since they would come on top of the waits.
+  A try is one request in all but two cases: the client's own repeats are off, since they would come on top of the waits.
   The client asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
-  It repeats a second answer to a comment without `follow_up` where Dispatch refuses that key, and with it again where a newer build marked the reply `duplicate`: `POST /api/v2/comments/{id}/replies` does not know the key yet, and both go with the move to `POST /api/v2/deliveries/{id}/replies`.
-  A failure report is a follow-up on no build, so it goes without the key.
+  A failure report is never a follow-up, so it goes without `follow_up`.
   Dispatch's `replies` routes answer a repeat for the same attempt with the first reply, so sending again posts nothing twice.
   A follow-up on a message is known by its text: Dispatch stores the same words of the same session under the same answer once.
   Every answer goes to `/api/v2` under its key with `:v2` added, since Dispatch refuses for good a key that an earlier build used at `/api/v1`.

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // LEGION-271, acceptance 7's other half. A timeout resolving the target sent nothing, so its
@@ -188,7 +187,7 @@ func TestARetryOfAMentionWhoseReceiptWasMissedIsDeliveredAgain(t *testing.T) {
 	}
 }
 
-func answeredMention(t *testing.T) (http.Handler, *store.Store, string, func(path, key string) *httptest.ResponseRecorder) {
+func answeredMention(t *testing.T) (http.Handler, string, func(path, key string) *httptest.ResponseRecorder) {
 	t.Helper()
 	listener, _ := apitest.ClosedIssueListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
@@ -199,7 +198,7 @@ func answeredMention(t *testing.T) (http.Handler, *store.Store, string, func(pat
 	if settled := testserver.SettledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != "sent" {
 		t.Fatalf("the mention's attempts = %#v, want attempt 1 sent", settled)
 	}
-	return handler, database, comment.ID, func(path, key string) *httptest.ResponseRecorder {
+	return handler, comment.ID, func(path, key string) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.KeyedSessionRequest(t, handler, http.MethodPost, path, map[string]any{
 			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "target": "session:s1", "body": "Looked.",
@@ -210,7 +209,7 @@ func answeredMention(t *testing.T) (http.Handler, *store.Store, string, func(pat
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerOnACommentSentAgainToItsNewRouteUnderAKeyOfItsOwnIsStoredOnce(t *testing.T) {
 	t.Parallel()
-	handler, _, comment, answer := answeredMention(t)
+	handler, comment, answer := answeredMention(t)
 	const key = "5f0c1c1e-7f0b-4d0e-9a51-0b1c2d3e4f50"
 	first := answer("/api/v1/comments/"+comment+"/reply", key)
 	if first.Code != http.StatusCreated {
@@ -230,25 +229,5 @@ func TestAnAnswerOnACommentSentAgainToItsNewRouteUnderAKeyOfItsOwnIsStoredOnce(t
 	}
 	if thread := apitest.ReadCommentThread(t, handler, comment); len(thread.Replies) != 1 || thread.Replies[0].ID != stored {
 		t.Fatalf("the comment's replies = %+v, want the one stored reply %s", thread.Replies, stored)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAnAnswerRefusedForItsQueryKeyUsesUpNoIdempotencyKey(t *testing.T) {
-	t.Parallel()
-	handler, database, comment, answer := answeredMention(t)
-	const key = "5f0c1c1e-7f0b-4d0e-9a51-0b1c2d3e4f50"
-	path := "/api/v2/comments/" + comment + "/replies"
-	if refused := answer(path+"?no_such_key=true", key); refused.Code != http.StatusBadRequest || apitest.ResponseCode(t, refused) != "QUERY_KEY_UNKNOWN" {
-		t.Fatalf("the answer with an unknown query key: status=%d body=%s, want 400 QUERY_KEY_UNKNOWN", refused.Code, refused.Body.String())
-	}
-	if held := apitest.CountRows(t, database, "select count(*) from request_keys where idempotency_key = $1", key); held != 0 {
-		t.Fatalf("the refused answer holds its Idempotency-Key in %d rows, want none", held)
-	}
-	if thread := apitest.ReadCommentThread(t, handler, comment); len(thread.Replies) != 0 {
-		t.Fatalf("the refused answer left the replies %+v, want none", thread.Replies)
-	}
-	if taken := answer(path, key); taken.Code != http.StatusCreated {
-		t.Fatalf("the same answer without the unknown key: status=%d body=%s, want 201", taken.Code, taken.Body.String())
 	}
 }

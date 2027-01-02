@@ -1,14 +1,14 @@
 import { describe, expect, onTestFinished, setSystemTime, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   CHECK_STATES_UNSETTLED,
   DISPATCH_ASKS_HEADER,
+  type DispatchApiMethod,
   type GraphEdge,
   type GraphNode,
-  IDEMPOTENCY_KEY_HEADER,
   type IssueSummary,
   type ItemBlocks,
-  NO_ROUTE_RETRY_DELAYS_MS,
   type Sleep,
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
@@ -49,6 +49,20 @@ interface RecordedRequest {
   readonly url: string;
   readonly init: RequestInit;
 }
+
+const { base: noRouteAnswers } = JSON.parse(
+  readFileSync(
+    new URL("../../../contracts/fixtures/no_route_answers.json", import.meta.url),
+    "utf8"
+  )
+) as {
+  readonly base: readonly {
+    readonly method: "GET" | DispatchApiMethod;
+    readonly path: string;
+    readonly status: number;
+    readonly body: unknown;
+  }[];
+};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -2212,34 +2226,6 @@ test("a take with a first-handling proof sends its token at /api/v2, under its k
   }
 });
 
-test.each(["NO_ROUTE", "NOT_FOUND"])(
-  "an answer to a direct post that no build serves ends after its tries with the older build's words, under %s",
-  async (code) => {
-    const path = "/api/v2/comments/comment-1/direct-replies";
-    const sent: string[] = [];
-    const keys = new Set<string | null>();
-    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      sent.push(`${init?.method} ${new URL(String(input)).pathname}`);
-      keys.add(new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER));
-      return jsonResponse({ code, error: `no route for POST ${path}` }, 404);
-    }) as typeof fetch;
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
-
-    const error = await client
-      .directReply("comment-1", { body: "On it.", attempt: 1, actor }, { followUp: true })
-      .catch((thrown: unknown) => thrown);
-
-    expect(error).toBeInstanceOf(DispatchNoRouteError);
-    expect(sent).toEqual(Array(NO_ROUTE_RETRY_DELAYS_MS.length + 1).fill(`POST ${path}`));
-    expect(keys.size).toBe(1);
-  }
-);
-
 // If this test fails because it is brittle, delete it.
 test("a take whose check before its first send throws sends nothing", async () => {
   const { fetchImpl, requests } = fakeFetch([]);
@@ -3390,6 +3376,73 @@ describe("a request a Dispatch process answers with no route", () => {
     }
   );
 
+  const directPost = "00000000-0000-4000-8000-000000000000";
+  for (const [name, route, ask] of [
+    ["a read", undefined, async (client) => (await client.listProjects())[0]],
+    [
+      "a direct post",
+      "POST /api/v2/agents/s-fixture/comments",
+      (client) => client.agentComment("s-fixture", { body: "Is it?", delivery: "steer" }),
+    ],
+    [
+      "a take of a direct post",
+      `PUT /api/v2/comments/${directPost}/deliveries/1/state`,
+      (client) => client.acceptCommentDelivery(directPost, 1, { actor }),
+    ],
+    [
+      "an answer to a direct post",
+      `POST /api/v2/comments/${directPost}/direct-replies`,
+      (client) => client.directReply(directPost, { actor, attempt: 1, body: "It is." }),
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    string | undefined,
+    (client: DispatchClient) => Promise<unknown>,
+  ])[]) {
+    // If this test fails because it is brittle, delete it.
+    test(`${name} waits 1, 2 and 4 s and is sent again the same on each answer the older build recorded at a path it does not serve`, async () => {
+      expect(noRouteAnswers.length).toBeGreaterThan(0);
+      if (route !== undefined) {
+        expect(noRouteAnswers.map(({ method, path }) => `${method} ${path}`)).toContain(route);
+      }
+      const served = {
+        id: directPost,
+        comment_id: directPost,
+        reply_to: directPost,
+        body: "Served.",
+        delivery: "steer",
+        attempt: 1,
+        items: [{ key: "CORE", body: "Served." }],
+        total: 1,
+      };
+      for (const { method, path, status, body } of noRouteAnswers) {
+        const recorded = `the answer recorded at ${method} ${path}`;
+        const { fetchImpl, requests } = fakeFetch([
+          jsonResponse(body, status),
+          jsonResponse(body, status),
+          jsonResponse(body, status),
+          jsonResponse(served),
+        ]);
+        const wait = recordedSleep();
+        const client = new DispatchClient(
+          "http://dispatch.test",
+          bearerCredential("secret"),
+          fetchImpl,
+          { sleep: wait.sleep }
+        );
+
+        expect(await ask(client), recorded).toMatchObject({ body: served.body });
+        const sent = requests.map(({ init, url }) => [init.method, url, init.body]);
+        expect(sent, recorded).toEqual(Array(4).fill(sent[0]));
+        expect(wait.waits, recorded).toHaveLength(3);
+        for (const [index, base] of [1_000, 2_000, 4_000].entries()) {
+          expect(wait.waits[index], recorded).toBeGreaterThanOrEqual(base * 0.75);
+          expect(wait.waits[index], recorded).toBeLessThanOrEqual(base * 1.25);
+        }
+      }
+    });
+  }
+
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
       Array.from({ length: 4 }, () => noRoute("GET", "/api/v2/issues/DSP-1/handoffs"))
@@ -3468,8 +3521,8 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 });
 
-describe("an /api/v2 refusal typed application/problem+json", () => {
-  const route = "/api/v2/merge-bot/shadow";
+describe("a refusal typed application/problem+json", () => {
+  const route = "/api/internal/merge-bot/shadow";
   const problemOf = (
     members: { readonly code: string; readonly error: string },
     status: number,
