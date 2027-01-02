@@ -3,8 +3,11 @@
 package checks_test
 
 import (
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -83,6 +86,32 @@ func TestARestrictedMembersSpecFormDoesNotRecognizeHiddenProjectKeys(t *testing.
 		slices.Sort(got)
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("issue-key findings as %s: got %v, want %v", tc.login, got, tc.want)
+		}
+	}
+}
+
+func TestTheSpecFormOfADocumentOutsideTheReadersProjectsIsThatOfNone(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewNamedPersonFixture(t)
+	issue := f.Project(t, "HUSH")
+	f.MakePrivate(t, "HUSH")
+	var document string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, issue).Scan(&document); err != nil {
+		t.Fatalf("read the document of %s: %v", issue, err)
+	}
+	const none = "00000000-0000-4000-8000-00000000c0de"
+	for _, query := range []string{"", "?version=1", "?version=one", "?version=0", "?number=1"} {
+		read := func(id, login string) *httptest.ResponseRecorder {
+			return f.Send(t, http.MethodGet, "/api/v2/artifacts/"+id+"/spec-form"+query, nil, login)
+		}
+		held, missing := read(document, apitest.AccessRestricted), read(none, apitest.AccessRestricted)
+		if held.Code != missing.Code ||
+			strings.ReplaceAll(held.Body.String(), document, none) != missing.Body.String() || !maps.EqualFunc(held.Header(), missing.Header(), slices.Equal) {
+			t.Errorf("the spec form with %q: %d %v %s, want that of no document: %d %v %s",
+				query, held.Code, held.Header(), held.Body.String(), missing.Code, missing.Header(), missing.Body.String())
+		}
+		if owned := read(document, apitest.AccessOwner); owned.Code == http.StatusNotFound {
+			t.Errorf("the spec form with %q as the project's owner: %d %s, want an answer of the document", query, owned.Code, owned.Body.String())
 		}
 	}
 }
