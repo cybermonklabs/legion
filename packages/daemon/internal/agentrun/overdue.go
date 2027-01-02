@@ -28,9 +28,6 @@ func (c call) counts() bool { return !c.closed && !c.owed && !c.facts.Beside && 
 
 func (l CallLimits) of(facts ToolCall) time.Duration {
 	limit := l.Tool
-	if facts.Waits {
-		limit = l.Wait
-	}
 	if limit > 0 && facts.Deadline > 0 {
 		limit = max(limit, facts.Deadline+deadlineGrace)
 	}
