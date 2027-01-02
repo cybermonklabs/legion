@@ -549,6 +549,45 @@ test("a chip naming a run the person does not keep opens nothing", async () => {
   }
 });
 
+test("a follow-up refused as not the latest after another kept run was opened leaves that opened run in view", async () => {
+  const bar = openBar();
+  const first = "set DEMO-9 to P2";
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  try {
+    await startRun(bar, first);
+    await answered(bar, "run-1", "DEMO-9 is P2 already.");
+    bar.reopen();
+    await flush();
+    await startRun(bar, ASKED);
+    await answered(bar, "run-2", "Two are open.");
+    const held = Promise.withResolvers<void>();
+    bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+      if (Reflect.get(body as object, "continues") === "run-2") {
+        await held.promise;
+        throw new ApiError(409, { code: "GOING_RUN_NOT_LATEST", error: "not the latest run" });
+      }
+      return starts(body);
+    });
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    act(() => {
+      askOpenRun("run-1", "bar");
+    });
+    await flush();
+    expect(document.querySelector("[data-plan-head] h2")?.textContent, "opened").toBe(first);
+    await act(async () => held.resolve());
+    await flush();
+    await tick(300, 50);
+    expect(document.querySelector("[data-plan-head] h2")?.textContent, "after the refusal").toBe(
+      first
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
 test("an open run's chip names the run's own place, offers no wider one, and its follow-up goes there", async () => {
   const getIssue = spyOn(api, "getIssue").mockImplementation(async (key: string) => ({
     ...issueFixture,
