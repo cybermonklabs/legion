@@ -261,11 +261,11 @@ function idsUsedByStyles(root: Element, cache: StyleIdCache): ReadonlySet<string
 
 function replacedTextBlock(
   record: MutationRecord,
+  position: number,
   records: readonly MutationRecord[]
 ): { removal: MutationRecord; before: string | null; after: string | null } | undefined {
   if (record.addedNodes.length !== 1 || record.removedNodes.length > 1) return undefined;
   const after = record.addedNodes[0];
-  const position = records.indexOf(record);
   const removal =
     record.removedNodes.length === 1
       ? record
@@ -382,6 +382,7 @@ class NestingRoom implements PluginView {
   };
 
   private readonly changed = (records: readonly MutationRecord[]): void => {
+    if (this.frame !== undefined) return;
     let ids: ReadonlySet<string> | undefined;
     let readIds = false;
     const unstyledId = (before: string | null, after: string | null): boolean => {
@@ -397,10 +398,11 @@ class NestingRoom implements PluginView {
       );
     };
     const replacements = new Set<MutationRecord>();
-    for (const record of records) {
+    for (const [position, record] of records.entries()) {
       if (replacements.has(record)) continue;
       if (record.target.nodeType !== 1) continue;
       const target = record.target as Element;
+      if (this.outsideTheLevels(record, target)) continue;
       if (record.type === "attributes") {
         const name = record.attributeName ?? "";
         if (record.oldValue === target.getAttribute(name)) continue;
@@ -424,24 +426,28 @@ class NestingRoom implements PluginView {
           }
         }
         if (!elements) continue;
-        const replacement = replacedTextBlock(record, records);
+        const replacement = replacedTextBlock(record, position, records);
         if (replacement !== undefined && unstyledId(replacement.before, replacement.after)) {
           replacements.add(replacement.removal);
           continue;
         }
       }
-      let at = record.type === "attributes" ? target.parentElement : target;
-      while (at !== null && at !== this.view.dom) {
-        if (TEXT_BLOCKS[at.tagName] === true || at.getAttribute("contenteditable") === "false") {
-          break;
-        }
-        at = at.parentElement;
-      }
-      if (target !== this.view.dom && at !== this.view.dom) continue;
       this.schedule();
       return;
     }
   };
+
+  private outsideTheLevels(record: MutationRecord, target: Element): boolean {
+    if (target === this.view.dom) return false;
+    let at = record.type === "attributes" ? target.parentElement : target;
+    while (at !== null && at !== this.view.dom) {
+      if (TEXT_BLOCKS[at.tagName] === true || at.getAttribute("contenteditable") === "false") {
+        return true;
+      }
+      at = at.parentElement;
+    }
+    return at !== this.view.dom;
+  }
 
   private ownStyle(record: MutationRecord, element: Element): boolean {
     const { scratch } = this;

@@ -73,7 +73,7 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
         """The selected tests of pkg, or the refusal."""
         trees, changed = {'base': base, None: head}, set() if macro else {'pkg'}
         inputs = (changed, changed, set(), set(), {}, {'pkg': '100644'}, {'pkg': '100644'},
-                  [], False, False, (), set(), set(), set())
+                  [], False, False, set(), set(), set())
         out = io.StringIO()
         with mock.patch.object(SELECTOR, 'query_rows', lambda query, cwd=None, **_: trees[cwd].rows(query)), \
                 mock.patch.object(SELECTOR, 'changed_inputs', return_value=inputs), \
