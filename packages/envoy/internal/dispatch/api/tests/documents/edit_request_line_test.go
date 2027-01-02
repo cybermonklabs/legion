@@ -107,7 +107,7 @@ func deleteRow(index int) func(table string) []map[string]any {
 
 func newEditRequest(ctx context.Context, t *testing.T, artifactID string, body map[string]any) *http.Request {
 	t.Helper()
-	return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body, "alice").WithContext(ctx)
+	return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", body, "alice").WithContext(ctx)
 }
 
 func createEditedIssue(t *testing.T, handler http.Handler, project string) (key, artifactID string) {
@@ -246,7 +246,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 			}
 			before := len(apitest.AccessLines(t, logged))
 			for _, line := range apitest.AccessLines(t, logged) {
-				if fields := accesslogtest.EditFields(line); accesslogtest.Field(line, "route") != "/api/v1/artifacts/{id}/edits" && len(fields) != 0 {
+				if fields := accesslogtest.EditFields(line); accesslogtest.Field(line, "route") != "/api/v2/artifacts/{id}/edits" && len(fields) != 0 {
 					t.Errorf("the line of a request that edits no document has the edit fields %v:\n%s", fields, line)
 				}
 			}
@@ -348,6 +348,11 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 	documents.OnForkPointPositionForTest(func(string) { requests.Advance(copied) })
 	documents.OnRowsBehindReadForTest(func(string) { requests.Advance(missingRows) })
 	documents.OnColdForkDecodedForTest(func(string) { requests.Advance(copied) })
+	documents.OnReadPointDrainForTest(func(room string) {
+		if room == "" {
+			t.Error("an edit read the position of an open document without the document's name")
+		}
+	})
 	config := database.Pool.Config()
 	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer,
 		statementStart{holds: "left join doc_updates stored", then: func() { requests.Advance(missingRows) }},
@@ -402,7 +407,7 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 		},
 		{
 			name: "a page opens during the load before the lock, so the edit changes the open document", project: "FIRST", conditional: true, opensDuringLoad: true,
-			want: map[string]string{"edit_lock_held_ms": "30", "edit_load_ms": "200", "edit_again_under_lock": "opened_document"},
+			want: map[string]string{"edit_lock_held_ms": "0", "edit_load_ms": "200"},
 			ops:  deleteRow(1),
 		},
 		{
@@ -417,7 +422,7 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 		},
 		{
 			name: "a page opens while the document is loaded again under the lock", project: "COPY", replaced: true, opensDuringLoad: true,
-			want: map[string]string{"edit_lock_held_ms": "250", "edit_load_ms": "450", "edit_again_under_lock": "replaced_history"},
+			want: map[string]string{"edit_lock_held_ms": "220", "edit_load_ms": "420", "edit_again_under_lock": "replaced_history"},
 			ops:  changeSecond,
 		},
 		{

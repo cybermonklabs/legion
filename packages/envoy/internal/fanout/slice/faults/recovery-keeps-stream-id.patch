@@ -1,23 +1,40 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -174,9 +174,7 @@
+@@ -89,16 +89,17 @@
+ func (*logLoss) Error() string { return "slice: the log lost messages and has no new identity yet" }
+ 
+ func settleLosses(ctx context.Context, cfg Config, d Takeover) (Stores, error) {
++	drawn := map[string]bool{}
+ 	for {
+ 		l, err := readLosses(ctx, cfg, d)
+ 		if err != nil {
+ 			return Stores{}, err
  		}
- 		slog.WarnContext(ctx, "fanout: a store gets its loss value written", "store", s.name, "stream_id", next.StreamID,
- 			"adopted", next.Value == s.now, "first_use", missing && s.before == "" && s.now == "", "through", next.Through, "at", next.At)
--		if err := l.write(ctx, s, next, revision); err != nil {
--			return Store{}, err
--		}
-+		return s.under(next), l.write(ctx, s, next, revision)
+ 		s := l.log
+-		if l.stands(s) {
++		if l.stands(s) || drawn[s.name] {
+ 			s = l.mailboxes
+ 		}
+-		if l.stands(s) {
++		if l.stands(s) || drawn[s.name] {
+ 			stores := Stores{Log: l.log.under(l.log.key), Mailboxes: l.mailboxes.under(l.mailboxes.key)}
+ 			stores.Resume, err = l.resume(ctx, stores)
+ 			return stores, err
+@@ -112,6 +113,7 @@
+ 		if err := l.write(ctx, s, next); err != nil {
+ 			return Stores{}, err
+ 		}
++		drawn[s.name] = true
  	}
  }
  
-@@ -197,7 +195,7 @@
- }
- 
- func (l *losses) next(ctx context.Context, s *lossOf, key native.FanoutLoss, missing bool) (native.FanoutLoss, error) {
--	next := native.FanoutLoss{Value: id.New(), Before: key.Value, StreamID: s.info.LogID}
-+	next := native.FanoutLoss{Value: id.New(), Before: key.Value, StreamID: cmp.Or(key.StreamID, s.info.LogID)}
- 	if missing {
- 		next.Before = s.older
+@@ -254,7 +256,7 @@
+ 	if s.missing {
+ 		before = s.older
+ 	}
+-	next := native.FanoutLoss{Value: id.New(), Before: before.Loss, StreamID: s.info.LogID}
++	next := native.FanoutLoss{Value: id.New(), Before: before.Loss, StreamID: cmp.Or(s.key.StreamID, s.info.LogID)}
+ 	if s == l.log && l.renewed {
+ 		next.Value = l.renewal(next.Before)
  	}

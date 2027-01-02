@@ -70,7 +70,11 @@ func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *aski
 		applyCut = QueueCommentsAtTheCut(ctx, &sides, replies.All, completing.At, completing.Trees)
 	}
 	routes := &askRoutes{server: s.Server, viewer: viewer}
-	if completing.Routed {
+	if len(completing.Routed) != 0 {
+		routes.shown = make([]core.RouteAndClaim, len(completing.Routed))
+		for index := range completing.Routed {
+			routes.shown[index].Route = &completing.Routed[index]
+		}
 		routes.queued = s.QueueRouteRoster(&sides)
 	}
 	if sides.Len() != 0 {
@@ -100,6 +104,7 @@ type askRoutes struct {
 	server *core.Server
 	viewer *model.Viewer
 	queued *core.QueuedRouteRoster
+	shown  []core.RouteAndClaim
 	known  *core.RouteRoster
 }
 
@@ -123,5 +128,9 @@ func (routes *askRoutes) roster(ctx context.Context) (core.RouteRoster, error) {
 			return core.RouteRoster{}, err
 		}
 	}
-	return routes.queued.Finish(ctx, routes.server, false)
+	roster, err := routes.queued.Finish(ctx, routes.server, false)
+	if err != nil {
+		return core.RouteRoster{}, err
+	}
+	return routes.server.SeeAgentsOf(ctx, roster, routes.shown)
 }

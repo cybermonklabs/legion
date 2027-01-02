@@ -216,6 +216,7 @@ type launch struct {
 	codexArms        rolestart.Overlays
 	omp              ompInputs
 	ompRules         bool
+	envoyProgram     bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
@@ -252,7 +253,7 @@ func (l *launch) keepWorkspace(repo ghrepo.Repository) error {
 		return err
 	}
 	l.workspace = located.Dir
-	if l.runsCodex() && !l.kept.virtual {
+	if l.runsCodexBridge() && !l.kept.virtual {
 		l.codex.writableRoots = codexCheckoutRoots(located, l.codex.work)
 	}
 	return nil
@@ -398,6 +399,9 @@ func ompSessionOf(spec runtime.SpawnSpec) (ompInputs, error) {
 	if spec.ResumeSession != "" {
 		return ompInputs{session: spec.ResumeSession}, nil
 	}
+	if spec.ResumeSessionFile == "" && spec.AgentProgram != "" {
+		return ompInputs{}, nil
+	}
 	if spec.ResumeSessionFile == "" {
 		id, err := uuid.NewV7()
 		if err != nil {
@@ -450,6 +454,8 @@ func sessionIDFault(id string) string {
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
 
 func (l launch) runsOMP() bool { return runtime.Of(l.spec.Backend) == runtime.BackendOmp }
+
+func (l launch) runsOMPBridge() bool { return l.runsOMP() && l.spec.AgentProgram == "" }
 
 func (l launch) resumesOMP() bool {
 	return l.runsOMP() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
@@ -532,14 +538,17 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			l.claude.session, l.claude.resume = spec.ResumeSession, true
 		}
 	}
-	if l.runsOMP() && l.trades(r) {
+	if l.runsOMP() && (l.trades(r) || !l.runsOMPBridge()) {
 		omp, err := ompSessionOf(spec)
 		if err != nil {
 			return launch{}, refuse("%v", err)
 		}
 		l.omp = omp
+		if err := l.ompResumeRefusal(); err != nil && !l.runsOMPBridge() {
+			return launch{}, refuse("%v", err)
+		}
 	}
-	if r.captureSessionEvidence && l.runsOMP() && l.omp.session == "" {
+	if r.captureSessionEvidence && l.runsOMPBridge() && l.omp.session == "" {
 		return launch{}, refuse("session evidence requires a named Oh My Pi session")
 	}
 	if err := l.kind.prepare(&l); err != nil {
@@ -613,11 +622,14 @@ func (l launch) agentArgv(agent []string) []string {
 		slot := l.slot()
 		envoy, legion = pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion)
+	extensions := []string{"--extension", envoy, "--extension", legion}
 	if l.ompRules {
-		argv = append(argv, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
+		extensions = append(extensions, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
 	}
-	argv = append(argv, "--model", l.spec.OhMyPiModel())
+	if !l.runsOMPBridge() {
+		return slices.Concat(agent, []string{"acp"}, extensions)
+	}
+	argv := append(slices.Concat(agent, extensions), "--model", l.spec.OhMyPiModel())
 	resumed := true
 	switch {
 	case l.spec.ResumeSession != "":
@@ -1245,19 +1257,21 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(name+"_FILE", generationDir(l.spec.Generation)+"/"+name)
 	}
 	env = append(env, r.providersPointers()...)
-	if r.sessionStore.Kind.InDatabase() && !l.runsCodex() {
+	if r.sessionStore.Kind.InDatabase() && !l.runsCodexBridge() {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
 	if l.runsCodex() {
 		env = slices.DeleteFunc(env, func(v corev1.EnvVar) bool { return runtime.ReplacedByCodex(v.Name) })
+	}
+	if l.runsCodexBridge() {
 		for _, pair := range codexInstall.Environment(l.codex.home, systemPromptPath(spec.Generation), spec) {
 			name, value, _ := strings.Cut(pair, "=")
 			add(name, value)
 		}
 		add(runtime.CodexWorkDirectoryVariable, l.codex.work)
 	}
-	if l.resumesOMP() || (l.runsOMP() && l.omp.session != "") {
+	if l.runsOMP() && (l.spec.AgentProgram != "" || l.resumesOMP() || l.omp.session != "") {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env

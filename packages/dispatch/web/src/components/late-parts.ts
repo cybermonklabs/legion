@@ -1,34 +1,24 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { importWhenOnline } from "../features/shell/DeploymentResilience";
+import { valueStore } from "../lib/value-store";
 
 export function lateParts<Parts>(ask: () => Promise<Parts>) {
-  let loaded: Parts | undefined;
+  const loaded = valueStore<Parts | undefined>(undefined);
   let loading: Promise<void> | undefined;
-  const hearers = new Set<() => void>();
-  const hearLoaded = (hear: () => void) => {
-    hearers.add(hear);
-    return () => hearers.delete(hear);
-  };
   return {
     load: (): Promise<void> => {
-      loading ??= importWhenOnline(ask).then(
-        (parts) => {
-          loaded = parts;
-          for (const hear of hearers) hear();
-        },
-        (error: unknown) => {
-          loading = undefined;
-          throw error;
-        }
-      );
+      loading ??= importWhenOnline(ask).then(loaded.set, (error: unknown) => {
+        loading = undefined;
+        throw error;
+      });
       return loading;
     },
     reset: (): void => {
-      loaded = undefined;
+      loaded.set(undefined);
       loading = undefined;
     },
-    useParts: (): Parts | undefined => useSyncExternalStore(hearLoaded, () => loaded),
+    useParts: (): Parts | undefined => useSyncExternalStore(loaded.subscribe, loaded.get),
   };
 }
 

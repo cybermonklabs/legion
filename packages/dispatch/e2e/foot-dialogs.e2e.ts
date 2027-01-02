@@ -14,9 +14,10 @@ import {
   unsubscribeDialogSeed,
   versionDialogSeed,
 } from "./foot-dialogs.seeds";
-import { openWithRefusedMoves, serveNextBuild, updateBanner } from "./foot-floats";
+import { offerReload, openWithRefusedMoves, serveNextBuild, updateBanner } from "./foot-floats";
 import { inboxPane } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
+import { pressOnceTheShellListens } from "./keyboard";
 import { pendingWrites } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -116,11 +117,6 @@ async function expectBothInReach(
   await reload.click({ timeout: 5_000, trial: true });
 }
 
-async function showUpdateBanner(page: Page): Promise<void> {
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(updateBanner(page)).toBeVisible();
-}
-
 async function openRefusedDecline(page: Page, path: string): Promise<OpenDialog> {
   await page.route(/\/api\/v\d\/asks\/[^/]+\/(?:decline|state)$/u, (route) =>
     route.fulfill({ status: 410, json: { code: "GONE", error: "This route is gone." } })
@@ -199,7 +195,7 @@ for (const { from, name, open, seed, touch } of OVER_PENDING) {
         await expectDialogInReach(name, size, opened);
       }
       await serveNextBuild(page);
-      await showUpdateBanner(page);
+      await offerReload(page);
       for (const size of PHONE_SIZES) {
         await page.setViewportSize(size);
         await expectBothInReach(page, name, size, opened);
@@ -220,7 +216,7 @@ test("Create issue stands in front of Pending changes at the full height of a ph
   try {
     const page = await context.newPage();
     await openWithRefusedMoves(page, moves, path);
-    await page.keyboard.press("c");
+    await pressOnceTheShellListens(page, "c");
     const dialog = page.getByRole("dialog", { name: "Create issue" });
     const field = dialog.getByRole("textbox", { name: "Title" });
     await field.fill("Name the owner of the mirror");
@@ -239,7 +235,7 @@ test("Create issue stands in front of Pending changes at the full height of a ph
       await expectDialogInReach("create-issue", size, open);
     }
     await serveNextBuild(page);
-    await showUpdateBanner(page);
+    await offerReload(page);
     for (const size of PHONE_SIZES) {
       await page.setViewportSize(size);
       await expectBothInReach(page, "create-issue", size, open);
@@ -277,7 +273,7 @@ test("the update banner and Pending changes leave the open Name this version dia
       await field.press("Enter");
       const refusal = dialog.getByRole("alert");
       await expect(refusal).toBeVisible();
-      await showUpdateBanner(page);
+      await offerReload(page);
       await expect(page.getByTestId("pending-writes")).toBeVisible();
       const open: OpenDialog = {
         buttons: [
@@ -306,6 +302,7 @@ test("the update banner leaves the open New message dialog and the banner's Relo
     const page = await context.newPage();
     await openWithRefusedMoves(page, moves, path);
     await serveNextBuild(page);
+    await expect(page.getByRole("button", { exact: true, name: "New message" })).toBeVisible();
     await page.keyboard.press("n");
     const dialog = page.getByRole("dialog", { name: "New message" });
     await listTrigger(dialog, "Recipients").click();
@@ -324,7 +321,7 @@ test("the update banner leaves the open New message dialog and the banner's Relo
       field,
       words: [dialog.getByRole("heading", { name: "New message" })],
     };
-    await showUpdateBanner(page);
+    await offerReload(page);
     for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
       await page.setViewportSize(size);
       await expectBothInReach(page, "new-message-dialog", size, open);
@@ -345,14 +342,14 @@ test("the update banner leaves Search and the banner's Reload in reach on a phon
     const page = await context.newPage();
     await openWithRefusedMoves(page, moves, path);
     await serveNextBuild(page);
-    await page.keyboard.press("Control+k");
+    await pressOnceTheShellListens(page, "Control+k");
     const dialog = page.getByRole("dialog", { name: "Search" });
     const field = dialog.getByRole("combobox", { name: "Search" });
     await field.fill("zzqx");
     const none = dialog.getByText('No results for "zzqx"');
     await expect(none).toBeVisible();
     const keys = dialog.getByTestId("search-keyboard-hints");
-    await showUpdateBanner(page);
+    await offerReload(page);
     const open: OpenDialog = {
       buttons: [],
       dialog,
@@ -382,13 +379,13 @@ async function openManyResults(
 ): Promise<{ readonly dialog: Locator; readonly field: Locator; readonly results: Locator }> {
   await openWithRefusedMoves(page, moves, path);
   await serveNextBuild(page);
-  await page.keyboard.press("Control+k");
+  await pressOnceTheShellListens(page, "Control+k");
   const dialog = page.getByRole("dialog", { name: "Search" });
   const field = dialog.getByRole("combobox", { name: "Search" });
   await field.fill(SEARCH_WORDS);
   const results = dialog.getByRole("option");
   await expect.poll(() => results.count()).toBeGreaterThan(10);
-  await showUpdateBanner(page);
+  await offerReload(page);
   return { dialog, field, results };
 }
 
@@ -467,7 +464,7 @@ test("the update banner leaves the open Unsubscribe dialog and the banner's Relo
       await recipients.getByRole("button", { name: "Unsubscribe" }).click();
       const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
       await expect(dialog).toBeVisible();
-      await showUpdateBanner(page);
+      await offerReload(page);
       const open: OpenDialog = {
         buttons: [
           dialog.getByRole("button", { name: "Cancel" }),

@@ -14,7 +14,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		OwnerRules: gitHubSnippetOwnerRules(),
 		Read:       gitHubSnippetReadClass,
 		Description: gitHubSnippetReadText + "repo names the repository, owner/name. " +
-			"Every answer sends Cache-Control: private, no-store. " + gitHubSnippetAnswerText,
+			"An answer that names its caller in Dispatch-Caller sends Cache-Control: private, no-store. " +
+			"One that names none, such as the 401 without a sign-in, sends no Cache-Control. " + gitHubSnippetAnswerText,
 		Handler:  (&Server{Server: s}).getSnippets,
 		Resource: "snippets", Kind: routing.KindSingleton,
 		Query:    snippetsQuery{},

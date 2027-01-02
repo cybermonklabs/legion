@@ -16,7 +16,7 @@ func withSessionTuples(t *testing.T, database *Store) (*Store, RowSecurityList) 
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	applySessionTuplesControl(t, database, classes)
+	applySessionTuplesControl(t, database)
 	return database, classes
 }
 

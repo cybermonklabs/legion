@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  While Dispatch cannot read an agent's registration, the agent's page no longer says `Not answering`. It
+  says `Connecting to the session`, and Dispatch asks again.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-9354

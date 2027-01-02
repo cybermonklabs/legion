@@ -93,11 +93,13 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 			items, err = s.readFirstPageItems(ctx, tx, read, pageKeys)
 			return err
 		})
+		if err == nil {
+			err = s.enrichIssueListV2(ctx, items, read.known)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.enrichIssueListV2(ctx, items, read.known)
 	} else {
 		var ok bool
 		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
@@ -516,11 +518,13 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	} else {
 		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)
 	}
+	if err == nil {
+		err = s.enrichIssueListV2(ctx, page.items, nil)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.enrichIssueListV2(ctx, page.items, nil)
 	place := int(token.Place)
 	var link string
 	if end := place + len(page.items); end < page.total {

@@ -266,7 +266,7 @@ func TestAWorkerHearsOfItsRefusedWaitBeforeItIsAsked(t *testing.T) {
 	}
 }
 
-func TestAWaitThatDispatchRefusesAfterTheQuestionBringsNoSecondOne(t *testing.T) {
+func TestAWaitThatTheNextTurnEndedBringsNoPromptAfterTheQuestion(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var r *rig
@@ -279,7 +279,7 @@ func TestAWaitThatDispatchRefusesAfterTheQuestionBringsNoSecondOne(t *testing.T)
 		wantPrompts(t, r, "Do m1.", "Do m2.", asksReport)
 		r.daemon.dispatchAway(false)
 		pass(time.Hour)
-		wantPrompts(t, r, "Do m1.", "Do m2.", asksReport, "Dispatch refused a wait that you declared")
+		wantPrompts(t, r, "Do m1.", "Do m2.", asksReport)
 	})
 }
 

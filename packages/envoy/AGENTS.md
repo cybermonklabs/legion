@@ -108,7 +108,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `Node` (`internal/dispatch/refs/graph.go`), which takes the reader.
 
   - Code behind the caller gate that acts for the request's caller: can it act for somebody whom the gate did not admit?
-    Compare `AdmittedCallerOf` (`internal/dispatch/api/core/route_callers.go`).
+    Compare `AdmittedCallerOf` (`internal/dispatch/api/core/sightkit/route_callers.go`).
 
   - A route that stores the text of a comment or a message: can the text hold an ask block, which shows a question that nobody can answer?
     Compare `BlockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/core/conversationkit/comment_create.go`).
@@ -126,7 +126,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `lockedComment` (`internal/dispatch/api/conversations/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
 
   - A route that writes and stands outside the API's route table (`internal/dispatch/api/routes_table.go`): can a repeat of its request do harm?
-    Compare `keyedWrites` (`internal/dispatch/api/usecases/request_keys.go`).
+    Compare `KeyedWrites` (`internal/dispatch/api/usecases/request_keys.go`).
 
   - A write that a route makes: can a repeat of the request make it twice and do harm?
     Compare `MarkRequestKeyCommitted` (`internal/dispatch/api/core/requestkit/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.

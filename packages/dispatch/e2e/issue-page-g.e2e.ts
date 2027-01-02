@@ -1,10 +1,15 @@
 /** @stack real the rows draw what the server stored and indexed - a document's blocks, the
  *  decisions read, a result, the one batched read of names - on the new page the reader's stored
  *  preference turns on */
-import { DisplayTreeSchema } from "@legion/contracts";
+import {
+  type Actor,
+  DisplayTreeSchema,
+  type IssueCoverage,
+  type IssueDecisions,
+  type ReferenceTargets,
+} from "@legion/contracts";
 import type { APIResponse, Locator, Page, Route } from "@playwright/test";
 
-import type { Actor, IssueCoverage, IssueDecisions, ReferenceTargets } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import {
@@ -55,6 +60,7 @@ import {
   unfoldEveryBranch,
   WIDE_NOTE_COLUMNS,
 } from "./issue-page-g";
+import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
@@ -317,8 +323,7 @@ test("at 390 px a focused row stands below the view row that stays at the top, a
 
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page, "t s did not open Spec").toHaveURL(
       new RegExp(`${presetPath(seeded.key, "spec")}$`)
     );

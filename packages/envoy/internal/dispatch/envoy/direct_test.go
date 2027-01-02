@@ -3,6 +3,7 @@ package envoy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -532,6 +533,41 @@ func TestTheListsLogAnUnreadServiceRecordOnce(t *testing.T) {
 			t.Errorf("list %d: %d warnings so far, want %d with the cause:\n%s", index, got, list.logged, logs.String())
 		}
 	}
+}
+
+type unansweredRecord struct{ *standInSessions }
+
+func (unansweredRecord) ReadServiceRecord(ctx context.Context) (presence.ServiceRecord, error) {
+	<-ctx.Done()
+	return presence.ServiceRecord{}, ctx.Err()
+}
+
+func (unansweredRecord) Read(_ context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
+	return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &listenerwire.ResolvedSession{
+		SessionID: request.SessionID, State: listenerwire.ResolvedUnknown,
+	}}, nil
+}
+
+func (unansweredRecord) Present(ctx context.Context, _ []string) (map[string]presence.SessionPresence, error) {
+	return nil, ctx.Err()
+}
+
+func TestAListAnswersInsideItsLimitWhileTheServiceRecordDoesNot(t *testing.T) {
+	t.Parallel()
+	var registered []listenerwire.SessionRoles
+	for index := range unrecordedReadsAtOnce + 1 {
+		registered = append(registered, listenerwire.SessionRoles{SessionID: fmt.Sprintf("s%d", index), Roles: []string{}})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		const routeRosterTimeout = 2 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), routeRosterTimeout)
+		defer cancel()
+		sessions := unansweredRecord{&standInSessions{roles: listenerwire.SessionsRolesAnswer{Registered: registered}}}
+		listed, absenceUnknown, err := NewDirect(New(""), sessions, nil, WithNativeFollowers(true)).Sessions(ctx)
+		if err != nil || !absenceUnknown || len(listed) != 0 {
+			t.Errorf("Sessions = %+v, absence unknown: %t (%v), want no session, true and no error", listed, absenceUnknown, err)
+		}
+	})
 }
 
 func TestPrivateCopyRefusalIsTheEndpointsWord(t *testing.T) {

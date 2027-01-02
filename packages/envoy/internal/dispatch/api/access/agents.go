@@ -177,17 +177,13 @@ func (s *Server) sessionsTold(ctx context.Context, roster core.RouteRoster, ids 
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of sessions that are not listed: %w", err)
 	}
-	state := envoy.StateGone
-	if !roster.Answered || roster.AbsenceUnknown() {
-		state = core.AgentStateUnknown
-	}
 	told := make([]envoy.Session, 0, len(ids))
 	for _, id := range ids {
 		if roster.Lists(id) {
 			told, listed = append(told, listed[0]), listed[1:]
 			continue
 		}
-		told = append(told, envoy.Session{SessionID: id, Title: titles[id], Roles: []string{}, Capabilities: []string{}, State: state})
+		told = append(told, envoy.Session{SessionID: id, Title: titles[id], Roles: []string{}, Capabilities: []string{}, State: roster.StateOf(id)})
 	}
 	return told, nil
 }

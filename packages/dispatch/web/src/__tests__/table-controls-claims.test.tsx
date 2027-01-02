@@ -1,13 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Agent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { api } from "../api/client";
-import type { Agent } from "../api/types";
+import { KeymapProvider } from "../components/KeymapProvider";
 import { AgentsPage } from "../features/agents/AgentsPage";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { layOutLine } from "./chips-line";
 import { answerRegistry } from "./registry-states";
 

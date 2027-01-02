@@ -38,6 +38,15 @@ claude-envoy is the same design for Claude Code.
 
 ## Invariants
 
+- A person's direct `!` line runs in the terminal session's directory with Oh My Pi's shell configuration.
+  The shared runner checks the session before and after saving the start.
+  A launcher session leaves execution to its launcher.
+  The person can get the reply while Oh My Pi queues the report for the next turn.
+  Queuing the report starts no turn.
+  Stopping a model turn leaves the command running.
+  A timeout or session shutdown stops its process group.
+  Shutdown waits for the session's outstanding replies within the existing shutdown deadline.
+
 - On the native path the session's topics are the list that its records hold, and the listener hears of no topic, role or session.
   A person's unsubscribe goes to Envoy there, and Dispatch hears that it is carried out once Envoy has answered.
   The plugin follows neither the session's own address, a task subagent's address nor a role there.
@@ -52,6 +61,8 @@ claude-envoy is the same design for Claude Code.
   The change does not wait for records that do not answer, and then they are no longer the program's own: the session's saved file is read in their place (`savedView` in `src/session-way.ts`).
   A heartbeat during the change can open the old session's way again, and then what that opening read stands for this read.
   A new conversation names the session that it replaces, which ends once the new one has its mail; a resumed one names none.
+  The conversation itself keeps that name from its first moment (`envoy-replaced-sessions`), since the program can die before the session's record has it, and the next start then finds the mail by it.
+  By it a new session also names the one before it where that one has no way any more at the change: a heartbeat between the two events of the change had closed it, or its records had not answered yet.
   A role stays with the session when the program ends, since the same session can come back for it.
   Mail of the session that a new conversation replaced, and mail of a topic that no subagent takes, shows in the conversation itself.
   A resumed conversation replaces none, so it puts mail for another session's own address off.
@@ -248,6 +259,18 @@ claude-envoy is the same design for Claude Code.
   Work the session owes runs on the host's timers, so a session that owes it shows a wakeup: the hand-back of an unwritten card, notice or turn, and of a Stop's notice that Dispatch did not take (`src/unwritten-frames.ts`); the retry of a Stop that its person has not heard of, which on the native path the heartbeat also looks for, since such an end can be saved after the Stop; the start's registration retry until a registration is accepted; and the heartbeat itself while a saved task report can be replayed, since its registration recovers the role whose regain replays the report.
   Each of these stops once nothing is owed, and at shutdown.
 
+- Beside Envoy's own program (`ENVOY_INBOUND=off`) the plugin receives nothing and registers nothing, because that program registers the session and delivers its messages.
+  It opens no connection for messages, on the relay or on the native path, asks for no path, and has no live view.
+  The program also claims the role that Legion gave the agent, keeps it and gives it back, so the plugin only remembers its name: a claim of the plugin has another client instance, and each of the two would take the role from the other.
+  The steps of a registration and of a role run as they do elsewhere, but `registryBeside` (`src/program-beside.ts`) stands in the place of the listener's client: it answers that the session is registered and has the role, and sends nothing.
+  Only the end of a topic that Legion follows for a role goes on from there to the program.
+  The main conversation's topics, role and inbox, and the notices that Legion follows for the role, are asked of the program at `ENVOY_AGENT_SOCKET`: the program would register again a topic that ended at the listener alone.
+  A tool tries for 10 seconds where the program does not answer, and then says so; where the variable is not set, it says that.
+  No pass and no start of a session waits for the program.
+  A task subagent follows no topics and takes no role there, because both belong to the main conversation, and its inbox stays empty.
+  The topics that `ENVOY_ROLE_TOPICS` names are not followed, because the program does not know that variable.
+  Receiving that is off for a fault still refuses the claim and the subscriptions, and the start tells of that fault alone.
+
 - Oh My Pi lists a line, and gives it to the model, before its store holds it, so the plugin asks for the save itself, with `flushSyncThenConfirm()` of Oh My Pi's session manager.
   Oh My Pi's published types leave that function out, so an update can drop it without a word: a test on the pinned build guards it, and where it is missing each line counts as saved once it is written, which the plugin logs at its start.
   The function speaks of the session that Oh My Pi has open, which a person can delete or leave during the wait, and it says yes for a line that Oh My Pi dropped because it was closing the session.
@@ -396,6 +419,19 @@ claude-envoy is the same design for Claude Code.
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
+
+- A start, and a `/resume` of another conversation, wakes the agent once for all the messages that it has not read (`CardWake.resumed`).
+  A message counts as handled from the moment that its line is saved, and Oh My Pi writes the cards that still wait as it stops, so nothing else would bring them to the agent.
+  Read means that the model has produced something after the line.
+  An answer that ended in an error does not count, nor does one that the program's stop cut off.
+  Oh My Pi shows such a stop by its entry `session_exit` before the answer, or by a fixed error text, which the next start also writes after a kill.
+  A turn that a person ended does count.
+  A `/clear` takes the lines before it out of the agent's view, so they bring no wake.
+  The check comes one second after the start's handlers, since Oh My Pi gives the start's own prompt after them, and that turn goes first.
+  Only the prompt of Legion's controller holds the wake back for longer, so in another session whose start takes more than that second, the wake can come before the prompt.
+  A run with a prompt of its own (`omp -p`) gets no wake, and a card that comes before the prompt starts no turn: Oh My Pi refuses a prompt during a turn, and the run would end without it.
+  Its prompt's turn reads those messages, and the next start wakes the agent for the ones that it did not.
+  Oh My Pi writes no `session_exit` before a conversation's first answer, so a plain quit in that first turn brings no wake.
 
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
   The plugin advertises it only after the listener confirms support and accepts the subject.
