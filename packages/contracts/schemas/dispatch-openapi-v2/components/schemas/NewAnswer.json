@@ -1,0 +1,94 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session through which the person acts, for a caller with a bearer token."
+    },
+    "artifacts": {
+      "description": "The documents that the person read. Required to approve and to request changes, and left out with replaces. With ask: all that the request names. Without: exactly one.",
+      "items": {
+        "$ref": "#/components/schemas/ReadArtifact"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "ask": {
+      "description": "The whole id of the question or of the approval request. Without it the decision is a review of one document that nobody asked for, and is refused while a request for that document is open.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_edited_at": {
+      "description": "The edited_at of the ask as the person read it, and null for one never edited. Required with ask: leaving it out is not the same as null.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_waiting_on_person": {
+      "description": "The email of a person. The decision counts only while the ask waits on them. With ask alone, and not with replaces: an answered ask waits on nobody.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "outcome": {
+      "description": "What the person decides. A question takes answered and declined, an approval request takes approved and changes_requested.",
+      "enum": [
+        "answered",
+        "declined",
+        "approved",
+        "changes_requested"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "description": "Why, counted in UTF-16 units. With each outcome but answered, and required with changes_requested.",
+      "maxLength": 32000,
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "replaces": {
+      "description": "The id of the decision that this one corrects, as GET /api/v2/answers or the 201 of that decision gives it. An answer stays an answer; an approval and a request for changes can each become the other. Send ask with it where that decision was on an ask.",
+      "minLength": 1,
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "selected": {
+      "description": "The labels of the chosen options. With answered alone.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "text": {
+      "description": "The answer in words, counted in UTF-16 units. With answered alone, and required there without selected.",
+      "maxLength": 32000,
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "outcome"
+  ],
+  "type": "object"
+}
