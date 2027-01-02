@@ -5,13 +5,16 @@ package routes_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -208,10 +211,11 @@ func corruptTimelineFirstPlanVersion(t *testing.T, tour *testserver.RouteTour, a
 
 // TestIssueTimelineReadsNoHistoryBeforePlanSelection gives the timeline's optional reads a budget
 // of its own, so that a slow first read does not leave them out, and compares only the statements
-// that read the plan document's versions, which those optional reads never send.
+// that read the plan document's versions, which those optional reads never send, with the rows each
+// of them returns: a read of every version returns a row for each.
 func TestIssueTimelineReadsNoHistoryBeforePlanSelection(t *testing.T) {
 	t.Parallel()
-	trace := &apitest.PoolStatements{}
+	trace := &timelineVersionReads{}
 	tour := testserver.NewRouteTourTracing(t, trace)
 	tour.Served.Hooks.TimelineOptionalBudget.Store(int64(time.Minute))
 	measure := func(revisions int) []string {
@@ -228,23 +232,19 @@ func TestIssueTimelineReadsNoHistoryBeforePlanSelection(t *testing.T) {
 
 		request := timelineRequest(t, issue.Key, "alice")
 		request = request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))
-		before := trace.Count()
+		before := trace.count()
 		answer := timelineOf[timelineTestAnswer](t, apitest.WantStatus(t, "read the selected task",
 			tour.Serve(request), http.StatusOK))
 		if task := timelineTaskByKey(t, answer, "default"); !task.InPlan {
 			t.Fatalf("the generated task should be in the plan: %+v", task)
 		}
-		var versionReads []string
+		versionReads := trace.since(before)
 		var versionText int
-		for _, statement := range trace.Since(before) {
-			if !statement.Marked || !strings.Contains(statement.Sql, "artifact_version") {
-				continue
-			}
-			versionReads = append(versionReads, statement.Sql)
-			if strings.Contains(statement.Sql, "artifact_version_text(") {
+		for _, read := range versionReads {
+			if strings.Contains(read, "artifact_version_text(") {
 				versionText++
-				if !strings.Contains(statement.Sql, "limit 1") {
-					t.Errorf("%d revisions: a read fetched text beyond the one newest version: %s", revisions, statement.Sql)
+				if !strings.Contains(read, "limit 1") {
+					t.Errorf("%d revisions: a read fetched text beyond the one newest version: %s", revisions, read)
 				}
 			}
 		}
@@ -255,7 +255,57 @@ func TestIssueTimelineReadsNoHistoryBeforePlanSelection(t *testing.T) {
 		return versionReads
 	}
 	if short, long := measure(1), measure(400); !slices.Equal(short, long) {
-		t.Errorf("with 400 revisions the timeline read the document's versions in %d statements, against %d with one:\n%s",
-			len(long), len(short), strings.Join(long, "\n"))
+		t.Errorf("the timeline read the document's versions otherwise with 400 revisions than with one; with one:\n%s\nwith 400:\n%s",
+			strings.Join(short, "\n"), strings.Join(long, "\n"))
 	}
+}
+
+type timelineVersionReads struct {
+	mu    sync.Mutex
+	reads []string
+}
+
+type timelineVersionRead struct{}
+
+func (v *timelineVersionReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(apitest.CountedRead{}) == nil || !strings.Contains(data.SQL, "artifact_version") {
+		return ctx
+	}
+	return context.WithValue(ctx, timelineVersionRead{}, data.SQL)
+}
+
+func (v *timelineVersionReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if sql, read := ctx.Value(timelineVersionRead{}).(string); read {
+		v.add(sql, data.CommandTag.RowsAffected())
+	}
+}
+
+func (v *timelineVersionReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (v *timelineVersionReads) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if ctx.Value(apitest.CountedRead{}) != nil && strings.Contains(data.SQL, "artifact_version") {
+		v.add(data.SQL, data.CommandTag.RowsAffected())
+	}
+}
+
+func (v *timelineVersionReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (v *timelineVersionReads) add(sql string, rows int64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.reads = append(v.reads, fmt.Sprintf("%d rows: %s", rows, sql))
+}
+
+func (v *timelineVersionReads) count() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.reads)
+}
+
+func (v *timelineVersionReads) since(from int) []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.reads[from:])
 }
