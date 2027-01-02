@@ -1648,7 +1648,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 		case err != nil:
 			r.logger.Warn("dispatch: merge window reconcile: read a pull request an issue link changed",
 				"repo", read.headRepo, "number", read.number, "error", err)
-		case missing && read.parentsRow:
+		case missing && read.parentsRow && read.number < 0:
 			r.logger.Info("dispatch: merge window reconcile: GitHub answered not found for a pull request whose row holds the parent's pull request, where the window holds no facts of that number; the read stays owed",
 				"repo", read.headRepo, "number", read.number)
 		case !attributed:
