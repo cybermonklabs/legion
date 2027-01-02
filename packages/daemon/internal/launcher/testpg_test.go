@@ -443,7 +443,7 @@ fi
 `)
 	r.fake(t, "stat", `
 if [ "$#" -ne 4 ] || [ "$1" != -c ] || [ "$2" != %s ] || [ "$3" != -- ] || [ "$4" != "$FIXTURE_LOG" ]; then
-  exec "$REAL_STAT" "$@"
+  PATH="${REAL_STAT%/*}" exec stat "$@"
 fi
 size=$("$REAL_STAT" "$@") || exit
 count stat

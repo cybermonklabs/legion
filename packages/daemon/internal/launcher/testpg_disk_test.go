@@ -797,7 +797,7 @@ if [ "${1:-}" = --cached=always ] && [ ! -e "$LEGION_TEST_PG_INTERRUPTED_SCAN" ]
 		kill -KILL "$$"
 	done
 fi
-exec "$LEGION_TEST_PG_REAL_STAT" "$@"
+PATH="${LEGION_TEST_PG_REAL_STAT%/*}" exec stat "$@"
 `
 	if err := os.WriteFile(filepath.Join(bin, "stat"), []byte(interrupt), 0o700); err != nil {
 		t.Fatal(err)

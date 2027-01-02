@@ -289,21 +289,28 @@ watchdog=$2
 shift 2
 status=0
 records=$(LC_ALL=C python3 -I -S -c "$watchdog" stat --cached=always -Lc "%d:%i %n" -- /proc/self/cwd "$@") || status=$?
-[ "$status" -le 1 ] || exit 255
+if [ "$status" -gt 1 ]; then
+	printf "legion-testpg: holder scan: stat reader exited with status %s\n" "$status" >&2
+	exit 255
+fi
 printf "%s\n" "$records" | LC_ALL=C awk -v target="$0" -v status="$status" "$parser" "$@" || exit 255
 '
 # shellcheck disable=SC2016 # awk expands these field names
 holders_records='
+function refuse(reason, detail) {
+	gsub(/[^[:print:]]/, "?", detail)
+	printf "legion-testpg: holder scan: %s: %s\n", reason, substr(detail, 1, 240) > "/dev/stderr"
+	bad = 1
+	exit 1
+}
 BEGIN {
 	quote = sprintf("%c", 39)
 	pending["/proc/self/cwd"] = 1
 	for (arg = 1; arg < ARGC; arg++) {
 		link = ARGV[arg]
 		delete ARGV[arg]
-		if (link !~ /^\/proc\/[0-9]+\/cwd$/ || link in pending) {
-			bad = 1
-			exit 1
-		}
+		if (link !~ /^\/proc\/[0-9]+\/cwd$/ || link in pending)
+			refuse("invalid or repeated metadata input", link)
 		pending[link] = 1
 		prefix = "stat: cannot statx " quote link quote ": "
 		missing[prefix "No such file or directory"] = link
@@ -322,10 +329,12 @@ status == 1 && $0 in missing && missing[$0] in pending {
 	errors++
 	next
 }
-{ bad = 1; exit 1 }
+{ refuse("unrecognized or repeated stat record", $0) }
 END {
-	for (link in pending) bad = 1
-	if (bad || (status == 1 && !errors)) exit 1
+	if (bad) exit 1
+	for (link in pending) refuse("missing stat record", link)
+	if (status == 1 && !errors)
+		refuse("stat exited with status 1 without a recognized error", "/proc")
 	print "scanned " count
 }
 '
