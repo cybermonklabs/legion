@@ -146,7 +146,7 @@ func (t sendTarget) verdict(address, payload string) forwardVerdict {
 	return recordDeliveryModeVerdict(address, t.known, payload)
 }
 
-func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, probe relayProber) (probed bool) {
+func (t *sendTarget) judgeEntry(ctx context.Context, logger *slog.Logger, probe relayProber) (probed bool) {
 	heard, err := relayUnprobed, error(nil)
 	if probed = t.entry.Delivery == session.DeliveryConsumer; probed {
 		heard, err = probe(ctx)
@@ -161,7 +161,7 @@ func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, pro
 
 func (t *sendTarget) connection(ctx context.Context, d *listenerDeps, logger *logging.Logger, connectedOnly bool) string {
 	if t.hasEntry {
-		t.judgeEntry(ctx, logger, d.probeOf(t.sessionID))
+		t.judgeEntry(ctx, logger.Slog(), d.probeOf(t.sessionID))
 	}
 	if connectedOnly && !t.judged.connected() {
 		return sessionStateStopped

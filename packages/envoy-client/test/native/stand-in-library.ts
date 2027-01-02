@@ -3,7 +3,6 @@ import type {
   GivenUpSend,
   SendAnswer,
   SendRequest,
-  SendTarget,
   SessionSends,
 } from "../../src/host/session-mail";
 import type {
@@ -35,7 +34,6 @@ export class StandInSends implements SessionSends {
     id: "send-1",
     outcome: "stored",
   });
-  repeats: (key: string) => boolean = () => false;
 
   keepUntilClosed(id: string): void {
     this.#isKeeping = true;
@@ -46,8 +44,8 @@ export class StandInSends implements SessionSends {
     };
   }
 
-  isRepeat(_to: SendTarget, key: string): boolean {
-    return this.repeats(key);
+  isRepeat(): boolean {
+    return false;
   }
 
   async send(request: SendRequest): Promise<SendAnswer> {

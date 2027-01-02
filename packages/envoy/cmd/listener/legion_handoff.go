@@ -232,20 +232,29 @@ func (h *legionHandoff) handOffSend(ctx context.Context, w http.ResponseWriter, 
 	switch {
 	case err == nil:
 		return handed, repeat, false
-	case errors.Is(err, errLegionEntryUnread):
-		logger.Warn("listener could not read a send target's Legion agent registry entry for a broker token the private rule holds; the send is answered 503 with nothing stored, handed off or woken",
-			slog.String("target_session", target.session), slog.String("error", err.Error()))
-		code := listenerwire.CodeBusUnanswered
-		if errors.Is(err, errLegionRegistryNotOpen) {
-			code = listenerwire.CodeLegionRegistryUnavailable
-		}
-		w.Header().Set("Retry-After", "1")
-		record.refuseWith(w, http.StatusServiceUnavailable, outcomeBusUnavailable,
-			listenerwire.APIError{Code: code, Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, errLegionEntryUnread)})
 	default:
-		record.refuseBusUnavailable(w, err)
+		refuseHandOff(w, logger, record, target.session, err)
 	}
 	return nil, nil, true
+}
+
+func refuseHandOff(w http.ResponseWriter, logger *logging.Logger, record *requestRecord, sessionID string, err error) {
+	if !errors.Is(err, errLegionEntryUnread) {
+		record.refuseBusUnavailable(w, err)
+		return
+	}
+	logger.Warn("listener could not read a send target's Legion agent registry entry for a broker token the private rule holds; the send is answered 503 with nothing stored, handed off or woken",
+		slog.String("target_session", sessionID), slog.String("error", err.Error()))
+	w.Header().Set("Retry-After", "1")
+	record.refuseWith(w, http.StatusServiceUnavailable, outcomeBusUnavailable, entryUnreadAnswer(err))
+}
+
+func entryUnreadAnswer(err error) listenerwire.APIError {
+	code := listenerwire.CodeBusUnanswered
+	if errors.Is(err, errLegionRegistryNotOpen) {
+		code = listenerwire.CodeLegionRegistryUnavailable
+	}
+	return listenerwire.APIError{Code: code, Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, errLegionEntryUnread)}
 }
 
 func handoffSendResponse(item contracts.Envelope, expectsReply json.RawMessage, recipient string, duplicate bool) listenerwire.SendResponse {
@@ -420,22 +429,33 @@ func (h *legionHandoff) agentEntry(ctx context.Context, sessionID string, hold *
 	return h.judgedEntry(ctx, agents, legionHandoffTarget{session: sessionID, hold: hold})
 }
 
-func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, sought soughtSession, hold *privateHold) (read legionEntryRead, handsOff bool) {
-	read, handsOff, err := h.readHandsOff(ctx, sessionID, sought, hold)
+func (h *legionHandoff) placeAgent(ctx context.Context, target *sendTarget, hold *privateHold) (read legionEntryRead, needsList bool, err error) {
+	if target.namesProjects() {
+		return read, false, nil
+	}
+	if _, err = h.handOffToLegion(ctx, legionHandoffTarget{session: target.sessionID, optedOut: true, read: &read, hold: hold, unseen: target.unseen}); err != nil {
+		return read, false, err
+	}
+	target.soughtSession, needsList = target.withAgent(read, hold)
+	return read, needsList, nil
+}
+
+func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, sought soughtSession, hold *privateHold, read *legionEntryRead) bool {
+	handsOff, err := h.readHandsOff(ctx, sessionID, sought, hold, read)
 	if err != nil && !errors.Is(err, errLegionRegistryNotOpen) {
 		h.logger.Warn("listener could not read the legion agent registry for a session lookup's handoff; answering it false",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
-	return read, handsOff && err == nil
+	return handsOff && err == nil
 }
 
-func (h *legionHandoff) readHandsOff(ctx context.Context, sessionID string, sought soughtSession, hold *privateHold) (read legionEntryRead, handsOff bool, err error) {
-	target := legionHandoffTarget{session: sessionID, hold: hold, unseen: sought.unseen, read: &read}
+func (h *legionHandoff) readHandsOff(ctx context.Context, sessionID string, sought soughtSession, hold *privateHold, read *legionEntryRead) (bool, error) {
+	target := legionHandoffTarget{session: sessionID, hold: hold, unseen: sought.unseen, read: read}
 	if notGone(sought.state) || !h.mayHandOff(target) {
-		return read, false, nil
+		return false, nil
 	}
-	_, handsOff, err = h.answeringAgent(ctx, target)
-	return read, handsOff, cmp.Or(err, h.agents.unread())
+	_, handsOff, err := h.answeringAgent(ctx, target)
+	return handsOff, cmp.Or(err, h.agents.unread())
 }
 
 func (h *legionHandoff) roleAnswers(ctx context.Context, role string) bool {

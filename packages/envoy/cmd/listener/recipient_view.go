@@ -51,18 +51,22 @@ func writeRecipient(ctx context.Context, w http.ResponseWriter, r *http.Request,
 		return
 	}
 	target := sendTarget{soughtSession: sought, sessionID: sessionID, hasEntry: hasEntry}
-	if !target.namesProjects() || !hasEntry && sought.away.path == onOldPath {
-		read, handsOff := d.handoff.handsOffSession(ctx, sessionID, target.soughtSession, hold)
-		var needsList bool
-		if target.soughtSession, needsList = target.withAgent(read, hold); needsList {
-			privateProjectsUnknownRefusal().write(w)
-			return
-		}
-		recipient.Handoff = handsOff && target.away.path == onOldPath
+	read, needsList, err := d.handoff.placeAgent(ctx, &target, hold)
+	if err != nil {
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusServiceUnavailable, entryUnreadAnswer(err))
+		return
 	}
+	if needsList {
+		privateProjectsUnknownRefusal().write(w)
+		return
+	}
+	recipient.Handoff = !hasEntry && target.away.path == onOldPath && d.handoff.handsOffSession(ctx, sessionID, target.soughtSession, hold, &read)
 	switch {
 	case hasEntry:
-		recipient.State, recipient.LastSeen = string(target.state), lastSeenOf(ctx, d.sessions, hold, sessionID, target.entry)
+		target.judgeEntry(ctx, d.registry.Logger(), d.probeOf(sessionID))
+		recipient.State = cmp.Or(string(target.judged.recipient(target.state)), sessionStateNoReceiver)
+		recipient.LastSeen = lastSeenOf(ctx, d.sessions, hold, sessionID, target.entry)
 	case target.onNewPath():
 		if recipient.State = sessionStateStopped; target.away.runs {
 			recipient.State = string(session.Live)
