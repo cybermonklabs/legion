@@ -45,11 +45,11 @@ func main() {
 }
 
 func standInForBuild(args []string) error {
-	if len(args) != 6 || !slices.Equal(args[:4], []string{"build", "-trimpath", "-buildvcs=false", "-o"}) {
+	if len(args) != 8 || !slices.Equal(args[:6], []string{"build", "-trimpath", "-buildvcs=false", "-ldflags", "-s -w", "-o"}) {
 		return fmt.Errorf("unexpected Go build arguments: %q", args)
 	}
-	if _, err := os.Stat(filepath.Join(args[5], "main.go")); err != nil {
+	if _, err := os.Stat(filepath.Join(args[7], "main.go")); err != nil {
 		return err
 	}
-	return os.WriteFile(args[4], []byte("fixture binary\n"), 0o755)
+	return os.WriteFile(args[6], []byte("fixture binary\n"), 0o755)
 }

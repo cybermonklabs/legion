@@ -208,11 +208,11 @@ func (a *application) buildTarget(ctx context.Context, opts buildOptions, work s
 	modules := make(map[string][]string)
 	for _, p := range programs {
 		bin := filepath.Join(pkg, "bin", p.name)
-		args := []string{"build", "-trimpath", "-buildvcs=false"}
+		ldflags := "-s -w"
 		if opts.version != "" {
-			args = append(args, "-ldflags", "-X "+p.stamp+"="+opts.version)
+			ldflags += " -X " + p.stamp + "=" + opts.version
 		}
-		args = append(args, "-o", bin, p.pkg)
+		args := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags", ldflags, "-o", bin, p.pkg}
 		out, err := a.runner.Run(ctx, p.module, env, "go", args...)
 		if err != nil {
 			return err
