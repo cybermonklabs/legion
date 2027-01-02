@@ -1,1 +1,2 @@
-- **A shortfall goes back to the work,** or to the person as one decision.
+Send questions for the person through the parent architect, including in brainstorming. Ask the architect of an ancestor issue to make decisions about that issue.
+
