@@ -454,6 +454,7 @@ func (s *start) environment() []string {
 	}
 	add("AGENT_SECRETS_URL", s.in.AgentSecretsURL)
 	add("AGENT_SECRETS_KEY_DIR", s.in.AgentSecretsKeyDir)
+	add("ANTHROPIC_API_KEY_FILE", "/var/run/legion/providers/ANTHROPIC_API_KEY")
 	env = append(env, rolestart.RoleEnvironment(s.slot)...)
 	env = append(env, podUIDVariable+"="+s.in.ActorUID)
 	env = append(env, rolestart.StartOverlays(spec, s.in.RoleConfigFiles).OperatorEnvironment(s.in.Operator, spec)...)
