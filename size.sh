@@ -12,6 +12,17 @@ git worktree add --detach "$scratch/v16" 6cece6d2631cdcae657df24b08c873a9acc6e08
 go -C "$scratch/v16/packages/envoy" build -tags testhooks -o "$scratch/v16-dispatch" ./cmd/dispatch
 git worktree remove --force "$scratch/v16"
 sed -n '/^manifest=/,/^done/p' scripts/e2e/docs/plan-task-size.md > "$scratch/builds.sh"
+python3 - "$scratch/builds.sh" <<'PY'
+import sys
+p=sys.argv[1]; s=open(p).read()
+old="    | .nodes |= map(select((.since // 1) <= $version))\n"
+new=("    | .nodes |= map(\n"
+     "        select((.since // 1) <= $version)\n"
+     "        | if .attribute_versions then .attribute_versions |= with_entries(select((.value.since // 1) <= $version)) else . end)\n")
+assert s.count(old)==1, s
+open(p,'w').write(s.replace(old,new))
+PY
+cat "$scratch/builds.sh"
 . "$scratch/builds.sh"
 go -C packages/daemon test -c $(packages/envoy/scripts/nats-server-stamp.sh) -tags e2e -o "$scratch/size.test" ./internal/daemon
 ls -la "$scratch"
