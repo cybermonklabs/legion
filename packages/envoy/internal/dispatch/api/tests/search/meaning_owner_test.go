@@ -181,8 +181,8 @@ func TestTheMeaningQueueKeepsToWhatALimitedCallerSeesWithTheServersCheckTakenOut
 }
 
 // TestAMeaningHitIsReadByTheLimitedCallerBeforeItIsShown: with the list of seen projects and the server's own check both
-// taken out, the owner's queue chooses the items of VAULT; carol's role reads each hit before the page shows it, so her
-// search on the request pool answers none of them and still answers those of OPEN.
+// taken out, the owner's queue chooses the items of VAULT; carol's role reads each hit before the page is cut, so her
+// search on the request pool answers none of them, and each other hit of the owner's page stays on hers.
 func TestAMeaningHitIsReadByTheLimitedCallerBeforeItIsShown(t *testing.T) {
 	t.Parallel()
 	w := newMeaningOwnerWorld(t)
@@ -200,5 +200,10 @@ func TestAMeaningHitIsReadByTheLimitedCallerBeforeItIsShown(t *testing.T) {
 	if !slices.Contains(limited.names, w.f.Items["OPEN"][0]) || limited.response.Degraded != owner.response.Degraded {
 		t.Errorf("carol's search on the request pool answers %v (degraded %q), want %s among them (degraded %q)",
 			limited.names, limited.response.Degraded, w.f.Items["OPEN"][0], owner.response.Degraded)
+	}
+	for _, name := range owner.names {
+		if !slices.Contains(w.f.Items["VAULT"], name) && !slices.Contains(limited.names, name) {
+			t.Errorf("a hit of VAULT pushed %s off carol's page: %v, the owner's %v", name, limited.names, owner.names)
+		}
 	}
 }
