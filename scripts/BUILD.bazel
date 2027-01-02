@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
@@ -275,7 +276,7 @@ tool_harness_test(
     services = ["postgres_dispatch_client"],
     shard_count = 1,
     tags = [
-        "cpu:4",
+        "exclusive",
         "requires-docker",
         "x86_64",
     ],
@@ -1009,6 +1010,32 @@ bun_script_test(
     tools = ["node"],
 )
 
+tree_files(
+    name = "typecheck_readers_tree",
+    srcs = ["//:tree"],
+    name_suffixes = [
+        ".bzl",
+        ".cjs",
+        ".cts",
+        ".js",
+        ".json",
+        ".jsonc",
+        ".jsx",
+        ".mjs",
+        ".mts",
+        ".ts",
+        ".tsx",
+    ],
+    names = [
+        "BUILD",
+        "BUILD.bazel",
+    ],
+    paths = [
+        ".github/typecheck-readers.json",
+        "package.json",
+    ],
+)
+
 bun_script_test(
     name = "typecheck_readers_test",
     size = "small",
@@ -1017,7 +1044,7 @@ bun_script_test(
         "scripts/typecheck-readers.ts",
         "--check",
     ],
-    data = ["//:tree"],
+    data = [":typecheck_readers_tree"],
     directory = "",
     overlay = API_GENERATED,
     tags = [
