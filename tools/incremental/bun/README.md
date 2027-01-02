@@ -34,7 +34,7 @@ After an edit, the result of a test file is kept if all of this is as it was:
 - each definition that one of these names, directly or through others, and where each of those names leads
 - the content of every other file that it used: data, settings, packages, and what a program that it started read
 - the names in each directory that was listed. Bun itself lists many directories when it looks for a module, so a new file can run test files that do not need it
-- the variables that it read, the flags of `bun test`, and the versions of Bun and of this plug-in
+- the variables that it read, the flags of `bun test` and the directory in which it runs, and the versions of Bun and of this plug-in
 
 Comments, layout and types of a module do not count, with the exceptions below.
 

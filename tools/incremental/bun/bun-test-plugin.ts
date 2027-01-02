@@ -48,7 +48,7 @@ type Message = { answer?: { questions: Question[] }; run?: Request };
 
 const ROOT = process.cwd();
 const HERE = import.meta.dir;
-/** The flags of `bun test` whose value is an argument of its own where no `=` joins them. */
+/** The flags of `bun test` whose value is an argument of its own where no `=` joins them. `--parallel` takes its number only behind a `=`. */
 const WITH_VALUE = new Set([
   "--timeout",
   "--rerun-each",
@@ -68,8 +68,6 @@ const WITH_VALUE = new Set([
   "--preload",
   "--require",
   "--import",
-  "-c",
-  "--config",
   "-d",
   "--define",
   "-l",
@@ -78,7 +76,6 @@ const WITH_VALUE = new Set([
   "--tsconfig-override",
   "--env-file",
   "--cwd",
-  "--parallel",
   "--parallel-delay",
 ]);
 /** These don't change how a test file ends. */
@@ -111,9 +108,8 @@ const FLAGS = new Set([
   "--preload",
   "--require",
   "--import",
-  "-c",
-  "--config",
   "--env-file",
+  "--config",
 ]);
 const SETTINGS_OF_TESTS = new Set([
   "preload",
@@ -162,7 +158,8 @@ function valuesOf(...names: string[]): string[] {
   });
 }
 const nameOf = ([flag = ""]: string[]) => flag.replace(/=.*$/s, "");
-const SETTINGS = resolve(IN, valuesOf("-c", "--config").at(-1) ?? "bunfig.toml");
+// `bun test` reads the file of `--config=<file>` alone: it ignores `-c`, and behind a bare `--config` the next argument is a filter.
+const SETTINGS = resolve(IN, valuesOf("--config").at(-1) ?? "bunfig.toml");
 
 const PRELOAD = ["-r", "--preload", "--require", "--import"];
 /** The settings of `bun test`: what stands under `[test]`, and all others. */
@@ -263,14 +260,18 @@ function answerAll(questions: Question[]): unknown[] {
   });
 }
 
+/** The directory in which `bun test` runs, and the flags that change how a test file ends. */
 function flagsThatCount(): string {
-  return JSON.stringify(flags.filter((flag) => !SAYS_ONLY_HOW.includes(nameOf(flag))));
+  return JSON.stringify([
+    relative(ROOT, IN),
+    ...flags.filter((flag) => !SAYS_ONLY_HOW.includes(nameOf(flag))),
+  ]);
 }
 function isKnownRun(): boolean {
   const { test, others } = settings();
   return (
     !process.env.BUN_OPTIONS &&
-    flags.every((flag) => FLAGS.has(nameOf(flag))) &&
+    flags.every((flag) => FLAGS.has(nameOf(flag)) && flag[0] !== "--config") &&
     Object.keys(test).every((name) => SETTINGS_OF_TESTS.has(name)) &&
     Object.keys(others).every((name) => name === "install")
   );
@@ -299,9 +300,11 @@ function read(report: string): Map<string, Case[]> {
     const unit = below(resolve(IN, of.file ?? ""));
     const ended = /<(?:failure|error)\b/.test(body)
       ? "fail"
-      : /<skipped\b/.test(body)
-        ? "skip"
-        : "pass";
+      : /<skipped message="TODO"/.test(body)
+        ? "todo"
+        : /<skipped\b/.test(body)
+          ? "skip"
+          : "pass";
     files.set(unit, [
       ...(files.get(unit) ?? []),
       { name: `${of.classname ? `${of.classname} > ` : ""}${of.name}`, ended },
@@ -449,6 +452,8 @@ function start(
 ): { flags: string[]; variables: Record<string, string> } {
   const { test, others } = settings();
   const { preload, ...kept } = test;
+  // Bun refuses a seed where nothing shuffles.
+  const { seed, ...unseeded } = kept;
   const isTaken = preload !== undefined || kept.randomize === true;
   const write = (name: string, settings: object) => {
     const to = join(scratch, name);
@@ -460,7 +465,7 @@ function start(
     "--parallel",
     "--reporter",
     "--reporter-outfile",
-    ...(isTaken ? ["-c", "--config"] : []),
+    ...(isTaken ? ["--config"] : []),
   ]);
   const rest = flags.filter((flag) => !own.has(nameOf(flag)));
   const loads = [join(HERE, "begin.ts"), ...preloadNames(), join(HERE, "end.ts")].flatMap(
@@ -475,7 +480,7 @@ function start(
   return {
     flags: [
       ...rest.flat(),
-      `--config=${write("files.toml", hasWorkers ? { ...kept, randomize: false } : kept)}`,
+      `--config=${write("files.toml", hasWorkers ? { ...unseeded, randomize: false } : kept)}`,
       ...loads,
     ],
     variables,
@@ -493,7 +498,10 @@ async function run(id: number, units: string[]) {
   project.look(testFiles());
   const marked = project.writeMarked(units, join(scratch, "marked"));
   const umask = process.umask();
-  const workers = Number(valuesOf("--parallel").at(-1)) || Math.min(4, availableParallelism());
+  const parallel = flags.filter((flag) => nameOf(flag) === "--parallel").length;
+  const workers =
+    Number(valuesOf("--parallel").at(-1)) ||
+    Math.min(parallel ? Infinity : 4, availableParallelism());
   const { flags: given, variables } = start(scratch, workers > 1 && units.length > 1);
   const command = ["bun", "test", ...given, `--parallel=${workers}`];
   command.push(
@@ -595,7 +603,7 @@ async function run(id: number, units: string[]) {
           // Where the project shuffles its tests, each run has another order, and the same result has to be the same text.
           report: {
             text: cases
-              .map(({ name, ended }) => `(${ended}) ${name}\n`)
+              .map(({ name, ended }) => `(${ended}) ${name.replaceAll("\n", "\\n")}\n`)
               .sort()
               .join(""),
           },
@@ -651,7 +659,7 @@ async function work() {
   isBusy = false;
 }
 
-send({ plugin: { speaks: 3, takes: 8, name: "bun-test", version: `4 ${FACTS_VERSION}` } });
+send({ plugin: { speaks: 3, takes: 8, name: "bun-test", version: `5 ${FACTS_VERSION}` } });
 for await (const line of console) {
   if (!line.trim()) continue;
   const message: Message = JSON.parse(line);

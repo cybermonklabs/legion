@@ -64,6 +64,8 @@ class Project {
   readonly #above = mkdtempSync(join(tmpdir(), "bun-test-plugin-"));
   readonly root = join(this.#above, "project");
 
+  /** Where `bun test` runs, from the root. */
+  in = "app";
   /** Arguments for `bun test` beside the number of workers. */
   flags: string[] = [];
   /** A program and its arguments that start the engine. */
@@ -100,7 +102,7 @@ class Project {
       "bun",
       join(import.meta.dir, "bun-test-plugin.ts"),
       "--in",
-      "app",
+      this.in,
       "--memory",
       at("memory"),
       "--",
@@ -150,6 +152,13 @@ class Project {
   /** Runs each test file again whose result holds, and gives what the engine says of the differences. */
   check() {
     return this.#engine("check", {});
+  }
+
+  /** What the store holds of the newest run of a test file: each test with how it ended. */
+  report(name: string): string {
+    const command = [engine!, "show", "--store", join(this.#above, "store")];
+    const { stdout } = Bun.spawnSync([...command, `app/test/${name}.test.ts`]);
+    return JSON.parse(stdout.toString().split("\n")[0]!).outputs.report.text;
   }
 
   /** The test files whose results hold now, and all that the engine says. Runs nothing. */
@@ -602,36 +611,121 @@ describe("files that come and go", () => {
 });
 
 test.each([
-  [1, ["many", "more"]],
-  [2, ["many", "more"]],
-  [2, ["many"]],
-])("with --parallel=%d, the tests of %j stay shuffled and give the same result when they run again", (workers, files) => {
-  const tests = [..."abcdefgh"].map((name) => `test("${name}", () => expect(1).toBe(1));\n`);
-  const project = new Project(
-    {
+  [1, ["many", "more"], ""],
+  [2, ["many", "more"], ""],
+  [2, ["many", "more"], "seed = 3\n"],
+  [2, ["many"], ""],
+  [2, ["many"], "seed = 3\n"],
+])(
+  "with --parallel=%d, the tests of %j stay shuffled and give the same result when they run again, with the setting %j",
+  (workers, files, seed) => {
+    const tests = [..."abcdefgh"].map((name) => `test("${name}", () => expect(1).toBe(1));\n`);
+    const project = new Project(
+      {
+        "package.json": "{}",
+        "app/package.json": "{}",
+        "app/bunfig.toml": `[test]\nrandomize = true\n${seed}`,
+        ...Object.fromEntries(
+          files.map((file) => [`app/test/${file}.test.ts`, `${imports}${tests.join("")}`])
+        ),
+      },
+      workers
+    );
+    try {
+      const { ran, said } = project.run();
+      expect(ran).toEqual(files);
+      for (const file of files) {
+        const [shown = ""] = said.split(`test/${file}.test.ts:\n`)[1]!.split("\n\n");
+        const order = [...shown.matchAll(/^\(pass\) (\w)/gm)].map(([, name]) => name).join("");
+        expect(order).toHaveLength(tests.length);
+        expect(order).not.toBe("abcdefgh");
+      }
+      const again = project.check();
+      expect(again.said).toContain(
+        `${files.length} units that hold ran again, and 0 gave something else`
+      );
+      expect(again.exitCode).toBe(0);
+    } finally {
+      project.remove();
+    }
+  },
+  60_000
+);
+
+test.each([
+  ["--config=other.toml", true],
+  ["-c=other.toml", false],
+])(
+  "the settings that %s names are those that Bun reads",
+  (flag, isRead) => {
+    const project = new Project({
       "package.json": "{}",
       "app/package.json": "{}",
-      "app/bunfig.toml": "[test]\nrandomize = true\n",
-      ...Object.fromEntries(
-        files.map((file) => [`app/test/${file}.test.ts`, `${imports}${tests.join("")}`])
-      ),
-    },
-    workers
-  );
+      "app/other.toml": '[test]\npreload = ["./test/setup.ts"]\n',
+      "app/test/setup.ts": "globalThis.isSetUp = true;\nexport {};\n",
+      "app/test/set.test.ts": `${imports}test("set", () => expect("isSetUp" in globalThis).toBe(${isRead}));\n`,
+    });
+    project.flags = [flag];
+    try {
+      expect(project.run()).toMatchObject({ ran: ["set"], failed: [] });
+      const again = project.run();
+      expect(again.kept, again.said).toEqual(isRead ? ["set"] : []);
+    } finally {
+      project.remove();
+    }
+  },
+  60_000
+);
+
+test("the directory in which `bun test` runs counts", () => {
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/test/where.test.ts": `${imports}test("where", () => expect(process.cwd()).toEndWith("/app"));\n`,
+  });
+  try {
+    expect(project.run()).toMatchObject({ ran: ["where"], failed: [] });
+    const again = project.run();
+    expect(again.kept, again.said).toEqual(["where"]);
+    project.in = ".";
+    expect(project.run().failed).toEqual(["where"]);
+  } finally {
+    project.remove();
+  }
+}, 60_000);
+
+test("a flag behind a bare `--parallel` counts", () => {
+  const tests = [..."abcdefgh"].map((name) => `test("${name}", () => expect(1).toBe(1));\n`);
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/test/many.test.ts": `${imports}${tests.join("")}`,
+  });
+  project.flags = ["--parallel", "--seed=3"];
   try {
     const { ran, said } = project.run();
-    expect(ran).toEqual(files);
-    for (const file of files) {
-      const [shown = ""] = said.split(`test/${file}.test.ts:\n`)[1]!.split("\n\n");
-      const order = [...shown.matchAll(/^\(pass\) (\w)/gm)].map(([, name]) => name).join("");
-      expect(order).toHaveLength(tests.length);
-      expect(order).not.toBe("abcdefgh");
-    }
-    const again = project.check();
-    expect(again.said).toContain(
-      `${files.length} units that hold ran again, and 0 gave something else`
-    );
-    expect(again.exitCode).toBe(0);
+    expect(ran).toEqual(["many"]);
+    const order = [...said.matchAll(/^\(pass\) (\w)/gm)].map(([, name]) => name).join("");
+    expect(order).toHaveLength(tests.length);
+    expect(order).not.toBe("abcdefgh");
+    const again = project.run();
+    expect(again.kept, again.said).toEqual(["many"]);
+    project.flags = ["--parallel", "--seed=4"];
+    expect(project.run().ran).toEqual(["many"]);
+  } finally {
+    project.remove();
+  }
+}, 60_000);
+
+test("the result has one line for each test, and tells a skipped one from one that is still to do", () => {
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/test/names.test.ts": `${imports}test("a\\n(pass) b", () => {});\ntest.skip("c", () => {});\ntest.todo("d", () => {});\n`,
+  });
+  try {
+    expect(project.run().ran).toEqual(["names"]);
+    expect(project.report("names")).toBe("(pass) a\\n(pass) b\n(skip) c\n(todo) d\n");
   } finally {
     project.remove();
   }
