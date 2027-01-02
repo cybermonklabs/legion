@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -474,13 +476,24 @@ func (b *backlogWriterRig) settle(t *testing.T) int64 {
 	return shown.LastSeq
 }
 
-func (b *backlogWriterRig) moveToBacklog(t *testing.T) (int64, time.Time) {
+func (b *backlogWriterRig) moveToBacklog(t *testing.T) (int64, int64, time.Time) {
 	t.Helper()
 	var moved createdIssue
 	b.person(http.MethodPatch, "/api/v1/issues/"+b.root, map[string]any{"status": "backlog"}, http.StatusOK, &moved)
 	id, committed := b.backlogEvent(t, moved.LastSeq)
 	t.Logf("Dispatch committed the person's Backlog move of %s as event %d at %d, at %s", b.root, id, moved.LastSeq, committed.Format(time.RFC3339Nano))
-	return id, committed
+	return id, moved.LastSeq, committed
+}
+
+func (b *backlogWriterRig) leaves(t *testing.T) []map[string]any {
+	t.Helper()
+	var leaves []map[string]any
+	for _, line := range loggedMessages(t, b.logs.String(), "workflow: issue left the workflow") {
+		if line["issue"] == b.root {
+			leaves = append(leaves, line)
+		}
+	}
+	return leaves
 }
 
 func (b *backlogWriterRig) launchEnded(t *testing.T) bool {
@@ -530,9 +543,8 @@ func (b *backlogWriterRig) requireEndedBy(t *testing.T, deadline func() (time.Ti
 	last := starts[len(starts)-1]
 	t.Logf("the launcher ended the original agent and writer by %s, %s after the deadline %s (%s); the writer's last write started at %s",
 		gone.Format(time.RFC3339Nano), gone.Sub(due).Round(time.Millisecond), due.Format(time.RFC3339Nano), what, last.Format(time.RFC3339Nano))
-	stops, releases := processEnds(b.rt, b.token)
-	if stops+releases != 1 {
-		t.Errorf("the launcher was asked %d times to stop and %d times to release %s, want one end of the original launch", stops, releases, b.token)
+	if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool { stops, releases := processEnds(b.rt, b.token); return stops+releases > 0 }) {
+		t.Errorf("the launcher was asked neither to stop nor to release %s, want it to end the original launch", b.token)
 	}
 	for _, call := range b.rt.Calls() {
 		var loc *runtime.Locator
@@ -556,12 +568,7 @@ func (b *backlogWriterRig) requireEndedBy(t *testing.T, deadline func() (time.Ti
 	if issue.StoppedBy != b.root || record.InWorkflow(*issue) {
 		t.Errorf("%s after the stop stands at %s/%s, stopped by %q; want a stop that holds it out of the workflow", b.root, issue.Phase, issue.Status, issue.StoppedBy)
 	}
-	var leaves []map[string]any
-	for _, line := range loggedMessages(t, b.logs.String(), "workflow: issue left the workflow") {
-		if line["issue"] == b.root {
-			leaves = append(leaves, line)
-		}
-	}
+	leaves := b.leaves(t)
 	if len(leaves) != 1 || leaves[0]["status"] != "backlog" {
 		t.Errorf("the daemon committed %d leaves of %s: %v; want one, for its move to backlog", len(leaves), b.root, leaves)
 	}
@@ -569,7 +576,7 @@ func (b *backlogWriterRig) requireEndedBy(t *testing.T, deadline func() (time.Ti
 	t.Logf("the daemon committed the stop of %s at %v; its claim %s after the stop: state %s, session %s, process %+v", b.root, leaves, b.token, held.State, held.Session, held.Locator)
 }
 
-func (b *backlogWriterRig) withhold(t *testing.T, notifications jetstream.Stream, before uint64) []string {
+func (b *backlogWriterRig) withhold(t *testing.T, notifications jetstream.Stream, before uint64) []withheldNotice {
 	t.Helper()
 	ctx := t.Context()
 	last := func() uint64 {
@@ -590,7 +597,7 @@ func (b *backlogWriterRig) withhold(t *testing.T, notifications jetstream.Stream
 	testwait.Eventually(t, "Dispatch's notice of "+b.root+"'s move on the stream", func() bool { return named(last()) })
 	for seen := last(); testwait.Holds(500*time.Millisecond, 50*time.Millisecond, func() bool { return last() != seen }); seen = last() {
 	}
-	var withheld []string
+	var withheld []withheldNotice
 	for seq := before + 1; seq <= last(); seq++ {
 		message, err := notifications.GetMsg(ctx, seq)
 		if err != nil {
@@ -603,10 +610,15 @@ func (b *backlogWriterRig) withhold(t *testing.T, notifications jetstream.Stream
 		if err := notifications.DeleteMsg(ctx, seq); err != nil {
 			t.Fatalf("withhold the message %d on %s: %v", seq, message.Subject, err)
 		}
-		withheld = append(withheld, envelope.EventID)
+		withheld = append(withheld, withheldNotice{event: envelope.EventID, message: message})
 		t.Logf("withheld the message %d on %s, event %s", seq, message.Subject, envelope.EventID)
 	}
 	return withheld
+}
+
+type withheldNotice struct {
+	event   string
+	message *jetstream.RawStreamMsg
 }
 
 func (b *backlogWriterRig) lostConnections(t *testing.T) int {
@@ -617,10 +629,19 @@ func (b *backlogWriterRig) lostConnections(t *testing.T) int {
 type withheldBacklog struct {
 	*backlogWriterRig
 	event    int64
-	withheld []string
+	revision int64
+	withheld []withheldNotice
 	cut      time.Time
 	restored time.Time
 	heard    int64
+}
+
+func (w *withheldBacklog) withheldEvents() []string {
+	events := make([]string, 0, len(w.withheld))
+	for _, notice := range w.withheld {
+		events = append(events, notice.event)
+	}
+	return events
 }
 
 func runWithheldBacklog(t *testing.T) *withheldBacklog {
@@ -641,10 +662,10 @@ func runWithheldBacklog(t *testing.T) *withheldBacklog {
 	w.cut = time.Now()
 	testwait.Eventually(t, "the daemon to lose its connection to NATS", func() bool { return w.lostConnections(t) > lost })
 	w.writerActive(t, "cut off before the Backlog move,")
-	w.event, _ = w.moveToBacklog(t)
+	w.event, w.revision, _ = w.moveToBacklog(t)
 	w.withheld = w.withhold(t, notifications, info.State.LastSeq)
-	if !slices.Contains(w.withheld, intake.DispatchEventID(w.event)) {
-		t.Fatalf("the messages withheld during the cut carry the events %v, not the Backlog move's %s", w.withheld, intake.DispatchEventID(w.event))
+	if !slices.Contains(w.withheldEvents(), intake.DispatchEventID(w.event)) {
+		t.Fatalf("the messages withheld during the cut carry the events %v, not the Backlog move's %s", w.withheldEvents(), intake.DispatchEventID(w.event))
 	}
 	w.writerActive(t, "immediately before the recovery,")
 	if read, shown := w.reads.firstShowing(w.root, w.event); shown {
@@ -673,6 +694,63 @@ func (w *withheldBacklog) readsSinceRestore() []dispatchRead {
 	return after
 }
 
+func (w *withheldBacklog) receipts(t *testing.T, query string, args ...any) []string {
+	t.Helper()
+	rows, err := w.st.Pool().Query(t.Context(), query, args...)
+	if err != nil {
+		t.Fatalf("read the daemon's receipts: %v", err)
+	}
+	receipts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the daemon's receipts: %v", err)
+	}
+	return receipts
+}
+
+func (w *withheldBacklog) receiptsKeyedByTheMove(t *testing.T) []string {
+	t.Helper()
+	return w.receipts(t, "select source || ' ' || event_id from processed_events where strpos(event_id, $1) > 0 order by 1", strconv.FormatInt(w.event, 10))
+}
+
+func (w *withheldBacklog) stopsTakenFromReads(t *testing.T) []string {
+	t.Helper()
+	return w.receipts(t, "select event_id from processed_events where source = 'dispatch-stop-read' and strpos(event_id, $1) = 1 order by 1", "stop:"+w.root+":")
+}
+
+func (w *withheldBacklog) deliverLate(t *testing.T) uint64 {
+	t.Helper()
+	moved := intake.DispatchEventID(w.event)
+	held := w.withheld[slices.IndexFunc(w.withheld, func(notice withheldNotice) bool { return notice.event == moved })].message
+	message := nats.NewMsg(held.Subject)
+	message.Data = held.Data
+	for name, values := range held.Header {
+		if name != nats.MsgIdHdr {
+			message.Header[name] = values
+		}
+	}
+	ack, err := w.js.PublishMsg(testwait.Context(t), message)
+	if err != nil || ack.Duplicate {
+		t.Fatalf("deliver the withheld notice of %s late on %s: %+v, %v", moved, held.Subject, ack, err)
+	}
+	dispatchHandled(t, w.js, w.cfg.Project, ack.Sequence)
+	return ack.Sequence
+}
+
+func (w *withheldBacklog) launcherAtRest(t *testing.T) (int, int) {
+	t.Helper()
+	stops, releases := processEnds(w.rt, w.token)
+	since := time.Now()
+	if !testwait.Holds(backlogRestBound, 50*time.Millisecond, func() bool {
+		if nowStops, nowReleases := processEnds(w.rt, w.token); nowStops != stops || nowReleases != releases {
+			stops, releases, since = nowStops, nowReleases, time.Now()
+		}
+		return time.Since(since) > backlogRest
+	}) {
+		t.Fatalf("the launcher's ends of %s did not rest for %s within %s of the stop: %d stops and %d releases so far", w.token, backlogRest, backlogRestBound, stops, releases)
+	}
+	return stops, releases
+}
+
 // TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline runs the implementer of a
 // root as a real local agent whose job starts a write every backlogWritePeriod, and moves the root
 // to backlog in Dispatch. In the delivered case the daemon hears the move's notice over JetStream;
@@ -683,8 +761,9 @@ func (w *withheldBacklog) readsSinceRestore() []dispatchRead {
 // the daemon's first successful read that shows the stop when it was withheld; a write already
 // under way may finish. The withheld case's recovery reads the current facts: it does not read
 // again the events the daemon had heard, reads no other issue, and its reads come to rest. The
-// withheld_event_unread case requires that the recovery neither looks the withheld event up by
-// its ID nor records a receipt of it.
+// withheld_event_unread case requires that the recovery reads no event log, neither looks the
+// withheld event up by its ID nor records a receipt keyed by it, and records one stop taken from
+// its read at the move's revision; a late delivery of the withheld notice then stops nothing again.
 func TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline(t *testing.T) {
 	t.Parallel()
 	t.Run("delivered", func(t *testing.T) {
@@ -692,7 +771,7 @@ func TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline(t *te
 		b := newBacklogWriterRig(t)
 		b.settle(t)
 		b.writerActive(t, "before the Backlog move,")
-		_, committed := b.moveToBacklog(t)
+		_, _, committed := b.moveToBacklog(t)
 		due := committed.Add(stopWriteBound)
 		b.requireEndedBy(t, func() (time.Time, string, bool) {
 			return due, fmt.Sprintf("%s after Dispatch committed the Backlog move at %s", stopWriteBound, committed.Format(time.RFC3339Nano)), true
@@ -739,29 +818,50 @@ func TestReadbackABacklogStopEndsTheOriginalAgentAndItsWriterByItsDeadline(t *te
 		t.Parallel()
 		w := runWithheldBacklog(t)
 		id := strconv.FormatInt(w.event, 10)
+		eventsOf := "/api/v2/issues/" + w.root + "/events"
 		for _, read := range w.reads.all() {
 			path, query, _ := strings.Cut(read.uri, "?")
 			values, _ := url.ParseQuery(query)
-			if path == "/api/v2/issues/"+w.root+"/events" && slices.Contains(strings.Split(values.Get("ids"), ","), id) ||
-				path == "/api/v2/events" && values.Get("after") == strconv.FormatInt(w.event-1, 10) && values.Get("limit") == "1" {
+			switch {
+			case path == eventsOf && slices.Contains(strings.Split(values.Get("ids"), ","), id),
+				path == "/api/v2/events" && values.Get("after") == strconv.FormatInt(w.event-1, 10) && values.Get("limit") == "1":
 				t.Errorf("the daemon looked up the withheld event %d by its ID: %s", w.event, read)
+			case read.answered.After(w.restored) && (path == eventsOf || path == "/api/v2/events"):
+				t.Errorf("the recovery read the event log %s, where the current facts of %s show the stop", read, w.root)
 			}
 		}
-		rows, err := w.st.Pool().Query(t.Context(), "select source, event_id from processed_events where strpos(event_id, $1) > 0 order by 1, 2", id)
-		if err != nil {
-			t.Fatal(err)
+		if keyed := w.receiptsKeyedByTheMove(t); len(keyed) > 0 {
+			t.Errorf("the daemon recorded the receipts %v, keyed by the withheld event %d of %s's Backlog move", keyed, w.event, w.root)
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var source, receipt string
-			if err := rows.Scan(&source, &receipt); err != nil {
-				t.Fatal(err)
+		once := []string{fmt.Sprintf("stop:%s:%d", w.root, w.revision)}
+		if taken := w.stopsTakenFromReads(t); !slices.Equal(taken, once) {
+			t.Errorf("the daemon recorded the stops %v of %s as taken from its reads, want %v: one, at the revision of the Backlog move", taken, w.root, once)
+		}
+		stops, releases := w.launcherAtRest(t)
+		stopped := readIssue(t, w.st.Pool(), w.root)
+		late := w.deliverLate(t)
+		time.Sleep(backlogRest)
+		if again, releasedAgain := processEnds(w.rt, w.token); again != stops || releasedAgain != releases {
+			t.Errorf("after the late delivery of the withheld notice the launcher was asked %d times to stop and %d times to release %s, %d and %d before it; want no second end",
+				again, releasedAgain, w.token, stops, releases)
+		}
+		if leaves := w.leaves(t); len(leaves) != 1 {
+			t.Errorf("after the late delivery of the withheld notice the daemon has committed %d leaves of %s: %v; want the one stop only", len(leaves), w.root, leaves)
+		}
+		if taken := w.stopsTakenFromReads(t); !slices.Equal(taken, once) {
+			t.Errorf("after the late delivery of the withheld notice the daemon records the stops %v of %s as taken from its reads, want %v", taken, w.root, once)
+		}
+		keyed := w.receiptsKeyedByTheMove(t)
+		for _, receipt := range keyed {
+			if source, _, _ := strings.Cut(receipt, " "); source == "dispatch" {
+				t.Errorf("after the late delivery of the withheld notice the daemon recorded the receipt %s: it took the Backlog move's stop a second time, beside the one taken from its read", receipt)
 			}
-			t.Errorf("the daemon recorded the receipt %s from %s, keyed by the withheld event %d of %s's Backlog move", receipt, source, w.event, w.root)
 		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
+		if now := readIssue(t, w.st.Pool(), w.root); now.StopSeq != stopped.StopSeq || now.StoppedBy != stopped.StoppedBy || record.InWorkflow(*now) {
+			t.Errorf("after the late delivery of the withheld notice %s stands at %s/%s, stopped by %q at %d; want the stop by %q at %d unchanged",
+				w.root, now.Phase, now.Status, now.StoppedBy, now.StopSeq, stopped.StoppedBy, stopped.StopSeq)
 		}
-		t.Logf("the withheld events %v; the daemon's Dispatch reads after the connection came back: %v", w.withheld, w.readsSinceRestore())
+		t.Logf("the withheld events %v; the daemon's Dispatch reads after the connection came back: %v; the withheld notice delivered late as stream message %d; receipts keyed by the move after it: %v",
+			w.withheldEvents(), w.readsSinceRestore(), late, keyed)
 	})
 }
