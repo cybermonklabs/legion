@@ -86,12 +86,14 @@ spec:
         - name: postgres
           image: __PG_IMAGE__
           # A statement or an error's detail in Postgres's log can quote the source's data, so the
-          # log and the entrypoint's output stay on the pod's volume. The image stops Postgres with
-          # SIGINT, which a shell's background command ignores unless env resets it.
+          # log and the entrypoint's output stay on the pod's volume, which is root's own when it is
+          # new: Postgres's user, which writes the log, gets it, and no other. The image stops Postgres
+          # with SIGINT, which a shell's background command ignores unless env resets it.
           command:
             - sh
             - -c
             - |
+              chown postgres /private-log && chmod 700 /private-log || exit 1
               (umask 077; : >>/private-log/startup.log)
               env --default-signal=INT,QUIT docker-entrypoint.sh "$@" >>/private-log/startup.log 2>&1 &
               child=$! signal=""
@@ -218,9 +220,21 @@ spec:
             - name: private-log
               mountPath: /private-log
       volumes:
+        # A claim that goes with the pod. The kubelet ends a pod whose emptyDir passes its limit, and the
+        # database with it; a full claim costs Postgres its later log lines alone.
         - name: private-log
-          emptyDir:
-            sizeLimit: 1Gi
+          ephemeral:
+            volumeClaimTemplate:
+              metadata:
+                labels:
+                  app.kubernetes.io/part-of: dispatch-loadtest
+                  dispatch-loadtest/run: __RUN_ID__
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: __STORAGE_CLASS__
+                resources:
+                  requests:
+                    storage: __PG_LOG_VOLUME__
         - name: shm
           emptyDir:
             medium: Memory
