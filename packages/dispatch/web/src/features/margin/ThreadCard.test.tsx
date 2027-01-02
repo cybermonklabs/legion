@@ -1,5 +1,10 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { AcceptSuggestionResponse, Comment, DisplayTree } from "@legion/contracts";
+import type {
+  AcceptSuggestionResponse,
+  Comment,
+  DisplayTree,
+  IssueDetails,
+} from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -38,7 +43,6 @@ import {
 } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { commentDeliveries } from "../conversation/delivery";
@@ -2210,13 +2214,17 @@ test.each([
   }
 );
 
-test("on a closed card a refused Accept stands once, between the words it changes and the link to the document", () => {
+test.each([
+  ["the words alone, before the link to the document", () => {}, 1],
+  ["the whole sentence, with no link", () => openWithSentences(root), 0],
+] as const)("on a closed card a refused Accept stands once, after %s", (_shown, open, links) => {
   const queryClient = newQueryClient();
   queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
     artifacts: [
       { id: "artifact-1", issue_key: "CORE-1", kind: "doc", primary: true, slug: "spec" },
     ],
   } as IssueDetails);
+  open();
   const view = renderCard(
     suggestionThread(),
     { actionFailure: REFUSED, expanded: false },
@@ -2226,13 +2234,11 @@ test("on a closed card a refused Accept stands once, between the words it change
     const card = screen.getByTestId("margin-comment-root-1");
     const [refusal = null, ...more] = within(card).getAllByRole("alert");
     expect(more).toHaveLength(0);
+    const shown = within(card).queryAllByRole("link", IN_DOCUMENT);
+    expect(shown).toHaveLength(links);
+    expect(within(card).queryAllByRole("button", ACCEPT)).toHaveLength(1 - links);
     expect(
-      inDrawnOrder(
-        card.querySelector("del"),
-        card.querySelector("ins"),
-        refusal,
-        within(card).getByRole("link", IN_DOCUMENT)
-      )
+      inDrawnOrder(card.querySelector("del"), card.querySelector("ins"), refusal, ...shown)
     ).toBe(true);
   } finally {
     view.unmount();

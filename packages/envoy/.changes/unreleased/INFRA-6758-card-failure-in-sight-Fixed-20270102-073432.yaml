@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  When Dispatch refuses an Accept, a Reject, a Resolve or a Reopen on a comment card, the message with Retry now stands next to what was pressed: for Accept and Reject directly under the words that the suggestion changes (under the head of the card while the suggestion is edited), and for Resolve and Reopen under their row. Before, it stood at the end of the card, after all the replies and the reply box, so in a long card the press could look as if nothing happened.
+  When Dispatch refuses an Accept, a Reject, a Resolve or a Reopen on a comment card, the message with Retry now stands next to what was pressed: for Accept and Reject directly under the words that the suggestion changes (also while the suggestion is edited; a card that shows no words has it under its head), and for Resolve and Reopen under their row. Before, it stood at the end of the card, after all the replies and the reply box, so in a long card the press could look as if nothing happened.
 time: 2027-01-02T07:34:32Z
 custom:
   Issue: INFRA-6758

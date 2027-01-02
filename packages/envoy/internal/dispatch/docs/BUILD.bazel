@@ -48,6 +48,7 @@ go_library(
         "block_index_roll.go",
         "block_index_testhooks.go",
         "block_pointer_checks.go",
+        "block_text_compaction.go",
         "caller_content.go",
         "check_branches.go",
         "ci_check.go",
@@ -587,6 +588,7 @@ go_test(
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
         "block_rest_page_test.go",
+        "block_text_compaction_test.go",
         "block_text_reads_test.go",
         "caller_content_test.go",
         "check_branches_test.go",
@@ -1157,7 +1159,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 52,  # keep
+    shards = 41,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep

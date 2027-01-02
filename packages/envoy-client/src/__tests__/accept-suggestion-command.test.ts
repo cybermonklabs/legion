@@ -25,7 +25,7 @@ function acceptAnswered(answer: Record<string, unknown>): Promise<DispatchToolRe
       throw new Error(`unexpected command: ${file}`);
     },
     fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      expect(new URL(String(url)).pathname).toBe(`/api/v1/comments/${ID}/accept`);
+      expect(new URL(String(url)).pathname).toBe(`/api/v2/comments/${ID}/state`);
       const key = new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) ?? "";
       return Response.json(
         { ...commentBody(), ...answer },

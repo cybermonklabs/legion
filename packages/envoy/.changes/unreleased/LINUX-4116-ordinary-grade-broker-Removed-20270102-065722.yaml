@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The secrets broker no longer serves ordinary Linux grade admission and reads: the routes under `/v1/linux/ordinary/installs` are gone and answer `404`, and the broker no longer reads `BROKER_ORDINARY_GRADE_CONFIG_FILE`. Legion's deployment code never set it; a broker that still has the variable starts and ignores it.
+  Linux experiment grades come from each experiment's own CI grading job instead.
+  The sweeper no longer deletes ordinary grade observations, and `broker_unservable_secrets` again counts every secret the policy refuses.
+  The tables that migrations 0081 to 0085 made stay in the database, and the broker no longer reads or writes them.
+time: 2027-01-02T06:57:22Z
+custom:
+  Issue: LINUX-4116

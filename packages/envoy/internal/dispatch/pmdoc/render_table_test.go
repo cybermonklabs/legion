@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -437,6 +438,53 @@ func TestTableCodePipesFindsEverySpanInDocumentOrder(t *testing.T) {
 	for index := range want {
 		if cells[index] != want[index] {
 			t.Errorf("TableCodePipes()[%d] = %+v, want %+v", index, cells[index], want[index])
+		}
+	}
+}
+
+func cellsWithACodePipe(t *testing.T, blocks []*Node) (cells []*Node) {
+	t.Helper()
+	for _, block := range blocks {
+		found, err := TableCodePipes(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pipe := range found {
+			cells = append(cells, pipe.Table.Children[pipe.Row].Children[pipe.Column])
+		}
+	}
+	return cells
+}
+
+func TestAChangeGainsACodePipeInTheCellsItChangesAlone(t *testing.T) {
+	t.Parallel()
+	code := Mark{Type: "inlineCode"}
+	cell := func(text string, marks ...Mark) *Node {
+		return &Node{Type: "table_cell", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: text, Marks: marks}}}}}
+	}
+	row := func(cells ...*Node) *Node { return &Node{Type: "table_row", Children: cells} }
+	table := func(rows ...*Node) *Node { return &Node{Type: "table", Children: rows} }
+	pipe, plain := cell("a\\|b", code), cell("text")
+	header, held := row(cell("one"), cell("two")), row(pipe, plain)
+	before := []*Node{table(header, held)}
+	for _, test := range []struct {
+		name  string
+		after []*Node
+		gains bool
+	}{
+		{"nothing changes", before, false},
+		{"a cell beside one that holds such code", []*Node{table(header, row(pipe, cell("other")))}, false},
+		{"a row is added", []*Node{table(header, held, row(cell("more"), plain))}, false},
+		{"a cell gains such code", []*Node{table(header, row(pipe, cell("c\\|d", code)))}, true},
+		{"a row that holds such code is added", []*Node{table(header, held, row(cell("c\\|d", code), plain))}, true},
+		{"a table that holds such code is added", []*Node{before[0], table(row(cell("c\\|d", code)))}, true},
+	} {
+		if gains, err := GainsTableCodePipe(before, test.after); err != nil || gains != test.gains {
+			t.Errorf("%s: GainsTableCodePipe = %t, %v, want %t", test.name, gains, err, test.gains)
+		}
+		held := cellsWithACodePipe(t, before)
+		if gains := slices.ContainsFunc(cellsWithACodePipe(t, test.after), func(cell *Node) bool { return !slices.Contains(held, cell) }); gains != test.gains {
+			t.Errorf("%s: TableCodePipes names a new cell: %t, want %t", test.name, gains, test.gains)
 		}
 	}
 }

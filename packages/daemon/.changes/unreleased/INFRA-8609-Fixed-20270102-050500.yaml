@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A wait that an agent declared with `dispatch` is no longer lost when the agent and its launcher
+    are killed before Dispatch has it. In a pod, the launcher that starts again now tells the daemon
+    of the saved wait. The daemon then starts no new agent for the task until Dispatch has answered or
+    the wait is over, as long as that launcher can be reached. Before, the next agent started at once,
+    and that start ended the wait. This concerns the roles in `acp_roles` alone.
+time: 2027-01-02T05:05:00Z
+custom:
+    Issue: INFRA-8609
