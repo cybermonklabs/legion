@@ -138,7 +138,7 @@ const inboxReadMarkAgentReplies = `
 const inboxReadStatementTimeout = 10 * time.Second
 
 func (s *Server) boundInboxStatements() string {
-	return fmt.Sprintf("set local statement_timeout = '%dms'", cmp.Or(s.InboxStatementBound, inboxReadStatementTimeout).Milliseconds())
+	return store.StatementTimeoutSetting(cmp.Or(s.InboxStatementBound, inboxReadStatementTimeout))
 }
 
 type inboxReadRequest struct {
