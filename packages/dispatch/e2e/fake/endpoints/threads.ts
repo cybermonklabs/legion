@@ -12,6 +12,7 @@ import { hasContainerDirective } from "@legion/proof-editor/markdown-directives"
 import type { Result } from "../../../web/src/api/paths";
 import { compareTimestamps, isTimestamp } from "../../../web/src/lib/timestamps";
 import {
+  type Answer,
   answers,
   type Endpoint,
   getEndpoint,
