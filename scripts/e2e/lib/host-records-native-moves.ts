@@ -290,6 +290,8 @@ export async function losesAProject(session: NativeSession): Promise<void> {
     note(session, "native-held-by-the-host", { queued: queued ?? "not read on this host" });
     if (before.rows.some((count) => count > 0) || before.asked > 0) throw new Refusal(`A message does not wait behind the turn: ${JSON.stringify(before)}`);
     toldMs = await project.isTaken(async () => `${JSON.stringify(await session.records(session.id()))}${(await session.rows(session.id())).join("")}${((await session.heldLines?.(session.id())) ?? []).join("")}`, session.log);
+    // The host takes the message back from the program's own queue, and the turn must not end in the same moment.
+    await Bun.sleep(REACHES_MS);
     if ((await rowsWith(session, session.id(), beside)) > 0) throw new Refusal("The turn ended before the host heard of the loss, so the message did not wait for it");
   } finally {
     goesOn();
