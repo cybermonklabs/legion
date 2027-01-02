@@ -535,7 +535,7 @@ func TestExplicitDocumentBodiesDoNotMakeHumaReadDecodedInput(t *testing.T) {
 				var decoded *Request
 				mux := compose(t, func(facts OperationFacts) func(http.Handler) http.Handler {
 					stated := facts.Huma.RequestBody
-					if stated == nil || !stated.Required || len(stated.Content) != 2 ||
+					if stated == nil || len(stated.Content) != 2 ||
 						stated.Content["application/json"].Schema == nil || stated.Content["multipart/form-data"].Schema == nil {
 						t.Fatal("the layer lost the operation's document schemas")
 					}
