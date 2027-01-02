@@ -1,14 +1,5 @@
 import { Button } from "@legion/design/ui";
 import {
-  defaultRangeExtractor,
-  measureElement,
-  type Range,
-  useVirtualizer,
-  useWindowVirtualizer,
-  type Virtualizer,
-} from "@tanstack/react-virtual";
-import {
-  type CSSProperties,
   createContext,
   type FocusEvent,
   type ReactNode,
@@ -17,12 +8,15 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useInsertionEffect,
   useLayoutEffect,
   useReducer,
   useRef,
   useState,
 } from "react";
 
+import { AnchoringHold } from "../lib/native-anchoring";
+import { moveTheBox, theBrowserPulledItBack, whereTheReaderIs } from "../lib/readers-place";
 import { dangerText } from "../theme/shell-classes";
 import { focusLost, focusOwnStop } from "./focus-place";
 import { armHeldClick } from "./held-press";
@@ -36,8 +30,15 @@ import {
   pagingStep,
   type QueryContinuation,
 } from "./row-paging";
-
-export const WINDOW_ROW_ATTRIBUTE = "data-window-row";
+import { WINDOW_ROW_ATTRIBUTE } from "./window-row";
+import {
+  drawnOrKnownHeight,
+  type MountedRow,
+  placeOf,
+  type RowPlace,
+  type RowsVirtualizer,
+  useWindowedRows,
+} from "./windowed-rows";
 
 export type Continuation = QueryContinuation;
 
@@ -56,19 +57,11 @@ export interface RowWindowOptions {
   readonly estimate: (index: number) => number;
   readonly gap?: number;
   readonly overscan?: number;
-  readonly scroller?: RefObject<HTMLElement | null>;
   readonly after?: Continuation;
   readonly kept?: readonly string[];
   readonly mounts?: boolean;
   readonly reads?: boolean;
   readonly sharedScroll?: RowHeights<number>;
-}
-
-export interface MountedRow {
-  readonly index: number;
-  readonly key: string;
-  readonly spaceBefore: number;
-  readonly spaceAfter: number;
 }
 
 export interface RowWindowModel {
@@ -85,61 +78,66 @@ interface ReadersRow {
   readonly delta: number;
 }
 
-type AnyVirtualizer = Virtualizer<Window, Element> | Virtualizer<HTMLElement, Element>;
-
-function drawnOrKnownHeight(
-  row: Element,
-  entry: ResizeObserverEntry | undefined,
-  virtualizer: AnyVirtualizer
-): number {
-  const drawn = measureElement(row, entry, virtualizer);
-  if (drawn > 0) return drawn;
-  const index = virtualizer.indexFromElement(row);
-  const { estimateSize, getItemKey } = virtualizer.options;
-  return virtualizer.itemSizeCache.get(getItemKey(index)) ?? estimateSize(index);
+function readersRowsOf(
+  virtualizer: RowsVirtualizer,
+  keys: readonly string[]
+): readonly ReadersRow[] {
+  const offset = virtualizer.scrollOffset ?? 0;
+  if (offset <= virtualizer.options.scrollMargin) return [];
+  const screenEnd = offset + (virtualizer.scrollRect?.height ?? 0);
+  return virtualizer.measurementsCache
+    .filter(({ end, start }) => end > offset && start < screenEnd)
+    .map(({ index, start }) => ({ delta: start - offset, key: keys[index] ?? "" }));
 }
 
-function readersRowOf(
-  virtualizer: AnyVirtualizer,
+function movesOf(
+  rows: readonly ReadersRow[],
   keys: readonly string[],
-  margin: number
-): ReadersRow | null {
+  virtualizer: RowsVirtualizer
+): readonly number[] {
   const offset = virtualizer.scrollOffset ?? 0;
-  if (offset <= margin) return null;
-  const top = virtualizer.measurementsCache.find((item) => item.end > offset);
-  return top === undefined ? null : { delta: top.start - offset, key: keys[top.index] ?? "" };
+  return rows.flatMap(({ delta, key }) => {
+    const start = virtualizer.measurementsCache[keys.indexOf(key)]?.start;
+    return start === undefined ? [] : [start - delta - offset];
+  });
+}
+
+function useAnchoringHold(): () => void {
+  const [anchoring] = useState(() => new AnchoringHold());
+  useEffect(() => () => anchoring.release(), [anchoring]);
+  return () => {
+    anchoring.hold(document.documentElement);
+    anchoring.releaseAfterRendering();
+  };
 }
 
 export function useRowWindow({
   after,
   estimate,
-  gap = 0,
+  gap,
   kept = [],
   keys,
   mounts = true,
   overscan = WINDOW_OVERSCAN,
   reads = true,
-  scroller,
   sharedScroll,
 }: RowWindowOptions): RowWindowModel {
-  const [margin, setMargin] = useState(0);
-  const placed = useRef<{ keys: readonly string[]; virtualizer: AnyVirtualizer | null }>({
-    keys,
-    virtualizer: null,
-  });
+  const placed = useRef<{
+    height: number;
+    keys: readonly string[];
+    virtualizer: RowsVirtualizer | null;
+  }>({ height: 0, keys, virtualizer: null });
   const prior = placed.current;
-  const readersRow =
+  const readersRows =
     prior.keys !== keys && prior.virtualizer !== null
-      ? readersRowOf(prior.virtualizer, prior.keys, margin)
-      : null;
-  const getItemKey = useCallback((index: number) => keys[index] ?? index, [keys]);
-  const keptRows = kept.map((key) => keys.indexOf(key)).filter((index) => index !== -1);
+      ? readersRowsOf(prior.virtualizer, prior.keys)
+      : [];
   const isUnmeasured = (index: number) =>
     sharedScroll !== undefined && sharedScroll.get(index) === undefined;
   const heightOf = (
     row: Element,
     entry: ResizeObserverEntry | undefined,
-    virtualizer: AnyVirtualizer
+    virtualizer: RowsVirtualizer
   ): number => {
     if (sharedScroll === undefined) return drawnOrKnownHeight(row, entry, virtualizer);
     const height =
@@ -147,65 +145,43 @@ export function useRowWindow({
     sharedScroll.set(virtualizer.indexFromElement(row), height);
     return height;
   };
-  const shared = {
-    count: keys.length,
-    estimateSize: (index: number) => sharedScroll?.get(index) ?? estimate(index),
+  const list = useRef<HTMLElement | null>(null);
+  const { margin, mounted, paddingBottom, paddingTop, virtualizer } = useWindowedRows({
+    alsoAbove: sharedScroll === undefined ? undefined : isUnmeasured,
+    estimate: (index) => sharedScroll?.get(index) ?? estimate(index),
+    firstLook:
+      kept.length > 0 ? { height: window.innerHeight, width: window.innerWidth } : undefined,
     gap,
-    getItemKey,
-    measureElement: heightOf,
+    heightOf,
+    kept,
+    keys,
+    list,
+    mounts,
     overscan,
-    rangeExtractor: (range: Range) => {
-      const drawn = [...(mounts ? defaultRangeExtractor(range) : []), ...keptRows];
-      const unmeasuredAbove = [...keys.keys()].slice(0, Math.max(0, ...drawn)).filter(isUnmeasured);
-      return [...new Set([...unmeasuredAbove, ...drawn])].sort((left, right) => left - right);
-    },
-    scrollMargin: margin,
-  };
-  const page = useWindowVirtualizer({
-    ...shared,
-    enabled: scroller === undefined,
-    initialRect:
-      kept.length === 0 ? undefined : { height: window.innerHeight, width: window.innerWidth },
+    spaceInRows: sharedScroll !== undefined,
   });
-  const box = useVirtualizer({
-    ...shared,
-    enabled: scroller !== undefined,
-    getScrollElement: () => scroller?.current ?? null,
-  });
-  const virtualizer = scroller === undefined ? page : box;
   if (sharedScroll !== undefined)
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
-  const list = useRef<HTMLElement | null>(null);
 
-  useLayoutEffect(() => {
-    const node = list.current;
-    if (node === null) return;
-    const scrollBox = scroller?.current ?? null;
-    const boxTop =
-      scrollBox === null ? 0 : scrollBox.getBoundingClientRect().top + scrollBox.clientTop;
-    const start =
-      node.getBoundingClientRect().top -
-      boxTop +
-      (scrollBox === null ? window.scrollY : scrollBox.scrollTop);
-    if (Math.abs(start - margin) >= 1) setMargin(start);
+  const holdAnchoring = useAnchoringHold();
+  const height = virtualizer.getTotalSize();
+  useInsertionEffect(() => {
+    if (sharedScroll !== undefined) return;
+    const moves = movesOf(readersRows, keys, virtualizer);
+    const apart = Math.max(...moves) - Math.min(...moves) >= 1;
+    if (apart || height < placed.current.height) holdAnchoring();
   });
-
   useLayoutEffect(() => {
     const before = placed.current.keys;
-    placed.current = { keys, virtualizer };
-    if (sharedScroll !== undefined || before === keys || readersRow === null) return;
-    const from = before.indexOf(readersRow.key);
-    const kept = before.slice(Math.max(from, 0)).find((key) => keys.includes(key));
-    if (kept === undefined) return;
+    placed.current = { height, keys, virtualizer };
+    if (sharedScroll !== undefined || before === keys) return;
     virtualizer.getVirtualItems();
-    const start = virtualizer.measurementsCache[keys.indexOf(kept)]?.start;
-    if (start === undefined) return;
-    const by =
-      start - (kept === readersRow.key ? readersRow.delta : 0) - (virtualizer.scrollOffset ?? 0);
-    if (Math.abs(by) < 1) return;
-    const scrollBox = scroller?.current ?? null;
-    if (scrollBox === null) window.scrollBy(0, by);
-    else scrollBox.scrollTop += by;
+    const moves = movesOf(readersRows, keys, virtualizer);
+    if (moves.length === 0) return;
+    const least = moves.reduce((one, other) => (Math.abs(other) < Math.abs(one) ? other : one));
+    const from = virtualizer.scrollOffset ?? 0;
+    const pulled = theBrowserPulledItBack(from, null) ? from - whereTheReaderIs(null) : 0;
+    if (Math.abs(least + pulled) >= 1) moveTheBox(null, least + pulled);
   });
 
   const items = virtualizer.getVirtualItems();
@@ -322,30 +298,12 @@ export function useRowWindow({
     observe(key === after.live.key && (of !== after.population || cursor !== after.cursor));
   });
 
-  const first = items[0];
-  const last = items.at(-1);
-  const above = first === undefined ? virtualizer.getTotalSize() : first.start - margin;
-  const below = last === undefined ? 0 : virtualizer.getTotalSize() - (last.end - margin);
-  const spaceInRows = sharedScroll !== undefined && first !== undefined;
   return {
     listRef: (node) => {
       list.current = node;
     },
     measure: virtualizer.measureElement,
-    mounted: items.map((item, at) => {
-      const before = items[at - 1];
-      return {
-        index: item.index,
-        key: keys[item.index] ?? "",
-        spaceAfter: spaceInRows && item === last ? below : 0,
-        spaceBefore:
-          before !== undefined
-            ? Math.max(0, item.start - before.end - gap)
-            : spaceInRows
-              ? above
-              : 0,
-      };
-    }),
+    mounted,
     paging: {
       press: () => {
         const live = latest.current?.live.read();
@@ -361,8 +319,8 @@ export function useRowWindow({
       },
       shown: pagingShown(paging.current),
     },
-    paddingBottom: spaceInRows ? 0 : below,
-    paddingTop: spaceInRows ? 0 : above,
+    paddingBottom,
+    paddingTop,
   };
 }
 
@@ -445,29 +403,19 @@ interface WindowSlot extends MountedRow {
   readonly setSize: number;
 }
 
-const WindowSlotContext = createContext<WindowSlot | undefined>(undefined);
+const WindowSlotContext = createContext<WindowSlot | "aside" | undefined>(undefined);
 
-export function useWindowRow(): {
-  readonly "aria-posinset"?: number;
-  readonly "aria-setsize"?: number;
-  readonly "data-index"?: number;
+export function useWindowRow(): Partial<RowPlace> & {
   readonly [WINDOW_ROW_ATTRIBUTE]?: string;
-  readonly ref?: (node: Element | null) => void;
-  readonly style?: CSSProperties;
+  readonly hidden?: boolean;
   readonly tabIndex?: number;
 } {
   const slot = useContext(WindowSlotContext);
   if (slot === undefined) return {};
+  if (slot === "aside") return { hidden: true };
   return {
-    "aria-posinset": slot.index + 1,
-    "aria-setsize": slot.setSize,
-    "data-index": slot.index,
+    ...placeOf(slot, slot.setSize, slot.measure),
     [WINDOW_ROW_ATTRIBUTE]: slot.key,
-    ref: slot.measure,
-    style: {
-      marginBottom: slot.spaceAfter || undefined,
-      marginTop: slot.spaceBefore || undefined,
-    },
     tabIndex: -1,
   };
 }
@@ -475,6 +423,7 @@ export function useWindowRow(): {
 export interface RowWindowProps<Row>
   extends Omit<RowWindowOptions, "estimate" | "keys" | "sharedScroll"> {
   readonly rows: readonly Row[];
+  readonly aside?: readonly Row[];
   readonly rowKey: (row: Row) => string;
   readonly children: (row: Row) => ReactNode;
   readonly estimate: (row: Row) => number;
@@ -568,6 +517,7 @@ function ContinuationControl({
 export function RowWindow<Row>({
   after,
   as: List = "ul",
+  aside = [],
   children,
   className,
   estimate,
@@ -637,19 +587,26 @@ export function RowWindow<Row>({
           rowGap: gap,
         }}
       >
-        {rowsWindow.mounted.map((mounted) => {
-          const { index, key } = mounted;
-          const row = rows[index];
-          if (row === undefined) return null;
-          return (
-            <WindowSlotContext
-              key={key}
-              value={{ ...mounted, measure: rowsWindow.measure, setSize }}
-            >
+        {[
+          ...rowsWindow.mounted.map((mounted) => {
+            const { index, key } = mounted;
+            const row = rows[index];
+            if (row === undefined) return null;
+            return (
+              <WindowSlotContext
+                key={key}
+                value={{ ...mounted, measure: rowsWindow.measure, setSize }}
+              >
+                {children(row)}
+              </WindowSlotContext>
+            );
+          }),
+          ...aside.map((row) => (
+            <WindowSlotContext key={rowKey(row)} value="aside">
               {children(row)}
             </WindowSlotContext>
-          );
-        })}
+          )),
+        ]}
       </List>
       {pageButton === undefined ? null : <PageButtonControl button={pageButton} paging={paging} />}
       {after === undefined || words === undefined ? null : (

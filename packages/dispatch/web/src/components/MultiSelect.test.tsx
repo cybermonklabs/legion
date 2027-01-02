@@ -810,6 +810,76 @@ test("with onCreate, a search that matches no option offers a Create row that En
   }
 });
 
+const numbered = (count: number) =>
+  Array.from({ length: count }, (_, at) => `label-${String(at).padStart(3, "0")}`);
+
+test("a list of 100 options draws each of them and gives none a place in a longer list", async () => {
+  const user = userEvent.setup();
+  render(<Host options={numbered(100)} />);
+  await user.click(screen.getByRole("button", { name: "Labels" }));
+  const rows = screen.getAllByRole("option");
+  expect(rows).toHaveLength(100);
+  expect(rows.filter((row) => row.hasAttribute("aria-setsize"))).toHaveLength(0);
+});
+
+test("a list of 101 options draws fewer, says the place of each, and Up from the first draws and marks the last", async () => {
+  const user = userEvent.setup();
+  render(<Host options={numbered(101)} />);
+  await user.click(screen.getByRole("button", { name: "Labels" }));
+  const rows = screen.getAllByRole("option");
+  expect(rows.length).toBeGreaterThan(5);
+  expect(rows.length).toBeLessThan(60);
+  expect(rows[0]?.getAttribute("aria-posinset")).toBe("1");
+  expect(rows[0]?.getAttribute("aria-setsize")).toBe("101");
+  expect(screen.queryByRole("option", { name: "label-100" })).toBeNull();
+  await user.keyboard("{ArrowUp}");
+  const last = screen.getByRole("option", { name: "label-100" });
+  expect(last.getAttribute("aria-posinset")).toBe("101");
+  expect(screen.getByRole("combobox").getAttribute("aria-activedescendant")).toBe(last.id);
+});
+
+test("in a list of 101 options the row no one can pick is the first and the Create row the last of 103", async () => {
+  const user = userEvent.setup();
+  render(
+    <SingleHost
+      disabledOption={{ label: "No label", value: "" }}
+      onCreate={() => true}
+      options={numbered(101)}
+    />
+  );
+  await user.click(screen.getByRole("button", { name: "Epic" }));
+  await user.keyboard("label");
+  const placeOf = (name: string) => {
+    const row = screen.getByRole("option", { name });
+    return [row.getAttribute("aria-posinset"), row.getAttribute("aria-setsize")];
+  };
+  expect(placeOf("No label")).toEqual(["1", "103"]);
+  expect(placeOf("label-000")).toEqual(["2", "103"]);
+  await user.keyboard("{ArrowUp}");
+  expect(placeOf('Use "label"')).toEqual(["103", "103"]);
+});
+
+function CreatingHost() {
+  const [options, setOptions] = useState(["docs", "later"]);
+  return <Host onCreate={(value) => setOptions((was) => [...was, value])} options={options} />;
+}
+
+test("a created option is the one marked once the host lists it among the others", async () => {
+  const user = userEvent.setup();
+  const view = render(<CreatingHost />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    await user.keyboard("urgent{Enter}");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByRole("combobox", { name: "Search labels" })).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "urgent" }).id
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an outside pointer press closes the popover", async () => {
   const user = userEvent.setup();
   const view = render(
