@@ -130,18 +130,12 @@ export async function createHeadlessProof(
       join: [nonInterruptingSublistJoin],
     } as RemarkStringifyOptions)
     .use(remarkWithoutEmptyTexts);
-  const buildSerializer = () =>
-    SerializerState.create(schema as never, serializeProcessor as never) as unknown as (
-      doc: ProseMirrorNode
-    ) => string;
-  let serialize = buildSerializer();
   const serializeMarkdown = (doc: ProseMirrorNode): string => {
-    try {
-      return serialize(doc);
-    } catch (error) {
-      serialize = buildSerializer();
-      throw error;
-    }
+    const write = SerializerState.create(
+      schema as never,
+      serializeProcessor as never
+    ) as unknown as (doc: ProseMirrorNode) => string;
+    return write(doc);
   };
 
   return { schema, parseMarkdown, serializeMarkdown };

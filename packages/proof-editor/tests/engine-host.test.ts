@@ -103,8 +103,15 @@ describe("write", () => {
   test("gives nothing of a document that it refused to the next one", () => {
     const next = read("- one\n- two\n\nthree");
     const before = write(next);
-    const paragraph = { type: "paragraph", content: [{ type: "text", text: "of another document" }] };
-    const unnamed = { type: "callout", attrs: { kind: "note", blockId: null }, content: [paragraph] };
+    const paragraph = {
+      type: "paragraph",
+      content: [{ type: "text", text: "of another document" }],
+    };
+    const unnamed = {
+      type: "callout",
+      attrs: { kind: "note", blockId: null },
+      content: [paragraph],
+    };
     const quote = { type: "blockquote", content: [paragraph, unnamed] };
     expect(() => write({ type: "doc", content: [paragraph, quote] } as DocumentJSON)).toThrow(
       "missing blockId"
