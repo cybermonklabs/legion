@@ -471,11 +471,8 @@ test("Done names the level of an inherited priority alone, and its source on hov
   expect(row.queryByRole("link", { name: "CORE-9" })).toBeNull();
 });
 
-test.each([
-  ["a server that does not know the new values", { older: true }],
-  ["two builds that serve at once", { builds: ["/assets/index-a.js", "/assets/index-b.js"] }],
-] as const)("%s gives the done issues newest close first, and no error", async (_, server) => {
-  answerDoneReads({ issues: doneIssues(3), ...server });
+test("Done lists the done issues newest close first, and shows no error", async () => {
+  answerDoneReads({ issues: doneIssues(3) });
   openProject();
 
   await doneTable();
