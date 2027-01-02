@@ -3,12 +3,12 @@
 # must fail: TestLiveIntrospectionEmitsAtMostSixSeconds/unconstrained
 --- a/packages/envoy/internal/cipher/oauth/introspect.go
 +++ b/packages/envoy/internal/cipher/oauth/introspect.go
-@@ -73,7 +73,7 @@
- 	if answer.ExpiresAt == 0 || answer.NotHeldUntil == oauthwire.NotHeldUntilPassed {
+@@ -78,7 +78,7 @@
+ 	if answer.ExpiresAt == 0 {
  		return 0
  	}
 -	left := min(oauthwire.MaxValidFor, time.Unix(answer.ExpiresAt, 0).Add(-oauthwire.ValidForSkew).Sub(now))
 +	left := min(8*time.Second, time.Unix(answer.ExpiresAt, 0).Add(-oauthwire.ValidForSkew).Sub(now))
- 	if answer.NotHeldUntil != 0 {
- 		left = min(left, time.Unix(answer.NotHeldUntil, 0).Sub(now))
+ 	if left <= 0 {
+ 		return 0
  	}
