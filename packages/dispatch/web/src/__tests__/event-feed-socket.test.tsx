@@ -824,7 +824,7 @@ test("a milestone frame rereads only the open issues that visibly wait for that 
     ]);
     readVisible.mockResolvedValueOnce(removed);
     receive(socket, milestoneRecorded(sub, 9, "OTHER-4", "review", true));
-    await advance(200);
+    await advance(MIN_REFETCH_INTERVAL_MS + 200);
     expect(readVisible).toHaveBeenCalledTimes(2);
     expect(client.getQueryData<MilestoneRead[]>(visibleKey)).toEqual(removed);
     expect(readHidden).toHaveBeenCalledTimes(0);
@@ -890,9 +890,10 @@ test("a milestone projection requests the opt-in issue member without artifacts"
   const client = createApiClient(async (input) => {
     const url = new URL(String(input), "https://dispatch.example");
     expect(url.pathname).toBe("/api/v2/issues/CORE-1");
+    url.searchParams.sort();
     expect([...url.searchParams.entries()]).toEqual([
-      ["include", "milestones"],
       ["exclude", "artifacts"],
+      ["include", "milestones"],
     ]);
     return Response.json({ key: "CORE-1", milestones });
   });
