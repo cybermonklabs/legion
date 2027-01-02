@@ -74,7 +74,7 @@ func (s *Side) message(m judged) rolemove.Message {
 		Role: m.role, ID: m.id, First: m.first, Record: s.record(m.mail), Store: rolemove.Store{Kind: rolemove.StoreLog, Number: numberOf(m.role)},
 		StoredID: m.stored.MsgID, Subject: m.subject, Sequence: m.seq, At: m.at, End: m.end, Frame: m.frame,
 	}
-	if m.move > 0 || m.carried {
+	if m.moved() {
 		said.Name = m.name
 	}
 	return said

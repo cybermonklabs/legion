@@ -25,6 +25,11 @@ func (m *mail) names() []string {
 	return []string{m.name, m.msgID}
 }
 
+type sentAs struct {
+	rolemove.Sent
+	mail *mail
+}
+
 func ended(sent []rolemove.Sent, waiting []*mail, open map[*mail]bool) (ended []string) {
 	if len(sent) == 0 {
 		return nil
@@ -33,7 +38,7 @@ func ended(sent []rolemove.Sent, waiting []*mail, open map[*mail]bool) (ended []
 	for _, s := range sent {
 		done[s] = false
 	}
-	known := map[twin][]rolemove.Sent{}
+	known := map[twin][]sentAs{}
 	for _, m := range waiting {
 		for _, id := range m.names() {
 			name := rolemove.Sent{Role: m.role, ID: id}
@@ -42,14 +47,16 @@ func ended(sent []rolemove.Sent, waiting []*mail, open map[*mail]bool) (ended []
 			}
 			done[name] = true
 			for _, t := range m.twins() {
-				known[t] = append(known[t], name)
+				known[t] = append(known[t], sentAs{name, m})
 			}
 		}
 	}
 	for m := range open {
 		for _, t := range m.twins() {
 			for _, name := range known[t] {
-				done[name] = false
+				if m.sharesName(name.mail) {
+					done[name.Sent] = false
+				}
 			}
 		}
 	}

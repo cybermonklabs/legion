@@ -226,8 +226,13 @@ func TestWhatTheLogDoesNotHoldHasNotEnded(t *testing.T) {
 
 func (f *fixture) carries(m rolemove.Message, over rolemove.OwnCutoff, move uint64) (copied uint64) {
 	f.Helper()
+	return f.carriesAs(fmt.Sprintf("move-copy-%d", move), m, over, move)
+}
+
+func (f *fixture) carriesAs(stored string, m rolemove.Message, over rolemove.OwnCutoff, move uint64) (copied uint64) {
+	f.Helper()
 	m.Name = rolelease.CopyID(m.Record.From, m.ID, m.Role)
-	m.StoredID, m.Record.Move = fmt.Sprintf("move-copy-%d", move), move
+	m.StoredID, m.Record.Move = stored, move
 	wrote := f.side.WriteCopy(f.Context(), rolemove.CopyWrite{Cutoff: over, Message: m})
 	if wrote.State != rolemove.WriteDone {
 		f.Fatalf("the copy of move %d gives %+v", move, wrote)
@@ -369,6 +374,24 @@ func TestACopyOfAMoverIsKnownByItsStoredIDToo(t *testing.T) {
 	forged := envelope("publish.c", "event-c")
 	f.floors["ses_other"] = f.store(contracts.LegacyAgentSubject("ses_other"), "move-copy-9", nats.Header{native.RoleMoveHeader: {"9"}}, forged)
 	f.hasEnded("a message of a session with the number of a move", asks{}, rolemove.Sent{Role: reviewer, ID: "move-copy-9"}, false)
+}
+
+func TestARepeatOfTheSenderHoldsTheStoredIDBackToo(t *testing.T) {
+	f := start(t)
+	name, stored := sentBy(sessionSends, "publish.a"), rolemove.Sent{Role: reviewer, ID: "move-copy-8"}
+	f.copied(f.cut(logAt, 8, 0), envelope("publish.a", "event-a"), 8)
+	f.mark(bus.KeptRoleCursor{Kept: f.read().Positions[logAt.Number].Sequence})
+	for _, sent := range []rolemove.Sent{name, stored} {
+		f.hasEnded("the copy is done", asks{}, sent, true)
+	}
+	repeat := f.store(bus.KeptRoleForSubject(time.Hour, reviewer.Key()), "repeat", nil, envelope("publish.a", "event-b"))
+	for _, sent := range []rolemove.Sent{name, stored} {
+		f.hasEnded("the sender's repeat waits", asks{}, sent, false)
+	}
+	f.store(bus.KeptRoleForCursorSubject(time.Hour, reviewer.Key()), "", nil, bus.KeptRoleCursor{Kept: repeat})
+	for _, sent := range []rolemove.Sent{name, stored} {
+		f.hasEnded("the repeat is done", asks{}, sent, true)
+	}
 }
 
 func TestAVoidCopyIsNowhere(t *testing.T) {

@@ -161,13 +161,19 @@ func (m *mail) same(other *mail) bool {
 
 func (m *mail) sharesMove(other *mail) bool {
 	if m.mark != "" && other.mark != "" {
-		return m.move == other.move
+		return m.move == other.move && (m.move == 0 || m.name == other.name)
 	}
 	lane, forward := m, other
 	if lane.mark == "" {
 		lane, forward = forward, lane
 	}
-	return lane.move == 0 || lane.seq < forward.seq
+	return (lane.move == 0 || lane.seq < forward.seq) && lane.sharesName(forward)
+}
+
+func (m *mail) moved() bool { return m.move > 0 || m.carried }
+
+func (m *mail) sharesName(other *mail) bool {
+	return m.name == other.name || m.name == "" || other.name == "" || !m.moved() && !other.moved()
 }
 
 func (m *mail) carriedBy(records []bus.StoredTakeoverRecord) bool {
