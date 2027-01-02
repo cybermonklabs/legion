@@ -612,16 +612,16 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot, w.dispatch.IssueEvent)
 }
 
-// stoppedRootListedBehind says that fact lists recorded, a stopped root, past its record, where the
-// issue worker takes the root's held todo from the listing's replay. That is a listing at todo with no
-// parent, and else only a root that never began (TaskRootNeedsHistory), whose todo no later move
-// supersedes: a listing under a new parent, of a root with a Dispatch parent outside its Legion tree,
-// or at a later in_progress. A begun root's todo that a later move supersedes the worker leaves
-// (applyLifecycleEventShown), or clears its stop while admission still asks for its history, so its
-// listing records as before.
+// stoppedRootListedBehind reports whether a listing past a root's record must recover its Todo
+// from Dispatch. A historical verification park takes its own Todo even without a stop marker.
+// For a marked stop at a later in-progress status, the issue worker takes the Todo of a root that
+// never began. It lets a later move supersede a begun root's Todo.
 func stoppedRootListedBehind(recorded *record.Issue, fact intake.DispatchIssue, project string) bool {
-	if recorded.StoppedBy == "" || recorded.Project != project || !recorded.Behind(fact.Seq) {
+	if recorded.Project != project || !recorded.Behind(fact.Seq) || !workflow.RequiresTodoEvent(*recorded) {
 		return false
+	}
+	if recorded.StoppedBy == "" {
+		return fact.Status == "todo"
 	}
 	if recorded.Parent == nil && fact.Parent == "" && fact.AdmissionBound() {
 		return true
@@ -630,10 +630,10 @@ func stoppedRootListedBehind(recorded *record.Issue, fact intake.DispatchIssue, 
 }
 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy == "" {
+	if !workflow.RequiresTodoEvent(recorded) {
 		return nil, nil
 	}
-	if w.taskIssues != nil && recorded.Parent == nil && claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if recorded.StoppedBy != "" && w.taskIssues != nil && recorded.Parent == nil && claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		snapshot, err := w.taskIssues.workflowSnapshot(ctx, recorded.Key)
 		snapshot = workflowReadmissionForIssue(snapshot, &recorded)
 		readmission := intake.TaskReadmissionFact(snapshot)

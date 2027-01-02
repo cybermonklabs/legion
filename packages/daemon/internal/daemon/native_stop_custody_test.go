@@ -164,6 +164,24 @@ func TestTheNativeRouteRequiresAPersonsTodoAfterAStoppedRootsSpecApproval(t *tes
 
 func TestPersistedApprovalHandoverSettlesOnlyIfItsWriteAlreadyLanded(t *testing.T) {
 	t.Parallel()
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name      string
+		phase     phase.Phase
+		stoppedBy string
+	}{
+		{name: "marked stop", phase: phase.Done, stoppedBy: key},
+		{name: "historical verification park", phase: phase.Verifying},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testPersistedApprovalHandover(t, tc.phase, tc.stoppedBy)
+		})
+	}
+}
+
+func testPersistedApprovalHandover(t *testing.T, at phase.Phase, stoppedBy string) {
+	t.Helper()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
 	for _, status := range []string{"backlog", "icebox"} {
 		for _, landed := range []bool{false, true} {
@@ -172,10 +190,12 @@ func TestPersistedApprovalHandoverSettlesOnlyIfItsWriteAlreadyLanded(t *testing.
 				ctx := t.Context()
 				pool, records := isolatedOutboxPool(t), record.NewStore()
 				putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
-					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
+					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: at,
 					Generation: 1, Status: status, DispatchStatus: status, Rank: "A", HandedOver: true, LastDispatchSeq: 2})
-				if _, err := pool.Exec(ctx, `update issues set stopped_by = key, stop_seq = 2 where key = $1`, key); err != nil {
-					t.Fatal(err)
+				if stoppedBy != "" {
+					if _, err := pool.Exec(ctx, `update issues set stopped_by = $2, stop_seq = 2 where key = $1`, key, stoppedBy); err != nil {
+						t.Fatal(err)
+					}
 				}
 				write := record.PersonHandoverStatusWrite("todo", status)
 				write.ApprovalSeq = 3
@@ -218,7 +238,7 @@ func TestPersistedApprovalHandoverSettlesOnlyIfItsWriteAlreadyLanded(t *testing.
 					if _, err := queue.applyLifecycle(ctx, shown, nativeLifecycleHint(key, 4), board.IssueEvent); err != nil {
 						t.Fatal(err)
 					}
-					if got := readIssue(t, pool, key); got.StoppedBy != key || got.Status != status || got.Generation != 1 {
+					if got := readIssue(t, pool, key); got.StoppedBy != stoppedBy || got.Status != status || got.Generation != 1 {
 						t.Fatalf("the recovered approval Todo changed the stopped root: %+v", got)
 					}
 				}

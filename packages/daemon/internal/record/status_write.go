@@ -11,9 +11,8 @@ const (
 
 var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, HandOverStatusRow, CloseStatusRow}
 
-// StatusWrite is the payload of a status row. ApprovalSeq is the sequence of the person's approval
-// that a person's handover of a stopped root names, which the writer checks before it attributes
-// the todo.
+// StatusWrite is the payload of a status row. Legacy handover rows use ApprovalSeq to identify
+// the person's approval that the daemon attributed the Todo to.
 type StatusWrite struct {
 	Kind            StatusRowKind `json:"kind"`
 	Status          string        `json:"status"`

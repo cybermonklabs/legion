@@ -605,7 +605,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   On the task route, a stopped root's own `todo` whose event never arrives reaches the issue worker's custody write from the read that shows it, a snapshot reload or a listing; that write clears the stop on it only where no later stop of the root (a move to a parked status or the removal of the `legion` label) follows it in the root's own log.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
-  Verification parks with no stop recorded still resume on an in-workflow status.
+  A verifying root parked in `backlog` or `icebox` by an earlier release also needs a person's `todo`, even if its record has no stop marker.
+  A child's verification park with no stop recorded still resumes on an in-workflow status.
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
 
