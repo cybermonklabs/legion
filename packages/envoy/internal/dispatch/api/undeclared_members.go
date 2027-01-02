@@ -201,6 +201,9 @@ func declaredMembers(typ reflect.Type) map[string]reflect.Type {
 		stated := field.Type
 		if row, named := rawFieldSchemas[key]; named && row.GoType != nil {
 			stated = reflect.TypeOf(row.GoType)
+			if row.MapValues {
+				stated = reflect.MapOf(reflect.TypeFor[string](), stated)
+			}
 		}
 		if held, twice := declared[key.Field]; twice && held != stated {
 			stated = nil

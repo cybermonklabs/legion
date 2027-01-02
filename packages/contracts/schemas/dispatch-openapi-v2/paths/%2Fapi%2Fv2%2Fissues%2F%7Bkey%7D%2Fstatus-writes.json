@@ -124,6 +124,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -200,6 +203,7 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_ISSUE": 400,
       "INVALID_JSON": 400,
       "INVALID_MARKDOWN": 400,

@@ -71,6 +71,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblem"
                 }
               ]
             }
@@ -100,6 +103,7 @@
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_ASK": 400,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,

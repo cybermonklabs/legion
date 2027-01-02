@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as the record refuses it before it writes, and otherwise answered 200 line, the result line the record would answer, with nothing recorded and no event appended. The line carries the reading's words as written, joined by single spaces, but for each word that holds part of a credential: one the detector finds by gitleaks' default rules and the rules Dispatch adds to them (internal/redact/credentials/credentials.toml), also where a mark such as , . ) or : follows it, or a token of a form that Dispatch's logs mask (internal/credentialform). It marks each run of such words with one … in its place. It reads the first 4096 bytes of the reading, leaving out the word that limit runs through, and cuts what is left at a word boundary to 80 runes with … at the cut. A first word longer than that is cut inside it, before the letters, digits, - and _ that would end the cut, so the cut shortens no issue key. If that leaves nothing of the reading, the line carries none of it and no …. A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND.",
+    "description": "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as the record refuses it before it writes, and otherwise answered 200 line, the result line the record would answer, with nothing recorded and no event appended. The line carries the reading's words as written, joined by single spaces, but for each word that holds part of a credential: one the detector finds by gitleaks' default rules and the rules Dispatch adds to them (internal/redact/credentials/credentials.toml), also where a mark such as , . ) or : follows it, or a token of a form that Dispatch's logs mask (internal/credentialform). It marks each run of such words with one … in its place. It reads the first 4096 bytes of the reading, leaving out the word that limit runs through, and cuts what is left at a word boundary to 80 runes with … at the cut. A first word longer than that is cut inside it, before the letters, digits, - and _ that would end the cut, so the cut shortens no issue key. If that leaves nothing of the reading, the line carries none of it and no …. A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND. This route always refuses the member role of the body, with 400 RESULT_INPUT.",
     "operationId": "postApiV2IssuesByKeyResultsDryRun",
     "parameters": [
       {
@@ -124,6 +124,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -157,6 +160,7 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,

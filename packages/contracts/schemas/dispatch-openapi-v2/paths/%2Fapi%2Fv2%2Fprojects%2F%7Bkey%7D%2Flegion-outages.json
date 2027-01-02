@@ -124,6 +124,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -205,6 +208,7 @@
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_BODY": 400,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_MARKDOWN": 400,
       "INVALID_PROJECT": 400,
