@@ -1,0 +1,1 @@
+refactor(dispatch)!: the eleven tables of the delivery record leave the database (INFRA-10519)

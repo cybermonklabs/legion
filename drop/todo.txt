@@ -1,0 +1,4 @@
+drop-tables: intakeKey and subjectKey stop taking a workflow event (architect, 10:22Z); the durable's filter stays one release
+production-deploys: dead name of BackgroundStepNames in the group's tree; drop-tables preview takes it out with deployed-event and stored-attribution
+- StoreWholeRead (store/storetest/whole_read.go): rewrite without delivery_pull_requests; end own_issue_keys and own_cited_issues as storeItemWords does after a whole read (architect, 12:21Z)
+- admittedNumbers (item_admission_list_test.go) reads its numbers from delivery_pull_requests; store/person_nodes_test.go no longer names the projects trigger; store/key_fill_functions_test.go names projects_item_claims until that trigger goes; migrations_written_once_test.go names 20270102112900
