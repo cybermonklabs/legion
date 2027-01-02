@@ -311,6 +311,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
 }): ReactNode {
   const read = isRead(turn);
   const actions = read ? turnActions?.(turn) : undefined;
+  const mayAct = read ? actions != null : root && turnActions !== undefined;
   const note = read ? turn.note : undefined;
   const drawnNote = note === undefined ? undefined : <CommentTurnNote {...note} />;
   const whole = read || !turn.piece;
@@ -366,7 +367,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
         data-inbox-thread-unread={unread ? "" : undefined}
       >
         <p
-          className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${pageQuietText}`}
+          className={`col-span-2 flex ${mayAct ? dsMinHeight : "min-h-7"} min-w-0 items-center gap-2 text-xs ${pageQuietText}`}
         >
           {turn.author === undefined ? null : <Avatar actor={turn.author} size="small" />}
           <span className="flex min-w-0 items-center whitespace-nowrap" data-reply-byline="">

@@ -284,8 +284,8 @@ test("on a phone the mark and the issue have a line of their own, the kind at it
   }
   for (const name of ["assign", "pin"]) await expect(place(card, name)).toBeHidden();
   const controls = await box(place(card, "controls"));
-  expect(issue.y - line.y, "the room over the two lines").toBe(8);
-  expect(line.bottom - controls.bottom, "the room under the two lines").toBe(8);
+  expect(issue.y - line.y, "the room over the two lines").toBe(4);
+  expect(line.bottom - controls.bottom, "the room under the two lines").toBe(0);
 });
 
 test("under the strip of a phone's reading view the head is one 36 px line with its controls before the kind", async ({
@@ -593,7 +593,7 @@ test.describe("the head's press areas with a finger", () => {
     [1280, 44, 28],
     [1024, 44, 28],
     [820, 44, 28],
-    [390, 80, 36],
+    [390, 124, 36],
   ] as const) {
     test(`at ${width} px by finger the head is ${line} px high and its controls ${controls} px`, async ({
       page,

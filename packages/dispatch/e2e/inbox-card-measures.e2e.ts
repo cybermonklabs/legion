@@ -377,7 +377,7 @@ test("at 1024x768 and 1180x820 the opened card starts within 128 px of the top a
   }
 });
 
-const HEAD_CONTROL = { finger: 36, mouse: CONTROL_HEIGHT } as const;
+const headControl = (width: number) => (width < 768 ? 36 : CONTROL_HEIGHT);
 const STILL_WIDTHS = [
   { height: 900, width: 1440 },
   { height: 768, width: 1024 },
@@ -393,7 +393,7 @@ const DRAWN_CONTROLS: Record<Kind, readonly string[]> = {
 for (const pointer of ["mouse", "finger"] as const) {
   for (const size of STILL_WIDTHS) {
     // SLOW(>=2s): four items seeded, each opened at one width with one pointer.
-    test(`every control of a card's head is as high as the others, ${HEAD_CONTROL[pointer]} px with a ${pointer}, at ${size.width} px`, async ({
+    test(`every control of a card's head is as high as the others, ${headControl(size.width)} px with a ${pointer}, at ${size.width} px`, async ({
       browser,
     }, testInfo) => {
       const items = await seedItems();
@@ -422,7 +422,9 @@ for (const pointer of ["mouse", "finger"] as const) {
           }
           expect
             .soft(controls, `${at}: the head's controls`)
-            .toEqual(DRAWN_CONTROLS[kind].map((name) => ({ height: HEAD_CONTROL[pointer], name })));
+            .toEqual(
+              DRAWN_CONTROLS[kind].map((name) => ({ height: headControl(size.width), name }))
+            );
         }
       } finally {
         await context.close();

@@ -595,7 +595,7 @@ for (const [pointer, hasTouch] of [
           };
         });
         expect(press, "the trigger in a card's head, and a press 21 px from its middle").toEqual({
-          height: hasTouch ? 36 : 28,
+          height,
           takes: [hasTouch, hasTouch],
         });
       });

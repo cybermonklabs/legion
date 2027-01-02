@@ -2,7 +2,7 @@ import type { Ask } from "@legion/contracts";
 import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { CardByline } from "@legion/design/compositions";
-import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Button, PaletteScope, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -661,18 +661,20 @@ export function AskBody({
       >
         <AskReaches ask={displayedAsk} thread={threadQuery.data} />
         {approvalFoot !== undefined || menu.openDecline === undefined ? null : (
-          <Button
-            data-ask-decline=""
-            data-design-dense=""
-            icon="decline"
-            narrow="icon"
-            onClick={menu.openDecline}
-            title={tooltips ? ASK_MENU_WORDS.decline : undefined}
-            variant="plain"
-            {...marks?.pageChrome}
-          >
-            {ASK_MENU_WORDS.decline}
-          </Button>
+          <PaletteScope name="page">
+            <Button
+              data-ask-decline=""
+              data-design-dense=""
+              icon="decline"
+              narrow="icon"
+              onClick={menu.openDecline}
+              title={tooltips ? ASK_MENU_WORDS.decline : undefined}
+              variant="plain"
+              {...marks?.pageChrome}
+            >
+              {ASK_MENU_WORDS.decline}
+            </Button>
+          </PaletteScope>
         )}
         {replySent ? (
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
