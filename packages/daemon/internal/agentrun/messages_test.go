@@ -86,6 +86,14 @@ func (v *viewer) prompt(message, text string) string {
 	return fmt.Sprint(v.asked)
 }
 
+func (v *viewer) sends(messages ...string) {
+	v.r.t.Helper()
+	for _, message := range messages {
+		v.prompt(message, "Do "+message+".")
+		pass(time.Second)
+	}
+}
+
 func (v *viewer) ended(asked, want string) {
 	v.r.t.Helper()
 	synctest.Wait()
