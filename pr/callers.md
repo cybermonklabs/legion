@@ -11,7 +11,7 @@
 - `legion rank-readers` lists the projects and reads the block of each from `GET /api/internal/projects/{key}/admission-block`. Only `404 ADMISSION_BLOCK_NOT_FOUND` means that a project has no block. Any other refusal is `UNKNOWN`, exit 3. What it prints and its exit codes stay as they are.
 
 **Proven by:** a daemon and a Dispatch server of this tree on real Postgres and NATS, on the build cluster.
-- `scripts/e2e/delivery-rank.sh --rollback` passes. A daemon reads the order of its project and stores its admission block, and `legion rank-readers` then reads that block: exit 1 and the project's name for a block from before the deploy time, `CLEAR` for a later one, and `UNKNOWN`, exit 3, for a Dispatch with no project and for a refused token (steps `c-release-read-stale`, `-clear`, `-no-list`).
+- `scripts/e2e/delivery-rank.sh --rollback` passes, all eight steps. This daemon starts on the database and the consumer of an earlier one (`c-event-upgrade`), and daemons of both releases work beside each other with one Dispatch (`c-compat-mixed`). A daemon reads the order of its project and stores its admission block, and `legion rank-readers` then reads that block: exit 1 and the project's name for a block from before the deploy time, `CLEAR` for a later one, and `UNKNOWN`, exit 3, for a Dispatch with no project and for a refused token (steps `c-release-read-stale`, `-clear`, `-no-list`).
 - `TestComposedOutsideScopedWakeReachesWorkerReceipt` passes: a daemon reads the held tasks at the new address before it wakes the worker. With an address that Dispatch does not serve, it fails.
 - The tests under "Verification" cover each answer. What ran, and where, stands there too.
 
@@ -66,7 +66,8 @@ What ran on the build cluster, for the repair of the review of 2 January:
   | An issue whose rank is unread loses its place | `TestStartOrder`, `TestAFreedSlotIsGivenWhateverDispatchAnswersOfTheOrder`, `TestTheOrderOfABootWhileDispatchCanReadNone` |
 
 - `go vet` with the tag `e2e`, `//:gazelle_test`, `//:changelog_fragments_test` and the `delivery_rank` and broker tests of `//scripts` pass.
-- **Two tests that failed for a reason of their own:**
+- **Three tests that failed for a reason of their own:**
+  - `TestABlockerThatFinishesWakesTheWorkerThatIsNotStopped` found a fault of the daemon that the old rank question hid: a wait that ended as a fact settled asked admission for no pass, so an issue whose worker a person retried did not get its free slot back. It asks now. @@WAIT@@
   - `TestBlockedIssuesAreNotStartedAgainstScratchDispatch` ran without a listener. A tree closes only after the end of its tasks went out to its architect, so the test hung when that message stood before the close in the daemon's queue. It failed in 1 of 5 runs, then passed in 25 of 25 without a change. It has a listener now: @@SLOW@@.
   - The step `c-no-setting-reader` of `delivery-rank.sh --rollback` starts an earlier release of the daemon, which still calls `/api/v1/…/delivery-rank`. The step's proxy recorded `/api/v2` in its place, so the step failed. It records the address of that release now.
 - **The server** is the one of `1312523ae3`, where its tests ran: this repair changes no file under `packages/envoy`.

@@ -83,6 +83,16 @@ The daemon calls the controller, the outages and the repository at these address
 
 **Three test patches go into this pull request too, in a commit of their own:** `issue-create-receiver-v1-only.patch`, `issue-create-scope-no-refusal.patch` and `issue-create-scope-skip-v1.patch` under `scripts/e2e/testdata`, as they are in `d8ecda75af57` (to be had from `refs/pull/23438/head`). The create of an issue came to `main` with [#22164](https://github.com/cybermonklabs/legion/pull/22164), and these three still fit the old create. They fit `main` once [#22814](https://github.com/cybermonklabs/legion/pull/22814) is there too. No test reads them, so try each on the final tree with `patch --batch --forward --fuzz=0 -p1`, as the scripts do.
 
+**What may differ from today is R3 of&#32;**[**the spec**](dispatch://INFRA-10582/spec)**, and nothing else.** For these five calls that means:
+
+**The delivery rank:** `POST /api/v2/projects/{key}/delivery-rank` answers `INVALID_INPUT` in place of `INVALID_BODY`, always with status 400, and the text names the field. The file for this address in `packages/envoy/internal/dispatch/routes/v2/refusalfaults/` goes with it. The change note names the new code.
+
+**The controller:** a person's `revision` that is neither a whole number from 0 nor `null` is refused with `400 INVALID_INPUT`. The text says what it expects. The pull request and the change note name this case. For the daemon nothing changes.
+
+**What a handler refuses after the request is read keeps its code,** such as `INVALID_BODY` at the outages and `INVALID_PROJECT` at the controller. Each refusal at the outages must go out with a `code`: the daemon drops an outage that gets a 400 with a code. It sends an outage again that gets no code, or a 403.
+
+**On GitHub and here:** the pull request lists each difference with an example. What a session or a member is told about a project that is closed to them, such as `403 PROJECT_SCOPE` in place of a `400`, goes on this issue alone.
+
 **The proof:** one run of `packages/envoy/cmd/dispatch-side-by-side` for each call, with the recorded bodies and the command's, each write sent twice under one key. It compares the stored rows and the events too.
 
 Agents: the builder and the reviewer of `project-callers`. The reviewer looks first at a write that is sent twice, also once at the old address and once at the new one.
@@ -185,6 +195,14 @@ Docs: AGENTS.md, CONTRIBUTING.md, packages/envoy/AGENTS.md, packages/envoy/inter
 
 The two lists of changes read on the request's pool, as their old rows do (`OnRequestPool`).
 
+**First, in a commit of its own, the smaller findings of the&#32;**[**review of #23688**](https://github.com/cybermonklabs/legion/pull/23688)**:**
+
+**Taken:** `resource.Read` asks for an unexported interface of its two methods in its own file and no longer imports `store`, and its comment says that a `From` with an `or` needs brackets. `limit=0` of the groups reads no ranks. The tests get the three rows that show a wrong order: a later group with a lower judgement, a journal row with a higher `id` and an earlier time, and a push 10 beside a push 2. One function beside `BuildTargetRun` reads staging and push back, and fails on any other text. `packages/envoy/ARCHITECTURE.md` names the lists of `dispatchops/mergebot` once, as a group.
+
+**Left:** the descriptions of the groups and the journal that stand at both addresses, because the old addresses end on 6 January. For the three lists of this task, write the text once where that is no more work.
+
+**The comparison with production:** the journal and the target reports had no entry on 30 December to 1 January. So take a day that has entries. If there is none, the reviewer's run `20270102T140555Z-46640b108b95-15a9` on a made-up day is the proof.
+
 **The proof:** for each list the tests of `merge-bot-reads`, and the rows of one real day compared with the old route.
 
 Agents: the builder and the reviewer of `merge-bot-lists`.
@@ -221,7 +239,7 @@ Docs: AGENTS.md, CONTRIBUTING.md, packages/envoy/AGENTS.md, docs/testing.md
 :::
 
 
-Document token: sha256:3f56b0f008764d81612af7c51abce3a85d281414cff5a39e741296564e7918ad
+Document token: sha256:30d0181308b3190452e526c89e3e8b105a74ee54291b3203d2ee456591bd7e03
 Delete count: 0
 
 Open anchored threads:
@@ -627,3 +645,19 @@ Body: [@implementer](dispatch://role/legion-infra-infra-10582-implementer) [@rev
 - **Why:** every call on Huma answers such a fault this way. INFRA-6722's architect accepted that, [as INFRA-10569 records](dispatch://INFRA-10569/comment/68194565-be48-4fab-a889-a1b9fac6d04a), on two conditions: no program of ours reads the old code, and the message names the part, the field and the fault.
 - **Our spec** says that the two reports keep "their answers of today". I read that as the answers to the requests that our program sends. `merge-bot-check goal` sends each parameter once and with a value, so it never gets one of the changed refusals.
 - **For the reviewer:** please check the second condition at the faults in the table of #23688. Most of all an empty `numbers` and an empty `at`: the message has to name the parameter and say what is wrong with it. If one does not, that is a finding, and its repair is the message and not the old code.
+
+reply 13db299b-4993-470e-8008-7f86557757bf · session 01a2d618-d9d2-7660-a775-2398dc8badf1 · 2027-01-02T14:17:32.234122Z
+Body: **Your second condition holds: each changed message names the parameter and says what is wrong with it.** From the reviewer of [#23688](https://github.com/cybermonklabs/legion/pull/23688), at `46640b108b95cbd33a6e20f3e4ad07b5a0a4a125`. There is nothing to decide.
+
+| Fault | The message now |
+| --- | --- |
+| an empty `numbers` or `at` | `numbers is given with no value`, `at is given with no value` |
+| no `numbers` or no `at` | `query.numbers: required query parameter is missing`, and the same for `at` |
+| `repo` two times | `repo is given 2 times; it takes one value` |
+| a query that cannot be read, such as `numbers=1;2` or `%zz` | `the query cannot be read: invalid semicolon separator in query` |
+
+The last row is not in the table of #23688. It is the same kind of fault, and [the record of INFRA-10569](dispatch://INFRA-10569/comment/68194565-be48-4fab-a889-a1b9fac6d04a) names it. I ask the builder to add it.
+
+**One more change, which stays here and not on GitHub.** A limited member who sends one of these gets `403 RESTRICTED_MEMBER` at both reports, where they got a `400` before: an unknown key, `repo` or `session` two times, or a query that cannot be read. I count it as covered by [your answer for #22550](dispatch://INFRA-10582/comment/4cf2cd13-743c-44d8-9fbb-47aeb616a92f), which holds for each route of this issue that refuses this member as a whole. Both reports refuse them for a sound request too. I sent 72 requests to the base and to the head (run `20270102T140905Z-46640b108b95-03d1`).
+
+**The comparison with production after the deploy can show less than #23688 says.** On 30 and 31 December and 1 January, production holds no entry of the journal and no target report: the tester of all 63 stagings with a commit was `github`. So one real day there tests the groups alone. I compared the other two lists on a large made-up day, page by page, and they equal the old answers (run `20270102T140555Z-46640b108b95-15a9`).

@@ -69,3 +69,11 @@ Checked at main 32c139cd9a4 (14:20 UTC): -scope-no-refusal and -scope-skip-v1 fi
 
 ## #22782 at e3db337bd27b (2 January 14:33 UTC)
 Its only new commit joins main; its own change is as in a3eead785c, which the writes hold. So nothing to take from it. It shows what the next join of main costs the writes: conflicts in issuekit/issue_create.go, route_api_v2_projects_{key}_rank-order+get.go, legion_outage.go, route_api_v2_projects_{key}_legion-outages+post.go, issue_key_census/legion.txt and tests/legion/legion_outage_test.go (the create of #22605 as INFRA-10403 edited it: take main's create, keep the outage's operation). #21731 is not on main yet.
+
+## What may differ (architect, 2 January 14:52 UTC; spec version 6, R3; plan from version 34)
+Only four things; each with an example in the pull request; what a caller is told about a closed project goes on the issue alone.
+1. A fault in the reading that gets 400 today becomes INVALID_INPUT, same status, and the text names the field. To check: the draft names CAP_EXCEEDED and QUERY_KEY_UNKNOWN too; each must be today's code for that fault, or go.
+2. POST /api/v2/projects/{key}/delivery-rank: INVALID_INPUT in place of INVALID_BODY. Its file in routes/v2/refusalfaults/ goes with it. The change note names the new code.
+3. Refused now: a member given twice; a member in the wrong letter case (INFRA-10470 builds it); a person's controller `revision` that is no whole number FROM 0 and not null (check that a negative number is refused, and that null is taken). The text says what it expects. Name it in the change note.
+4. Of two faults, another may be named, where nothing is stored either way.
+A handler's refusal after the reading keeps its code (INVALID_BODY at the outages, INVALID_PROJECT at the controller). Each refusal at the outages needs a `code`: the daemon drops an outage at a 400 with a code, and sends it again without one or at a 403.
