@@ -273,15 +273,17 @@ func TestAnImportThatMeetsTheEarlierLockOrderLetsTheEarlierBuildFinish(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			window := newImportWindow(t, row.broken)
+			window.fake.holdInstallations = true
+			answered := window.start(t.Context(), window.sync)
+			window.fake.installations.waitHeld(t)
 			earlier := beginHolder(t, window.database)
 			if _, err := earlier.Exec(t.Context(), `select 1 from architecture_sources where project_key = 'CORE' for update`); err != nil {
 				t.Fatalf("lock the source as the earlier build does: %v", err)
 			}
-			answered := window.start(t.Context(), window.sync)
-			testwait.Until(t, "the import to wait for its source", func() (int, bool) {
-				waiting := window.importer.store.Pool.WritersInMemoryForTest()
-				return waiting, waiting == 1
-			})
+			window.fake.installations.releaseHeld(t)
+			if answer, early := storetest.AwaitWriterInMemory(t, window.importer.store, "the import", answered); early {
+				t.Fatalf("the import answered %+v, %v while the earlier build held its source", answer.source, answer.err)
+			}
 			if err := store.LockOwner(t.Context(), earlier, store.ProjectOwner("CORE")); err != nil {
 				t.Fatalf("take CORE as the earlier build does, while the import waits for the source: %v", err)
 			}

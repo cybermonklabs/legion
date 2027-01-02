@@ -15,6 +15,7 @@ import (
 )
 
 type importWindow struct {
+	fake     *fakeSource
 	importer *Importer
 	database *store.Store
 	pid      uint32
@@ -34,7 +35,7 @@ func newImportWindow(t *testing.T, broken bool) importWindow {
 		fake.commit, fake.files = commitBroken, map[string]string{"api.md": "x\n", "API.md": "duplicate\n"}
 	}
 	importer.store = storetest.SingleConnection(t, database)
-	window := importWindow{importer: importer, database: database, broken: broken, before: projectEvents(t, database)}
+	window := importWindow{fake: fake, importer: importer, database: database, broken: broken, before: projectEvents(t, database)}
 	if err := importer.store.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&window.pid); err != nil {
 		t.Fatalf("read the importer's backend: %v", err)
 	}
