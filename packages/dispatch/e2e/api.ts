@@ -1007,14 +1007,6 @@ export function listMyDefinitions(
   return get("/api/v2/definitions", { query }, options);
 }
 
-export function getReaderWords(
-  login: string,
-  query: Omit<Query<"/api/v2/words", "get">, "reader"> = {},
-  options: ApiOptions = {}
-) {
-  return get("/api/v2/words", { query: { ...query, reader: login } }, { login, ...options });
-}
-
 export async function getEventLog(
   query: Query<"/api/v2/events", "get"> = {},
   options: ApiOptions = {}

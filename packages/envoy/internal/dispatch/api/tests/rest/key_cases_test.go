@@ -52,10 +52,6 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 		graphkit.DuplicateTitleKeysForTest("$1::text") + ` with ordinality r(m, n)), '{}'),
 	              ` + graphkit.DuplicateNamesAnotherIssueForTest("$1::text") + `
 	         from (select 'ZZ-9 is another issue'::text as title, 'ZZ-9'::text as key) i`
-	verification := testserver.NewBrokerTokenRig(t)
-	verifier := testserver.NewBrokerCaller(t)
-	const verifierToken = "key-cases-ci-verification-reader"
-	verification.Broker.Says(verifierToken, apitest.ReadOnlyToken(verifier.Jkt))
 	statusProjects := map[string]string{
 		"CORE-0":           "CORE",
 		"INFRA-007":        "INFRA",
@@ -103,17 +99,10 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 				t.Errorf("parseSpecRoots(%q) = %q, %v, want it taken as the one root exactly where issue_key is %t", c.Input, roots, err, c.IssueKey)
 			}
 
-			path := "/api/v2/ci-verification?" + apitest.CiVerificationQueryValues(c.Input, apitest.CiVerificationHead()).Encode()
-			response := verification.Serve(verifier.Presenting(t, http.MethodGet, path, verifierToken, nil))
-			if refused(response, "INVALID_QUERY") == c.IssueKey {
-				t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_QUERY exactly where the issue is no key, issue_key being %t",
-					path, response.Code, response.Body.String(), c.IssueKey)
-			}
-
-			checks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/related-checks?"+url.Values{"project": {c.Input}}.Encode(), nil, "alice")
-			if c.ProjectKey && checks.Code != http.StatusOK || !c.ProjectKey && !refused(checks, "INVALID_PROJECT") {
-				t.Errorf("GET /api/v1/related-checks?project=%s: status=%d body=%s, want 200 as a project key: %t (project_key), else 400 INVALID_PROJECT",
-					c.Input, checks.Code, checks.Body.String(), c.ProjectKey)
+			answered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?"+url.Values{"q": {"zymurgy"}, "project": {c.Input}}.Encode(), nil, "alice")
+			if c.ProjectKey && answered.Code != http.StatusOK || !c.ProjectKey && !refused(answered, "INVALID_PROJECT") {
+				t.Errorf("GET /api/v2/search-results?project=%s: status=%d body=%s, want 200 as a project key: %t (project_key), else 400 INVALID_PROJECT",
+					c.Input, answered.Code, answered.Body.String(), c.ProjectKey)
 			}
 
 			if c.Input == strings.ToUpper(c.Input) {

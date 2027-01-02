@@ -205,8 +205,6 @@ var EveryReaderForTest = EveryReader
 
 var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
 
-type GoingActionV2ForTest = GoingActionV2
-
 type GoingEventForTest = GoingEvent
 
 type GoingGrantFieldsForTest struct {

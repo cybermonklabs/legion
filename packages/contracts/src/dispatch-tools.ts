@@ -70,7 +70,6 @@ export * from "./dispatch-tools-constants";
 //carry:part packages/contracts/src/dispatch-tools/dispatch_results.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_artifact.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_artifact_delete.ts
-//carry:part packages/contracts/src/dispatch-tools/dispatch_artifact_restore.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_artifact_rename.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_read.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_search.ts

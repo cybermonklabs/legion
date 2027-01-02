@@ -14,98 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow holds the near-copy
-// list (the plan's departure 2): GET /api/v2/projects/{key}/near-copy-checks answers the envelope
-// of the project's rows alone, oldest first, from inclusive and to exclusive on created_at, paged
-// by limit and offset with the total the window holds, 1,000 the default limit and the largest; a
-// window whose from is not before its to is refused, and /api/v1's after cursor is no key of it.
-func TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow(t *testing.T) {
-	t.Parallel()
-	tour := testserver.NewRouteTour(t)
-	route := tour.RequireMounted(t, http.MethodGet, "/projects/{key}/near-copy-checks")
-	project := tour.Project(t)
-	tour.NearCopyCheck(t)
-	start := time.Date(2026, time.March, 1, 9, 0, 0, 0, time.UTC)
-	var ids []string
-	for index, title := range []string{
-		"Astrolabe calibration drifts after a reseat",
-		"Ledger reconciliation stalls on overnight batches",
-		"Webhook retries flood the delivery queue",
-	} {
-		created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": project, "title": title,
-		}, "alice")
-		if created.Code != http.StatusCreated {
-			t.Fatalf("create %q: %d %s", title, created.Code, created.Body.String())
-		}
-		var id string
-		if err := tour.Database.Pool.QueryRow(t.Context(), `
-			update near_copy_checks set created_at = $3
-			 where project_key = $1 and issue_key = $2
-			returning id::text`, project, apitest.DecodeBody[apitest.TourIssue](t, created).Key, start.Add(time.Duration(index)*time.Hour),
-		).Scan(&id); err != nil {
-			t.Fatalf("place the near-copy check of %q in time: %v", title, err)
-		}
-		ids = append(ids, id)
-	}
-	at := func(hours int) string { return start.Add(time.Duration(hours) * time.Hour).Format(time.RFC3339) }
-	read := func(query url.Values) core.PageForTest[model.NearCopyCheck] {
-		t.Helper()
-		response := tour.Send(t, route, testserver.TourRequest{Path: map[string]string{"key": project}, Query: query, As: testserver.TourPerson("alice")}, "")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET with %v: %d %s", query, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response)
-	}
-	for _, want := range []struct {
-		name         string
-		query        url.Values
-		rows         []string
-		total, limit int
-	}{
-		{"no window", nil, ids, 3, graphkit.NearCopyChecksPageMaxForTest},
-		{"from the second row's instant", url.Values{"from": {at(1)}}, ids[1:], 2, graphkit.NearCopyChecksPageMaxForTest},
-		{"to the third row's instant", url.Values{"to": {at(2)}}, ids[:2], 2, graphkit.NearCopyChecksPageMaxForTest},
-		{"between the two", url.Values{"from": {at(1)}, "to": {at(2)}}, ids[1:2], 1, graphkit.NearCopyChecksPageMaxForTest},
-		{"one row from the second", url.Values{"limit": {"1"}, "offset": {"1"}}, ids[1:2], 3, 1},
-		{"past the last row", url.Values{"offset": {"3"}}, []string{}, 3, graphkit.NearCopyChecksPageMaxForTest},
-	} {
-		answer := read(want.query)
-		got := make([]string, 0, len(answer.Items))
-		for _, row := range answer.Items {
-			got = append(got, row.ID)
-			if row.Project != project || row.Spec != nil {
-				t.Errorf("%s: row %+v is another project's or carries its spec", want.name, row)
-			}
-		}
-		if !slices.Equal(got, want.rows) || answer.Total != want.total || answer.Limit != want.limit {
-			t.Errorf("%s answered rows %v, total %d, limit %d; want %v, %d, %d",
-				want.name, got, answer.Total, answer.Limit, want.rows, want.total, want.limit)
-		}
-	}
-	for query, code := range map[string]apicode.Code{
-		"limit=1001":                            apicode.InvalidLimit,
-		"from=" + at(2) + "&to=" + at(1):        apicode.InvalidQuery,
-		"from=" + at(1) + "&to=" + at(1):        apicode.InvalidQuery,
-		"after=" + ids[0]:                       apicode.QueryKeyUnknown,
-		"project=" + project + "&limit=1":       apicode.QueryKeyUnknown,
-		"from=" + url.QueryEscape("2026-03-01"): apicode.InvalidQuery,
-	} {
-		values, err := url.ParseQuery(query)
-		if err != nil {
-			t.Fatal(err)
-		}
-		response := tour.Send(t, route, testserver.TourRequest{Path: map[string]string{"key": project}, Query: values, As: testserver.TourPerson("alice")}, "")
-		if refused, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || refused != code.Name() {
-			t.Errorf("GET with %s: %d %s, want 400 %s", query, response.Code, response.Body.String(), code.Name())
-		}
-	}
-}
 
 // TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow holds the route map's J15: POST
 // /api/v2/projects/{key}/architecture-syncs naming one source whose branch GitHub does

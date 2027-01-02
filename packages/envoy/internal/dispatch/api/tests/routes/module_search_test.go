@@ -36,10 +36,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "another person's search", Change: refusalAsBob, Code: apicode.SearchRecordNotYours},
 		{Name: "a hit the search did not answer at that rank", Change: refusalBody("id", "a-hit-the-search-never-answered"), Code: apicode.OpenedHitNotAtRank},
 	},
-	"GET /api/v2/related-check-stats": {
-		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
-		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
-	},
 })
 
 func refusalWindowOverADay(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {

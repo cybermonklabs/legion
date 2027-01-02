@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The bundled `dispatch` command no longer has `artifact-restore`. Dispatch refused every restore, and the route is gone.
+time: 2027-01-01T02:40:00Z
+custom:
+  Issue: INFRA-10462
