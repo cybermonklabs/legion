@@ -14,7 +14,7 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow } from "@legion/contracts/whole-list";
 
-import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
+import * as scopeChoices from "../web/src/lib/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { pressFaults } from "./design-audits";
