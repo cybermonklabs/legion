@@ -351,9 +351,11 @@ func TestTwoWritesOfOneTreeLeaveTheStoredRowsEqualToTheWalk(t *testing.T) {
 				roles.t = t
 				roles.plant("below", "moved")
 				first := start(t, rig.Handler, order.first(roles), appendsEvent)
-				backend := first.arrives(t)
-				second := start(t, rig.Handler, order.second(roles), nil)
-				second.waitsBehind(t, rig.Database, holder{backend: backend})
+				first.arrives(t)
+				second := startSettled(t, rig, order.second(roles))
+				if len(second.answer) != 0 {
+					t.Error("the second write answered while the first was open")
+				}
 				for _, write := range []*writing{first, second} {
 					if answer := write.answers(t); answer.Code/100 != 2 {
 						t.Errorf("answered %d %s", answer.Code, answer.Body)
@@ -387,28 +389,38 @@ func TestAMarkedRecomputeRefusesAStatusOrEventWriterBeforeCopyingItsFields(t *te
 	priority := apitest.CreateTestPriority(t, rig.Handler, map[string]any{"title": "A stated priority"}, "alice").ID
 	for i, row := range []struct {
 		name          string
+		apart         bool
 		field, marked func(dependencyRoles) *http.Request
 	}{
-		{"a status beside a reparent", status, reparenting("issue", "above")},
-		{"an event beside a reparent", comment, reparenting("issue", "above")},
-		{"a status beside a write of advances", status, patching("v1", "issue", map[string]any{"advances": []string{priority}})},
+		{"a status in another project beside a reparent", true, status, reparenting("issue", "above")},
+		{"an event in another project beside a reparent", true, comment, reparenting("issue", "above")},
+		{"an event beside a reparent", false, comment, reparenting("issue", "above")},
+		{"a status beside a write of advances", false, status, patching("v1", "issue", map[string]any{"advances": []string{priority}})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			roles := planting("issue", "above")(t, rig, fmt.Sprintf("FIELD%d", i+1))
 			roles.t = t
 			roles.plant("between", "issue")
-			roles.plant("below", "between")
 			roles.served("above root")
+			below := roles
+			if row.apart {
+				below = planting()(t, rig, fmt.Sprintf("BELOW%d", i+1))
+				below.t = t
+				below.issues["between"] = roles.key("between")
+			}
+			below.plant("below", "between")
 			graph, events, ended := rig.graph(t), projectEvents(t, roles), deadlocks(t, rig.Database)
-			field := start(t, rig.Handler, row.field(roles), appendsEvent)
+			field := start(t, rig.Handler, row.field(below), appendsEvent)
 			field.arrives(t)
-			wantConflict(t, start(t, rig.Handler, row.marked(roles), nil).answers(t))
+			refused := start(t, rig.Handler, row.marked(roles), nil).answers(t)
 			if rig.graph(t) != graph || projectEvents(t, roles) != events {
 				t.Error("the refused write left a change")
 			}
 			if answer := field.answers(t); answer.Code/100 != 2 {
 				t.Errorf("the writer of the field answered %d %s", answer.Code, answer.Body)
 			}
+			requireStoredRowsEqualTheWalk(t, rig.Database)
+			wantConflict(t, refused)
 			apitest.WantStatus(t, "the same write sent again", rig.Serve(row.marked(roles)), http.StatusOK)
 			if now := deadlocks(t, rig.Database); now != ended {
 				t.Errorf("PostgreSQL ended %d writes as a deadlock", now-ended)
