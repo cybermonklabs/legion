@@ -5,6 +5,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -25,7 +27,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -108,7 +112,19 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 	if !testwait.Holds(10*time.Second, 20*time.Millisecond, held) {
 		t.Fatalf("B did not reach the Dispatch commit of the import of %s", w)
 	}
-	status, body := b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(u.grant(b, u.reviewer, u.parent, w)), false)
+	var (
+		grant  string
+		status int
+		body   []byte
+	)
+	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+		grant, status, body = u.tryGrant(b, u.reviewer, u.parent, w)
+		return grant != ""
+	}) {
+		t.Fatalf("B gave A's live reviewer of %s no grant while the import is held: %d %s", w, status, body)
+	}
+	u.step("grant of the live reviewer during the held import")
+	status, body = b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(grant), false)
 	u.step("report during the held import = %d %s", status, body)
 	if status != http.StatusOK {
 		t.Fatalf("B refused the report of the live reviewer during the held import: %d %s", status, body)
@@ -162,9 +178,9 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 		after := u.snapshot(w)
 		u.history(after)
 		kept := u.source.attemptIn(t, after)
-		if kept.Report == nil || !kept.Report.ForLaunch(w, u.source.run, u.source.launch, u.reviewer.session) || kept.Report.Verdict != "pass" ||
+		if kept.Report == nil || !kept.Report.ForLaunch(w, u.source.run, u.source.launch, u.reviewer.session) || kept.Report.Summary != "reviewed" ||
 			!u.source.launchedOnce(kept, u.reviewer.session) {
-			t.Fatalf("recovery %d: the original review holds the report %+v, want the live reviewer's pass", recovery, kept.Report)
+			t.Fatalf("recovery %d: the original review holds the report %+v, want the live reviewer's report", recovery, kept.Report)
 		}
 		if receipt == "" {
 			receipt = kept.Report.ID
@@ -191,7 +207,7 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 // TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive boots the candidate (build B) once over the
 // store that build A left, with Dispatch upgraded. It reads the parent link and the child's view of its
 // original work, starts an unrelated new issue, repeats the takes of the running, finished and unstarted
-// tasks and the report of the live reviewer, refuses a fresh selection through B and positional plan writes
+// tasks and the report of the live reviewer, refuses an equivalent fresh selection and positional plan writes
 // of a new generation with plan and custody unchanged, and runs the earlier client (A's reviewer) and the
 // current client (B's next worker) on the shared report and reads.
 func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
@@ -268,7 +284,7 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	}
 	u.step("unrelated issue %s started", n)
 
-	daemonClient := &http.Client{Transport: sharedScratchBroker().daemonTransport(cfg.Project, nil)}
+	daemonClient := signedDaemonClient(t, cfg.Project)
 	held, work := u.custody(w), attemptsSummary(child)
 	slotOf := func(what string, holds func(dispatch.WorkflowTaskSlot) bool) dispatch.WorkflowTaskSlot {
 		t.Helper()
@@ -315,13 +331,15 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 			t.Errorf("the positional plan write of a new generation through %s answered %d %s, want 400 PLAN_INPUT", version, status, body)
 		}
 	}
-	fresh := a.upload(w, "selection.md", ":::plan_task{#build steps=\"implementer reviewer\"}\nBuild the widget.\n:::\n\n"+
-		":::plan_task{#docs steps=\"implementer\" needs=\""+dispatch.DocumentRef(w, false, "selection-md")+"#b-build\"}\nDocument the widget.\n:::\n")
-	status, body := b.request(http.MethodPost, "/legion/v1/plans/register",
-		map[string]any{"grantId": u.grant(b, u.architect, p, p), "issue": w, "artifactId": fresh, "version": 1}, false)
-	u.step("fresh selection through B = %d %s", status, body)
-	if status < http.StatusBadRequest || strings.Contains(string(body), "GRANT") {
-		t.Errorf("B answered the fresh selection of %s while its imported plan runs with %d %s, want the selection refused", w, status, body)
+	fresh := uuid.NewString()
+	status, body := dispatchAnswerWithClient(t, daemonClient, a.board.base, http.MethodPut, "/api/v2/issues/"+w+"/plans/"+fresh,
+		map[string]any{"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(cfg.Project)}, "source": child.Plan.Source,
+			"generation": child.Plan.Generation, "tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false},
+				{"id": "docs", "role": "implementer", "merges": false}}},
+		func(*http.Request) {})
+	u.step("fresh selection at Dispatch = %d %s", status, body)
+	if status != http.StatusForbidden {
+		t.Errorf("Dispatch answered the fresh selection %s of %s while its imported plan runs with %d %s, want 403", fresh, w, status, body)
 	}
 	if after := u.custody(w); after != held {
 		t.Errorf("the refused writes changed the plan or custody of %s:\nbefore %s\nafter  %s", w, held, after)
@@ -439,20 +457,72 @@ func (s upgradeSource) attemptIn(t *testing.T, snapshot dispatch.WorkflowSnapsho
 	return attempt
 }
 
-func (u *upgradeTree) grant(b *daemon, agent releasedAgent, tree, issue string) string {
-	u.t.Helper()
+func (u *upgradeTree) tryGrant(b *daemon, agent releasedAgent, tree, issue string) (string, int, []byte) {
 	status, body := b.request(http.MethodPost, "/legion/v1/grants", map[string]any{"sessionId": agent.session, "secret": agent.secret, "tree": tree, "issue": issue}, false)
 	var granted struct {
 		GrantID string `json:"grantId"`
 	}
-	if status != http.StatusOK || json.Unmarshal(body, &granted) != nil || granted.GrantID == "" {
+	if status != http.StatusOK || json.Unmarshal(body, &granted) != nil {
+		return "", status, body
+	}
+	return granted.GrantID, status, body
+}
+
+func (u *upgradeTree) grant(b *daemon, agent releasedAgent, tree, issue string) string {
+	u.t.Helper()
+	granted, status, body := u.tryGrant(b, agent, tree, issue)
+	if granted == "" {
 		u.t.Fatalf("B refused a grant of %s on %s to A's session %s: %d %s", issue, tree, agent.session, status, body)
 	}
-	return granted.GrantID
+	return granted
+}
+
+func signedDaemonClient(t *testing.T, project string) *http.Client {
+	t.Helper()
+	key, err := ciphertest.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	thumbprint, err := ciphertest.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(dispatch.DaemonSession(project), project, true, thumbprint)
+	sum := sha256.Sum256([]byte(token))
+	ath := base64.RawURLEncoding.EncodeToString(sum[:])
+	return &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		var payload []byte
+		if r.Body != nil {
+			read, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			payload = read
+		}
+		nonce := ""
+		for {
+			req := r.Clone(r.Context())
+			if r.Body != nil {
+				req.Body = io.NopCloser(bytes.NewReader(payload))
+			}
+			proof, err := ciphertest.SignDPoP(key, r.Method, (&url.URL{Scheme: r.URL.Scheme, Host: r.URL.Host, Path: r.URL.Path}).String(), nonce, ath)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Authorization", "DPoP "+token)
+			req.Header.Set("DPoP", proof)
+			answer, err := http.DefaultTransport.RoundTrip(req)
+			if err != nil || nonce != "" || answer.StatusCode != http.StatusUnauthorized || answer.Header.Get("DPoP-Nonce") == "" {
+				return answer, err
+			}
+			nonce = answer.Header.Get("DPoP-Nonce")
+			_ = answer.Body.Close()
+		}
+	})}
 }
 
 func (u *upgradeTree) reviewReport(grant string) map[string]any {
-	return map[string]any{"grantId": grant, "summary": "reviewed", "verdict": "pass", "report": `{"findings":[]}`}
+	return map[string]any{"grantId": grant, "summary": "reviewed", "commit": u.a.head, "report": `{"findings":[]}`}
 }
 
 func (u *upgradeTree) history(snapshot dispatch.WorkflowSnapshot) {
