@@ -350,7 +350,8 @@ _CODEX_RECORD_DELIVERY_TESTS = [
 _CODEX_DIRECT_POST_TESTS = ["tests/codex-direct-posts.test.ts"]
 
 _CODEX_RECORD_DELIVERY_ROWS = {
-    "cards": "a (card|command|run|server|shown) ",
+    "cards": "a (card|run|server|shown) ",
+    "commands": "a command ",
     "counts": "the count of ",
     "direct": "a direct ",
     "kills": "after a kill during a turn, a message (still|whose turn a kill) ",
@@ -987,6 +988,7 @@ bun_test(
         "stopped-together",
         "stopped-together-held",
         "terminals",
+        "terminals-embedded",
     ]
 ]
 
