@@ -26,7 +26,6 @@ Tests that share an externally started server can set `DISPATCH_TEST_SLOTS_DIR` 
 Tests with a private server keep the budget under that action's `TMPDIR`.
 Both directory levels are made at mode 1777, as `/tmp` is, and the files at 0666 with no execute bits, whatever the umask, so every account on a machine can share one budget.
 Each binary holds its slot files with `flock` for as long as it runs, and the kernel frees a binary's slots when it ends, a crash or a `SIGKILL` included.
-In an issue pod every role's tests share one budget, since every role's `$TMPDIR` is the same directory and every role runs against the same `legion-testpg`, unless a command sets a different budget root.
 
 A binary whose slots are all held waits, and writes one line to stderr when its wait begins: `testdb: waiting for <k> of <n> test connection slots on <host:port> in <dir>; held by pid <p> (<binary>) x<j>, …`.
 It writes `testdb: took <k> of <n> test connection slots on <host:port> after <d>; slot key <name>` once it holds them, where `<name>` is that of the slots' directory.

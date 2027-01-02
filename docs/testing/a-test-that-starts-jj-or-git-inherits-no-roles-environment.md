@@ -1,7 +1,7 @@
-# A test that starts jj or git inherits no pod's environment
+# A test that starts jj or git inherits no role's environment
 
-A Legion issue pod hands every process its live workspace (`LEGION_WORKSPACE`), its git configuration (`GIT_CONFIG_*`), its GitHub credential, the deployment's own session store (`OMP_SESSION_SQL_DSN_FILE`, `OMP_SESSION_STORAGE`) and more.
-A test that let git or jj inherit them read and pushed the pod's own work: the shim's rescue test, run with no `LEGION_WORKSPACE` of its own, pushed the pod's workspace to the real origin as `legion/WIDGETS-42-rescue-…` branches.
+A Legion actor hands every process of a role its live workspace (`LEGION_WORKSPACE`), its git configuration (`GIT_CONFIG_*`), its GitHub credential, the deployment's own session store (`OMP_SESSION_SQL_DSN_FILE`, `OMP_SESSION_STORAGE`) and more.
+A test that let git or jj inherit them read and pushed the role's own work: the shim's rescue test, run with no `LEGION_WORKSPACE` of its own, pushed the role's workspace to the real origin as `legion/WIDGETS-42-rescue-…` branches.
 
 - A `packages/daemon` package whose tests run git or jj, as children or in-process through the code under test, calls `fixtureenv.MustGuard` in its `TestMain`, after any branch where the test binary runs as a helper child.
   MustGuard is Guard with a `TestMain`'s only answer to a failure: it prints it and ends the process with status 1.
@@ -11,10 +11,10 @@ A test that let git or jj inherit them read and pushed the pod's own work: the s
   A child that inherits the process environment receives both variables when they are set.
   `testwait.Run` uses `LEGION_DEADLINE_END` to cap the Go test alarm in a test binary that calls it ([What a test's deadline does when it passes](bazel-test-deadlines.md)).
   Guard still unsets `LEGION_ACTION_DEADLINE_MS`: rules_go's test main reads that stamp before `TestMain` starts and keeps the end it read.
-  The session store a pod names holds the conversation of every agent of the deployment, so a test that opened it would read and write what those agents are reading and writing.
+  The session store a role names holds the conversation of every agent of the deployment, so a test that opened it would read and write what those agents are reading and writing.
   Code under test that names its own transport, as provisioning's `GIT_ALLOW_PROTOCOL=https` does, still uses it.
-  Guard also takes off the process's `PATH` every directory whose `git` is the image's git wrapper (`/opt/legion/bin/git`, or a link to it), which leads a pod's `PATH` and is on no `PATH` of CI.
-  That directory's jj refuses a push whose git is any other, and its gh runs `legion gh`, so in a pod a fixture would meet that jj and that gh, and on CI it meets neither.
+  Guard also takes off the process's `PATH` every directory whose `git` is the image's git wrapper (`/opt/legion/bin/git`, or a link to it), which leads a role's `PATH` and is on no `PATH` of CI.
+  That directory's jj refuses a push whose git is any other, and its gh runs `legion gh`, so in a role a fixture would meet that jj and that gh, and on CI it meets neither.
   It is the process's `PATH` that matters, because `exec.Command` and `exec.LookPath` look a bare name up on it whatever `PATH` the command's `Env` holds.
   Guard does the same under the `e2e` build tag, whose untagged tests are the same fixtures.
   A live proof of that build, which reaches a real cluster and GitHub on purpose, calls `fixtureenv.Live(t)` first in its entry point: that gives the test the process's own values back of everything Guard took out or set, until the test ends.
@@ -26,7 +26,7 @@ A test that let git or jj inherit them read and pushed the pod's own work: the s
 
 - A fixture command runs under `fixtureenv.Isolated(home)`: the variables Guard unsets and the deadline variables dropped, a home of the test's with its config and state homes (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`) under it, and an identity.
   The state home is the test's because `legion gh` keeps files there, and a test on the runner's would read files other tests kept.
-  `legion gh` keeps its copies of gh's help in the role's own volume (`leakguard.RoleStateBase`), so `cmd/legion`'s `TestMain` points that place at a temporary directory, and a test that runs `legion gh` as a child gives it a directory of its own (`LEGION_TEST_ROLE_STATE`): no test reaches a pod's live `/var/run/legion/state`.
+  `legion gh` keeps its copies of gh's help in the role's own volume (`leakguard.RoleStateBase`), so `cmd/legion`'s `TestMain` points that place at a temporary directory, and a test that runs `legion gh` as a child gives it a directory of its own (`LEGION_TEST_ROLE_STATE`): no test reaches a role's live `/var/run/legion/state`.
   A guard told a manifest digest runs the shared check from a copy under the role's private directory (`leakguard.PrivateCopyBase`), or under `/tmp` where that directory is absent, and the worker image makes that directory as root; so a `leakguard` test whose guard runs the check sets `Options.PrivateCopyBase`, and a test that runs `legion gh` as a child gives it a copy base of its own (`LEGION_TEST_PRIVATE_COPY`).
   A package whose code under test reads the process's home sets `fixtureenv.Home` on the process and gives its fixtures that same home (`packages/daemon/internal/workspace`'s `setupEnvironment`).
   Isolated drops test inputs and deadline variables, so a fixture that needs either appends them to the returned environment.

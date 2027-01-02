@@ -35,5 +35,5 @@ Run `down` when you finish earlier.
 - `packages/envoy/scripts/dev-stack.sh` runs the same stack on your own machine, against a Postgres server that you have there.
 
 The command makes its Job in the namespace that `DEV_STACK_NAMESPACE` names, on the cluster of the kubectl context `DEV_STACK_CONTEXT`.
-A deployment of Legion can set both for its pods (`runtime.kubernetes.pod.env`).
+A deployment of Legion can set both for its actors (`runtime.actors.env`).
 Where they are not set, name a namespace in which you may create Jobs, run commands in pods and forward ports.

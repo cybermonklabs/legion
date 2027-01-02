@@ -36,7 +36,7 @@ Every test file of these packages has the `testhooks` build tag.
 Without `-tags testhooks`, `go test` fails such a package that it is given by name (`build constraints exclude all Go files`), and in a pattern it passes over the package and prints nothing about it.
 In any other package it leaves out the tests in the files that this tag constrains.
 
-A Legion issue pod does not run any of these packages whole: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
+A Legion role does not run any of these packages whole: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) has it run targeted checks.
 
 CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
 Where a package's test has `shards`, the target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` is the suite of `<subject>_test_shard_1` onwards and of the targets that run a group of the package's tests.
@@ -48,7 +48,7 @@ A command that runs one test of these packages by name (`-run`) needs no deadlin
 A run that must fail, such as a control with a planted fault, is the exception: give it a `-timeout` of a few times what the passing run takes.
 A broken hold often waits instead of failing, and `testwait` gives up only shortly before the binary's deadline, so the tests after it then fail for want of time and not for the fault.
 On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
-together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
+together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default.
 
 To run a named Dispatch API test on the build service, send one Bazel label to the launcher:
 
@@ -134,7 +134,7 @@ cd packages/envoy
 go test $(scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./internal/dispatch/legion/
 ```
 
-A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
+A Legion role does not run that whole package either: the shared issue prompt has it run targeted checks.
 
 When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
 
@@ -184,4 +184,4 @@ LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 LEGION_TEST_NATS_MONITOR_URL=http://1
   go test $(../envoy/scripts/nats-server-stamp.sh) -race -timeout 30m ./internal/daemon/
 ```
 
-A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
+A Legion role does not run that whole package either: the shared issue prompt has it run targeted checks.

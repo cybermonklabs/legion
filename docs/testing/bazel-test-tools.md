@@ -250,7 +250,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `python` sets `LEGION_TEST_PYTHON` to the absolute runfile path of `bin/python3` in the CPython 3.11 toolchain that rules_python registers by default, a python-build-standalone build whose digest rules_python pins (`python/versions.bzl` of rules_python 1.7.0), and declares that toolchain's standard library and shared library beside it.
   `bazel/tools/tools.MODULE.bazel` imports the toolchain's hub repository, `python_3_11`, which selects the build for the target platform; this repository adds no download of its own.
-  It does not change `PATH`: a test passes the path to the program that needs a Python, as `TestUvCacheSharesNoInodeWithAVenv` in `//packages/daemon/internal/runtime/sandbox:sandbox_test` runs `uv venv --no-python-downloads --python "$LEGION_TEST_PYTHON"`, so uv finds no interpreter of the machine that runs the test.
+  It does not change `PATH`: a test passes the path (`testbin.Python`) to the program that needs a Python, such as `uv venv --no-python-downloads --python "$LEGION_TEST_PYTHON"`, so that program finds no interpreter of the machine that runs the test.
 
 - `source_tree` declares no file: the wrapper copies the target's declared files out of the runfiles' main tree, links dereferenced, into `$TEST_TMPDIR/checkout` and names it `LEGION_TEST_CHECKOUT`, which `testcheckout.Find` and `bazel/sh/checkout.sh` read in place of the live checkout, so a go command builds, lists or vets there what the target declares and nothing else.
 
