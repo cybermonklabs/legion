@@ -197,18 +197,24 @@ func (s *servers) puts(bucket, key string, value []byte) {
 	}
 }
 
+// comparesTheLists writes the record of a duty that has compared the lists, without which fan-out begins with no slice.
+// It returns once each slice has its first place. A session that comes before that is told by the read service to ask
+// again after 5 to 30 seconds.
 func (s *servers) comparesTheLists() {
 	s.t.Helper()
-	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
-	if err != nil {
-		s.t.Fatal(err)
-	}
 	js := s.streams(s.of("KV_" + native.FanoutBucket))
-	stored := testwait.Until(s.t, "fan-out to draw the identity of the log", func() (*nats.RawStreamMsg, bool) {
-		stored, err := js.GetLastMsg("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+key, nats.Context(testwait.Context(s.t)))
-		return stored, err == nil
-	})
-	loss, err := native.DecodeFanoutLoss(stored.Data)
+	stored := func(what, key string, err error) *nats.RawStreamMsg {
+		s.t.Helper()
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		return testwait.Until(s.t, what, func() (*nats.RawStreamMsg, bool) {
+			stored, err := js.GetLastMsg("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+key, nats.Context(testwait.Context(s.t)))
+			return stored, err == nil
+		})
+	}
+	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
+	loss, err := native.DecodeFanoutLoss(stored("fan-out to draw the identity of the log", key, err).Data)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -221,6 +227,10 @@ func (s *servers) comparesTheLists() {
 		s.t.Fatal(err)
 	}
 	s.puts(topology.SessionRecordsBucket, "duty."+stores.DutyLists, duty)
+	for slice := range native.FanoutSlices {
+		key, err := native.FanoutPlaceKey(slice)
+		stored(fmt.Sprintf("slice %d to have its first place", slice), key, err)
+	}
 }
 
 func (s *servers) admits(address string, keys testnats.CalloutKeys) {

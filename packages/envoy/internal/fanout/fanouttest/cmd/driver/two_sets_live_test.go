@@ -60,9 +60,10 @@ type twoSets struct {
 	// stood counts the copies of each message in the mailboxes below the number next.
 	stood map[mail]int
 	next  uint64
-	// waitsForAll makes each break, and the end, wait until every session has its mail. The read service tells a
-	// session whose question met a store without a leader to ask again after 5 to 30 seconds, so that takes longer
-	// than the programs need to go on.
+	// waitsForAll makes each break, and the end, wait until every session has its mail, and has the sessions leave
+	// before they are judged. The read service tells a session whose question met a store without a leader to ask
+	// again after 5 to 30 seconds, and a session that leaves waits up to 15 seconds for its last answers. So that
+	// takes longer than the programs need to go on.
 	waitsForAll bool
 }
 
@@ -425,7 +426,8 @@ func (s *serverSet) signedInSince(since time.Time) (sessions int, programs []str
 }
 
 // requireEachMessageOnce ends the writing, and requires each message that the log took, and no other, in the mailbox of
-// each of its sessions once. Each session must have got its own once too, up to the newest one that it has got.
+// each of its sessions once. Each session must have got its own once too, up to the newest one whose receipt is
+// answered.
 func (a *twoSets) requireEachMessageOnce() {
 	a.t.Helper()
 	a.w.stop()
@@ -470,10 +472,12 @@ func (a *twoSets) requireEachMessageOnce() {
 		}
 		return fmt.Sprintf("%d copies are missing, such as that of message %d, which the log holds, in the mailbox of %s", missing, one.log, one.session), whole && missing == 0
 	})
+	last := driver.AskState
 	if a.waitsForAll {
 		a.d.waits("every session to have its mail", func(state driver.State) bool { return state.Got >= int64(len(a.d.owed)) })
+		last = driver.AskLeave
 	}
-	a.d.tell(driver.AskLeave)
+	a.d.tell(last)
 	got, newest := map[mail]int{}, map[string]int64{}
 	for _, line := range a.d.table(driver.MessagesFile) {
 		m := mail{line[0], a.d.number(line[1])}
