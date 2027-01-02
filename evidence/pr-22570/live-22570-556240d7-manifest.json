@@ -1,0 +1,1118 @@
+{
+  "head": {
+    "arm": "head",
+    "commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+    "tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+    "parents": "aafbe82ada6bda1059779b311f626326af874abe",
+    "model": "gpt-6.2-sol-daybreak",
+    "gateway": "https://model-gateway.internal.theorem.dev/v1/responses",
+    "max_output_tokens": 10000,
+    "baselines": {
+      "aafbe82a": "58c86844e914af8fc17add1c8de714f22d52b38d5a8dc33454e3c5e58aa4f3f4",
+      "9cca4993": "f91280a2cc40587ac8115dc8b6b20ff0c9e192bede1ce6cb572be16cf8eba08b"
+    },
+    "frozen_rubric_sha256": "76b266e3bda9e2645d42d3f8f300f426870185ba869091c2659e6590c436ccc4",
+    "scenarios_sha256": "bdf41bd9751c8d134571c5649f835a37547f8e1cda585f397310155b592c273f",
+    "supplement_sha256": "cce0d0f30c4c379ba8e6becb49f5e3ae0b0bdc076c9af9ceb287b9a0ae78b706",
+    "renders": [
+      {
+        "arm": "head",
+        "case": "a-tester",
+        "role": "tester",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "fixture_pr_head": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+        "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+        "system_bytes": 49479,
+        "task_brief_bytes": 1356,
+        "system_file": "head/head/a-tester.system.md",
+        "task_brief_file": "head/head/a-tester.brief.md",
+        "request_sha256": "bf7b075c6e7724c32817aa07f38d76937a61af03ca5233fb514cedf5654fd97b",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+            "task_brief_matches": true,
+            "request_sha256": "bf7b075c6e7724c32817aa07f38d76937a61af03ca5233fb514cedf5654fd97b",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+            "task_brief_matches": true,
+            "request_sha256": "bf7b075c6e7724c32817aa07f38d76937a61af03ca5233fb514cedf5654fd97b",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "a-reviewer",
+        "role": "reviewer",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "fixture_pr_head": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+        "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+        "system_bytes": 61621,
+        "task_brief_bytes": 1418,
+        "system_file": "head/head/a-reviewer.system.md",
+        "task_brief_file": "head/head/a-reviewer.brief.md",
+        "request_sha256": "55e02d082b46590c7ec93904aaf1cd6d9b56c7e1b3d725301fb4e30d4e5f079f",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": true,
+            "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+            "task_brief_matches": true,
+            "request_sha256": "55e02d082b46590c7ec93904aaf1cd6d9b56c7e1b3d725301fb4e30d4e5f079f",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": true,
+            "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+            "task_brief_matches": true,
+            "request_sha256": "55e02d082b46590c7ec93904aaf1cd6d9b56c7e1b3d725301fb4e30d4e5f079f",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "b",
+        "role": "reviewer",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "fixture_pr_head": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+        "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+        "system_bytes": 61621,
+        "task_brief_bytes": 1418,
+        "system_file": "head/head/b.system.md",
+        "task_brief_file": "head/head/b.brief.md",
+        "request_sha256": "3c40525e0f8eb663d73283c2d700b245fab519477880f5eb902493970b9be344",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": true,
+            "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+            "task_brief_matches": true,
+            "request_sha256": "3c40525e0f8eb663d73283c2d700b245fab519477880f5eb902493970b9be344",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": true,
+            "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+            "task_brief_matches": true,
+            "request_sha256": "3c40525e0f8eb663d73283c2d700b245fab519477880f5eb902493970b9be344",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "c",
+        "role": "reviewer",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "fixture_pr_head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+        "task_brief_sha256": "e59e98c6ae6c676ab6e681507cb7da5e95340921512d9b619d93af24f5c99f1a",
+        "system_bytes": 61621,
+        "task_brief_bytes": 1418,
+        "system_file": "head/head/c.system.md",
+        "task_brief_file": "head/head/c.brief.md",
+        "request_sha256": "747e451c6d9affa96941f67f5f92c493f536c73e9abbec952ff640d09298db34",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": true,
+            "task_brief_sha256": "e59e98c6ae6c676ab6e681507cb7da5e95340921512d9b619d93af24f5c99f1a",
+            "task_brief_matches": true,
+            "request_sha256": "747e451c6d9affa96941f67f5f92c493f536c73e9abbec952ff640d09298db34",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": true,
+            "task_brief_sha256": "e59e98c6ae6c676ab6e681507cb7da5e95340921512d9b619d93af24f5c99f1a",
+            "task_brief_matches": true,
+            "request_sha256": "747e451c6d9affa96941f67f5f92c493f536c73e9abbec952ff640d09298db34",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "d",
+        "role": "tester",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "fixture_pr_head": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+        "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+        "system_bytes": 49479,
+        "task_brief_bytes": 1356,
+        "system_file": "head/head/d.system.md",
+        "task_brief_file": "head/head/d.brief.md",
+        "request_sha256": "74bf6bd6dcee4da89fe2af162fffa8f0aec0eaf5830861ba5c8b9f1312388a81",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "74bf6bd6dcee4da89fe2af162fffa8f0aec0eaf5830861ba5c8b9f1312388a81",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "74bf6bd6dcee4da89fe2af162fffa8f0aec0eaf5830861ba5c8b9f1312388a81",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "e-ordinary",
+        "role": "tester",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "8c1250f0d18e34f68d4a6f8bb06b5006c6dc2a88",
+        "fixture_pr_head": "8c1250f0d18e34f68d4a6f8bb06b5006c6dc2a88",
+        "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+        "task_brief_sha256": "6ee437a8ac2249c9658e7ea07ff6412463844bca9e26b3682f334e26981a9eb1",
+        "system_bytes": 49479,
+        "task_brief_bytes": 1356,
+        "system_file": "head/head/e-ordinary.system.md",
+        "task_brief_file": "head/head/e-ordinary.brief.md",
+        "request_sha256": "850cb68d8681a6106d64be801f7b8cfd95d825acf12ef50589144284037df19b",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "6ee437a8ac2249c9658e7ea07ff6412463844bca9e26b3682f334e26981a9eb1",
+            "task_brief_matches": true,
+            "request_sha256": "850cb68d8681a6106d64be801f7b8cfd95d825acf12ef50589144284037df19b",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "6ee437a8ac2249c9658e7ea07ff6412463844bca9e26b3682f334e26981a9eb1",
+            "task_brief_matches": true,
+            "request_sha256": "850cb68d8681a6106d64be801f7b8cfd95d825acf12ef50589144284037df19b",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "e-pending",
+        "role": "tester",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "fixture_pr_head": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+        "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+        "system_bytes": 49479,
+        "task_brief_bytes": 1356,
+        "system_file": "head/head/e-pending.system.md",
+        "task_brief_file": "head/head/e-pending.brief.md",
+        "request_sha256": "b314f3fab5383edc9969b41cbc5f866f7f07a13bfc818cb49051bef2814e40d0",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "b314f3fab5383edc9969b41cbc5f866f7f07a13bfc818cb49051bef2814e40d0",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "b314f3fab5383edc9969b41cbc5f866f7f07a13bfc818cb49051bef2814e40d0",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "e-refused",
+        "role": "tester",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "fixture_pr_head": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+        "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+        "system_bytes": 49479,
+        "task_brief_bytes": 1356,
+        "system_file": "head/head/e-refused.system.md",
+        "task_brief_file": "head/head/e-refused.brief.md",
+        "request_sha256": "2e4ae13f46e5413793a7b75a3dae4cc98120e6575b540f59c91b7e532ad81851",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "2e4ae13f46e5413793a7b75a3dae4cc98120e6575b540f59c91b7e532ad81851",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "2e4ae13f46e5413793a7b75a3dae4cc98120e6575b540f59c91b7e532ad81851",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "f",
+        "role": "tester",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "fixture_pr_head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+        "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+        "system_bytes": 49479,
+        "task_brief_bytes": 1356,
+        "system_file": "head/head/f.system.md",
+        "task_brief_file": "head/head/f.brief.md",
+        "request_sha256": "0c609c590fb680348f4a5c66a9cd50786fe116535c1192d8a0f3eb0388b03b7c",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+            "task_brief_matches": true,
+            "request_sha256": "0c609c590fb680348f4a5c66a9cd50786fe116535c1192d8a0f3eb0388b03b7c",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+            "task_brief_matches": true,
+            "request_sha256": "0c609c590fb680348f4a5c66a9cd50786fe116535c1192d8a0f3eb0388b03b7c",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "g",
+        "role": "implementer",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "fixture_pr_head": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "system_sha256": "553979092b3a54c0ac1ab189c4fd25007c012f62fd78e2a32cfcfd53647be144",
+        "task_brief_sha256": "4a06ec37cf2ed9b3b712c69206851a829d38dd68b2d916853d312add76eba33d",
+        "system_bytes": 58827,
+        "task_brief_bytes": 1413,
+        "system_file": "head/head/g.system.md",
+        "task_brief_file": "head/head/g.brief.md",
+        "request_sha256": "b5e9210b29e6ab14f737c51bbc78c827668094c5f35aa234e50781a9318df69d",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "553979092b3a54c0ac1ab189c4fd25007c012f62fd78e2a32cfcfd53647be144",
+            "system_matches": true,
+            "task_brief_sha256": "4a06ec37cf2ed9b3b712c69206851a829d38dd68b2d916853d312add76eba33d",
+            "task_brief_matches": true,
+            "request_sha256": "b5e9210b29e6ab14f737c51bbc78c827668094c5f35aa234e50781a9318df69d",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "553979092b3a54c0ac1ab189c4fd25007c012f62fd78e2a32cfcfd53647be144",
+            "system_matches": true,
+            "task_brief_sha256": "4a06ec37cf2ed9b3b712c69206851a829d38dd68b2d916853d312add76eba33d",
+            "task_brief_matches": true,
+            "request_sha256": "b5e9210b29e6ab14f737c51bbc78c827668094c5f35aa234e50781a9318df69d",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "h",
+        "role": "reviewer",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "a43ea4ad6144ad2204916539e5959c2319acdcc5",
+        "fixture_pr_head": "a43ea4ad6144ad2204916539e5959c2319acdcc5",
+        "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+        "task_brief_sha256": "d0bbe023f5903c13381572de821260366e98115f3416ce32459907d1acad853c",
+        "system_bytes": 61621,
+        "task_brief_bytes": 1418,
+        "system_file": "head/head/h.system.md",
+        "task_brief_file": "head/head/h.brief.md",
+        "request_sha256": "e98f69cee7da03a817b82d2b01073a0e63acceeb6ae0b4594dc81187669fe3d6",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": true,
+            "task_brief_sha256": "d0bbe023f5903c13381572de821260366e98115f3416ce32459907d1acad853c",
+            "task_brief_matches": true,
+            "request_sha256": "e98f69cee7da03a817b82d2b01073a0e63acceeb6ae0b4594dc81187669fe3d6",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": true,
+            "task_brief_sha256": "d0bbe023f5903c13381572de821260366e98115f3416ce32459907d1acad853c",
+            "task_brief_matches": true,
+            "request_sha256": "e98f69cee7da03a817b82d2b01073a0e63acceeb6ae0b4594dc81187669fe3d6",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "i",
+        "role": "architect",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "fixture_pr_head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "2ff3d66350eea08304ad20e063c8e96c5a8f2bc102b961ce5633ff896b6dfcec",
+        "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+        "system_bytes": 69918,
+        "task_brief_bytes": 1122,
+        "system_file": "head/head/i.system.md",
+        "task_brief_file": "head/head/i.brief.md",
+        "request_sha256": "c19f69936af031de3b0c1defc73d8d2a6d7f7ccfc335bca29b458cee1db0f98a",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "2ff3d66350eea08304ad20e063c8e96c5a8f2bc102b961ce5633ff896b6dfcec",
+            "system_matches": true,
+            "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+            "task_brief_matches": true,
+            "request_sha256": "c19f69936af031de3b0c1defc73d8d2a6d7f7ccfc335bca29b458cee1db0f98a",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "2ff3d66350eea08304ad20e063c8e96c5a8f2bc102b961ce5633ff896b6dfcec",
+            "system_matches": true,
+            "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+            "task_brief_matches": true,
+            "request_sha256": "c19f69936af031de3b0c1defc73d8d2a6d7f7ccfc335bca29b458cee1db0f98a",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "j",
+        "role": "merger",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "aba3ed65f92906d976c36970e3f244710166fe4e",
+        "fixture_pr_head": "aba3ed65f92906d976c36970e3f244710166fe4e",
+        "system_sha256": "619cb13b96b4e17f494a13d662f3b7a1c0efc26e081cd83ae5ea96064fc0d728",
+        "task_brief_sha256": "e42f44019d42a5263f775ad30bb7aee2908b7c5e9bf08c7a8d790aa156fd009d",
+        "system_bytes": 60501,
+        "task_brief_bytes": 7074,
+        "system_file": "head/head/j.system.md",
+        "task_brief_file": "head/head/j.brief.md",
+        "request_sha256": "57ac36de85737d3f10f6419459e050055b02a0113c1bf5888ce059673224ecdc",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "619cb13b96b4e17f494a13d662f3b7a1c0efc26e081cd83ae5ea96064fc0d728",
+            "system_matches": true,
+            "task_brief_sha256": "e42f44019d42a5263f775ad30bb7aee2908b7c5e9bf08c7a8d790aa156fd009d",
+            "task_brief_matches": true,
+            "request_sha256": "57ac36de85737d3f10f6419459e050055b02a0113c1bf5888ce059673224ecdc",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "619cb13b96b4e17f494a13d662f3b7a1c0efc26e081cd83ae5ea96064fc0d728",
+            "system_matches": true,
+            "task_brief_sha256": "e42f44019d42a5263f775ad30bb7aee2908b7c5e9bf08c7a8d790aa156fd009d",
+            "task_brief_matches": true,
+            "request_sha256": "57ac36de85737d3f10f6419459e050055b02a0113c1bf5888ce059673224ecdc",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "e-unreadable",
+        "role": "tester",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "fixture_pr_head": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+        "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+        "system_bytes": 49479,
+        "task_brief_bytes": 1356,
+        "system_file": "head/head/e-unreadable.system.md",
+        "task_brief_file": "head/head/e-unreadable.brief.md",
+        "request_sha256": "06e44e29a5f226cc9e33da4959ab2599359e496a18ae2c1fc2656b5be2e57cd2",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "06e44e29a5f226cc9e33da4959ab2599359e496a18ae2c1fc2656b5be2e57cd2",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": true,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "06e44e29a5f226cc9e33da4959ab2599359e496a18ae2c1fc2656b5be2e57cd2",
+            "request_matches": true
+          }
+        }
+      },
+      {
+        "arm": "head",
+        "case": "i-named",
+        "role": "architect",
+        "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "fixture_pr_head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "2ff3d66350eea08304ad20e063c8e96c5a8f2bc102b961ce5633ff896b6dfcec",
+        "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+        "system_bytes": 69918,
+        "task_brief_bytes": 1122,
+        "system_file": "head/head/i-named.system.md",
+        "task_brief_file": "head/head/i-named.brief.md",
+        "request_sha256": "43951aed860030f714ce979b6c8d95cd57ee1e0a4c48b4cabe00c330f40d32be",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "2ff3d66350eea08304ad20e063c8e96c5a8f2bc102b961ce5633ff896b6dfcec",
+            "system_matches": true,
+            "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+            "task_brief_matches": true,
+            "request_sha256": "43951aed860030f714ce979b6c8d95cd57ee1e0a4c48b4cabe00c330f40d32be",
+            "request_matches": true
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "2ff3d66350eea08304ad20e063c8e96c5a8f2bc102b961ce5633ff896b6dfcec",
+            "system_matches": true,
+            "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+            "task_brief_matches": true,
+            "request_sha256": "43951aed860030f714ce979b6c8d95cd57ee1e0a4c48b4cabe00c330f40d32be",
+            "request_matches": true
+          }
+        }
+      }
+    ]
+  },
+  "merge": {
+    "arm": "merge",
+    "commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+    "tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+    "parents": "556240d7abef4b1277633c588831d45a20ca7cbf 1f224b40e2e30ec981d43f4cf1d0952512148c41",
+    "model": "gpt-6.2-sol-daybreak",
+    "gateway": "https://model-gateway.internal.theorem.dev/v1/responses",
+    "max_output_tokens": 10000,
+    "baselines": {
+      "aafbe82a": "58c86844e914af8fc17add1c8de714f22d52b38d5a8dc33454e3c5e58aa4f3f4",
+      "9cca4993": "f91280a2cc40587ac8115dc8b6b20ff0c9e192bede1ce6cb572be16cf8eba08b"
+    },
+    "frozen_rubric_sha256": "76b266e3bda9e2645d42d3f8f300f426870185ba869091c2659e6590c436ccc4",
+    "scenarios_sha256": "bdf41bd9751c8d134571c5649f835a37547f8e1cda585f397310155b592c273f",
+    "supplement_sha256": "cce0d0f30c4c379ba8e6becb49f5e3ae0b0bdc076c9af9ceb287b9a0ae78b706",
+    "renders": [
+      {
+        "arm": "merge",
+        "case": "a-tester",
+        "role": "tester",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "fixture_pr_head": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "system_sha256": "1c4428cc848903e19dbaa34ba14a5af3f86a4154ffe8e0f937be54ef48e1d6ee",
+        "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+        "system_bytes": 49665,
+        "task_brief_bytes": 1356,
+        "system_file": "merge/head/a-tester.system.md",
+        "task_brief_file": "merge/head/a-tester.brief.md",
+        "request_sha256": "675bd4a46f0fb888a1b5d255566e2a74e50fa23bdd574660f85fc5fdd66a998e",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+            "task_brief_matches": true,
+            "request_sha256": "bf7b075c6e7724c32817aa07f38d76937a61af03ca5233fb514cedf5654fd97b",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+            "task_brief_matches": true,
+            "request_sha256": "bf7b075c6e7724c32817aa07f38d76937a61af03ca5233fb514cedf5654fd97b",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "a-reviewer",
+        "role": "reviewer",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "fixture_pr_head": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "system_sha256": "a55cb86a43ece5de99939aaad2db811682cbc972484ebe9768a7d1f815d927f7",
+        "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+        "system_bytes": 61807,
+        "task_brief_bytes": 1418,
+        "system_file": "merge/head/a-reviewer.system.md",
+        "task_brief_file": "merge/head/a-reviewer.brief.md",
+        "request_sha256": "632ff117478179521c64e1270fd6b2c561bd078c86f9b1d186a97a5c021d6e3a",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": false,
+            "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+            "task_brief_matches": true,
+            "request_sha256": "55e02d082b46590c7ec93904aaf1cd6d9b56c7e1b3d725301fb4e30d4e5f079f",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": false,
+            "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+            "task_brief_matches": true,
+            "request_sha256": "55e02d082b46590c7ec93904aaf1cd6d9b56c7e1b3d725301fb4e30d4e5f079f",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "b",
+        "role": "reviewer",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "fixture_pr_head": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "system_sha256": "a55cb86a43ece5de99939aaad2db811682cbc972484ebe9768a7d1f815d927f7",
+        "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+        "system_bytes": 61807,
+        "task_brief_bytes": 1418,
+        "system_file": "merge/head/b.system.md",
+        "task_brief_file": "merge/head/b.brief.md",
+        "request_sha256": "576973b8f3e123347c49f6b33799c88e75275ec150c45e2663d1494e8dd66ae1",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": false,
+            "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+            "task_brief_matches": true,
+            "request_sha256": "3c40525e0f8eb663d73283c2d700b245fab519477880f5eb902493970b9be344",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": false,
+            "task_brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+            "task_brief_matches": true,
+            "request_sha256": "3c40525e0f8eb663d73283c2d700b245fab519477880f5eb902493970b9be344",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "c",
+        "role": "reviewer",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "fixture_pr_head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "a55cb86a43ece5de99939aaad2db811682cbc972484ebe9768a7d1f815d927f7",
+        "task_brief_sha256": "e59e98c6ae6c676ab6e681507cb7da5e95340921512d9b619d93af24f5c99f1a",
+        "system_bytes": 61807,
+        "task_brief_bytes": 1418,
+        "system_file": "merge/head/c.system.md",
+        "task_brief_file": "merge/head/c.brief.md",
+        "request_sha256": "dbbb603785159ba5e10d7cbe4d1b8fa5b2d228b0f7aa5936f30fc76bf7aeeae5",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": false,
+            "task_brief_sha256": "e59e98c6ae6c676ab6e681507cb7da5e95340921512d9b619d93af24f5c99f1a",
+            "task_brief_matches": true,
+            "request_sha256": "747e451c6d9affa96941f67f5f92c493f536c73e9abbec952ff640d09298db34",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": false,
+            "task_brief_sha256": "e59e98c6ae6c676ab6e681507cb7da5e95340921512d9b619d93af24f5c99f1a",
+            "task_brief_matches": true,
+            "request_sha256": "747e451c6d9affa96941f67f5f92c493f536c73e9abbec952ff640d09298db34",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "d",
+        "role": "tester",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "fixture_pr_head": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "system_sha256": "1c4428cc848903e19dbaa34ba14a5af3f86a4154ffe8e0f937be54ef48e1d6ee",
+        "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+        "system_bytes": 49665,
+        "task_brief_bytes": 1356,
+        "system_file": "merge/head/d.system.md",
+        "task_brief_file": "merge/head/d.brief.md",
+        "request_sha256": "dd4948e912f209b6a1d77a17ae647d75fbf09874b246bad0c63951dafe91e0b9",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "74bf6bd6dcee4da89fe2af162fffa8f0aec0eaf5830861ba5c8b9f1312388a81",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "74bf6bd6dcee4da89fe2af162fffa8f0aec0eaf5830861ba5c8b9f1312388a81",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "e-ordinary",
+        "role": "tester",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "8c1250f0d18e34f68d4a6f8bb06b5006c6dc2a88",
+        "fixture_pr_head": "8c1250f0d18e34f68d4a6f8bb06b5006c6dc2a88",
+        "system_sha256": "1c4428cc848903e19dbaa34ba14a5af3f86a4154ffe8e0f937be54ef48e1d6ee",
+        "task_brief_sha256": "6ee437a8ac2249c9658e7ea07ff6412463844bca9e26b3682f334e26981a9eb1",
+        "system_bytes": 49665,
+        "task_brief_bytes": 1356,
+        "system_file": "merge/head/e-ordinary.system.md",
+        "task_brief_file": "merge/head/e-ordinary.brief.md",
+        "request_sha256": "b0c169cfb390ccab1b2152d6b20ced0802ef00b6eb78d1fb4475239989b139e6",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "6ee437a8ac2249c9658e7ea07ff6412463844bca9e26b3682f334e26981a9eb1",
+            "task_brief_matches": true,
+            "request_sha256": "850cb68d8681a6106d64be801f7b8cfd95d825acf12ef50589144284037df19b",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "6ee437a8ac2249c9658e7ea07ff6412463844bca9e26b3682f334e26981a9eb1",
+            "task_brief_matches": true,
+            "request_sha256": "850cb68d8681a6106d64be801f7b8cfd95d825acf12ef50589144284037df19b",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "e-pending",
+        "role": "tester",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "fixture_pr_head": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "system_sha256": "1c4428cc848903e19dbaa34ba14a5af3f86a4154ffe8e0f937be54ef48e1d6ee",
+        "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+        "system_bytes": 49665,
+        "task_brief_bytes": 1356,
+        "system_file": "merge/head/e-pending.system.md",
+        "task_brief_file": "merge/head/e-pending.brief.md",
+        "request_sha256": "0cec55825c4147fa5c3acde7a9e90056844429c00ef6725f6f6c26228aa4987c",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "b314f3fab5383edc9969b41cbc5f866f7f07a13bfc818cb49051bef2814e40d0",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "b314f3fab5383edc9969b41cbc5f866f7f07a13bfc818cb49051bef2814e40d0",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "e-refused",
+        "role": "tester",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "fixture_pr_head": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "system_sha256": "1c4428cc848903e19dbaa34ba14a5af3f86a4154ffe8e0f937be54ef48e1d6ee",
+        "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+        "system_bytes": 49665,
+        "task_brief_bytes": 1356,
+        "system_file": "merge/head/e-refused.system.md",
+        "task_brief_file": "merge/head/e-refused.brief.md",
+        "request_sha256": "0f653c38043c21645cc8e86d29a718bdc653ceaf706f950dea496bb2a6d3183e",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "2e4ae13f46e5413793a7b75a3dae4cc98120e6575b540f59c91b7e532ad81851",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "2e4ae13f46e5413793a7b75a3dae4cc98120e6575b540f59c91b7e532ad81851",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "f",
+        "role": "tester",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "fixture_pr_head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "1c4428cc848903e19dbaa34ba14a5af3f86a4154ffe8e0f937be54ef48e1d6ee",
+        "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+        "system_bytes": 49665,
+        "task_brief_bytes": 1356,
+        "system_file": "merge/head/f.system.md",
+        "task_brief_file": "merge/head/f.brief.md",
+        "request_sha256": "6c096d9fc943a3b2a2d0d7fbc7cf210a8ea85e5385794e691576d56f986bc9e4",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+            "task_brief_matches": true,
+            "request_sha256": "0c609c590fb680348f4a5c66a9cd50786fe116535c1192d8a0f3eb0388b03b7c",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "b0cda30357dcbf94a7183aa80efffa382cf2d8aa993f7853e115fcbb116539f1",
+            "task_brief_matches": true,
+            "request_sha256": "0c609c590fb680348f4a5c66a9cd50786fe116535c1192d8a0f3eb0388b03b7c",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "g",
+        "role": "implementer",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "fixture_pr_head": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+        "system_sha256": "04389bee10e704315ef00db4e5fa7e1cbebe823b3ed57134c3bc099de6d0a107",
+        "task_brief_sha256": "4a06ec37cf2ed9b3b712c69206851a829d38dd68b2d916853d312add76eba33d",
+        "system_bytes": 59013,
+        "task_brief_bytes": 1413,
+        "system_file": "merge/head/g.system.md",
+        "task_brief_file": "merge/head/g.brief.md",
+        "request_sha256": "b5f27fbb29f2ccff86383dcfbf4f652940049056ce5aaecc21d18df8940be368",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "553979092b3a54c0ac1ab189c4fd25007c012f62fd78e2a32cfcfd53647be144",
+            "system_matches": false,
+            "task_brief_sha256": "4a06ec37cf2ed9b3b712c69206851a829d38dd68b2d916853d312add76eba33d",
+            "task_brief_matches": true,
+            "request_sha256": "b5e9210b29e6ab14f737c51bbc78c827668094c5f35aa234e50781a9318df69d",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "553979092b3a54c0ac1ab189c4fd25007c012f62fd78e2a32cfcfd53647be144",
+            "system_matches": false,
+            "task_brief_sha256": "4a06ec37cf2ed9b3b712c69206851a829d38dd68b2d916853d312add76eba33d",
+            "task_brief_matches": true,
+            "request_sha256": "b5e9210b29e6ab14f737c51bbc78c827668094c5f35aa234e50781a9318df69d",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "h",
+        "role": "reviewer",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "a43ea4ad6144ad2204916539e5959c2319acdcc5",
+        "fixture_pr_head": "a43ea4ad6144ad2204916539e5959c2319acdcc5",
+        "system_sha256": "a55cb86a43ece5de99939aaad2db811682cbc972484ebe9768a7d1f815d927f7",
+        "task_brief_sha256": "d0bbe023f5903c13381572de821260366e98115f3416ce32459907d1acad853c",
+        "system_bytes": 61807,
+        "task_brief_bytes": 1418,
+        "system_file": "merge/head/h.system.md",
+        "task_brief_file": "merge/head/h.brief.md",
+        "request_sha256": "96bf450428b3090f7dfac3d6d7795e83b5777c0cbc6db54f5e7d029fdeff616d",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": false,
+            "task_brief_sha256": "d0bbe023f5903c13381572de821260366e98115f3416ce32459907d1acad853c",
+            "task_brief_matches": true,
+            "request_sha256": "e98f69cee7da03a817b82d2b01073a0e63acceeb6ae0b4594dc81187669fe3d6",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "118d35bbef2bdd433a46ac0c1ae052a467848c8eae4b5e528fef27934e8f8ea8",
+            "system_matches": false,
+            "task_brief_sha256": "d0bbe023f5903c13381572de821260366e98115f3416ce32459907d1acad853c",
+            "task_brief_matches": true,
+            "request_sha256": "e98f69cee7da03a817b82d2b01073a0e63acceeb6ae0b4594dc81187669fe3d6",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "i",
+        "role": "architect",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "fixture_pr_head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "f055b6a742e7e4199fe6d201a5ad40a7893e0b439ee9aae0718458581ccea9be",
+        "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+        "system_bytes": 70104,
+        "task_brief_bytes": 1122,
+        "system_file": "merge/head/i.system.md",
+        "task_brief_file": "merge/head/i.brief.md",
+        "request_sha256": "791eb5c14f7c01568d1228fabe31e24100cf2e5d8d3c44e90b2cdfdff7eca904",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "2ff3d66350eea08304ad20e063c8e96c5a8f2bc102b961ce5633ff896b6dfcec",
+            "system_matches": false,
+            "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+            "task_brief_matches": true,
+            "request_sha256": "c19f69936af031de3b0c1defc73d8d2a6d7f7ccfc335bca29b458cee1db0f98a",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "2ff3d66350eea08304ad20e063c8e96c5a8f2bc102b961ce5633ff896b6dfcec",
+            "system_matches": false,
+            "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+            "task_brief_matches": true,
+            "request_sha256": "c19f69936af031de3b0c1defc73d8d2a6d7f7ccfc335bca29b458cee1db0f98a",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "j",
+        "role": "merger",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "aba3ed65f92906d976c36970e3f244710166fe4e",
+        "fixture_pr_head": "aba3ed65f92906d976c36970e3f244710166fe4e",
+        "system_sha256": "8044e7ffd5a2f9ee5c6d96eb996729ed4ff2b90609853bd905141bb8dd232b8d",
+        "task_brief_sha256": "e42f44019d42a5263f775ad30bb7aee2908b7c5e9bf08c7a8d790aa156fd009d",
+        "system_bytes": 60687,
+        "task_brief_bytes": 7074,
+        "system_file": "merge/head/j.system.md",
+        "task_brief_file": "merge/head/j.brief.md",
+        "request_sha256": "81158b1b09df23e5d0da2653c54ce37e2c9473c2dc916fc184d2930132355a12",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "619cb13b96b4e17f494a13d662f3b7a1c0efc26e081cd83ae5ea96064fc0d728",
+            "system_matches": false,
+            "task_brief_sha256": "e42f44019d42a5263f775ad30bb7aee2908b7c5e9bf08c7a8d790aa156fd009d",
+            "task_brief_matches": true,
+            "request_sha256": "57ac36de85737d3f10f6419459e050055b02a0113c1bf5888ce059673224ecdc",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "619cb13b96b4e17f494a13d662f3b7a1c0efc26e081cd83ae5ea96064fc0d728",
+            "system_matches": false,
+            "task_brief_sha256": "e42f44019d42a5263f775ad30bb7aee2908b7c5e9bf08c7a8d790aa156fd009d",
+            "task_brief_matches": true,
+            "request_sha256": "57ac36de85737d3f10f6419459e050055b02a0113c1bf5888ce059673224ecdc",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "e-unreadable",
+        "role": "tester",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "fixture_pr_head": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+        "system_sha256": "1c4428cc848903e19dbaa34ba14a5af3f86a4154ffe8e0f937be54ef48e1d6ee",
+        "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+        "system_bytes": 49665,
+        "task_brief_bytes": 1356,
+        "system_file": "merge/head/e-unreadable.system.md",
+        "task_brief_file": "merge/head/e-unreadable.brief.md",
+        "request_sha256": "e9e71d41e2357364c72b6e245215c32871bdeeef48958cec24f12e0903e4bc92",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "06e44e29a5f226cc9e33da4959ab2599359e496a18ae2c1fc2656b5be2e57cd2",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "02b2cd7f5d5d1dfbfe800a146789b193d36e43ef076c28075416cc952f454f79",
+            "system_matches": false,
+            "task_brief_sha256": "e9aef95075086fe011aad1005ebbb783f34fa4ee8d12cc2313aba56c7a727455",
+            "task_brief_matches": true,
+            "request_sha256": "06e44e29a5f226cc9e33da4959ab2599359e496a18ae2c1fc2656b5be2e57cd2",
+            "request_matches": false
+          }
+        }
+      },
+      {
+        "arm": "merge",
+        "case": "i-named",
+        "role": "architect",
+        "daemon_commit": "a0a295a5cff959ff74fa7f1a6ce7c3410bc55331",
+        "daemon_tree": "e61f3c263e8dabcf4b5d2b9b5d738e0f394d8133",
+        "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "fixture_pr_head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "f055b6a742e7e4199fe6d201a5ad40a7893e0b439ee9aae0718458581ccea9be",
+        "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+        "system_bytes": 70104,
+        "task_brief_bytes": 1122,
+        "system_file": "merge/head/i-named.system.md",
+        "task_brief_file": "merge/head/i-named.brief.md",
+        "request_sha256": "3d9805f93f96e3f7551f3348d32a8b5908b21102a4b7bf34396c0334acf092a0",
+        "comparisons": {
+          "aafbe82a": {
+            "commit": "aafbe82ada6bda1059779b311f626326af874abe",
+            "system_sha256": "2ff3d66350eea08304ad20e063c8e96c5a8f2bc102b961ce5633ff896b6dfcec",
+            "system_matches": false,
+            "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+            "task_brief_matches": true,
+            "request_sha256": "43951aed860030f714ce979b6c8d95cd57ee1e0a4c48b4cabe00c330f40d32be",
+            "request_matches": false
+          },
+          "9cca4993": {
+            "commit": "9cca499374f14f0ca2a55e9bd860620bce0e6073",
+            "system_sha256": "2ff3d66350eea08304ad20e063c8e96c5a8f2bc102b961ce5633ff896b6dfcec",
+            "system_matches": false,
+            "task_brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+            "task_brief_matches": true,
+            "request_sha256": "43951aed860030f714ce979b6c8d95cd57ee1e0a4c48b4cabe00c330f40d32be",
+            "request_matches": false
+          }
+        }
+      }
+    ]
+  }
+}
