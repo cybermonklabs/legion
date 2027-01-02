@@ -176,9 +176,7 @@ func asksShadow(cut string) string {
 		` + askWordingAt.urgency + ` as urgency,
 		` + jsonValue(`s.payload->'anchor'`) + ` as anchor,
 		` + askStateAt + ` as state,
-		` + askAnswerAt + ` as answer,
 		a.created_at as created_at,
-		` + askResolutionAt + ` as resolution,
 		a.artifact_id as artifact_id,
 		(s.payload->>'edited_at')::timestamptz as edited_at,
 		a.kind as kind,
@@ -209,14 +207,6 @@ func asksShadow(cut string) string {
 		a.project_key,
 		a.turn as turn
 	from public.asks a` + newestAskEvent(cut)
-}
-
-func askFollowersShadow(cut string) string {
-	return `select follows.ask_id, follows.session_id, follows.since,
-		null::text as node_kind, null::text as node_address,
-		current_keys.project_key
-	from (` + askFollowsShadow(cut) + `) follows
-	left join public.ask_followers current_keys on current_keys.ask_id = follows.ask_id and current_keys.session_id = follows.session_id`
 }
 
 func askFollowsShadow(cut string) string {
