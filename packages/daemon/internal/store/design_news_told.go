@@ -11,8 +11,8 @@ import (
 )
 
 // QueueNewsLooks sets how a write of a claim queues the look at the news of the claim's tree (record.QueueDesignNews).
-// An agent can take news again when its claim leaves a state that is gone, when its stop is lifted, and when
-// the untaken message an earlier release left for it is gone. The write that brings that about queues the look in its own transaction.
+// An agent can take news again when its claim leaves a state that is gone, when its stop is lifted, and when the daemon takes the
+// message that the earlier release left for it. The write that brings that about queues the look in its own transaction.
 func (s *Store) QueueNewsLooks(queue func(ctx context.Context, tx pgx.Tx, tree string) error) {
 	s.newsLooks.Store(&queue)
 }

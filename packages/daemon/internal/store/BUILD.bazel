@@ -26,6 +26,7 @@ go_library(
         "issue_suspend.go",
         "kept_decisions.go",
         "launch_replay.go",
+        "left_messages.go",
         "left_sessions.go",
         "merged_heads.go",
         "p0_bound.go",
