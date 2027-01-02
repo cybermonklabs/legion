@@ -1013,7 +1013,7 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 	if quote.id == "" || moving.id == "" || moving.parent != quote.id {
 		t.Fatalf("the mover document holds %+v, want the paragraph %q inside a quote", before, moverLine)
 	}
-	moved := apitest.DispatchRequest(t, run.handler, http.MethodPost, "/api/v1/artifacts/"+run.moverID+"/edits", map[string]any{
+	moved := apitest.DispatchRequest(t, run.handler, http.MethodPost, "/api/v2/artifacts/"+run.moverID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "move", "block": moving.id, "after": "block:" + quote.id}},
 	}, "alice")
 	if moved.Code != http.StatusOK || !strings.Contains(moved.Body.String(), `"changed":true`) {

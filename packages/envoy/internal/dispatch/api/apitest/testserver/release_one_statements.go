@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -78,7 +79,7 @@ func (rig *ReleaseOneRig) SearchByMeaningVectors(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
 	deps, embedder := api.ServerDepsForTest(rig.Served), &apitest.FakeEmbedder{}
-	deps.Embedder, deps.MeaningVectorArms = embedder, true
+	deps.Embedder, deps.MeaningVectorArms = embedder, core.MeaningVectorArmsAll
 	if err := rig.Database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the partitions of meaning_vectors: %v", err)
 	}

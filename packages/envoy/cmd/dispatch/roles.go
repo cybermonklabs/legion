@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/push"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
@@ -139,7 +139,7 @@ var jobs = [...]struct {
 	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
 	jobPprof:                          {"pprof", roles.All, nil, nil},
 	jobNATSStreamPresence:             {"NATS stream presence", roles.All, nil, nil},
-	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
+	jobNATSAccess:                     {"NATS access", apiRole | workerRole, nil, nil},
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobCommitStamps:                   {"commit stamps", roles.All, nil, nil},

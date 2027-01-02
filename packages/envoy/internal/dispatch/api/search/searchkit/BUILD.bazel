@@ -33,6 +33,7 @@ go_library(
         "search_bm25_sql.go",
         "search_bounds.go",
         "search_builtin.go",
+        "search_condition_kinds.go",
         "search_condition_rows.go",
         "search_engine.go",
         "search_exact_key.go",
@@ -80,7 +81,10 @@ go_library(
         "suggestions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",

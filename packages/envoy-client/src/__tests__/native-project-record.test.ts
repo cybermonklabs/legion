@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { decodeProjectRecord, encodeProjectRecord, fitted } from "../native/project-record";
+import { decodeProjectRecord, encodeProjectRecord, fitted } from "../project-record";
 
 const BOUND = 65_536;
 

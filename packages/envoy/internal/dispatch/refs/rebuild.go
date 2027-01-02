@@ -31,7 +31,8 @@ type Rebuild struct {
 	ItemsOwed  int
 }
 
-func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, error) {
+func RebuildAll(ctx context.Context, pool *store.Pool, origins text.Origins) (Rebuild, error) {
+	ctx = store.WithBackgroundPass(ctx)
 	var report Rebuild
 	var started time.Time
 	if err := pool.QueryRow(ctx, `select now()`).Scan(&started); err != nil {
@@ -190,7 +191,7 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	return int(orphans.RowsAffected()), tx.Commit(ctx)
 }
 
-func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
+func replaceInTx(ctx context.Context, pool *store.Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
 	read, err := sourceRead(fromKind, fromID)
 	if err != nil {
 		return false, err
@@ -198,30 +199,33 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	if fromKind == "artifact" {
 		read = unretiredDocumentRead
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
+	var found bool
 	var body string
 	var author []byte
-	found, err := readSourceUnderOwner(ctx, tx, fromKind, fromID, read, &body, &author, new(time.Time))
-	if err != nil || !found {
-		return false, err
-	}
-	writer, err := writerOf(author)
-	if err != nil {
-		return false, fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
-	}
-	located := NewReader(ctx, tx, writer, fromKind, fromID, origins).Mentions(body)
-	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, text.Refs(located), nil)
-	if err != nil {
-		return false, err
-	}
-	if err := writeReplacement(ctx, tx, replacement); err != nil {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "references-rebuild", Subject: fromKind + " " + fromID, Hold: -1, OutsidePlaces: true,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			body, author = "", nil
+			found, err = readSourceUnderOwner(ctx, tx, fromKind, fromID, read, &body, &author, new(time.Time))
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if !found {
+				return nil
+			}
+			writer, err := writerOf(author)
+			if err != nil {
+				return fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
+			}
+			located := NewReader(ctx, tx, writer, fromKind, fromID, origins).Mentions(body)
+			replacement, err := PlanReplace(ctx, tx, fromKind, fromID, text.Refs(located), nil)
+			if err != nil {
+				return err
+			}
+			return writeReplacement(ctx, tx, replacement)
+		},
+	})
+	return found && err == nil, err
 }
 
 var rebuildArtifactSources = `
