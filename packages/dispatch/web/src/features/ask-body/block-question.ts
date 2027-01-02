@@ -25,6 +25,10 @@ function comparable(text: string): string {
     .trim();
 }
 
+function questionWords(parsed: ProseMirrorNode): string {
+  return comparable(parsed.textBetween(0, parsed.content.size, " ", " "));
+}
+
 function drawnQuestion(content: Element): string {
   const parts = Array.from(content.children).filter(
     (child) => !child.hasAttribute("data-proof-block-type")
@@ -71,10 +75,7 @@ export function useBlockDraws(
     const stop =
       editorQuestion === undefined
         ? renderWithEngine(wording, undefined, "space", "text", ({ parsed }) => {
-            wanted =
-              parsed === undefined
-                ? undefined
-                : comparable(parsed.textBetween(0, parsed.content.size, " ", " "));
+            wanted = parsed === undefined ? undefined : questionWords(parsed);
             check();
           })
         : undefined;
@@ -163,6 +164,24 @@ function useEditorWording(document: ProseMirrorNode | undefined, saved: string |
     });
   }, [document, saved]);
   return drawn?.document === document && drawn?.saved === saved ? drawn : undefined;
+}
+
+export function useRecordWording(
+  editor: EditorQuestion | undefined,
+  question: string
+): string | undefined {
+  const text = editor?.text;
+  const [compared, setCompared] = useState<{ text: string; question: string; differs: boolean }>();
+  useLayoutEffect(() => {
+    if (text === undefined) return undefined;
+    return renderWithEngine(question, undefined, "space", "text", ({ parsed }) => {
+      if (parsed === undefined) return;
+      setCompared({ text, question, differs: questionWords(parsed) !== comparable(text) });
+    });
+  }, [question, text]);
+  return compared?.text === text && compared?.question === question && compared?.differs === true
+    ? question
+    : undefined;
 }
 
 const noWitness = () => () => {};

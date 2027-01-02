@@ -106,7 +106,7 @@ import {
   ASK_MENU_WORDS,
 } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
-import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
+import { BlockQuestionSlot, useBlockQuestionPlacement, useRecordWording } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
 import { HeldFoot, HeldFootBox, ReplySent, usePaneHoldsFoot, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
@@ -484,6 +484,7 @@ export function AskBody({
       ? undefined
       : () =>
           [
+            section.querySelector(":scope > [data-dispatch-ask-question]"),
             section.querySelector(":scope > [data-proof-block-content]"),
             ...blockFooter.children,
           ].filter((part) => part !== null);
@@ -566,11 +567,15 @@ export function AskBody({
   });
   const optionWording = original ?? placement.optionWording;
   const optionsBox = useGrowingBox(!inBlock && drafting, !inBlock && drafting);
+  const hostedSlot = blockSlots === undefined ? null : (blockQuestionSlot?.slot ?? null);
+  const recordWording = useRecordWording(
+    hostedSlot === null ? undefined : blockQuestionSlot?.editorQuestion,
+    displayedAsk.question
+  );
   const decisionQuestion =
-    questionSlot === null ||
-    (placement.wording === undefined && placement.savedQuestion === undefined)
-      ? null
-      : createPortal(
+    questionSlot !== null &&
+    (placement.wording !== undefined || placement.savedQuestion !== undefined)
+      ? createPortal(
           <>
             {placement.wording === undefined ? null : (
               <div
@@ -615,7 +620,18 @@ export function AskBody({
           </>,
           questionSlot,
           displayedAsk.id
-        );
+        )
+      : hostedSlot === null || recordWording === undefined
+        ? null
+        : createPortal(
+            <div data-ask-question="" data-ask-wording="record">
+              <div className="flow-root">
+                {renderText({ markdown: recordWording, source, surface: "ask-card-question" })}
+              </div>
+            </div>,
+            hostedSlot,
+            displayedAsk.id
+          );
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),

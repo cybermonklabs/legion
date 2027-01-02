@@ -68,6 +68,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { quotableSelection } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { ApprovalRequestReview, useRequestDocuments } from "./ApprovalRequestReview";
@@ -4104,6 +4105,157 @@ test("a reply under an answered decision opens on the decision in its block, wit
     getAsk.mockRestore();
   }
 });
+
+const EARLIER_WORDS = "Ship behind a flag?";
+const LATER_WORDS = "Ship behind the Friday flag instead?";
+const SHIP_OR_HOLD = [{ label: "Ship" }, { label: "Hold" }];
+const DECIDED_AT = "2026-10-08T01:00:00Z";
+
+function shipBlockSaying(words: string): (inner: CreateEditor) => CreateEditor {
+  return drawLiveAskBlocks(
+    ROLLOUT_LEAD,
+    `:::ask{#ship_it urgency="med" multiple="false" state="open"}\n${words}\n\n- Ship\n- Hold\n:::\n`
+  );
+}
+
+function rewrittenFrom(earlier: string, later: string): Partial<InboxRow> {
+  return {
+    options: SHIP_OR_HOLD,
+    question: later,
+    rewrite: {
+      at: DECIDED_AT,
+      by: "bob",
+      original: { body: earlier, options: SHIP_OR_HOLD },
+      state: "rewritten",
+    },
+  };
+}
+
+function shownCopies(pane: HTMLElement, words: string): number {
+  const shown = pane.cloneNode(true) as HTMLElement;
+  for (const record of shown.querySelectorAll('[data-ask-wording="record"]')) {
+    record.parentElement?.parentElement
+      ?.querySelector(":scope > [data-proof-block-content]")
+      ?.remove();
+  }
+  return timesShownIn(shown, words);
+}
+
+const DECISION_STATES: Readonly<Record<string, Partial<InboxRow>>> = {
+  open: {},
+  "asked back": { waiting_on: "agent" },
+  "in a closed issue": {},
+  answered: {
+    answer: { at: DECIDED_AT, selected: ["Ship"], text: "Ship on Friday.", user: "bob" },
+    state: "answered",
+  },
+  declined: {
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: DECIDED_AT,
+      kind: "declined",
+      reason: "Not mine to answer.",
+    },
+    state: "resolved",
+  },
+};
+
+const WORDING_CASES = [
+  {
+    case: "its document still draws the words before the rewrite",
+    document: EARLIER_WORDS,
+    record: rewrittenFrom(EARLIER_WORDS, LATER_WORDS),
+    shown: LATER_WORDS,
+    gone: EARLIER_WORDS,
+  },
+  {
+    case: "its document draws the record's words",
+    document: LATER_WORDS,
+    record: rewrittenFrom(EARLIER_WORDS, LATER_WORDS),
+    shown: LATER_WORDS,
+    gone: EARLIER_WORDS,
+  },
+  {
+    case: "its record is older than its document",
+    document: LATER_WORDS,
+    record: { options: SHIP_OR_HOLD, question: EARLIER_WORDS },
+    shown: EARLIER_WORDS,
+    gone: LATER_WORDS,
+  },
+] as const;
+
+for (const [state, facts] of Object.entries(DECISION_STATES)) {
+  for (const wording of WORDING_CASES) {
+    test(`a decision ${state} shows the question of its record once when ${wording.case}`, async () => {
+      if (state === "in a closed issue") {
+        getIssue.mockResolvedValue({ closed_at: DECIDED_AT } as unknown as IssueDetails);
+      }
+      const { runtime, view } = renderPane({
+        ask: decisionAsk({ ...wording.record, ...facts }),
+        createEditor: shipBlockSaying(wording.document),
+        seed: (client) => seedDocument(client, document()),
+      });
+      try {
+        await drawnAt(runtime, "ship_it");
+        const pane = screen.getByTestId("inbox-pane");
+        await waitFor(() => expect(shownCopies(pane, wording.shown)).toBe(1));
+        expect(shownCopies(pane, wording.gone)).toBe(0);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
+
+const FOUND_LINES = [EARLIER_WORDS, "The run that found it: https://ci.example.test/runs/7"];
+const FLIP_PICTURE =
+  "![Flip rate](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==)";
+
+test("a decision whose record holds the words of its document's question without the picture shows the document's question", async () => {
+  const { runtime, view } = renderPane({
+    ask: decisionAsk({ options: SHIP_OR_HOLD, question: FOUND_LINES.join(" ") }),
+    createEditor: shipBlockSaying([...FOUND_LINES, FLIP_PICTURE].join("\n")),
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await drawnAt(runtime, "ship_it");
+    const block = hostedBlock("ship_it");
+    await waitFor(() => expect(block.querySelector("[data-dispatch-ask-question]")).not.toBeNull());
+    expect(block.querySelector('[data-ask-wording="record"]')).toBeNull();
+    expect(shownCopies(screen.getByTestId("inbox-pane"), EARLIER_WORDS)).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const state of ["open", "asked back", "in a closed issue"]) {
+  test(`Quote reply of a decision ${state} takes the earlier wording that Rewritten shows`, async () => {
+    if (state === "in a closed issue") {
+      getIssue.mockResolvedValue({ closed_at: DECIDED_AT } as unknown as IssueDetails);
+    }
+    const { runtime, view } = renderPane({
+      ask: decisionAsk({ ...rewrittenFrom(EARLIER_WORDS, LATER_WORDS), ...DECISION_STATES[state] }),
+      createEditor: shipBlockSaying(LATER_WORDS),
+      seed: (client) => seedDocument(client, document()),
+    });
+    try {
+      await drawnAt(runtime, "ship_it");
+      const pane = screen.getByTestId("inbox-pane");
+      await userEvent.setup().click(await within(pane).findByRole("button", { name: "Rewritten" }));
+      const earlier = await within(hostedBlock("ship_it")).findByText(EARLIER_WORDS, {
+        exact: true,
+      });
+      const range = globalThis.document.createRange();
+      range.selectNodeContents(earlier);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      expect(quotableSelection()?.blocks).toEqual([EARLIER_WORDS]);
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      view.unmount();
+    }
+  });
+}
 
 test("a document that cannot be read falls back to the card, with Open page at the head", async () => {
   getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
