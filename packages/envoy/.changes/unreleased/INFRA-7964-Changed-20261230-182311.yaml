@@ -10,9 +10,11 @@ body: >-
   the pass reads again at its stored retry time. The reconcile pass reads the rules only to time
   the first read of each head's required checks, and records no rules on the repository. A
   repository_ruleset delivery of the merge window App's webhook, for a repository or for its
-  organization, carries no rules: it wakes each window repository it can reach, drops each pull
-  request's stored rules and GitHub's review decision there, and owes a readiness read of each pull
-  request, one with no stored facts too. A tag or push ruleset no longer wakes the merge window.
+  organization, carries no rules: it wakes each window repository it can reach, drops GitHub's
+  review decision of each pull request there and its stored rules, except for a pull request merged
+  at the head, base branch and pull request its facts were read for, whose review may still wait for
+  a required check those rules name, and owes a readiness read of each pull request, one with no
+  stored facts too. A tag or push ruleset no longer wakes the merge window.
   The ruleset deliveries that the listener of legion-envoy-v67.4.1 sends (kind policy) wake the
   repository too. The merge bot reads the rules again only where it starts or lands a staging, and
   acts only where they are the ones the window judged under; it lands only where they allow

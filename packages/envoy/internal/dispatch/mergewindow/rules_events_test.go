@@ -310,9 +310,10 @@ func TestARulesRecordWaitsForARulesetWakeThatHoldsTheRepository(t *testing.T) {
 	if held.RowsAffected() != 1 {
 		t.Fatalf("setup: the test holds %d fence rows of the earlier wake, want one", held.RowsAffected())
 	}
+	envelope := h.RulesetDelivery(false)
 	woken := make(chan error, 1)
 	go func() {
-		woken <- delivery.ApplyWindowEnvelope(ctx, h.Store.Pool, []string{mergewindowtest.Repo}, h.RulesetDelivery(false))
+		woken <- delivery.ApplyWindowEnvelope(ctx, h.Store.Pool, []string{mergewindowtest.Repo}, envelope)
 	}()
 	queued := testwait.Until(t, "the ruleset wake to queue behind the held fence row, or to answer (the count of waiters)", func() (int, bool) {
 		if len(woken) > 0 {
