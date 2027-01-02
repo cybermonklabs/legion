@@ -621,11 +621,11 @@ func TestAStalledPolicyWriteOfOneActorDelaysNoOtherAndEndsAtItsBound(t *testing.
 		rules := tcpRulesOf(t, g, second)
 		return rules, len(rules) == 1
 	})
-	testwait.Eventually(t, "the end of the stalled policy write at its bound", func() bool {
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the end of the stalled policy write at its bound", func() bool {
 		stall.mu.Lock()
 		defer stall.mu.Unlock()
 		return errors.Is(stall.ended, context.DeadlineExceeded)
-	}, testwait.Span(30*time.Second))
+	})
 	stall.mu.Lock()
 	overlapped := stall.overlap[second.Name]
 	stall.stall = ""
@@ -681,10 +681,9 @@ func TestAPolicyWriteWhoseAnswerIsLostIsWrittenAgainWhenTheRulesComeBack(t *test
 	if _, err := services.Create(g.ctx, service, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "the tcp rule of the Service created again", func() ([]substrate.Rule, bool) {
-		rules := tcpRulesOf(t, g, owner)
-		return rules, len(rules) == 1
-	}, testwait.Span(30*time.Second))
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the tcp rule of the Service created again", func() bool {
+		return len(tcpRulesOf(t, g, owner)) == 1
+	})
 }
 
 func TestAPolicyWriteThatWaitsForAnotherOfItsActorDelaysOtherActorsNoLongerThanItsBound(t *testing.T) {
@@ -720,10 +719,9 @@ func TestAPolicyWriteThatWaitsForAnotherOfItsActorDelaysOtherActorsNoLongerThanI
 		metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "the second actor's next tcp rule while the first actor's write waits", func() ([]substrate.Rule, bool) {
-		rules := tcpRulesOf(t, g, second)
-		return rules, len(rules) == 2
-	}, testwait.Span(30*time.Second))
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the second actor's next tcp rule while the first actor's write waits", func() bool {
+		return len(tcpRulesOf(t, g, second)) == 2
+	})
 }
 
 func TestAReplayedResumeWritesTheActorsRoleBinding(t *testing.T) {
