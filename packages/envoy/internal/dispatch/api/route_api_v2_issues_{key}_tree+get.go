@@ -28,6 +28,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Use the response's comments_before to request the next older window. " +
 			"To continue paging within that window, send its cursor and the same comments_before. " +
 			"Do not send comments_before with branch. " +
+			"Each node but a child issue carries lenses, where the caller may see one that is not gone and stands on it: each such lens " +
+			"as GET /api/v2/lenses lists it, with on the node's address, and in the same list each lens on one of those lenses or on one " +
+			"of their findings or risks, and so on, eight lenses deep, in the order they were invoked. The first page with no branch, " +
+			"cursor or comments_before carries lenses the same way for the lenses on the issue itself. " +
 			"Dispatch-Trees: 1 adds text_tree, attribute_trees for known prose attributes, " +
 			"selected_trees for the labels an ask's answer chose, and reason_tree for the reason an ask was closed with; " +
 			"the serialized trees and continuation cursors count inside the page limit, which is 1,000,000 bytes, and 2,000,000 with view=conversation. " +

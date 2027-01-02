@@ -53,8 +53,9 @@ import (
 // blocks of each, their order and their counts are of an earlier version. It is absent where none is,
 // and on a read of the exchange.
 //
-// Lenses is on the first page of a read of the exchange alone: each lens on the issue itself, with
-// the lenses under it, as a node's Lenses lists them (IssueTreeNode). It is absent where none is.
+// Lenses is on the first page of a read of the exchange and on the first page of the tree read with
+// no branch, cursor or comments_before: each lens on the issue itself, with the lenses under it, as a
+// node's Lenses lists them (IssueTreeNode). It is absent where none is.
 type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
 	View           string                  `json:"view,omitempty" enum:"plan,conversation"`
@@ -173,12 +174,13 @@ type IssueTreeDocumentNode struct {
 // Superseded settled is not in the spec, and one with Superseded proposed waits for the person.
 // SupersededAnswers is each answer of an ask that has a mark, oldest first, the current one included.
 //
-// Lenses and Readings are in the conversation view alone, each absent where it holds none. Lenses
-// is each lens whose part_of names the node and that the reader may see, and, in the same list, each
-// lens on one of those lenses or on one of their findings or risks, and so on, to eight lenses deep,
-// each as GET /api/v2/lenses lists it (LensRead), in the order they were invoked. Readings is on an
-// answered ask: each reading the reader may see whose part_of names the ask, at any state but gone,
-// in the order they were made (IssueTreeReading).
+// Lenses is in the tree read and in the conversation view, and Readings in the conversation view
+// alone, each absent where it holds none. Lenses is each lens whose part_of names the node and that
+// the reader may see, and, in the same list, each lens on one of those lenses or on one of their
+// findings or risks, and so on, to eight lenses deep, each as GET /api/v2/lenses lists it
+// (LensRead), in the order they were invoked. A child issue's node holds none: its lenses are on
+// that issue's own read. Readings is on an answered ask: each reading the reader may see whose
+// part_of names the ask, at any state but gone, in the order they were made (IssueTreeReading).
 type IssueTreeNode struct {
 	ChildCount       int                     `json:"child_count"`
 	ChildrenCursor   *string                 `json:"children_cursor,omitempty"`
