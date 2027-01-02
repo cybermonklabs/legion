@@ -17,11 +17,16 @@ export type BulletAct =
   | "beside"
   | "write"
   | "edit"
+  | "up"
+  | "down"
   | "indent"
   | "outdent"
   | "reopen"
   | "delete"
   | "fold"
+  | "copy"
+  | "foldUnder"
+  | "unfoldUnder"
   | "zoom";
 
 export interface BulletItem {

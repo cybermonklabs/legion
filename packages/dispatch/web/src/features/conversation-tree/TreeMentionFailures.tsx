@@ -6,7 +6,7 @@ import { failedMentions, withAnswer } from "../conversation/delivery";
 import { MentionFailures } from "../conversation/MentionFailures";
 import type { TreeRow } from "./assemble";
 import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
-import { patchRead } from "./useNodeActs";
+import { patchRead } from "./tree-read-patch";
 
 /** The server leaves out a failed attempt whose post its agent answered. */
 const NO_ANSWERS: readonly ThreadAnswer[] = [];

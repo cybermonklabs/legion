@@ -270,7 +270,8 @@ html[data-issue-page-drawn] {
 @media (width < 80rem) {
   input,
   select,
-  textarea {
+  textarea,
+  [data-tree-options-writes] li {
     /* biome-ignore lint/plugin: a phone zooms the page when a field under 16 px takes the focus. */
     font-size: 1rem;
   }

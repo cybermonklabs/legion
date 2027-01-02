@@ -24,6 +24,7 @@ import {
   READER,
   treeNode,
 } from "./tree-fixtures";
+import * as stores from "./tree-line-store";
 import {
   forgetTreeLineStores,
   type LinesPage,
@@ -180,13 +181,16 @@ function open(
   {
     nodes = [],
     onCreated,
+    ownStore = false,
     strict = false,
   }: {
     readonly nodes?: ConversationNode[];
     readonly onCreated?: Parameters<typeof useTreeLines>[0]["onCreated"];
+    readonly ownStore?: boolean;
     readonly strict?: boolean;
   } = {}
 ) {
+  const own = ownStore ? treeLineStore(login, KEY) : undefined;
   const client = new QueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
   const tree = { nodes };
@@ -207,8 +211,20 @@ function open(
     }, READ_MS);
   };
   const view: View = renderHook(
-    ({ at }: Shown) =>
-      useTreeLines({ issueKey: KEY, login, onCreated, readAgain, readAt: at, treeNow }),
+    ({ at }: Shown) => {
+      const given =
+        own === undefined ? undefined : spyOn(stores, "treeLineStore").mockReturnValue(own);
+      const lines = useTreeLines({
+        issueKey: KEY,
+        login,
+        onCreated,
+        readAgain,
+        readAt: at,
+        treeNow,
+      });
+      given?.mockRestore();
+      return lines;
+    },
     {
       initialProps: { at: shown.at },
       wrapper: ({ children }: { readonly children: ReactNode }) => {
@@ -1223,23 +1239,31 @@ test("the answer of an edit the person emptied changes nothing once a second tab
 test("words begun in one tab and finished there are sent once, also when a second tab that shows them is left after it", async () => {
   const { restore, sent } = server(() => Promise.resolve({ id: "c1" }));
   try {
-    const first = open("alice");
+    const first = open("alice", { ownStore: true });
     let key = "";
     act(() => {
       key = first.view.result.current.open({ after: null, parent: null });
     });
     act(() => first.view.result.current.type(key, "Ship it only"));
     forgetTreeLineStores();
-    const second = open("alice");
+    const second = open("alice", { ownStore: true });
     expect(second.view.result.current.live).toBe(key);
     expect(wordsOf(second.view)).toEqual(["Ship it only"]);
     rewrite(first.view, key, "Ship it only if the gate holds.");
     await waitFor(() => expect(first.view.result.current.lines[0]?.stored?.id).toBe("c1"));
 
+    second.tree.nodes = [madeRow("post", "Ship it only if the gate holds.", "c1")];
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: keptLinesEntry("alice", KEY) }));
+    });
     act(() => second.view.result.current.leave(key));
     await rest(50);
     expect(sent.map((each) => each.words)).toEqual(["Ship it only if the gate holds."]);
-    expect(wordsOf(second.view)).toEqual(["Ship it only if the gate holds."]);
+    expect(
+      second.view.result.current.lines.map(({ stored }) => stored?.id),
+      "the second tab does not know that the post is saved"
+    ).toEqual(["c1"]);
+    expect(readLines("alice", KEY), "words of the post still wait to be sent").toEqual([]);
     first.view.unmount();
     second.view.unmount();
   } finally {
