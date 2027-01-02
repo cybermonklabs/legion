@@ -6,7 +6,6 @@ package dispatchsettings
 import (
 	"context"
 	"io"
-	"time"
 
 	"github.com/sjawhar/envoy/agenthost/dispatchhttp"
 	"github.com/sjawhar/envoy/agenthost/hookkit"
@@ -22,16 +21,6 @@ type Env struct {
 type ConfigFile struct {
 	Path  string
 	Error string
-}
-
-// SessionConfigFile is sessionConfigFile(host, env).
-func SessionConfigFile(host string, env Env) ConfigFile {
-	return ConfigFile{Error: "the Dispatch settings are not ported yet"}
-}
-
-// HandedConfigFile is handedConfigFile(env): false when ENVOY_CONFIG_FILE is unset or empty.
-func HandedConfigFile(env Env) (ConfigFile, bool) {
-	return ConfigFile{}, false
 }
 
 // CommandMode says whether a "!" token command may run in this process.
@@ -95,9 +84,4 @@ func Resolve(ctx context.Context, file ConfigFile, env Env, options Options) Res
 // no command run.
 func ResolveURL(ctx context.Context, file ConfigFile, env Env, options Options) (string, bool) {
 	return "", false
-}
-
-// CommandTimeout is commandTimeoutMs(env), the bound on one token command.
-func CommandTimeout(env Env) time.Duration {
-	return 10 * time.Second
 }
