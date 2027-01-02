@@ -318,6 +318,7 @@ func TestNoReaderRegistersGoldmarksTableASTTransformer(t *testing.T) {
 		read inlineReader
 	}{
 		{"inlineMarkdown", inlineMarkdown},
+		{"letterMarkMarkdown", letterMarkMarkdown},
 		{"storedMarkdown", storedMarkdown},
 		{"flankingMarkdown", flankingMarkdown},
 	} {

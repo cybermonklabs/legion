@@ -77,7 +77,7 @@ func TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer(t *testing.T) {
 	for _, reader := range []struct {
 		name   string
 		reader inlineReader
-	}{{"inlineMarkdown", inlineMarkdown}, {"storedMarkdown", storedMarkdown}} {
+	}{{"inlineMarkdown", inlineMarkdown}, {"letterMarkMarkdown", letterMarkMarkdown}, {"storedMarkdown", storedMarkdown}} {
 		for _, labels := range [][]string{nil, {"a"}} {
 			for _, test := range tests {
 				if _, diverged, err := parseInlineWithDefinitions(test.markdown, labels, reader.reader); err != nil || diverged != test.diverged {
