@@ -60,6 +60,13 @@ func DispatchWorkflowActorScoped(kind string) bool {
 	}
 }
 
+// DispatchEventNamesProjects reports whether an event of this kind can name an issue or an agent of a project other than its own, so
+// that a reader of the event needs its projects as they are now.
+func DispatchEventNamesProjects(kind string) bool {
+	return IsDispatchIssueEvent(kind) || IsDispatchResultEvent(kind) || DispatchWorkflowActorScoped(kind) ||
+		strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.")
+}
+
 // DispatchWorkflowActor holds the fields that can identify the project executing a task. Alone says that the text gives the agent's id
 // and has no place for its project, as the act of a person.
 type DispatchWorkflowActor struct {

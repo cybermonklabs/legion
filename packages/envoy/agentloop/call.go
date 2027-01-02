@@ -65,8 +65,7 @@ type CallRequest struct {
 	Log          *slog.Logger
 	Clock        Clock
 
-	base       http.RoundTripper
-	extraMarks func(messages []provider.Message)
+	base http.RoundTripper
 }
 
 // CallResult is the outcome of one Call. A reply the provider sent whole is in Step, and so it is
@@ -99,12 +98,29 @@ func (r CallResult) AttemptUsage() Usage {
 // request Call cannot make at all, for the caller's context ending, and for an OnText that
 // returned an error or panicked. On error, only AttemptUsage may be set.
 func Call(ctx context.Context, req CallRequest) (CallResult, error) {
-	if err := req.validate(); err != nil {
+	c, err := req.prepare()
+	if err != nil {
 		return CallResult{}, err
+	}
+	return c.send(ctx)
+}
+
+type preparedCall struct {
+	*caller
+	req    CallRequest
+	plan   toolPlan
+	prefix *RequestPrefix
+	field  string
+	shape  promptShape
+}
+
+func (req CallRequest) prepare() (*preparedCall, error) {
+	if err := req.validate(); err != nil {
+		return nil, err
 	}
 	plan, err := req.toolPlan()
 	if err != nil {
-		return CallResult{}, err
+		return nil, err
 	}
 	prefix := req.Prefix
 	var field string
@@ -126,15 +142,18 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 		prefix: prefix,
 	})
 	if err != nil {
-		return CallResult{}, err
+		return nil, err
 	}
 	if c.marksNewest(req.NoCache, c.messages) {
 		markCache(c.messages, len(c.messages)-1)
 	}
-	if req.extraMarks != nil {
-		req.extraMarks(c.messages)
-	}
-	if c.messages, c.transport.tools, err = plan.place(c.messages, c.at); err != nil {
+	return &preparedCall{caller: c, req: req, plan: plan, prefix: prefix, field: field, shape: shape}, nil
+}
+
+func (c *preparedCall) send(ctx context.Context) (CallResult, error) {
+	req := c.req
+	var err error
+	if c.messages, c.transport.tools, err = c.plan.place(c.messages, c.at); err != nil {
 		return CallResult{}, err
 	}
 	tools, err := toolSpecs(req.Tools)
@@ -142,12 +161,12 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 		return CallResult{}, err
 	}
 	m := &callStreamModel{LanguageModel: c.model, transport: c.transport}
-	if prefix != nil {
-		m.prompt, m.skip = prefix.prepare(field, shape, c.messages, c.marked)
-		m.pieces = prefix.pieces
+	if c.prefix != nil {
+		m.prompt, m.skip = c.prefix.prepare(c.field, c.shape, c.messages, c.marked)
+		m.pieces = c.prefix.pieces
 	}
 	c.model = m
-	opts := c.callOptions(tools, providerChoice(req.Model, plan.choice))
+	opts := c.callOptions(tools, providerChoice(req.Model, c.plan.choice))
 	c.transport.meter = new(attemptMeter)
 
 	callCtx, cancel := c.clock.WithTimeout(ctx, req.Time)
