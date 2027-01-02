@@ -67,6 +67,7 @@ sh_binary(
 with_tools_test(
     name = "plugin_schema",
     size = "small",
+    command_case = True,
     data = [
         ":pulumi-resource-envoy-infra_stamped",
         "//:bazel_pins",
