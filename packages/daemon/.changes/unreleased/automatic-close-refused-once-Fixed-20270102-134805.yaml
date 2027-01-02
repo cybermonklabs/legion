@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    When Dispatch refuses the automatic close of a merged issue, for example because an
+    after-merge check has no pass yet (`CLOSE_CHECK_PENDING`), the daemon now records the refusal
+    and what blocked the close in its database. Each later read of the issue asks for the close
+    again only when what blocks it has changed, and the issue's architect gets a `close-refused`
+    notice only for a different cause. Before, every full read of the issue (each event and each
+    hourly controller tick) asked for the close again, and each refusal sent the architect the
+    same notice, which also said, wrongly, that the daemon would not ask again. The record holds
+    across a daemon restart. A Dispatch answer that does not arrive, such as a timeout or a 5xx,
+    is still retried as before.
+time: 2027-01-02T13:48:05Z
+custom:
+    Issue: automatic-close-refused-once
