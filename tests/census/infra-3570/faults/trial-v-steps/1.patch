@@ -1,0 +1,10 @@
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -158,5 +158,6 @@
+ 		task := Task{ID: id, Role: role, Needs: slices.Clone(needs)}
+ 		switch {
+ 		case role.Name == "acceptance":
++			task.Needs = nil
+ 			acceptance = len(tasks)
+ 		case role.Type == "testing" || role.Type == "review" || role.Type == "reviewing":

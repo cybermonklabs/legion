@@ -1,0 +1,3 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	bazel	//packages/daemon/internal/core/taskgraph:taskgraph_test	TestDefaultGraphLeavesAcceptanceBehindBothChecks		treatment		
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	bazel	//packages/daemon/internal/core/taskgraph:taskgraph_test	TestDefaultGraphLeavesAcceptanceBehindBothChecks		control	fault-1	tests/census/infra-3570/faults/trial-no-effect/1.patch
