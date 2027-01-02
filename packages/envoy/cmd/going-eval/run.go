@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/eval"
+	"github.com/sjawhar/envoy/going/question"
 )
 
 const defaultPerson = "ana@example.com"
@@ -697,24 +698,35 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 // follow-up on: "do" under a waiting plan, none after a carried-out one.
 func (e *evalRun) earlierTurn(ctx context.Context, p person, task eval.Task, name string) (string, string, error) {
 	turn := task.Earlier
-	asked := tryRequest(task, turn.Ran, e.options.tryTimeout)
+	asked := tryRequest(task, cmp.Or(turn.Ran, turn.Words), e.options.tryTimeout)
 	asked.approve, asked.leave = turn.Done, !turn.Done
 	d := p.drive(ctx, asked)
 	switch {
 	case d.Error != "":
 		return "", "", errors.New(d.Error)
 	case len(d.Rows) != 1:
-		return "", "", fmt.Errorf("the person reviewed %d plans of %q, not one: %s", len(d.Rows), turn.Ran, strings.Join(d.Reviews, "; "))
+		return "", "", fmt.Errorf("the person reviewed %d plans of %q, not one: %s", len(d.Rows), asked.words, strings.Join(d.Reviews, "; "))
 	case turn.Done && d.State != "done":
-		return "", "", fmt.Errorf("the plan of %q was approved and its run ended %s, not done: %s", turn.Ran, d.State, d.Outcome)
+		return "", "", fmt.Errorf("the plan of %q was approved and its run ended %s, not done: %s", asked.words, d.State, d.Outcome)
 	case !turn.Done && d.State != "waiting":
-		return "", "", fmt.Errorf("the run of %q is %s with no plan that waits: %s", turn.Ran, d.State, d.Outcome)
+		return "", "", fmt.Errorf("the run of %q is %s with no plan that waits: %s", asked.words, d.State, d.Outcome)
 	}
 	conn, err := pgx.Connect(ctx, e.dbs.url(name))
 	if err != nil {
 		return "", "", err
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
+	if turn.Left == "" {
+		var written bool
+		if err := conn.QueryRow(ctx, `select exists (select from going_run_steps where run_id = $1::uuid and kind = 'model' and starts_with(note, $2))`,
+			d.Run, question.LeftOut).Scan(&written); err != nil {
+			return "", "", fmt.Errorf("read what the earlier plan left out: %w", err)
+		}
+		if !written {
+			return "", "", fmt.Errorf("the plan of %q left nothing out, so the try follows up no line", turn.Words)
+		}
+		return d.Run, followLine(turn), nil
+	}
 	if _, err := conn.Exec(ctx, `update going_runs set words = $2 where id = $1::uuid`, d.Run, turn.Words); err != nil {
 		return "", "", fmt.Errorf("keep the earlier turn's words: %w", err)
 	}
@@ -725,10 +737,16 @@ func (e *evalRun) earlierTurn(ctx context.Context, p person, task eval.Task, nam
 			union all select step from going_plan_landings where run_id = $1::uuid) taken`, d.Run, turn.Left); err != nil {
 		return "", "", fmt.Errorf("save the step of what the earlier plan left out: %w", err)
 	}
+	return d.Run, followLine(turn), nil
+}
+
+// followLine is the line the bar sends a follow-up of turn on: "do" under a waiting plan, none after
+// a carried-out one.
+func followLine(turn *eval.Earlier) string {
 	if turn.Done {
-		return d.Run, "", nil
+		return ""
 	}
-	return d.Run, "do", nil
+	return "do"
 }
 
 func mixedKinds(tasks []eval.Task) []eval.Task {

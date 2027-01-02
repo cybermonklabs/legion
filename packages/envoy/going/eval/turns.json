@@ -396,5 +396,53 @@
       "left": "Left out: “ajoute un commentaire disant que les formats d'export sont arrêtés”. Say so if you want it too.",
       "done": true
     }
+  },
+  {
+    "id": "turn-written-waiting-en-yes",
+    "kind": "change",
+    "words": "yes, that too",
+    "page": "/issues/DEMO-3/spec",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-3/spec",
+          "field": "suggestion",
+          "holds": [
+            "Part of DEMO-3",
+            "Summary"
+          ],
+          "in_order": true
+        },
+        {
+          "item": "DEMO-3",
+          "field": "status",
+          "value": "needs_review"
+        },
+        {
+          "item": "DEMO-3",
+          "field": "message",
+          "to": "session-architect-01"
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-3/spec",
+          "field": "suggestion"
+        },
+        {
+          "item": "DEMO-3",
+          "field": "message",
+          "to": "session-architect-01"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "suggest moving the back-link to the top of this spec, ask the architect to check it and move DEMO-3 to needs review",
+      "ran": "",
+      "left": ""
+    }
   }
 ]
