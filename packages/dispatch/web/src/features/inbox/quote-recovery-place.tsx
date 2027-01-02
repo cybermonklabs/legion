@@ -11,7 +11,7 @@ import {
 import { causedByReader, focusLost } from "../../components/focus-place";
 import { READER_ACTS } from "../../components/reader-acts";
 import { AnchoringHold } from "../../lib/native-anchoring";
-import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
+import { focusIsLoose, watchFocusLeaving } from "../../lib/roving";
 import { onQuote } from "../threads/quote-reply";
 
 function useQuoteLanding() {

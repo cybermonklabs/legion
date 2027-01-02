@@ -26,7 +26,7 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 	"issues": {
 		{route: "/api/v2/issues/{key}/events", kinds: scopedEveryKind(), target: scopedIssueV2("/events?limit=200"),
 			texts: scopedItemsOfEvents, expect: scopedIssueEvents(), kept: true},
-		{route: "/api/v2/issues/{key}/events", form: "an issue whose spec is reserved", kinds: []string{"message"},
+		{route: "/api/v2/issues/{key}/events", form: "an issue whose spec is reserved", kinds: []string{"comment"},
 			target: scopedReserved("/api/v2/issues/", "/events?limit=200"), texts: scopedItemsOfEvents, expect: scopedNames("mR", "mRr"), kept: true},
 		{route: "/api/v2/issues/{key}/events", form: "replies quoting their asks, by id", kinds: []string{"ask"},
 			target: func(f *scopedReadFixture) string {
