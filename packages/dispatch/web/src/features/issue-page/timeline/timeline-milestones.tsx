@@ -39,6 +39,7 @@ function lateAfterDue(standing: MilestoneStanding): boolean {
 }
 
 interface WordPiece {
+  readonly silent?: true;
   readonly text: string;
   readonly tone?: "blocked" | "failed" | "quiet";
 }
@@ -61,12 +62,17 @@ function pastDue(item: MilestoneItem, now: number): boolean {
 }
 
 export function milestonePieces(item: MilestoneItem, frame: Frame): readonly WordPiece[] {
-  const words = signLook(item.sign).words;
   const pieces = datePieces(item, frame);
-  if (words === undefined) return pieces;
+  if (item.sign.kind !== "blocked") return pieces;
+  const reason = TIMELINE_WORDS.milestone_blocked_reason(item.sign.note);
   const [first, ...rest] = pieces;
   return [
-    { text: words, tone: "blocked" },
+    {
+      silent: true,
+      text: TIMELINE_WORDS.milestone_blocked_lead(reason !== undefined),
+      tone: "blocked",
+    },
+    ...(reason === undefined ? [] : [{ text: ` ${reason}`, tone: "blocked" as const }]),
     ...(first === undefined ? [] : [{ ...first, text: ` ${first.text.trimStart()}` }]),
     ...rest,
   ];
@@ -164,7 +170,12 @@ function Facts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
           <Fragment key={piece.text}>
             {piece.text.slice(0, piece.text.length - words.length)}
             <span
-              className={piece.tone === "blocked" ? signLook(item.sign).tone : TONES[piece.tone]}
+              aria-hidden={piece.silent}
+              className={
+                piece.tone === "blocked"
+                  ? `${signLook(item.sign).tone} wrap-anywhere`
+                  : TONES[piece.tone]
+              }
             >
               {words}
             </span>

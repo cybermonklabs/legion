@@ -724,9 +724,9 @@ test("a milestone its owner marked blocked starts its words with the reason in t
     expect(facts?.textContent).toStartWith(
       `Blocked: Waits for the keys. Late: due ${due}. No estimate.`
     );
-    expect(facts?.querySelector(".text-page-step")?.textContent).toBe(
-      "Blocked: Waits for the keys."
-    );
+    expect(
+      [...(facts?.querySelectorAll(".text-page-step") ?? [])].map((one) => one.textContent)
+    ).toEqual(["Blocked:", "Waits for the keys."]);
     expect(facts?.querySelector(".text-page-failed")?.textContent).toBe(`Late: due ${due}.`);
     expect(stateOf(view, "m1")).toEqual({
       glyph: "blocked",
@@ -739,6 +739,38 @@ test("a milestone its owner marked blocked starts its words with the reason in t
       new RegExp(`Marked blocked by \\S+ on ${day(TIMELINE_NOW - 24 * HOUR)}\\.`, "u")
     );
     expect(details).toContain("Its tasks show it under way.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a blocked milestone's row says Blocked once to a screen reader, in its button's name, then the reason, and the reason may break inside a long word", () => {
+  const long = `Needs build-${"x".repeat(160)}`;
+  const view = renderWith(timelineRead(TASKS), [
+    milestone({ due_date: "2026-11-23", status: "blocked", status_note: long, tasks: ["b"] }),
+    milestone({ id: "m2", name: "Second part", order: 1, status: "blocked", tasks: ["c"] }),
+  ]);
+  try {
+    const due = day(Date.parse("2026-11-23T12:00:00"));
+    const first = view.container.querySelector('[data-timeline-task="milestone:m1"]');
+    const second = view.container.querySelector('[data-timeline-task="milestone:m2"]');
+    expect(view.getByRole("button", { name: "Blocked: First part" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Blocked: Second part" })).toBeTruthy();
+    expect(view.getByRole("treeitem", { name: /First part/u })).toBe(first as HTMLElement);
+    expect(
+      view.getByRole("treeitem", {
+        name: new RegExp(`^Blocked: First part ${long}\\. Late: due ${due}\\.(?!.*Blocked)`, "u"),
+      })
+    ).toBe(first as HTMLElement);
+    expect(view.getByRole("treeitem", { name: /^Blocked: Second part(?!.*Blocked)/u })).toBe(
+      second as HTMLElement
+    );
+    const facts = first?.querySelector("[data-timeline-milestone-facts]");
+    expect(facts?.textContent).toStartWith(`Blocked: ${long}. Late: due ${due}.`);
+    const reason = [...(facts?.querySelectorAll(".text-page-step") ?? [])].find((one) =>
+      one.textContent?.includes(long)
+    );
+    expect(reason?.classList.contains("wrap-anywhere")).toBe(true);
   } finally {
     view.unmount();
   }

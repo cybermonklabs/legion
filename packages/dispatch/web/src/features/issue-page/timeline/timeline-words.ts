@@ -157,8 +157,13 @@ export const TIMELINE_WORDS = {
   milestone_finished: "All tasks finished, not marked done.",
   milestone_issues_closed: "All issues closed, not marked done.",
   milestone_blocked: (note: string | null) => {
+    const reason = TIMELINE_WORDS.milestone_blocked_reason(note);
+    return reason === undefined ? "Blocked." : `Blocked: ${reason}`;
+  },
+  milestone_blocked_lead: (reason: boolean) => (reason ? "Blocked:" : "Blocked."),
+  milestone_blocked_reason: (note: string | null) => {
     const said = note?.trim().replace(/[.\s]+$/u, "") ?? "";
-    return said === "" ? "Blocked." : `Blocked: ${said}.`;
+    return said === "" ? undefined : `${said}.`;
   },
   milestone_blocked_state: "Blocked",
   milestone_status_set_by: (
