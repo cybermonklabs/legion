@@ -396,7 +396,7 @@ that version restores the approved text or when every change since that version 
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
 - A check block that becomes CI's:
-  it held a `run`, gains a `ci_check` it lacked, drops that `run`, and keeps to the rules of a check that CI proves.
+  it held a `run`, gains a `ci_check` it lacked, drops the `run` attribute (a blank `run` too), and keeps to the rules of a check that CI proves.
   Its words, `negative_control`, `when` and every other attribute stay what was approved.
   A `ci_check` that names `ci-ok` or the whole-suite job `ci` is no such change, and neither is a `ci_check` given to a check that held no `run`.
   Dispatch does not read what a job runs, so this carry rests on review: before the merge, the issue's reviewer confirms that the named job runs the case that the `run` named, at every head where the check applies.
@@ -434,6 +434,7 @@ You can approve requirements that divide work already approved for the parent.
 You can approve a test plan that keeps every agreed check at least as strong.
 The test plan can add checks or add a missing subject or program mark to an agreed check.
 It can also make an agreed check CI's: give it a `ci_check` that names a job other than `ci-ok` or the whole-suite job `ci` in place of the `run` it held, with its words and negative control unchanged.
+The issue's reviewer then confirms, as for a carried approval, that the named job runs the case that the replaced `run` named.
 Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 

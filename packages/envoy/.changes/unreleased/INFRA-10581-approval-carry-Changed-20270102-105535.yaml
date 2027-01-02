@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   A person's approval of a document, and a parent architect's approval of a child's test plan, now
   carry over an edit that only makes a check CI's: the check held a `run`, gains a `ci_check` it
-  lacked, drops that `run`, and keeps to the rules of a check that CI proves, while its words,
+  lacked, drops the `run` attribute (a blank one too), and keeps to the rules of a check that CI proves, while its words,
   `negative_control`, `when` and every other attribute stay what was approved. A `ci_check` that
   names `ci-ok` or the whole-suite job `ci` is no such edit, and neither is a `ci_check` given to a
   check that held no `run`. Dispatch does not read what a job runs, so the carry rests on review:

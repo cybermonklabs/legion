@@ -233,8 +233,8 @@ func untypedBlockMarkdown(node *pmdoc.Node) (string, bool) {
 
 // CheckKeepsApprovedAssertion accepts an unchanged check, one that only adds a mark it lacked, and
 // one that only becomes CI's: it held a run, gains a ci_check it lacked that names neither ci-ok nor
-// the whole-suite job ci, keeps to the rules of a check proved by CI, and so drops its run, with its
-// words, its negative control and its other attributes unchanged.
+// the whole-suite job ci, keeps to the rules of a check proved by CI, and so drops its run attribute,
+// even a blank one, with its words, its negative control and its other attributes unchanged.
 func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
 	shown, _ := withoutNewCheckMarks(proposed, checkMarksOf(approved))
 	shown = withoutGainedCICheck(shown, approved)
@@ -243,7 +243,8 @@ func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
 
 func withoutGainedCICheck(node, approved *pmdoc.Node) *pmdoc.Node {
 	earlier, now := CheckAttributesOf(approved), CheckAttributesOf(node)
-	if earlier.Run == "" || CarriesCICheck(earlier) || !CarriesCICheck(now) || CICheckRule(now) != "" || introducesCIOK(now, "") || cichecks.IsWholeSuiteJob(now.CICheck) {
+	if _, keepsRun := pmdoc.CheckOf(node).Run(); keepsRun || earlier.Run == "" || CarriesCICheck(earlier) || !CarriesCICheck(now) ||
+		CICheckRule(now) != "" || introducesCIOK(now, "") || cichecks.IsWholeSuiteJob(now.CICheck) {
 		return node
 	}
 	shown := *node

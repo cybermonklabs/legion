@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
-  The reviewer role now confirms each check whose `ci_check` took the place of its `run` while
-  Dispatch carried its approval: it reads the named job's log to confirm that the job runs the case
+  The reviewer role now confirms each check whose `ci_check` took the place of its `run` in a
+  version no person accepted (Dispatch carried the earlier approval, or the parent issue's
+  architect approved the child's test plan): it reads the named job's log to confirm that the job runs the case
   that the old `run` named at every head where the check applies, and fails the head when the job
   drops the case or runs at fewer heads, so that a person approves the weaker check.
 time: 2027-01-02T12:01:41Z
