@@ -1841,21 +1841,21 @@
   },
   "GET /api/v2/me/threads [replies and agents] trees": {
     "cold": {
-      "statements": 12,
+      "statements": 13,
       "round_trips": 11
     },
     "warm": {
-      "statements": 12,
+      "statements": 13,
       "round_trips": 7
     }
   },
   "GET /api/v2/me/threads trees": {
     "cold": {
-      "statements": 11,
+      "statements": 12,
       "round_trips": 11
     },
     "warm": {
-      "statements": 11,
+      "statements": 12,
       "round_trips": 7
     }
   },

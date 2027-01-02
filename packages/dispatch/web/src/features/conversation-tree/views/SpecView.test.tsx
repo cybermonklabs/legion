@@ -3,9 +3,10 @@ import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { answerRowId, rowIdOf } from "../assemble";
+import { answerRowId } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
-import { answered, READER, treeNode } from "../tree-fixtures";
+import { rowIdOf } from "../row-id";
+import { answered, KEY, READER, treeNode } from "../tree-fixtures";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -111,17 +112,27 @@ test("what a source answers is struck through when nobody holds it any more, and
     },
     reason
   );
-  const underRejected = treeNode(
+  const deleted = treeNode({
+    author: [READER],
+    id: "c-view-deleted",
+    kind: "comment",
+    made_at: "2026-12-22T09:00:00Z",
+    state: "deleted",
+    text: "Send the reminder by mail as well.",
+  });
+  const fromDeleted = treeNode(
     {
       id: "a4d7f2c9-1e58-4b36-9c0a-5f8e3b7d2a14",
       kind: "requirement",
-      made_at: "2026-12-20T13:30:00Z",
+      made_at: "2026-12-22T09:05:00Z",
       state: "settled",
-      text: "A reminder names the question it is about.",
+      text: "A reminder goes out by mail too.",
     },
-    rejected
+    deleted
   );
-  const view = drawView("spec", { nodes: [...nodes, rejected, reason, fromReason, underRejected] });
+  const view = drawView("spec", {
+    nodes: [...nodes, rejected, reason, fromReason, deleted, fromDeleted],
+  });
   try {
     const source = view.part("data-view-source", rowIdOf("comment", reason.id));
     const asked = source.querySelector<HTMLElement>(
@@ -130,8 +141,8 @@ test("what a source answers is struck through when nobody holds it any more, and
     if (asked === null) throw new Error("the source draws no line of what it answers");
     expect(words(asked)).toContain("A reader gets one reminder at most in any hour.");
     expect(asked.className).toContain("line-through");
-    const said = view.part("data-view-source", rowIdOf("requirement", rejected.id));
-    expect(words(said)).toContain("A reader gets one reminder at most in any hour.");
+    const said = view.part("data-view-source", rowIdOf("comment", deleted.id));
+    expect(words(said)).toContain("Send the reminder by mail as well.");
     expect(said.querySelector(".line-through")).not.toBeNull();
     const standing = view.part("data-view-source", VIEW_ROWS.answer1);
     expect(standing.querySelector(".line-through")).toBeNull();
@@ -141,20 +152,61 @@ test("what a source answers is struck through when nobody holds it any more, and
   }
 });
 
-test("two requirements caused by one answer share its words, drawn once", () => {
-  const view = drawView("spec");
+test("a statement under a rejected one stands beside the answer above both, not beside the rejected words", () => {
+  const nodes = viewNodes();
+  const question = nodes.find((node) => node.id === VIEW_IDS.q1);
+  if (question === undefined) throw new Error("the fixture holds no first question");
+  const rejected = treeNode(
+    {
+      id: "6f2d8b14-9a37-4c05-b8e1-2d7c4a9f3e60",
+      kind: "requirement",
+      made_at: "2026-12-20T13:00:00Z",
+      state: "rejected",
+      text: "A reader gets one reminder at most in any hour.",
+    },
+    question
+  );
+  const under = treeNode(
+    {
+      id: "a4d7f2c9-1e58-4b36-9c0a-5f8e3b7d2a14",
+      kind: "requirement",
+      made_at: "2026-12-20T13:30:00Z",
+      state: "settled",
+      text: "A reminder names the question it is about.",
+    },
+    rejected
+  );
+  const view = drawView("spec", { nodes: [...nodes, rejected, under] });
   try {
-    expect(view.ids("data-view-source")).toEqual([
-      VIEW_ROWS.answer1,
-      VIEW_ROWS.answer2,
-      VIEW_ROWS.post,
-    ]);
+    expect(view.ids("data-view-source")).not.toContain(rowIdOf("requirement", rejected.id));
+    expect(words(view.container)).not.toContain("one reminder at most");
   } finally {
     view.unmount();
   }
 });
 
-test("each group reads requirement first: its requirements, then the one source that caused them after the last", () => {
+function sourcesAnswer(nodes: ConversationNode[]): ConversationNode[] {
+  return nodes.map((node) =>
+    node.id === VIEW_IDS.r2 ? ({ ...node, informed_by: [] } as ConversationNode) : node
+  );
+}
+
+test("two statements with the same decisions share one block beside them, each decision drawn once", () => {
+  const view = drawView("spec", { nodes: sourcesAnswer(viewNodes()) });
+  try {
+    expect(view.ids("data-view-source")).toEqual([
+      VIEW_ROWS.answer1,
+      VIEW_ROWS.answer2,
+      VIEW_ROWS.constraint,
+      VIEW_ROWS.post,
+    ]);
+    expect(view.container.querySelectorAll("[class*='view:col-start-2']").length).toBe(3);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("each group reads statement first: its statements, then each of their decisions in order after the last", () => {
   const view = drawView("spec");
   try {
     const parts = [
@@ -166,13 +218,118 @@ test("each group reads requirement first: its requirements, then the one source 
     );
     expect(parts).toEqual([
       VIEW_ROWS.r1,
+      `source ${VIEW_ROWS.answer1}`,
       VIEW_ROWS.r2,
       `source ${VIEW_ROWS.answer1}`,
+      `source ${VIEW_ROWS.answer2}`,
       VIEW_ROWS.r3,
       `source ${VIEW_ROWS.answer2}`,
+      `source ${VIEW_ROWS.constraint}`,
       VIEW_ROWS.r4,
       `source ${VIEW_ROWS.post}`,
     ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("each statement keeps a link to each of its further decisions at its own end, before the next statement, also where two share one block", () => {
+  const further = [
+    `dispatch://${KEY}/ask/${VIEW_IDS.q2}`,
+    `dispatch://${KEY}/comment/${VIEW_IDS.post}`,
+  ];
+  const nodes = viewNodes().map((node) =>
+    node.id === VIEW_IDS.r1 || node.id === VIEW_IDS.r2
+      ? ({ ...node, informed_by: further } as ConversationNode)
+      : node
+  );
+  const view = drawView("spec", { nodes });
+  try {
+    const order = [
+      ...view.container.querySelectorAll("[data-view-requirement], [data-view-informed]"),
+    ].map(
+      (each) =>
+        each.getAttribute("data-view-requirement") ??
+        `link ${each.getAttribute("data-view-informed")}`
+    );
+    expect(order).toEqual([
+      VIEW_ROWS.r1,
+      `link ${VIEW_ROWS.answer2}`,
+      `link ${VIEW_ROWS.post}`,
+      VIEW_ROWS.r2,
+      `link ${VIEW_ROWS.answer2}`,
+      `link ${VIEW_ROWS.post}`,
+      VIEW_ROWS.r3,
+      `link ${VIEW_ROWS.constraint}`,
+      VIEW_ROWS.r4,
+    ]);
+    for (const statement of [VIEW_ROWS.r1, VIEW_ROWS.r2]) {
+      expect(view.ids("data-view-informed", view.part("data-view-requirement", statement))).toEqual(
+        [VIEW_ROWS.answer2, VIEW_ROWS.post]
+      );
+    }
+    expect(view.ids("data-view-source").slice(0, 3)).toEqual([
+      VIEW_ROWS.answer1,
+      VIEW_ROWS.answer2,
+      VIEW_ROWS.post,
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("beside a statement under only an agent's post or an open question the Spec keeps that row, and a statement with nothing above has no block at all", () => {
+  const agentPost = treeNode({
+    id: "c-agent-top",
+    kind: "comment",
+    made_at: "2026-12-20T09:00:00Z",
+    text: "Here is a plan for the reminders.",
+  });
+  const open = treeNode({
+    id: "a-open",
+    kind: "ask",
+    made_at: "2026-12-20T09:30:00Z",
+    text: "Should a reminder repeat?",
+  });
+  const underAgent = treeNode(
+    {
+      id: "3f0c8e21-6b47-4d95-a1e3-7c2b9d5f8a10",
+      kind: "requirement",
+      made_at: "2026-12-20T09:10:00Z",
+      state: "settled",
+      text: "A reminder goes out once.",
+    },
+    agentPost
+  );
+  const underOpen = treeNode(
+    {
+      id: "7a5d2c94-1e38-4f60-b9c7-4d1e8a3f6b25",
+      kind: "requirement",
+      made_at: "2026-12-20T09:40:00Z",
+      state: "settled",
+      text: "A reminder repeats after a day.",
+    },
+    open
+  );
+  const alone = treeNode({
+    id: "c2e9b716-4d83-4a05-9f12-8b6c3e7d1a94",
+    kind: "requirement",
+    made_at: "2026-12-20T10:00:00Z",
+    state: "settled",
+    text: "A reminder names its issue.",
+  });
+  const view = drawView("spec", { nodes: [agentPost, underAgent, open, underOpen, alone] });
+  try {
+    expect(view.ids("data-view-requirement")).toEqual([
+      rowIdOf("requirement", underAgent.id),
+      rowIdOf("requirement", underOpen.id),
+      rowIdOf("requirement", alone.id),
+    ]);
+    expect(view.ids("data-view-source")).toEqual([
+      rowIdOf("comment", agentPost.id),
+      rowIdOf("ask", open.id),
+    ]);
+    expect(view.container.querySelectorAll("[class*='view:col-start-2']").length).toBe(2);
   } finally {
     view.unmount();
   }
@@ -245,6 +402,33 @@ test.each<[string, ConversationNode[], ConversationNode[], string[]]>([
   }
 );
 
+test("a further answer that informed a statement stands beside it in full: its question, what was chosen and what was said, with a link that opens its place", async () => {
+  const view = drawView("spec");
+  try {
+    const beside = view.part("data-view-source", VIEW_ROWS.answer2);
+    await waitFor(() =>
+      expect(words(beside)).toContain(
+        "Side by side on a desktop, one under the other on the folding phone."
+      )
+    );
+    expect(words(beside)).toContain(
+      "On a wide screen, should a requirement and its source stand side by side?"
+    );
+    expect(words(beside.querySelector("[data-view-chosen]") ?? beside).trim()).toBe("Side by side");
+    const link = beside.querySelector<HTMLAnchorElement>(
+      `a[data-view-open="${VIEW_ROWS.answer2}"]`
+    );
+    if (link === null) throw new Error("the decision has no link to its place");
+    await userEvent.setup().click(link);
+    expect(view.opened).toEqual([VIEW_ROWS.answer2]);
+    expect(
+      view.ids("data-view-informed", view.part("data-view-requirement", VIEW_ROWS.r2))
+    ).toEqual([VIEW_ROWS.answer2]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a further answer that informed a requirement is one line under it: the chosen words, as a link that opens its place", async () => {
   const view = drawView("spec");
   try {
@@ -266,30 +450,24 @@ test("a further answer that informed a requirement is one line under it: the cho
   }
 });
 
-test("a further source with no choice is one line of its first words, and its whole words stand only where it is the parent", async () => {
+test("a further source with no choice stands beside its statement with all its words, not a cut line", async () => {
   const view = drawView("spec");
   try {
-    const informed = view.part("data-view-informed", VIEW_ROWS.constraint);
-    expect(words(informed)).toContain("Nothing on the page moves when a row is accepted.");
-    expect(words(informed)).not.toContain("under their eyes");
-    const link = informed.querySelector<HTMLAnchorElement>(
+    const beside = view.part("data-view-source", VIEW_ROWS.constraint);
+    await waitFor(() => expect(words(beside)).toContain("under their eyes"));
+    expect(words(beside)).toContain("Nothing on the page moves when a row is accepted.");
+    const link = beside.querySelector<HTMLAnchorElement>(
       `a[data-view-open="${VIEW_ROWS.constraint}"]`
     );
-    if (link === null) throw new Error("the further source has no link to its place");
+    if (link === null) throw new Error("the decision has no link to its place");
     await userEvent.setup().click(link);
     expect(view.opened).toEqual([VIEW_ROWS.constraint]);
-    await waitFor(() =>
-      expect(words(view.part("data-view-source", VIEW_ROWS.answer2))).toContain(
-        "Side by side on a desktop, one under the other on the folding phone."
-      )
-    );
-    expect(words(view.container).split("Side by side on a desktop").length).toBe(2);
   } finally {
     view.unmount();
   }
 });
 
-test("a further source whose words link to a row of the tree reads that row's words, not its address, on its line and in its link's name", () => {
+test("a further source whose words link to a row of the tree reads that row's words, not its address", async () => {
   const nodes = viewNodes().map((node) =>
     node.id === VIEW_IDS.constraint
       ? { ...node, text: `Same rule as dispatch://requirement/${VIEW_IDS.r2}` }
@@ -297,13 +475,13 @@ test("a further source whose words link to a row of the tree reads that row's wo
   );
   const view = drawView("spec", { nodes });
   try {
-    const informed = view.part("data-view-informed", VIEW_ROWS.constraint);
-    expect(words(informed)).toContain(
-      "Same rule as The Spec shows beside each requirement the person's words that caused it."
+    const beside = view.part("data-view-source", VIEW_ROWS.constraint);
+    await waitFor(() =>
+      expect(words(beside)).toContain(
+        "The Spec shows beside each requirement the person's words that caused it."
+      )
     );
-    expect(words(informed)).not.toContain("dispatch://");
-    const link = informed.querySelector(`a[data-view-open="${VIEW_ROWS.constraint}"]`);
-    expect(link?.getAttribute("aria-label") ?? "").not.toContain("dispatch://");
+    expect(words(beside)).not.toContain("dispatch://");
     const bullet = view.part("data-view-requirement", VIEW_ROWS.r3);
     expect(bullet.innerHTML).not.toContain("dispatch://requirement/");
   } finally {

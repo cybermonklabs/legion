@@ -61,7 +61,7 @@ var sightWriteReasons = map[string]string{
 	"POST /api/v1/issues/{key}/constraints":                                  "the lens, rule or finding that the call wrote; an address in it comes back as the call sent it",
 	"POST /api/v2/issues/{key}/constraints":                                  "the lens, rule or finding that the call wrote; an address in it comes back as the call sent it",
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state":                    "numbers and marks of the visible document",
-	"PUT /api/v1/issues/{key}/design-gates":                                  "the gates, claim or handoff that the call wrote",
+	"PUT /api/v1/issues/{key}/design-gates":                                  "every caller is refused here: the project's proven daemon alone writes it",
 	"POST /api/v2/issues/{key}/lenses":                                       "the lens, rule or finding that the call wrote; an address in it comes back as the call sent it",
 	"POST /api/v1/issues/{key}/messages":                                     "the message that the call wrote and the deliveries to the sessions that the call names",
 	"POST /api/v2/issues/{key}/node-operations":                              "the lens, rule or finding that the call wrote; an address in it comes back as the call sent it",

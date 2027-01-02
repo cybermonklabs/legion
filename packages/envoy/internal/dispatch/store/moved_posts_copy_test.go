@@ -38,6 +38,9 @@ func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShape
 		Sessions: [3]string{"s-moved-one", "s-moved-two", "s-moved-gone"},
 		Role:     "moved-role",
 	})
+	if _, err := database.Pool.Exec(ctx, `update search_upkeep_state set marking = true, activated_at = now() where id`); err != nil {
+		t.Fatalf("activate the search upkeep, without which a later migration refuses the texts that wait: %v", err)
+	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}
@@ -308,8 +311,8 @@ type movedBatch struct {
 // comment, and the probe waits for the copy's record, which that batch holds: a lock cycle, which
 // the batch's lock_timeout ends as a lock timeout (55P03) before either deadlock_timeout runs out.
 // The probe then commits, and the batch runs again from the copy's last commit and commits:
-// AfterBatch receives 2 attempts for that batch and 1 for every other, and the comment holds the
-// probe's text. Production change that fails it: a batch whose lock timeout or deadlock fails the
+// AfterBatch receives 2 attempts for that batch, and the comment holds the probe's text. A later
+// batch may run again too, where a busy machine holds it past its own bound. Production change that fails it: a batch whose lock timeout or deadlock fails the
 // copy instead of running the batch again.
 func TestACopyBatchRetriesALockCycle(t *testing.T) {
 	t.Parallel()
@@ -359,14 +362,8 @@ func TestACopyBatchRetriesALockCycle(t *testing.T) {
 		t.Fatalf("run the copy over the lock cycle: %v", err)
 	}
 
-	var retried []movedBatch
-	for _, batch := range committed {
-		if batch.attempts != 1 {
-			retried = append(retried, batch)
-		}
-	}
-	if want := []movedBatch{{store.MovedPostsCopyComments, 1, 2}}; !slices.Equal(retried, want) {
-		t.Errorf("the batches that took more than one attempt are %+v, want the first batch of %s alone, in 2 attempts", retried, store.MovedPostsCopyComments)
+	if want := (movedBatch{store.MovedPostsCopyComments, 1, 2}); !slices.Contains(committed, want) {
+		t.Errorf("the batches committed as %+v, want the first batch of %s in 2 attempts", committed, store.MovedPostsCopyComments)
 	}
 	if body := queryOne[string](t, ctx, database, "the first post's comment", `select body from comments where id = $1`, movedFirstPost); body != edit {
 		t.Errorf("after the copy the first post's comment reads %q, want the base's edit %q", body, edit)

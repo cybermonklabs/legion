@@ -50,7 +50,13 @@ import { ModRequestLateError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import type { NativeSessionOptions } from "../src/native-channel"
 import { NO_CONNECTION } from "../src/native-stream"
-import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import {
+  forgetNotesOf,
+  noteClearedSession,
+  SessionIdentity,
+  sessionHandoffFile,
+  writeSessionHandoff,
+} from "../src/session-identity"
 import { createUserTurnRouter, type TellSession } from "../src/user-turn-router"
 import {
   type FakeClient,
@@ -70,7 +76,6 @@ export const MESSAGE = "44444444-4444-4444-8444-444444444444"
 export const ELSEWHERE = "55555555-5555-4555-8555-555555555555"
 export const WORDS = "ship the release and tell me when it is out"
 export const sideAnswer = (question: string): string => `the side answer to: ${question}`
-const HANDOFF_PID = 797
 export const PEOPLE = { sessionId: SESSION, journalId: SESSION }
 const REFUSED_TAKE_MS = 1_000
 const STOP_NOTE = "The person withdrew "
@@ -156,7 +161,8 @@ export class Machine {
     const parentUuid =
       last === undefined ? null : (JSON.parse(last) as { readonly uuid: string }).uuid
     const message = { role: "user", content }
-    const row = { type: "user", sessionId: session, uuid, parentUuid, message }
+    const timestamp = new Date().toISOString()
+    const row = { type: "user", sessionId: session, uuid, parentUuid, timestamp, message }
     await appendFile(path, `${JSON.stringify(row)}\n`)
   }
 
@@ -176,8 +182,8 @@ export class Machine {
     return (await this.texts()).filter((text) => text.startsWith(STOP_NOTE)).length
   }
 
-  #records() {
-    return createClaudeHostRecords({ binding: PEOPLE, configDir: this.configDir })
+  #records(binding = PEOPLE) {
+    return createClaudeHostRecords({ binding, configDir: this.configDir })
   }
 
   async outcome(attempt = 1): Promise<string | undefined> {
@@ -186,8 +192,9 @@ export class Machine {
       .at(-1)?.outcome.kind
   }
 
-  async #view() {
-    const read = await this.#records().read(PEOPLE)
+  async #view(session = SESSION) {
+    const binding = { sessionId: session, journalId: session }
+    const read = await this.#records(binding).read(binding)
     if (read.kind === "unavailable") throw new Error(read.reason)
     return read.kind === "found" ? read.value : undefined
   }
@@ -197,12 +204,16 @@ export class Machine {
     return Array.from(attributions, ({ queueOutcome }) => queueOutcome)
   }
 
-  async completions() {
-    return (await this.#view())?.completions ?? []
+  async completions(session = SESSION) {
+    return (await this.#view(session))?.completions ?? []
   }
 
   async owed() {
     return (await this.#view())?.owed ?? []
+  }
+
+  async openChanges() {
+    return [...((await this.#view())?.native.changes.values() ?? [])]
   }
 
   async notices(): Promise<readonly string[]> {
@@ -274,7 +285,7 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     prepareCard: unless(reads, records.prepareCard),
     findChangedRow: unless(reads, records.findChangedRow),
     findNamedRow: unless(reads, records.findNamedRow),
-    isEmpty: unless(reads, records.isEmpty),
+    isFirstStart: unless(reads, records.isFirstStart),
     append: unless(saves, async (...[binding, batch]: Parameters<DeliveryRecords["append"]>) => {
       await opening.beforeSave?.(batch)
       return await records.append(binding, batch)
@@ -311,6 +322,7 @@ interface Claude {
   readonly endTurn: (reason?: ModTurnReason) => Promise<void>
   readonly escapeAsAStepBegins?: () => Promise<void>
   readonly changeMod?: () => void
+  readonly endSession?: () => void
   readonly passModTime?: () => void
   readonly reachLimit?: () => void
   readonly reachOpenLimits?: () => void
@@ -651,6 +663,8 @@ function terminal(around: Around): Claude {
     }
     return answer
   }
+  const endedSessions = new Set<string>()
+  let lastEnded: string | undefined
   const newWriter = () =>
     createMessageWriter({
       claudeVersion: () => around.claudeVersion,
@@ -658,7 +672,8 @@ function terminal(around: Around): Claude {
       send: (event) => session.observe(event),
       sleep: () => new Promise((resolve) => sleeping.push(resolve)),
       sessionId: () => identity.id,
-      isSessionOver: async () => false,
+      isSessionOver: async (sessionId) =>
+        sessionId === lastEnded || (sessionId !== identity.id && endedSessions.has(sessionId)),
       attribute,
     })
   let writer = newWriter()
@@ -818,6 +833,11 @@ function terminal(around: Around): Claude {
       writer = newWriter()
       seat.givesUp()
     },
+    endSession() {
+      writer.sessionEnded()
+      endedSessions.add(identity.id)
+      lastEnded = identity.id
+    },
     passModTime() {
       for (const wake of sleeping.splice(0)) wake()
     },
@@ -847,11 +867,15 @@ export async function claudeProcess(
     readonly command?: () => Promise<string>
     readonly claudeVersion?: string
     readonly lateRowMs?: number
+    readonly claudeStartedAt?: number
     readonly clockOffset?: () => number
     readonly keepsRecords?: boolean
     readonly plugin?: Claude["nextPlugin"]
     readonly native?: (harness: NativeSessionOptions["harness"]) => NativeSessionOptions
     readonly client?: Partial<FakeClient>
+    readonly startsAs?: string
+    readonly reads?: string
+    readonly handoffPid?: number
   } = {},
 ) {
   let harness: Harness = "writes its row"
@@ -881,7 +905,7 @@ export async function claudeProcess(
     JSON.stringify({ dispatch: { serverUrl: service.url.origin, token } }),
   )
   const configFile = sessionConfigFile("claude", { ENVOY_CONFIG_FILE: configPath })
-  const identity = new SessionIdentity(SESSION, "/tmp")
+  const identity = new SessionIdentity(options.startsAs ?? SESSION, "/tmp")
   const ran: string[] = []
   const prompts: string[] = []
   const writtenFor: (string | undefined)[] = []
@@ -911,8 +935,9 @@ export async function claudeProcess(
   const claude =
     options.plugin?.(around) ?? (host === "a terminal" ? terminal(around) : await bridge(around))
   let turn = claude.startTurn()
-  const handoff = sessionHandoffFile(machine.stateDirectory, HANDOFF_PID)
-  await writeSessionHandoff(handoff, SESSION)
+  const { handoffPid = process.pid } = options
+  const handoff = sessionHandoffFile(machine.stateDirectory, handoffPid)
+  await writeSessionHandoff(handoff, options.reads ?? SESSION)
   const nats = new FakeNats()
   const openings: Opening[] = []
   const store = storeCalls()
@@ -929,7 +954,7 @@ export async function claudeProcess(
     configFile,
     dispatch: around.dispatch,
     ...(options.clockOffset === undefined ? {} : { clockOffset: options.clockOffset }),
-    handoffPid: HANDOFF_PID,
+    handoffPid,
     registrationSettleMs: 50,
     heartbeatMs: options.heartbeatMs ?? 60_000,
     client: recordingClient([], {
@@ -968,12 +993,13 @@ export async function claudeProcess(
               const { configDir } = machine
               const records = createClaudeHostRecords({
                 binding,
+                claudeStartedAt: options.claudeStartedAt,
                 configDir,
                 steps: {
                   ...steps,
                   check() {
-                    steps.check()
                     lockTried()
+                    steps.check()
                   },
                 },
               })
@@ -1010,7 +1036,10 @@ export async function claudeProcess(
     session,
     identity,
     async change(next: string, reason: "clear" | "resume"): Promise<void> {
+      claude.endSession?.()
       session.observe({ kind: "session-end", reason })
+      if (reason === "clear") await noteClearedSession(machine.stateDirectory, handoff, next)
+      else await forgetNotesOf(machine.stateDirectory, next)
       await writeSessionHandoff(handoff, next)
       await until(`the session to be ${next}`, () => identity.id === next)
     },

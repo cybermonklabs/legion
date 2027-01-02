@@ -17,19 +17,19 @@ import (
 )
 
 // The repeat of these writes can read what the first request made as it stands by then, with what others wrote in it since.
-// Whoever has lost the project is refused before that, as for a first write.
-func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
+// Whoever has lost the project is refused before that, as for a first write. The v1 writes and the v2 writes are a test each.
+func TestAV1RepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 	t.Parallel()
-	requireRepeatsShowWhoLostTheProjectNothing(t, "/api/v1")
+	requireARepeatShowsWhoLostTheProject(t, "/api/v1")
 }
 
-// A v2 write's repeat holds the same rule.
 func TestAV2RepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 	t.Parallel()
-	requireRepeatsShowWhoLostTheProjectNothing(t, "/api/v2")
+	requireARepeatShowsWhoLostTheProject(t, "/api/v2")
 }
 
-func requireRepeatsShowWhoLostTheProjectNothing(t *testing.T, version string) {
+// requireARepeatShowsWhoLostTheProject sends the writes under version, in a world of its own.
+func requireARepeatShowsWhoLostTheProject(t *testing.T, version string) {
 	t.Helper()
 	const (
 		sentFirst    = "the words that the first request sent"

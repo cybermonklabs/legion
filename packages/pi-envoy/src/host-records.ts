@@ -18,6 +18,7 @@ import {
   createRecordProjection,
   type DurableEffect,
   type DurableReceipt,
+  decodeHostRecord,
   type FoundRow,
   type HostRead,
   type HostRecord,
@@ -832,6 +833,32 @@ export function createEntryRecords(
 
 function reasonOf(read: Exclude<HostRead<unknown>, { kind: "found" }>): string {
   return read.kind === "unavailable" ? read.reason : "the journal no longer lists the entry";
+}
+
+export interface SavedPosts {
+  readonly typed: readonly HandledIdentity[];
+  readonly stopped: readonly HandledIdentity[];
+}
+
+const STOP_ENDS: readonly unknown[] = ["withdrawn", "stop-not-known"];
+
+export function savedPosts(branch: readonly unknown[], sessionId: string): SavedPosts {
+  const typed: HandledIdentity[] = [];
+  const stopped: HandledIdentity[] = [];
+  for (const stored of branch.flatMap((entry) => hostRecordsFromEntry(entry) ?? [])) {
+    const isAttempt = field(stored, "kind") === "acceptance-attempt";
+    const outcome = field(field(stored, "payload"), "outcome");
+    if (!isAttempt && !STOP_ENDS.includes(field(outcome, "kind"))) continue;
+    const decoded = decodeHostRecord(stored);
+    const record = decoded.kind === "found" ? decoded.value.record : undefined;
+    if (record?.sessionId !== sessionId) continue;
+    if (record.kind === "completion") stopped.push(record.payload.identity);
+    else if (record.kind === "acceptance-attempt") {
+      const { identity, stoppedAt } = record.payload;
+      (stoppedAt === undefined ? typed : stopped).push(identity);
+    }
+  }
+  return { typed, stopped };
 }
 
 export function recordedCardTimes(entry: unknown): readonly (readonly [string, number])[] {

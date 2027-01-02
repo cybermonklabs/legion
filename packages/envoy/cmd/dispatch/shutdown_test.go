@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -1993,6 +1994,43 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	}
 }
 
+func pauseKeyFillBeforeFirstStart(t *testing.T, binary, databaseURL string, environment map[string]string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	database, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open the database of an earlier build: %v", err)
+	}
+	defer func() { _ = database.Close(context.WithoutCancel(ctx)) }()
+	stands := func(table string) bool {
+		t.Helper()
+		var found bool
+		if err := database.QueryRow(ctx, `select to_regclass($1) is not null`, table).Scan(&found); err != nil {
+			t.Fatalf("look for %s in the database of an earlier build: %v", table, err)
+		}
+		return found
+	}
+	if !stands("schema_migrations") {
+		program, err := os.ReadFile(binary)
+		if err != nil {
+			t.Fatalf("read the earlier build: %v", err)
+		}
+		if !bytes.Contains(program, []byte("20261229080302_key_fill_control")) {
+			return
+		}
+		if output, err := dispatchCommand(t, binary, environment, "migrate").CombinedOutput(); err != nil {
+			t.Fatalf("migrate with the earlier build: %v\n%s", err, output)
+		}
+	}
+	if !stands("key_fill_control") {
+		return
+	}
+	if _, err := database.Exec(ctx, `update key_fill_control set paused = true
+		where not exists (select from key_fills where started_at is not null and done_at is distinct from started_at)`); err != nil {
+		t.Fatalf("pause the key fill of an earlier build: %v", err)
+	}
+}
+
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	releaseSlot := dispatchSlots.take(t)
@@ -2080,6 +2118,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		if listed, _ := listsSetting(t, binary, jobOff); listed {
 			environment[jobOff] = "1"
 		}
+	}
+	if options.EarlierBuild {
+		pauseKeyFillBeforeFirstStart(t, binary, databaseURL, environment)
 	}
 	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {

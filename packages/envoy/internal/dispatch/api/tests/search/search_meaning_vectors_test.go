@@ -344,9 +344,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		moved := apitest.DecodeBody[model.Issue](t, apitest.AsOfWrite(t, w.handler, "POST", "/api/v1/issues",
 			map[string]any{"project": project, "title": "Splice the hawser", "spec": "The splicing plan."}, "alice")).Key
 		movedAsk := apitest.CreateSearchAsk(t, w.handler, moved, "Which hawser do we splice?", "Hemp", "Wire")
-		hiddenDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
-		hiddenComment := w.searchAtCutWorld.Comment(t, "The bilge is dry.")
-		coveringComment := w.searchAtCutWorld.Comment(t, "The mast is cracked.")
+		coveringDocument := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "ballast.md", "# Ballast\n\nThe ballast list.\n")
 		deletedComment := w.searchAtCutWorld.Comment(t, "The deck is wet.")
 		testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 		apitest.ProcessAllPending(t, w.database, w.embedder)
@@ -370,9 +368,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 			{"an issue moved to another project", "issue", moved},
 			{"an ask moved to another project", "ask", movedAsk},
 			{"a deleted comment", "comment", deletedComment},
-			{"a comment reserved for its author", "comment", hiddenComment},
-			{"a comment whose window covers a block reserved for its author", "comment", coveringComment},
-			{"a document reserved for its author", "document", hiddenDocument.ID},
+			{"a document whose window covers a block reserved for its author", "document", coveringDocument.ID},
 		}
 		before := walked()
 		for _, row := range rows {
@@ -386,8 +382,8 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		apitest.SeedExec(t, w.database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
 		apitest.SeedExec(t, w.database, "move the issue, with its ask", `update issues set project_key = $2, number = 1000 where key = $1`, moved, other)
 		apitest.SeedExec(t, w.database, "delete a comment", `update comments set deleted_at = now() where id = $1::uuid`, deletedComment)
-		apitest.SeedExec(t, w.database, "make a comment's window cover the reserved block", `update embeddings set covers = array[$2::text]
-			where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, coveringComment, block)
+		apitest.SeedExec(t, w.database, "make a document's window cover the reserved block", `update embeddings set covers = array[$2::text]
+			where kind = 'document_block' and split_part(id, '#', 1) = $1`, coveringDocument.ID, block)
 		alice := model.Actor{Kind: "user", ID: "alice"}
 		at := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
 		tx, err := w.database.Pool.Begin(t.Context())
@@ -395,14 +391,8 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		if err := graphseedtest.SeedAuthorOnly(t.Context(), tx,
-			graphstore.Node{Type: graphstore.TypeDocument, ID: hiddenDocument.RefKey, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Type: graphstore.TypeComment, ID: hiddenComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-		); err != nil {
-			t.Fatalf("reserve the document and the comment for alice: %v", err)
-		}
-		if err := graphseedtest.SeedRow(t.Context(), tx, refs.StoredKindOf(refs.ItemComment.BlockKind()), "block", graphstore.Node{
-			ID: "comment/" + coveringComment + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
+		if err := graphseedtest.SeedRow(t.Context(), tx, refs.BlockNodeKind, "block", graphstore.Node{
+			ID: coveringDocument.RefKey + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
 			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}); err != nil {
 			t.Fatalf("reserve the block for alice: %v", err)
@@ -482,7 +472,7 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 
 // TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning holds the own-window legs to
 // giving a keyword candidate of a walked project the meaning of its own windows exactly where its
-// kind's vector arm cannot find it (searchOwnWindowLegs), and to one meaning row for it either way.
+// kind's vector arm does not list it (searchOwnWindowLegs), and to one meaning row for it either way.
 // The comment and the notes hold the query's words, and their windows mean the query. Before any
 // change the arm finds both, and each has one meaning row, the arm's: the legs give neither one. In
 // "text changed" their windows' text changes after they were embedded, which hides no owner, so the

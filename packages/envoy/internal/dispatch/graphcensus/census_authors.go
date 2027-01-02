@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -201,16 +202,6 @@ var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteracti
 // tie and not the node is a difference here. An ask a build before the store wrote states no
 // authored_by until the backfill marks its row, so it names no author here.
 //
-// A node is history and never goes: a decision or a reading deleted or retyped since takes its
-// row and its current tie away and leaves its author's node standing, so every person and session
-// a block's decided_by or authored_by ever named, asserted or retracted since, is read too, off
-// the store's log (writtenHistory), and so is every person a decision's kept_by ever named: a
-// person's Keep (api's keepDecisionNode, and the conversion's Keep it carries onto a section's
-// decision) writes the keeper's node beside it, and a person whose only act is a Keep is held to
-// that node by it alone. So is every person an ask's answered_by or decided_by ever named
-// (answeredHistory): a person whose answer a reopen took off the row is still the person that
-// answer named.
-//
 // The census reads it once for its run (readStoredAuthors) and binds what it read into the names
 // of the person and session kinds (censusAuthors), so its two reads of the log cost one statement
 // a census whatever plan the planner takes for them; the backfill's session pass reads it inside
@@ -245,6 +236,10 @@ const censusAuthors = `unnest($1::text[], $2::text[], $3::timestamptz[]) stored 
 
 var inlineAuthors = `(` + storedAuthors + `) stored`
 
+var censusAuthorsRead = `select stored.kind, stored.id, stored.at from (` + storedAuthors + `
+	union all
+	` + agreedHistory + `) stored`
+
 // answeredHistory is every person an ask's answered_by or decided_by ever named, and every person
 // an ask's removed_by ever named (the person who took the ask's block out of its document, whose
 // node that write makes), asserted or retracted since, as (kind, id, at) (storedAuthors), read
@@ -258,18 +253,21 @@ var answeredHistory = `select answered.kind, answered.id, answered.made_at from 
 			  and t.kind in ('` + graphstore.TupleAnsweredBy + `', '` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleRemovedBy + `')
 			  and t.from_kind = '` + graphstore.KindAsk + `')`
 
-// writtenHistory is every person and session a block's decided_by or authored_by ever named, and
-// every person a decision's kept_by ever named, asserted or retracted since, as (kind, id, at)
-// (storedAuthors), read as answeredHistory reads its people, from each writer's node. The join to
-// a writer of either kind gives the planner no constant to prove graph_tuples_as_of_in's predicate
-// from, so the probe binds it itself.
 var writtenHistory = `select writer.kind, writer.id, writer.made_at
 	from graph_nodes writer
 	where writer.kind in ('` + graphstore.KindPerson + `', '` + graphstore.KindSession + `') and exists (
 		select 1 from graph_tuples t
 		where t.to_kind = writer.kind and t.to_kind <> '` + graphstore.KindValue + `' and t.to_id = writer.id
-		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `', '` + graphstore.TupleKeptBy + `')
+		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `')
 		  and t.from_kind = '` + refs.BlockNodeKind + `')`
+
+var agreedHistory = `select agreed.kind, agreed.id, agreed.made_at
+	from graph_nodes agreed
+	where agreed.kind = '` + graphstore.KindPerson + `' and agreed.id in (
+		select held.login from ` + agreements.OnDecisions + ` held
+		union all
+		select lower(e.actor->>'id') from events e
+		where e.type = 'decision.kept' and e.actor->>'kind' = 'user' and e.issue_key is not null)`
 
 // currentAuthors is the author every node held of graph_nodes that holders selects states now:
 // the far end of its current authored_by into a person or a session, as (kind, id, at), read
@@ -477,7 +475,7 @@ type storedWriters struct {
 // the session row sides, whatever plan the planner takes for those arms. It runs inside the
 // census's snapshot, as readNames does, so every statement after it reads what that snapshot holds.
 func readStoredAuthors(ctx context.Context, tx pgx.Tx) (*storedWriters, error) {
-	rows, err := tx.Query(ctx, `select stored.kind, stored.id, stored.at from `+inlineAuthors)
+	rows, err := tx.Query(ctx, censusAuthorsRead)
 	if err != nil {
 		return nil, fmt.Errorf("read who wrote the decisions, readings and asks the store holds: %w", err)
 	}

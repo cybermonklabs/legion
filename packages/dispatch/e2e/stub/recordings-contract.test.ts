@@ -175,6 +175,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "LensKindSourceRead.reference",
   "LensKindSourceRead.standard",
   "MeInboxAsk.question",
+  "MyThreadV2.subject",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
   "ReferenceSummaryRowV2.name",
@@ -1194,24 +1195,6 @@ describe("every committed recording answers what the generated contract declares
     expect(kept(normalise(har, live), recordedOrigin).sort()).toEqual(kept(har, live).sort());
   });
 
-  test("a recording holds a read once, though two tabs sent it for two reasons", () => {
-    const sentBy = (tab: string, read: string): HarEntry => {
-      const entry = answered("GET", `${live}/api/v1/projects`, 200, {});
-      const named = [
-        { name: "Dispatch-Web-Browser", value: `${tab}-browser` },
-        { name: "Dispatch-Web-Tab", value: tab },
-        { name: "Dispatch-Web-Read", value: read },
-        { name: "Dispatch-Trees", value: "1" },
-      ];
-      return { ...entry, request: { ...entry.request, headers: named } };
-    };
-    const entries = [sentBy("tab-1", "initial"), sentBy("tab-2", "background")];
-    const { log } = normalise({ log: { entries } }, live);
-    expect(log.entries.map(({ request }) => request.headers)).toEqual([
-      [{ name: "Dispatch-Trees", value: "1" }],
-    ]);
-  });
-
   test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
     const [ask, other] = ["/api/v1/asks/a", "/api/v1/asks/b"];
     const batch = (...members: { body?: unknown; read: string; status: number }[]): HarEntry => {
@@ -1323,6 +1306,29 @@ describe("every committed recording answers what the generated contract declares
     expect(recordedWrite(har, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
     expect(recordedWrite(har, "PUT", url, bytes)?.status).toBe(200);
     expect(recordedWrite(har, "PUT", url, Buffer.from(postData.text))).toBeUndefined();
+  });
+
+  test("two loads of a page keep one copy of an answer, and a background read keeps its own", () => {
+    const load = (id: string, read: string): HarEntry => {
+      const entry = answered("GET", `${recordedOrigin}/api/v1/me`, 200, { id });
+      const headers = [
+        { name: "Dispatch-Web-Browser", value: `browser-${id}` },
+        { name: "Dispatch-Web-Read", value: read },
+        { name: "Dispatch-Web-Tab", value: `tab-${id}` },
+      ];
+      return { ...entry, request: { ...entry.request, headers } };
+    };
+    const entries = [
+      load("first", "interactive"),
+      load("second", "interactive"),
+      load("third", "background"),
+    ];
+
+    const kept = normalise({ log: { entries } }, recordedOrigin).log.entries;
+    expect(kept.map(({ request, response }) => [request.headers, response.content.text])).toEqual([
+      [[{ name: "Dispatch-Web-Read", value: "interactive" }], '{"id":"first"}'],
+      [[{ name: "Dispatch-Web-Read", value: "background" }], '{"id":"third"}'],
+    ]);
   });
 
   test("retargeting a recorded write preserves its literal request bytes", () => {

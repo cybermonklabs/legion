@@ -1,3 +1,4 @@
+import type { Actor } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { InlineTextarea } from "@legion/design/ui";
 import {
@@ -12,8 +13,6 @@ import {
   useRef,
   useState,
 } from "react";
-
-import type { Actor } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
@@ -30,6 +29,7 @@ import type { NodePlace } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
+import { TreeDecided } from "./TreeDecided";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
 import { kindsUnder } from "./tree-lines";
@@ -46,6 +46,7 @@ export interface RowHands {
   menuAct(id: string, act: BulletAct): void;
   closeMenu(id: string): void;
   draft(id: string, text: string): void;
+  holdDatePicker(id: string, open: boolean): void;
   leave(id: string): void;
   stopAnswer(id: string): void;
 }
@@ -308,6 +309,7 @@ function Editor({
         look=""
         onBlur={() => hands.leave(id)}
         onChange={(change) => hands.draft(id, change.body)}
+        onDatePickerOpenChange={(open) => hands.holdDatePicker(id, open)}
         pickerFloats
         textarea={RowTextarea}
         textareaDataAttributes={{ "data-tree-editor": id }}
@@ -694,6 +696,7 @@ function TreeRowView({
             </div>
           )}
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
+          <TreeDecided row={row} />
         </div>
       </div>
       <span className="sr-only" data-tree-note={row.id} role="status">

@@ -1,16 +1,13 @@
 import type {
   AgentConversationRead,
-  CommentThreadPage,
-  MessageThreadPage,
-} from "@legion/contracts";
-
-import type {
-  AgentCommentRow,
   Comment,
+  CommentThreadPage,
   CommentWithTrees,
   MessageRead,
   MessageWithTrees,
-} from "../api/types";
+} from "@legion/contracts";
+
+import type { AgentCommentRow } from "../api/read-shapes";
 import { rootOf } from "../features/conversation/conversation-model";
 import { compareTimestamps } from "../lib/timestamps";
 
@@ -125,18 +122,6 @@ export function movedMessage(
     moved: true,
     suggestion: null,
     turn: null,
-  };
-}
-
-export function movedThreadPage(page: MessageThreadPage): CommentThreadPage {
-  return {
-    before: page.before,
-    remaining: page.remaining,
-    threads: (page.threads ?? []).map((row) => ({
-      comment: movedMessage(row.message),
-      last_activity_at: row.last_activity_at,
-      replies: (row.replies ?? []).map((reply) => movedMessage(reply, row.message)),
-    })),
   };
 }
 
