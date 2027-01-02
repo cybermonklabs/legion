@@ -211,6 +211,12 @@ func TestAnAcknowledgementAtEachAddressWritesTheStoresOneRecord(t *testing.T) {
 			t.Errorf("after %s at %s the project's acknowledgements hold %q (%v), want one record that holds %s", sent.held, sent.path, stored, err, sent.held)
 		}
 	}
+	for path, want := range map[string]struct{ Code, Input string }{public: {Code: "INVALID_BODY"}, internal: {"INVALID_INPUT", "held"}} {
+		answer := apitest.AgentRequest(t, f.Handler, http.MethodPut, path, map[string]any{"revision": 8, "held": "unknown"}, listed)
+		if got := apitest.DecodeBody[struct{ Code, Input string }](t, answer); answer.Code != http.StatusBadRequest || got != want {
+			t.Errorf("a hold that is none at %s: answered %d %s, want 400 %+v", path, answer.Code, answer.Body, want)
+		}
+	}
 }
 
 func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {

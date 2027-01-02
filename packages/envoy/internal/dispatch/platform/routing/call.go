@@ -166,6 +166,7 @@ func uploadForm(stated any, upload UploadFile) (encoded io.Reader, contentType s
 	if err := json.Unmarshal(fields, &members); err != nil {
 		return nil, "", fmt.Errorf("its fields are no JSON object: %w", err)
 	}
+	form := FormFieldsOf(reflect.TypeOf(stated))
 	var written bytes.Buffer
 	parts := multipart.NewWriter(&written)
 	for _, name := range slices.Sorted(maps.Keys(members)) {
@@ -173,7 +174,7 @@ func uploadForm(stated any, upload UploadFile) (encoded io.Reader, contentType s
 		if value == "null" {
 			continue
 		}
-		if value[0] == '"' {
+		if value[0] == '"' && form.TakesText(name) {
 			if err := json.Unmarshal(members[name], &value); err != nil {
 				return nil, "", err
 			}

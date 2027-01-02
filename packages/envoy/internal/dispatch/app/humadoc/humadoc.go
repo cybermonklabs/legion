@@ -87,7 +87,7 @@ func Build(version int, inputs Inputs) (Part, error) {
 	}
 
 	b.hold(refusalform.ErrorBody{})
-	if slices.ContainsFunc(served, func(operation Operation) bool { return operation.Form == refusalform.V2Problem }) {
+	if slices.ContainsFunc(served, func(operation Operation) bool { return operation.Form.Problem() }) {
 		b.hold(dispatchwire.Problem{})
 	}
 	if slices.ContainsFunc(served, func(operation Operation) bool { return operation.Keyed }) {
@@ -232,7 +232,7 @@ func (b *builder) state(item *huma.PathItem, operation Operation) (json.RawMessa
 		stated["requestBody"] = body
 	}
 	refusals := routing.RefusalSchemas{Components: b, Form: operation.Form, Plain: b.plain}
-	if operation.Form == refusalform.V2Problem {
+	if operation.Form.Problem() {
 		if refusals.Problem, err = b.schema(dispatchwire.Problem{}); err != nil {
 			return nil, err
 		}
@@ -277,7 +277,18 @@ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, err
 			content["application/json"] = map[string]any{"schema": facts.Policy.Owner.OneOf(schema)}
 		}
 		if body.Kind == routing.BodyUpload {
-			content["multipart/form-data"] = map[string]any{"schema": routing.MultipartSchema(body.WritesContent)}
+			form := routing.MultipartSchema(body.WritesContent)
+			if facts.Reader == routing.ReadByHuma {
+				schema, err := b.schema(body.Type)
+				if err != nil {
+					return nil, err
+				}
+				if name, named := routing.ComponentName(schema); named {
+					schema = b.components[name]
+				}
+				form = routing.FormSchema(schema)
+			}
+			content["multipart/form-data"] = map[string]any{"schema": form}
 		}
 	}
 	stated := map[string]any{"content": content}

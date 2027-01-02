@@ -124,6 +124,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/InputRefusedBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -207,12 +210,9 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
-      "INVALID_BODY": 400,
-      "INVALID_JSON": 400,
+      "INVALID_INPUT": 400,
       "INVALID_MARKDOWN": 400,
       "INVALID_PROJECT": 400,
-      "INVALID_QUERY": 400,
-      "INVALID_UTF8": 400,
       "ISSUE_CHECKS_CHANGED": 503,
       "ISSUE_CHECKS_NOT_PASSING": 409,
       "ISSUE_CHECKS_UNREADABLE": 503,
@@ -227,7 +227,6 @@
       "LOGIN_CHANGED": 409,
       "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
-      "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "OUTAGE_NOT_READY": 503,

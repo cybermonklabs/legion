@@ -28,6 +28,10 @@ func Errorf(code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.Refuse(code, format, args...)
 }
 
+func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
+	return apicode.RefuseInput(input, code, format, args...)
+}
+
 // maxJSONRequestBytes is the most bytes of a JSON body a route reads when its body has no limit of
 // its own (routeRow.BodyLimit): the contract's bound, contracts.JSONRequestMaxBytes, which the dashboard
 // holds a write of a priority's text within, as the int64 http.MaxBytesReader takes.

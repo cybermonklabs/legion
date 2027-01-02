@@ -427,9 +427,9 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 		status int
 		code   string
 	}{
-		{path + "?version=0", http.StatusBadRequest, "INVALID_QUERY"},
-		{path + "?version=one", http.StatusBadRequest, "INVALID_QUERY"},
-		{path + "?version=2147483648", http.StatusBadRequest, "INVALID_QUERY"},
+		{path + "?version=0", http.StatusBadRequest, "INVALID_INPUT"},
+		{path + "?version=one", http.StatusBadRequest, "INVALID_INPUT"},
+		{path + "?version=2147483648", http.StatusBadRequest, "INVALID_INPUT"},
 		{path + "?number=1", http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
 		{path + "?version=99", http.StatusNotFound, "VERSION_NOT_FOUND"},
 		{"/artifacts/00000000-0000-0000-0000-00000000c0de/spec-form", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
