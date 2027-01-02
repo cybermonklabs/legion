@@ -9,6 +9,8 @@ import { issueCheckInQuery } from "../../../api/check-ins";
 import { whoAmIQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { issue } from "../../margin/margin-fixture";
+import { listed } from "../../refs/agent-name-fixture";
+import { agentsQuery } from "../../refs/agent-registry";
 import { writesOf } from "../../writes/useWrites";
 import { HeadMenuSectionContext } from "../head-acts";
 import { AskMoreMenu } from "../head-more";
@@ -211,9 +213,20 @@ test("a check-in move that fails says so in More, where the arrow keys and r rea
   }
 });
 
-test("the check-in footer names a hidden daemon as dispatch", async () => {
+test.each([
+  ["keeps the hidden daemon assigned on an untouched Save", false],
+  ["saves the selected replacement for a hidden daemon", true],
+] as const)("the check-in editor %s", async (_scenario, replace) => {
+  const sent: unknown[] = [];
+  answerRequests(
+    http.patch(`/api/v2/issues/${issue.key}`, async ({ request }) => {
+      sent.push(await request.json());
+      return Response.json({ ...issue, check_in: checkIn });
+    })
+  );
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(agentsQuery().queryKey, [listed(checkIn.session_id, checkIn.session_title)]);
   const view = render(
     <QueryClientProvider client={client}>
       <CheckInFoot
@@ -223,8 +236,21 @@ test("the check-in footer names a hidden daemon as dispatch", async () => {
     </QueryClientProvider>
   );
   try {
-    await userEvent.setup().click(view.getByRole("button"));
-    expect(await screen.findByRole("menuitem", { name: "Agent: dispatch…" })).toBeVisible();
+    const user = userEvent.setup();
+    await user.click(view.getByRole("button"));
+    await user.click(await screen.findByRole("menuitem", { name: "Agent: dispatch…" }));
+    const dialog = await screen.findByRole("dialog", { name: "The agent for this check-in" });
+    const picker = within(dialog).getByRole("button", { name: "Agent dispatch" });
+    expect(picker).toBeVisible();
+    if (replace) {
+      await user.click(picker);
+      const replacement = await screen.findByRole("option", { name: /^Release bot/ });
+      expect(screen.queryByRole("option", { name: /dispatch/ })).toBeNull();
+      await user.click(replacement);
+    }
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(sent).toEqual(replace ? [{ check_in: { session_id: checkIn.session_id } }] : []);
   } finally {
     view.unmount();
     client.clear();

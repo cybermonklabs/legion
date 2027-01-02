@@ -4,7 +4,7 @@ import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 
 import { MultiSelect } from "../../../components/MultiSelect";
 import { QueryError, type QueryErrorProps } from "../../../components/QueryError";
-import { useCachedAgentText } from "../../refs/AgentName";
+import { actorLabelText, useCachedAgentText } from "../../refs/AgentName";
 import { useAgentRows } from "../../refs/agent-registry";
 import { type MentionOption, mentionOptions } from "../../refs/party-options";
 import { commentQuery } from "../../refs/reference-target";
@@ -78,7 +78,11 @@ export function AgentDialog({
           onPick={setPicked}
           open={open}
           optionDetail={(sessionId) => bySession.get(sessionId)?.detail}
-          optionLabel={(sessionId) => bySession.get(sessionId)?.title}
+          optionLabel={(sessionId) =>
+            sessionId === ""
+              ? actorLabelText({ id: "dispatch", kind: "system" })
+              : bySession.get(sessionId)?.title
+          }
           options={options.map((option) => option.sessionId)}
           searchLabel="Find an agent"
           searchPlaceholder="Find an agent"
