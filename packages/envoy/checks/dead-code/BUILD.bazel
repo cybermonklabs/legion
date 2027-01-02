@@ -96,7 +96,7 @@ unused_report(
     ],
     pending = _PENDING,
     roots = [
-        "//dispatch/internal:dispatch",
+        "//dispatch/internal:unused_roots",
         "//packages/envoy/cmd/dispatch:vet_inputs_tree",
         "//packages/envoy/internal/dispatch:vet_inputs_tree",
     ],

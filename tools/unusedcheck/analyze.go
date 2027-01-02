@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/mod/modfile"
@@ -66,7 +67,20 @@ func builds(ctxt *build.Context, file string) (bool, error) {
 	if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 		return false, nil
 	}
-	return ctxt.MatchFile(filepath.Dir(file), name)
+	ok, err := ctxt.MatchFile(filepath.Dir(file), name)
+	if err != nil || !ok || ctxt.CgoEnabled {
+		return ok, err
+	}
+	header, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
+	if err != nil {
+		return false, err
+	}
+	for _, spec := range header.Imports {
+		if path, err := strconv.Unquote(spec.Path.Value); err == nil && path == "C" {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func goVersion(gomod string) (string, error) {
@@ -239,15 +253,7 @@ func findings(fset *token.FileSet, files []*ast.File, pkg *types.Package, info *
 			LocalVariablesAreUsed:  true,
 			GeneratedIsUsed:        true,
 		})
-	graph := unused.SerializedGraph{}
-	stderr := os.Stderr
-	if null, err := os.Open(os.DevNull); err == nil {
-		os.Stderr = null
-		defer null.Close()
-	}
-	graph.Merge(nodes)
-	os.Stderr = stderr
-	result := graph.Results()
+	result := mergeQuietly(nodes)
 
 	used := map[string]bool{}
 	for _, object := range result.Used {
@@ -290,4 +296,16 @@ func findings(fset *token.FileSet, files []*ast.File, pkg *types.Package, info *
 		return a.position.Column - b.position.Column
 	})
 	return out
+}
+
+func mergeQuietly(nodes []unused.Node) unused.Result {
+	stderr := os.Stderr
+	defer func() { os.Stderr = stderr }()
+	if null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
+		defer null.Close()
+		os.Stderr = null
+	}
+	graph := unused.SerializedGraph{}
+	graph.Merge(nodes)
+	return graph.Results()
 }

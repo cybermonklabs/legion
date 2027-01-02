@@ -11,13 +11,15 @@ dead_code_report runs a tool once over the declared sources, as deadcode, which 
 program. The action lays out the sources in a new directory and runs the tool in packages/envoy,
 offline: its modules come from @go_module_proxy. deadcode exits 1 on a file that does not compile.
 
-unused_report runs golangci-lint's linter unused, as tools/unusedcheck does, in one action for each Go
-package of its trees: the go_library targets that `roots` reach through `deps`, one in each directory.
-An action reads the package's source files, the export data that rules_go builds for its direct
-imports, and the standard library's, so it compiles nothing. An edit to a package analyzes that
-package again, and the packages that import it where its export data changed, side by side. A join
-action writes the findings in order and fails where a Go file of the trees that go builds is in no
-analyzed package, so that every package that `go list <tree>/...` names is read.
+unused_report runs staticcheck's analyzer unused, which golangci-lint's linter unused wraps, as
+tools/unusedcheck does, in one action for each Go package of its trees: the go_library targets that
+`roots` reach through `deps`, one in each directory. An action reads the package's source files, the
+export data that rules_go builds for its direct imports, and the standard library's, so it compiles
+nothing itself. It takes the package's own compile as an input too, so a package that go/types accepts
+and the compiler refuses fails it. An edit to a package analyzes that package again, and the packages
+that import it where its export data changed, side by side. A join action writes the findings in order
+and fails where a Go file of the trees that go builds is in no analyzed package, so that every package
+that `go list <tree>/...` names is read.
 """
 
 load("@rules_go//go:def.bzl", "GoArchive")
@@ -173,7 +175,7 @@ def _unused_aspect_impl(target, ctx):
         executable = ctx.executable._unusedcheck,
         arguments = [args],
         inputs = depset(
-            list(archive.data.srcs) + [module] + [dep.data.export_file for dep in archive.direct],
+            list(archive.data.srcs) + [module, archive.data.export_file] + [dep.data.export_file for dep in archive.direct],
             transitive = [stdlib.libs],
         ),
         outputs = [report],
@@ -238,7 +240,10 @@ def _unused_report_impl(ctx):
     pending = ctx.actions.declare_file(ctx.label.name + ".pending")
     ctx.actions.write(pending, "".join([directory + "\n" for directory in ctx.attr.pending]))
     report = ctx.actions.declare_file(ctx.label.name + ".txt")
+    config = ctx.attr._go_context_data[GoConfigInfo]
     args = ctx.actions.args()
+    args.add("-goos", config.goos)
+    args.add("-goarch", config.goarch)
     args.add_all(trees, before_each = "-tree")
     args.add_all(unclaimed, before_each = "-file")
     args.add_all([package.report for package in packages], before_each = "-report")
@@ -277,7 +282,8 @@ unused_report = rule(
             doc = "The Go files of the trees, such as their go_tree: each file that go builds must be in an analyzed package.",
         ),
         "trees": attr.string_list(mandatory = True, doc = "The directories, from the root, whose packages are analyzed, as `go list <tree>/...` names them."),
+        "_go_context_data": attr.label(default = "@rules_go//:go_context_data"),
         "_unusedcheck": attr.label(default = "//tools/unusedcheck", executable = True, cfg = "exec"),
     },
-    doc = "golangci-lint's linter unused over the packages of trees, one action for each package. Its build fails on a finding outside pending.",
+    doc = "staticcheck's analyzer unused, as golangci-lint's linter unused runs it, over the packages of trees, one action for each package. Its build fails on a finding outside pending.",
 )
