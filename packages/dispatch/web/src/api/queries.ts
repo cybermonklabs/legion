@@ -57,6 +57,7 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
 import type { ShownArtifact } from "./read-shapes";
+import { queueTimelineRead } from "./timeline-read-queue";
 import { WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -398,23 +399,29 @@ export const issueStepsQuery = (key: string) =>
     meta: { discardOnAccessRefusal: true },
   });
 
-export const issueTimelineQuery = (key: string) =>
+export const issueTimelineQuery = (key: string, purpose?: "background") =>
   queryOptions({
     queryKey: ["issue", key, "timeline"],
-    queryFn: async () => {
-      const read = await api.getIssueTimeline(key);
+    queryFn: async ({ client, signal }) => {
+      const read = await queueTimelineRead(
+        client,
+        signal,
+        () => api.getIssueTimeline(key, signal),
+        purpose
+      );
       const asOf = Date.parse(read.as_of);
       if (Number.isFinite(asOf)) noteDispatchTime(asOf);
       return read;
     },
-    meta: { discardOnAccessRefusal: true },
+    meta: { discardOnAccessRefusal: true, retryOnEventAfterError: true },
   });
 
-export const issueMilestonesQuery = (key: string) =>
+export const issueMilestonesQuery = (key: string, purpose?: "background") =>
   queryOptions({
     queryKey: ["issue", key, "milestones"],
-    queryFn: () => api.getIssueMilestones(key),
-    meta: { discardOnAccessRefusal: true },
+    queryFn: ({ client, signal }) =>
+      queueTimelineRead(client, signal, () => api.getIssueMilestones(key, signal), purpose),
+    meta: { discardOnAccessRefusal: true, retryOnEventAfterError: true },
   });
 
 export const issueCommentsKey = (key: string) => ["comments", key] as const;

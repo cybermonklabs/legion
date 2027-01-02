@@ -86,6 +86,7 @@ var (
 	TypeAttestationRun         = declareType(KindAttestationRun, KindAttestationRun)
 	TypeBlock                  = declareType(blockKind, "block")
 	TypeCheck                  = declareType(KindCheck, KindCheck)
+	TypeClaimPlan              = declareType(KindClaimPlan, KindClaimPlan)
 	TypeComment                = declareType(KindComment, KindComment)
 	TypeConstraint             = declareType(KindConstraint, KindConstraint)
 	TypeDecision               = declareType(blockKind, "decision")

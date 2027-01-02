@@ -4,6 +4,8 @@
 package inboxsql
 
 import (
+	"strconv"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
@@ -83,9 +85,10 @@ var (
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
 // over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
-// ask's type (askrows.Type). The subject and newest write resolve against documents for
-// the reader whose credential param binds.
-func MyRepliesPageRestFor(param string) string {
+// ask's type (askrows.Type), and every thread its newest write by an agent session that is not
+// deleted (agent_write), which is where a check-in's report stands. The viewer judges the
+// newest agent write's sight, and param binds the credential for named documents and references.
+func MyRepliesPageRestFor(param, viewer string) string {
 	return `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
@@ -113,7 +116,9 @@ func MyRepliesPageRestFor(param string) string {
 	       ` + refs.ScopeColumnByKind(`case
 	         when p.kind = 'ask' and p.last_reply_id = p.thread_id then 'ask'
 	         else 'comment'
-	       end`, `p.last_reply_id`, param) + `, p.muted
+	       end`, `p.last_reply_id`, param) + `, p.muted,
+	       agent_key.id::text, agent_key.kind, agent_write.author, agent_write.body, agent_write.created_at,
+	       ` + refs.ScopeColumnByKind(`agent_key.kind`, `agent_key.id`, param) + `
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
@@ -161,9 +166,41 @@ func MyRepliesPageRestFor(param string) string {
 		where w.created_at > p.read_through
 		  and not (w.author->>'kind' = 'user' and user_threads_login(w.author->>'id') = $1)
 	) counted on true
+	-- The newest write of a session is the greatest key of its time, kind and id, not an order by:
+	-- a sort here would be one more sort in the page read, which no Reply read makes.
+	left join lateral (
+		select max(to_char(w.created_at at time zone 'UTC', 'YYYYMMDDHH24MISSUS') || w.kind || w.id::text) as newest
+		from (
+			select a.id, 'ask' as kind, a.author, a.created_at
+			where p.kind = 'ask' and a.id is not null and ` + refs.VisibleKind("ask", "a.id::text", param) + `
+			  and exists (select 1 from ` + askrows.Seen(viewer, askrows.ID) + ` seen where seen.id = a.id)
+			union all
+			select c.id, 'comment', c.author, c.created_at from comments c
+			where p.kind = 'ask' and c.ask_id = p.thread_id and c.deleted_at is null
+			  and ` + replyCommentSight("c", viewer, param) + `
+			union all
+			select c.id, 'comment', c.author, c.created_at from comments c
+			where p.kind = 'comment' and (c.id = p.thread_id or c.reply_to = p.thread_id) and c.deleted_at is null
+			  and ` + replyCommentSight("c", viewer, param) + `
+		) w
+		where w.author->>'kind' = 'session'
+	) agent_newest on true
+	left join lateral (
+		select right(agent_newest.newest, 36)::uuid as id, substr(agent_newest.newest, 21, length(agent_newest.newest) - 56) as kind
+		where agent_newest.newest is not null
+	) agent_key on true
+	left join lateral (
+		select a.author, a.question as body, a.created_at where agent_key.kind = 'ask'
+		union all
+		select c.author, c.body, c.created_at from comments c where agent_key.kind = 'comment' and c.id = agent_key.id
+	) agent_write on true
 	left join issues i on i.key = p.issue_key
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
+}
+
+func replyCommentSight(alias, viewer, credential string) string {
+	return access.PostClause(alias, viewer) + ` and ` + refs.VisibleKind("comment", alias+`.id::text`, credential)
 }
 
 // MyCheckInRows are the caller's ($1) rows of the threads that have a check-in that is not
@@ -182,15 +219,62 @@ var MyCheckInRows = `
 	  and ($2::text = '' or u.issue_key = $2::text)
 	  and ($3::uuid is null or u.artifact_id = $3::uuid)`
 
-// PageCheckIns is the check-in that is not removed of each thread of $1 (uuid[]), in the columns
-// used by GET /api/v2/issues/{key}?include=check_in (checkins.RowColumns and checkins.SilentSinceSQL), so
-// one decoder (checkins.ScanRow) and one rule (checkins.Judge) serve both and the Inbox cannot
-// judge a check-in otherwise. Its thread comes last, as the key the read files it under, since
-// ScanRow reads the leading columns.
-const PageCheckIns = `
-	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `, ci.thread_id::text as thread_key
+// A comment may use a plain or emphasized colon label, or an ATX heading.
+const reportPartLabel = `(?:finished|doing|blocked(?:[[:blank:]]+[^:\r\n]+)?|from[[:blank:]]+you|tasks|task[[:blank:]]+[^:\r\n]+)`
+
+const reportPartHeading = `(?:^|[\r\n])(?:` +
+	`[[:blank:]]*` + reportPartLabel + `[[:blank:]]*:|` +
+	`(?:[[:blank:]]{0,3}#{1,6}[[:blank:]]+|[[:blank:]]*)(\*\*|__|\*|_)[[:blank:]]*` + reportPartLabel +
+	`[[:blank:]]*(?::[[:blank:]]*\1(?![*_])|\1(?![*_])[[:blank:]]*:)|` +
+	`[[:blank:]]{0,3}#{1,6}[[:blank:]]+` + reportPartLabel +
+	`(?:[[:blank:]]*:|(?:[[:blank:]]+#+)?[[:blank:]]*(?:[\r\n]|$)))`
+
+// CheckInCandidateLimit is the capacity of each candidate class in a batch.
+// Once a class reaches the limit, its unseen candidates may precede the remaining
+// candidates of the other class.
+const CheckInCandidateLimit = 8
+
+func checkInCandidates(thread, viewer, credential, before string) string {
+	limit := strconv.Itoa(CheckInCandidateLimit)
+	return `array(
+		with candidates as materialized (
+			select c.id, ` + refs.StatusCommentBodySQL("c.body", "c.author", viewer) + ` as body,
+			       c.created_at, c.check_in_id is not null as recorded
+			from public.comments c
+			where (c.id = ` + thread + ` or c.reply_to = ` + thread + `) and c.deleted_at is null
+			  and c.author->>'kind' <> 'user'
+			  and c.body ~* '` + reportPartHeading + `'
+			  and ` + replyCommentSight("c", viewer, credential) + before + `
+		)
+		select jsonb_build_object('id', c.id, 'body', c.body, 'recorded', c.recorded)
+		from (
+			(select * from candidates where recorded order by created_at desc, id desc limit ` + limit + `)
+			union all
+			(select * from candidates where not recorded order by created_at desc, id desc limit ` + limit + `)
+		) c
+		order by c.created_at desc, c.id desc
+	       )`
+}
+
+// PageCheckIns reads the standing and first report candidates of each thread's live check-in
+// ($1, uuid[]). The viewer ($2) and acting credential ($3) decide sight. It keeps up to eight
+// marked and eight unmarked comments with form headings, ordered by posting time and id.
+// An edit can keep the mark on a plain reply, so both kinds need headings. The thread key comes last.
+var PageCheckIns = `
+	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `,
+	       ` + checkInCandidates("ci.thread_id", "$2", "$3", "") + ` as report_candidates,
+	       ci.thread_id::text as thread_key
 	` + checkins.RowFrom + `
 	where ci.thread_id = any($1) and ci.state <> 'removed'`
+
+// MoreCheckInCandidates continues each thread ($1, uuid[]) before its cursor comment
+// ($2, uuid[]) in the same snapshot. Viewer ($3) and acting credential ($4) match PageCheckIns.
+var MoreCheckInCandidates = `
+	select pending.thread_id::text,
+	       ` + checkInCandidates("pending.thread_id", "$3", "$4", `
+			  and (c.created_at, c.id) < (cursor.created_at, cursor.id)`) + ` as report_candidates
+	from unnest($1::uuid[], $2::uuid[]) as pending(thread_id, cursor_id)
+	join public.comments cursor on cursor.id = pending.cursor_id`
 
 // ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the
 // thread itself for reads and for read or dismissal selectors.

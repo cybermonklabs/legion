@@ -22,6 +22,7 @@ const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
 export function MarkdownPreview({
   className = "",
   elementTiming,
+  fetchProjectKeys = false,
   fullTitle = false,
   highlightClassName = "",
   lead,
@@ -38,6 +39,7 @@ export function MarkdownPreview({
 }: {
   className?: string;
   elementTiming?: string;
+  fetchProjectKeys?: boolean;
   fullTitle?: boolean | string;
   highlightClassName?: string;
   lead?: string;
@@ -110,7 +112,7 @@ export function MarkdownPreview({
     },
     [highlightClassName, lead, linkLook, trail]
   );
-  const references = useTextReferences(markdown, source, { wholeText });
+  const references = useTextReferences(markdown, source, { fetchProjectKeys, wholeText });
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     root,
     markdown,

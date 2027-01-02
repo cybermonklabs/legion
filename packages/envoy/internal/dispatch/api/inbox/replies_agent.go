@@ -1,7 +1,7 @@
 package inbox
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"time"
 
@@ -120,15 +120,15 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 	}
 }
 
-func (s *Server) ScanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.MyReplyRow, int, error) {
-	read := []displaymodel.MyReplyRow{}
+func (s *Server) ScanMyAgentRows(ctx context.Context, rows pgx.Rows, counted bool) ([]displaymodel.MyReplyRowV2, int, error) {
+	read := []displaymodel.MyReplyRowV2{}
 	total := 0
 	for rows.Next() {
 		var extra []any
 		if counted {
 			extra = append(extra, &total)
 		}
-		row, err := scanMyAgentRow(rows, s.Deps.Origins, extra...)
+		row, err := scanMyAgentRow(ctx, rows, s.Deps.Origins, extra...)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -140,8 +140,9 @@ func (s *Server) ScanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.My
 	return read, total, nil
 }
 
-func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displaymodel.MyReplyRow, error) {
-	row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: displaymodel.MyReplyReply{Kind: "reply"}}
+func scanMyAgentRow(ctx context.Context, scanned pgx.Row, origins text.Origins, extra ...any) (displaymodel.MyReplyRowV2, error) {
+	var row displaymodel.MyReplyRowV2
+	row.Kind, row.Reply.Kind = myReplyKindAgent, "reply"
 	var session, subject, body string
 	var author []byte
 	var repliedAt time.Time
@@ -150,14 +151,13 @@ func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displa
 		&row.Reply.ID, &author, &body, &row.Reply.CreatedAt,
 		&row.UnreadCount, &row.UnreadReplyIDs,
 	}, extra...)...); err != nil {
-		return displaymodel.MyReplyRow{}, fmt.Errorf("scan my agent thread: %w", err)
+		return displaymodel.MyReplyRowV2{}, fmt.Errorf("scan my agent thread: %w", err)
 	}
-	if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
-		return displaymodel.MyReplyRow{}, fmt.Errorf("decode my agent reply author: %w", err)
+	if err := readReplyPreview(ctx, &row.Reply, author, body, nil, origins); err != nil {
+		return displaymodel.MyReplyRowV2{}, err
 	}
 	row.Ref = "/agents/" + session + "/live"
 	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
-	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
 	row.NamedDocument = model.NamedDocumentOf(model.TextScope{Named: true})
 	row.Reply.NamedDocument = row.NamedDocument
 	row.Unread = row.UnreadCount > 0

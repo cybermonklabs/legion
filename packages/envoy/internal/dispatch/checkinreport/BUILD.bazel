@@ -2,10 +2,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "checkinreport",
-    srcs = ["checkinreport.go"],
+    srcs = [
+        "checkinreport.go",
+        "reader_items.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/checkinreport",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+    ],
 )
 
 go_test(
@@ -20,13 +26,17 @@ go_test(
     deps = [
         ":checkinreport",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
     ],
 )
 
 # keep
 filegroup(
     name = "reads_dispatch",
-    srcs = ["testdata/page-texts.json"],
+    srcs = [
+        "testdata/from-you-needs-reader.json",
+        "testdata/page-texts.json",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

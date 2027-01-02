@@ -235,7 +235,7 @@
       ]
     },
     "progress": {
-      "$ref": "#/components/schemas/IssueProgress"
+      "$ref": "#/components/schemas/IssueProgressV2"
     },
     "project": {
       "type": "string"

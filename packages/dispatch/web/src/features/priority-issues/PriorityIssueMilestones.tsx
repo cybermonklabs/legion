@@ -17,6 +17,8 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { MilestoneWaitLabelLine } from "../issue-page/milestone-wait-labels";
+import { hiddenWaitWords } from "../issue-page/milestone-waits";
 import type { MilestoneAsk } from "../issue-page/timeline/milestone-asks";
 import { type MilestoneSign, SignGlyph, signLook } from "../issue-page/timeline/milestone-sign";
 import { AgentName } from "../refs/AgentName";
@@ -53,6 +55,7 @@ export function Piece({ piece }: { piece: StatePiece }): ReactNode {
     return <span className={`font-medium ${BLOCKED_TONE}`}>{piece.text}</span>;
   if (piece.tone === "you")
     return <span className={`font-medium ${textPrimaryOnCanvas}`}>{piece.text}</span>;
+  if (piece.tone === "quiet") return <span className={textMutedOnCanvas}>{piece.text}</span>;
   return <span>{piece.text}</span>;
 }
 
@@ -86,30 +89,41 @@ function Waits({ line }: { line: MilestoneLine }): ReactNode {
       link: false,
     })),
   ];
-  if (named.length === 0 && line.waitsMore === 0) return null;
   const shown = named.slice(0, MOST_WAITS);
-  const more = named.length - shown.length + line.waitsMore;
+  const omittedIssues = line.waitsMore - line.waitsMoreMilestones;
+  const more = named.length - shown.length + omittedIssues;
   return (
-    <span>
-      {`${PRIORITY_ISSUE_WORDS.needs} `}
-      {shown.map((one, at) => (
-        <Fragment key={one.key}>
-          {at === 0
-            ? null
-            : more === 0 && at === shown.length - 1
-              ? ` ${PRIORITY_ISSUE_WORDS.and} `
-              : ", "}
-          {one.link ? (
-            <Link className={`${linkText} ${linkHoverText}`} to={issuePath(one.key)}>
-              {one.key}
-            </Link>
-          ) : (
-            one.key
-          )}
-        </Fragment>
-      ))}
-      {more === 0 ? null : ` ${PRIORITY_ISSUE_WORDS.and_more(more)}`}
-    </span>
+    <>
+      {shown.length === 0 && omittedIssues > 0 ? (
+        <span>{hiddenWaitWords("issue", omittedIssues)}</span>
+      ) : null}
+      {shown.length === 0 ? null : (
+        <span>
+          {`${PRIORITY_ISSUE_WORDS.needs} `}
+          {shown.map((one, at) => (
+            <Fragment key={one.key}>
+              {at === 0
+                ? null
+                : more === 0 && at === shown.length - 1
+                  ? ` ${PRIORITY_ISSUE_WORDS.and} `
+                  : ", "}
+              {one.link ? (
+                <Link className={`${linkText} ${linkHoverText}`} to={issuePath(one.key)}>
+                  {one.key}
+                </Link>
+              ) : (
+                one.key
+              )}
+            </Fragment>
+          ))}
+          {more === 0 ? null : ` ${PRIORITY_ISSUE_WORDS.and_more(more)}`}
+        </span>
+      )}
+      <MilestoneWaitLabelLine
+        labels={line.waitsForOtherMilestones}
+        omitted={line.waitsMoreMilestones}
+      />
+    </>
   );
 }
 
@@ -155,7 +169,11 @@ function Days({ line }: { line: MilestoneLine }): ReactNode {
       {line.day.map((piece) => (
         <Piece key={piece.text} piece={piece} />
       ))}
-      {line.forecast === undefined ? null : <span data-priority-issue-forecast="" />}
+      {line.forecast === undefined ? null : (
+        <span className="block" data-priority-issue-forecast="">
+          <Piece piece={line.forecast} />
+        </span>
+      )}
     </span>
   );
 }
@@ -290,7 +308,6 @@ export function MilestoneRows({
         const pinned = cell.column.getIsPinned() === "left";
         return (
           <td
-            // biome-ignore lint/plugin/literal-style: as in DataTableRow, a pinned cell lies over the cells that scroll under it
             className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, false) ? "border-r" : ""}`}
             data-pinned={pinned || undefined}
             key={cell.id}

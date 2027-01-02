@@ -2,7 +2,7 @@ import { cutText } from "@legion/contracts/text-cut";
 
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { referenceTargetKind } from "../refs/target-id";
-import { chipWords } from "./node-row-chip";
+import { chipWords } from "./chip-words";
 
 export const FIRST_LINE_LIMIT = 100;
 

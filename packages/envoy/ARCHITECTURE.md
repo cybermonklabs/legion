@@ -703,6 +703,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Wildcard matching of IP addresses is supported by Chromium, Firefox and WebKit but not promised by [CSP's host-matching rule](https://w3c.github.io/webappsec-csp/#match-hosts); a stricter browser refuses the build instead of admitting uploads.
   An answer to a form that the browser sends by itself redirects to no other site, which `form-action 'self'` would refuse: it is a page that goes on (`writeOnwardPage`).
 
+- An ordinary claim holder can record a versioned plan for an issue without giving Legion authority over it.
+  Plans of this kind feed the issue's step readers only, and are not inputs to task selection, run records, or admission.
+  Once a Legion plan is selected, the step readers show it instead.
+
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
   `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role takes part in room sync over a NATS connection of its own for document rooms, and serves its health and metrics routes.
   `api` also works on the queued command-bar runs that change issues: each read and write that a run makes for the person who started it goes through the route table as that person, and only `api` has that table.
@@ -1362,12 +1366,21 @@ The six share one module, which pins their dependency versions, and one image; t
   A read that meets a stored answer close to its expiry answers from it at once and starts the next fetch: it does so once the rest of the answer's 5 seconds is no longer than twice the time the last refresh took, and never in their first half.
   A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
 
-- `graph_nodes` and `graph_tuples` also hold each priority, step, plan, milestone and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+- `graph_nodes` and `graph_tuples` also hold each priority, step, Legion plan, claim plan, milestone and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
   Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.
   Every reader and writer uses the four tables until the release that moves them, which asks for the proof of `graphstore.CopyStores` that both sides are equal.
   So no code writes a row of these kinds into the graph itself before that release.
   The comparison would find such a node, and give no proof, but it looks only at the numbers of copied facts, so a fact or a link written there would stay unseen.
   A copied fact's number is its old one with a distance added, so a number that is stored elsewhere still leads to it.
+
+- Writes that replace milestone waits or remove milestones take the deployment's milestone-wait lock before the issue lock.
+  A wait can cross any project, so writes on different issues take turns before checking and updating the graph.
+  The cycle check visits each reached milestone at most once per search and names a circle only after seeing all of its issues in one database snapshot.
+  A writer that edits a wait list gets that refusal if its replacement leaves a visible circle that passes through the milestone.
+  Dispatch releases the request key for a cross-issue cycle refusal, so a repeat checks the path against current access.
+  A cross-issue wait keeps its reference if the target is removed, and the reader checks access in the same database snapshot as the target's facts.
+  The workflow fact for qualified waits keeps them apart from the same-issue IDs that older builds read and write.
+  The request key's reply version makes an older build refuse to replay a milestone reply whose new fields it cannot filter.
 
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
@@ -4589,6 +4602,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist, and a path in a repository that is hidden whole as it does where the App is not installed (`answeredUnseen`).
   It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
 
+- The issue timeline fits one comparison per repository in its read snapshot for readers who can see the pull request and the repository.
+  It takes history only from the current visible name and keeps distinct GitHub repository identifiers under that name separate.
+  A rename starts a new history for the comparison.
+  A merged head under another name rules out a sign on any open row for the same GitHub repository and pull request identifiers.
+  The head row stores GitHub's original creation time and the changed-line and changed-file counts for its current open or merged head.
+  The worker takes those values from pull request webhooks and reads it already makes, and fills missing merged sizes in batches under the GitHub App's rate limits.
+
 - While no project is private, all readers with no limit of their own share one live view of a Legion board or issue (`legion`, `legion_issue`; `deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
   While one is private, and always for a limited member or a credential for some projects, each person or credential has a view of its own, which all its pages share.
   Before a body is read, and again before it is sent, the hub asks what each subscriber sees.
@@ -4656,9 +4676,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The reads that list who holds or held a role of an issue (`role-holder-set`, `role-holder-session-set`, `runs` and `collaborators`, and the v1 forms) leave out each agent that the reader does not see (`SessionHidden`, `internal/dispatch/api/core/actor_origins.go`).
   The list of one session per role is made from the rest, so a role that only such an agent holds reads as vacant.
   The comment about a send that reached no holder of its role gives a cause only in Dispatch's own words, and points to the server's log for any other (`rolesend.Account.Own`), because everybody who reads the issue reads it, and a text of Envoy, of the listener or of a failed try can name the agent that holds the role.
-  The Legion daemon of a project is the exception to the rule of ids, because its id holds the project's key: where it stands as an actor, a reader who does not see the project gets the system actor `dispatch`, and `dispatch` as the session of an `act` (`contracts.DispatchAgents.HideOrigins`).
-  A field that holds that id and no more holds `dispatch` for such a reader, and so does a sentence that Dispatch writes about the holder of a claim (`core.ActorToldTo`).
   The events view of the live socket takes the same out of each frame, by one question for the events that it sends together, and judges a queued frame again when its reader's access changes.
+
+- The Legion daemon of a project is the exception to the rule of ids, because its id holds the project's key: where it stands as an actor, a reader who does not see the project gets the system actor `dispatch`, and `dispatch` as the session of an `act` (`contracts.DispatchAgents.HideOrigins`).
+  For that reader, the API empties `session_id` in `check_in`, `check_in_reminders`, and the payloads of `check_in.changed` and `check_in.reminded` where it names that daemon.
+  The same rule applies to `previous_session_id` when `check_in.changed` names a former session.
+  The generic API projection writes `dispatch` for a standalone hidden daemon id, as does Dispatch when it names that daemon as the holder of a claim (`core.ActorToldTo`).
 
 - The listener's frame also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the listener does not know.
   Inside the network, a reply with a quote of an unknown source waits while the session's project check is missing or too old; an edge listener cuts such a quote and passes the reply at once.

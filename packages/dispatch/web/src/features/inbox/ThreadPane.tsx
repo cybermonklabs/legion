@@ -8,7 +8,7 @@ import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
-import { rowApprovalGate, threadOwner } from "./list-row";
+import { drawnThreadGate, rowApprovalGate, threadOwner } from "./list-row";
 import { ListedReadContext, useListedRead } from "./listed-read";
 import { type DocumentAtBlock, DocumentPane, KeptPaneFocus, PaneFrame } from "./PaneDocument";
 import { PaneCardColumn } from "./pane-card-column";
@@ -331,7 +331,7 @@ function ThreadPaneContent({
                   <SubjectHeading />
                 </HeadedThread>
               </div>
-              <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread: row })} />
+              <ApprovalLines gate={drawnThreadGate(row)} />
               {document}
             </div>
           </PaneCard>

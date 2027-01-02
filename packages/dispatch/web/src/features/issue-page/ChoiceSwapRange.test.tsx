@@ -18,9 +18,9 @@ import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { ChoiceSwapRange } from "./ChoiceSwapRange";
 import { useIssuePageChoice } from "./choice";
-import { useRowOnScreen } from "./NodeRow";
 import { framesByHand } from "./outline-fixtures";
 import { FollowingReaderActsProvider, useFollowingReaderActs } from "./reader-acts";
+import { useRowOnScreen } from "./row-on-screen";
 import { ViewStage } from "./slots/stage";
 import type { IssuePageChoice } from "./stored-choice";
 

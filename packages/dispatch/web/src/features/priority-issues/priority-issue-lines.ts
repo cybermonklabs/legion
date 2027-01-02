@@ -1,18 +1,19 @@
 import type { IssueTimeline, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 
 import { isNotOfferedYet } from "../../api/client";
+import { type MilestoneWaitLabel, openMilestoneWaitLabels } from "../issue-page/milestone-waits";
 import type { wallClock } from "../issue-page/plan-filter/gantt-time";
 import {
   asksForReader,
   type MilestoneAsk,
   waitedAsks,
 } from "../issue-page/timeline/milestone-asks";
+import type { MilestoneForecast } from "../issue-page/timeline/milestone-forecast";
 import {
   datePieces,
-  type MilestoneFrame,
-  pastDue,
-  type WordPiece,
-} from "../issue-page/timeline/milestone-dates";
+  type MilestoneDays,
+  type MilestonePiece,
+} from "../issue-page/timeline/milestone-pieces";
 import type { MilestoneSign } from "../issue-page/timeline/milestone-sign";
 import {
   countedRuns,
@@ -26,6 +27,7 @@ import {
   type MilestoneItem,
   type MilestoneMember,
   milestoneItems,
+  milestoneLateness,
 } from "../issue-page/timeline/timeline-milestone-rows";
 
 type WallClock = ReturnType<typeof wallClock>;
@@ -41,22 +43,27 @@ export interface MilestoneLine {
   readonly due: number | undefined;
   readonly expected: number | undefined;
   readonly late: boolean;
+  readonly likelyLate: boolean;
   readonly day: readonly StatePiece[];
   readonly forYou: readonly MilestoneAsk[];
   readonly asksOthers: number;
   readonly waits: number;
+  readonly waitsForOtherMilestones: readonly MilestoneWaitLabel[];
   readonly waitsIssues: readonly string[];
   readonly waitsMilestones: readonly number[];
   readonly waitsMore: number;
+  readonly waitsMoreMilestones: number;
   readonly members: readonly MilestoneMember[];
   readonly membersMore: number;
-  readonly forecast: undefined;
+  readonly forecast: StatePiece | undefined;
+  readonly forecastIncomplete?: true;
 }
 
 export interface LinesSummary {
   readonly total: number;
   readonly done: number;
   readonly late: number;
+  readonly likelyLate: number;
   readonly blocked: number;
   readonly forYou: number;
   readonly next: MilestoneLine | undefined;
@@ -79,7 +86,8 @@ export function issueMilestonesOf(
     readonly day: (at: number) => string;
     readonly now: number;
     readonly reader: string | undefined;
-  }
+  },
+  forecast?: ReadonlyMap<string, MilestoneForecast>
 ): IssueMilestones {
   const { clock, closedAt, day, reader } = at;
   const now = instant(closedAt ?? null) ?? at.now;
@@ -90,20 +98,26 @@ export function issueMilestonesOf(
   const read = milestones.data;
   if (read === undefined || timeline?.isPending === true) return READING;
   if (timeline?.isError === true) return { kind: "failed" };
-  return { kind: "read", lines: milestoneLines(read, timeline?.data, now, clock, reader, day) };
+  return {
+    kind: "read",
+    lines: milestoneLines(read, timeline?.data, now, clock, reader, day, forecast),
+  };
 }
 
 export function namesTasks(milestones: readonly MilestoneRead[]): boolean {
   return milestones.some((milestone) => milestone.tasks.length > 0);
 }
 
-function dayPiece(piece: WordPiece): StatePiece {
-  return piece.tone === "failed" ? { text: piece.text, tone: "late" } : { text: piece.text };
+function dayPiece(piece: MilestonePiece): StatePiece {
+  const text = piece.text;
+  if (piece.tone === "failed") return { text, tone: "late" };
+  if (piece.forecast === "missing") return { text, tone: "quiet" };
+  return { text };
 }
 
 function lineOf(
   item: MilestoneItem,
-  frame: MilestoneFrame,
+  frame: MilestoneDays,
   reader: string | undefined,
   orders: ReadonlyMap<string, number>
 ): MilestoneLine {
@@ -119,27 +133,48 @@ function lineOf(
     ...(milestone.issue_details ?? []).map((member) => member.key),
   ]);
   const waitIssues = (milestone.waits_for?.issues ?? []).filter((key) => !inside.has(key));
+  const waitsForOtherMilestones = done
+    ? []
+    : openMilestoneWaitLabels(milestone.waits_for).filter((label) => label.issueKey !== undefined);
+  const omittedMilestones = done ? 0 : (milestone.waits_for?.omitted_milestones ?? 0);
+  const lateness = milestoneLateness(item, frame.now);
+  const dates = datePieces(item, frame);
+  const forecast = dates.find((piece) => piece.forecast !== undefined);
   return {
     asksOthers: done
       ? 0
       : waitedAsks(milestone).filter((ask) => ask.state === "open" && ask.recipient !== reader)
           .length,
-    day: datePieces(item, frame).map(dayPiece),
+    day: dates.filter((piece) => piece.forecast === undefined).map(dayPiece),
     done,
     doneAt,
     due,
     dueDate,
     expected,
     forYou: done ? [] : asksForReader(milestone, standing, reader),
-    forecast: undefined,
+    forecast: forecast === undefined ? undefined : dayPiece(forecast),
+    ...(forecast !== undefined &&
+    item.forecast !== undefined &&
+    "at" in item.forecast &&
+    item.forecast.incomplete !== undefined
+      ? { forecastIncomplete: true as const }
+      : {}),
     id: milestone.id,
-    late: pastDue(item, frame.now),
+    late: lateness === "late",
+    likelyLate: lateness === "likely_late",
     members: item.members,
     membersMore: item.membersMore,
     name: milestone.name,
     order: milestone.order,
     sign,
-    waits: done ? 0 : item.waitsFor.length + item.waitsMore,
+    waits: done
+      ? 0
+      : item.waitsForMilestones.length +
+        item.waitsForIssues.length +
+        item.waitsMore +
+        waitsForOtherMilestones.length +
+        omittedMilestones,
+    waitsForOtherMilestones,
     waitsIssues: done ? [] : waitIssues,
     waitsMilestones: done
       ? []
@@ -147,7 +182,8 @@ function lineOf(
           const order = orders.get(id);
           return order === undefined ? [] : [order];
         }),
-    waitsMore: done || inside.size > 0 ? 0 : item.waitsMore,
+    waitsMore: done ? 0 : item.waitsMore + omittedMilestones,
+    waitsMoreMilestones: omittedMilestones,
   };
 }
 
@@ -157,9 +193,10 @@ export function milestoneLines(
   now: number,
   clock: WallClock,
   reader: string | undefined,
-  day: (at: number) => string
+  day: (at: number) => string,
+  forecast?: ReadonlyMap<string, MilestoneForecast>
 ): readonly MilestoneLine[] {
-  const frame: MilestoneFrame = {
+  const frame: MilestoneDays = {
     day,
     now,
     sameDay: (one, other) => {
@@ -170,7 +207,17 @@ export function milestoneLines(
   };
   const items = (() => {
     if (timeline === undefined) {
-      return milestoneItems(milestones, [], [], new Map<string, Span>(), now, clock, null);
+      return milestoneItems(
+        milestones,
+        [],
+        [],
+        new Map<string, Span>(),
+        now,
+        clock,
+        null,
+        false,
+        forecast
+      );
     }
     const ratio = timeline.estimate_ratio ?? null;
     const all = timelineTasks(timeline);
@@ -186,7 +233,8 @@ export function milestoneLines(
       now,
       clock,
       ratio,
-      counted.leftOut
+      counted.leftOut,
+      forecast
     );
   })();
   const open = new Set(
@@ -217,6 +265,7 @@ export function summaryOf(lines: readonly MilestoneLine[]): LinesSummary {
     done: lines.length - open.length,
     forYou: open.filter((line) => line.forYou.length > 0).length,
     late: open.filter((line) => line.late).length,
+    likelyLate: open.filter((line) => line.likelyLate).length,
     next: open[0],
     total: lines.length,
   };
@@ -227,7 +276,9 @@ export const STATE_FACETS = {
   blocked: "Blocked",
   failed: "Could not read",
   for_you: "Waiting on you",
+  incomplete: "Forecast incomplete",
   late: "Late",
+  likely_late: "Likely late",
   none: "No milestones",
   on_time: "Not late",
   reading: "Not read yet",
@@ -236,8 +287,10 @@ export const STATE_FACETS = {
 
 export const STATE_ORDER: readonly string[] = [
   STATE_FACETS.late,
+  STATE_FACETS.likely_late,
   STATE_FACETS.blocked,
   STATE_FACETS.for_you,
+  STATE_FACETS.incomplete,
   STATE_FACETS.on_time,
   STATE_FACETS.all_done,
   STATE_FACETS.none,
@@ -253,7 +306,14 @@ export function stateFacets(read: IssueMilestones): string[] {
   if (summary.done === summary.total) return [STATE_FACETS.all_done];
   return [
     ...(summary.late > 0 ? [STATE_FACETS.late] : []),
-    ...(summary.late === 0 ? [STATE_FACETS.on_time] : []),
+    ...(summary.likelyLate > 0 ? [STATE_FACETS.likely_late] : []),
+    ...(summary.late === 0 && summary.likelyLate === 0
+      ? [
+          read.lines.some((line) => line.forecastIncomplete)
+            ? STATE_FACETS.incomplete
+            : STATE_FACETS.on_time,
+        ]
+      : []),
     ...(summary.blocked > 0 ? [STATE_FACETS.blocked] : []),
     ...(summary.forYou > 0 ? [STATE_FACETS.for_you] : []),
   ];
@@ -267,17 +327,24 @@ export function stateRisk(read: IssueMilestones): number {
   if (read.kind !== "read") return -1;
   const summary = summaryOf(read.lines);
   const open = summary.total - summary.done;
-  return summary.late * 100_000_000 + summary.blocked * 10_000 + summary.forYou * 100 + open;
+  return (
+    summary.late * 100_000_000 +
+    summary.likelyLate * 1_000_000 +
+    summary.blocked * 10_000 +
+    summary.forYou * 100 +
+    open
+  );
 }
 
 export interface StatePiece {
   readonly text: string;
-  readonly tone?: "blocked" | "late" | "you";
+  readonly tone?: "blocked" | "late" | "quiet" | "you";
 }
 
 export const PRIORITY_ISSUE_WORDS = {
   done_of: (done: number, total: number) => `${done} of ${total} done`,
   late: (count: number) => `${count} late`,
+  likely_late: (count: number) => `${count} likely late`,
   blocked: (count: number) => `${count} blocked`,
   for_you: (count: number) => `${count} waiting on you`,
   waiting_on_you: "waiting on you",
@@ -316,6 +383,9 @@ export function statePieces(read: IssueMilestones): readonly StatePiece[] {
     ...(summary.late === 0
       ? []
       : [{ text: PRIORITY_ISSUE_WORDS.late(summary.late), tone: "late" as const }]),
+    ...(summary.likelyLate === 0
+      ? []
+      : [{ text: PRIORITY_ISSUE_WORDS.likely_late(summary.likelyLate), tone: "late" as const }]),
     ...(summary.blocked === 0
       ? []
       : [{ text: PRIORITY_ISSUE_WORDS.blocked(summary.blocked), tone: "blocked" as const }]),
@@ -376,6 +446,32 @@ export function dayWords(timeZone: string, now: number): DayWords {
       return needsYear(Number(match[1]), Number(match[2]), thisYear) ? longUtc(at) : shortUtc(at);
     },
   };
+}
+
+export function sameForecasts(
+  one: ReadonlyMap<string, MilestoneForecast> | undefined,
+  other: ReadonlyMap<string, MilestoneForecast>
+): boolean {
+  if (one === undefined || one.size !== other.size) return false;
+  for (const [id, forecast] of other) {
+    const was = one.get(id);
+    if (was === undefined) return false;
+    if ("missing" in forecast || "missing" in was) {
+      if (!("missing" in forecast && "missing" in was && forecast.missing === was.missing))
+        return false;
+    } else if (
+      forecast.at !== was.at ||
+      forecast.late !== was.late ||
+      forecast.sooner !== was.sooner ||
+      forecast.incomplete?.undated !== was.incomplete?.undated ||
+      forecast.incomplete?.tasks !== was.incomplete?.tasks ||
+      forecast.incomplete?.childIssues !== was.incomplete?.childIssues ||
+      forecast.incomplete?.dependencies?.join("\n") !== was.incomplete?.dependencies?.join("\n")
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function nextAt(read: IssueMilestones): number {

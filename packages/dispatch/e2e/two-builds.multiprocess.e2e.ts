@@ -536,7 +536,13 @@ async function seedCheckInVisit(issue: string): Promise<Visit> {
       const pane = inboxPane(page);
       await selectRow(page, currentRow);
       const card = pane.locator(`[data-inbox-thread-card="${thread}"]`);
-      await expect(card.locator("[data-check-in-foot-line]").getByRole("button")).toBeVisible();
+      // The schedule moved from the footer to the pane head, and both builds expose it as a button.
+      await card.getByRole("button", { name: /^(Next check-in|Check-in due) /u }).click();
+      const schedule = page.getByRole("menu", { exact: true, name: "Check-in" });
+      await expect(
+        schedule.getByRole("menuitemradio", { checked: true, exact: true, name: "Every 2 hours" })
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
       const reminder = card.locator("[data-check-in-line]");
       await reminder.getByRole("button").click();
       await expect(reminder.locator("[data-check-in-reminder]")).toBeVisible();

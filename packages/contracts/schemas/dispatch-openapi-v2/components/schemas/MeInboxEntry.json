@@ -24,7 +24,7 @@
       "$ref": "#/components/schemas/MeInboxPriorityRank"
     },
     "thread": {
-      "$ref": "#/components/schemas/MyReplyRow"
+      "$ref": "#/components/schemas/MyReplyRowV2"
     },
     "type": {
       "enum": [

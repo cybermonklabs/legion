@@ -12,6 +12,7 @@ import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
 import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
+import { PLAN_WORDS as PLAN_WORDS_DRAWN, TREE_LABEL } from "./plan-filter/plan-words";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
 import { TIMELINE_WORDS } from "./timeline/timeline-words";
 
@@ -204,17 +205,6 @@ export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
 
 export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 
-export const PLAN_WORDS = joinWords("PLAN_WORDS", {
-  chart: "Timeline",
-  cycle: "Steps that need each other",
-  /** Before the date of the due mark: the end of the issue's due day. */
-  due: "Due",
-  no_estimate: "No estimate",
-  /** The line that marks now on the chart's axis. */
-  now: "Now",
-  tasks: "Tasks",
-} as const);
-
 export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
   edges: {
     anchored_to: "anchored item",
@@ -392,6 +382,11 @@ const APPROVAL_STATE_WORDS = joinWords("APPROVAL_STATE_WORDS", {
   stale: "Approved, and changed since",
 } as const);
 
+/** The plan chart's words, with anything a part file adds to them. The chart itself reads them
+ *  from `plan-filter/plan-words.ts`, so that a reader of the chart alone does not load every word
+ *  of the page; `page-words.test.ts` holds the two to the same words. */
+export const PLAN_WORDS = joinWords("PLAN_WORDS", PLAN_WORDS_DRAWN);
+
 export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   add: "Add",
   add_label: "Add a label",
@@ -521,7 +516,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   takeable_now: "free for another agent to take now",
   target_gone: "Deleted",
   target_stale: "Not updated since this decision changed",
-  tree: "Issue tree",
+  tree: TREE_LABEL,
   unassigned: "Unassigned",
   unchecked: "running state unknown",
   unfold: "Unfold",

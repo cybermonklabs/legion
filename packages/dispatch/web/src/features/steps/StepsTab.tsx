@@ -29,8 +29,15 @@ import {
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { useStepsCatchUp } from "./steps-catch-up";
-import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
+import { type StepsCatchUpStart, useStepsCatchUp } from "./steps-catch-up";
+import type {
+  ClaimStep,
+  PlannedStep,
+  ShownState,
+  StepCommits,
+  StepRow,
+  StepTaskRows,
+} from "./steps-model";
 
 const COLUMNS = [
   "Step",
@@ -170,6 +177,32 @@ function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   return <StateLabel shown={step} />;
 }
 
+function ClaimStepState({ step }: { step: ClaimStep }): ReactNode {
+  const label =
+    step.state === "running" ? (
+      <StateLabel shown={{ state: step.state }} />
+    ) : (
+      <span className={step.state === "done" ? `font-medium ${successText}` : textMutedOnSurface}>
+        {step.state}
+      </span>
+    );
+  return (
+    <>
+      {label}
+      {step.started_at === null ? null : (
+        <span className={`ml-2 ${textMutedOnSurface}`}>
+          Started <Time at={step.started_at} />
+        </span>
+      )}
+      {step.ended_at === null ? null : (
+        <span className={`ml-2 ${textMutedOnSurface}`}>
+          Ended <Time at={step.ended_at} />
+        </span>
+      )}
+    </>
+  );
+}
+
 export function taskNeedsLine({
   needs,
   planned,
@@ -211,6 +244,49 @@ export function RunAgent({
   );
 }
 
+function PlannedSteps({
+  claimSteps,
+  planned,
+  task,
+}: Pick<StepTaskRows, "claimSteps" | "planned" | "task">): ReactNode {
+  const steps = claimSteps ?? planned;
+  return steps.length === 0 ? null : (
+    <ol aria-label={plannedStepsName(task)} className="flex flex-wrap gap-2 text-xs">
+      {steps.map((step) => (
+        <li className={`rounded-md border px-2 py-1 ${card}`} key={step.step}>
+          {claimSteps?.length !== 1 || step.name !== task ? (
+            <>
+              <span className={`tabular-nums ${textMutedOnSurface}`}>{step.step}</span>{" "}
+              <span className={`font-medium ${textPrimaryOnSurface}`}>{step.name}</span>{" "}
+            </>
+          ) : null}
+          {"started_at" in step ? <ClaimStepState step={step} /> : <PlannedState step={step} />}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function ClaimPlanOutline({ tasks }: { tasks: readonly StepTaskRows[] }): ReactNode {
+  if (tasks.length === 0) return null;
+  return (
+    <section aria-label="Claim plan" className="space-y-3">
+      <h2 className="text-sm font-semibold">Claim plan</h2>
+      <ol className="space-y-2">
+        {tasks.map((row) => (
+          <li className={`space-y-1 rounded-lg p-3 ${card}`} key={row.task}>
+            <h3 className="text-sm font-medium">{row.task}</h3>
+            {row.needs !== null && row.needs.length > 0 ? (
+              <p className={`text-xs ${textSecondaryOnCanvas}`}>Needs {row.needs.join(", ")}</p>
+            ) : null}
+            <PlannedSteps {...row} />
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 export function TaskSection({
   standalone = false,
   task: { needs, planned, planVersions, rows, runsInHistory, task },
@@ -232,17 +308,7 @@ export function TaskSection({
       {needsLine === null ? null : (
         <p className={`text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
       )}
-      {planned.length === 0 ? null : (
-        <ol aria-label={plannedStepsName(task)} className="flex flex-wrap gap-2 text-xs">
-          {planned.map((step) => (
-            <li className={`rounded-md border px-2 py-1 ${card}`} key={step.step}>
-              <span className={`tabular-nums ${textMutedOnSurface}`}>{step.step}</span>{" "}
-              <span className={`font-medium ${textPrimaryOnSurface}`}>{step.name}</span>{" "}
-              <PlannedState step={step} />
-            </li>
-          ))}
-        </ol>
-      )}
+      <PlannedSteps planned={planned} task={task} />
       {rows.length === 0 ? (
         <p className={`text-xs ${textMutedOnCanvas}`}>
           {runsInHistory === true ? "See this task’s runs under Other task runs." : noRunLine(task)}
@@ -345,9 +411,13 @@ function RunsTable({
   );
 }
 
-export function useStepRecords(issueKey: string, active: boolean): UseQueryResult<IssueSteps> {
+export function useStepRecords(
+  issueKey: string,
+  active: boolean,
+  onStart: StepsCatchUpStart = "catch-up"
+): UseQueryResult<IssueSteps> {
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useStepsCatchUp(issueKey, active, "catch-up");
+  useStepsCatchUp(issueKey, active, onStart);
   return query;
 }
 

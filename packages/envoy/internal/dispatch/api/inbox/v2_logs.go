@@ -44,8 +44,8 @@ type myThreadsV2 struct {
 // myThreadV2 is a row of GET /api/v2/me/threads: the thread, and the labels its issue carries now,
 // an empty list where it has no issue.
 type myThreadV2 struct {
-	displaymodel.MyReplyRow `dispatch:"private"`
-	Labels                  []string `json:"labels" nullable:"false"`
+	displaymodel.MyReplyRowV2 `dispatch:"private"`
+	Labels                    []string `json:"labels" nullable:"false"`
 }
 
 func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
@@ -98,6 +98,7 @@ func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 		issueLabels: true,
 		trees:       texttrees.Wanted(r),
 		afterRaw:    core.Deref(query.After),
+		previews:    true,
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -105,7 +106,7 @@ func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]myThreadV2, len(page.Rows))
 	for index, row := range page.Rows {
-		items[index] = myThreadV2{MyReplyRow: row, Labels: []string{}}
+		items[index] = myThreadV2{MyReplyRowV2: row, Labels: []string{}}
 		if row.Issue != nil {
 			items[index].Labels = labelfold.Carried(page.labels, row.Issue.Key)
 		}

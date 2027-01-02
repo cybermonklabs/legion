@@ -28,11 +28,13 @@ const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 const ANSWERED_PUTS: readonly string[] = [
   "acceptSuggestion",
   "answerAsk",
+  "changeClaimStep",
   "claimIssue",
   "rejectSuggestion",
   "reopenComment",
   "resolveAsk",
   "resolveComment",
+  "saveClaimPlan",
 ] satisfies ClientMethod[];
 const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
@@ -53,6 +55,7 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "resolveAsk",
   "resolveComment",
   "retractResult",
+  "saveClaimPlan",
   "unfollowAsk",
   "unfollowCommentThread",
   "writePersonWait",
@@ -130,6 +133,10 @@ test("every DispatchClient method reaches Dispatch through its one request funct
           return issuePatchResponse(path, init?.body);
         }
         const written = leastAnswerFor(method, path);
+        if (written !== undefined && name === "saveClaimPlan" && typeof init?.body === "string") {
+          const { id, version } = JSON.parse(init.body);
+          return Response.json({ id, version }, { status: written.status });
+        }
         return written === undefined
           ? Response.json({})
           : Response.json(written.body, { status: written.status });

@@ -21,6 +21,10 @@ import { MarkdownTableViewsProvider } from "./components/markdown-table-state";
 import { DRAFT_STORES } from "./drafts.generated";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
+import {
+  CheckInChartSlot,
+  CheckInStandingSlot,
+} from "./features/inbox/check-ins/check-in-chart-slots";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
@@ -35,6 +39,19 @@ import { ConnectionErrorPage, ShellMessagePage, SignInPage } from "./message-pag
 import { linkHoverText, linkText, textSecondaryOnSurface } from "./theme/shell-classes";
 
 const noPushUI = () => ({ default: () => null });
+// The Inbox's check-in chart and row chips read the issue's timeline, which the issue page owns;
+// the Inbox takes them from these slots (features/inbox/check-ins/check-in-chart-slots.ts).
+const CheckInChart = lazy(() =>
+  import("./features/issue-page/timeline/check-in/CheckInChart").then((module) => ({
+    default: module.CheckInChart,
+  }))
+);
+const CheckInStanding = lazy(() =>
+  import("./features/issue-page/timeline/check-in/CheckInStanding").then((module) => ({
+    default: module.CheckInStanding,
+  }))
+);
+
 const PushBrowser = lazy(() =>
   import("./features/push/PushBrowser").then(
     ({ PushBrowser }) => ({ default: PushBrowser }),
@@ -75,7 +92,11 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
       <TextAskCard.Provider value={TextAskBlockCard}>
         <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
           <MarkdownTableViewsProvider key={login}>
-            <AppShell user={user} />
+            <CheckInChartSlot.Provider value={CheckInChart}>
+              <CheckInStandingSlot.Provider value={CheckInStanding}>
+                <AppShell user={user} />
+              </CheckInStandingSlot.Provider>
+            </CheckInChartSlot.Provider>
           </MarkdownTableViewsProvider>
         </StandaloneParagraphClassifier.Provider>
       </TextAskCard.Provider>

@@ -14,10 +14,11 @@
       "type": "string"
     },
     "session_id": {
+      "description": "Empty only for the Legion daemon of a project the reader cannot see. An ordinary session keeps its ID.",
       "type": "string"
     },
     "session_title": {
-      "description": "The newest title the session stamped; empty where it stamped none and where the reader may not see the session.",
+      "description": "The newest title the session stamped. Empty if the session stamped no title or the reader cannot see the session.",
       "type": "string"
     },
     "text": {

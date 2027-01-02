@@ -2342,6 +2342,54 @@ test("an issue with no plan task and no Legion task draws the empty line and no 
   }
 });
 
+test("the Plan reads an issue without a plan document once, then shows a saved claim outline", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const client = slotClient({ steps: null });
+  const issue = issueRead();
+  try {
+    await onFakeClock(async () => {
+      const view = renderSlot(client, {
+        ...issue,
+        artifacts: (issue.artifacts ?? []).filter((one) => one.role !== "plan"),
+        plan_artifact_id: "",
+      });
+      try {
+        await tick(301_000, 1_000);
+        expect(listSteps.mock.calls).toEqual([[KEY]]);
+        expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+
+        listSteps.mockResolvedValue({
+          ...NO_STEPS,
+          claim_tasks: [
+            {
+              claim_plan: { id: "d1143036-08ea-4c92-9882-94cc688fda8f", version: 1 },
+              document: null,
+              needs: [],
+              planned: [{ name: "reviewer", state: "not started", step: 1 }],
+              steps: [],
+              task: "deliver",
+            },
+          ],
+        });
+        act(() =>
+          refreshQueries(client, [{ exact: true, queryKey: issueStepsQuery(KEY).queryKey }])
+        );
+        await tick(0);
+        expect(view.getByRole("region", { name: "Claim plan" }).textContent).toContain("reviewer");
+        expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+      } finally {
+        view.unmount();
+        client.clear();
+      }
+    });
+  } finally {
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
 test("an open issue past its due day with no plan task, output or issue under it says the red Late above the empty line and draws no chart; one due today, closed or with no due day says the empty line alone", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2704,17 +2752,33 @@ test("a date that would stand on the hour before it takes the next step", () => 
 
 test("dates of months that would touch take the multiple of 28 days that gives them room", () => {
   const years = ["2025-01-01T12:00:00Z", "2026-11-24T19:00:00Z"] as const;
-  expect(axisWords("en-US", years, 228), "196 days").toEqual([
-    "Jan 2",
-    "Jul 17",
-    "Jan 29",
-    "Aug 13",
-  ]);
+  expect(axisWords("en-US", years, 228), "196 days").toEqual(["Jul 17", "Jan 29", "Aug 13"]);
   expect(axisWords("pt-BR", years, 228), "224 days").toEqual([
-    "2 de jan.",
     "14 de ago.",
     "26 de mar.",
     "5 de nov.",
+  ]);
+});
+
+test("a tick nearer the axis's start than its words are wide is left out, as its words would stand outside the chart", () => {
+  const near = ["2026-12-31T20:00:00Z", "2027-01-08T00:00:00Z"] as const;
+  expect(axisWords("en-US", near, 228), "Jan 1 is 5.3 px from the start").toEqual([
+    "Jan 3",
+    "Jan 5",
+    "Jan 7",
+  ]);
+  const fits = ["2026-12-31T04:00:00Z", "2027-01-04T04:00:00Z"] as const;
+  const cut = ["2026-12-31T06:00:00Z", "2027-01-04T06:00:00Z"] as const;
+  expect(axisWords("en-US", fits, 228), "Jan 1's 46 px at 47.5 px").toEqual([
+    "Jan 1",
+    "Jan 2",
+    "Jan 3",
+    "Jan 4",
+  ]);
+  expect(axisWords("en-US", cut, 228), "Jan 1's 46 px at 42.8 px").toEqual([
+    "Jan 2",
+    "Jan 3",
+    "Jan 4",
   ]);
 });
 

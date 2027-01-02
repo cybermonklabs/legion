@@ -83,6 +83,9 @@ import { TIMELINE_WORDS } from "./timeline-words";
 export interface Frame {
   readonly axis: GanttAxis;
   readonly closed: boolean;
+  /** Whether the chart stands in a pane (`Timeline`'s `compact`): a row's label keeps to one line
+   *  and its facts are one short word at the line's end. */
+  readonly compact?: boolean;
   readonly cut: number | undefined;
   readonly day: (at: number) => string;
   readonly finish: { readonly at: number; readonly late: boolean } | undefined;
@@ -448,15 +451,15 @@ function undatedWords(undated: Undated, names: ReadonlyMap<string, TaskName>): s
 }
 
 export function RunMark({
-  id,
   lane,
   look,
+  marks,
   name,
   style,
 }: {
-  id: string;
   lane: Lane;
   look: string;
+  marks: Readonly<Record<string, string>>;
   name: string;
   style: CSSProperties | undefined;
 }): ReactNode {
@@ -487,7 +490,7 @@ export function RunMark({
         aria-label={name}
         className={`block size-full rounded-xs ${look} ${focusVisibleRing}`}
         data-plan-stop=""
-        data-timeline-run={id}
+        {...marks}
         onFocus={fit}
         role="img"
         tabIndex={-1}
@@ -504,6 +507,40 @@ export function RunMark({
         {name}
       </span>
     </span>
+  );
+}
+
+type ClaimStep = NonNullable<TimelineTask["claim"]>["steps"][number];
+
+export const CLAIM_STEP_LOOK = `bg-page-muted ${pageTimelineRun}`;
+
+export const CLAIM_DROPPED_LOOK = "border-[1.5px] border-page-muted";
+
+function claimStepSpan(step: ClaimStep, now: number): Span | undefined {
+  const start = instant(step.started_at);
+  const end = instant(step.ended_at);
+  if (start === undefined) return end === undefined ? undefined : { from: end, to: end };
+  if (end !== undefined) return { from: start, to: Math.max(start, end) };
+  return step.state === "running"
+    ? { from: start, to: Math.max(start, now) }
+    : { from: start, to: start };
+}
+
+function claimStepWords(step: ClaimStep, span: Span, frame: Frame): string {
+  const dropped = step.state === "dropped";
+  const start = instant(step.started_at);
+  if (start === undefined)
+    return TIMELINE_WORDS.claim_step_point(step.name, frame.when(span.to), dropped);
+  const end = instant(step.ended_at);
+  if (end === undefined && step.state !== "running") {
+    return TIMELINE_WORDS.claim_step_unended(step.name, frame.when(start), dropped);
+  }
+  return TIMELINE_WORDS.claim_step(
+    step.name,
+    hoursWords(span.to - span.from),
+    frame.when(start),
+    end === undefined ? null : frame.when(end),
+    dropped
   );
 }
 
@@ -777,6 +814,11 @@ export function taskParts({
     return span === undefined ? [] : [{ run, span }];
   });
   const lanes = runLanes(runs.map(({ span }) => span));
+  const steps = (task.claim?.steps ?? []).flatMap((step) => {
+    const span = claimStepSpan(step, now);
+    return span === undefined ? [] : [{ span, step }];
+  });
+  const stepLanes = runLanes(steps.map(({ span }) => span));
   const worked = runs.filter(({ run }) => run.role !== "plan");
   const started = child === undefined || state !== "under_way" ? undefined : startedAt(child, now);
   const firstWork =
@@ -819,7 +861,8 @@ export function taskParts({
   });
   const href = child === undefined ? undefined : childIssueHref(child.key);
   const title = child === undefined ? name?.name : child.title;
-  const titleLook = `font-semibold ${
+  // In a pane a row's name is in the axis's small type, at its normal weight.
+  const titleLook = `${frame.compact === true ? "" : "font-semibold"} ${
     quiet ? "text-page-quiet" : frame.cut !== undefined && changed ? "text-page-step" : ""
   }`;
   const label = (
@@ -965,7 +1008,6 @@ export function taskParts({
         const id = `${run.role} ${run.attempt} ${run.session_id} ${span.from}`;
         return (
           <RunMark
-            id={id}
             key={id}
             lane={lanes[index] ?? { lane: 0, lanes: 1 }}
             look={
@@ -973,11 +1015,22 @@ export function taskParts({
                 ? STOPPED_LOOK[run.role]
                 : `${ROLE_LOOK[run.role]} ${failed ? SENT_BACK_LOOK : ""}`
             }
+            marks={{ "data-timeline-run": id }}
             name={runWords(run, span, frame)}
             style={spanStyle(axis, span)}
           />
         );
       })}
+      {steps.map(({ span, step }, index) => (
+        <RunMark
+          key={step.step}
+          lane={stepLanes[index] ?? { lane: 0, lanes: 1 }}
+          look={step.state === "dropped" ? CLAIM_DROPPED_LOOK : CLAIM_STEP_LOOK}
+          marks={{ "data-timeline-claim-step": String(step.step) }}
+          name={claimStepWords(step, span, frame)}
+          style={spanStyle(axis, span)}
+        />
+      ))}
       {planned === undefined || done !== undefined || planned.to > planned.from ? null : (
         <i
           aria-hidden="true"

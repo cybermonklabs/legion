@@ -8,7 +8,7 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
-import { FAILED_READ_RETRY } from "./tree-focus";
+import { conversationOpenings, FAILED_READ_RETRY, focusedRowIn } from "./tree-focus";
 
 const PARTS = {
   tree: `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`,
@@ -33,19 +33,30 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
 function reachPart(
   part: keyof typeof PARTS,
   landing: AbortController,
+  opensConversation: boolean,
   left = DRAWING_FRAMES
 ): void {
   if (landing.signal.aborted) return;
-  const found = document.querySelector<HTMLElement>(PARTS[part]);
+  const selector = opensConversation ? `[data-issue-body] ${PARTS[part]}` : PARTS[part];
+  const found = document.querySelector<HTMLElement>(selector);
   if (found === null || found.closest("[hidden]") !== null) {
-    if (left > 0) requestAnimationFrame(() => reachPart(part, landing, left - 1));
+    if (left > 0)
+      requestAnimationFrame(() => reachPart(part, landing, opensConversation, left - 1));
     else landing.abort();
     return;
   }
-  const inside = TAKES_FOCUS[part];
-  const takes = inside === undefined ? found : (found.querySelector<HTMLElement>(inside) ?? found);
+  const focused = opensConversation ? focusedRowIn(found) : null;
+  if (opensConversation && focused === null) {
+    const open = conversationOpenings.get(found);
+    if (open === undefined) landing.abort();
+    else open(landing.signal);
+    return;
+  }
   landing.abort();
-  takes.focus({ preventScroll: true });
+  const inside = TAKES_FOCUS[part];
+  const takes =
+    focused ?? (inside === undefined ? found : (found.querySelector<HTMLElement>(inside) ?? found));
+  if (focused === null) takes.focus({ preventScroll: true });
   showPart(found, takes);
   keepPartOnScreen(found, takes, SETTLING_FRAMES);
 }
@@ -148,9 +159,12 @@ export function useIssueKeymap(issueKey: string): void {
                     into.closest(PARTS[part]) !== null ||
                     into.matches(FAILED_READ_RETRY))
               );
-        navigate(path(issueKey, active));
+        const to = path(issueKey, active);
+        const opensConversation =
+          active !== "conversation" && to === presetPath(issueKey, "conversation");
+        navigate(to);
         if (part !== undefined && landing !== undefined)
-          requestAnimationFrame(() => reachPart(part, landing));
+          requestAnimationFrame(() => reachPart(part, landing, opensConversation));
       },
     }))
   );

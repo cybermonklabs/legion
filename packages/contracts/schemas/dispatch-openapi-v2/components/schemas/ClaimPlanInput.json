@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "previous_version": {
+      "type": "integer"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/ClaimPlanTask"
+      },
+      "type": "array"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "previous_version",
+    "tasks"
+  ],
+  "type": "object"
+}

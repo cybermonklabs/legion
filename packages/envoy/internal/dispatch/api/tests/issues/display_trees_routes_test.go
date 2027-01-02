@@ -64,7 +64,7 @@ func kindMode(_, holder map[string]any) pmdoc.DisplayMode {
 func replyRowMode(_, holder map[string]any) pmdoc.DisplayMode { return rowKindMode(holder) }
 
 func replyLineMode(above, holder map[string]any) pmdoc.DisplayMode {
-	if apitest.MemberString(holder, "kind") == "answer" {
+	if kind := apitest.MemberString(holder, "kind"); kind == "answer" || kind == "ask" {
 		return pmdoc.DisplayLatest
 	}
 	if apitest.MemberString(above, "kind") == "message" {
@@ -178,6 +178,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.ReferenceLink{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "the issue references reads", Only: nil},
 	{Row: nodes.ReferenceLinkReadForTest{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "GET /api/v1/issues/{key}/references", Only: nil},
 	{Row: displaymodel.MyReplyRow{}, Field: "Subject", Form: apitest.TreeSibling, Mode: replyRowMode, Reads: "the caller's replies read", Only: nil},
+	{Row: displaymodel.MyReplyRowV2{}, Field: "Subject", Form: apitest.TreeSibling, Mode: replyRowMode, Reads: "the caller's v2 Inbox and threads reads", Only: nil},
 	{Row: displaymodel.MyReplyReply{}, Field: "FirstLine", Form: apitest.TreeSibling, Mode: replyLineMode, Reads: "the caller's replies read", Only: nil},
 	{Row: graph.PersonNodeForTest{}, Field: "Title", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v1/people/{login}/nodes and GET /api/v2/nodes", Only: nil},
 	{Row: displaymodel.SearchResult{}, Field: "Snippet", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the search reads", Only: nil},

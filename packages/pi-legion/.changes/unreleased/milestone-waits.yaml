@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  The Dispatch controller field inventory includes qualified milestone wait references.
+time: 2027-01-02T05:12:45Z
+custom:
+  Issue: INFRA-10248

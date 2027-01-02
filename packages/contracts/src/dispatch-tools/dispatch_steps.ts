@@ -6,7 +6,15 @@ export function dispatch_steps() {
     order: 6200,
     example: { issue: "DSP-1" },
     description:
-      "Read an issue's planned tasks and recorded Legion runs, including on closed issues. " +
+      "Read an issue's planned tasks and step states, including on closed issues. " +
+      "If you hold the ordinary claim, save a steps.md with --file, or record a step with start, done or drop. " +
+      "Dispatch supplies the timestamps. Starting with unfinished dependencies prints a warning and still starts the step. " +
+      "Done before start records an end with an unknown start. Start after done or drop reopens the step. " +
+      "\n\nIn steps.md, begin each task with a heading or a top-level list item. Use the short task ID. " +
+      "Indent named steps and `needs: other-task` under their task. A task with no named steps is itself a step. " +
+      "For named steps, give the step name or its number after the task on the command line. " +
+      "Saving a new outline keeps recorded states for steps that still match. " +
+      "\n\nFor Legion work, the command reads recorded runs. " +
       "The task total includes tasks that have not run. The report names the newest run's experiment and variant if available. " +
       "Tasks in the newest plan come first in plan order. Other tasks follow in the order they first ran. " +
       "A task line lists dependencies and planned steps with their state in that plan run. " +
@@ -25,6 +33,16 @@ export function dispatch_steps() {
       "A missing field shows `-`. An issue with no plan and no runs shows 0 steps in 0 tasks. A missing issue returns ISSUE_NOT_FOUND.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
+      outline: z
+        .string()
+        .describe("Contents of steps.md. On the CLI, read them with --file.")
+        .optional(),
+      action: z.enum(["start", "done", "drop"]).describe("The step change to record.").optional(),
+      task: z.string({ min: 1 }).describe("Short task ID for start, done or drop.").optional(),
+      step: z
+        .string({ min: 1 })
+        .describe("A step name or number for a task with named steps.")
+        .optional(),
     }),
     strict: true,
   } as const satisfies DispatchToolSpec;

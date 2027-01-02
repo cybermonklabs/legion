@@ -4,9 +4,10 @@ import { createContext, useContext } from "react";
 import { compiledBlockSchema } from "../doc/schema";
 import { decisionBlockOf } from "../issue/decision-text";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
-import { nodeWords, type TreeNode } from "./issue-tree";
+import type { TreeNode } from "./issue-tree";
 import { rowSelectorOf } from "./tree-focus";
 import { pathTo } from "./tree-fold";
+import { nodeWords } from "./tree-words";
 
 export const NoteOwnAct = createContext<(reference: string) => void>(() => {});
 

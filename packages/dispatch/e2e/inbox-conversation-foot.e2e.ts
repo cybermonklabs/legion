@@ -1254,7 +1254,7 @@ async function seedCheckInThread(): Promise<{ key: string; thread: string }> {
   const thread = await seedCommentThread(
     issue.key,
     "Can you prepare the release?",
-    "The import works. I am checking recurring events."
+    "Overall: The import works.\n\nDoing:\n- Checking recurring events."
   );
   await turnOnCheckIn("alice", issue.key, thread, THREAD_SESSION.session_id);
   return { key: issue.key, thread };
@@ -1283,7 +1283,7 @@ function conversationForms(page: Page): Promise<string> {
 
 for (const config of [WINDOWS[0], WINDOWS[2]] as Config[]) {
   // SLOW(>=2s): a thread with a check-in seeded, its check-in read held past the fold's decision, then its foot read folded and open and its menu opened.
-  test(`replies at the foot at ${config.width} px: a thread's check-in stands in the foot under the conversation's line, in sight with the replies folded and open, and its menu opens there`, async ({
+  test(`at ${config.width} px a check-in's schedule opens from the pane head and the foot keeps its conversation folded and open`, async ({
     page,
   }, info) => {
     const { key, thread } = await seedCheckInThread();
@@ -1306,23 +1306,17 @@ for (const config of [WINDOWS[0], WINDOWS[2]] as Config[]) {
       `[data-inbox-thread-card="${thread}"]`
     );
     const foot = card.locator("[data-held-foot]").last();
-    const control = foot.locator("[data-check-in-foot-line]");
+    // The check-in's schedule moved into the pane head, above both forms of the conversation.
+    const control = card.locator("[data-check-in-head] [data-check-in-schedule]");
     await expect(conversation(card)).toHaveAttribute("data-foot-conversation", /^(?:open|line)$/u);
     await twoFrames(page);
     const decided = await conversation(card).getAttribute("data-foot-conversation");
-    const place = () =>
-      card
-        .locator("[data-inbox-thread-turn]")
-        .first()
-        .evaluate((turn) => Math.round(turn.getBoundingClientRect().top));
-    const before = await place();
-    await expect(control, "the check-in control while its read is held").toHaveCount(0);
+    const before = await boxOf(foot, "the foot before the schedule loads");
+    await expect(control, "the schedule while its read is held").toHaveCount(0);
     release();
-    await expect(control, "the check-in control in the foot").toBeVisible();
+    await expect(control, "the schedule in the pane head").toBeVisible();
     await twoFrames(page);
-    expect(await place(), "the root's top after the check-in control came into the foot").toBe(
-      before
-    );
+    expect(await boxOf(foot, "the foot after the schedule loads")).toEqual(before);
     await expect(conversation(card)).toHaveAttribute("data-foot-conversation", decided ?? "");
     expect(await conversationForms(page), "the conversation's forms, frame by frame").toBe(
       decided ?? ""
@@ -1335,17 +1329,22 @@ for (const config of [WINDOWS[0], WINDOWS[2]] as Config[]) {
       }
       await twoFrames(page);
       const drawn = await boxOf(line(card), `the conversation's line, ${form}`);
-      const standing = await boxOf(control, `the check-in control, ${form}`);
-      const box = await boxOf(foot.locator("[data-held-foot-box]"), `the text box, ${form}`);
-      expect(
-        standing.top,
-        `the check-in control stands under the line, ${form}`
-      ).toBeGreaterThanOrEqual(drawn.bottom);
-      expect(
-        box.top,
-        `the text box stands under the check-in control, ${form}`
-      ).toBeGreaterThanOrEqual(standing.bottom);
-      await expect(control, `the check-in control in sight, ${form}`).toBeInViewport({ ratio: 1 });
+      const standing = await boxOf(control, `the schedule, ${form}`);
+      const box = await boxOf(foot.getByRole("textbox"), `the text box, ${form}`);
+      expect(standing.bottom, `the schedule stands above the foot, ${form}`).toBeLessThanOrEqual(
+        (await boxOf(foot, `the foot, ${form}`)).top
+      );
+      if (form === "open") {
+        expect(drawn.bottom, "the open conversation stands above the box").toBeLessThanOrEqual(
+          box.top
+        );
+      } else {
+        expect(drawn.top, "the folded conversation shares the box's row").toBeLessThan(box.bottom);
+        expect(drawn.bottom, "the folded conversation shares the box's row").toBeGreaterThan(
+          box.top
+        );
+      }
+      await expect(control, `the schedule in sight, ${form}`).toBeInViewport({ ratio: 1 });
       await foot.screenshot({ path: info.outputPath(`check-in-foot-${config.width}-${form}.png`) });
     }
     const trigger = control.getByRole("button");

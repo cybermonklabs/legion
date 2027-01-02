@@ -17,7 +17,7 @@ import { abortOnReaderAct } from "../../../components/reader-acts";
 import { newestRun, planRuns } from "../../plan/plan-runs";
 import { useRunsFold } from "../../plan/runs-fold";
 import { standsFailed } from "../../refs/reference-target";
-import { StepHistory, TaskSection } from "../../steps/StepsTab";
+import { ClaimPlanOutline, StepHistory, TaskSection } from "../../steps/StepsTab";
 import { useStepsCatchUp } from "../../steps/steps-catch-up";
 import { useAddressTarget } from "../address-target";
 import { drawnLine, firstLineOf } from "../first-line";
@@ -25,7 +25,6 @@ import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
 import { landOnRow } from "../IssueTree";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
-import { nodeWords } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -39,6 +38,7 @@ import {
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { blocksKey } from "../tree-read-state";
+import { nodeWords } from "../tree-words";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -136,7 +136,7 @@ export function ViewPlanSlot({
       ),
     [planBlocks.data]
   );
-  const { cardRuns, otherTasks } = useMemo(
+  const { cardRuns, claimTasks, otherTasks } = useMemo(
     () => planRuns(stepsRead.data, artifact, taskIds),
     [artifact, stepsRead.data, taskIds]
   );
@@ -199,6 +199,8 @@ export function ViewPlanSlot({
       : blockTask === undefined
         ? !fromSteps
         : lands(blockTask);
+  const showsClaimPlan = address.filter === "" && claimTasks.length > 0;
+  const emptyLine = address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match;
   return (
     <NoTooltips>
       {}
@@ -206,11 +208,12 @@ export function ViewPlanSlot({
         className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]"
         ref={panel}
       >
+        {showsClaimPlan ? <ClaimPlanOutline tasks={claimTasks} /> : null}
         <PlanFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}
           context={view.context}
-          emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
+          {...(showsClaimPlan ? {} : { emptyLine })}
           filtered={address.filter !== ""}
           filtering={view.filtering}
           focusReveal
