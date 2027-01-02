@@ -218,6 +218,14 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 				return err
 			},
 		},
+		{
+			keys:   []string{"internal/record TakeOverKeptApprovals 1", "internal/record TakeOverKeptApprovals 2"},
+			bounds: []pgplan.Bound{scansOf(tokenScan), scansOf(tokenScan)},
+			call: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := TakeOverKeptApprovals(ctx, tx, "LEGION")
+				return err
+			},
+		},
 		recordOne("internal/record Postgres.HolderClaims 1", scansOf(issueScan(5)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.HolderClaims(ctx, tx, "legion", "LEGION")
 			return err

@@ -63,6 +63,8 @@ internal/record Postgres.TreeIssues 1 token
 internal/record Postgres.UnclaimedKept 1 token
 internal/record Postgres.UnfilledIssues 1 token
 internal/record Postgres.UnnamedIssues 1 token
+internal/record TakeOverKeptApprovals 1 token
+internal/record TakeOverKeptApprovals 2 token
 internal/record agentNow 1 token
 internal/record parkedDecisions 1 token
 internal/record readRoleClaims 1 token
