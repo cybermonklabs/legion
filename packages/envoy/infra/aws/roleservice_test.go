@@ -59,7 +59,7 @@ func TestRoleServiceSignsInAsItsOwnTaskRole(t *testing.T) {
 	require.Equal(t, "/envoy/", role.Inputs["path"].StringValue())
 	require.Equal(t, "arn:example:role/roles-task-role", resp.State.Get("taskRoleArn").AsString())
 	require.Equal(t, task.RPC.GetPropertyDependencies()["taskRoleArn"].GetUrns(), children["roles-task-mint-role-tokens"].RPC.GetPropertyDependencies()["role"].GetUrns())
-	require.Contains(t, children["roles-task-mint-role-tokens"].Inputs["policy"].StringValue(), `"sts:IdentityTokenAudience":["fixture-nats-login"]`)
+	require.Contains(t, children["roles-task-mint-role-tokens"].Inputs["policy"].StringValue(), `"sts:IdentityTokenAudience": ["fixture-nats-login"]`)
 	requireWaitsFor(t, children, "roles-task", "roles-task-mint-role-tokens")
 	require.Contains(t, inputsOf(t, children, "roles-no-running-task")["alarmActions"], resp.State.Get("alarmTopicArn").AsString())
 }
