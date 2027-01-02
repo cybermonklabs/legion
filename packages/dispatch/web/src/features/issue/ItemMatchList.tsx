@@ -1,6 +1,6 @@
+import type { IDCandidate } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { IDCandidate } from "../../api/types";
 import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
