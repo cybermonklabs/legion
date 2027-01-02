@@ -414,9 +414,9 @@ func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn
 	if err != nil {
 		return nil, err
 	}
-	if link := r.links.Link(owner.UID, owner.UID); !sleep.Suspended && owner.Activation != "" && link != nil && link.ActivationUID == owner.Activation {
+	if !sleep.Suspended && r.links.Link(owner.UID, owner.UID) != nil {
 		serving, cancel := context.WithTimeout(ctx, launchBound)
-		link, err := r.awaitActivation(serving, owner.UID, owner.Activation)
+		link, err := r.links.Await(serving, owner.UID, owner.UID)
 		cancel()
 		if err == nil {
 			return link, nil
