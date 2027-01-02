@@ -133,6 +133,7 @@ type rankWindowPull struct {
 type rankCheckRun struct {
 	ID                               int64
 	Head, Conclusion, Title, Summary string
+	ExternalID                       string
 	CompletedAt                      time.Time
 }
 
@@ -163,6 +164,18 @@ type rankWindowGitHub struct {
 	verification     bool
 	verificationRuns []rankCheckRun
 	writes           []rankCheckWrite
+	// The stack part statesMergeQueueStack and the merge group cases set these
+	// (check_states_live_merge_groups_queue_test.go): mergeQueue adds the merge_queue rule to the
+	// branch rules, queue is the merge queue's entries, answered queuePage at a time when set,
+	// reads logs the reads the reconcile-read watch tells apart, branches adds pushed branches to
+	// the branch listings, and loseCreate answers the next `Dispatch verification` create at a
+	// head 502 after taking it.
+	mergeQueue bool
+	queue      []rankQueueEntry
+	queuePage  int
+	reads      []rankWindowRead
+	branches   map[string]string
+	loseCreate map[string]bool
 }
 
 func newRankWindowGitHub(t *testing.T, repo, base string) *rankWindowGitHub {
@@ -251,10 +264,17 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && path == repo+"/rules/branches/main":
-		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks",
+		rules := []any{map[string]any{"type": "required_status_checks",
 			"parameters": map[string]any{"required_status_checks": []any{
 				map[string]any{"context": g.requiredCheck}, map[string]any{"context": rankWindowCheck},
-			}}}})
+			}}}}
+		if g.mergeQueue {
+			rules = append(rules, rankMergeQueueRule)
+		}
+		g.noteRead(rankReadRules, "")
+		g.encode(w, http.StatusOK, rules)
+	case r.Method == http.MethodGet && g.branches != nil && (path == repo+"/branches" || strings.HasPrefix(path, repo+"/git/matching-refs/heads/")):
+		g.encode(w, http.StatusOK, g.branchesAnswer(path, repo))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, repo+"/commits/") && strings.HasSuffix(path, "/check-runs"):
 		head := strings.TrimSuffix(strings.TrimPrefix(path, repo+"/commits/"), "/check-runs")
 		g.checkRuns(w, r, head)
@@ -262,6 +282,7 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var run struct {
 			Name, Status, Conclusion string
 			HeadSHA                  string `json:"head_sha"`
+			ExternalID               string `json:"external_id"`
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
@@ -272,7 +293,7 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.nextRun++
 		created := rankCheckRun{ID: g.nextRun, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title,
-			Summary: run.Output.Summary, CompletedAt: run.CompletedAt}
+			Summary: run.Output.Summary, ExternalID: run.ExternalID, CompletedAt: run.CompletedAt}
 		name := rankWindowCheck
 		if verification {
 			name = statesVerificationCheck
@@ -282,6 +303,10 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.writes = append(g.writes, rankCheckWrite{Name: name, Head: run.HeadSHA, Method: r.Method, ID: g.nextRun,
 			Conclusion: run.Conclusion, Title: run.Output.Title, At: time.Now()})
+		if verification && g.dropAnswer(run.HeadSHA) {
+			g.encode(w, http.StatusBadGateway, map[string]any{"message": "the stand-in took this create and lost its answer"})
+			return
+		}
 		g.encode(w, http.StatusCreated, map[string]any{"id": g.nextRun})
 	case r.Method == http.MethodPatch && strings.HasPrefix(path, repo+"/check-runs/"):
 		id, _ := strconv.ParseInt(strings.TrimPrefix(path, repo+"/check-runs/"), 10, 64)
@@ -347,7 +372,7 @@ func (g *rankWindowGitHub) checkRuns(w http.ResponseWriter, r *http.Request, hea
 	for _, run := range runs[start:end] {
 		answer = append(answer, map[string]any{"id": run.ID, "name": name, "head_sha": head, "status": "completed",
 			"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": 1},
-			"output": map[string]any{"title": run.Title, "summary": run.Summary}})
+			"external_id": run.ExternalID, "output": map[string]any{"title": run.Title, "summary": run.Summary}})
 	}
 	g.encode(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": answer})
 }
@@ -427,9 +452,11 @@ func (g *rankWindowGitHub) answerGraphQL(w http.ResponseWriter, body rankWindowQ
 	var errs []any
 	switch {
 	case strings.Contains(body.Query, "mergeQueue"):
-		data["repository"] = map[string]any{"nameWithOwner": g.repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
-			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
+		data["repository"] = g.queueAnswer(body)
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+		if strings.Contains(body.Query, "reviewRequests") {
+			g.noteRead(rankReadCensus, "")
+		}
 		data["repository"] = map[string]any{"nameWithOwner": g.repo,
 			"pullRequests": map[string]any{"totalCount": len(nodes), "pageInfo": map[string]any{"hasNextPage": false, "endCursor": strconv.Itoa(len(nodes))}, "nodes": nodes}}
 	case strings.Contains(body.Query, "search("):
