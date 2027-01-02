@@ -1622,8 +1622,28 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart4(t *testing.T)
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 3)
 }
 
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart5(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 4)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart6(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 5)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart7(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 6)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart8(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 7)
+}
+
 const (
-	v2InventoryParts = 4
+	v2InventoryParts = 8
 	v2InventoryPage  = 100
 	// v2InventoryAncestorPage is the page of the ancestor= lists in another order than the default.
 	// Their text orders twice, once to pick the page and once to sort it, so a list of one page hides
