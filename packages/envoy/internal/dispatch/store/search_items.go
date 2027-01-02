@@ -180,7 +180,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		  join artifact_versions v on v.artifact_id = a.id and v.number = f.number
 		  -- A left join, since Postgres copies a cross join's expression into both columns that
 		  -- read it and so converts the text twice.
-		  left join lateral (select search_document_text(f.text) as text) t on true`,
+		  left join lateral (select search_document_text(` + SearchedFileText("f.text") + `, ` + FileTextIsCut("f.text") + `) as text) t on true`,
 			filter: `a.kind = 'file'`,
 			key:    "a.id", keyType: "uuid",
 			fileText:  true,
