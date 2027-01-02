@@ -137,7 +137,8 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 		stopped             = "ses_stopped_there"
 		moving, returning   = "ses_moving", "ses_moving_back"
 		again, movedAgain   = "ses_moving_again", "ses_moved_again"
-		back                = "ses_back"
+		back, leavesAgain   = "ses_back", "ses_back_and_moving_again"
+		unseen              = "ses_moving_back_unseen"
 	)
 	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	records := followMoves(t, relay.sessionConsumerRig)
@@ -145,19 +146,25 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 	rig.readsListEntries(t)
 	rig.placeElsewhere(t, peer, "INFRA")
 	rig.placeElsewhere(t, back, "INFRA")
-	for _, parent := range []string{registered, moving, returning, again} {
+	for _, parent := range []string{registered, moving, returning, again, leavesAgain, unseen} {
 		rig.placeElsewhereFollowing(t, parent, []string{"INFRA"}, contracts.LegacyAgentSubject(taskSubagentOf(parent)))
 	}
-	for _, parent := range []string{moved, registered, movedAgain} {
+	for _, parent := range []string{moved, registered, movedAgain, unseen} {
 		records.put(t, parent, moveEnded(native.SideNative, false))
 	}
 	for _, parent := range []string{moving, again} {
 		records.put(t, parent, moveOpen)
 	}
-	records.put(t, returning, func(r *native.Transfer) { r.To = native.SideLegacy })
+	goesBack := func(r *native.Transfer) { r.To = native.SideLegacy }
+	records.put(t, returning, goesBack)
+	records.put(t, leavesAgain, func(r *native.Transfer) {
+		r.Change = &native.TransferChange{TransferID: strings.Repeat("e", 32), Place: 2, Link: strings.Repeat("d", 64), At: r.OpenedAt, Side: native.SideLegacy}
+		r.Change.Start = &native.TransferStart{Seq: 41, Source: native.StartSourceNewSide, Log: r.Log, Topics: []string{otherTopic}, Back: &native.TransferBack{EndOwed: &native.TransferEndOwed{Stay: 1}}}
+	})
 	records.put(t, back, moveEnded(native.SideLegacy, true))
 	records.look(t)
-	for _, parent := range []string{moved, began, registered, successor, continued, stopped, returning} {
+	records.put(t, unseen, goesBack)
+	for _, parent := range []string{moved, began, registered, successor, continued, stopped, returning, leavesAgain, unseen} {
 		rig.putListEntry(t, parent, "INFRA", nil)
 	}
 	for before, after := range map[string]string{replaced: successor, cleared: continued} {
@@ -170,7 +177,8 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 			list.Ended, list.CameBy, list.LeftBy = "move", new(uint64(1)), new(uint64(2))
 		})
 	}
-	for _, parent := range []string{moving, returning, again} {
+	onTheirWay := []string{moving, returning, again, leavesAgain, unseen}
+	for _, parent := range onTheirWay {
 		if err := rig.deps.sessions.Put(parent, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Projects: []string{"INFRA"}, Delivery: session.DeliveryConsumer, Epoch: "epoch-1", Capabilities: []string{"aside"}}); err != nil {
 			t.Fatalf("register %s on the old path: %v", parent, err)
 		}
@@ -286,11 +294,11 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 	}
 
 	const moves = "while the agent moves"
-	requireSends(moves, moving, returning, again)
-	for _, parent := range []string{moving, returning, again} {
+	for _, parent := range onTheirWay {
 		requireAnswered(moves, parent, sessionStateConnected, session.Live)
 		another := taskSubagentOf(parent) + "2"
 		requireRefused(moves, parent, another, peer, http.StatusForbidden)
+		requireSends(moves, parent)
 		requireRefused(moves, peer, peer, another, http.StatusNotFound)
 	}
 	requireRefused("before the first list after a second move", movedAgain, taskSubagentOf(movedAgain), peer, http.StatusForbidden)
