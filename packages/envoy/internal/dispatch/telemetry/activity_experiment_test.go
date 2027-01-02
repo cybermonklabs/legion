@@ -15,10 +15,11 @@ const activityExperimentHoursGrantVersion = 20270102090021
 const activityExperimentHoursStandIn = `CREATE OR REPLACE VIEW events.activity_experiment_hours_public (host String, session_id String,
     worker_role String, agent_name String, hour_ms Int64, runs Array(Tuple(String, Int64, Int64)),
     actions Array(Tuple(String, Int64, Int64, UInt8)), costs Array(Tuple(Int64, Float64, UInt8)),
-    published_at DateTime64(6, 'UTC'), data_from_ms Nullable(Int64), data_to_ms Nullable(Int64), hides_sessions Bool)
+    published_at DateTime64(6, 'UTC'), data_from_ms Nullable(Int64), data_to_ms Nullable(Int64), hides_sessions Bool,
+    experiment_visible Bool)
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT host, session_id, worker_role, agent_name, hour_ms, runs, actions, costs, published_at, data_from_ms, data_to_ms,
-    tie = '' AND NOT has({projects:Array(String)}, 'PROOF') AS hides_sessions
+    tie = '' AND NOT has({projects:Array(String)}, 'PROOF') AS hides_sessions, has({projects:Array(String)}, 'PROOF') AS experiment_visible
 FROM values('tie String, host String, session_id String, worker_role String, agent_name String, hour_ms Int64, runs Array(Tuple(String, Int64, Int64)), actions Array(Tuple(String, Int64, Int64, UInt8)), costs Array(Tuple(Int64, Float64, UInt8)), published_at DateTime64(6, \'UTC\'), data_from_ms Nullable(Int64), data_to_ms Nullable(Int64)',
     ('', '', '', '', '', 0, [], [], [], '1970-01-01 00:00:00', 1798761600000, 1798855000000),
     ('experiment:alpha-01', 'experiment-pods', 'e1', '', 'prover', 1798848000000,
@@ -80,8 +81,8 @@ func TestTheActivityExperimentHoursReadDecodesTheStoreViewAsLegionDispatch(t *te
 
 	wide := telemetry.Scope{Project: "EXP", Visible: []string{"EXP", "PROOF"}}
 	if got, err := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader}).ActivityExperimentHours(
-		t.Context(), wide, "alpha-01", []string{"EXP-1"}, since, until); err != nil || got.HidesSessions {
-		t.Errorf("with PROOF among the viewer's projects the read says it hides sessions (%v), want false", err)
+		t.Context(), wide, "alpha-01", []string{"EXP-1"}, since, until); err != nil || got.HidesSessions || !got.ExperimentVisible {
+		t.Errorf("with PROOF among the viewer's projects the read says it hides sessions or the experiment (%v), want neither", err)
 	}
 
 	revoke := "REVOKE ON CLUSTER events SELECT ON events.activity_experiment_hours_public FROM " + telemetry.RoleDispatchReader

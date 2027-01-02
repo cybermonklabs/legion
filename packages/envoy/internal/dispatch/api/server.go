@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/acpview"
+	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/activityexperiment"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiaccess2 "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -184,6 +185,8 @@ type DepsInput struct {
 	Telemetry *telemetry.Reader
 	// ActivityExperiments turns GET /api/v2/activity with by=experiment on (DISPATCH_ACTIVITY_EXPERIMENTS).
 	ActivityExperiments bool
+	// ExperimentGrades gives the grader's counts of an experiment (DISPATCH_MLFLOW_URL); nil gives none.
+	ExperimentGrades activity.GradeStore
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
@@ -315,7 +318,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		CheckInClockHook:         core.CheckInClockOf(input.Clock),
 		Telemetry:                input.Telemetry,
 		ActivityDeps: core.ActivityDeps{ActivityExperiments: input.ActivityExperiments,
-			ActivityExperimentReader: activityexperiment.Reader(activityexperiment.TelemetryStore(input.Telemetry), nil)},
+			ActivityExperimentReader: activityexperiment.Reader(activityexperiment.TelemetryStore(input.Telemetry), input.ExperimentGrades)},
 		Logger: input.Logger,
 	}
 	deps.SetMergeBot(input.Store)
