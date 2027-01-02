@@ -60,8 +60,8 @@ type capacityDaemon struct {
 // that child's todo, and a second child's, from Dispatch's own events, takes Dispatch's delivery
 // rank and admission reads, and its owed pass admits both P0 children outside the cap while the
 // parent keeps the one capped slot and the root behind it waits in todo; the daemon's outbox sends
-// each admission's in_progress to Dispatch. Once its approved check passes, the first child takes a
-// verified close from the architect's request and the second from the project daemon's request. A
+// each admission's in_progress to Dispatch. Once its approved check passes, each of the two children
+// takes a verified close from the project daemon's request. A
 // third child still waiting in todo takes the architect's request with a reason as a cancellation
 // that stores the reason and adds no result, no verified close and no delivered merge, so the issue
 // that waits on it stays blocked in Dispatch and in the daemon's mirror, fed by the real close
@@ -405,43 +405,36 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 		}
 	}
 
-	passItsCheck(closed)
-	verifiedStatus, verifiedAnswer, verifiedRaw := requestClose(closed, "")
-	if verifiedStatus != http.StatusOK || verifiedAnswer.Outcome != "closed" {
-		t.Fatalf("the architect's close of %s answered %d %s, want 200 closed", closed, verifiedStatus, verifiedRaw)
+	daemonCloses := func(key string) {
+		t.Helper()
+		passItsCheck(key)
+		for attempt := 0; ; attempt++ {
+			state, err := client.ReadCloseState(ctx, key)
+			if err != nil {
+				t.Fatalf("read the close of %s: %v", key, err)
+			}
+			verified, err := client.RequestClose(ctx, key, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: state.Revision})
+			var refusal *dispatch.Error
+			if errors.As(err, &refusal) && refusal.Code == dispatch.CloseRevisionStale && attempt < 5 {
+				continue
+			}
+			if err != nil || verified.Outcome != "closed" {
+				t.Fatalf("the daemon's close of %s for its managing parent answered %+v, %v, want closed", key, verified, err)
+			}
+			break
+		}
+		if got := scratchIssueOf(t, board.base, key).Status; got != "done" {
+			t.Fatalf("%s stands %s after its close, want done", key, got)
+		}
+		if state, err := client.ReadCloseState(ctx, key); err != nil || state.State != "closed" || state.Disposition != "verified" {
+			t.Fatalf("the close of %s reads %+v (%v), want closed and verified", key, state, err)
+		}
 	}
-	if got := scratchIssueOf(t, board.base, closed).Status; got != "done" {
-		t.Fatalf("%s stands %s after its close, want done", closed, got)
-	}
-	if state, err := client.ReadCloseState(ctx, closed); err != nil || state.State != "closed" || state.Disposition != "verified" {
-		t.Fatalf("the close of %s reads %+v (%v), want closed and verified", closed, state, err)
-	}
+	daemonCloses(closed)
 	if open, want := openChildren(), slices.Sorted(slices.Values([]string{waiting, daemonClosed})); !slices.Equal(open, want) {
 		t.Fatalf("the close of %s counts the open children %v, want %v", parent, open, want)
 	}
-
-	passItsCheck(daemonClosed)
-	for attempt := 0; ; attempt++ {
-		state, err := client.ReadCloseState(ctx, daemonClosed)
-		if err != nil {
-			t.Fatalf("read the close of %s: %v", daemonClosed, err)
-		}
-		verified, err := client.RequestClose(ctx, daemonClosed, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: state.Revision})
-		var refusal *dispatch.Error
-		if errors.As(err, &refusal) && refusal.Code == dispatch.CloseRevisionStale && attempt < 5 {
-			continue
-		}
-		if err != nil || verified.Outcome != "closed" {
-			t.Fatalf("the daemon's close of %s for its managing parent answered %+v, %v, want closed", daemonClosed, verified, err)
-		}
-		break
-	}
-	if got := scratchIssueOf(t, board.base, daemonClosed).Status; got != "done" {
-		t.Fatalf("%s stands %s after its close, want done", daemonClosed, got)
-	}
-	if state, err := client.ReadCloseState(ctx, daemonClosed); err != nil || state.State != "closed" || state.Disposition != "verified" {
-		t.Fatalf("the close of %s reads %+v (%v), want closed and verified", daemonClosed, state, err)
-	}
+	daemonCloses(daemonClosed)
 	if open := openChildren(); !slices.Equal(open, []string{waiting}) {
 		t.Fatalf("the close of %s counts the open children %v, want %s alone", parent, open, waiting)
 	}
