@@ -335,7 +335,7 @@ func readPrivateWaitMark(path string, limit int64) (string, bool, error) {
 	if int64(size) != info.Size {
 		return "", false, errors.New("The Codex wait mark was not read in full")
 	}
-	return jsUTF8Text(buffer[:size]), true, nil
+	return hookkit.DecodeUTF8(buffer[:size]), true, nil
 }
 
 func readPublishedWaitSequence(fence string) (any, error) {
@@ -343,7 +343,7 @@ func readPublishedWaitSequence(fence string) (any, error) {
 	if err != nil || !present {
 		return nil, err
 	}
-	sequence := jsNumber(text)
+	sequence := hookkit.StringToNumber(text)
 	if !isSafeInteger(sequence) || sequence < 1 || hookkit.FormatJSNumber(sequence) != text {
 		return nil, errors.New("The Codex wait declaration fence is not a positive sequence")
 	}

@@ -59,14 +59,18 @@ func (s *sandbox) codexAfterRun(t testing.TB, sc *scenarioFile) {
 	}
 	for _, journal := range sc.Codex.SQLite {
 		path := filepath.Join(s.root, filepath.FromSlash(journal))
-		if _, err := os.Stat(path); err != nil {
+		info, err := os.Stat(path)
+		if err != nil {
 			continue
 		}
 		dump, err := dumpSQLite(path)
 		if err != nil {
 			t.Fatalf("%s: dump %s: %v", sc.Name, journal, err)
 		}
-		if err := os.WriteFile(path+".rows", dump, 0o644); err != nil {
+		if err := os.WriteFile(path+".rows", dump, info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path+".rows", info.Mode().Perm()); err != nil {
 			t.Fatal(err)
 		}
 	}

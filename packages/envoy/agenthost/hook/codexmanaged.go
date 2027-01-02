@@ -8,10 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"syscall"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agenthost/hookkit"
 )
@@ -104,7 +102,7 @@ func readPrivateRoleState(path, what string) (any, error) {
 	if err != nil {
 		return nil, hookkit.NodeError(err, "read", "", "")
 	}
-	text := jsUTF8Text(raw)
+	text := hookkit.DecodeUTF8(raw)
 	if !json.Valid([]byte(text)) {
 		return nil, errors.New(what + " is not JSON")
 	}
@@ -212,7 +210,7 @@ func zodUnrecognizedKeys(keys []string) hookkit.Object {
 }
 
 func safeGeneration(text string) (int64, bool) {
-	n := jsNumber(text)
+	n := hookkit.StringToNumber(text)
 	if !isSafeInteger(n) || n < 1 {
 		return 0, false
 	}
@@ -221,122 +219,6 @@ func safeGeneration(text string) (int64, bool) {
 
 func isSafeInteger(n float64) bool {
 	return !math.IsInf(n, 0) && !math.IsNaN(n) && n == math.Trunc(n) && math.Abs(n) <= 1<<53-1
-}
-
-var jsDecimalLiteral = regexp.MustCompile(`^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
-
-func jsNumber(text string) float64 {
-	text = strings.TrimFunc(text, isJSWhiteSpace)
-	if text == "" {
-		return 0
-	}
-	if len(text) > 2 && text[0] == '0' {
-		base := 0
-		switch text[1] {
-		case 'x', 'X':
-			base = 16
-		case 'o', 'O':
-			base = 8
-		case 'b', 'B':
-			base = 2
-		}
-		if base != 0 {
-			return jsRadixNumber(text[2:], base)
-		}
-	}
-	switch text {
-	case "Infinity", "+Infinity":
-		return math.Inf(1)
-	case "-Infinity":
-		return math.Inf(-1)
-	}
-	if !jsDecimalLiteral.MatchString(text) {
-		return math.NaN()
-	}
-	n, err := strconv.ParseFloat(text, 64)
-	if err != nil && !errors.Is(err, strconv.ErrRange) {
-		return math.NaN()
-	}
-	return n
-}
-
-func jsRadixNumber(digits string, base int) float64 {
-	n := 0.0
-	for _, c := range digits {
-		var d int
-		switch {
-		case c >= '0' && c <= '9':
-			d = int(c - '0')
-		case c >= 'a' && c <= 'f':
-			d = int(c-'a') + 10
-		case c >= 'A' && c <= 'F':
-			d = int(c-'A') + 10
-		default:
-			return math.NaN()
-		}
-		if d >= base {
-			return math.NaN()
-		}
-		n = n*float64(base) + float64(d)
-	}
-	return n
-}
-
-func isJSWhiteSpace(r rune) bool {
-	switch r {
-	case '\t', '\n', '\v', '\f', '\r', ' ', 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff:
-		return true
-	}
-	return r >= 0x2000 && r <= 0x200a
-}
-
-func jsUTF8Text(raw []byte) string {
-	if utf8.Valid(raw) {
-		return string(raw)
-	}
-	var out strings.Builder
-	for i := 0; i < len(raw); {
-		r, size := utf8.DecodeRune(raw[i:])
-		if r != utf8.RuneError || size > 1 {
-			out.Write(raw[i : i+size])
-			i += size
-			continue
-		}
-		out.WriteRune(utf8.RuneError)
-		i += utf8MaximalSubpart(raw[i:])
-	}
-	return out.String()
-}
-
-func utf8MaximalSubpart(raw []byte) int {
-	lo, hi := byte(0x80), byte(0xbf)
-	var need int
-	switch c := raw[0]; {
-	case c >= 0xc2 && c <= 0xdf:
-		need = 1
-	case c == 0xe0:
-		need, lo = 2, 0xa0
-	case c == 0xed:
-		need, hi = 2, 0x9f
-	case c >= 0xe1 && c <= 0xef:
-		need = 2
-	case c == 0xf0:
-		need, lo = 3, 0x90
-	case c == 0xf4:
-		need, hi = 3, 0x8f
-	case c >= 0xf1 && c <= 0xf3:
-		need = 3
-	default:
-		return 1
-	}
-	n := 1
-	for ; n <= need && n < len(raw); n++ {
-		if raw[n] < lo || raw[n] > hi {
-			break
-		}
-		lo, hi = 0x80, 0xbf
-	}
-	return n
 }
 
 func readUpdateAnsweredMark(directory string) (*string, error) {
@@ -353,6 +235,6 @@ func readUpdateAnsweredMark(directory string) (*string, error) {
 	if err != nil {
 		return nil, hookkit.NodeError(err, "read", "", "")
 	}
-	text := jsUTF8Text(raw)
+	text := hookkit.DecodeUTF8(raw)
 	return &text, nil
 }

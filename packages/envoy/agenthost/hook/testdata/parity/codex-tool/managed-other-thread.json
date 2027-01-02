@@ -7,12 +7,16 @@
   ],
   "stdin": "{\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"transcript_path\":\"${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\",\"tool_use_id\":\"call-1\"}",
   "env": {
-    "PLUGIN_DATA": "${ROOT}/pd",
     "CODEX_HOME": "${ROOT}/home/.codex",
     "LEGION_CODEX_THREAD_FILE": "${ROOT}/marker",
-    "LEGION_GENERATION": "1"
+    "LEGION_GENERATION": "1",
+    "PLUGIN_DATA": "${ROOT}/pd"
   },
   "files": [
+    {
+      "path": "home/.codex",
+      "dir": true
+    },
     {
       "path": "marker",
       "json": {
@@ -56,5 +60,65 @@
       "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite"
     ]
   },
-  "note": "spec U23: a marker of another thread leaves the take unmanaged, as U11"
+  "note": "spec U23: a marker of another thread leaves the take unmanaged, as U11",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"additionalContext\":\"Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\\n\\nA person wrote to you from Dispatch (message m-1, attempt 2):\\nShip it.\\nThis may be a repeat: the session ended before it could tell whether you had this message.\",\"hookEventName\":\"PostToolUse\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/contexts": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/contexts/7da930c71222d76fdf13085f7446d8d10053948bd268f20dac162b909032b81e.json": {
+        "text": "{\"items\":[{\"content\":\"Ship it.\",\"dispatchMessageId\":\"m-1\",\"dispatchAttempt\":2,\"mayBeRepeat\":true}]}",
+        "mode": "0600"
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/finished": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/finished/${UUID}.json": {
+        "text": "{\"at\":${MS}}",
+        "mode": "0600"
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/taken": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/taken/000000000000001-aaaaaaaa.json": {
+        "text": "{\n        \"content\": \"Ship it.\",\n        \"dispatchMessageId\": \"m-1\",\n        \"dispatchAttempt\": 2,\n        \"mayBeRepeat\": true\n      }",
+        "mode": "0644"
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/takes": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/takes/000000000000001-aaaaaaaa.json": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/takes/000000000000001-aaaaaaaa.json/${UUID}.json": {
+        "text": "{\"hook\":{\"pid\":${PID},\"started\":\"${HOOK_START}\"},\"codex\":{\"pid\":${PPID},\"started\":\"${PARENT_START}\"},\"turnId\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"toolUseId\":\"call-1\"}",
+        "mode": "0600"
+      },
+      "pd/codex-inbox/01a2c32f-41ea-7930-af61-c1b043981a73/waiting/000000000000001-aaaaaaaa.json": {
+        "mode": "",
+        "deleted": true
+      },
+      "pd/turns": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/turns/01a2c32f-41ea-7930-af61-c1b043981a73.taken": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/turns/01a2c32f-41ea-7930-af61-c1b043981a73.taken/m-1.taken": {
+        "text": "",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
 }

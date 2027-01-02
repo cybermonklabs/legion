@@ -7,12 +7,16 @@
   ],
   "stdin": "{\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"turn_id\":\"01a2c32f-ec7b-76b2-8b18-45ce0dd51301\",\"transcript_path\":\"${ROOT}/home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\",\"tool_use_id\":\"call-1\"}",
   "env": {
-    "PLUGIN_DATA": "${ROOT}/pd",
     "CODEX_HOME": "${ROOT}/home/.codex",
     "LEGION_CODEX_THREAD_FILE": "${ROOT}/marker",
-    "LEGION_GENERATION": "1"
+    "LEGION_GENERATION": "1",
+    "PLUGIN_DATA": "${ROOT}/pd"
   },
   "files": [
+    {
+      "path": "home/.codex",
+      "dir": true
+    },
     {
       "path": "marker",
       "json": {
@@ -63,5 +67,12 @@
       "home/.codex/.legion-phase-news/01a2c32f-41ea-7930-af61-c1b043981a73/phase-inputs.sqlite"
     ]
   },
-  "note": "a receipt that is a JSON array"
+  "note": "a receipt that is a JSON array",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: codex-tool-hook: [\n  {\n    \"expected\": \"object\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected object, received array\"\n  }\n]\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
 }
