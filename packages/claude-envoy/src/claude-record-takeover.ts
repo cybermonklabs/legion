@@ -24,6 +24,7 @@ import {
 } from "@legion/envoy-client/host/records"
 import { createFollowWriter, type FollowWriter } from "@legion/envoy-client/host/removals"
 import {
+  type AskedAt,
   relayPosition,
   type SavedFollows,
   savedFollows,
@@ -491,6 +492,7 @@ export interface RecordStateWriter extends ReplayStateWriter {
 export function claudeRecordStateWriter(
   runtime: ClaudeRecordRuntime,
   restored: ReplayStateFile,
+  lastAskAt: AskedAt,
   earlier: Promise<void> = Promise.resolve(),
 ): RecordStateWriter {
   let newest = restored.consumer
@@ -504,18 +506,18 @@ export function claudeRecordStateWriter(
     )
     return run
   }
-  const follows = createFollowWriter({
-    binding: runtime.binding,
-    now: runtime.now,
-    inOrder: write,
-    saved: async (known) => known ?? restored.state,
-    current: async () => savedFollows(await runtime.read()),
-    append: (lines) =>
-      runtime.append(
-        lines.map(({ change, askedAt }) => runtime.record("follow-change", change, askedAt)),
-      ),
-    appendIf: runtime.appendIf,
-  })
+  const follows = createFollowWriter(
+    {
+      binding: runtime.binding,
+      now: runtime.now,
+      inOrder: write,
+      saved: async (known) => known ?? restored.state,
+      current: async () => savedFollows(await runtime.read()),
+      append: runtime.append,
+      appendIf: runtime.appendIf,
+    },
+    lastAskAt,
+  )
   const withOwnTimes = (snapshot: ReplayStateFile["consumer"]) =>
     snapshot && { ...snapshot, follows: follows.ownTimes(snapshot.follows) }
   return {

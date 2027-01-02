@@ -84,6 +84,7 @@ function runtimeOver(
     manager,
     log: () => undefined,
     outage: untoldOutage(),
+    lastAskAt: () => undefined,
     ...options,
   });
   open.push(runtime);
