@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestGitHubAuthorityHooksAreAbsentWithoutTestHooks(t *testing.T) {
@@ -48,7 +50,7 @@ func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "main.go"))
 	requireLines(t, answer, apitest.SnippetCommit, 10, 12)
-	apitest.SeedExec(t, rig.database, "aged visibility", `update github_repository_visibility set validated_at = now() - interval '23 hours'`)
+	apitest.SeedExec(t, rig.database, "aged visibility", `update github_repository_generations set visibility_checked_at = now() - interval '23 hours' where visibility is not null`)
 	ofRepository := apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12)
 	for _, target := range []string{
 		strings.Replace(ofRepository, "v2", "v1", 1), ofRepository, apitest.SnippetsTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12),
@@ -95,4 +97,32 @@ func TestGitHubSnippetBothVersionSchemasDeclareAuthorityHeaders(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestEnsurePublicKeepsTheFirstDecision seeds a repository that has a generation alone and one that
+// has no row, each two times.
+func TestEnsurePublicKeepsTheFirstDecision(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const generationAlone, unknown = "acme/generation-alone", "acme/unknown"
+	githubtest.SeedGeneration(t, pool, generationAlone, 31)
+	for _, repository := range []string{generationAlone, unknown} {
+		stored := func() dispatchgithub.RepositoryAuthority {
+			t.Helper()
+			authority, err := dispatchgithub.Authority(t.Context(), pool, repository, dispatchgithub.Reader{})
+			if err != nil || authority.Decision == nil {
+				t.Fatalf("the decision on %s: %+v %v", repository, authority.Decision, err)
+			}
+			return authority
+		}
+		githubtest.EnsurePublic(t, pool, repository, 3130, 0)
+		first := stored()
+		if verdict, _ := dispatchgithub.Judge(first.State); verdict != dispatchgithub.Serve || first.RepositoryID != 3130 {
+			t.Errorf("%s is judged %v with the id %d, want it served with 3130", repository, verdict, first.RepositoryID)
+		}
+		githubtest.EnsurePublic(t, pool, repository, 4141, 0)
+		if second := stored(); *second.Decision != *first.Decision || second.RepositoryID != first.RepositoryID {
+			t.Errorf("a second seed of %s stores %+v of %d, want the first, %+v of %d", repository, *second.Decision, second.RepositoryID, *first.Decision, first.RepositoryID)
+		}
+	}
 }

@@ -113,7 +113,7 @@ func TestAReadThatLearnsItsRepositoryIsPrivateSendsNobodyWithoutAccessItsLines(t
 			if row.stored {
 				answer, _ := testserver.SnippetAnswer(t, rig.response(t, 1, "bob", row.ref, "private.go"))
 				requireLines(t, answer, apitest.SnippetBranchHead, 10, 12)
-				apitest.SeedExec(t, rig.database, "expired visibility", `update github_repository_visibility set validated_at = now() - interval '25 hours'`)
+				apitest.SeedExec(t, rig.database, "expired visibility", `update github_repository_generations set visibility_checked_at = now() - interval '25 hours' where visibility is not null`)
 			}
 			asked, letGo := rig.github.holdNextToken()
 			defer letGo()
@@ -159,7 +159,7 @@ func TestALinkedReadersReadThatLearnsPrivateOpensNoStoredFile(t *testing.T) {
 			private := rig.begin(t, 0, "bob", apitest.SnippetCommit, row.path)
 			testwait.Receive(t, "GitHub's private answer to the linked reader", answered)
 			rig.github.answerFrom(3130, "PUBLIC")
-			apitest.SeedExec(t, rig.database, "expired visibility", `update github_repository_visibility set validated_at = now() - interval '25 hours'`)
+			apitest.SeedExec(t, rig.database, "expired visibility", `update github_repository_generations set visibility_checked_at = now() - interval '25 hours' where visibility is not null`)
 			answer, _ = testserver.SnippetAnswer(t, rig.response(t, 1, "carol", apitest.SnippetCommit, "public.go"))
 			requireLines(t, answer, apitest.SnippetCommit, 10, 12)
 			rig.github.turn("PRIVATE")

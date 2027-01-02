@@ -1,7 +1,7 @@
-# The migrations that hold up the saves or the reads of a standing table in one of the lock forms: one table under a
-# lock_timeout of at most 3 s, or several at once with nowait. The test
 # TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each that the newest baseline does not cover beside
+# The migrations that hold up the saves or the reads of a standing table in one of the lock forms: one table under a
 # a holder of its tables. A migration that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
+# lock_timeout of at most 3 s, or several at once with nowait. The test
 20261225115754_merge_bot_build_tester.up.sql
 20261225151838_merge_bot_target_reports.up.sql
 20261229080307_check_result_supersession_keys.up.sql
@@ -86,6 +86,7 @@
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
 20270102002800_comment_act_tables.up.sql
+20270102033000_github_repository_decision.up.sql
 20270102040756_search_write_tables_closed.up.sql
 20270102040900_base_tip_pushes.up.sql
 20270102041000_repository_base_places.up.sql
