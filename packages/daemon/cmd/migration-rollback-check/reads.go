@@ -105,7 +105,7 @@ func relationNames(previous string, sources map[string]string, targets []columnC
 		}
 	}
 	named := map[column]string{}
-	if len(dropped) == 0 {
+	if len(dropped) >= 0 { // MUTANT: relationNames finds nothing
 		return named, nil
 	}
 	mark := func(text, where string) {
