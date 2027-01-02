@@ -762,6 +762,10 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		}
 		return e.tellChangesOnce(ctx, tx, gate.Step, fact, false)
 	}
+	if fact.Kind == intake.DispatchArtifactVersion && readsVerdict(fact) && fact.Ask != "" &&
+		fact.Latest == gate.LatestVersion && record.GateOpen(gate) {
+		return nil
+	}
 	result := classify.ApplyGateFact(gate, gateFactOf(fact))
 	updated := result.Gate
 	if carried {

@@ -34,7 +34,7 @@ func replacedMyReviews(t *testing.T, served *api.ServerForTest, login string, fi
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+refs.TopIssueOf("ar.issue_key")+`, count(*) over ()
+        `+refs.TopIssueOf("ar.issue_key")+`, count(*) over (), null::timestamptz
  from artifact_reviews review
  join artifacts ar on ar.id = review.artifact_id
  left join issues child on child.key = ar.issue_key
