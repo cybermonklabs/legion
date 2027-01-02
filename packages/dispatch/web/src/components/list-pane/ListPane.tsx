@@ -482,7 +482,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     reach: (id) => focusUndrawnRow(id),
     rowOf: (_list, id) => listRef.current?.querySelector(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`),
     rows: more?.rows ?? NO_IDS,
-    scroller: () => (columns ? listScroller.current : (scroller?.current ?? null)),
     stays: () => {
       const last = rows().at(-1);
       return last === undefined ? null : ownStopOf(last);

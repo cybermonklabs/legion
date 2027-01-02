@@ -2,7 +2,6 @@ import { type RefCallback, type RefObject, useCallback, useLayoutEffect, useRef 
 
 import { focusLost, inSightNow, scrollToNearest } from "../components/focus-place";
 import { abortOnReaderAct } from "../components/reader-acts";
-import { whereTheReaderIs } from "../lib/readers-place";
 import { useFocusHandOff } from "./useFocusHandOff";
 
 export interface RowPlace {
@@ -15,13 +14,14 @@ export const LIST_BOX_PLACE: RowPlace = Object.freeze({
   inRoom: (element: HTMLElement) => inSightNow(element, new Map()),
 });
 
-function watchScroll(scroller: HTMLElement | null): () => boolean {
-  const top = whereTheReaderIs(scroller);
+function watchScroll(control: RefObject<HTMLElement | null>): () => boolean {
   const acted = abortOnReaderAct();
   const watching = new AbortController();
   let scrolled = false;
-  const read = () => {
-    scrolled ||= acted.signal.aborted && whereTheReaderIs(scroller) !== top;
+  const read = ({ target }: Event) => {
+    const held = control.current;
+    scrolled ||=
+      acted.signal.aborted && held !== null && target instanceof Node && target.contains(held);
   };
   window.addEventListener("scroll", read, {
     capture: true,
@@ -29,7 +29,6 @@ function watchScroll(scroller: HTMLElement | null): () => boolean {
     signal: watching.signal,
   });
   return () => {
-    read();
     watching.abort();
     acted.abort();
     return scrolled;
@@ -60,10 +59,6 @@ function childAt(list: HTMLElement | null, _id: string, index: number): Element 
   return list?.children[index];
 }
 
-function pageScroller(): HTMLElement | null {
-  return null;
-}
-
 export interface FirstNewRowOptions<List extends HTMLElement> {
   readonly busy?: boolean;
   readonly onShow: () => void;
@@ -71,7 +66,6 @@ export interface FirstNewRowOptions<List extends HTMLElement> {
   readonly reach?: (id: string, index: number) => boolean;
   readonly rowOf?: (list: List | null, id: string, index: number) => Element | null | undefined;
   readonly rows: readonly string[];
-  readonly scroller?: () => HTMLElement | null;
   readonly stays: (list: List | null) => HTMLElement | null;
   readonly stopOf: (row: HTMLElement) => HTMLElement;
 }
@@ -92,11 +86,11 @@ export function useFirstNewRowIn<List extends HTMLElement>({
   reach,
   rowOf = childAt,
   rows,
-  scroller = pageScroller,
   stays,
   stopOf,
 }: FirstNewRowOptions<List>): FirstNewRow<List> {
   const list = useRef<List>(null);
+  const shown = useRef<HTMLElement | null>(null);
   const drawnSincePress = useRef(new Set(rows));
   const scrolledSincePress = useRef<(() => boolean) | undefined>(undefined);
   const pageMoves = useRef(true);
@@ -143,8 +137,10 @@ export function useFirstNewRowIn<List extends HTMLElement>({
     (button: HTMLElement | null) => {
       const left = handOff(button);
       if (button === null || typeof left !== "function") return left;
+      shown.current = button;
       const endSight = watchSight(button, place.inRoom);
       return () => {
+        if (shown.current === button) shown.current = null;
         const inSight = endSight();
         const scrolled = endPress();
         pageMoves.current = scrolled === undefined ? inSight : !scrolled;
@@ -155,7 +151,7 @@ export function useFirstNewRowIn<List extends HTMLElement>({
   );
   const press = () => {
     endPress();
-    scrolledSincePress.current = watchScroll(scroller());
+    scrolledSincePress.current = watchScroll(shown);
     drawnSincePress.current = new Set(rows);
     pressOut.current = true;
     onShow();
