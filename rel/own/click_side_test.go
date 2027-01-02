@@ -1801,18 +1801,12 @@ func TestClickWaitsForTheSessionDatabase(t *testing.T) {
 	one = r.presses(clickOwner, clickP, private)
 	fifth := r.newSwitch("e", clickP, fourth)
 	both := r.ends("e", "neither comes", one, 26*time.Second, http.StatusConflict)
-	var told struct {
-		Unconfirmed *bool `json:"session_database_unconfirmed"`
-	}
-	_ = json.Unmarshal(both.body, &told)
-	r.line("e", both.code() == "PRIVATE_LIST_BEHIND" && told.Unconfirmed != nil && *told.Unconfirmed, "the code is PRIVATE_LIST_BEHIND, and session_database_unconfirmed is true", "the press", string(both.body))
+	r.line("e", anyTellsBoth(both.body), "the answer says that both are missing", "the press", string(both.body))
 	r.line("e", one.at.Sub(one.began) <= 25*time.Second, "the two waits are not added up", "the press", one.at.Sub(one.began).String())
 	_ = r.confirms(r.process, anyStore, clickP, fifth, "held")
 	one = r.presses(clickOwner, clickP, private)
 	alone := r.ends("e", "the store has confirmed, the list is still missing", one, 26*time.Second, http.StatusConflict)
-	told.Unconfirmed = nil
-	_ = json.Unmarshal(alone.body, &told)
-	r.line("e", alone.code() == "PRIVATE_LIST_BEHIND" && (told.Unconfirmed == nil || !*told.Unconfirmed), "then the answer names the list alone", "the press", string(alone.body))
+	r.line("e", alone.code() == "PRIVATE_LIST_BEHIND" && !anyTellsBoth(alone.body), "then the answer names the list alone", "the press", string(alone.body))
 	r.refuseTheListsWrites(false)
 	r.say("INFO", "e", "Envoy's list holds it after "+r.awaitEntry(true).Round(10*time.Millisecond).String(), "NATS", r.entry())
 
@@ -2073,6 +2067,49 @@ func TestClickTellsBothAndCountsTheNewest(t *testing.T) {
 		back()
 	}
 	r.line("newest", hit > 0, "the case was there", "", strconv.Itoa(hit)+" of 3 rounds")
+
+	r.phase = "the store confirms the first switch, and the list holds neither"
+	for round := range 2 {
+		r.refuseTheListsWrites(true)
+		one := r.presses(clickOwner, clickP, private)
+		first := r.newSwitch("corner", clickP, last)
+		_ = r.confirms(r.process, anyStore, clickP, first, "held")
+		time.Sleep(time.Duration(1500+round*700) * time.Millisecond)
+		answer, call, _ := r.put(clickAdmin, clickP, "public")
+		two := r.presses(clickOwner, clickP, private)
+		r.line("corner", answer.status == http.StatusOK, fmt.Sprintf("round %d: public for a moment, and private again", round), call, clickAnswer(answer))
+		last = r.newSwitch("corner", clickP, first)
+		for name, press := range map[string]*anyPress{"first": one, "second": two} {
+			_, ended := press.within(30 * time.Second)
+			r.line("corner", ended && press.answer.status == http.StatusConflict, fmt.Sprintf("round %d: the %s press isn't told private", round, name), "the press", clickAnswer(press.answer))
+			r.line("corner", anyTellsBoth(press.answer.body), fmt.Sprintf("round %d: the %s press says that both are missing", round, name), press.answer.code(), clickAnswer(press.answer))
+		}
+		r.refuseTheListsWrites(false)
+		back()
+	}
+
+	r.phase = "one wait reads the project in the moment when it is public"
+	for round, moment := range []time.Duration{150, 250, 350, 450, 200, 300, 400, 550} {
+		one := r.presses(clickOwner, clickP, private)
+		first := r.newSwitch("moment", clickP, last)
+		time.Sleep(time.Duration(1500+round*170) * time.Millisecond)
+		answer, call, _ := r.put(clickAdmin, clickP, "public")
+		time.Sleep(moment * time.Millisecond)
+		two := r.presses(clickOwner, clickP, private)
+		r.line("moment", answer.status == http.StatusOK, fmt.Sprintf("round %d: public for %d ms, and private again", round, moment), call, clickAnswer(answer))
+		last = r.newSwitch("moment", clickP, first)
+		again := time.Now()
+		_, ended := one.within(36 * time.Second)
+		late := one.at.Sub(again)
+		said := fmt.Sprintf("answered %v after the second switch: %s", late.Round(10*time.Millisecond), clickAnswer(one.answer))
+		r.line("moment", ended && !(one.answer.status == http.StatusOK && late > 1500*time.Millisecond), fmt.Sprintf("round %d: no 200 while the store has not confirmed the second switch", round), "the first press", said)
+		if one.answer.status == http.StatusOK {
+			r.say("INFO", "moment", fmt.Sprintf("round %d: the first press was answered 200", round), "the first press", said)
+		}
+		_, ended = two.within(30 * time.Second)
+		r.line("moment", ended && two.answer.code() == "PRIVATE_STORE_BEHIND", fmt.Sprintf("round %d: the second press says that the store is missing", round), "the second press", clickAnswer(two.answer))
+		back()
+	}
 	r.say("INFO", "end", t.Name()+" ran to its end", "", "")
 }
 
