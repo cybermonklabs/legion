@@ -32,6 +32,12 @@ export interface NativeSession {
   /** What the program itself holds behind the running turn, where the host says it. */
   readonly held?: (words: string) => Promise<unknown>;
   readonly isInATurn?: () => Promise<boolean>;
+  /** Saves what the program and its plugin wrote into the program's own log, also after the program has ended. */
+  readonly saveLog?: () => void;
+  /** Opens a new conversation, and ends the plugin's server before it has heard of it. The session is the new one from then on. */
+  readonly diesInTheClear?: (goesOn: () => void, how: "server" | "all") => Promise<Json>;
+  /** Opens a new conversation, and at once one more. */
+  readonly clearTwice?: () => Promise<Json>;
   /** Ends the program by SIGTERM, and waits until the plugin has ended by itself, so that it can save and sign off. Refuses where one of them does not. */
   readonly stopInOrder: () => Promise<Json>;
   /** A turn that the model holds open, and how it goes on. */

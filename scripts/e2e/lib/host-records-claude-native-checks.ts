@@ -6,6 +6,7 @@ import { PLUGIN_DIR_DATA } from "./host-records-claude-sessions";
 import { claudeProcess } from "./host-records-claude-stop";
 import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
+import { diesInTheClear } from "./host-records-native-death";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
@@ -118,6 +119,45 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
       now = cleared;
       return { session, clearedAt, registeredAt, answeredAfterMs };
     },
+    diesInTheClear: async (goesOn, how) => {
+      const servers = serversOf(host).map(({ pid }) => pid);
+      if (servers.length === 0) throw new Refusal("The session has no server of the plugin");
+      const isOnTheScreen = async (): Promise<true | undefined> => (((await host.state()).screen ?? "").includes("/clear") ? true : undefined);
+      await host.press("-l", "/clear");
+      await until("the terminal to show the typed /clear", isOnTheScreen, 20_000);
+      await host.press("Enter");
+      await Bun.sleep(TAKES_IT_MS);
+      await until("the terminal to hold the /clear behind the turn", isOnTheScreen, 20_000);
+      // A server that stands still hears nothing of the new conversation, so it dies before it knows of it, however fast Claude Code is.
+      for (const pid of servers) process.kill(pid, "SIGSTOP");
+      const clearedAt = Date.now();
+      goesOn();
+      const session = await sessionNamedAtTheClear(host.dir, [host.id]);
+      const namedAfterMs = Date.now() - clearedAt;
+      for (const pid of servers) process.kill(pid, "SIGKILL");
+      await until("the plugin's server to be gone", () => (servers.some((pid) => ![undefined, "Z"].includes(inspect(pid)?.state)) ? undefined : true), 20_000);
+      const cleared = scenarios.host(join(host.dir, "after-clear"), true, session, undefined, host.root);
+      cleared.pluginData = host.pluginData;
+      clears.push(cleared);
+      now = cleared;
+      const registers = registersForThePodOf(rig.realServices!, host, session);
+      registers.catch(() => undefined);
+      if (how === "server") {
+        const isOfAnother = (): true | undefined => (serversOf(host).some(({ pid }) => !servers.includes(pid)) ? true : undefined);
+        const cameByItself = await until("a server to come back by itself", isOfAnother, 10_000).catch(() => false);
+        if (cameByItself !== true) {
+          await host.press("-l", "/mcp reconnect all");
+          await host.press("Enter");
+          await until("Claude Code to start a new server", isOfAnother, 60_000);
+        }
+        return { servers, namedAfterMs, cameByItself, registeredAt: await registers };
+      }
+      // Claude Code resumes no conversation that nobody has written in.
+      await prompt(marker("typed-while-no-server-runs"));
+      await host.kill();
+      await cleared.start(true, undefined, false);
+      return { servers, namedAfterMs, cameByItself: false, registeredAt: await registers };
+    },
     resumeLeft: async () => {
       now = host;
       await host.start(true, undefined, false);
@@ -143,3 +183,4 @@ export const claudeMovesThereAndBack = (scenarios: Scenarios, dir: string): Prom
 export const claudeLosesAProject = (scenarios: Scenarios, dir: string): Promise<void> => losesAProject(claudeNative(scenarios, dir));
 export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean, isOnTheRelay = false) => (scenarios: Scenarios, dir: string): Promise<void> => stopsOnNative(claudeNative(scenarios, dir), { movesBack, sendsAgain, isOnTheRelay });
 export const claudeQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: Scenarios, dir: string): Promise<void> => quietCardsOnNative(claudeNative(scenarios, dir), then);
+export const claudeDiesInTheClear = (how: "server" | "all") => (scenarios: Scenarios, dir: string): Promise<void> => diesInTheClear(claudeNative(scenarios, dir), how);
