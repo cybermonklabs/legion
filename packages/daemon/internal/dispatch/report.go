@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
@@ -37,18 +38,39 @@ func workflowLaunchPath(issue, run string, launch uint64) string {
 const durableReportRoute = "/api/v2/issues/{key}/runs/{run}/reports"
 const durableReportLaunchQuery = "?report_write_route=" + report.DurableWriteRoute
 
+type reportRouteCache struct {
+	mu        sync.Mutex
+	supported *[sha256.Size]byte
+}
+
 func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
+	const path = "/api/v2/openapi"
+	payload, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, nil)
+	if err != nil {
+		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
+	}
+
+	// The current answer must match a document whose durable route we decoded.
+	digest := sha256.Sum256(payload)
+	cache := &c.reportRoute
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.supported != nil && *cache.supported == digest {
+		return nil
+	}
+
 	var catalogue struct {
 		Paths map[string]struct {
 			Put *struct{} `json:"put"`
 		} `json:"paths"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/openapi", nil, &catalogue); err != nil {
+	if err := c.decodeResponse(http.MethodGet, path, payload, &catalogue); err != nil {
 		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
 	}
 	if catalogue.Paths[durableReportRoute].Put == nil {
 		return errors.New("Dispatch does not advertise durable run reports")
 	}
+	cache.supported = &digest
 	return nil
 }
 

@@ -2,11 +2,13 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,5 +181,81 @@ func TestAReportOfTheWorkersOwnLoginNamesNoSession(t *testing.T) {
 	}
 	if strings.Contains(sent.body, "session") {
 		t.Fatalf("the report went out as %s: Dispatch refuses a session from the worker's own login", sent.body)
+	}
+}
+
+func TestTaskReportCatalogueReusesOnlyAnIdenticalPositiveAnswer(t *testing.T) {
+	const ready = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
+	const revoked = `{"paths":{"/api/v2/issues/{key}/runs/{run}/report":{"put":{}}}}`
+	const readyAgain = `{"info":{"version":"next"},"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
+	const marked = `{"placement":{"workspace":"issue","place_key":"ACME-7"},"report_write_route":"reports"}`
+	steps := []struct {
+		body        string
+		status      int
+		wantDecode  int
+		wantWrite   int32
+		wantRefusal string
+	}{
+		{ready, http.StatusOK, 1, 1, ""},
+		{ready, http.StatusOK, 1, 2, ""},
+		{revoked, http.StatusOK, 2, 2, "does not advertise durable run reports"},
+		{revoked, http.StatusOK, 3, 2, "does not advertise durable run reports"},
+		{"unavailable", http.StatusServiceUnavailable, 3, 2, "could not confirm Dispatch supports durable run reports"},
+		{`{"paths":`, http.StatusOK, 4, 2, "decode Dispatch GET /api/v2/openapi response:"},
+		{`{"paths":`, http.StatusOK, 5, 2, "decode Dispatch GET /api/v2/openapi response:"},
+		{readyAgain, http.StatusOK, 6, 3, ""},
+		{readyAgain, http.StatusOK, 6, 4, ""},
+	}
+	var reads, writes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+			i := reads.Add(1) - 1
+			if int(i) >= len(steps) {
+				t.Errorf("unexpected extra OpenAPI request %d", i+1)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(steps[i].status)
+			_, _ = io.WriteString(w, steps[i].body)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/ACME-7/runs/"+reportRun+"/launches/"):
+			writes.Add(1)
+			if r.URL.RawQuery != "report_write_route=reports" {
+				t.Errorf("unmarked binding: %s", r.URL.RequestURI())
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, marked)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := New(server.URL, dispatchtest.Contract, server.Client().Transport)
+	decodes := 0
+	client.decode = func(payload []byte, destination any) error {
+		if string(payload) != marked {
+			decodes++
+		}
+		return json.Unmarshal(payload, destination)
+	}
+	for i, step := range steps {
+		got, err := client.ConfirmTaskLaunch(t.Context(), "ACME-7", reportRun, uint64(i+1), report.Binding{})
+		if step.wantRefusal == "" {
+			if err != nil || got.ReportWriteRoute != "reports" || got.Placement == nil {
+				t.Fatalf("launch %d: confirmation %+v (%v), want durable placement", i+1, got, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), step.wantRefusal) || got.Placement != nil {
+			t.Fatalf("launch %d: confirmation %+v (%v), want refusal %q without placement", i+1, got, err, step.wantRefusal)
+		}
+		if got := reads.Load(); got != int32(i+1) {
+			t.Fatalf("launch %d made %d OpenAPI requests, want %d", i+1, got, i+1)
+		}
+		if decodes != step.wantDecode || writes.Load() != step.wantWrite {
+			t.Fatalf("launch %d: OpenAPI decodes = %d, bindings = %d, want %d and %d", i+1, decodes, writes.Load(), step.wantDecode, step.wantWrite)
+		}
 	}
 }
