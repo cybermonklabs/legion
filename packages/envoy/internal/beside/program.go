@@ -159,6 +159,9 @@ func Run(ctx context.Context, s Settings) error {
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	l.begin()
+	if launcher != nil {
+		launcher.AnswerRoles(l.holds)
+	}
 	var run func(Errand) bool
 	if s.DispatchURL != "" {
 		run = func(errand Errand) bool { return l.run(ctx, errand) }

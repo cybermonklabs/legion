@@ -82,11 +82,15 @@ type Agent interface {
 }
 
 // Message is a message of a client. Actor is who wrote it, and is empty when the client does not say. Key is the
-// dedupe_key of the envelope that brought it, and is empty when it has none.
+// dedupe_key of the envelope that brought it, and is empty when it has none. Role is the role that the message went
+// to, and Epoch the holder epoch of the claim under which the client's session held it (legionacp.KeyRole and
+// legionacp.KeyHolderEpoch): the message goes in only while HoldsRole says so. Role is empty for a message of no role.
 type Message struct {
 	ID     string
 	Actor  string
 	Key    string
+	Role   string
+	Epoch  uint64
 	Blocks []acp.ContentBlock
 }
 
@@ -126,6 +130,7 @@ type Hub struct {
 	unknown []waiting
 	waits   int
 	dropped bool
+	roles   *client
 }
 
 // New gives a hub that keeps its lines in files in dir.

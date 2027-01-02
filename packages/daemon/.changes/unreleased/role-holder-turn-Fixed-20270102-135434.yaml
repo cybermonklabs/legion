@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A launcher asks Envoy's program with `_dev.theorem.legion/role_held` whether the session still holds the role
+  of a message under the claim that the message names, before the message starts a turn or goes into one. When the
+  role moved, the launcher starts no turn, saves nothing of the message and refuses it with `role_moved`, so the
+  session that lost the role does not take it and Envoy gives it to the role's holder.
+time: 2027-01-02T13:54:34Z
+custom:
+  Issue: INFRA-3570

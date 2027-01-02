@@ -18,6 +18,9 @@
 //     claim that names the holder gets the role.
 //   - When a registration has ended, another session that asks for the role gets it, and a message to the session
 //     or to the role wakes the agent.
+//   - It names a role's holder and the holder epoch of its claim at GET /v1/roles/<role>, also for a holder past the
+//     live window. The epoch rises when another session or another instance takes the role, and a renewal keeps it. It
+//     gives a message of a role again to the role's holder after a nak of the session that no longer holds the role.
 package beside
 
 import (
@@ -100,6 +103,7 @@ type Conversation struct {
 	forks   bool
 	shell   bool
 	ended   bool
+	roles   func(ctx context.Context, role string) (held bool, epoch uint64, err error)
 }
 
 type moment struct{ turns, stops int }
@@ -403,6 +407,9 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	if e.Key != "" {
 		meta[legionacp.KeyMessageKey] = e.Key
 	}
+	if !c.offers(ctx, e, meta) {
+		return
+	}
 	blocks := e.Blocks
 	if !conn.Agent().AgentCapabilities.PromptCapabilities.Image {
 		blocks = slices.DeleteFunc(slices.Clone(blocks), func(b acp.ContentBlock) bool { return b.Image != nil })
@@ -606,6 +613,13 @@ func holdsBack(reason acp.StopReason) bool {
 
 func (refusing) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	return acp.RequestPermissionResponse{}, acp.NewMethodNotFound(acp.ClientMethodSessionRequestPermission)
+}
+
+func (h *handler) Extension(ctx context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
+	if method == legionacp.MethodRoleHeld {
+		return h.c.roleHeld(ctx, params)
+	}
+	return h.refusing.Extension(ctx, method, params)
 }
 
 func (refusing) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {

@@ -41,6 +41,9 @@ type client struct {
 	out    []answer
 	open   int
 	asking sync.WaitGroup
+	calls  map[string]chan request
+	called int64
+	done   chan struct{}
 }
 
 type answer struct {
@@ -49,9 +52,11 @@ type answer struct {
 }
 
 type request struct {
-	ID     json.RawMessage `json:"id"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params"`
+	ID     json.RawMessage   `json:"id"`
+	Method string            `json:"method"`
+	Params json.RawMessage   `json:"params"`
+	Result json.RawMessage   `json:"result"`
+	Error  *acp.RequestError `json:"error"`
 }
 
 func (c *client) serve(ctx context.Context) {
@@ -59,6 +64,7 @@ func (c *client) serve(ctx context.Context) {
 	var reading sync.WaitGroup
 	defer c.endCopies()
 	defer reading.Wait()
+	defer c.leave()
 	defer end()
 	defer func() { _ = c.conn.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = c.conn.Close() })()
@@ -80,6 +86,10 @@ func (c *client) read(ctx context.Context) {
 		if err := json.Unmarshal(lines.Bytes(), &asked); err != nil {
 			c.hub.log.Warn("a client of the agent sent a line that is no request, and is disconnected", "error", err)
 			return
+		}
+		if asked.Method == "" && asked.ID != nil {
+			c.answered(asked)
+			continue
 		}
 		c.works(1)
 		c.handle(ctx, asked)
@@ -175,7 +185,7 @@ func (h *Hub) hello() acp.InitializeResponse {
 				Requests: []string{legionacp.KeyActingFor, legionacp.KeyAccess, legionacp.KeyHeadSeq},
 				Update:   []string{legionacp.KeyLine, legionacp.KeyAt, legionacp.KeyTurn, legionacp.KeyActingFor, legionacp.KeyDeliveryID, legionacp.KeyFrom, legionacp.KeyDeliveryIDs},
 				Methods:  []string{legionacp.MethodAttach, legionacp.MethodSessionHistory, legionacp.MethodSteering, legionacp.MethodShell, legionacp.MethodRewind},
-				Prompt:   []string{legionacp.KeyDeliveryID, legionacp.KeyMessageKey}, NewSession: []string{}, LoadSession: []string{}, Notifications: []string{},
+				Prompt:   []string{legionacp.KeyDeliveryID, legionacp.KeyMessageKey, legionacp.KeyRole, legionacp.KeyHolderEpoch}, NewSession: []string{}, LoadSession: []string{}, Notifications: []string{},
 			}),
 		},
 		Meta: metaOf(legionacp.SteeringKey, legionacp.SteeringSupported{Supported: true}),
@@ -318,6 +328,9 @@ func (c *client) message(ctx context.Context, asked request) (any, *acp.RequestE
 	}
 	message := Message{ID: id, Actor: actor, Blocks: params.Prompt}
 	if err := text(params.Meta, legionacp.KeyMessageKey, &message.Key); err != nil {
+		return nil, invalid(err)
+	}
+	if err := c.role(params.Meta, &message); err != nil {
 		return nil, invalid(err)
 	}
 	if asked.Method == legionacp.MethodSteering {

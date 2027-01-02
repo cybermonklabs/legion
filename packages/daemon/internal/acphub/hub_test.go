@@ -1646,7 +1646,7 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 		if err := hello.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered); err != nil || !slices.Contains(offered.Methods, legionacp.MethodSessionHistory) {
 			t.Fatalf("initialize lists the methods %q (%v), want %s among them", offered.Methods, err, legionacp.MethodSessionHistory)
 		}
-		if want := []string{legionacp.KeyDeliveryID, legionacp.KeyMessageKey}; !slices.Equal(offered.Prompt, want) {
+		if want := []string{legionacp.KeyDeliveryID, legionacp.KeyMessageKey, legionacp.KeyRole, legionacp.KeyHolderEpoch}; !slices.Equal(offered.Prompt, want) {
 			t.Fatalf("initialize lists %q for a message, want %q", offered.Prompt, want)
 		}
 		var waited joined

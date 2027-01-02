@@ -41,7 +41,8 @@ var (
 	// agent consumed nothing. Offer the message again when a turn begins or ends.
 	ErrHeld = errors.New("acpclient: the agent does not take the message now")
 	// ErrNeverTaken answers Prompt and Steer where Legion's launcher refuses the message for good: a
-	// person took it back, or it would put the agent into plan mode. A repeat gets the same answer.
+	// person took it back, it would put the agent into plan mode, or it is a message of a role that the
+	// session does not hold under the same claim any more. A repeat gets the same answer.
 	ErrNeverTaken = errors.New("acpclient: the message never goes into the conversation")
 	// ErrNoSteering answers Steer where the agent does not offer _session/steering.
 	ErrNoSteering = errors.New("acpclient: the agent does not offer steering")
@@ -100,7 +101,7 @@ const (
 //     {"errorKind":"unknown_session"} for a session it does not hold (dist/errors.js).
 //   - reasonTakenBack: Legion's launcher answers -32600 with {"reason":"taken_back"} for a message
 //     that a person took back. Its other reasons for a message that never goes in are
-//     legionacp.ReasonPlanMode and legionacp.ReasonProgramDied, with the same code.
+//     legionacp.ReasonPlanMode, legionacp.ReasonProgramDied and legionacp.ReasonRoleMoved, with the same code.
 const (
 	reasonBusy           = "session_busy"
 	reasonTakenBack      = "taken_back"

@@ -21,6 +21,7 @@ import (
 const (
 	slowestLate = 10 * time.Second
 	mostLost    = 3
+	roleCheck   = 15 * time.Second
 )
 
 type message struct {
@@ -32,11 +33,44 @@ type message struct {
 	waiting bool
 	lost    bool
 	key     string
+	role    string
+	epoch   uint64
 }
 
 type saidWords struct {
 	Key    string             `json:"key,omitempty"`
+	Role   string             `json:"role,omitempty"`
+	Epoch  uint64             `json:"epoch,omitempty"`
 	Blocks []acp.ContentBlock `json:"blocks"`
+}
+
+type roleVerdict uint8
+
+const (
+	roleHeld roleVerdict = iota
+	roleMoved
+	roleAgain
+)
+
+func (r *runner) stillHolds(ctx context.Context, m acphub.Message) (roleVerdict, error) {
+	if m.Role == "" {
+		return roleHeld, nil
+	}
+	before := r.changed
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, roleCheck)
+	held, err := r.hub.HoldsRole(ctx, m.Role, m.Epoch)
+	cancel()
+	r.mu.Lock()
+	switch {
+	case err != nil:
+		return roleAgain, err
+	case r.changed != before:
+		return roleAgain, nil
+	case !held:
+		return roleMoved, nil
+	}
+	return roleHeld, nil
 }
 
 func (a asked) firstWriter(m acphub.Message) string {
@@ -88,12 +122,24 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			a.mu.Unlock()
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonCommand}, nil
 		}
+		verdict, err := a.stillHolds(ctx, m)
+		switch {
+		case err != nil:
+			a.mu.Unlock()
+			return answer, internal(err)
+		case verdict == roleMoved:
+			a.mu.Unlock()
+			return answer, a.refuse(m, legionacp.ReasonRoleMoved)
+		case verdict == roleAgain:
+			a.mu.Unlock()
+			continue
+		}
 		sent, err := a.saveSteer(m)
 		if err != nil {
 			a.mu.Unlock()
 			return answer, internal(err)
 		}
-		steered := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
+		steered := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true, role: m.Role, epoch: m.Epoch}
 		a.messages[m.ID], a.gave[sent] = steered, t
 		a.sends(sent, nil, m.Blocks)
 		a.hears(m)
@@ -126,7 +172,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 func (a asked) saveSteer(m acphub.Message) (sent string, err error) {
 	var words json.RawMessage
 	if a.program.Keeps() {
-		if words, err = json.Marshal(saidWords{m.Key, m.Blocks}); err != nil {
+		if words, err = json.Marshal(saidWords{Key: m.Key, Role: m.Role, Epoch: m.Epoch, Blocks: m.Blocks}); err != nil {
 			return "", err
 		}
 	}
@@ -167,7 +213,19 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 			a.mu.Unlock()
 			return "", acphub.AdmissionClosed()
 		case a.free() && !a.owes() && !kept:
-			held = &message{actor: m.Actor, blocks: m.Blocks}
+			verdict, err := a.stillHolds(ctx, m)
+			switch {
+			case err != nil:
+				a.mu.Unlock()
+				return "", internal(err)
+			case verdict == roleMoved:
+				a.mu.Unlock()
+				return "", a.refuse(m, legionacp.ReasonRoleMoved)
+			case verdict == roleAgain:
+				a.mu.Unlock()
+				continue
+			}
+			held = &message{actor: m.Actor, blocks: m.Blocks, role: m.Role, epoch: m.Epoch}
 			a.messages[m.ID] = held
 			kind := journal.KindWork
 			if commandIn(m.Blocks) == "compact" {
@@ -301,7 +359,7 @@ func (r *runner) takeUp() {
 		}
 		over := &turn{id: saved.Turn, conversation: saved.Conversation, ending: &end.Ending, done: make(chan struct{})}
 		close(over.done)
-		r.messages[words.Message] = &message{actor: saved.Actor, key: was.Key, blocks: was.Blocks, turn: over, steered: true, lost: true}
+		r.messages[words.Message] = &message{actor: saved.Actor, key: was.Key, role: was.Role, epoch: was.Epoch, blocks: was.Blocks, turn: over, steered: true, lost: true}
 		r.watchers.Go(func() { r.watchFor(over, words.Message) })
 	}
 }
@@ -418,6 +476,20 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return true
 	case !read || r.session == nil || !r.free() || r.owes() || r.triesAgain() || r.behind(id):
 		return false
+	}
+	switch verdict, err := r.stillHolds(r.life, acphub.Message{ID: id, Actor: m.actor, Key: m.key, Role: m.role, Epoch: m.epoch, Blocks: m.blocks}); {
+	case err != nil:
+		r.log.Warn("whether the session still holds the role of a message is not known, so its turn waits", "message", id, "role", m.role, "error", err)
+		return false
+	case verdict == roleAgain:
+		return false
+	case verdict == roleMoved:
+		delete(r.messages, id)
+		delete(r.unshown, id)
+		r.forgetWords(id)
+		r.refuse(acphub.Message{ID: id, Actor: m.actor, Blocks: m.blocks}, legionacp.ReasonRoleMoved)
+		r.notify()
+		return true
 	}
 	if err := r.begin(journal.KindWork, id, m.blocks); err != nil {
 		if !errors.Is(err, ErrAdmissionClosed) {
