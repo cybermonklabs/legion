@@ -563,6 +563,7 @@ func holdToOneLanding(t *testing.T, route core.ApiRouteForTest, inputs []keyedIn
 			continue
 		}
 		once.varying = once.variesFrom(twice)
+		printNamingDifference(t, input.name+": plain against twin", once, twice)
 		retried.requireOneLanding(t, input.name, once, report)
 		sent = append(sent, input.name)
 		landed = landed || !once.Empty()
@@ -696,6 +697,7 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 		call.requireAskedOfBroker(t, name, before, final)
 	}
 	landed := before.change(t, final)
+	printNamingDifference(t, name+": one write against a retried one", once, landed)
 	for _, table := range slices.Sorted(maps.Keys(merged(once.tables, landed.tables))) {
 		want, got := once.tables[table].compared(table, once.varying), landed.tables[table].compared(table, once.varying)
 		if want != got {
@@ -1797,6 +1799,49 @@ func (names *keyedNames) Place(column keyedColumn) map[string]string {
 	return places
 }
 
+var namedHolders sync.Map
+
+var objectNamePattern = regexp.MustCompile(`<object [0-9a-f]+>`)
+
+func printNamingDifference(t *testing.T, what string, one, other keyedChange) {
+	t.Helper()
+	named := func(change keyedChange) map[string]bool {
+		names := map[string]bool{}
+		for table, rows := range change.tables {
+			for _, name := range objectNamePattern.FindAllString(rows.compared(table, nil), -1) {
+				names[name] = true
+			}
+		}
+		return names
+	}
+	lines := func(names, without map[string]bool) map[string]string {
+		held := map[string]string{}
+		for name := range names {
+			if without[name] {
+				continue
+			}
+			if holders, ok := namedHolders.Load(name); ok {
+				for _, line := range holders.([]string) {
+					held[line] = name
+				}
+			}
+		}
+		return held
+	}
+	ones, others := named(one), named(other)
+	first, second := lines(ones, others), lines(others, ones)
+	for _, line := range slices.Sorted(maps.Keys(first)) {
+		if _, both := second[line]; !both {
+			t.Errorf("NAMING %s: only the first has %s %s", what, first[line], line)
+		}
+	}
+	for _, line := range slices.Sorted(maps.Keys(second)) {
+		if _, both := first[line]; !both {
+			t.Errorf("NAMING %s: only the second has %s %s", what, second[line], line)
+		}
+	}
+}
+
 func (names *keyedNames) object(t *testing.T, id string) string {
 	if name, named := names.objects[id]; named {
 		return name
@@ -1830,5 +1875,6 @@ func (names *keyedNames) object(t *testing.T, id string) string {
 	digest := sha256.Sum256([]byte(strings.Join(holders, "\n")))
 	name := fmt.Sprintf("<object %x>", digest[:6])
 	names.objects[id] = name
+	namedHolders.Store(name, holders)
 	return name
 }
