@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  With the vector arms on, a document or comment that the words of a search find gets its place in
+  the list by meaning by the similarity of its own nearest window whenever the arm's list of its
+  kind does not hold it, within the windows that the own-window walk reads (250 of documents, 50 of
+  comments). Before, such an item got no place by meaning when its project was reached by the arm
+  and it had a copy in meaning_vectors, even when it stood past the hundred nearest items of its
+  kind. An item that the arm's list holds keeps the arm's place alone, and the walk counts the
+  windows of every item that words find. The page statement reads no copy in meaning_vectors.
+time: 2027-01-02T04:57:46Z
+custom:
+    Issue: INFRA-7302

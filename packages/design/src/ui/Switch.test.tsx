@@ -10,6 +10,12 @@ test("a switch is named by its label and draws the state it is given", () => {
   expect(control.getAttribute("aria-checked")).toBe("false");
 });
 
+test("a switch is the button of its label that carries the choice mark, as the theme's floor rule reads it", () => {
+  render(<Switch label="Live" />);
+  const control = screen.getByRole("switch", { name: "Live" });
+  expect(control.matches("label > button[data-design-choice]")).toBe(true);
+});
+
 test("Ctrl+Enter and Cmd+Enter on a switch reach the page around it, past Base UI's handling", () => {
   const keys: [string, boolean][] = [];
   render(

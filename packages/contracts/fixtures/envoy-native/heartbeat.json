@@ -83,6 +83,20 @@
       {
         "name": "as many host-held mailboxes as fit",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"mail\":{\"mailbox_id\":\"m\",\"at_host\":{\"ses_01\":1,\"ses_02\":2,\"ses_03\":3,\"ses_04\":4,\"ses_05\":5,\"ses_06\":6,\"ses_07\":7,\"ses_08\":8,\"ses_09\":9,\"ses_10\":10,\"ses_11\":11,\"ses_12\":12,\"ses_13\":13,\"ses_14\":14,\"ses_15\":15,\"ses_16\":16,\"ses_17\":17,\"ses_18\":18,\"ses_19\":19,\"ses_20\":20,\"ses_21\":21,\"ses_22\":22,\"ses_23\":23,\"ses_24\":24,\"ses_25\":25,\"ses_26\":26,\"ses_27\":27,\"ses_28\":28,\"ses_29\":29,\"ses_30\":30,\"ses_31\":31,\"ses_32\":32,\"ses_33\":33,\"ses_34\":34,\"ses_35\":35,\"ses_36\":36,\"ses_37\":37,\"ses_38\":38,\"ses_39\":39,\"ses_40\":40,\"ses_41\":41,\"ses_42\":42,\"ses_43\":43,\"ses_44\":44,\"ses_45\":45,\"ses_46\":46,\"ses_47\":47,\"ses_48\":48,\"ses_49\":49,\"ses_50\":50,\"ses_51\":51,\"ses_52\":52,\"ses_53\":53,\"ses_54\":54,\"ses_55\":55,\"ses_56\":56,\"ses_57\":57,\"ses_58\":58,\"ses_59\":59,\"ses_60\":60,\"ses_61\":61,\"ses_62\":62,\"ses_63\":63,\"ses_64\":64,\"ses_a\":65}}}"
+      },
+      {
+        "name": "a process that asks whether a newer one runs, with mail",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"newer_wanted\":true,\"mail\":{\"mailbox_id\":\"m\",\"at_host\":{\"ses_a\":48213,\"ses_b\":48210}}}"
+      },
+      {
+        "name": "a question after newer processes that is false, which its absence says",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"newer_wanted\":false}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]}}"
+      },
+      {
+        "name": "a question after newer processes beside end is passed over",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"i1\",\"newer_wanted\":1}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"i1\"}"
       }
     ],
     "mail_faults": [
@@ -296,6 +310,11 @@
         "name": "a mail request that is not JSON",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{},\"mail\":",
         "reason": "JSON"
+      },
+      {
+        "name": "a question after newer processes that is no boolean",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"newer_wanted\":\"yes\"}",
+        "reason": "newer_wanted is not true or false"
       }
     ]
   },
@@ -386,6 +405,39 @@
       {
         "name": "a removal reason at its longest",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"m\",\"log_id\":\"l\",\"list_seq\":90211,\"list_write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_read\":true,\"newest\":{\"ses_a\":0},\"taken_off\":{\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\":[\"a\"]},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}"
+      },
+      {
+        "name": "no newer process runs",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"newer\":false}}"
+      },
+      {
+        "name": "a newer process runs, beside mail",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"newer\":true,\"newer_id\":\"01942a53-6b1e-7c3d-8e5f-0123456789ab\",\"mail\":{\"state\":\"unknown\",\"retry_after_ms\":3000}}}"
+      },
+      {
+        "name": "an id beside false counts for nothing",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"newer\":false,\"newer_id\":\"01942a53-6b1e-7c3d-8e5f-0123456789ab\"}}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"newer\":false}}"
+      },
+      {
+        "name": "a newer process without its id counts as no word",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"newer\":true}}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\"}}"
+      },
+      {
+        "name": "a newer process whose id is of another version counts as no word",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"newer\":true,\"newer_id\":\"01942a53-6b1e-4c3d-8e5f-0123456789ab\"}}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\"}}"
+      },
+      {
+        "name": "a newer process whose id is in upper case counts as no word",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"newer\":true,\"newer_id\":\"01942A53-6B1E-7C3D-8E5F-0123456789AB\"}}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\"}}"
+      },
+      {
+        "name": "a word of another type counts as no word and spoils no mail",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"newer\":\"yes\",\"mail\":{\"state\":\"unknown\",\"retry_after_ms\":3000}}}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"unknown\",\"retry_after_ms\":3000}}}"
       }
     ],
     "read_only": [

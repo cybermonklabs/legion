@@ -185,7 +185,7 @@ func TestARequestReadsAnswersWhereASessionsPlaceIsClosedToIt(t *testing.T) {
 				t.Errorf("%s of the session for %s = %t (error %v), want %t", name, person, hidden, err, reader.hidden)
 			}
 		}
-		if _, err := List(ctx, requests.Pool, reader.viewer, hiddenSession, floor, false); err != nil {
+		if _, err := List(ctx, requests.Pool, reader.viewer, hiddenSession, floor, false, false); err != nil {
 			t.Errorf("list the session's answers for %s: %v", person, err)
 		}
 		if _, err := PositionAt(ctx, requests.Pool, reader.viewer, newest, floor); err != nil {

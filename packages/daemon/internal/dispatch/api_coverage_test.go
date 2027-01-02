@@ -6,8 +6,6 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -16,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -253,12 +249,6 @@ func readRefusalCodes(t *testing.T) map[string][]string {
 	return found
 }
 
-var callsUnderV1 = map[string][]string{
-	"IssueStepEnds": {"NOT_FOUND"},
-}
-
-const directRepliesPath = "/api/v2/comments/{id}/direct-replies"
-
 func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 	t.Parallel()
 	client := reflect.TypeFor[*dispatch.HTTPClient]()
@@ -266,70 +256,16 @@ func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 	for method := range client.Methods() {
 		methods[method.Name] = true
 		_, compared := documentedCalls[method.Name]
-		_, old := callsUnderV1[method.Name]
-		switch {
-		case method.Name == "ReplyToDirectPost":
-			if readAPIDocument(t).paths[directRepliesPath] != nil {
-				t.Errorf("the document has %s now: compare %s with it", directRepliesPath, method.Name)
-			}
-		case compared && old:
-			t.Errorf("%s is compared: delete it from callsUnderV1", method.Name)
-		case !compared && !old:
+		if !compared {
 			t.Errorf("documentedCalls does not compare %s with Dispatch's document", method.Name)
 		}
 	}
-	for _, name := range slices.Concat(slices.Collect(maps.Keys(documentedCalls)), slices.Collect(maps.Keys(callsUnderV1))) {
+	for _, name := range slices.Collect(maps.Keys(documentedCalls)) {
 		name, _, _ := strings.Cut(name, " ")
 		if !methods[name] {
 			t.Errorf("the client has no method %s: delete it here", name)
 		}
 	}
-}
-
-func TestEachCallUnderV1StillGoesThere(t *testing.T) {
-	t.Parallel()
-	for _, name := range slices.Sorted(maps.Keys(callsUnderV1)) {
-		t.Run(name, func(t *testing.T) {
-			var sent []string
-			client := dispatch.New("http://dispatch", 1, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
-				sent = append(sent, r.URL.Path)
-				w := httptest.NewRecorder()
-				http.NotFound(w, r)
-				return w.Result(), nil
-			}))
-			call := reflect.ValueOf(client).MethodByName(name)
-			args := []reflect.Value{reflect.ValueOf(t.Context())}
-			for i := 1; i < call.Type().NumIn(); i++ {
-				args = append(args, filled(call.Type().In(i)))
-			}
-			call.Call(args)
-			if len(sent) == 0 || slices.ContainsFunc(sent, func(path string) bool { return !strings.HasPrefix(path, "/api/v1/") }) {
-				t.Errorf("%s sends to %v, and not each time to /api/v1: compare it in documentedCalls and delete it from callsUnderV1", name, sent)
-			}
-		})
-	}
-}
-
-func filled(t reflect.Type) reflect.Value {
-	value := reflect.New(t).Elem()
-	switch t.Kind() {
-	case reflect.Struct:
-		for i := range t.NumField() {
-			if t.Field(i).IsExported() {
-				value.Field(i).Set(filled(t.Field(i).Type))
-			}
-		}
-	case reflect.Pointer:
-		value.Set(reflect.New(t.Elem()))
-	case reflect.Slice:
-		value.Set(reflect.MakeSlice(t, 1, 1))
-		value.Index(0).Set(filled(t.Elem()))
-	case reflect.String:
-		value.SetString("sample")
-	case reflect.Int, reflect.Int64:
-		value.SetInt(1)
-	}
-	return value
 }
 
 var pathsOutsideTheClient = map[string]string{
@@ -407,9 +343,6 @@ func TestEachRefusalCodeTheDaemonReadsIsInDispatchsDocument(t *testing.T) {
 		for _, code := range call.refusals {
 			known[code] = true
 		}
-	}
-	for _, code := range slices.Concat(slices.Collect(maps.Values(callsUnderV1))...) {
-		known[code] = true
 	}
 	read := readRefusalCodes(t)
 	for _, code := range slices.Sorted(maps.Keys(read)) {

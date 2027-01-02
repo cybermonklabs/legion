@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { graphAskLine } from "./ask-marker.ts";
-import { askRef, type Coverage, type GhGet, type PullRequest } from "./coverage.ts";
+import { askRef, type Coverage, type GhGet, type PullRequest, readOpenAsks } from "./coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
 import { type RecordFacts, RecordTextError, recordFacts } from "./frontmatter.ts";
 import { asObject, field, listField, stringField } from "./json.ts";
@@ -10,7 +10,6 @@ import {
   ctxErrorText,
   type DispatchGet,
   envelopeData,
-  listOk,
   type ShownRecord,
   showRecord,
   Unreadable,
@@ -264,13 +263,10 @@ export async function buildPacket(
   }
 
   for (const id of cap("cited asks", facts.asks, MAX_ASKS)) {
-    const read = await deps.dispatchGet(`/api/v1/asks/${id}`);
-    const ask = field(read.body, "ask");
-    if (read.status !== 200 || stringField(ask, "id") !== id) {
+    const { status, body: ask } = await deps.dispatchGet(`/api/v2/asks/${id}`);
+    if (status !== 200 || stringField(ask, "id") !== id) {
       skipped.push(
-        read.status === 200
-          ? `ask ${id}: answered no ask of that id`
-          : `ask ${id}: answered ${read.status}`
+        status === 200 ? `ask ${id}: answered no ask of that id` : `ask ${id}: answered ${status}`
       );
       continue;
     }
@@ -380,19 +376,21 @@ export async function buildPacket(
   const asks = new Map<string, unknown>();
   try {
     for (const project of projects) {
-      const path = `/api/v1/asks/open?project=${project}`;
-      for (const row of await listOk(deps.dispatchGet, path, "asks")) {
+      const { items } = await readOpenAsks(deps.dispatchGet, project);
+      for (const row of items) {
+        const waitingOn = field(row, "waiting_on_person");
         if (
-          stringField(row, "id") === "" ||
-          typeof field(row, "waiting_on_person") !== "string" ||
+          (waitingOn !== undefined && typeof waitingOn !== "string") ||
           typeof field(row, "question") !== "string"
         ) {
-          throw new Unreadable(`${path} gave an unreadable ask`);
+          throw new Unreadable(`open asks in ${project} included an unreadable ask`);
         }
-        if (stringField(row, "waiting_on_person") === deps.owner.email) {
+        if (waitingOn === deps.owner.email) {
           const id = stringField(row, "id");
           if (askRef(row, id) === null) {
-            throw new Unreadable(`${path} gave ask ${id} no usable reference`);
+            throw new Unreadable(
+              `open asks in ${project} included ask ${id} with no usable reference`
+            );
           }
           asks.set(id, row);
         }

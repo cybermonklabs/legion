@@ -1057,9 +1057,35 @@ describe("which inbound a session takes", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("another value is refused naming the setting and its two values, not the value", async () => {
+  test("another value is refused naming the setting and its three values, not the value", async () => {
     expect((await settings({ ...pod(), ENVOY_INBOUND: "Listener" })).resolved.inbound).toEqual({
-      off: "ENVOY_INBOUND is neither nats nor listener",
+      off: "ENVOY_INBOUND is none of nats, listener and off",
+    });
+  });
+
+  test("ENVOY_INBOUND=off is a choice that wins over the servers and the file, and keeps the servers for the live view", async () => {
+    const { inbound } = (
+      await settings(
+        { ...pod(), ENVOY_INBOUND: "off", ENVOY_NATS_URL: "nats://nats.internal.example:4222" },
+        { envoy: { inbound: "nats" } }
+      )
+    ).resolved;
+    expect(inbound).toMatchObject({
+      off: "ENVOY_INBOUND is off: Envoy's program beside the agent receives them",
+      chosen: true,
+      view: {
+        natsUrls: ["nats://nats.internal.example:4222"],
+        natsServersSetting: "ENVOY_NATS_URL",
+      },
+    });
+  });
+
+  test("envoy.inbound off in the file is a choice too, also without a NATS server", async () => {
+    const { inbound } = (await settings(pod(), { envoy: { inbound: "off" } })).resolved;
+    expect(inbound).toMatchObject({
+      off: expect.stringMatching(/^envoy\.inbound in .* is off: /),
+      chosen: true,
+      view: { off: "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)" },
     });
   });
 

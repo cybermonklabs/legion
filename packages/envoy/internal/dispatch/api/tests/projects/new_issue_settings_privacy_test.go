@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -32,7 +33,7 @@ func closeNewIssueSettingsToRequests(t *testing.T, database *store.Store) {
 func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 	t.Parallel()
 	const administrator = "administrator@example.com"
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Admins: []string{administrator}}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Admins: []string{administrator}}), func(f *routedrives.SightFixture) {
 		saved := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, "/api/v2/settings/new-issue",
 			map[string]any{"label": "intake", "session": apitest.SightHiddenSession}, "alice")
 		apitest.RequireTaken(t, "name HIDDEN's session", saved, http.StatusOK)
@@ -104,7 +105,7 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 
 func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 	t.Parallel()
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{NewIssueLabel: "environment", NewIssueSession: apitest.SightHiddenSession}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{NewIssueLabel: "environment", NewIssueSession: apitest.SightHiddenSession}), nil)
 	closeNewIssueSettingsToRequests(t, f.Rig.Database)
 	const seenSession = "session-of-SEEN-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place another session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, seenSession, apitest.SightSeen)
@@ -157,7 +158,7 @@ func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 
 func TestALimitedMemberReadsANewIssueSessionOnlyWithALoginOfItThatNamesAProjectTheySee(t *testing.T) {
 	t.Parallel()
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), nil)
 	const path, session = "/api/v2/settings/new-issue", "session-of-SEEN-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 	apitest.RequireTaken(t, "name SEEN's session", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, path,

@@ -84,13 +84,13 @@ const (
 	// takeHold inserts the row, or takes it over when it has lapsed or records an earlier write of
 	// this holder's, in one statement, records the take's write id ($6, Hold.write), and answers one
 	// row: the holder and the expiry that the row recorded before, null where there was no row
-	// (Hold.Replaced). A live row of another holder leaves the statement answering no row, and so
-	// does a row whose token is not the take's when $5 (HoldOptions.CompareToken) is true. Two
-	// processes taking one name at once queue on the row: the second re-reads the first's row once
-	// it commits and finds it live. The insert reads its source from the count, so previous locks
-	// and reads the row before the insert writes it. A take that TryHold gave up on can reach the
-	// database after a later take of the same holder: its id is the older one (newWriteID), so it
-	// takes nothing while that later hold is live.
+	// (Hold.Replaced), and the take's time (Claim.StartedAt). A live row of another holder leaves the
+	// statement answering no row, and so does a row whose token is not the take's when $5
+	// (HoldOptions.CompareToken) is true. Two processes taking one name at once queue on the row: the
+	// second re-reads the first's row once it commits and finds it live. The insert reads its source
+	// from the count, so previous locks and reads the row before the insert writes it. A take that
+	// TryHold gave up on can reach the database after a later take of the same holder: its id is the
+	// older one (newWriteID), so it takes nothing while that later hold is live.
 	takeHold = `with previous as (select held.holder, held.expires_at from duty_holds held where held.name = $1 for update)
 		insert into duty_holds (name, holder, token, expires_at, token_write)
 		select $1, $2::uuid, $3::text, now() + make_interval(secs => $4), $6::uuid from (select count(*) from previous) counted
@@ -99,7 +99,7 @@ const (
 			where (duty_holds.expires_at <= now() or (duty_holds.holder = excluded.holder
 					and (duty_holds.token_write is null or duty_holds.token_write < excluded.token_write)))
 				and (not $5::boolean or duty_holds.token = excluded.token)
-		returning (select previous.holder from previous), (select previous.expires_at from previous)`
+		returning (select previous.holder from previous), (select previous.expires_at from previous), clock_timestamp()`
 	// renewHold extends the row only while it is this holder's and still live at the moment the
 	// statement reads it (clock_timestamp(), not now(), its transaction's start, which can come
 	// before a lapse the statement then finds committed): a renewal the hold gave up on that the
@@ -254,7 +254,7 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	defer done()
 	var previous *uuid.UUID
 	var expiresAt *time.Time
-	err := db.QueryRow(answering, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&previous, &expiresAt)
+	err := db.QueryRow(answering, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&previous, &expiresAt, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

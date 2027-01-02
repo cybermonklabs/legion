@@ -101,13 +101,6 @@ func TestALostHandoverLosesNoMailWithFanoutBelowIt(t *testing.T) {
 	})
 }
 
-func (h *mailHub) storedAt(number uint64) time.Time {
-	h.t.Helper()
-	message, err := h.stored.GetMsg(bus.Stream, number)
-	require.NoError(h.t, err)
-	return message.Time
-}
-
 // TestTheOrdersOfTheHandoverModel plays the orders of the handover model that need both programs, each with fan-out's own loop.
 func TestTheOrdersOfTheHandoverModel(t *testing.T) {
 	t.Parallel()
@@ -140,9 +133,7 @@ func TestTheOrdersOfTheHandoverModel(t *testing.T) {
 		told := h.hears(reader)
 		require.ElementsMatch(t, said, allTextsOf(told))
 		require.Empty(t, told.untold)
-		require.True(t, slices.ContainsFunc(told.gaps, func(gap native.SessionMailPageGap) bool {
-			return gap.Kind == native.SessionMailGapKindLost && gap.Session == reader && gap.Since <= uint64(h.storedAt(missed).UnixMilli())
-		}), "%+v", told.gaps)
+		told.requireLoss(t, reader, h.storedAt(missed))
 	})
 	t.Run("a session that wakes over its handover finds the mail that went on to its reader", func(t *testing.T) {
 		const oldest, waking, ended = "ses_a", "ses_b", "ses_c"

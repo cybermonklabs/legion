@@ -40,7 +40,7 @@ func newCommentCommitHold(t *testing.T) *commentCommitHold {
 	return hold
 }
 
-func (h *commentCommitHold) beforeCommit(ctx context.Context, tx pgx.Tx, write core.DeliveryWriteForTest) error {
+func (h *commentCommitHold) BeforeCommit(ctx context.Context, tx pgx.Tx, write core.DeliveryWriteForTest) error {
 	held := heldCommentWrite{}
 	held.events, held.err = eventsNaming(ctx, tx, write.PostID)
 	select {
@@ -180,7 +180,7 @@ func TestNoEventOutrunsItsNode(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	hold := newCommentCommitHold(t)
-	(*api.ServerBeforeDeliveryCommitForTest(served)) = hold.beforeCommit
+	(*api.ServerBeforeDeliveryCommitForTest(served)) = hold.BeforeCommit
 	published, unsubscribe := deps.Events.Subscribe()
 	defer unsubscribe()
 

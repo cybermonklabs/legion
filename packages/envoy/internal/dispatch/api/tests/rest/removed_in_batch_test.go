@@ -19,7 +19,7 @@ func TestAnOperationWhoseBlockAnEarlierOperationRemovedIsRefused(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "BATCH", "Removed in the batch", removedInBatchSpec)
 	list := testserver.ParagraphIDOf(t, handler, issue.PrimaryArtifactID, "- old one\n- old two")
 	before, versions := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID), len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID))
-	status, code, refusal := testserver.PostEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
+	status, code, refusal := testserver.PostEditsFrom(t, handler, issue.PrimaryArtifactID, apitest.UploadBase(t, handler, issue.PrimaryArtifactID), []map[string]any{
 		{"op": "replace", "find": "Intro.", "with": "Opening."},
 		{"op": "delete", "block": list},
 		{"op": "insert", "after": "block:" + list, "markdown": "- new"},
@@ -40,7 +40,7 @@ func TestAListInsertedAfterAListTheSameEditDeletesIsKept(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "BATCH", "Kept in the batch", removedInBatchSpec)
 	list := testserver.ParagraphIDOf(t, handler, issue.PrimaryArtifactID, "- old one\n- old two")
-	if status, code, refusal := testserver.PostEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
+	if status, code, refusal := testserver.PostEditsFrom(t, handler, issue.PrimaryArtifactID, apitest.UploadBase(t, handler, issue.PrimaryArtifactID), []map[string]any{
 		{"op": "insert", "after": "block:" + list, "markdown": "- new one\n- new two"},
 		{"op": "delete", "block": list},
 	}); status != http.StatusOK {
