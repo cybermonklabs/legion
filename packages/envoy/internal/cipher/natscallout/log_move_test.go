@@ -105,7 +105,7 @@ func TestNoOtherLoginHearsTheAnswersOfTheLoginThatMovesTheLog(t *testing.T) {
 	t.Parallel()
 	const answers = natsgrant.LogMoveInbox + ".>"
 	hears := func(grant natsgrant.Permissions) bool {
-		return slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], answers) })
+		return len(grant.Subscribe) == 0 || slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], answers) })
 	}
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
@@ -125,6 +125,20 @@ func TestNoOtherLoginHearsTheAnswersOfTheLoginThatMovesTheLog(t *testing.T) {
 			require.False(t, hears(admitted.grant), "%s hears the answers to the move", admitted.name)
 		}
 	}
+	placed := 0
+	for _, kind := range config.NATSServiceKinds() {
+		if kind == config.NATSLogMove || kind == config.NATSOperator {
+			continue
+		}
+		entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
+		for _, user := range entry.Users() {
+			if decision, in := serviceDecision(entry, user, serviceGrant(entry), native); in {
+				require.False(t, hears(decision.Grant), "%s hears the answers to the move as %s on the new servers", kind, user)
+				placed++
+			}
+		}
+	}
+	require.Positive(t, placed)
 	for _, phase := range operatorPhases {
 		operators := []string{natscred.ServiceUser}
 		for _, store := range native.StoreAccounts() {
