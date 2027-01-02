@@ -43,9 +43,11 @@ func (s *scene) requireWhole() {
 		}
 		return fmt.Sprint(lacks), len(lacks) == 0
 	}
+	s.stopWriting()
+	s.writers.Wait()
 	testwait.Until(t, "each reader to get each stored message", missing)
-	s.stop()
-	s.programs.Wait()
+	s.stopReading()
+	s.readers.Wait()
 
 	at := s.at()
 	kept := map[string]int{}

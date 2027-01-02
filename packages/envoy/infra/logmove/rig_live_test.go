@@ -203,14 +203,15 @@ type scene struct {
 	toNew    atomic.Bool
 	listener atomic.Bool
 	left     atomic.Int64
-	programs sync.WaitGroup
-	stop     context.CancelFunc
+	writers  sync.WaitGroup
+	readers  sync.WaitGroup
+
+	stopWriting, stopReading context.CancelFunc
 
 	mu     sync.Mutex
 	stored map[string]int
 	read   map[string]map[string]int
 	values map[string]int
-	twice  int
 }
 
 func (s *scene) name(store string) string { return store + "_" + s.tag }
@@ -295,10 +296,11 @@ func (s *scene) send(ctx context.Context, subject, id, value string) bool {
 }
 
 func (s *scene) start() {
-	ctx, cancel := context.WithCancel(s.t.Context())
-	s.stop = cancel
+	var ctx, reading context.Context
+	ctx, s.stopWriting = context.WithCancel(s.t.Context())
+	reading, s.stopReading = context.WithCancel(s.t.Context())
 	run := func(each time.Duration, do func(n int)) {
-		s.programs.Go(func() {
+		s.writers.Go(func() {
 			for n := 0; ctx.Err() == nil; n++ {
 				do(n)
 				_ = pause(ctx, each)
@@ -330,7 +332,7 @@ func (s *scene) start() {
 	}
 	for store, names := range map[string][]string{"LOG": {"all", "newest"}, "COPIES": {"copies"}} {
 		for _, name := range names {
-			s.programs.Go(func() { s.follow(ctx, s.name(store), name) })
+			s.readers.Go(func() { s.follow(reading, s.name(store), name) })
 		}
 	}
 }
@@ -347,7 +349,7 @@ func (s *scene) follow(ctx context.Context, stream, name string) {
 			if at.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+stream+"."+name, inbox, []byte(`{"batch":20,"expires":100000000}`)) != nil {
 				break
 			}
-			for {
+			for range 20 {
 				message, err := subscription.NextMsg(150 * time.Millisecond)
 				if err != nil || message.Header.Get("Status") != "" {
 					break

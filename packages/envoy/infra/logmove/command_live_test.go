@@ -28,7 +28,9 @@ import (
 // what natsgrant.LogMoveSource and natsgrant.LogMoveTarget permit and no more.
 func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	h := startHubs(t)
-	declared := map[string]nats.StreamConfig{bus.Stream: bus.StreamConfig()}
+	log := bus.StreamConfig()
+	log.Replicas = 3
+	declared := map[string]nats.StreamConfig{bus.Stream: log}
 	consumers := map[string][]topology.Consumer{}
 	for _, store := range topology.Declared() {
 		declared[store.Name()], consumers[store.Name()] = store.Config(), store.Consumers
@@ -39,12 +41,26 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	stand := map[string][]reader{}
 	for _, name := range streams {
 		config, known := declared[name]
-		require.True(t, known, "%s is declared", name)
-		raw, err := json.Marshal(config)
-		require.NoError(t, err)
-		var made settings
-		require.NoError(t, json.Unmarshal(raw, &made))
-		require.NoError(t, createStream(t.Context(), h.oldAt, made))
+		if !known {
+			bucket := strings.TrimPrefix(name, keyValue)
+			values, known := bus.CopiedBucketConfig(bucket, 3)
+			if !known {
+				values = nats.KeyValueConfig{Bucket: bucket, TTL: 3 * time.Minute, Storage: nats.FileStorage, Replicas: 3}
+			}
+			js, err := h.oldAt.JetStream()
+			require.NoError(t, err)
+			_, err = js.CreateKeyValue(&values)
+			require.NoError(t, err, name)
+			made, err := js.StreamInfo(name)
+			require.NoError(t, err, name)
+			config = made.Config
+		} else {
+			raw, err := json.Marshal(config)
+			require.NoError(t, err)
+			var made settings
+			require.NoError(t, json.Unmarshal(raw, &made))
+			require.NoError(t, createStream(t.Context(), h.oldAt, made), name)
+		}
 		for _, consumer := range consumers[name] {
 			require.NoError(t, call(t.Context(), h.oldAt, "CONSUMER.CREATE."+name+"."+consumer.Config.Durable, map[string]any{"stream_name": name, "config": consumer.Config}, nil))
 		}
