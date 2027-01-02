@@ -109,13 +109,9 @@ const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
 type ComponentsInputForTest = ComponentsInput
 
-var CutTextForTest = CutText
-
 var DeclaredRouteForTest = declaredRoute
 
 const DefaultStreamHeartbeatForTest = DefaultStreamHeartbeat
-
-var DelegationRefusalForTest = DelegationRefusal
 
 const DeliveryCauseChangeForTest = deliveryCauseChange
 
@@ -214,8 +210,6 @@ func HubInboxMuForTest(v *hubInbox) *sync.Mutex { return &v.mu }
 type HubTimerForTest = HubTimer
 
 type InboxCountRowForTest = InboxCountRow
-
-var InsufficientScopeChallengeForTest = insufficientScopeChallenge
 
 type IssueCloseRecordForTest = IssueCloseRecord
 
@@ -506,8 +500,6 @@ type RuleStepFieldsForTest struct {
 
 type RuleStepForTest = RuleStep
 
-var ScopelessCredentialForTest = ScopelessCredential
-
 var SearchCommentOwnedForTest = SearchCommentOwned
 
 type ServerFieldsForTest struct {
@@ -519,8 +511,6 @@ type ServerFieldsForTest struct {
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader
 }
-
-var ServiceAccountCredentialForTest = serviceAccountCredential
 
 const SideQuestionWaitForTest = SideQuestionWait
 

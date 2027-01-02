@@ -1,4 +1,4 @@
-package core
+package callerkit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"

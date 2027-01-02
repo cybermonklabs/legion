@@ -11,8 +11,6 @@ const BlockedByMemberForTest = BlockedByMember
 
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
-var ErrCredentialExpiredForTest = ErrCredentialExpired
-
 type ForeignChildOpenErrorForTest = ForeignChildOpenError
 
 type ForeignChildOpenForTest = ForeignChildOpen
@@ -81,8 +79,6 @@ const RelationParentForTest = RelationParent
 
 func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
 
-var ServiceTokenClaimsTokenIDForTest = serviceTokenClaims.tokenID
-
 var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken
 
 var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
@@ -96,8 +92,6 @@ type SpecFormListForTest = SpecFormList
 var SpecFormRefusalHeldToForTest = (*specFormRefusal).heldTo
 
 var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
-
-var VerifyServiceTokenForTest = verifyServiceToken
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
