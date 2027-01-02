@@ -32,14 +32,20 @@ const AgentNewTries = 6
 // Launchers holds the connection that each claim's launcher has open. podReport gets what a launcher
 // reports about its pod. It and Reported run in the reader of that launcher's connection.
 type Launchers struct {
-	mu       sync.Mutex
-	sessions map[claim.Token]*Session
-	opened   uint64
+	mu         sync.Mutex
+	sessions   map[claim.Token]*Session
+	scopeStops map[scopeStopKey]*Session
+	opened     uint64
 
 	Reported  func(token claim.Token)
 	podReport func(session *Session, report shimwire.Frame)
 	AgentRuns AgentRuns
 	log       *slog.Logger
+}
+
+type scopeStopKey struct {
+	token  claim.Token
+	podUID string
 }
 
 type Session struct {
@@ -61,6 +67,7 @@ type Session struct {
 	taskStart        bool
 	orders           []string
 	sequence         uint64
+	scopeStop        bool
 
 	LeakCheckTag       string
 	LeakCheckInstalled atomic.Bool
@@ -82,23 +89,40 @@ type launcherReply struct {
 }
 
 func New(agentRuns AgentRuns, podReport func(session *Session, report shimwire.Frame), log *slog.Logger) *Launchers {
-	return &Launchers{sessions: map[claim.Token]*Session{}, AgentRuns: agentRuns, podReport: podReport, log: log}
+	return &Launchers{
+		sessions: map[claim.Token]*Session{}, scopeStops: map[scopeStopKey]*Session{},
+		AgentRuns: agentRuns, podReport: podReport, log: log,
+	}
 }
 
 func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *Session {
+	return d.accept(token, issue, keptSince, hello, false)
+}
+
+// AcceptScopeStop connects a launcher for an outstanding task scope stop.
+func (d *Launchers) AcceptScopeStop(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *Session {
+	return d.accept(token, issue, keptSince, shimwire.LauncherHello{LauncherID: hello.LauncherID, PodUID: hello.PodUID}, true)
+}
+
+func (d *Launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello, scopeStop bool) *Session {
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		connectionID: rand.Text(), ready: make(chan struct{}), waiters: map[string]chan launcherReply{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
 		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
 		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms, sendsReports: hello.SendsReports,
 		taskStart: hello.DispatchTaskStart, EnvoyProgram: hello.EnvoyProgram,
-		orders: hello.Orders}
+		orders: hello.Orders, scopeStop: scopeStop}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
-	d.opened++
-	s.sequence = d.opened
-	old := d.sessions[token]
-	d.sessions[token] = s
+	var old *Session
+	if scopeStop {
+		key := scopeStopKey{token, s.PodUID}
+		old, d.scopeStops[key] = d.scopeStops[key], s
+	} else {
+		d.opened++
+		s.sequence = d.opened
+		old, d.sessions[token] = d.sessions[token], s
+	}
 	d.mu.Unlock()
 	if old != nil {
 		old.Close()
@@ -126,6 +150,15 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 		frame, err := shimwire.Decode(line)
 		if err != nil {
 			return
+		}
+		if s.scopeStop {
+			switch value := frame.(type) {
+			case shimwire.LauncherState:
+				s.scopeStopState(value)
+			case shimwire.LauncherStopResult:
+				s.deliver(value.ID, value)
+			}
+			continue
 		}
 		switch value := frame.(type) {
 		case shimwire.LauncherState:
@@ -195,6 +228,21 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 	}
 }
 
+func (s *Session) scopeStopState(state shimwire.LauncherState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state = shimwire.LauncherState{UnsentReportsUnknown: true}
+	if exit := state.LastExit; exit != nil && exit.ScopeEnded && exit.Generation != 0 &&
+		(state.Child == nil || state.Child.Generation != exit.Generation) {
+		s.state.LastExit = &shimwire.LauncherExit{Generation: exit.Generation, ScopeEnded: true}
+	}
+	select {
+	case <-s.ready:
+	default:
+		close(s.ready)
+	}
+}
+
 func (s *Session) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -211,7 +259,7 @@ func (s *Session) Close() {
 	if conn != nil {
 		_ = conn.Close()
 	}
-	s.owner.remove(s.Token, s)
+	s.owner.remove(s)
 }
 
 func (s *Session) deliver(id string, frame shimwire.Frame) {
@@ -226,11 +274,16 @@ func (s *Session) deliver(id string, frame shimwire.Frame) {
 	}
 }
 
-func (d *Launchers) remove(token claim.Token, session *Session) {
+func (d *Launchers) remove(session *Session) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.sessions[token] == session {
-		delete(d.sessions, token)
+	if session.scopeStop {
+		key := scopeStopKey{session.Token, session.PodUID}
+		if d.scopeStops[key] == session {
+			delete(d.scopeStops, key)
+		}
+	} else if d.sessions[session.Token] == session {
+		delete(d.sessions, session.Token)
 	}
 }
 
@@ -240,7 +293,7 @@ func (d *Launchers) forPod(token claim.Token, podUID string) *Session {
 	if session := d.sessions[token]; session != nil && session.PodUID == podUID {
 		return session
 	}
-	return nil
+	return d.scopeStops[scopeStopKey{token, podUID}]
 }
 
 func (d *Launchers) State(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
@@ -267,7 +320,7 @@ func (s *Session) ConnectionIdentity() runtime.LauncherConnection {
 
 func (d *Launchers) PreparedTaskStart(token claim.Token, podUID string, generation uint64, preparedOn *runtime.LauncherConnection) (running, exited bool, empty *Session) {
 	session := d.forPod(token, podUID)
-	if session == nil {
+	if session == nil || session.scopeStop {
 		return false, false, nil
 	}
 	session.mu.Lock()
@@ -325,6 +378,9 @@ func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generatio
 	if session.closed {
 		return false
 	}
+	if session.scopeStop {
+		return session.state.LastExit != nil && session.state.LastExit.Generation == generation
+	}
 	for _, child := range []*shimwire.LauncherChild{session.state.Child, state.Child} {
 		if child != nil && child.Generation <= generation {
 			return false
@@ -359,7 +415,7 @@ func (d *Launchers) ResumesBySession(token claim.Token, podUID string) bool {
 	return !session.closed && session.resumesBySession
 }
 
-// Sessions is every open connection, each once.
+// Sessions is every open connection available for ordinary launcher work, each once.
 func (d *Launchers) Sessions() []*Session {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -432,6 +488,7 @@ type RequestDisconnected struct{ error }
 func (e RequestDisconnected) Unwrap() error { return e.error }
 
 var errClosedBeforeWrite = RequestNotWritten{RequestDisconnected{errors.New("launcher connection closed")}}
+var errScopeStopOnly = errors.New("the launcher is connected only to stop a task process scope")
 
 func (d *Launchers) RequestSession(ctx context.Context, session *Session, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
 	answer, replied, err := d.requestSession(ctx, session, frame, id, nil)
@@ -439,6 +496,12 @@ func (d *Launchers) RequestSession(ctx context.Context, session *Session, frame 
 }
 
 func (d *Launchers) requestSession(ctx context.Context, session *Session, frame shimwire.Frame, id string, canWrite func() bool) (launcherReply, *Session, error) {
+	if session.scopeStop {
+		stop, ok := frame.(shimwire.LauncherStop)
+		if !ok || !stop.ProveScope || stop.ID != id {
+			return launcherReply{}, nil, RequestNotWritten{errScopeStopOnly}
+		}
+	}
 	waiter := make(chan launcherReply, 1)
 	session.mu.Lock()
 	if err := ctx.Err(); err != nil {
@@ -487,6 +550,9 @@ func (d *Launchers) requestSession(ctx context.Context, session *Session, frame 
 		}
 		d.mu.Lock()
 		current := d.sessions[session.Token]
+		if session.scopeStop {
+			current = d.scopeStops[scopeStopKey{session.Token, session.PodUID}]
+		}
 		d.mu.Unlock()
 		if current != session {
 			return launcherReply{}, nil, RequestDisconnected{errors.New("launcher process changed before its answer was confirmed")}
@@ -629,10 +695,13 @@ func (s *Session) TakesAgentRun(program string) bool {
 // LacksProgram reports whether the launcher of the claim in this pod is connected and takes no run of program.
 func (d *Launchers) LacksProgram(token claim.Token, podUID, program string) bool {
 	session := d.forPod(token, podUID)
-	return session != nil && !session.TakesAgentRun(program)
+	return session != nil && !session.scopeStop && !session.TakesAgentRun(program)
 }
 
 func (d *Launchers) CheckAgentRun(token claim.Token, session *Session, command shimwire.LauncherStart) error {
+	if session.scopeStop {
+		return errScopeStopOnly
+	}
 	if command.Agent == nil {
 		return nil
 	}
