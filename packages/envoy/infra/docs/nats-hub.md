@@ -2008,6 +2008,15 @@ the outage below, and a hub without one keeps its VM. A clustered hub without ac
 ([A reload, not a replacement](#a-reload-not-a-replacement)). A session gets its new grant from the
 auth service of that release when it next connects.
 
+The release that carries a terminal's live view through the listener relay adds the publishes
+`agentstream.*.frames` and `$SYS.REQ.USER.INFO` (`natsgrant.LoginSubject`) to `natsgrant.Edge`, and
+so to `EdgePermissions`; it changes the rendered user of every hub with a user on `EdgePermissions`
+and replaces such a hub's VM once, with the outage below, and a hub without one keeps its VM. A
+clustered hub without accounts reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). An edge listener gets its new grant
+from the auth service of that release when it next connects, and until then its relay sockets send
+no `Envoy-Relay-Live-View` header.
+
 The release that grants the listeners their account replies adds the subscribe
 `_INBOX_envoy.listener.<machine id>.<word>.>` (`natsgrant.ListenerAccountReplyPrefix`) for each
 store account's word to `ListenerPermissions`, and so to `ListenerHostPermissions` and

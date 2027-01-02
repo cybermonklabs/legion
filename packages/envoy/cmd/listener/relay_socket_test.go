@@ -45,6 +45,127 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+func relayWithNATSGrant(t *testing.T, change func(*natsgrant.Permissions)) (*relaySocketRig, *testnats.Granted) {
+	t.Helper()
+	const machine = "edge-live-view"
+	seed, public := testnats.User(t)
+	grant, err := natsgrant.Edge(machine, []string{relaySocketProject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change != nil {
+		change(&grant)
+	}
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	}})
+	return newRelaySocketReplica(t, hub.URL(), relaySocketRigConfig{
+		checkEvery: time.Hour,
+		connectOptions: []bus.ConnectOption{
+			bus.WithEnvironment(testnats.SeedOnly(seed)),
+			bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)),
+		},
+	}), hub
+}
+
+func TestARelaySocketAdvertisesItsLiveViewGrantOnAnAdmittedUpgrade(t *testing.T) {
+	t.Parallel()
+	const (
+		session = "ses_edge_live_view"
+		subject = "agentstream.ses_edge_live_view.frames"
+		header  = "Envoy-Relay-Live-View"
+	)
+	for _, row := range []struct {
+		name   string
+		change func(*natsgrant.Permissions)
+		want   []string
+	}{
+		{name: "granted", want: []string{"true"}},
+		{name: "old login", change: func(grant *natsgrant.Permissions) {
+			grant.Publish = slices.DeleteFunc(grant.Publish, func(subject string) bool {
+				return subject == "$SYS.REQ.USER.INFO" || subject == "agentstream.*.frames"
+			})
+		}},
+		{name: "denied despite allow", change: func(grant *natsgrant.Permissions) {
+			grant.PublishDeny = append(grant.PublishDeny, subject)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig, _ := relayWithNATSGrant(t, row.change)
+			const token = "access-token-of-live-view"
+			rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
+
+			foreign := rig.upgradeHeader(t, session, token)
+			foreign.Set("Origin", "https://elsewhere.example")
+			_, refused, err := rig.dialAs(t, session, foreign, relaySubprotocol)
+			if err == nil || refused == nil || refused.StatusCode != http.StatusForbidden || len(refused.Header.Values(header)) != 0 {
+				t.Fatalf("a refused upgrade answered %s with %v, want 403 without %s", describeUpgrade(refused), err, header)
+			}
+			t.Logf("refused upgrade returned %d without %s", refused.StatusCode, header)
+
+			client, response, err := rig.dialAs(t, session, rig.upgradeHeader(t, session, token), relaySubprotocol)
+			if err != nil || response == nil || response.StatusCode != http.StatusSwitchingProtocols {
+				t.Fatalf("an admitted upgrade answered %s with %v, want 101", describeUpgrade(response), err)
+			}
+			if got := response.Header.Values(header); !slices.Equal(got, row.want) {
+				t.Fatalf("HTTP 101 %s = %q, want %q", header, got, row.want)
+			}
+			client.subscribeOwn(session)
+			if len(row.want) == 0 {
+				client.pub(subject, `{"v":1,"kind":"message","seq":1}`)
+				if frame := client.next(testwait.UntilGiveUp(t)); frame.Op != "err" || frame.Code != "publish_not_granted" || frame.SID != nil {
+					t.Fatalf("a publish without the grant was answered %s", frame.raw)
+				}
+			}
+			t.Logf("admitted upgrade returned %d with %s = %q and kept its delivery subscription", response.StatusCode, header, response.Header.Values(header))
+		})
+	}
+}
+
+func TestARelaySocketPublishesOnlyItsSessionsLiveView(t *testing.T) {
+	t.Parallel()
+	rig, hub := relayWithNATSGrant(t, nil)
+	const (
+		session = "ses_edge_live_view"
+		own     = "agentstream.ses_edge_live_view.frames"
+		body    = `{"v":1,"kind":"message","seq":1}`
+	)
+	watcher := testnats.Connect(t, hub.AdminURL)
+	heard, err := watcher.SubscribeSync("agentstream.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := rig.open(t, session)
+	for _, subject := range []string{"agentstream.ses_someone_else.frames", "agentstream.ses_edge_live_view.control", "notifications.example.unrelated"} {
+		client.pub(subject, body)
+		frame := client.next(testwait.UntilGiveUp(t))
+		if frame.Op != "err" || frame.Code != "publish_not_granted" || frame.SID != nil {
+			t.Fatalf("a pub to %s was answered %s, want err publish_not_granted naming no sid", subject, frame.raw)
+		}
+		t.Logf("a pub to %s was answered %s", subject, strings.TrimSpace(frame.raw))
+	}
+	client.pub(own, body)
+	client.ping()
+	testwait.Receive(t, "the replica's pong after the live-view publish", client.pongs)
+	select {
+	case frame := <-client.frames:
+		t.Fatalf("a pub to %s was answered %s, want the frame on NATS", own, frame.raw)
+	default:
+	}
+	msg, err := heard.NextMsgWithContext(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("read %s from NATS: %v", own, err)
+	}
+	if msg.Subject != own || string(msg.Data) != body {
+		t.Fatalf("NATS received %q on %s, want %q on %s", msg.Data, msg.Subject, body, own)
+	}
+	t.Logf("NATS received the frame on %s", msg.Subject)
+}
+
 func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)

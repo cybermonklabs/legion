@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  An edge listener's relay socket now lets its session publish the terminal's live view on the session's own `agentstream.<session>.frames`, and refuses another session's frames subject with `publish_not_granted` as before. The 101 of an admitted relay upgrade carries `Envoy-Relay-Live-View: true` only when the hub reports, through `$SYS.REQ.USER.INFO` on the relay's own connection, that its login may publish that subject; an older listener, an older login or a deny sends no header, and a client then publishes no live view. The edge grant (`natsgrant.Edge`) gains the publishes `agentstream.*.frames` and `$SYS.REQ.USER.INFO`, so production needs the broker image of this release for edge logins as well as the listener image; a hub with a user on `EdgePermissions` renders that user again (`packages/envoy/infra/docs/nats-hub.md`).
+time: 2027-01-02T11:25:03Z
+custom:
+    Issue: INFRA-3469

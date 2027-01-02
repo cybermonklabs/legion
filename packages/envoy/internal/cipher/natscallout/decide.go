@@ -557,7 +557,13 @@ func guard(account string, d Decision) *Refusal {
 	if system && natsgrant.IsConnectionCut(d.Grant) {
 		return nil
 	}
-	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
+	systemGrant := d.Grant
+	if d.Families == natsgrant.FamilyGrantEdge {
+		systemGrant.Publish = slices.DeleteFunc(slices.Clone(systemGrant.Publish), func(subject string) bool {
+			return subject == natsgrant.LoginSubject
+		})
+	}
+	if entry, named := natsgrant.NamesSystemSubject(systemGrant); named && !(census && system) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
 	if system && !census {

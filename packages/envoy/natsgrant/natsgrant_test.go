@@ -842,11 +842,12 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 	} {
 		require.True(t, admits(edge.Publish, subject), "Edge does not publish %s", subject)
 	}
-	for _, entries := range [][]string{edge.Publish, edge.Subscribe} {
-		for _, entry := range entries {
-			require.False(t, strings.HasPrefix(entry, "agentstream."), "Edge names the agent stream subject %q", entry)
-		}
-	}
+	agentStream := func(entry string) bool { return natsgrant.SubjectsOverlap(entry, "agentstream.>") }
+	require.Equal(t, []string{"agentstream.*.frames"}, slices.DeleteFunc(slices.Clone(edge.Publish), func(entry string) bool {
+		return !agentStream(entry)
+	}))
+	require.False(t, slices.ContainsFunc(edge.Subscribe, agentStream), "Edge subscribes to an agent stream subject")
+	require.Contains(t, edge.Publish, "$SYS.REQ.USER.INFO")
 	for _, entry := range edge.Publish {
 		require.False(t, strings.HasPrefix(entry, "_INBOX"), "Edge publishes to the reply inboxes %q", entry)
 	}
@@ -1008,7 +1009,8 @@ func TestTheEdgeGrantOpensNoDirection(t *testing.T) {
 	direction, open := natsgrant.OpenDirection(grant)
 	require.False(t, open, "Edge opens its %s direction", direction)
 	entry, named := natsgrant.NamesSystemSubject(grant)
-	require.False(t, named, "Edge names %q", entry)
+	require.True(t, named)
+	require.Equal(t, "$SYS.REQ.USER.INFO", entry)
 	grant.Subscribe = nil
 	direction, open = natsgrant.OpenDirection(grant)
 	require.True(t, open)
@@ -1109,6 +1111,9 @@ func TestNamesSystemSubject(t *testing.T) {
 			"CatchupAnswer()": {"$SYS.REQ.USER.INFO"},
 			"Fanout()":        {"$SYS.REQ.USER.INFO"},
 		}[name]
+		if strings.HasPrefix(name, "Edge(") {
+			want = []string{"$SYS.REQ.USER.INFO"}
+		}
 		var system []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
 			if _, names := natsgrant.NamesSystemSubject(natsgrant.Permissions{Publish: []string{entry}}); names {
@@ -1117,7 +1122,7 @@ func TestNamesSystemSubject(t *testing.T) {
 		}
 		require.Equal(t, want, system, name)
 		_, found := natsgrant.NamesSystemSubject(grant)
-		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()", found, name)
+		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()" || strings.HasPrefix(name, "Edge("), found, name)
 	}
 	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
 	for name, widened := range map[string]natsgrant.Permissions{"RoleStorage()": natsgrant.RoleStorage(), "CatchupAnswer()": natsgrant.CatchupAnswer(), "Fanout()": natsgrant.Fanout()} {

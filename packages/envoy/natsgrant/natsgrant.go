@@ -401,6 +401,8 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		bus.SessionResumeSubjectPrefix+">",
 		bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">",
 		bus.RefusedMessageEndSubjectPrefix+"*",
+		contracts.AgentStreamFramesSubject("*"),
+		LoginSubject,
 	)
 	for _, project := range projects {
 		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
