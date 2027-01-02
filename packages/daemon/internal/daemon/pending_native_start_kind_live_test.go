@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +63,7 @@ const pendingNativeTaskText = "Check the added work from the later plan."
 const pendingNativeTester = "verify-added-work"
 const pendingNativeSibling = "implementer"
 const pendingNativeDrop = "planted loss after the authenticated process-start eligibility check"
+const pendingNativeBadBinding = "00000000-0000-4000-8000-000000000009"
 const pendingNativeWait = 3 * time.Minute
 
 //nolint:paralleltest // The authenticated scratch rig sets the test process's environment.
@@ -71,30 +73,35 @@ func TestInstalledAddedAgentAcrossRestart(t *testing.T) {
 			newPendingNativeProof(t, name).run()
 		})
 	}
+	t.Run("ineligible-launch", func(t *testing.T) {
+		newPendingNativeProof(t, "ineligible-launch").run()
+	})
 }
 
 type pendingNativeProof struct {
-	t                        *testing.T
-	name, issue, document    string
-	r                        *rig
-	tasks                    *dispatch.HTTPClient
-	pods                     *kubernetes.Clientset
-	kubeconfig, kubecontext  string
-	boot                     func()
-	queue                    atomic.Pointer[taskIssueQueue]
-	model                    *releaseModel
-	sessions                 *ompsessions.Conn
-	authority                *pendingNativeDispatch
-	acks                     *eventlinetest.Lines
-	releaseSibling           func()
-	original                 *runtime.Locator
-	siblingPID               pendingNativeProcess
-	waitInRoom               atomic.Bool
-	armedIssuedCut           atomic.Bool
-	dropped                  chan pendingNativeCut
-	issued                   chan runtime.Locator
-	admitted                 atomic.Pointer[pendingNativeCut]
-	prepareCount, startCount atomic.Int32
+	t                                    *testing.T
+	name, issue, document                string
+	r                                    *rig
+	tasks                                *dispatch.HTTPClient
+	pods                                 *kubernetes.Clientset
+	kubeconfig, kubecontext              string
+	boot                                 func()
+	queue                                atomic.Pointer[taskIssueQueue]
+	model                                *releaseModel
+	sessions                             *ompsessions.Conn
+	authority                            *pendingNativeDispatch
+	acks                                 *eventlinetest.Lines
+	releaseSibling                       func()
+	siblingPrompt                        string
+	original                             *runtime.Locator
+	siblingPID                           pendingNativeProcess
+	waitInRoom                           atomic.Bool
+	armedIssuedCut                       atomic.Bool
+	dropped                              chan pendingNativeCut
+	issued                               chan runtime.Locator
+	refused                              chan pendingNativeRefused
+	admitted                             atomic.Pointer[pendingNativeCut]
+	prepareCount, startReady, startCount atomic.Int32
 }
 
 func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
@@ -110,7 +117,7 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 		t.Fatal("LEGION_E2E_IMAGE must name the candidate worker image by digest")
 	}
 	p := &pendingNativeProof{t: t, name: name, kubeconfig: os.Getenv("LEGION_E2E_KUBECONFIG"), kubecontext: os.Getenv("LEGION_E2E_KUBE_CONTEXT"),
-		dropped: make(chan pendingNativeCut, 1), issued: make(chan runtime.Locator, 1)}
+		dropped: make(chan pendingNativeCut, 1), issued: make(chan runtime.Locator, 1), refused: make(chan pendingNativeRefused, 1)}
 	r := startFirstMessageRig(t, pendingNativeScript, "Pending native task start", nil)
 	p.r = r
 	p.issue = firstMessageIssue(t, r, "Add a tester while the sibling works", false)
@@ -168,9 +175,10 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 	p.model = serveReleaseModel(t, filepath.Join(r.evidence, name, "model-requests"))
 	sibling := r.token(p.issue, claim.RoleImplementer)
 	p.model.script(sibling)
-	siblingReached, siblingDone := make(chan struct{}), make(chan struct{})
+	siblingReached := make(chan string, 1)
+	siblingDone := make(chan struct{})
 	p.releaseSibling = sync.OnceFunc(func() { close(siblingDone) })
-	seenSibling := sync.OnceFunc(func() { close(siblingReached) })
+	var seenSibling sync.Once
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, err := io.ReadAll(req.Body)
 		if err != nil {
@@ -180,11 +188,14 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 		var parsed roleProfileMessages
 		if strings.HasSuffix(req.URL.Path, "/v1/messages") && json.Unmarshal(body, &parsed) == nil &&
 			ownTopic(parsed.systemText(), func(candidate string) bool { return candidate == string(sibling) }) == string(sibling) {
-			seenSibling()
-			select {
-			case <-siblingDone:
-			case <-req.Context().Done():
-				return
+			prompt := lastUserText(parsed)
+			if strings.Contains(prompt, "Task report identity: ") || strings.Contains(prompt, "dispatch report --body ") {
+				seenSibling.Do(func() { siblingReached <- prompt })
+				select {
+				case <-siblingDone:
+				case <-req.Context().Done():
+					return
+				}
 			}
 		}
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -194,7 +205,9 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 	t.Cleanup(p.releaseSibling)
 	configureKindPodModel(t, r, p.pods, podURLForward(t, host, model.URL), "pending-native")
 	leakAPI := serveLiveLeakCheck(t)
-	serveFirstMessageGitHub(t, r, p.issue, firstMessagePodRepository)
+	repository := firstMessagePodRepository
+	repository.head = repository.base
+	serveFirstMessageGitHub(t, r, p.issue, repository)
 
 	streamSocket, port := ownPort(t)
 	r.cfg.WorkerStreamPort = port
@@ -231,7 +244,7 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 	p.boot()
 	r.awaitReady(sibling)
 	select {
-	case <-siblingReached:
+	case p.siblingPrompt = <-siblingReached:
 	case <-time.After(pendingNativeWait):
 		t.Fatalf("installed sibling %s never entered its first model request", sibling)
 	}
@@ -382,10 +395,15 @@ func (r *pendingNativeRuntime) start(ctx context.Context, spec runtime.SpawnSpec
 		return runtime.Locator{}, runtime.NoProcessStarted(&runtime.AwaitingPodRound{Pod: loc, Reason: "the proof holds the pending start in the live issue pod", ForReports: true})
 	}
 	prepare, check := spec.PrepareTaskPodStart, spec.CheckProcessStart
+	var refusing *runtime.Locator
 	var checked *pendingNativeCut
 	if prepare != nil && check != nil {
 		var prepared runtime.Locator
 		spec.PrepareTaskPodStart = func(ctx context.Context, loc runtime.Locator) error {
+			if p.name == "ineligible-launch" {
+				refusing = &loc
+				p.authority.refuseTester.Store(true)
+			}
 			if err := prepare(ctx, loc); err != nil {
 				return err
 			}
@@ -397,18 +415,34 @@ func (r *pendingNativeRuntime) start(ctx context.Context, spec runtime.SpawnSpec
 			if err := check(ctx); err != nil {
 				return err
 			}
+			if prepared.Sandbox == nil {
+				return errors.New("the eligibility check passed without a prepared pod")
+			}
+			live, err := p.processes(ctx, prepared.Sandbox, spec.Claim)
+			if err != nil || len(live) != 0 {
+				return fmt.Errorf("inspect the authorized pod before the launcher starts: tester processes=%v error=%v", live, err)
+			}
+			p.t.Logf("zero physical tester processes after authorization and before start: claim=%s pod=%s generation=%d",
+				spec.Claim, prepared.Sandbox.PodUID, prepared.Sandbox.Generation)
 			checked = &pendingNativeCut{Location: prepared, At: time.Now(), CurrentReads: p.authority.currentReads.Load()}
-			if p.name == "lost-pending-start" && prepared.Sandbox != nil {
+			if p.name == "lost-pending-start" {
 				select {
 				case p.dropped <- *checked:
 				default:
 				}
 				return errors.New(pendingNativeDrop)
 			}
+			p.startReady.Add(1)
 			return nil
 		}
 	}
 	loc, err := start(ctx, spec)
+	if refusing != nil {
+		select {
+		case p.refused <- pendingNativeRefused{location: *refusing, err: err}:
+		default:
+		}
+	}
 	if err == nil {
 		p.startCount.Add(1)
 		if checked != nil {
@@ -429,12 +463,12 @@ type pendingNativeProcess struct {
 	Generation uint64
 }
 
-func (p *pendingNativeProof) processes(pod *runtime.SandboxLocator, token claim.Token) ([]pendingNativeProcess, error) {
+func (p *pendingNativeProof) processes(ctx context.Context, pod *runtime.SandboxLocator, token claim.Token) ([]pendingNativeProcess, error) {
 	slot, ok := token.Slot()
 	if !ok {
 		return nil, fmt.Errorf("the claim %s has no slot", token)
 	}
-	out, err := exec.CommandContext(p.t.Context(), "kubectl", "--kubeconfig", p.kubeconfig, "--context", p.kubecontext, "-n", pod.Namespace,
+	out, err := exec.CommandContext(ctx, "kubectl", "--kubeconfig", p.kubeconfig, "--context", p.kubecontext, "-n", pod.Namespace,
 		"exec", pod.Name, "-c", runtime.IssuePodContainer, "--", "sh", "-c", `set -eu
 for file in /proc/[0-9]*/cmdline; do
   line=$(tr '\000' ' ' 2>/dev/null < "$file") || continue
@@ -471,7 +505,7 @@ func (p *pendingNativeProof) onlyProcess(pod *runtime.SandboxLocator, token clai
 	var got []pendingNativeProcess
 	var err error
 	if !testwait.Holds(pendingNativeWait, time.Second, func() bool {
-		got, err = p.processes(pod, token)
+		got, err = p.processes(p.t.Context(), pod, token)
 		return err == nil && len(got) != 0
 	}) || len(got) != 1 {
 		p.t.Fatalf("role %s in pod %s has %v, want exactly one independent PID and start time: %v", token, pod.PodUID, got, err)
@@ -527,11 +561,11 @@ func (p *pendingNativeProof) readAssignment(plan dispatch.WorkflowPlan) (pending
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	if !found || bound.BindingID == "" {
+	if !found {
 		return pendingNativeAuthority{}, store.SavedTaskLaunch{}, supervise.Claim{}, false
 	}
 	if bound.Retired || bound.EndedAt != nil || bound.Agent != "new-tester" || launch.Launch != bound.Number ||
-		launch.TeamRun != slot.TeamRun || launch.BindingID != bound.BindingID || launch.Claim == "" {
+		launch.TeamRun != slot.TeamRun || launch.BindingID == "" || launch.Claim == "" {
 		p.t.Fatalf("authenticated and daemon launch custody differ: dispatch=%+v local=%+v", bound, launch)
 	}
 	var request string
@@ -559,6 +593,10 @@ func (p *pendingNativeProof) run() {
 		defer p.pauseDispatchDelivery()()
 	}
 	plan := p.selectPlan(2)
+	if p.name == "ineligible-launch" {
+		p.requireIneligibleBinding()
+		return
+	}
 	if p.name == "lost-notification-restart" {
 		queue := p.queue.Load()
 		if queue == nil {
@@ -588,9 +626,9 @@ func (p *pendingNativeProof) run() {
 		if cut.Location.Sandbox == nil || cut.Location.Sandbox.PodUID != oldPod.PodUID || p.prepareCount.Load() == 0 {
 			t.Fatalf("the planted drop did not follow authorization in the original pod: %+v", cut)
 		}
-		accepted := p.requireAuthorized(before, cut.At, true)
+		p.requireAuthorized(before, cut.At, true)
+		p.observed("pre-start-empty-" + p.name)
 		p.requireZero(reservation.Claim, oldPod)
-		p.requireIneligibleBinding(reservation, before, accepted.Binding)
 		p.observed("drop-authorized-start")
 		return
 	case "already-issued-restart":
@@ -622,11 +660,11 @@ func (p *pendingNativeProof) run() {
 		p.boot()
 		if p.name == "no-room-restart" {
 			p.checkWaiting(plan, before)
-			p.releaseSibling()
-			firstMessageMakeChecksReady(t, p.r, p.tasks, p.issue, firstMessagePodRepository.head)
+			p.finishSibling()
 		}
 	}
-	after := p.checkStarted(plan, before)
+	after, process := p.checkStarted(plan, before)
+	p.observed("pre-start-empty-" + p.name)
 	livePod := after.Locator.Sandbox
 	liveOwner := p.podOwner(livePod)
 	if err := pendingNativePodCheck(oldPod.PodUID, oldOwner, livePod.PodUID, liveOwner, p.name == "no-room-restart"); err != nil {
@@ -636,13 +674,21 @@ func (p *pendingNativeProof) run() {
 	if p.name != "no-room-restart" && p.onlyProcess(oldPod, p.r.token(p.issue, claim.RoleImplementer)) != p.siblingPID {
 		t.Fatal("the original working sibling changed process across the tester's start")
 	}
-	if originalProcess.PID != 0 && p.onlyProcess(livePod, after.Token) != originalProcess {
+	if originalProcess.PID != 0 && process != originalProcess {
 		t.Fatalf("the issued restart replaced the original tester's PID and start time: before %+v", originalProcess)
 	}
 	if p.name == "no-restart" {
 		p.repeatWake(before)
+		waitFirstMessageStartSettled(t, p.r, p.issue, after.Token)
 		before.Session = after.Session
-		p.checkStarted(plan, before)
+		settled, current := p.checkStarted(plan, before)
+		if settled.Locator.Sandbox.PodUID != livePod.PodUID || current != process {
+			t.Fatalf("the duplicate wake changed the original process or pod: before=%+v in %s after=%+v in %s",
+				process, livePod.PodUID, current, settled.Locator.Sandbox.PodUID)
+		}
+		t.Logf("after the repeat settled, the unchanged PID %d start-ticks %s generation %d has one start, one durable turn and one model request",
+			current.PID, current.Ticks, current.Generation)
+		p.observed("repeat-settled-totals")
 		p.observed("repeat-dispatch-wake")
 		changed := before
 		changed.Binding += "-different"
@@ -655,6 +701,57 @@ func (p *pendingNativeProof) run() {
 		}
 		p.observed("premature-pod-replacement")
 	}
+}
+
+func (p *pendingNativeProof) finishSibling() {
+	t := p.t
+	t.Helper()
+	token := p.r.token(p.issue, claim.RoleImplementer)
+	p.podOwner(p.original.Sandbox)
+	if p.onlyProcess(p.original.Sandbox, token) != p.siblingPID {
+		t.Fatal("the original installed sibling is absent before its completion report")
+	}
+	attempt, input := firstMessageImplementationReport(t, p.r, p.tasks, p.issue, firstMessagePodRepository.base)
+	identity := stepModelsIdentityIn(p.siblingPrompt)
+	var act releaseAct
+	switch {
+	case identity != "":
+		var binding reportTaskIdentity
+		if err := json.Unmarshal([]byte(identity), &binding); err != nil || binding.Run != attempt.ID ||
+			binding.Launch != input.Launch || binding.BindingID != input.BindingID {
+			t.Fatalf("the installed sibling's brief must identify its original launch: %s: %v", identity, err)
+		}
+		act = releaseAct{tool: "legion", input: func() map[string]any {
+			return map[string]any{"i": "Report the sibling's completed work", "op": "handoff_complete", "summary": input.Facts.Summary,
+				"report": input.Facts.Body, "task_report": json.RawMessage(identity)}
+		}}
+	case strings.Contains(p.siblingPrompt, "dispatch report --body "):
+		body, err := json.Marshal(input.Facts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		act = releaseBash("dispatch report --body '"+strings.ReplaceAll(string(body), "'", `'\''`)+"'", false)
+	default:
+		t.Fatal("the installed sibling received no native reporting instructions")
+	}
+	p.model.script(token, act)
+	p.releaseSibling()
+	var receipt *report.Receipt
+	p.r.await("the original installed sibling to report through Dispatch", pendingNativeWait, func() bool {
+		view, err := p.tasks.WorkflowSnapshot(t.Context(), p.issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current, found := taskAttemptOf(view, attempt.ID)
+		receipt = current.Report
+		return found && receipt != nil
+	})
+	if !receipt.ForLaunch(p.issue, attempt.ID, input.Launch, input.Session) || receipt.Commit != input.Facts.Commit {
+		t.Fatalf("Dispatch recorded the wrong report for the original sibling: %+v, original launch %+v", receipt, input)
+	}
+	t.Logf("original installed sibling pid=%d start-ticks=%s session=%s reported launch=%d receipt=%s commit=%s",
+		p.siblingPID.PID, p.siblingPID.Ticks, input.Session, input.Launch, receipt.ID, receipt.Commit)
+	p.observed("installed-sibling-report")
 }
 
 func (p *pendingNativeProof) waitsForRestart() bool {
@@ -701,7 +798,7 @@ func (p *pendingNativeProof) counts(token claim.Token, sessionFile string) (star
 
 func (p *pendingNativeProof) requireZero(token claim.Token, pod *runtime.SandboxLocator) {
 	p.t.Helper()
-	processes, err := p.processes(pod, token)
+	processes, err := p.processes(p.t.Context(), pod, token)
 	starts, turns, requests := p.counts(token, "")
 	if held, ok := firstMessageRecordedClaim(p.t, p.r, token); ok && held.SessionFile != "" {
 		_, turns, _ = p.counts(token, held.SessionFile)
@@ -713,18 +810,17 @@ func (p *pendingNativeProof) requireZero(token claim.Token, pod *runtime.Sandbox
 	p.t.Logf("zero tester processes, persisted starts, durable turns and model requests for %s in pod %s", token, pod.PodUID)
 }
 
-func (p *pendingNativeProof) checkStarted(plan dispatch.WorkflowPlan, want pendingNativeAuthority) supervise.Claim {
+func (p *pendingNativeProof) checkStarted(plan dispatch.WorkflowPlan, want pendingNativeAuthority) (supervise.Claim, pendingNativeProcess) {
 	p.t.Helper()
 	token := claim.Token(want.Claim)
 	var held supervise.Claim
-	var starts, turns, requests int
 	p.r.await("one recorded process, one durable first turn and one model request", pendingNativeWait, func() bool {
 		var found bool
 		held, found = firstMessageRecordedClaim(p.t, p.r, token)
 		if !found || held.Locator == nil || held.Locator.Sandbox == nil || held.SessionFile == "" {
 			return false
 		}
-		starts, turns, requests = p.counts(token, held.SessionFile)
+		starts, turns, requests := p.counts(token, held.SessionFile)
 		if turns == 1 {
 			body, _, err := ompsessions.Read(p.t.Context(), p.sessions, held.SessionFile)
 			if err != nil {
@@ -762,12 +858,14 @@ func (p *pendingNativeProof) checkStarted(plan dispatch.WorkflowPlan, want pendi
 	if first := p.model.turnsOf(token, time.Time{})[0]; !first.at.After(cut.At) || !first.opens || !strings.Contains(first.prompt, pendingNativeTaskText) {
 		p.t.Fatalf("the initial model request does not follow the original launch authorization: %+v", first)
 	}
-	if starts != 1 || turns != 1 || requests != 1 || p.startCount.Load() != 1 {
-		p.t.Fatalf("want exactly one persisted start, first turn, model request and launcher start: got %d, %d, %d, %d", starts, turns, requests, p.startCount.Load())
+	starts, turns, requests := p.counts(token, held.SessionFile)
+	if starts != 1 || turns != 1 || requests != 1 || p.startReady.Load() != 1 || p.startCount.Load() != 1 {
+		p.t.Fatalf("want one recorded start, durable turn, model request, start authorization and launcher start: got %d, %d, %d, %d, %d",
+			starts, turns, requests, p.startReady.Load(), p.startCount.Load())
 	}
 	p.t.Logf("tested assignment %+v pod=%s generation=%d pid=%d start-ticks=%s starts=%d turns=%d model-requests=%d", got,
 		held.Locator.Sandbox.PodUID, held.Generation, process.PID, process.Ticks, starts, turns, requests)
-	return held
+	return held, process
 }
 
 func pendingNativeSameAuthority(want, got pendingNativeAuthority) error {
@@ -793,16 +891,19 @@ func (p *pendingNativeProof) observed(name string) {
 }
 
 type pendingNativeConfirmation struct {
-	At            time.Time
-	Path          string
-	Binding       report.Binding
-	Authenticated bool
+	At               time.Time
+	Path             string
+	Binding          report.Binding
+	PresentedBinding string
+	Status           int
+	Authenticated    bool
 }
 
 type pendingNativeDispatch struct {
 	issue         string
 	mu            sync.Mutex
 	confirmations []pendingNativeConfirmation
+	refuseTester  atomic.Bool
 	forbidHistory atomic.Bool
 	historyCount  atomic.Int32
 	currentReads  atomic.Int32
@@ -824,7 +925,8 @@ func (d *pendingNativeDispatch) proxy(t *testing.T, upstream string) string {
 			d.currentReads.Add(1)
 		}
 		confirmation, ok := response.Request.Context().Value(pendingNativeRequest{}).(pendingNativeConfirmation)
-		if ok && response.StatusCode == http.StatusOK {
+		if ok {
+			confirmation.Status = response.StatusCode
 			confirmation.At = time.Now()
 			d.mu.Lock()
 			d.confirmations = append(d.confirmations, confirmation)
@@ -846,10 +948,21 @@ func (d *pendingNativeDispatch) proxy(t *testing.T, upstream string) string {
 				http.Error(w, "could not read the launch confirmation", http.StatusBadRequest)
 				return
 			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			r = r.WithContext(context.WithValue(r.Context(), pendingNativeRequest{}, pendingNativeConfirmation{
+			confirmation := pendingNativeConfirmation{
 				Path: r.URL.Path, Binding: binding, Authenticated: r.Header.Get("Authorization") != "" && r.Header.Get("DPoP") != "",
-			}))
+			}
+			if d.refuseTester.Load() && binding.AgentKey == "new-tester" {
+				binding.BindingID = pendingNativeBadBinding
+				confirmation.PresentedBinding = binding.BindingID
+				body, err = json.Marshal(binding)
+				if err != nil {
+					http.Error(w, "could not encode the ineligible launch binding", http.StatusInternalServerError)
+					return
+				}
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			r.ContentLength = int64(len(body))
+			r = r.WithContext(context.WithValue(r.Context(), pendingNativeRequest{}, confirmation))
 		}
 		proxy.ServeHTTP(w, r)
 	}))
@@ -868,32 +981,62 @@ func (p *pendingNativeProof) requireStartCut(want pendingNativeAuthority, loc *r
 	return *cut
 }
 
-func (p *pendingNativeProof) requireAuthorized(want pendingNativeAuthority, by time.Time, roleChecked bool) pendingNativeConfirmation {
+func (p *pendingNativeProof) requireAuthorized(want pendingNativeAuthority, by time.Time, roleChecked bool) {
 	p.t.Helper()
 	p.authority.mu.Lock()
 	defer p.authority.mu.Unlock()
 	path := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d", p.issue, want.Attempt, want.Launch)
 	for _, row := range p.authority.confirmations {
 		b := row.Binding
-		if row.Path == path && row.Authenticated && row.At.Before(by) && b.TeamRun == want.Team && b.BindingID == want.Binding &&
+		if row.Status == http.StatusOK && row.PresentedBinding == "" && row.Path == path && row.Authenticated &&
+			row.At.Before(by) && b.TeamRun == want.Team && b.BindingID == want.Binding &&
 			(b.Session == "" || b.Session == want.Session) && b.AgentKey == "new-tester" && (!roleChecked || b.RoleType == "testing") {
 			p.t.Logf("authenticated Dispatch accepted %s at %s before %s (binding %s, session %s, type %s)",
 				path, row.At.UTC(), by.UTC(), b.BindingID, b.Session, b.RoleType)
-			return row
+			return
 		}
 	}
 	p.t.Fatalf("no authenticated Dispatch eligibility decision before %s for %+v", by, want)
-	return pendingNativeConfirmation{}
 }
 
-func (p *pendingNativeProof) requireIneligibleBinding(launch store.SavedTaskLaunch, want pendingNativeAuthority, accepted report.Binding) {
+type pendingNativeRefused struct {
+	location runtime.Locator
+	err      error
+}
+
+func (p *pendingNativeProof) requireIneligibleBinding() {
 	p.t.Helper()
-	accepted.BindingID = "00000000-0000-4000-8000-000000000009"
-	_, err := p.tasks.ConfirmTaskLaunch(p.t.Context(), launch.Issue, launch.Attempt, launch.Launch, accepted)
-	var refused *dispatch.Error
-	if !errors.As(err, &refused) || refused.Status != http.StatusConflict {
-		p.t.Fatalf("authenticated Dispatch did not refuse the ineligible binding for %+v: %v", want, err)
+	refused := testwait.Receive(p.t, "the native Sandbox launch to return a Dispatch custody conflict", p.refused)
+	var conflict *dispatch.Error
+	if refused.location.Sandbox == nil || !errors.As(refused.err, &conflict) || conflict.Status != http.StatusConflict ||
+		conflict.Code != "RUN_REPORT_CONFLICT" || !strings.Contains(conflict.Message, "saved authority or readiness is no longer current") {
+		p.t.Fatalf("the candidate did not refuse the ineligible native launch: location=%+v error=%v", refused.location, refused.err)
 	}
+	p.authority.mu.Lock()
+	rows := slices.Clone(p.authority.confirmations)
+	p.authority.mu.Unlock()
+	var rejected pendingNativeConfirmation
+	for _, row := range rows {
+		if row.Authenticated && row.PresentedBinding == pendingNativeBadBinding && row.Status == http.StatusConflict {
+			rejected = row
+			break
+		}
+	}
+	if rejected.Path == "" || rejected.Binding.BindingID == "" || rejected.Binding.BindingID == pendingNativeBadBinding {
+		p.t.Fatalf("no authenticated conflict for a changed binding on the candidate's start path: %+v", rows)
+	}
+	if !slices.ContainsFunc(rows, func(row pendingNativeConfirmation) bool {
+		return row.Authenticated && row.Status == http.StatusOK && row.PresentedBinding == "" && row.Path == rejected.Path &&
+			row.At.Before(rejected.At) && row.Binding.BindingID == rejected.Binding.BindingID && row.Binding.TeamRun == rejected.Binding.TeamRun
+	}) {
+		p.t.Fatal("the candidate's planted refusal did not follow Dispatch's original authorization of the same assignment")
+	}
+	p.requireZero(refused.location.Claim, refused.location.Sandbox)
+	if p.startReady.Load() != 0 {
+		p.t.Fatal("the launcher was allowed to start after Dispatch refused the binding")
+	}
+	p.t.Logf("Dispatch refused native launch %s (original binding %s, presented binding %s) before the candidate started a process",
+		rejected.Path, rejected.Binding.BindingID, rejected.PresentedBinding)
 	p.observed("ineligible-launch")
 }
 
@@ -1017,6 +1160,15 @@ func (p *pendingNativeProof) repeatWake(want pendingNativeAuthority) {
 	resume()
 	p.r.await("the daemon to acknowledge the exact repeat", pendingNativeWait, func() bool {
 		return p.consumerAck(stream) >= seq && p.daemonAck(republished) != nil
+	})
+	q := p.queue.Load()
+	if q == nil {
+		p.t.Fatal("the daemon did not start its native task queue")
+	}
+	p.r.await("the repeated reconciliation to leave no pending work for its issue", pendingNativeWait, func() bool {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return q.issues[p.issue] == nil
 	})
 	p.t.Logf("daemon acknowledgement for take request %s attempt %s binding %s: original %v repeat %v",
 		want.Request, want.Attempt, want.Binding, p.daemonAck(message), p.daemonAck(republished))

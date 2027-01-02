@@ -12,7 +12,8 @@ result=0
 PENDING_NATIVE_START_EVIDENCE_DIR="$evidence" bash "$root/scripts/e2e/first-message-pod-kind.sh" --pending-native-start || result=$?
 log=$evidence/proof.log
 test=TestInstalledAddedAgentAcrossRestart
-for case_name in lost-pending-start no-restart restart no-room-restart lost-notification-restart already-issued-restart; do
+cases=(lost-pending-start no-restart restart no-room-restart lost-notification-restart already-issued-restart)
+for case_name in "${cases[@]}"; do
   state=MISSING
   if [ -f "$log" ]; then
     state=$(awk -v name="$test/$case_name" '
@@ -23,11 +24,12 @@ for case_name in lost-pending-start no-restart restart no-room-restart lost-noti
   printf 'PENDING-NATIVE-START-CASE %s %s\n' "$case_name" "$state"
   if [ "$state" != PASS ]; then result=1; fi
 done
-for control in drop-authorized-start changed-binding premature-pod-replacement ineligible-launch publisher-only-repeat repeat-dispatch-wake; do
+for control in drop-authorized-start changed-binding premature-pod-replacement ineligible-launch publisher-only-repeat repeat-dispatch-wake \
+  installed-sibling-report repeat-settled-totals "${cases[@]/#/pre-start-empty-}"; do
   state=MISSING
   if [ -f "$log" ]; then
     state=$(awk -v control="$control" '
-      $(NF-2) == "PENDING-NATIVE-START-OBSERVED" && $(NF-1) == control {n++; result = $NF}
+      NF >= 3 && $(NF-2) == "PENDING-NATIVE-START-OBSERVED" && $(NF-1) == control {n++; result = $NF}
       END { if (n == 1 && result == "PASS") print result; else if (n > 0) print "FAIL"; else print "MISSING" }
     ' "$log")
   fi
