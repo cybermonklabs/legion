@@ -12,7 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
+var movedV1Routes = newEndedRoutes(map[string]string{
+	"GET /api/v1/issues/resolve":       "GET /api/v2/issues?ref={ref}",
+	"GET /api/v1/issues/{key}/summary": "GET /api/v2/issues/{key}",
+})
+
 func (r *router) successorOfV1(req *http.Request) string {
+	if successor, moved := movedV1Routes.successorOf(req); moved {
+		return successor
+	}
 	rest, under := strings.CutPrefix(req.URL.EscapedPath(), "/api/v1")
 	if !under {
 		return ""
