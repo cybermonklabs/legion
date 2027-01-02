@@ -2,10 +2,11 @@ kind: Fixed
 body: |-
   A CI repair answer settles its delivery in every copy-stream incarnation: the answer marks the
   delivery's receipt rows of the same object in the other incarnations (`delivery_settled_at`), and
-  so does the delete of an answered row, so an older receipt stops holding the answered context
-  unread and asks GitHub again. A row is marked only through the status version the answer proved;
-  other deliveries and newer versions stay owed. A receipt that returns after every row of its
-  delivery was deleted (72 hours) is owed again.
+  so does the delete of an answered row, so an older receipt no longer holds the answered context
+  unread or asks GitHub again, and a redelivery into a new incarnation is stored already marked. A
+  row is marked only through the status version the answer proved, and a version learned later that
+  the answer did not prove takes the mark back; other deliveries and newer versions stay owed. A
+  receipt that returns after every row of its delivery was deleted (72 hours) is owed again.
   `ci-lane serve` requires the active generation's completed full backfill and a receipt ledger
   that covers the broker's retained receipts. It reports `UNKNOWN` if there is no receipt evidence.
   The intake flags an acknowledgement floor that passed an unapplied receipt after retention or
