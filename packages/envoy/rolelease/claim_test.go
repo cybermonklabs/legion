@@ -397,7 +397,7 @@ func TestARoleWithoutALeaseGoesToNobodyJustAfterALoss(t *testing.T) {
 	}
 }
 
-// TestWhoMayActAsTheHolder holds the one rule under a read, a receipt, a refusal and a release. In its
+// TestWhoMayActAsTheHolder holds the rule under a read, a receipt, a refusal and a release. In its
 // table "lost" is superseded, and "again" is a role without a lease.
 func TestWhoMayActAsTheHolder(t *testing.T) {
 	columns := []string{"the holder", "the holder with an older epoch", "another session with this epoch"}
@@ -426,6 +426,9 @@ func TestWhoMayActAsTheHolder(t *testing.T) {
 		if got := rolelease.MayAct(f, by, epoch); got != standing {
 			t.Errorf("MayAct = %v, want %v", got, standing)
 		}
+		if got := rolelease.MayDecide(f, by, epoch); got != standing {
+			t.Errorf("MayDecide = %v, want %v", got, standing)
+		}
 		result := map[string]string{
 			"done": native.RoleEndResultDone, "lost": native.RoleEndResultSuperseded, "again": native.RoleEndResultClaimAgain,
 		}[want]
@@ -443,4 +446,26 @@ func TestWhoMayActAsTheHolder(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestOnceAHolderClaimedByItselfAListenerMayOnlyConfirm(t *testing.T) {
+	for _, row := range []struct {
+		what, claimedUnder, calledUnder string
+		decides                         rolelease.Standing
+	}{
+		{"it claimed and calls by itself", ctxA, ctxA, rolelease.StandingHeld},
+		{"it claimed by itself, and a listener calls for it", ctxA, "", rolelease.StandingSuperseded},
+		{"a listener claimed and calls for it", "", "", rolelease.StandingHeld},
+		{"a listener claimed for it, and it calls by itself", "", ctxA, rolelease.StandingHeld},
+	} {
+		f := facts(heldBy(func(l *rolelease.Lease) { l.Holder.Context = row.claimedUnder }))
+		by := session("s1")
+		by.Context = row.calledUnder
+		if got := rolelease.MayAct(f, by, f.Lease.Epoch); got != rolelease.StandingHeld {
+			t.Errorf("%s: MayAct = %v, want %v", row.what, got, rolelease.StandingHeld)
+		}
+		if got := rolelease.MayDecide(f, by, f.Lease.Epoch); got != row.decides {
+			t.Errorf("%s: MayDecide = %v, want %v", row.what, got, row.decides)
+		}
+	}
 }
