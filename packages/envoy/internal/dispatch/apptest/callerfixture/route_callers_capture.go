@@ -235,7 +235,7 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 			Present: CallerPresentsBearer(func(_ *testing.T, w *CallerWorld, _ CallerTarget) string { return w.serviceUnlisted })},
 		{Id: "roster-reader", Credential: core.AuthBrokerTokenForTest, What: "the read-only broker token of " + callerRosterService + ", the service Deps.ExclusionRosterReaders lists for " +
 			apitest.DriveProject + ": it names that service as its session and its service, no person, under the project scope none",
-			Only: []string{http.MethodGet + " /api/v2/projects/{key}/exclusion-roster"},
+			Only: []string{http.MethodGet + " /api/v2/projects/{key}/exclusion-roster", http.MethodGet + " /api/internal/projects/{key}/exclusion-roster"},
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, _ CallerTarget) string {
 				answer := apitest.ReadOnlyToken(w.Key.Jkt)
 				answer.Session, answer.Service, answer.ExpiresAt = callerRosterService, callerRosterService, time.Now().Add(apitest.PastTheRun).Unix()

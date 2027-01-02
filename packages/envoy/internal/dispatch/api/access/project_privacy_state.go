@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -39,13 +40,22 @@ const latestPrivacyPreparation = `
 	where project_key = $1 order by revision desc limit 1`
 
 func (s *Server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.ReadyPool()
+	answer, err := s.readProjectPrivacyState(r.Context(), r.PathValue("key"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := projectPrivacyState{Project: r.PathValue("key")}
-	err = pool.QueryRow(r.Context(), `
+	w.Header().Set("Cache-Control", "no-store")
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) readProjectPrivacyState(ctx context.Context, key string) (projectPrivacyState, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return projectPrivacyState{}, err
+	}
+	answer := projectPrivacyState{Project: key}
+	err = pool.QueryRow(ctx, `
 		select case
 			when p.visibility = 'private' or prep.state = 'committed' then 'private'
 			when prep.state = 'preparing' then 'preparing'
@@ -54,15 +64,9 @@ func (s *Server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) 
 		from projects p left join (`+latestPrivacyPreparation+`) prep on true
 		where p.key = $1`, answer.Project).Scan(&answer.State, &answer.Revision)
 	if errors.Is(err, pgx.ErrNoRows) {
-		core.WriteError(w, r, apicode.ProjectNotFound, "project not found")
-		return
+		err = core.ErrProjectNotFound()
 	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return answer, err
 }
 
 func (s *Server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
