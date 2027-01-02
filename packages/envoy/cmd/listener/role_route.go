@@ -121,7 +121,7 @@ func (s *roleSides) atSide(ctx context.Context, call rolelease.Act, role string,
 			return s.away(role, roleMoves)
 		} else {
 			err = there(side)
-			if call == rolelease.ActClaim && s.movedSince(ctx, role, side, err) {
+			if away, is := awayOf(err); is && (call == rolelease.ActClaim || !away.maybeDone) && s.movedSince(ctx, role, side, err) {
 				continue
 			}
 		}

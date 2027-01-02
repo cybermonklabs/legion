@@ -84,6 +84,7 @@ func (s *roleSend) noteTooLarge(caller roleCaller, side roles.GroupSide) {
 }
 
 func (s *roleSend) pass(r *http.Request, request listenerwire.PublishRequest, side roleSide) {
+	s.passedTo = side
 	if s.vouched == nil && (s.item.Source == "dispatch" || fromDispatch(r, s.d.dispatchPrincipal)) {
 		s.d.delivery.logger.Error("listener got a message of Dispatch for a role that the listener does not serve; Dispatch must send to the role service itself, and tries this message again until it does",
 			slog.String("role", s.role), slog.String("event_id", s.item.EventID))
@@ -157,6 +158,9 @@ func (s *roleSend) passedForNobody(side roleSide) {
 }
 
 func (s *roleSend) notPassed(err error) {
+	if away, is := awayOf(err); is && s.again == nil && !away.maybeDone && s.d.sides.movedSince(s.ctx, s.role, s.passedTo, err) {
+		err = s.d.sides.away(s.role, roleMoves)
+	}
 	if s.beginsAgain(err) {
 		return
 	}

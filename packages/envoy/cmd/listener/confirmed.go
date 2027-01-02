@@ -143,6 +143,7 @@ type roleSend struct {
 	handingOver  bool
 	warnedUnread bool
 	again        error
+	passedTo     roleSide
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {

@@ -185,12 +185,7 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 	leaves := func(stands bool) store.ReleaseElsewhere {
 		return func(context.Context) (bool, error) { return stands, nil }
 	}
-	asked := func(ctx context.Context, role string, epoch uint64, handsBack bool) (store.ReleaseElsewhere, error) {
-		side, err := d.sides.route(ctx, rolelease.ActRelease, role, false)
-		d.sides.reached(rolelease.ActRelease, side)
-		if err != nil || side.listener() {
-			return nil, err
-		}
+	there := func(ctx context.Context, role string, side roleSide, epoch uint64, handsBack bool) (store.ReleaseElsewhere, error) {
 		caller, err := d.callerFor(r, role, side, sessionID, process)
 		if err != nil {
 			return nil, err
@@ -224,12 +219,14 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 			return stands, err
 		}, nil
 	}
-	return func(ctx context.Context, role string, epoch uint64, handsBack bool) (store.ReleaseElsewhere, error) {
-		release, err := asked(ctx, role, epoch, handsBack)
-		if errors.Is(err, errRoleSideChanged) {
-			d.sides.freshKeys(ctx)
-			return asked(ctx, role, epoch, handsBack)
-		}
+	return func(ctx context.Context, role string, epoch uint64, handsBack bool) (release store.ReleaseElsewhere, err error) {
+		err = d.sides.atSide(ctx, rolelease.ActRelease, role, false, func() error {
+			release = nil
+			return nil
+		}, func(side roleSide) (err error) {
+			release, err = there(ctx, role, side, epoch, handsBack)
+			return err
+		})
 		return release, err
 	}
 }

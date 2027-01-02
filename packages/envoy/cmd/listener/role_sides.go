@@ -87,7 +87,7 @@ func (e *roleAwayError) Is(target error) bool {
 }
 
 func (e *roleAwayError) moved() bool {
-	return !e.maybeDone && (e.why == roleMoves || e.why == roleAtService || errors.Is(e.cause, errRoleSideChanged))
+	return !e.maybeDone && (e.why == roleMoves || e.why == roleAtService)
 }
 
 func (e *roleAwayError) Error() string {
