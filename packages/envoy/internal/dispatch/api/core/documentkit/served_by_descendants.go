@@ -166,7 +166,7 @@ func (row servedBelowRow) address(block string) string {
 func (row servedBelowRow) check() (displaymodel.IssueTreeServingCheck, error) {
 	check := displaymodel.IssueTreeServingCheck{
 		Address: row.address(row.block), Issue: row.issue, Parent: "dispatch://" + row.issue,
-		Text: core.BlockTextContent(row.whole, true, core.FencePrefix(row.whole)), Author: []model.Actor{},
+		Text: strings.TrimRight(core.BlockTextContent(row.whole, true, core.FencePrefix(row.whole)), "\n"), Author: []model.Actor{},
 		MadeAt: row.madeAt, State: row.state, Serves: []string{}, Attributes: checkFields(row.whole, row.block),
 	}
 	if row.parent != "" {

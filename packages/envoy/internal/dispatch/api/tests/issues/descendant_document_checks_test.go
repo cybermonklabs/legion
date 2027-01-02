@@ -196,9 +196,9 @@ func TestAVerificationCheckBelowTheReaderMayNotSeeLeavesTheReadsAsTheyWere(t *te
 	apitest.ChangeIssue(t, handler, private.Key, map[string]any{"parent": root.Key}, "alice")
 	apitest.SeedExec(t, database, "make the child's project alice's own",
 		`update projects set owner = 'alice', visibility = 'private' where key = 'BPRV'`)
-	alone := apitest.CreateInteractionIssue(t, handler, "BHID", "Quarterly budget reconciliation", apitest.TwoRequirements)
+	alone := apitest.CreateInteractionIssue(t, handler, "BALN", "Quarterly budget reconciliation", apitest.TwoRequirements)
 	aloneChild := rig.child("BHID", "A child that proves another tree's statement", alone.Key)
-	other := apitest.CreateInteractionIssue(t, handler, "BHID", "Another tree", apitest.TwoRequirements)
+	other := apitest.CreateInteractionIssue(t, handler, "BOTR", "Another tree", apitest.TwoRequirements)
 
 	targets := []string{"/api/v2/issues/" + root.Key + "/tree", "/api/v1/issues/" + root.Key + "/coverage"}
 	lone := []string{"/api/v2/issues/" + alone.Key + "/tree", "/api/v1/issues/" + alone.Key + "/coverage"}
