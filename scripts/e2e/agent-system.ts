@@ -40,6 +40,7 @@ MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every te
 
   --program PROGRAM        omp or claude-code, for every role of an issue but the architect (omp)
   --settings FILE          a piece of legion.yaml, laid over the copy's own
+  --without-plugins        the pods do not have the Envoy and Legion plugins of the image
   --model URL              the base URL of Anthropic's messages API ($MODEL_GATEWAY_URL)
   --model-name NAME        the model of every agent (claude-sonnet-5-6)
   --services-only          start PostgreSQL, NATS, the listener and Dispatch alone
@@ -59,6 +60,7 @@ const { values, positionals } = parseArgs({
   options: {
     binaries: text,
     settings: text,
+    "without-plugins": { type: "boolean" },
     program: { ...text, default: "omp" },
     model: { ...text, default: process.env.MODEL_GATEWAY_URL ?? "http://127.0.0.1:1" },
     "model-name": { ...text, default: "claude-sonnet-5-6" },
@@ -113,6 +115,14 @@ function builtOver(): Record<string, string> {
   const parts = readdirSync(legion).filter((name) => name !== "bin");
   const places = [...programs.map((name) => `bin/${name}`), ...parts];
   return Object.fromEntries(places.map((place) => [`/opt/legion/${place}`, join(legion, place)]));
+}
+
+/** With --without-plugins, no pod has the plugins for whose tools an agent has the commands dispatch and envoy. */
+function pluginsOver(): Record<string, string> {
+  const names = values["without-plugins"]
+    ? ["pi-envoy", "pi-legion", "claude-envoy", "codex-envoy"]
+    : [];
+  return Object.fromEntries(names.map((name) => [`/opt/legion/${name}`, ""]));
 }
 
 const imageEnv = {
@@ -220,7 +230,7 @@ async function start() {
     processes,
     built,
     directory,
-    over: { ...builtOver(), ...doorsOver(built), ...github.over },
+    over: { ...builtOver(), ...doorsOver(built), ...github.over, ...pluginsOver() },
     podEnv: { ...imageEnv, ...github.podEnv },
     hosts: outside,
   };
