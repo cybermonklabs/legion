@@ -118,9 +118,6 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	kept := m.recordTurnOutcome(o)
-	if kept {
-		m.noteCapacityRefusal(o, r.HTTPStatus)
-	}
 	m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
 		"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
 		"refusedRun", m.claim.RefusedRun())
