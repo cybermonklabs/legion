@@ -264,6 +264,11 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	rows := func(statement string, arguments ...any) (int64, error) {
 		var written pgconn.CommandTag
 		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			if scratchNoFullScan {
+				if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+					return err
+				}
+			}
 			var err error
 			written, err = tx.Exec(ctx, statement, arguments...)
 			return err
