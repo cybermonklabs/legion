@@ -243,18 +243,40 @@ a {
   }
 }
 
+html {
+  scroll-padding-top: var(--selection-bar-over, auto);
+}
+
+main[data-selection-bar-room]::before {
+  content: "";
+  display: block;
+  flex: none;
+  height: var(--selection-bar-room, 0px);
+}
+
 html[data-issue-page-drawn] {
-  scroll-padding-top: max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px));
+  scroll-padding-top: max(
+    var(--issue-identity-height, 0px),
+    var(--issue-view-row-height, 0px),
+    var(--selection-bar-over, 0px)
+  );
 }
 
 [data-filter-row] :is(a[href], button, input, select, textarea, [tabindex]) {
-  scroll-margin-top: calc(-1 * var(--issue-view-row-height, 0px));
+  scroll-margin-top: calc(
+    -1 *
+    max(var(--issue-view-row-height, 0px), var(--selection-bar-over, 0px))
+  );
 }
 
 [data-identity-block] :is(a[href], button, input, select, textarea, [tabindex]) {
   scroll-margin-top: calc(
     -1 *
-    max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px))
+    max(
+      var(--issue-identity-height, 0px),
+      var(--issue-view-row-height, 0px),
+      var(--selection-bar-over, 0px)
+    )
   );
 }
 
@@ -262,7 +284,11 @@ html[data-issue-page-drawn] {
   [data-issue-page] [data-issue-header] :is(a[href], button, input, select, textarea, [tabindex]) {
     scroll-margin-top: calc(
       -1 *
-      max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px))
+      max(
+        var(--issue-identity-height, 0px),
+        var(--issue-view-row-height, 0px),
+        var(--selection-bar-over, 0px)
+      )
     );
   }
 }

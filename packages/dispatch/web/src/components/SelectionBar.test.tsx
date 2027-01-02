@@ -14,6 +14,7 @@ import { userOnFakeClock } from "../__tests__/user";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../features/writes/keyed-write";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../hooks/useFootInset";
+import { OVER_INSET_PROPERTY, TOP_ROOM_ATTRIBUTE, TOP_ROOM_PROPERTY } from "../hooks/useOverInset";
 import type { ControlSize } from "./control-names";
 import { holdHandOff } from "./focus-place";
 import { ROW_MARKER } from "./row-marker";
@@ -203,6 +204,46 @@ test("below sm the compact bar stands under the header and publishes no band whi
   } finally {
     view.unmount();
     rect.mockRestore();
+    restoreWidth();
+  }
+});
+
+test("below sm the bar over the top of the page publishes the band it covers and the room its page needs above its content, and takes both away when it goes", () => {
+  const restoreWidth = windowWidth(390);
+  window.scrollTo(0, 0);
+  const sheet = document.createElement("style");
+  sheet.textContent = `${PLACEMENT_CSS}main{padding-top:24px}`;
+  document.head.appendChild(sheet);
+  const own = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.getAttribute("role") === "toolbar") return new DOMRect(8, 56, 374, 106);
+    if (this.tagName === "MAIN") return new DOMRect(0, 45, 390, 1200);
+    return own.call(this);
+  });
+  const page = (count: number) => (
+    <main>
+      <SelectionBar count={count} label="Selected rows" marked={tickedRows} size="compact">
+        <button type="button">Clear selection</button>
+      </SelectionBar>
+    </main>
+  );
+  const view = render(page(2));
+  const over = () => document.documentElement.style.getPropertyValue(OVER_INSET_PROPERTY);
+  const main = view.container.querySelector("main");
+  try {
+    expect(over()).toBe("178px");
+    expect(main?.hasAttribute(TOP_ROOM_ATTRIBUTE)).toBe(true);
+    expect(main?.style.getPropertyValue(TOP_ROOM_PROPERTY)).toBe("109px");
+    view.rerender(page(0));
+    expect(over()).toBe("");
+    expect(main?.hasAttribute(TOP_ROOM_ATTRIBUTE)).toBe(false);
+    expect(main?.style.getPropertyValue(TOP_ROOM_PROPERTY)).toBe("");
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    sheet.remove();
     restoreWidth();
   }
 });
