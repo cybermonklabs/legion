@@ -64,6 +64,9 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 			return
 		}
 		wait := backoff.Next()
+		if !errors.Is(err, errReadinessNotRun) {
+			wait = min(wait, max(r.nextCompleteReadinessRead().Sub(r.clock.Now()), windowReadinessStartRetry))
+		}
 		r.logger.Warn("dispatch: merge window readiness read at start", "error", err, "retry_in", wait)
 		if r.clock.Sleep(ctx, wait) != nil {
 			return
@@ -119,6 +122,7 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 			read := r.awaitReadinessRead(ctx, due)
 			if read {
 				errs[i] = r.readGitHubReadinessRepository(ctx, full)
+				r.setReadinessComplete(full, errs[i] == nil)
 			}
 			if firstReads.Add(-1) == 0 {
 				endRepeats()
@@ -129,10 +133,11 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 					return
 				}
 				err := r.readGitHubReadinessRepository(repeats, full)
-				if err != nil && repeats.Err() != nil {
+				if repeats.Err() != nil && err != nil {
 					r.setReadinessDue(full, next)
 					return
 				}
+				r.setReadinessComplete(full, err == nil)
 				errs[i] = errors.Join(errs[i], err)
 			}
 		})
@@ -142,7 +147,7 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 }
 
 func (r *WindowReconcile) awaitReadinessRead(ctx context.Context, due time.Time) bool {
-	if due.After(r.clock.Now()) {
+	if ctx.Err() == nil && due.After(r.clock.Now()) {
 		timer := r.clock.NewTimerAt(due)
 		defer timer.Stop()
 		select {
@@ -168,12 +173,33 @@ func (r *WindowReconcile) setReadinessDue(full string, due time.Time) {
 	r.readinessDueAt[full] = due
 }
 
+func (r *WindowReconcile) setReadinessComplete(full string, complete bool) {
+	r.readinessDueMu.Lock()
+	defer r.readinessDueMu.Unlock()
+	if r.readinessComplete == nil {
+		r.readinessComplete = map[string]bool{}
+	}
+	r.readinessComplete[full] = complete
+}
+
 func (r *WindowReconcile) nextReadinessRead() time.Time {
 	r.readinessDueMu.Lock()
 	defer r.readinessDueMu.Unlock()
 	next := r.clock.Now().Add(windowReadinessSweepInterval)
 	for _, full := range r.readiness {
 		if due, ok := r.readinessDueAt[full]; ok && due.Before(next) {
+			next = due
+		}
+	}
+	return next
+}
+
+func (r *WindowReconcile) nextCompleteReadinessRead() time.Time {
+	r.readinessDueMu.Lock()
+	defer r.readinessDueMu.Unlock()
+	next := r.clock.Now().Add(windowReadinessSweepInterval)
+	for _, full := range r.readiness {
+		if due, ok := r.readinessDueAt[full]; ok && r.readinessComplete[full] && due.Before(next) {
 			next = due
 		}
 	}
@@ -191,7 +217,7 @@ func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, ful
 	bound := r.readinessSweepTimeout(ctx, full)
 	readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, full), bound)
-	err = errors.Join(r.readMergedReviewChecks(readCtx, repo, &cost), r.sweepGitHubReadinessRepository(readCtx, repo, &cost))
+	err = errors.Join(r.readMergedReviewChecks(readCtx, repo, &cost), r.sweepGitHubReadinessRepository(readCtx, ctx, repo, &cost))
 	cancel()
 	r.logger.Info("dispatch: merge window readiness census", "repo", full, "complete", err == nil, "renewed", cost.readinessRenewed,
 		"made_unread", cost.readinessInvalidated, "subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates,
@@ -217,7 +243,7 @@ func (r *WindowReconcile) readinessSweepTimeout(ctx context.Context, repo string
 	return windowReadinessSweepTimeout + time.Duration(open)*windowReadinessSweepPullTime
 }
 
-func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, cost *windowPassCost) error {
+func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Context, repo windowRepo, cost *windowPassCost) error {
 	queue, err := r.readQueueForCoverage(ctx, repo, cost)
 	if err != nil {
 		return err
@@ -298,6 +324,8 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		}
 	})
 	defer stopWrite()
+	endWrite := context.AfterFunc(sweep, cancelWrite)
+	defer endWrite()
 	var numbers []int
 	if membershipConfirmed {
 		numbers = append([]int{}, slices.Sorted(maps.Keys(uncovered))...)

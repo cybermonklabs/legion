@@ -601,18 +601,23 @@ func TestGitHubReadinessBoundLogsAFailedCount(t *testing.T) {
 // read stamps its completion. In "bound" the read's bound runs out during that wait: the stamp has
 // a limit of its own, waits for the row and renews the completion. In the control "shutdown" the
 // read is cancelled for another reason during the wait: the read ends while the row is still held.
+// In "bound, then the sweep ends" the bound runs out first, and then the sweep that started the
+// read ends, as at shutdown or at the end of a sweep's first reads: the read ends while the row
+// is still held.
 //
 // Fails where the stamp shares the read's bound, so a bound that runs out while the stamp waits for
-// a lock loses the completion.
+// a lock loses the completion, or where a stamp past its read's bound ignores the end of its sweep,
+// which holds the sweep and its lease for the stamp's whole limit.
 func TestGitHubReadinessStampOutlastsTheBound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		cause error
-		waits bool
+		name        string
+		cause       error
+		waits, ends bool
 	}{
-		{"bound", context.DeadlineExceeded, true},
-		{"shutdown", context.Canceled, false},
+		{"bound", context.DeadlineExceeded, true, false},
+		{"shutdown", context.Canceled, false, false},
+		{"bound, then the sweep ends", context.DeadlineExceeded, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -633,11 +638,13 @@ func TestGitHubReadinessStampOutlastsTheBound(t *testing.T) {
 			if _, err := holder.Exec(ctx, `select from merge_window_repositories where repo = $1 for share`, repo.full); err != nil {
 				t.Fatal(err)
 			}
-			read, stop := context.WithCancelCause(ctx)
+			sweep, endSweep := context.WithCancel(ctx)
+			defer endSweep()
+			read, stop := context.WithCancelCause(sweep)
 			defer stop(nil)
 			done := make(chan error, 1)
 			go func() {
-				done <- r.sweepGitHubReadinessRepository(read, repo, &windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare})
+				done <- r.sweepGitHubReadinessRepository(read, sweep, repo, &windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare})
 			}()
 			testwait.Until(t, "the completion stamp waiting for the repository row", func() (any, bool) {
 				var waiting bool
@@ -654,6 +661,13 @@ func TestGitHubReadinessStampOutlastsTheBound(t *testing.T) {
 				}
 			} else {
 				testwait.Receive(t, "the end of the cancelled read while the row is held", done)
+			}
+			if tc.ends {
+				endSweep()
+				if err := testwait.Receive(t, "the end of the read at the end of its sweep while the row is held", done); !errors.Is(err, context.Canceled) {
+					t.Errorf("the read returned %v at the end of its sweep; want its stamp cancelled", err)
+				}
+				return
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)

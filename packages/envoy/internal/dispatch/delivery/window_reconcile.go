@@ -60,6 +60,7 @@ type WindowReconcile struct {
 	readinessWaitWarned map[string]time.Time
 	readinessDueMu      sync.Mutex
 	readinessDueAt      map[string]time.Time
+	readinessComplete   map[string]bool
 	rules               *BranchRulesReader
 	events              WindowEventFeed
 	verdictAppID        string
@@ -277,24 +278,28 @@ const (
 //     the ordinary loop and a separate bounded reader under repairLeases. It repairs observed
 //     subjects without waiting for the ordinary census and never records repository coverage.
 //   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
-//     again after a failed read with waits that double from one second up to five minutes, until
-//     every readiness repository holds coverage. Then runGitHubReadinessSweep uses sweepLeases on
-//     its own schedule. A sweep reads each readiness repository on its own, at the same time as
-//     the others: at start and on each try again at once, and on the schedule once five minutes
-//     have passed since its last read began. While the first read of another repository of the
-//     sweep has not ended, a repository whose read has ended reads again on that same rule. The
-//     sweep ends when its last first read ends, and cuts short any second read still running,
-//     which leaves that repository due as from the read before it. So a slow first read holds
-//     neither the read nor the next read of another repository, and a second read holds no sweep.
+//     again after a failed read with waits that double from one second up to five minutes, and
+//     sooner when a repository whose last read was complete is due again, until every readiness
+//     repository holds coverage. Then runGitHubReadinessSweep uses sweepLeases on its own
+//     schedule. A sweep reads each readiness repository on its own, at the same time as the
+//     others: at start and on each try again at once, and on the schedule once five minutes have
+//     passed since its last read began. While the first read of another repository of the sweep
+//     has not ended, a repository whose read has ended reads again on that same rule. The sweep
+//     ends when its last first read ends: it cancels each second read still running, its
+//     completion stamp and a wait to ask GitHub again included, and waits for them to stop. A
+//     second read that ends with an error once the sweep has begun to end counts as cut short:
+//     its repository stays due as from the read before it, and its error is not an error of the
+//     sweep, though its census log line records it. So a slow first read holds neither the read
+//     nor the next read of another repository, and a slow second read does not hold the sweep.
 //     The schedule's next sweep is at the earliest due time, and a sweep that the lease refused,
 //     as a sibling held it or had served the period, tries again at the start of the next
-//     five-minute period. Each process keeps its own due times, so a process whose sweep follows a
-//     sibling's reads at once each repository it has not read itself. Repositories of one owner
+//     five-minute period. Each process keeps its own due times, so a process whose sweep follows
+//     a sibling's reads at once each repository it has not read itself. Repositories of one owner
 //     share one installation's slot for bulk GraphQL requests, one request in flight at a time
-//     across processes, and each read keeps its own pacing share. Each read that comes to the end
-//     of its full read renews repository coverage, also where each confirming list saw the open
-//     pull requests move, though some of them stay unread: each open pull request it did not
-//     answer is made unread, and the repair reads it again.
+//     across processes, and each read paces itself after each answer on its own. Each read that
+//     comes to the end of its full read renews repository coverage, also where each confirming
+//     list saw the open pull requests move, though some of them stay unread: each open pull
+//     request it did not answer is made unread, and the repair reads it again.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return

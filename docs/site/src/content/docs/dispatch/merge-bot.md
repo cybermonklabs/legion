@@ -370,18 +370,27 @@ the same time as the others: at a process's start, and then once five minutes
 have passed since the repository's last read began. While the first read of
 another repository of the same sweep has not ended, a repository whose read
 has ended reads again on the same rule. The sweep ends when its last first read
-ends. It cuts short a second read that still runs then, and that repository
-stays due as from the read before it. So a slow first read delays neither the
-read nor the next read of another repository, and a second read never delays a
-sweep. One Dispatch process at a time holds the sweep's lease, and a process
-that the lease refuses tries again at the start of the next five-minute period.
-Each process keeps its own due times, so a process's sweep reads at once each
+ends: it cancels each second read that still runs then, its completion write
+and a wait to ask GitHub again included, and waits for those reads to stop. A
+second read that ends with an error once the sweep has begun to end counts as
+cut short: its repository stays due as from the read before it, and its error
+is not an error of the sweep, though the read's census log line records it. So
+a slow first read delays neither the read nor the next read of another
+repository, and a slow second read does not hold the sweep. At start, while a
+repository fails its read and
+holds no completed read, the read at start tries again after waits that double
+up to five minutes, and it tries again sooner when a repository whose last read
+was complete is due again.
+One Dispatch process at a time holds the sweep's lease, and a process that the
+lease refuses tries again at the start of the next five-minute period. Each
+process keeps its own due times, so a process's sweep reads at once each
 repository that the process has not read itself. Repositories of one owner
 share one GitHub App installation, which has one bulk GraphQL request in flight
 at a time for the sweeps of all Dispatch processes, so their reads take turns
-request by request. Each read paces itself on its own, to 18 seconds of GitHub
-time in each minute, so two repositories of one owner that read at the same
-time can use up to 36 seconds of each minute of that installation's bulk GraphQL time.
+request by request. After each answer, a read waits so that its GitHub time
+comes to about 18 seconds in each minute; two repositories of one owner that
+read at the same time aim at about 36 seconds of each minute of that
+installation's bulk GraphQL time, and a long request can take more in one minute.
 A read of one repository may run for 6m30s and 0.5 s more for each open pull
 request Dispatch holds of it. The count of those pull requests has its own
 limit of 10 seconds; where Dispatch cannot count them in that time, the read
