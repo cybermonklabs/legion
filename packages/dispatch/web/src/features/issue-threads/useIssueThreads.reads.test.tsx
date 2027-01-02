@@ -1544,6 +1544,72 @@ test("the open thread its read takes out of Waiting on me stays in the list with
   expect(drawn(), "once the reader closes it").toEqual([]);
 });
 
+test("an open thread retains Unread when pagination displaces it without a read", async () => {
+  const answer = Promise.withResolvers<CommentThreadPage>();
+  const next = spyOn(api, "listCommentThreads").mockReturnValue(answer.promise);
+  try {
+    const older = othersThread("c-3", 3, []);
+    const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+    const client = seededClient({ events: [writtenBy(5, "c-3")] });
+    client.setQueryData(userStateQuery().queryKey, { [ISSUE.key]: issueState(4) });
+    client.setQueryData(
+      key,
+      page([commentThread("c-5", 5), commentThread("c-4", 4), older], true, positionOf("c-3", 3))
+    );
+    const { result: list } = renderHook(
+      () => useIssueThreads(ISSUE, "all", "alice", "c-3"),
+      within(client)
+    );
+    const mark = () => {
+      const row = list.current.rows.find((entry) => entryRecord(entry) === "c-3")?.row;
+      return row?.kind === "thread" ? [row.thread.unread, row.thread.unread_count] : undefined;
+    };
+    expect(mark(), "before the unrelated update").toEqual([true, 1]);
+
+    await act(async () => {
+      client.setQueryData(
+        key,
+        page(
+          [commentThread("c-6", 6), commentThread("c-5", 5), commentThread("c-4", 4)],
+          true,
+          positionOf("c-4", 4)
+        )
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(list.current.loadingMore).toBe(true);
+    expect(mark(), "while pagination refills and the read position is unchanged").toEqual([
+      true,
+      1,
+    ]);
+
+    await act(async () => answer.resolve({ before: null, remaining: 0, threads: [older] }));
+    await waitFor(() => expect(list.current.loadingMore).toBe(false));
+    expect(mark(), "once the older page has returned").toEqual([true, 1]);
+  } finally {
+    next.mockRestore();
+  }
+});
+
+test("an open thread that newer unread ones push out of a full Waiting on me keeps its Unread mark", () => {
+  const client = seededClient({ replies: [unread("message", "healthy-message")] });
+  const { result: list } = renderHook(
+    () => useIssueThreads(ISSUE, "waiting", "alice", "healthy-message"),
+    within(client)
+  );
+  act(() =>
+    client.setQueryData(dashboardRepliesQuery(ISSUE.key).queryKey, {
+      as_of: "2026-11-26T12:01:00Z",
+      limit: 50,
+      offset: 0,
+      rows: [],
+      total: 51,
+    })
+  );
+  const row = list.current.rows.find((entry) => entryRecord(entry) === "healthy-message")?.row;
+  expect(row?.kind === "thread" ? row.thread.unread : undefined).toBe(true);
+});
+
 type OpenKind = "ask" | "comment" | "message";
 
 const OPEN_AT = "2026-11-26T12:05:00.000Z";
