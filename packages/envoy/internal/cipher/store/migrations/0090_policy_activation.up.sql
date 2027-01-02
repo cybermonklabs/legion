@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0088_policy_activation.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0090_policy_activation.up.sql
 -- A profile generation above the head's now activates in one explicit authorized transaction
 -- (store ActivatePolicy), never as a side effect of a process starting, refreshing or rereading.
 -- Two things that transaction needs are new here.
