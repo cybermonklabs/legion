@@ -860,8 +860,10 @@ func TestProbeImageWithNoPluginRootChecksWhatTheImageHolds(t *testing.T) {
 	img := inImage(t, thisBinarysContract, omp)
 	gone := filepath.Join(t.TempDir(), "gone")
 	staged := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(staged, "implementer", "omp", "skills"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, role := range []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "controller"} {
+		if err := os.MkdirAll(filepath.Join(staged, role, "omp", "skills"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	both, neither := imageFiles{legion: img.legion, envoy: img.envoy}, imageFiles{legion: gone, envoy: gone}
 	for _, testCase := range []struct {
@@ -910,6 +912,39 @@ func TestProbeImageWithNoPluginRootChecksWhatTheImageHolds(t *testing.T) {
 				t.Errorf("Oh My Pi ran\n%s\nwant %q with the probe as its last extension", ran, testCase.launch)
 			}
 		})
+	}
+}
+
+func TestProbeImageChecksThePluginsWhenTheImageHoldsAnyOfThem(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	held, gone, file := filepath.Join(dir, "held"), filepath.Join(dir, "gone"), filepath.Join(dir, "file")
+	if err := os.Mkdir(held, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, testCase := range []struct {
+		name  string
+		flags probeImageFlags
+		want  probeRoots
+		err   string
+	}{
+		{"the Legion plugin alone", probeImageFlags{image: imageFiles{legion: held, envoy: gone}, claudeRoot: gone, roleFiles: dir}, probeRoots{legion: held, envoy: gone, claude: gone}, ""},
+		{"the Envoy plugin alone", probeImageFlags{image: imageFiles{legion: gone, envoy: held}, claudeRoot: gone, roleFiles: dir}, probeRoots{legion: gone, envoy: held, claude: gone}, ""},
+		{"the claude-envoy plugin alone", probeImageFlags{image: imageFiles{legion: gone, envoy: gone}, claudeRoot: held, roleFiles: dir}, probeRoots{legion: gone, envoy: gone, claude: held}, ""},
+		{"no plugin", probeImageFlags{image: imageFiles{legion: gone, envoy: gone}, claudeRoot: gone, roleFiles: dir}, probeRoots{roleFiles: dir}, ""},
+		{"a plugin path that cannot be read", probeImageFlags{image: imageFiles{legion: filepath.Join(file, "pi-legion"), envoy: gone}, claudeRoot: gone, roleFiles: dir}, probeRoots{},
+			"look for the plugins of the worker image: stat " + filepath.Join(file, "pi-legion")},
+	} {
+		got, err := testCase.flags.roots(api.DaemonAPIVersion())
+		switch {
+		case testCase.err != "" && (err == nil || !strings.Contains(err.Error(), testCase.err)):
+			t.Errorf("roots with %s = %+v, %v; want it refused saying %q", testCase.name, got, err, testCase.err)
+		case testCase.err == "" && (err != nil || got != testCase.want):
+			t.Errorf("roots with %s = %+v, %v; want %+v", testCase.name, got, err, testCase.want)
+		}
 	}
 }
 

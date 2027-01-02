@@ -477,8 +477,9 @@ Copy `LEGION_LEAK_CHECK_TAG` from the distribution image's configuration and ins
 `legion probe-image` reads `LEGION_OMP_PATH` from the probe container's environment.
 It checks the plugins that `--plugin-root` and `--envoy-plugin-root` name.
 With neither flag, it checks the plugins at their paths in the image if the image holds pi-legion, pi-envoy or claude-envoy.
-If the image holds none of the three, it looks in the role files for the skills and task agents that the role prompts name, and refuses a daemon whose API contract is not its own.
-The probe of a daemon leaves out both flags only when `acp_roles` names every role that the daemon starts, so any other daemon refuses an image without plugins.
+If the image holds none of the three, it checks each role alone: the role's files for Oh My Pi, `/opt/legion/role-files/<role>/omp`, must hold each skill and task agent that the role's prompts and those files name.
+It then also refuses a daemon whose API contract is not its own.
+The daemon's probe passes both flags, so a daemon refuses an image without plugins.
 
 The `legion-dist-inventory` artifact on the release run lists every packaged file and link in `dist-files.txt`.
 The distribution does not carry cloud SDKs, build toolchains, browsers, CodeGraph, or a home directory.

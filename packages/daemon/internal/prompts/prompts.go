@@ -64,6 +64,27 @@ func RoleReferences() promptrefs.Names {
 	return names
 }
 
+// RolePromptFiles gives, for each role whose prompt the daemon composes, the role prompt files that one of its
+// prompts holds, named as RoleReferences names them.
+func RolePromptFiles() map[claim.Role][]string {
+	files := map[claim.Role][]string{}
+	add := func(role claim.Role, parts ...[]string) {
+		for _, part := range slices.Concat(parts...) {
+			if file := partsDir + "/" + part; !slices.Contains(files[role], file) {
+				files[role] = append(files[role], file)
+			}
+		}
+	}
+	for _, role := range ComposedRoles() {
+		add(role, composeParts(role, true), composeParts(role, false))
+	}
+	add(claim.RoleArchitect, architectReplacedParts())
+	for _, headless := range []bool{false, true} {
+		add(claim.RoleController, controllerParts(headless), controllerReplacedParts(headless))
+	}
+	return files
+}
+
 type Review string
 
 const (
