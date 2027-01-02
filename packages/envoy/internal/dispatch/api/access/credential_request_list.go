@@ -71,8 +71,6 @@ func countRequests(ctx context.Context, broker *ciphercontrol.Approver, login, s
 	}}, nil
 }
 
-// loginByCode finds the one login whose code the caller typed, for a page of one row, or of none where no
-// login has that code. The answer is for that one request, so no cache keeps it.
 func (h credentialRequestHandlers) loginByCode(ctx context.Context, broker *ciphercontrol.Approver, in *credentialrequests.ListInput) (*credentialrequests.ListAnswer, error) {
 	if in.LoginCode.Value == "" {
 		return nil, apicode.Refuse(apicode.InvalidInput, "the header %s holds no code: send the code that the machine shows, or no such header for the list", credentialrequests.LoginCodeHeader)
