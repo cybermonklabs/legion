@@ -77,11 +77,13 @@ func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []st
 		return nil, err
 	}
 	history := make(map[string]workflowstore.IssueFirstRuns, len(past))
+	began := make(map[string]map[string]time.Time, len(past))
 	for _, key := range past {
-		runs, err := workflowstore.IssueNewestStepReads(ctx, q, key, timelineChildRunLimit, seen)
+		runs, starts, err := workflowstore.IssueNewestStepReads(ctx, q, key, timelineChildRunLimit, seen)
 		if err != nil {
 			return nil, err
 		}
+		began[key] = starts
 		history[key] = workflowstore.IssueFirstRuns{Steps: runs, Runs: first[key].Runs}
 	}
 	imported, err := nativeReader.Imported(ctx, q, history)
@@ -91,38 +93,36 @@ func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []st
 	newest := make(map[string]FirstStepRecords, len(past))
 	for _, key := range past {
 		runs, _ := workflowstore.OverNodes(history[key].Steps, imported[key])
-		runs = append(runs, native[key]...)
+		runs = newestRuns(append(runs, native[key]...), began[key], timelineChildRunLimit)
 		records := make([]model.StepRecord, 0, len(runs))
 		for _, run := range runs {
 			records = append(records, run.Record())
 		}
-		newest[key] = FirstStepRecords{Records: newestStepRecords(records, timelineChildRunLimit), Runs: first[key].Runs}
+		newest[key] = FirstStepRecords{Records: records, Runs: first[key].Runs}
 	}
 	return newest, nil
 }
 
-// newestStepRecords keeps the limit records that started last, in the order records holds them. A
-// record with no start counts as the oldest.
-func newestStepRecords(records []model.StepRecord, limit int) []model.StepRecord {
-	if len(records) <= limit {
-		return records
+func newestRuns(runs []workflowstore.StepRead, began map[string]time.Time, limit int) []workflowstore.StepRead {
+	if len(runs) <= limit {
+		return runs
 	}
 	start := func(i int) time.Time {
-		if at := records[i].StartedAt; at != nil {
+		if at := runs[i].StartedAt; at != nil {
 			return *at
 		}
-		return time.Time{}
+		return began[runs[i].ID]
 	}
-	order := make([]int, len(records))
+	order := make([]int, len(runs))
 	for i := range order {
 		order[i] = i
 	}
 	slices.SortStableFunc(order, func(a, b int) int { return start(b).Compare(start(a)) })
 	kept := order[:limit]
 	slices.Sort(kept)
-	newest := make([]model.StepRecord, len(kept))
+	newest := make([]workflowstore.StepRead, len(kept))
 	for i, index := range kept {
-		newest[i] = records[index]
+		newest[i] = runs[index]
 	}
 	return newest
 }

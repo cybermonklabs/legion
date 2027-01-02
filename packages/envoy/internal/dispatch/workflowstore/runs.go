@@ -71,19 +71,25 @@ type NamedPullRequest struct {
 }
 
 // NamedPullRequests answers each pull request that the run names, once: the one that the run shows,
-// then those of its starts, the newest start first, and then the one of its step record. A reader
-// learns of none of them where the record is hidden, and of the record's alone where the attempt is.
+// then those of its starts, the newest start first, then one that a start was placed on and its report
+// does not name, and then the one of its step record. A reader learns of those that a form of the run
+// names which the reader sees: the step record or the attempt.
 func (run StepRead) NamedPullRequests(sees func(project string) bool) []NamedPullRequest {
 	pulls := []*StepPullRequest{run.PullRequest}
 	for _, start := range slices.Backward(run.Starts) {
 		pulls = append(pulls, start.PullRequest)
 	}
+	for i := range run.PullRequests {
+		pulls = append(pulls, &run.PullRequests[i])
+	}
 	recordHidden, attemptHidden := run.recordHiddenFrom(sees), run.attemptHiddenFrom(sees)
 	var named []NamedPullRequest
 	for _, pull := range append(pulls, run.recorded) {
 		if pull != nil && !slices.ContainsFunc(named, func(held NamedPullRequest) bool { return held.StepPullRequest == *pull }) {
+			ofRecord := run.recorded != nil && *run.recorded == *pull
+			ofAttempt := !ofRecord || slices.Contains(run.PullRequests, *pull)
 			named = append(named, NamedPullRequest{StepPullRequest: *pull,
-				Hidden: recordHidden || attemptHidden && (run.recorded == nil || *run.recorded != *pull)})
+				Hidden: (recordHidden || !ofRecord) && (attemptHidden || !ofAttempt)})
 		}
 	}
 	return named
@@ -103,46 +109,76 @@ func (run StepRead) recordHiddenFrom(sees func(project string) bool) bool {
 // node. An attempt is a run from its first start that has a session. IssueSteps numbers the nodes, and
 // IssueNativeRuns the attempts.
 //
-// sees answers whether the reader sees a project, and a nil sees asks for every run. A run that the
-// agents of an unseen project made is left out. So is an imported run whose node is hidden, though
-// its attempt is not, and an imported run whose attempt alone is hidden is its node.
+// sees answers whether the reader sees a project, and a nil sees asks for every run. A node or an attempt
+// that the agents of an unseen project made is left out, and no number counts it. So an imported run of
+// which the reader sees one form alone is that form, with its facts and its number.
 func IssuesRuns(ctx context.Context, q store.Queryer, keys []string, sees func(project string) bool) (map[string][]StepRead, error) {
-	nodes, attempted, err := readStepsBesideAttempts(ctx, q, keys)
+	nodes, attempts, err := readStoredRuns(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
-	var stored []storedTaskRun
-	if attempted {
-		stored, err = readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = any($1)`, keys)
-		if err != nil {
-			return nil, err
-		}
-		if err := readRunPlans(ctx, q, stored); err != nil {
-			return nil, err
-		}
+	if err := readRunPlans(ctx, q, attempts); err != nil {
+		return nil, err
 	}
-	attempts := make(map[string][]storedTaskRun)
-	for _, attempt := range stored {
-		if sees == nil || attempt.seen(sees) {
-			attempts[attempt.issue] = append(attempts[attempt.issue], attempt)
-		}
+	stored := make(map[string]StoredRuns, len(keys))
+	for issue, steps := range nodes {
+		stored[issue] = StoredRuns{nodes: steps}
+	}
+	for _, attempt := range attempts {
+		held := stored[attempt.issue]
+		held.attempts = append(held.attempts, attempt)
+		stored[attempt.issue] = held
 	}
 	reads := make(map[string][]StepRead, len(keys))
 	for _, issue := range keys {
-		shown, hidden := make([]Step, 0, len(nodes[issue])), map[string]bool{}
-		for _, node := range nodes[issue] {
-			if sees != nil && node.MadeBy.WorkflowActor().HiddenFrom("", sees) {
-				hidden[node.ID] = true
-			} else {
-				shown = append(shown, node)
-			}
-		}
-		runs, native := OverNodes(withAttempts(shown), numberedRuns(attempts[issue]))
-		runs = append(runs, slices.DeleteFunc(native, func(run StepRead) bool { return hidden[run.ID] })...)
-		slices.SortFunc(runs, func(a, b StepRead) int { return compareRuns(a.Step, b.Step) })
-		reads[issue] = runs
+		reads[issue] = stored[issue].Runs(sees)
 	}
 	return reads, nil
+}
+
+// StoredRuns holds the step nodes and the attempts of one issue, so that one read answers a reader and a
+// rule that counts every run.
+type StoredRuns struct {
+	nodes    []Step
+	attempts []storedTaskRun
+}
+
+// IssueStoredRuns reads the runs of issue, each attempt with its plan from plans.
+func IssueStoredRuns(ctx context.Context, q store.Queryer, issue string, plans []MadePlan) (StoredRuns, error) {
+	nodes, attempts, err := readStoredRuns(ctx, q, []string{issue})
+	if err != nil {
+		return StoredRuns{}, err
+	}
+	placeInPlans(attempts, plans)
+	return StoredRuns{nodes: nodes[issue], attempts: attempts}, nil
+}
+
+// Seen answers the step nodes and the attempts that a reader sees, each form with its numbers: OverNodes
+// makes the runs of both. sees is that of IssuesRuns.
+func (stored StoredRuns) Seen(sees func(project string) bool) (nodes, attempts []StepRead) {
+	steps, runs := stored.nodes, stored.attempts
+	if sees != nil {
+		steps = slices.DeleteFunc(slices.Clone(steps), func(step Step) bool { return step.MadeBy.WorkflowActor().HiddenFrom("", sees) })
+		runs = slices.DeleteFunc(slices.Clone(runs), func(run storedTaskRun) bool { return !run.seen(sees) })
+	}
+	return withAttempts(steps), numberedRuns(runs)
+}
+
+// Runs answers each run once, in the order of IssueSteps, as IssuesRuns does.
+func (stored StoredRuns) Runs(sees func(project string) bool) []StepRead {
+	runs, native := OverNodes(stored.Seen(sees))
+	runs = append(runs, native...)
+	slices.SortFunc(runs, func(a, b StepRead) int { return compareRuns(a.Step, b.Step) })
+	return runs
+}
+
+func readStoredRuns(ctx context.Context, q store.Queryer, keys []string) (nodes map[string][]Step, attempts []storedTaskRun, err error) {
+	nodes, attempted, err := readStepsBesideAttempts(ctx, q, keys)
+	if err != nil || !attempted {
+		return nodes, nil, err
+	}
+	attempts, err = readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = any($1)`, keys)
+	return nodes, attempts, err
 }
 
 func nodeRun(step Step) StepRead {
@@ -333,7 +369,7 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 		       `+taskRunDefinition+`, a.started_at, coalesce(a.fix_check, ''),
 		       coalesce(l.launch, 0), coalesce(l.session, ''), coalesce(l.retired, false), coalesce(l.agent_key, ''), l.placement, l.execution_model, `+LaunchEndedAt("l")+`,
 		       coalesce(r.id::text, ''), coalesce(r.launch, 0), coalesce(r.summary, ''), coalesce(r.handoff_id::text, ''), coalesce(r.commit_id, ''),
-		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, ''), r.received_at,
+		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, ''),
 		       l.launch is null and `+taskLetGo+`
 		from picked p
 		join public.issues i on i.key = p.issue
@@ -363,7 +399,7 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 			&definition, &attempt.StartedAt, &attempt.FixCheck,
 			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
 			&receipt.ID, &receiptLaunch, &receipt.Summary, &receipt.HandoffID, &receipt.Commit,
-			&receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &stored.decision, &stored.received, &stored.letGo); err != nil {
+			&receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &stored.decision, &stored.letGo); err != nil {
 			return nil, fmt.Errorf("read the attempts of tasks: %w", err)
 		}
 		launch.RoleType = definition.LaunchRoleTypes[launch.Number]
@@ -392,14 +428,14 @@ func readIssueTaskRuns(ctx context.Context, q store.Queryer, issue string) ([]st
 	places, roleTypes := map[string]int{}, map[string]map[int64]string{}
 	if err := readTaskRows(ctx, q, issue, `
 		select i.project_key, a.id::text, a.task_id, a.task_key, a.team_project, a.plan_id, a.plan_version,
-		       `+taskRunDefinition+`, a.started_at, coalesce(a.fix_check, '')
+		       `+taskRunDefinition+`, a.started_at, coalesce(a.fix_check, ''), `+taskLetGo+`
 		from public.workflow_task_attempts a join public.issues i on i.key = a.issue_key
 		where a.issue_key = $1 order by a.started_at, a.id`, func(row pgx.Rows) error {
 		stored := storedTaskRun{issue: issue}
 		var definition storedTaskDefinition
 		attempt := &stored.attempt
 		if err := row.Scan(&stored.project, &attempt.ID, &attempt.Task, &attempt.TaskKey, &attempt.TeamProject, &attempt.PlanID, &attempt.PlanVersion,
-			&definition, &attempt.StartedAt, &attempt.FixCheck); err != nil {
+			&definition, &attempt.StartedAt, &attempt.FixCheck, &stored.letGo); err != nil {
 			return err
 		}
 		attempt.Definition, roleTypes[attempt.ID] = report.AttemptPlanTask(definition.PlanTask), definition.LaunchRoleTypes

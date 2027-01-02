@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -685,11 +686,11 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 }
 
 // For each reader, the steps that an issue list gives of an issue are the ones that the issue's own
-// page gives the same reader. A positional record that a daemon of a project the reader does not see
-// wrote neither hides the native run that shares its id nor counts, and a record that the reader
-// sees still stands in for its native twin. Both take the end that the record lacks from a twin that
-// the reader sees, with the session of the start that ended, and count a run from its first start with
-// a session.
+// page gives the same reader, and the read of the issue's runs and its workflow number each of them the
+// same. A positional record that a daemon of a project the reader does not see wrote neither hides the
+// native run that shares its id nor counts, and a record that the reader sees stands in for its native
+// twin. It takes the end that it lacks from a twin that the reader sees, with the session of the start
+// that ended, and a native run counts from its first start with a session.
 func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
@@ -754,6 +755,10 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 	unplanned := node("step", "tester", "unplanned", "record-of-a-plan-that-is-gone", nil)
 	attempt(listedAttempt{id: unplanned, task: "default/unplanned", role: "tester", plan: new("gone"), sessions: []string{"native-worker"}})
 	replanned := attempt(listedAttempt{task: "default/unplanned", role: "tester", sessions: []string{"worker-of-the-newer-run"}})
+	attempt(listedAttempt{task: "default/numbered", role: "tester"})
+	numbered := node("step", "tester", "numbered", "only-record-of-the-second-attempt", nil)
+	attempt(listedAttempt{id: numbered, task: "default/numbered", role: "tester", sessions: []string{"native-worker"}})
+	besideHidden := attempt(listedAttempt{task: "work", role: "implementer", sessions: []string{"worker-after-the-hidden-run"}})
 	apitest.SeedExec(t, rig.Database, "make the foreign project private", `update projects set visibility = 'private' where key = 'HID'`)
 
 	seen := func(session string, end *time.Time) string {
@@ -767,6 +772,7 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 		planning: seen("planning-worker", nil), again: seen("worker-of-the-first-start", nil),
 		openRecord: seen("native-worker", &ended), merged: seen("record-without-a-pull-request", &apitest.StepEnd),
 		unplanned: seen("record-of-a-plan-that-is-gone", nil), replanned: seen("worker-of-the-newer-run", nil),
+		numbered: seen("only-record-of-the-second-attempt", nil), besideHidden: seen("worker-after-the-hidden-run", nil),
 	}
 	with := func(more map[string]string) map[string]string {
 		maps.Copy(more, both)
@@ -824,8 +830,26 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 					t.Errorf("the issue page gives the run of %q the number %d, and the read of the issue's runs %d", run.Session, number, run.Attempt)
 				}
 			}
-			if numbers[again] != 3 {
-				t.Errorf("the issue page gives the run after two that never began the number %d, want 3", numbers[again])
+			workflow := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the issue's workflow as "+reader.login,
+				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+rig.Issue.Key+"/workflow", nil, reader.login), http.StatusOK))
+			inWorkflow := map[string]int{}
+			for _, attempt := range workflow.Attempts {
+				if attempt.Step != nil {
+					inWorkflow[attempt.ID] = attempt.Step.Attempt
+				}
+			}
+			for id, number := range inWorkflow {
+				if numbers[id] != number {
+					t.Errorf("the workflow gives the run of %q the number %d, and the issue page %d", runs[id], number, numbers[id])
+				}
+			}
+			if _, shown := inWorkflow[numbered]; !shown {
+				t.Error("the workflow gives no step to the attempt with the only record of its task")
+			}
+			for run, want := range map[string]int{again: 3, numbered: 1, besideHidden: 2} {
+				if numbers[run] != want {
+					t.Errorf("the issue page gives the run of %q the number %d, want %d", runs[run], numbers[run], want)
+				}
 			}
 			for _, path := range lists {
 				target := path + "?" + url.Values{"include": {"steps"}, "key": {rig.Issue.Key}}.Encode()

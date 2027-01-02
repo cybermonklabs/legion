@@ -202,10 +202,10 @@ func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, p
 
 // IssueNewestStepReads answers the limit visible historical runs of issue that started last, in the
 // order they happened, each with the attempt that every visible run of the issue gives it. A run
-// whose record has no start started when its visible attempt did. The statement numbers the attempts
-// over every run, so that no more than limit runs leave the database. A nil visibleProjects sees every
-// writer.
-func IssueNewestStepReads(ctx context.Context, q store.Queryer, issue string, limit int, visibleProjects []string) ([]StepRead, error) {
+// whose record has no start started when its visible attempt did, and began gives that time by the id
+// of the run. The statement numbers the attempts over every run, so that no more than limit runs leave
+// the database. A nil visibleProjects sees every writer.
+func IssueNewestStepReads(ctx context.Context, q store.Queryer, issue string, limit int, visibleProjects []string) (reads []StepRead, began map[string]time.Time, err error) {
 	rows, err := q.Query(ctx, `
 		with visible as (
 			select o.task, o.generation, o.started, o.id
@@ -220,10 +220,10 @@ func IssueNewestStepReads(ctx context.Context, q store.Queryer, issue string, li
 				select attributes from workflow_nodes where kind = '`+KindStep+`' and id = v.id collate "default" limit 1
 			) n
 		)
-		select r.id, n.attributes, n.made_by, n.made_at, r.attempt
+		select r.id, n.attributes, n.made_by, n.made_at, r.attempt, r.began
 		from (
-			select v.id, v.attempt from numbered v left join lateral (
-				select to_char(k.started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SSUS000') as started
+			select v.id, v.attempt, k.began from numbered v left join lateral (
+				select k.started_at as began, to_char(k.started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SSUS000') as started
 				from workflow_task_attempts k join issues i on i.key = k.issue_key
 				where v.started = '' and k.issue_key = $1 and k.id = `+store.CastableUUID("v.id")+`
 					and `+listedNativeStepVisible+` and `+listedNativeStepRan+`
@@ -235,29 +235,33 @@ func IssueNewestStepReads(ctx context.Context, q store.Queryer, issue string, li
 			select attributes, made_by, made_at from workflow_nodes where kind = '`+KindStep+`' and id = r.id collate "default" limit 1
 		) n`, issue, visibleProjects, limit)
 	if err != nil {
-		return nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
+		return nil, nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
 	}
 	defer rows.Close()
-	var reads []StepRead
+	began = map[string]time.Time{}
 	for rows.Next() {
 		var id string
 		var attributes, madeBy pgtype.DriverBytes
 		var madeAt pgtype.Timestamptz
 		var attempt int
-		if err := rows.Scan(&id, &attributes, &madeBy, &madeAt, &attempt); err != nil {
-			return nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
+		var start *time.Time
+		if err := rows.Scan(&id, &attributes, &madeBy, &madeAt, &attempt, &start); err != nil {
+			return nil, nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
 		}
 		step, err := stepFrom(id, attributes, madeBy, madeAt.Time)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		reads = append(reads, StepRead{Step: step, Attempt: attempt})
+		if start != nil {
+			began[id] = *start
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
+		return nil, nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
 	}
 	slices.SortFunc(reads, func(a, b StepRead) int { return compareRuns(a.Step, b.Step) })
-	return reads, nil
+	return reads, began, nil
 }
 
 // Record is the run as every reader outside Dispatch is given it, by the step routes and by

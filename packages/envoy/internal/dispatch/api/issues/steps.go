@@ -627,10 +627,6 @@ type issueStepsFacts struct {
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
 	var facts issueStepsFacts
-	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx))
-	if err != nil {
-		return issueStepsFacts{}, err
-	}
 	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
 	if err != nil {
 		return issueStepsFacts{}, err
@@ -648,24 +644,20 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	if err := RedactVisiblePlanVersions(ctx, q, toRedact); err != nil {
 		return issueStepsFacts{}, err
 	}
-	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
+	stored, err := workflowstore.IssueStoredRuns(ctx, q, key, versions)
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
-	steps, native = workflowstore.OverNodes(steps, native)
+	steps, native := workflowstore.OverNodes(stored.Seen(core.ReferenceSeen(ctx)))
 	read := IssueStepTasks(key, versions, steps)
 	if includeDoneAt {
-		every, err := workflowstore.IssuesRuns(ctx, q, []string{key}, nil)
-		if err != nil {
-			return issueStepsFacts{}, err
-		}
 		nativePasses, nativeTasks, err := workflowstore.StandingPasses(ctx, q, key)
 		if err != nil {
 			return issueStepsFacts{}, err
 		}
 		facts.allRuns, facts.pulls = make(map[string][]model.StepRecord), make(map[string][]workflowstore.NamedPullRequest)
 		ended := make(map[string]*time.Time)
-		for _, run := range every[key] {
+		for _, run := range stored.Runs(nil) {
 			facts.allRuns[run.Task] = append(facts.allRuns[run.Task], run.Record())
 			ended[run.ID] = run.EndedAt
 			facts.pulls[run.Task] = append(facts.pulls[run.Task], run.NamedPullRequests(core.ReferenceSeen(ctx))...)

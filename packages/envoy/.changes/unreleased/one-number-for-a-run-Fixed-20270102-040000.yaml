@@ -1,11 +1,13 @@
 kind: Fixed
 body: |-
-  Dispatch gives a run the same `attempt` number on an issue's page, in the lists and in
-  `GET /api/v2/issues/{key}/runs`, also when an earlier try of the task ended before an agent took it up.
+  Dispatch gives a run the same `attempt` number on an issue's page, in the lists, in
+  `GET /api/v2/issues/{key}/runs` and in `GET /api/v2/issues/{key}/workflow`, also when an earlier try of the task ended before an agent took it up.
   A run names the plan document that it began with, where a later plan of the issue has another document.
   The end of a merger that releases work it held now reaches an open page at once.
   A run that its task let go before an agent took it up shows as stopped on the page, in the lists and on the timeline.
-  The timeline shows a task as done only when each pull request that one of its runs names is settled.
+  The timeline shows a task without a recorded pass as done only when each pull request that one of its runs names is settled.
+  For a run that Legion imported, a reader who may not see its step record now gets what the run itself holds in the plan facts, the evidence of a blocker,
+  the changes of a day and the list of finished tasks too, as on the issue's page.
 time: 2027-01-02T04:00:00Z
 custom:
   Issue: one-number-for-a-run

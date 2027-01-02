@@ -2170,8 +2170,11 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - A run of an issue stands as a step node, as an attempt of a task with its starts and its reports, or, where the daemon imported it, as both under one id.
   `workflowstore.IssuesRuns` answers each run of an issue once, whichever form holds it, and leaves out each run that the reader may not see.
-  Eight readers have statements of their own, because they page, count or cut the runs: an issue's page, the read of its runs, now or at a past time (`workflowstore.IssueNativeRuns`), the issue lists, the list of plans with the plan facts of the issue lists, the changes of a day, the workflow answer, the estimates of the timeline with the newest runs of its large children, and the list of finished tasks that those estimates are made from (`core.ReadFinishedTaskWindow`).
-  They keep the same two rules.
+  An issue's page takes its runs from the same read (`workflowstore.IssueStoredRuns`).
+  A caller who may see one form alone of a run that both hold reads that form, and nothing of the other: no end, session, role or pull request.
+  The export of the issue records (`internal/dispatch/issuerecords`) keeps the run of both forms and hides its agent and its session.
+  Seven readers have statements of their own, because they page, count or cut the runs: the read of an issue's runs, now or at a past time (`workflowstore.IssueNativeRuns`), the issue lists, the list of plans with the plan facts of the issue lists, the changes of a day, the workflow answer, the estimates of the timeline with the newest runs of its large children, and the list of finished tasks that those estimates are made from (`core.ReadFinishedTaskWindow`).
+  They keep the same rules.
   An attempt is a run from its first start that has a session.
   Only `GET /api/v2/issues/{key}/runs` and `GET /api/v2/issues/{key}/workflow` also give an attempt that no session took up yet, from the moment the attempt is taken.
   Such an attempt counts for the number of a later one in every answer, so a run has the same number in all of them.
@@ -2180,13 +2183,16 @@ The six share one module, which pins their dependency versions, and one image; t
   An attempt that ended or that its task let go before any session took it up is no run of its own, but it ends its step node.
   Where the attempt gives the end, each fact that the attempt names takes the place of the node's: the agent, the session, the type, the model and the pull request of the start that ended the run, the two commits, the report and the rating.
   The starts of such a run and their pull requests come from the attempt at once, so a rule finds the sessions of a run through its starts, and its pull requests through `NamedPullRequests`, not through the one that the run shows.
+  The merge bot's proof of a pull request (`hasProvenDaemonRun`) reads those of the attempt and of the node apart, because the writer of each proves its own alone.
   A node without a start time stays without one, because an import that knows no start time gives the attempt the time of the import.
-  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances, and the list of finished tasks, whose SQL statement leaves out an attempt that has a step node.
+  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps these rules for the acceptances, and the list of finished tasks, whose SQL statement leaves out an attempt that has a step node which the reader may see.
   At a past time, a run that a continued import brought is its step node until the time holds its accepted report, since no record dates that import.
   The step nodes alone answer the events of a step's writes, the rules of an import, and the acceptance of a pull request (`IssueSteps`).
   A write of a step is answered from them too, but a write that would make the node of an attempt is taken only from the daemon of the project that runs the attempt, because each reader takes the identity of the run from its node, and its end too where the node has one.
   After it imported the run, that daemon can still deliver a step of it.
-  Each write that begins, changes or ends a run that an attempt holds appends an event of its issue in the same transaction.
+
+- Each write that begins, changes or ends a run that an attempt holds appends an event of its issue in the same transaction.
+  So does each such write of an attempt that has a step node, also before any session took it up, because its end shows on the node.
   The merge bot, the live view of an issue and a read of the issues changed since a time learn of such a run from that event alone, since only a step node has tuples and a signal on the runs channel.
   Such a write that changes who ran it, the type or the end of one of its starts, or the pull request that it names also owes a settlement of the checks that the run's result decides without a CI job (`checkkit.OweCIAttesters`), which a trigger does for a step node.
 

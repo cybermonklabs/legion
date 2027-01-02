@@ -132,14 +132,22 @@ func AttemptStarted(issue, id string) string {
 // LaunchStarted is the SQL condition that a session took up launch, a row of workflow_run_launches.
 func LaunchStarted(launch string) string { return launch + `.session <> ''` }
 
+// AttemptShown is the SQL condition that the attempt id of issue decides what a reader gets of a run: a
+// session took up one of its starts, or a step record of the issue has its id.
+func AttemptShown(issue, id string) string {
+	return `(` + AttemptStarted(issue, id) + ` or exists (
+		select from workflow_nodes recorded
+		where recorded.kind = '` + KindStep + `' and recorded.id = ` + id + `::text and recorded.attributes ->> 'issue' = ` + issue + `
+	))`
+}
+
 // ShownLaunch is the SQL query of columns of the start that the run id of issue shows, as shown, a row
-// of workflow_run_launches: the one that the run's report names, else the newest that a session took up.
-// reported is the number that the report names, or null. It answers no row for an attempt that no session
-// started.
+// of workflow_run_launches: the one that the run's report names, else the newest that a session took up,
+// else the newest. reported is the number that the report names, or null.
 func ShownLaunch(columns, issue, id, reported string) string {
 	return `select ` + columns + ` from workflow_run_launches shown
-		where shown.issue_key = ` + issue + ` and shown.run_id = ` + id + ` and ` + LaunchStarted("shown") + `
-		order by shown.launch = ` + reported + ` desc nulls last, shown.launch desc limit 1`
+		where shown.issue_key = ` + issue + ` and shown.run_id = ` + id + `
+		order by shown.launch = ` + reported + ` desc nulls last, ` + LaunchStarted("shown") + ` desc, shown.launch desc limit 1`
 }
 
 // LaunchEndedAt is the SQL of the time at which a start of an agent ended: the end that the daemon proved of
@@ -148,19 +156,13 @@ func LaunchEndedAt(launch string) string {
 	return `coalesce(` + launch + `.ended_at, ` + launch + `.retired_at)`
 }
 
-func shownOrNewestLaunch(columns, issue, id, reported string) string {
-	return `select ` + columns + ` from workflow_run_launches shown
-		where shown.issue_key = ` + issue + ` and shown.run_id = ` + id + `
-		order by ` + LaunchStarted("shown") + ` desc, shown.launch = ` + reported + ` desc nulls last, shown.launch desc limit 1`
-}
-
-// RunTask answers the task of the run that an attempt of the issue is. It answers "" for an attempt
-// that no session started and for a run that no attempt holds.
+// RunTask answers the task of the run that an attempt of the issue is or that it changes (AttemptShown),
+// and "" for any other run.
 func RunTask(ctx context.Context, q store.Queryer, issue, run string) (string, error) {
 	var task string
 	err := q.QueryRow(ctx, `
 		select a.task_id from workflow_task_attempts a
-		where a.issue_key = $1 and a.id = $2::uuid and `+AttemptStarted("a.issue_key", "a.id"), issue, run).Scan(&task)
+		where a.issue_key = $1 and a.id = $2::uuid and `+AttemptShown("a.issue_key", "a.id"), issue, run).Scan(&task)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

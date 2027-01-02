@@ -821,7 +821,7 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 		with retired as (`+retireLaunchesSQL+`
 			returning a.id, a.task_id)
 		select distinct r.task_id from retired r
-		where `+AttemptStarted("$1", "r.id"),
+		where `+AttemptShown("$1", "r.id"),
 		issue, cancelled)
 	if err != nil {
 		return nil, nil, err

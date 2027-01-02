@@ -36,8 +36,8 @@ import (
 // retro attempt whose standing report holds a rating when PlannedOrRated asks (stepFrom's reading
 // of a rating), the requested page by close, each left-joined through the `part_of` tuples into it
 // (workflow_tuples_inbound, whose predicate the literal to_kind implies) to the node rows of its
-// runs and plans, and by its key to its attempts, each with its standing report, what one look at
-// its launches tells, and its plan node. Its one row of counts stands alone when it lists no issue.
+// runs and plans, and by its key to its attempts, each with its standing report, its launches
+// and its plan node. Its one row of counts stands alone when it lists no issue.
 //
 // Its searches of the plans and steps of one issue end in `offset 0`, which keeps Postgres from
 // joining them another way: where the links of every kind share one table, it counts those from
@@ -122,8 +122,7 @@ func plansRunsVisible(project, visible string) (native, positional string) {
 			` + daemonProject("n.made_by#>>'{act,session}'") + `]) as named(project)
 		where named.project not in ('', ` + project + `) and named.project <> all(` + visible + `)
 	))`
-	native = `(` + visible + `::text[] is null or (a.team_project in ('', ` + project + `) or a.team_project = any(` + visible + `))
-		and not exists (select from workflow_nodes n where n.kind = '` + KindStep + `' and n.id = a.id::text and not ` + positional + `))`
+	native = `(` + visible + `::text[] is null or a.team_project in ('', ` + project + `) or a.team_project = any(` + visible + `))`
 	return native, positional
 }
 
@@ -139,9 +138,9 @@ func plansStatement(listed, counts, visible string) string {
 						and v.kind in ('` + AttributeSource + `', '` + AttributeArtifactID + `', '` + AttributeVersion + `', '` + AttributePlanGroup + `',
 							'` + attributePlanTextEditReceipt + `', '` + AttributeTasks + `')
 				) end as history,
-				null::text as task_key, null::timestamptz as ended_at, null::bigint as generation,
-				null::text as decision, null::bigint as rating, null::text as rating_reason, null::text as fix_check,
-				null::text as agent, null::boolean as stopped, null::boolean as started
+				null::text as task_key, null::timestamptz as accepted_at, null::bigint as generation,
+				null::text as decision, null::json as report, null::text as fix_check,
+				null::json as starts, null::boolean as let_go
 			from listed l
 			cross join lateral (
 				select t.from_kind, t.from_id
@@ -158,15 +157,17 @@ func plansStatement(listed, counts, visible string) string {
 			where n.kind = '` + KindPlan + `' or ` + positional + `
 			union all
 			select l.key, '` + projectPlansAttempt + `', a.id::text, null, null, a.started_at, null,
-				a.task_key, coalesce(accepted.at, shown.ended_at),
-				(p.attributes->>'` + AttributeGeneration + `')::bigint, r.task_decision, r.rating, r.rating_reason, a.fix_check,
-				shown.agent_key, r.id is null and coalesce(shown.retired, true), coalesce(shown.started, false)
+				a.task_key, accepted.at, (p.attributes->>'` + AttributeGeneration + `')::bigint, r.task_decision,
+				case when r.id is not null then json_build_object('launch', r.launch, 'rating', r.rating, 'rating_reason', r.rating_reason) end,
+				a.fix_check, held.starts, held.starts is null and ` + taskLetGo + `
 			from listed l
 			join workflow_task_attempts a on a.issue_key = l.key and ` + native + `
 			left join workflow_run_reports r on ` + plansStandingReport + `
 			left join lateral (
-				` + shownOrNewestLaunch("shown.agent_key, "+LaunchEndedAt("shown")+" as ended_at, shown.retired, "+LaunchStarted("shown")+" as started", "a.issue_key", "a.id", "r.launch") + `
-			) shown on true
+				select json_agg(json_build_object('number', s.launch, 'session', s.session, 'agent', s.agent_key,
+					'retired', s.retired, 'ended_at', ` + LaunchEndedAt("s") + `) order by s.launch) as starts
+				from workflow_run_launches s where s.issue_key = a.issue_key and s.run_id = a.id
+			) held on true
 			left join lateral (
 				select min(e.created_at) as at
 				from events e
@@ -174,11 +175,11 @@ func plansStatement(listed, counts, visible string) string {
 					and e.payload->>'receipt' = r.id::text and e.payload->>'run' = a.id::text
 			) accepted on true
 			left join workflow_nodes p on p.kind = '` + KindPlan + `' and p.id = a.plan_id
-			where shown.started or coalesce(shown.retired or shown.ended_at is not null, ` + taskLetGo + `)
 		)
 		select ` + counts + `,
 			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at, n.history,
-			n.task_key, n.ended_at, n.generation, n.decision, n.rating, n.rating_reason, n.fix_check, n.agent, n.stopped, n.started
+			coalesce(n.task_key, ''), n.accepted_at, coalesce(n.generation, 0), coalesce(n.decision, ''), n.report,
+			coalesce(n.fix_check, ''), n.starts, coalesce(n.let_go, false)
 		from (values (1)) as answer (one)
 		left join (listed l left join records n on n.issue = l.key) on true
 		order by l.closed_at desc, l.key
@@ -204,13 +205,13 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
 	var issues []gathering
 	var read PlansRead
 	for rows.Next() {
-		var key, title, kind, id, taskKey, decision, ratingReason, fixCheck, agent *string
-		var closed, made, ended *time.Time
+		var key, title, kind, id *string
+		var closed, made *time.Time
 		var attributes, madeBy, selectionTuples []byte
-		var generation, rating *int64
-		var stopped, started *bool
+		var attempt planAttempt
 		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &madeBy, &made,
-			&selectionTuples, &taskKey, &ended, &generation, &decision, &rating, &ratingReason, &fixCheck, &agent, &stopped, &started); err != nil {
+			&selectionTuples, &attempt.taskKey, &attempt.accepted, &attempt.generation, &attempt.decision, &attempt.report, &attempt.fixCheck,
+			&attempt.starts, &attempt.letGo); err != nil {
 			return PlansRead{}, err
 		}
 		if key == nil {
@@ -244,7 +245,7 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
 			}
 			last.plans = append(last.plans, planHistory{node: current, selections: selections})
 		case *kind == projectPlansAttempt:
-			last.attempts = append(last.attempts, attemptFrom(*id, *taskKey, made, ended, generation, decision, rating, ratingReason, fixCheck, agent, stopped, *started))
+			last.attempts = append(last.attempts, attempt.run(*id, *made))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -317,31 +318,37 @@ func (issue *IssuePlan) addRun(run StepRead) {
 	}
 }
 
-func attemptFrom(id, taskKey string, started, ended *time.Time, generation *int64, decision *string, rating *int64,
-	reason, fixCheck, agent *string, stopped *bool, began bool) StepRead {
-	text := func(value *string) string {
-		if value == nil {
-			return ""
-		}
-		return *value
+type planAttempt struct {
+	taskKey, fixCheck string
+	decision          report.TaskDecision
+	accepted          *time.Time
+	generation        int64
+	letGo             bool
+	report            *struct {
+		Launch       uint64  `json:"launch"`
+		Rating       *int    `json:"rating"`
+		RatingReason *string `json:"rating_reason"`
 	}
-	var plan int64
-	if generation != nil {
-		plan = *generation
+	starts []struct {
+		Number  int64      `json:"number"`
+		Session string     `json:"session"`
+		Agent   string     `json:"agent"`
+		Retired bool       `json:"retired"`
+		EndedAt *time.Time `json:"ended_at"`
 	}
-	kind, place := nativeStepPlacement(taskKey)
-	run := StepRead{Step: Step{ID: id, Kind: kind, Place: place, StartedAt: started, EndedAt: ended, Agent: text(agent),
-		Result: taskResult(report.TaskDecision(text(decision))), FixCheck: text(fixCheck), Generation: runGeneration(plan, taskKey)}}
-	if rating != nil && reason != nil {
-		run.Rating = &StepRating{Rating: int(*rating), Reason: *reason}
+}
+
+func (held planAttempt) run(id string, started time.Time) StepRead {
+	attempt := TaskAttempt{ID: id, TaskKey: held.taskKey, StartedAt: &started, FixCheck: held.fixCheck}
+	for _, start := range held.starts {
+		attempt.Launches = append(attempt.Launches, AttemptLaunch{Number: start.Number, Session: start.Session, Agent: start.Agent,
+			Retired: start.Retired, EndedAt: start.EndedAt})
 	}
-	if stopped != nil && *stopped {
-		run.Result = ResultStopped
+	if held.report != nil {
+		attempt.Report = &report.Receipt{Launch: held.report.Launch, Rating: held.report.Rating, RatingReason: held.report.RatingReason}
 	}
-	if began {
-		run.Starts = []RunStart{{EndedAt: ended}}
-	}
-	return run
+	stored := storedTaskRun{attempt: attempt, decision: held.decision, accepted: held.accepted, generation: held.generation, letGo: held.letGo}
+	return stored.run()
 }
 
 // PutPlan appends version and metadata tuples before tasks. Replaying that order gives each

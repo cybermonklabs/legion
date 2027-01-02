@@ -110,7 +110,27 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	silent := seed(apitest.TaskRun{Started: day.Add(16 * time.Hour), Starts: []apitest.TaskRunStart{{Session: "worker", Ended: new(day.Add(16*time.Hour + 10*time.Minute))}, {Ended: new(day.Add(25 * time.Hour)), Retired: true}}})
 	waiting := seed(apitest.TaskRun{Started: day.Add(16*time.Hour + 30*time.Minute), Starts: []apitest.TaskRunStart{{Session: "worker", Ended: new(day.Add(16*time.Hour + 40*time.Minute))}, {}}})
 	seed(apitest.TaskRun{Started: day.Add(17 * time.Hour), Starts: []apitest.TaskRunStart{{Ended: new(day.Add(17*time.Hour + 10*time.Minute))}}})
+	named := seed(apitest.TaskRun{Started: day.Add(17*time.Hour + 20*time.Minute), Starts: []apitest.TaskRunStart{
+		{Session: "worker", Ended: new(day.Add(17*time.Hour + 30*time.Minute))}, {Ended: new(day.Add(17*time.Hour + 40*time.Minute))}},
+		Report: &apitest.TaskRunReport{Launch: 2, Decision: report.TaskPass}})
 	seed(apitest.TaskRun{Role: "tester", Started: day.Add(18 * time.Hour), Starts: session, Report: reportAt(day.Add(18*time.Hour + 10*time.Minute))})
+
+	hiddenRecord := func(at time.Time) string {
+		t.Helper()
+		id := apitest.StartRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, at)
+		apitest.PutStepOK(t, handler, issue, id, map[string]any{
+			"actor": apitest.DaemonSessionOf("WF"), "task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
+			"result": "passed", "ended_at": apitest.At(55),
+		})
+		apitest.SeedExec(t, database, "a record made by the private project's daemon",
+			`update workflow_nodes set made_by = '{"kind": "session", "id": "legion-daemon:PRIV"}' where kind = 'step' and id = $1`, id)
+		return id
+	}
+	apart, otherRole := hiddenRecord(apitest.At(45)), hiddenRecord(apitest.At(50))
+	retimeWrites(t, database, "step", apart, day.Add(19*time.Hour), day.Add(19*time.Hour+10*time.Minute))
+	retimeWrites(t, database, "step", otherRole, day.Add(20*time.Hour), day.Add(20*time.Hour+10*time.Minute))
+	seed(apitest.TaskRun{ID: apart, Started: day.Add(19*time.Hour + 20*time.Minute), Starts: session, Report: reportAt(day.Add(19*time.Hour + 30*time.Minute))})
+	seed(apitest.TaskRun{ID: otherRole, Role: "tester", Started: day.Add(20*time.Hour + 20*time.Minute), Starts: session, Report: reportAt(day.Add(20*time.Hour + 30*time.Minute))})
 
 	elsewhere := testserver.CreateTestIssue(t, handler, "ELSE", "An issue with a step under the id of an acceptance of another")
 	apitest.PutStepOK(t, handler, elsewhere, silent, map[string]any{
@@ -149,16 +169,20 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	lentStart, lentEnd := acceptanceAt(lent, 15*time.Hour), acceptanceAt(lent, 15*time.Hour+20*time.Minute)
 	silentStart, silentEnd := acceptanceAt(silent, 16*time.Hour), acceptanceAt(silent, 16*time.Hour+10*time.Minute)
 	waitingStart, waitingEnd := acceptanceAt(waiting, 16*time.Hour+30*time.Minute), acceptanceAt(waiting, 16*time.Hour+40*time.Minute)
+	namedStart, namedEnd := acceptanceAt(named, 17*time.Hour+20*time.Minute), acceptanceAt(named, 17*time.Hour+40*time.Minute)
 	acceptanceEnd := workflowChangeRead{Node: acceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(24 * time.Hour)}
 
 	wantAlice := []workflowChangeRead{planWrite, acceptanceStart, privateRun, importedStart, importedEnd, openStart, openEnd,
-		reportedStart, lentStart, lentEnd, silentStart, silentEnd, waitingStart, waitingEnd, privateWrite}
+		reportedStart, lentStart, lentEnd, silentStart, silentEnd, waitingStart, waitingEnd, namedStart, namedEnd,
+		acceptanceAt(apart, 19*time.Hour), acceptanceAt(apart, 19*time.Hour+10*time.Minute),
+		acceptanceAt(otherRole, 20*time.Hour), acceptanceAt(otherRole, 20*time.Hour+10*time.Minute), privateWrite}
 	if got, _ := read("alice", "day=2026-12-07"); !same(got, wantAlice) {
 		t.Fatalf("alice's changes of 2026-12-07 = %+v, want each plan, and each acceptance with its start and its end once, in time order: %+v", got, wantAlice)
 	}
-	wantBob := []workflowChangeRead{planWrite, acceptanceStart, importedStart, importedEnd, openStart, openEnd, reportedStart, silentStart, silentEnd, waitingStart, waitingEnd}
+	wantBob := []workflowChangeRead{planWrite, acceptanceStart, importedStart, importedEnd, openStart, openEnd, reportedStart, silentStart, silentEnd, waitingStart, waitingEnd, namedStart, namedEnd,
+		acceptanceAt(apart, 19*time.Hour+20*time.Minute), acceptanceAt(apart, 19*time.Hour+30*time.Minute)}
 	if got, _ := read("bob", "day=2026-12-07"); !same(got, wantBob) {
-		t.Fatalf("bob's changes of 2026-12-07 = %+v, want none of PRIV's and none that its daemon made, since he does not see that project", got)
+		t.Fatalf("bob's changes of 2026-12-07 = %+v, want none of PRIV's and none that its daemon made, and the run that its daemon recorded and WF's own daemon ran at the times of the attempt alone: %+v", got, wantBob)
 	}
 	if got, _ := read("alice", "day=2026-12-08"); len(got) != 2 || !slices.ContainsFunc(got, func(one workflowChangeRead) bool {
 		return same([]workflowChangeRead{one}, []workflowChangeRead{acceptanceEnd})

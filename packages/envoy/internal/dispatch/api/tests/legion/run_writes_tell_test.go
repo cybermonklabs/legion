@@ -89,6 +89,16 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		launch(s, "1", s.binding)(t)
 		return s
 	}
+	imported := func(t *testing.T) start {
+		t.Helper()
+		s := taken(t)
+		s.WriteStep(t, s.Issue, s.attempt, apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(s.Issue.Key))))
+		launch(s, "1", s.binding)(t)
+		return s
+	}
+	retire := func(s start, number string) func(*testing.T) {
+		return send(s.TaskWorkflowRig, http.MethodDelete, "/runs/"+s.attempt+"/launches/"+number+"?cancel=true", nil)
+	}
 	isLegionPR := func(t *testing.T, s start, want bool) {
 		t.Helper()
 		got, err := workflowstore.IsLegionPR(t.Context(), s.Database.Pool, s.Issue.Key, apitest.SettlementRepo, apitest.SettlementPull, "a-branch-of-the-worker")
@@ -185,7 +195,7 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		}},
 		{name: "a second start without a session", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
-			send(s.TaskWorkflowRig, http.MethodDelete, "/runs/"+s.attempt+"/launches/1?cancel=true", nil)(t)
+			retire(s, "1")(t)
 			s.binding.Session, s.binding.BindingID = "", uuid.NewString()
 			return s.TaskWorkflowRig, launch(s, "2", s.binding)
 		}},
@@ -196,10 +206,10 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		}},
 		{name: "the retirement of a start", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
-			retire := send(s.TaskWorkflowRig, http.MethodDelete, "/runs/"+s.attempt+"/launches/1?cancel=true", nil)
+			retired := retire(s, "1")
 			return s.TaskWorkflowRig, func(t *testing.T) {
 				t.Helper()
-				retire(t)
+				retired(t)
 				if run := apitest.StepOf(t, s.Handler, s.Issue.Key, s.attempt); run.EndedAt == nil || run.Result != "stopped" {
 					t.Errorf("the run whose start was retired has the end %v and the result %q, want the time of the retirement and stopped", run.EndedAt, run.Result)
 				}
@@ -208,7 +218,17 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		{name: "the retirement of a start without a session", silent: true, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := taken(t)
 			launch(s, "1", s.binding)(t)
-			return s.TaskWorkflowRig, send(s.TaskWorkflowRig, http.MethodDelete, "/runs/"+s.attempt+"/launches/1?cancel=true", nil)
+			return s.TaskWorkflowRig, retire(s, "1")
+		}},
+		{name: "the retirement of an imported run's start without a session", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			s := imported(t)
+			return s.TaskWorkflowRig, retire(s, "1")
+		}},
+		{name: "an imported run's next start without a session", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			s := imported(t)
+			retire(s, "1")(t)
+			s.binding.BindingID = uuid.NewString()
+			return s.TaskWorkflowRig, launch(s, "2", s.binding)
 		}},
 		{name: "the retirement of a step node's start", silent: true, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			rig, step := testserver.NewTaskWorkflowRig(t), uuid.NewString()
@@ -234,7 +254,7 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		}},
 		{name: "the report of a start that ended", arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
-			send(s.TaskWorkflowRig, http.MethodDelete, "/runs/"+s.attempt+"/launches/1?cancel=true", nil)(t)
+			retire(s, "1")(t)
 			return s.TaskWorkflowRig, submit(s.TaskSettlementFixture, s.attempt, s.binding.BindingID, s.Worker(t, s.binding.Session),
 				report.Facts{Summary: "Built", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 		}},

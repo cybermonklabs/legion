@@ -63,7 +63,7 @@ func newestRunRecords(ctx context.Context, tx pgx.Tx, issue string) (map[string]
 	rows, err := tx.Query(ctx, `
 		select a.id::text, coalesce(`+NewestRunRecord("a.id::text")+`, '{}'::jsonb)
 		from public.workflow_task_attempts a
-		where a.issue_key = $1 and `+workflowstore.AttemptStarted("a.issue_key", "a.id"), issue)
+		where a.issue_key = $1 and `+workflowstore.AttemptShown("a.issue_key", "a.id"), issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the newest records of the runs of %s: %w", issue, err)
 	}

@@ -25,7 +25,7 @@ var issuesOwingRunRecords = `
 	from workflow_task_attempts a
 	join issues i on i.key = a.issue_key
 	cross join lateral (select ` + legionkit.NewestRunRecord("a.id::text") + ` as payload) newest
-	where ` + workflowstore.AttemptStarted("a.issue_key", "a.id") + `
+	where ` + workflowstore.AttemptShown("a.issue_key", "a.id") + `
 	  and (newest.payload is null or i.closed_at is null or newest.payload ->> 'ended_at' is null)
 	group by a.issue_key
 	order by bool_or(newest.payload is null) desc, a.issue_key`
