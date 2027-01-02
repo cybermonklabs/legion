@@ -254,7 +254,7 @@ type JudgedCopy struct {
 	Lead, Flooded, Quiet, LeftOut, Omitted, Held bool
 	BehindQuiet, unknown                         [len(BehindReadings)]bool
 	HostAt                                       int64
-	Gone                                         bool
+	Gone, Waited                                 bool
 }
 
 func percentile(sorted []float64, share float64) float64 {
@@ -287,7 +287,7 @@ func (j *judge) lateness(copies []JudgedCopy, fromSent bool, take func(JudgedCop
 	var took []float64
 	sessions := map[string]bool{}
 	for _, c := range copies {
-		if c.Lead || !take(c) {
+		if c.Lead || c.Waited || !take(c) {
 			continue
 		}
 		from := c.LogTime
@@ -331,8 +331,8 @@ func latenessOf(took []float64, within, slack time.Duration) Lateness {
 }
 
 type owedCopies struct {
-	seqs            []uint64
-	rested, omitted map[uint64]bool
+	seqs                    []uint64
+	rested, omitted, waited map[uint64]bool
 }
 
 func (o *owedCopies) isRested(seq uint64) bool { return o != nil && o.rested[seq] }
@@ -340,10 +340,10 @@ func (o *owedCopies) isRested(seq uint64) bool { return o != nil && o.rested[seq
 func owedTo(w *Window) (copies map[string]*owedCopies, flooded map[string]bool) {
 	copies, flooded = map[string]*owedCopies{}, map[string]bool{}
 	first, _ := w.Bounds()
-	byLog := w.byLog()
+	byLog, waited := w.byLog()
 	of := func(session string) *owedCopies {
 		if copies[session] == nil {
-			copies[session] = &owedCopies{rested: map[uint64]bool{}, omitted: map[uint64]bool{}}
+			copies[session] = &owedCopies{rested: map[uint64]bool{}, omitted: map[uint64]bool{}, waited: waited[session]}
 		}
 		return copies[session]
 	}
@@ -693,7 +693,7 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 			return &j.out.Copies
 		}
 		judged := func(seq uint64) bool {
-			return seq >= j.first && (a.JudgeQuiet || !owed.rested[seq]) && (a.Bars != BurstBars || !flooded[session])
+			return seq >= j.first && !owed.waited[seq] && (a.JudgeQuiet || !owed.rested[seq]) && (a.Bars != BurstBars || !flooded[session])
 		}
 		seen := map[uint64]bool{}
 		newest, before := uint64(0), known[session]
@@ -741,7 +741,7 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 			}
 			of.Stored++
 			seen[c.LogSeq], newest = true, max(newest, c.LogSeq)
-			judgedCopy := JudgedCopy{StoredCopy: c, Slice: slice, SentAt: j.sent[c.LogSeq], ReadyAt: j.ready[c.LogSeq], Lead: c.LogSeq < j.first, Flooded: flooded[session],
+			judgedCopy := JudgedCopy{StoredCopy: c, Slice: slice, SentAt: j.sent[c.LogSeq], ReadyAt: j.ready[c.LogSeq], Lead: c.LogSeq < j.first, Flooded: flooded[session], Waited: owed.waited[c.LogSeq],
 				Quiet: owed.rested[c.LogSeq], LeftOut: !a.JudgeQuiet && owed.rested[c.LogSeq], Omitted: !a.JudgeQuiet && owed.omitted[c.LogSeq], HadAt: j.hadAt(slice, c.LogSeq)}
 			if write, ok := j.writes[copyKey{session, c.LogSeq}]; ok {
 				judgedCopy.WrittenAt, judgedCopy.AnsweredAt = write[0], write[1]
@@ -861,7 +861,7 @@ func (j *judge) judgeSlice(s SliceRun, fromSent bool) (o SliceJudged, from, to i
 			if fromSent {
 				from, slack = c.ReadyAt, 0
 			}
-			if c.Lead || c.LeftOut || j.outside(c) || j.stop-from <= (CopyWithin-slack).Nanoseconds() {
+			if c.Lead || c.Waited || c.LeftOut || j.outside(c) || j.stop-from <= (CopyWithin-slack).Nanoseconds() {
 				continue
 			}
 			o.UpToStop.Copies++

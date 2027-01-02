@@ -90,13 +90,13 @@ func playedFrom(t *testing.T, r Result, replay string) Result {
 }
 
 func TestARecordTakesNoOtherDayAndARunNoDriversRecord(t *testing.T) {
-	rec, replay := besideRecord(t, "busiest-1h")
+	rec, dayOfRecord := besideRecord(t, "busiest-1h")
 	out := t.TempDir()
 	if err := rec.Write(out); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := OpenRecord(filepath.Join(out, recordName), stagedMessage(t, time.Second), fanouttest.FixtureLists{}); err == nil || !strings.Contains(err.Error(), rec.Result.Replay.SHA256) {
-		t.Errorf("beside another staged day: %v, want a refusal that names the sha256 of %s", err, replay)
+		t.Errorf("beside another staged day: %v, want a refusal that names the sha256 of %s", err, dayOfRecord)
 	}
 	burst, replay := besideRecord(t, "burst")
 	if err := burst.Write(out); err != nil {
@@ -107,6 +107,12 @@ func TestARecordTakesNoOtherDayAndARunNoDriversRecord(t *testing.T) {
 	}
 	hosts := []string{driversRecord(t, 10, rec.Stored, 0, time.Time{})}
 	rec.Result.StoresOnly = false
+	if err := rec.Write(out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenRecord(filepath.Join(out, recordName), dayOfRecord, fanouttest.FixtureLists{}); err == nil || !strings.Contains(err.Error(), "says both that it was played beside services and that it was not") {
+		t.Errorf("a record of a load in a shared log that is no play beside services: %v, want a refusal that says so", err)
+	}
 	if err := rec.ReadHosts(hosts); err == nil || !strings.Contains(err.Error(), "no load driver plays") {
 		t.Errorf("the record of a run beside a driver's: %v, want a refusal", err)
 	}

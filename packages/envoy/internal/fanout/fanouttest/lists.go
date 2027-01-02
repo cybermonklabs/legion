@@ -1,6 +1,7 @@
 package fanouttest
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"sort"
@@ -17,8 +18,6 @@ func covers(form, subject string) bool {
 	return contracts.FilterCovers(form, subject) && strings.Count(form, ".") <= strings.Count(subject, ".") && (!contracts.IsGithubNamedOnlySubject(subject) || contracts.NamesGithubNamedOnlyKind(form))
 }
 
-// owes follows the router: mail that names one session is for that one alone, whatever any list says and after its own
-// end too.
 func (l *ReplayList) owes(subject string) bool {
 	if l == nil {
 		return false
@@ -96,13 +95,16 @@ func (f *followers) of(subject string) []int32 {
 // ListsStood compares the day's list changes, in every set, with the entries by which the read service wrote them.
 // The log's order decides who gets a message, so each change counts from its entry on: Gained are the copies that
 // are owed only for that, and Dropped those that are not. LatestSeconds is the longest time from a change on the
-// day to its entry. Absent have no entry and count from their time on the day.
+// day to its entry. Absent have no entry and count from their time on the day. Waited are the copies of mail on a
+// session's own names that the log took before the session's first entry: fan-out gives it that mail then, so they
+// are owed, but the wait was the session's, so no time from the log counts them.
 type ListsStood struct {
 	Changes       int64   `json:"changes"`
 	Absent        int64   `json:"absent"`
 	LatestSeconds float64 `json:"latest_seconds"`
 	Gained        int64   `json:"gained"`
 	Dropped       int64   `json:"dropped"`
+	Waited        int64   `json:"waited,omitempty"`
 }
 
 type listChange struct {
@@ -124,7 +126,6 @@ func (c listChange) told() []string {
 	return slices.DeleteFunc(slices.Clone(c.list.Topics), func(topic string) bool { return native.FollowRefusal(c.list.Session, topic) != native.Refusal{} })
 }
 
-// listChanges leaves out a change that the read service need not write, since no entry would tell of it.
 func (w *Window) listChanges() map[string][]listChange {
 	all := map[string][]listChange{}
 	for i := range w.Standing {
@@ -165,9 +166,6 @@ func sameTopics(a, b []string) bool {
 // listClocks is how far the clock of the log's leader can be behind that of the program that plays the day.
 const listClocks = time.Second
 
-// stood asks no entry for all topics of its change, since the service can have left some out, but for what the change
-// took on and off. An entry from before the change can look the same, and so can that of a later change which did the
-// same again once it was undone. Two changes that were written at once can have one entry.
 func (w *Window) stood(began time.Time, entries map[string][]route.ListEntry) (seqs []uint64, absent int, err error) {
 	sets, lists := w.Arrangement.Sets, 0
 	for _, r := range w.Records {
@@ -223,27 +221,36 @@ func shows(topics, was, is []string) bool {
 		!slices.ContainsFunc(was, func(topic string) bool { return !slices.Contains(is, topic) && slices.Contains(topics, topic) })
 }
 
-func (w *Window) byLog() map[string]map[uint64]bool {
+func (w *Window) byLog() (differs, waited map[string]map[uint64]bool) {
 	if w.listSeqs == nil {
-		return nil
+		return nil, nil
 	}
 	var subjects []string
+	own := map[string][]int{}
 	for _, r := range w.Records {
-		if r.Message != nil {
-			subjects = append(subjects, r.Message.Subject)
+		if r.Message == nil {
+			continue
 		}
+		if _, isSubagents := contracts.TaskSubagentTopicOwner(r.Message.Subject); !isSubagents {
+			if session, isDirect := addresseeOf(r.Message.Subject); isDirect {
+				own[session] = append(own[session], len(subjects))
+			}
+		}
+		subjects = append(subjects, r.Message.Subject)
 	}
-	sets, differs := w.Arrangement.Sets, map[string]map[uint64]bool{}
+	sets := w.Arrangement.Sets
+	differs, waited = map[string]map[uint64]bool{}, map[string]map[uint64]bool{}
 	for session, changes := range w.listChanges() {
 		for set := range sets {
-			logged := slices.Clone(changes)
+			logged, came := slices.Clone(changes), uint64(0)
 			for i := 1; i < len(logged); i++ {
 				if seq := w.listSeqs[logged[i].place*sets+set]; seq != 0 {
 					logged[i].before = sort.Search(len(subjects), func(m int) bool { return w.written[m*sets+set] > seq })
+					came = cmp.Or(came, seq)
 				}
 				logged[i].before = max(logged[i].before, logged[i-1].before)
 			}
-			of := map[uint64]bool{}
+			of, waits := map[uint64]bool{}, map[uint64]bool{}
 			for i := range changes {
 				for m := min(changes[i].before, logged[i].before); m < max(changes[i].before, logged[i].before); m++ {
 					if owes := newestAt(logged, m).owes(subjects[m]); owes != newestAt(changes, m).owes(subjects[m]) {
@@ -251,12 +258,17 @@ func (w *Window) byLog() map[string]map[uint64]bool {
 					}
 				}
 			}
+			for _, m := range own[session] {
+				if seq := w.written[m*sets+set]; changes[0].list == nil && seq < came {
+					of[seq], waits[seq] = true, true
+				}
+			}
 			if len(of) > 0 {
-				differs[SetName(session, set, sets)] = of
+				differs[SetName(session, set, sets)], waited[SetName(session, set, sets)] = of, waits
 			}
 		}
 	}
-	return differs
+	return differs, waited
 }
 
 func newestAt(changes []listChange, message int) *ReplayList {
@@ -290,11 +302,15 @@ func (j *judge) judgeLists() {
 	if !math.IsInf(latest, -1) {
 		j.out.Lists.LatestSeconds = latest
 	}
-	for _, of := range j.w.byLog() {
-		for _, owes := range of {
-			if owes {
+	differs, waited := j.w.byLog()
+	for session, of := range differs {
+		for seq, owes := range of {
+			switch {
+			case waited[session][seq]:
+				j.out.Lists.Waited++
+			case owes:
 				j.out.Lists.Gained++
-			} else {
+			default:
 				j.out.Lists.Dropped++
 			}
 		}

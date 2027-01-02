@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -135,7 +136,7 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 		})
 	}
 	rec, out := &Record{}, t.TempDir()
-	Play(ctx, PlayConfig{Arrangement: a, Log: conn, Mailboxes: conn, Lists: fanouttest.FixtureLists{}, Replay: stagedDay(t, []string{"a"}, records...), Out: out, Ends: time.Now().Add(time.Hour)}, rec)
+	Play(ctx, PlayConfig{Arrangement: a, Log: conn, Mailboxes: conn, Lists: fanouttest.FixtureLists{}, Replay: stagedDay(t, []string{"a"}, records...), Out: out, Ends: time.Now().Add(time.Hour), secondWithin: time.Millisecond}, rec)
 	if r := rec.Result; r.Ended != "" || r.NotPlayed || !rec.Read || !rec.LogRead {
 		t.Fatalf("the play ended with %q, played nothing: %v, was read: %v, its log too: %v", r.Ended, r.NotPlayed, rec.Read, rec.LogRead)
 	}
@@ -215,8 +216,21 @@ func (c beforeWrites) Dial(network, address string) (net.Conn, error) {
 	return &beforeWrites{conn, c.of, c.then}, err
 }
 
-func TestASecondCopyThatComesWhileThePlayReadsTheLogIsNamed(t *testing.T) {
-	t.Parallel()
+type mailing = func(ctx context.Context, js nats.JetStreamContext, mail *nats.Msg) error
+
+func storesCopies(copies int) mailing {
+	return func(ctx context.Context, js nats.JetStreamContext, mail *nats.Msg) error {
+		for range copies {
+			if _, err := js.PublishMsg(mail, nats.Context(ctx)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+func playsOneMessage(play context.Context, t *testing.T, onMessage, onLogTimes mailing) *Record {
+	t.Helper()
 	_, url := testnats.Start(t)
 	ctx, conn := testnats.Context(t), testnats.Connect(t, url)
 	js, err := conn.JetStream()
@@ -241,29 +255,101 @@ func TestASecondCopyThatComesWhileThePlayReadsTheLogIsNamed(t *testing.T) {
 			return
 		}
 		mail := &nats.Msg{Subject: native.SessionMailboxPrefix + "a." + rightsOf("a"), Header: header}
-		if _, err := js.PublishMsg(mail, nats.Context(ctx)); err != nil {
+		if err := onMessage(ctx, js, mail); err != nil {
 			t.Error(err)
 		}
 		copied <- mail
 	}, nats.OrderedConsumer()); err != nil {
 		t.Fatal(err)
 	}
-	again := sync.OnceFunc(func() {
-		if _, err := js.PublishMsg(<-copied, nats.Context(ctx)); err != nil {
+	reads := sync.OnceFunc(func() {
+		if err := onLogTimes(ctx, js, <-copied); err != nil {
 			t.Error(err)
 		}
 	})
-	log := testnats.Connect(t, url, nats.SetCustomDialer(beforeWrites{of: `"headers_only":true`, then: again}))
+	log := testnats.Connect(t, url, nats.SetCustomDialer(beforeWrites{of: `"headers_only":true`, then: reads}))
 	day := stagedDay(t, []string{"a"}, fanouttest.ReplayRecord{List: &fanouttest.ReplayList{Time: stagedFrom, Session: "a", Kind: fanouttest.ListKind, Topics: []string{"notifications.agent.a"}}},
 		fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: 8, Time: stagedFrom.Add(time.Minute), Subject: "notifications.agent.a", Source: "agent", DataBytes: 900, HeaderNames: []string{native.HeaderNatsMsgID}, To: []int32{0}}})
 	rec := &Record{}
-	Play(ctx, PlayConfig{Arrangement: fanouttest.Arrangement{Name: "beside", From: time.Minute, Span: time.Second, Sets: 1, Paced: true, NoConditions: true}, Log: log, Mailboxes: conn,
-		Lists: fanouttest.FixtureLists{}, Replay: day, Out: t.TempDir(), Ends: time.Now().Add(time.Hour)}, rec)
-	if r := rec.Result; r.Ended != "" || !rec.Read || !rec.LogRead {
-		t.Fatalf("the play ended with %q, was read: %v, its log too: %v", r.Ended, rec.Read, rec.LogRead)
+	Play(play, PlayConfig{Arrangement: fanouttest.Arrangement{Name: "beside", From: time.Minute, Span: time.Second, Sets: 1, Paced: true, NoConditions: true}, Log: log, Mailboxes: conn,
+		Lists: fanouttest.FixtureLists{}, Replay: day, Out: t.TempDir(), Ends: time.Now().Add(time.Hour), secondWithin: 4 * time.Second}, rec)
+	return rec
+}
+
+func TestASecondCopyThatComesAfterAllOwedOnesIsNamed(t *testing.T) {
+	t.Parallel()
+	for name, after := range map[string]time.Duration{"while the play reads the log": 0, "later, from a slice that was taken": time.Second} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var writing sync.WaitGroup
+			rec := playsOneMessage(testnats.Context(t), t, storesCopies(1), func(ctx context.Context, js nats.JetStreamContext, mail *nats.Msg) error {
+				if after == 0 {
+					return storesCopies(1)(ctx, js, mail)
+				}
+				writing.Go(func() {
+					time.Sleep(after)
+					if err := storesCopies(1)(ctx, js, mail); err != nil {
+						t.Error(err)
+					}
+				})
+				return nil
+			})
+			writing.Wait()
+			if r := rec.Result; r.Ended != "" || !rec.Read || !rec.LogRead {
+				t.Fatalf("the play ended with %q, was read: %v, its log too: %v", r.Ended, rec.Read, rec.LogRead)
+			}
+			if summary, err := rec.Judge(runProcesses, t.TempDir()); err == nil || !strings.Contains(summary, "1 of 1 copies were stored twice") {
+				t.Errorf("a second copy that came after all owed ones were read, and before the play's end: %v, want a miss that names it:\n%s", err, summary)
+			}
+		})
 	}
-	if summary, err := rec.Judge(runProcesses, t.TempDir()); err == nil || !strings.Contains(summary, "1 of 1 copies were stored twice") {
-		t.Errorf("a second copy that came after all owed ones were read, and before the play's end: %v, want a miss that names it:\n%s", err, summary)
+}
+
+func TestAPlayWhoseLaterReadingFailsIsJudgedByWhatItRead(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, gone string
+		copies     int
+		says       []string
+	}{
+		{"the last one, with nothing missed", native.MailboxStream, 1, []string{"\npace NO RESULT ", "read the copies once more: "}},
+		{"the last one, with a second copy", native.MailboxStream, 2, []string{"\npace MISS ", "1 of 1 copies were stored twice", "read the copies once more: "}},
+		{"the log's times, with a second copy", bus.Stream, 2, []string{"\npace MISS ", "1 of 1 copies were stored twice", "read the log's times: "}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rec := playsOneMessage(testnats.Context(t), t, storesCopies(c.copies), func(ctx context.Context, js nats.JetStreamContext, _ *nats.Msg) error {
+				return js.DeleteStream(c.gone, nats.Context(ctx))
+			})
+			if !rec.Read || rec.LogRead != (c.gone != bus.Stream) || len(rec.Stored) != c.copies {
+				t.Errorf("the play ended with %q, was read: %v, its log too: %v, with %d copies; want all that the other readings gave", rec.Result.Ended, rec.Read, rec.LogRead, len(rec.Stored))
+			}
+			if err := rec.ReadHosts([]string{driversRecord(t, 1, rec.Stored, time.Millisecond, time.Time{})}); err != nil {
+				t.Fatal(err)
+			}
+			summary, err := rec.Judge(runProcesses, t.TempDir())
+			for _, says := range c.says {
+				if err == nil || !strings.Contains(summary, says) {
+					t.Errorf("the judge gives %v, want an error and a summary with %q:\n%s", err, says, summary)
+				}
+			}
+		})
+	}
+}
+
+func TestCopiesThatOnlyTheLastReadingGaveCountAsRead(t *testing.T) {
+	t.Parallel()
+	play, stop := context.WithCancel(testnats.Context(t))
+	defer stop()
+	rec := playsOneMessage(play, t, func(ctx context.Context, js nats.JetStreamContext, mail *nats.Msg) error {
+		time.AfterFunc(2*time.Second, stop)
+		_, err := js.PublishMsg(&nats.Msg{Subject: mail.Subject, Data: []byte("no copy")}, nats.Context(ctx))
+		return errors.Join(err, storesCopies(1)(ctx, js, mail))
+	}, func(ctx context.Context, js nats.JetStreamContext, _ *nats.Msg) error {
+		return js.DeleteMsg(native.MailboxStream, 1, nats.Context(ctx))
+	})
+	if r := rec.Result; r.Ended != "" || r.Run.Stopped == "" || !rec.Read || len(rec.Stored) != 1 {
+		t.Errorf("a play that could not read the copies until it was stopped, and then could, ended with %q, stopped for %q, was read: %v, with %d copies; want the one copy, read", r.Ended, r.Run.Stopped, rec.Read, len(rec.Stored))
 	}
 }
 
@@ -304,7 +390,7 @@ func TestAPlayWhoseListsCannotBeReadStillReadsTheRest(t *testing.T) {
 	day := stagedDay(t, []string{"a"}, list(0, "notifications.agent.a"), message(8, time.Minute, 900), list(time.Minute+100*time.Millisecond, "notifications.dispatch.issue.DEMO.>"), message(9, time.Minute+200*time.Millisecond, 2000))
 	rec := &Record{}
 	Play(ctx, PlayConfig{Arrangement: fanouttest.Arrangement{Name: "beside", From: time.Minute, Span: time.Second, Sets: 1, Paced: true, NoConditions: true}, Log: conn, Mailboxes: conn,
-		Lists: fanouttest.FixtureLists{}, Replay: day, Out: t.TempDir(), Ends: time.Now().Add(time.Hour)}, rec)
+		Lists: fanouttest.FixtureLists{}, Replay: day, Out: t.TempDir(), Ends: time.Now().Add(time.Hour), secondWithin: time.Millisecond}, rec)
 	if r := rec.Result; !strings.Contains(r.Ended, "read the lists: ") || rec.Read || !rec.LogRead || len(r.Run.LogTimes) == 0 {
 		t.Errorf("a play whose lists cannot be read ends with %q, was read: %v, its log: %v, with the times of %d entries; want the lists' fault and the log's times", r.Ended, rec.Read, rec.LogRead, len(r.Run.LogTimes))
 	}

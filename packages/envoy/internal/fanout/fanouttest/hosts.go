@@ -182,8 +182,8 @@ type HostsJudged struct {
 // HostTimes are how long the window's messages took from when the log stored each to when its session's host had it,
 // for the sessions that were there: signed in when the log stored the message, and by the day's lists still there
 // CopyWithin later. Never are those of its Late copies that no host got, so Median, P99 and Most are without them.
-// NotThere are the copies of sessions that were not there, and Behind those of sessions that still got mail from
-// before their sign-in.
+// NotThere are the copies of sessions that were not there, or had no list yet (ListsStood.Waited), and Behind those of
+// sessions that still got mail from before their sign-in.
 type HostTimes struct {
 	Lateness
 	Never    int64 `json:"never"`
@@ -361,7 +361,7 @@ func (j *judge) hostTimes(times *HostTimes, stays []stay, copies []*JudgedCopy) 
 		}
 		at := slices.IndexFunc(stays, func(s stay) bool { return s.in <= c.LogTime && c.LogTime+CopyWithin.Nanoseconds() < s.to })
 		switch {
-		case at < 0:
+		case at < 0 || c.Waited:
 			times.NotThere++
 			continue
 		case c.LogTime < stays[at].current:

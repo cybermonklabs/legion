@@ -206,8 +206,9 @@ type Window struct {
 
 // EndedBefore is the direct mail that the day owes a session after its own end and a load owes nobody: the own
 // end came before the load's first entry, and there is no list between the own end and the message. So where the
-// message stands in the load's log, nothing has told the replica of the session. Messages counts one set, and
-// Copies all of them.
+// message stands in the load's log, nothing has told the replica of the session. Beside services a later list of the
+// load brings the session that mail (ListsStood), and As leaves it out here. Messages counts one set, and Copies all
+// of them.
 type EndedBefore struct {
 	Messages int64             `json:"messages"`
 	Copies   int64             `json:"copies"`
@@ -410,6 +411,12 @@ func (w *Window) As(l *Loaded) *Window {
 			as.EndedBefore.Mail[i].LogFirst, as.EndedBefore.Mail[i].LogLast = at[0], at[len(at)-1]
 		}
 	})
+	owes, _ := as.byLog()
+	as.EndedBefore.Mail = slices.DeleteFunc(as.EndedBefore.Mail, func(mail EndedBeforeMail) bool {
+		return owes[SetName(mail.Session, 0, w.Arrangement.Sets)][mail.LogFirst]
+	})
+	as.EndedBefore.Messages = int64(len(as.EndedBefore.Mail))
+	as.EndedBefore.Copies = as.EndedBefore.Messages * int64(w.Arrangement.Sets)
 	return &as
 }
 

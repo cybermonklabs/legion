@@ -221,3 +221,70 @@ func TestAListCountsFromItsPlaceInTheLog(t *testing.T) {
 		})
 	}
 }
+
+func TestASessionIsOwedItsOwnMailThatWaitedForItsFirstList(t *testing.T) {
+	const own, subagents, topic = "notifications.agent.comes", "notifications.agent.subagent~Y29tZXM~worker", issueTopic + "DEMO.DEMO-1.comment.created"
+	w, err := ReadWindow(replayOf(t, []string{"comes", "returns", "stays"},
+		listAt(0, "returns", ListKind), listAt(0, "stays", ListKind, issueTopic+"DEMO.>"), listAt(100*time.Millisecond, "returns", OwnEndKind),
+		messageAt(1, time.Second, own), messageAt(2, 2*time.Second, subagents), messageAt(3, 3*time.Second, "notifications.agent.returns", 1), messageAt(4, 4*time.Second, topic, 2),
+		listAt(4200*time.Millisecond, "comes", ListKind, issueTopic+"DEMO.>"), listAt(4200*time.Millisecond, "returns", ListKind),
+		messageAt(5, 5*time.Second, topic, 0, 2), messageAt(6, 6*time.Second, own, 0), messageAt(7, 7*time.Second, topic, 0, 2), messageAt(8, 8*time.Second, own, 0),
+	), Arrangement{Name: "test", From: 500 * time.Millisecond, Span: time.Minute, Sets: 1, Paced: true, NoConditions: true, JudgeQuiet: true, Bars: CopyBars})
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	at := func(seq uint64) time.Time { return began.Add(time.Duration(seq-105) * 100 * time.Millisecond) }
+	const came = 165
+	l := &Loaded{Shared: true, ListSeqs: []uint64{came, came + 1}, FirstSeq: 110, LastSeq: 180, Messages: 8, Began: began, Ended: at(180), Whole: true}
+	run := ReplicaRun{Started: began, TimesFrom: l.FirstSeq}
+	for seq := l.FirstSeq; seq <= l.LastSeq; seq++ {
+		if run.LogTimes = append(run.LogTimes, at(seq).Sub(began).Nanoseconds()); seq%10 == 0 {
+			l.Seqs, l.Sent, l.Blocked = append(l.Seqs, seq), append(l.Sent, at(seq).Sub(began).Nanoseconds()), append(l.Blocked, 0)
+		}
+	}
+	for _, c := range []struct {
+		name                  string
+		comes, returns, stays []uint64
+		missed                []string
+	}{
+		{"each copy", []uint64{110, 160, 170, 180}, []uint64{130}, []uint64{140, 150, 170}, nil},
+		{"one that waited is lost", []uint64{160, 170, 180}, []uint64{130}, []uint64{140, 150, 170}, []string{"1 of 8 copies were not stored"}},
+		{"one that waited comes twice", []uint64{110, 110, 160, 170, 180}, []uint64{130}, []uint64{140, 150, 170}, []string{"1 of 8 copies were stored twice"}},
+		{"one to its subagent, from before its list", []uint64{110, 120, 160, 170, 180}, []uint64{130}, []uint64{140, 150, 170}, []string{"1 of 9 stored copies are owed to nobody"}},
+		{"one on its topic, from before its list", []uint64{110, 150, 160, 170, 180}, []uint64{130}, []uint64{140, 150, 170}, []string{"1 of 9 stored copies are owed to nobody"}},
+		{"one that waited for another session", []uint64{110, 160, 170, 180}, []uint64{130}, []uint64{110, 140, 150, 170}, []string{"1 of 9 stored copies are owed to nobody"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var stored []StoredCopy
+			hosts := &Hosts{signIns: map[string][]signIn{}, got: map[string][]hosted{}, returns: map[string][]int64{}}
+			for session, of := range map[string][]uint64{"comes": c.comes, "returns": c.returns, "stays": c.stays} {
+				in := at(came - 10)
+				if session == "stays" {
+					in = began.Add(-time.Hour)
+				}
+				hosts.signIns[session] = []signIn{{in.UnixNano(), FixtureContext(session)}}
+				for _, seq := range of {
+					there := at(seq).UnixNano()
+					if session != "stays" {
+						there = at(max(seq, came+20)).UnixNano()
+					}
+					stored = append(stored, StoredCopy{Session: session, Context: FixtureContext(session), Seq: uint64(len(stored) + 1), Kind: native.SessionMailCopyKindMessage, LogSeq: seq, LogTime: at(seq).UnixNano(), StoredAt: there + 1e6})
+					hosts.got[session] = append(hosts.got[session], hosted{seq, there + 2e6})
+				}
+			}
+			judged, _ := Judge(w, l, run, stored, nil, Terms{Hosts: hosts})
+			judged.Lists.LatestSeconds = math.Round(10*judged.Lists.LatestSeconds) / 10
+			if want := (ListsStood{Changes: 2, LatestSeconds: 2.4, Dropped: 1, Waited: 3}); judged.Lists != want || !slices.Equal(judged.missed(), c.missed) || judged.EndedBefore.Messages != 0 {
+				t.Errorf("the lists are %+v, %d messages are left out and missed is %q; want %+v, none and %q", judged.Lists, judged.EndedBefore.Messages, judged.missed(), want, c.missed)
+			}
+			timed := int64(0)
+			for _, s := range judged.Slices {
+				timed += s.Whole.Copies
+			}
+			if timed != 5 || judged.HostTimes.Copies != 5 {
+				t.Errorf("the times are those of %d copies, and at the hosts of %d; want the 5 that waited for no session", timed, judged.HostTimes.Copies)
+			}
+		})
+	}
+}
