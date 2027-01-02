@@ -148,7 +148,6 @@ var Order = []string{
 	StoretestTemplateBuild.Name,
 	StoretestRun.Name,
 	DashboardAssets.Name,
-	DeliveryChangeLog.Name,
 	LegionObservations.Name,
 	SearchItems.Name,
 	RecipientsCatchUp.Name,

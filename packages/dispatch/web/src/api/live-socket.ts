@@ -147,7 +147,6 @@ interface DeliverySubscription {
   readonly hash: string;
   readonly queryKey: QueryKey;
   readonly view: DeliveryLiveView;
-  seq: string | null;
   revs: DeliveryLiveRevs | null;
   refusal: string | null;
   pending: PendingLoad | null;
@@ -222,12 +221,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const subscribeFrame = (sub: Subscription): LiveSubscribe => {
     switch (sub.kind) {
       case "delivery":
-        return sub.seq !== null && sub.revs !== null && sub.refusal === null
+        return sub.revs !== null && sub.refusal === null
           ? {
               type: "subscribe",
               sub: sub.id,
               view: sub.view,
-              resume: { seq: sub.seq, revs: sub.revs },
+              resume: { revs: sub.revs },
             }
           : { type: "subscribe", sub: sub.id, view: sub.view };
       case "events": {
@@ -279,7 +278,6 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const onSnapshot = (frame: DeliveryLiveSnapshot) => {
     const sub = held(frame.sub, "delivery");
     if (sub === undefined) return;
-    sub.seq = frame.seq;
     sub.revs = frame.revs;
     sub.refusal = null;
     queryClient.setQueryData(sub.queryKey, frame.body);
@@ -298,7 +296,6 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       sub.queryKey,
       (data: DeliveryLiveBody | undefined) => (data === undefined ? data : applyDelta(data, frame))
     );
-    sub.seq = frame.seq;
     sub.revs = applyRevs(sub.revs, frame.revs);
     sub.refusal = null;
   };
@@ -653,7 +650,6 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         pending,
         queryKey,
         revs: null,
-        seq: null,
         view,
       };
       byHash.set(hash, sub);

@@ -120,7 +120,6 @@ go_library(
         "window_tail.go",
         "window_task_readiness.go",
         "window_testhooks.go",
-        "windowed.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
     visibility = [

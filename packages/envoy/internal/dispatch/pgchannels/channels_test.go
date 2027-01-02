@@ -34,7 +34,6 @@ const (
 )
 
 var entries = map[string]entry{
-	"delivery_changes":                {},
 	"dispatch_access_changed":         {},
 	"dispatch_backlink_marks":         {},
 	"dispatch_block_schema":           {},
@@ -42,7 +41,6 @@ var entries = map[string]entry{
 	"dispatch_build_announced":        {},
 	"dispatch_ci_serving":             {},
 	"dispatch_delivery_intents":       {},
-	"dispatch_delivery_settings":      {},
 	"dispatch_deploy_fan_out":         {},
 	"dispatch_edit_notices":           {},
 	"dispatch_embeddings":             {},
@@ -57,11 +55,6 @@ var entries = map[string]entry{
 	"dispatch_task_progress_owed":     {},
 	"dispatch_upkeep":                 {},
 
-	"delivery_freshness": {
-		sends: []string{"json_build_object( 'last_event_at', new.last_event_at, 'last_reconcile_at', new.last_reconcile_at, 'last_error', case when new.last_error is not null then 'The last delivery reconcile failed.' end)::text"},
-		form:  `\{"last_event_at" : [^,]+, "last_reconcile_at" : [^,]+, "last_error" : (?:null|"The last delivery reconcile failed\.")\}`,
-		why:   "two times, and one fixed sentence while the last reconcile failed",
-	},
 	"dispatch_block_index_owed": {
 		sends: []string{"artifact_id::text"}, form: randomID,
 		why: "the random id of a document whose block index is behind",

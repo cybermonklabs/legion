@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-const deliveryLiveSeq = "0"
-
 type deliveryLiveEncoded struct {
 	kind   string
 	body   json.RawMessage
@@ -77,13 +75,12 @@ func deliveryLiveRevisionWithout(value json.RawMessage, excluded []string) (stri
 
 func (e deliveryLiveEncoded) snapshot(sub string) DeliveryLiveSnapshot {
 	return DeliveryLiveSnapshot{
-		Type: "snapshot", Sub: sub, Seq: deliveryLiveSeq,
-		Body: e.body, Revs: e.revs,
+		Type: "snapshot", Sub: sub, Body: e.body, Revs: e.revs,
 	}
 }
 
 func diffDeliveryBody(next deliveryLiveEncoded, held DeliveryLiveRevs) (DeliveryLiveDelta, bool) {
-	delta := DeliveryLiveDelta{Type: "delta", Seq: deliveryLiveSeq, Set: map[string]json.RawMessage{}}
+	delta := DeliveryLiveDelta{Type: "delta", Set: map[string]json.RawMessage{}}
 	delta.Revs.Fields = map[string]string{}
 	for name, value := range next.fields {
 		if held.Fields[name] == value.rev {

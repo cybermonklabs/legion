@@ -128,21 +128,11 @@ dashboard_build_assets link | which files belong to which build of the web app
 dashboard_builds node | the builds of the web app that are or were in use
 decision_keeps judgement | that a person keeps a decision, and the digest of the text that the decision had then | until no server that reads it can start any more, then INFRA-10514 deletes it | into agreements
 definitions text | each explanation of words that a person asked the model for
-delivery_changes event | each recent change of a pull request, a CI run, an evaluation or another fact that an open delivery page shows | until no release reads or writes the delivery record, then INFRA-10519 deletes it
-delivery_changes_pending duty | the changes of facts about issues and evaluations that still wait for their place in delivery_changes | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 delivery_intents delivery | each sending of a comment, message or broadcast that is committed with the post, with its tries and how it ended at Envoy | until one table holds every delivery of a post, then INFRA-10505 deletes it
-delivery_owed_envelopes duty | the events of GitHub about pull requests, pushes, checks and workflow runs whose facts could not be stored yet, kept whole for another try
-delivery_pull_requests observation | each merged pull request that the delivery view counts: its title, author, times, size, issue, sessions and deploy | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into pull_request_heads
+delivery_owed_envelopes duty | the events of GitHub about pull requests, pushes and checks whose facts could not be stored yet, kept whole for another try
 delivery_rank_issue_revisions duty | a number for each issue that rises when something changes that decides its place in the delivery order
 delivery_rank_order_wakes duty | the projects whose delivery order a write may have changed, until the worker has published the new order
 delivery_rank_project_revisions duty | a number for each project that rises when its delivery order may have changed
-delivery_reconcile_progress duty | up to which time each step of the delivery view's comparison with GitHub has read | until no release reads or writes the delivery record, then INFRA-10519 deletes it
-delivery_run_jobs observation | the jobs of the workflow runs that deploy or check, for the delivery view | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into ci_workflow_jobs
-delivery_run_warnings event | each deploy run for which the server has warned that no job or step fits the names that are set, with those names | until no release reads or writes the delivery record, then INFRA-10519 deletes it
-delivery_runs observation | the workflow runs that deploy or check, for the delivery view | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into ci_workflow_runs
-delivery_session_group_members link | which sessions are in which session group of the delivery view | until no release reads or writes the delivery record, then INFRA-10519 deletes it
-delivery_session_groups node | the named groups into which somebody sorted sessions, for the delivery view | until no release reads or writes the delivery record, then INFRA-10519 deletes it
-delivery_settings setting | the one setting of the delivery view: which repository deploys, by which workflows and jobs, and whose pull requests count, with when GitHub was last heard and last compared | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 deploys event | each deploy of a program: the commit, the time and the run
 design_gate_changes event | each change of an issue's gates, in order, for the merge bot
 design_gate_publications observation | whether the daemon last said that an issue's gate is open
@@ -226,7 +216,7 @@ issue_components judgement | that an issue has its own list of components, or th
 issue_continuation_keys link | the issues of each long list that a caller reads page by page, in order
 issue_continuations event | each long list of issues that a caller reads page by page, kept for 15 minutes
 issue_external_links link | the web addresses that somebody attached to an issue | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
-issue_facts view | the times, rounds and hours of an issue, for the statistics | from events, issues, handoffs, legion_observations, legion_current, delivery_pull_requests, issue_sessions, session_titles, workflow_nodes, workflow_tuples | until the event store gives every number of an issue, then LINUX-2194 deletes it
+issue_facts view | the times, rounds and hours of an issue, for the statistics | from events, issues, handoffs, legion_observations, legion_current, issue_sessions, session_titles, workflow_nodes, workflow_tuples | until the event store gives every number of an issue, then LINUX-2194 deletes it
 issue_facts_computed duty | when the statistics of a project's issues were last worked out as a whole, and by which build | until the event store gives every number of an issue, then LINUX-2194 deletes it
 issue_facts_cursor duty | how far the statistics of issues have read each of their sources: the events, the daemon's observations and the delivery changes | until the event store gives every number of an issue, then LINUX-2194 deletes it
 issue_filings view | each issue that a Legion session filed, with the role, the issue and the phase that it was filed from, for the statistics | from events, issues, session_titles, issue_sessions, handoffs, legion_observations, legion_current, workflow_nodes, workflow_tuples | until the event store gives every number of an issue, then LINUX-2194 deletes it
@@ -346,7 +336,6 @@ project_role_holder_marks duty | the projects that had role holders when the tab
 projects node | the projects: name, owner, who may see it, and the next issue number
 pull_request_closes duty | each closing of a pull request that a rule asks for because of its issue's state, and how far it is
 pull_request_commit_read_heads observation | the pull requests that are known only from a reading of one commit, so that nobody trusts whose they are
-pull_request_deploys link | the deploy with which a pull request's merge went live | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 pull_request_event_window_checks view | how the checks of a pull request's commit stand | from ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, ci_commit_statuses
 pull_request_former_heads observation | the commits that an open pull request had before its present one, and when it left each | until pull_request_item_heads stands and holds its rows, then INFRA-10506 deletes it
 pull_request_heads observation | each pull request at GitHub as it stands now: its commit, branches, title, state and issue

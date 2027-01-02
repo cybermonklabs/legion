@@ -569,8 +569,9 @@ func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 	t.Cleanup(release)
 	awaitBoundDurable(t, natsClient)
 
-	publishWorkflowEnvelope(t, natsClient, "other-org", "other-repo", ".github/workflows/deploy.yml", 9001)
-	testwait.Receive(t, "the intake's callback to decode the workflow run's envelope", blocked)
+	publishGitHubEnvelope(t, natsClient, contracts.GithubPushSubject("other-org", "other-repo", "branch", "main"),
+		`{"kind":"push","repo":"other-org/other-repo","ref":"refs/heads/main"}`)
+	testwait.Receive(t, "the intake's callback to decode the push's envelope", blocked)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9, mergedPullRequest(9))
 	intake.mu.Lock()
 	delivery := intake.delivering
@@ -835,15 +836,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			name:    "the same pull request under the repository's former name",
 			subject: "notifications.github.sjawhar.legion.pr.42", payload: prPayload,
 		},
-		{
-			name:    "a workflow run under its payload's repository",
-			subject: "notifications.github.cybermonklabs.legion.workflow.deploy_yml.completed", payload: workflowPayload,
-			key: "workflow cybermonklabs/legion#77", wanted: true, envelope: true,
-		},
-		{
-			name:    "the same workflow run under the repository's former name",
-			subject: "notifications.github.sjawhar.legion.workflow.deploy_yml.completed", payload: workflowPayload,
-		},
+		{name: "a workflow run", subject: "notifications.github.cybermonklabs.legion.workflow.deploy_yml.completed", payload: workflowPayload},
 		{
 			name:    "the default-branch copy of a workflow run",
 			subject: "notifications.github.cybermonklabs.legion.default_branch.workflow.deploy_yml.completed.push", payload: workflowPayload,
@@ -864,29 +857,14 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			key: "pr sjawhar/legion#42", wanted: true,
 		},
 		{
-			name:    "a workflow run whose envelope does not decode",
-			subject: "notifications.github.sjawhar.legion.workflow.deploy_yml.completed", data: []byte("{not an envelope"),
-			key: "workflow notifications.github.sjawhar.legion.workflow.deploy_yml.completed", wanted: true,
-		},
-		{
 			name:    "a pull request whose payload does not decode",
 			subject: "notifications.github.sjawhar.legion.pr.42", payload: "not a payload",
 			key: "pr sjawhar/legion#42", wanted: true, envelope: true,
 		},
 		{
-			name:    "a workflow run whose payload does not decode",
-			subject: "notifications.github.sjawhar.legion.workflow.deploy_yml.completed", payload: `{"run_id":["77"]}`,
-			key: "workflow notifications.github.sjawhar.legion.workflow.deploy_yml.completed", wanted: true, envelope: true,
-		},
-		{
 			name:    "a pull request whose payload names no repository",
 			subject: "notifications.github.sjawhar.legion.pr.42", payload: `{"kind":"pr","repo":"","number":"42"}`,
 			key: "pr sjawhar/legion#42", wanted: true, envelope: true,
-		},
-		{
-			name:    "a workflow run whose payload names no repository",
-			subject: "notifications.github.sjawhar.legion.workflow.deploy_yml.completed", payload: `{"kind":"workflow","repo":"","run_id":"77"}`,
-			key: "workflow #77", wanted: true, envelope: true,
 		},
 		{
 			name:    "a review on a pull request",

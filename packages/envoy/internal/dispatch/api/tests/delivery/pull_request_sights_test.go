@@ -70,30 +70,3 @@ func TestEachStoredTieToAnIssueDecidesWhoSeesAPullRequest(t *testing.T) {
 		byNothing: {}, ofHub: {Held: true}, linkedByHub: {Held: true},
 	})
 }
-
-// TestATieThatOnlyTheDeliveryRecordHasDecidesNothing: a row of the delivery record that names an issue of VAULT,
-// as its issue, in its title or as a key of its branch, hides no pull request and gives no answer on one without
-// a stored head. A link of VAULT's issue hides each of them from a viewer who does not see VAULT.
-func TestATieThatOnlyTheDeliveryRecordHasDecidesNothing(t *testing.T) {
-	t.Parallel()
-	const byIssue, byTitle, byBranch, withHead = 11, 12, 13, 14
-	database := newVaultAndHub(t)
-	apitest.SeedExec(t, database, "the rows of the delivery record", `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key,
-			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
-		select $1, d.number, d.title, 'https://github.com/acme/web/pull/' || d.number, 'octocat', now(), d.issue, '{}', '{}', d.branch, '{}' from (values
-			(11, 'VAULT-1', 'feat: a change', '{}'::text[]),
-			(12, null, 'fix: the wording of VAULT-1', '{}'),
-			(13, null, 'feat: a change', '{VAULT-1}'),
-			(14, 'VAULT-1', 'feat: a change', '{}')) d(number, issue, title, branch)`, sightsRepo)
-	apitest.SeedExec(t, database, "a stored head that names no issue", `insert into pull_request_heads (repo, number, head_sha, state, title, head_ref)
-		values ($1, 14, repeat('e', 40), 'merged', 'feat: a change', 'work')`, sightsRepo)
-	numbers := []int{byIssue, byTitle, byBranch, withHead}
-
-	requireSights(t, database, "a viewer outside VAULT", outsideVault, numbers, map[int]core.PullRequestSight{withHead: {}})
-
-	apitest.SeedExec(t, database, "the links of VAULT's issue", `insert into issue_external_links (issue_key, url, kind)
-		select 'VAULT-1', 'https://github.com/acme/web/pull/' || number, 'url' from unnest($1::integer[]) number`, numbers)
-	requireSights(t, database, "a viewer outside VAULT, once its issue links them", outsideVault, numbers, map[int]core.PullRequestSight{
-		byIssue: {Hidden: true}, byTitle: {Hidden: true}, byBranch: {Hidden: true}, withHead: {Hidden: true},
-	})
-}

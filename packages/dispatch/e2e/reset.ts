@@ -34,16 +34,7 @@ const tables = [
   "legion_observations",
   "legion_reads",
   "legion_settings",
-  "delivery_settings",
   "new_issue_settings",
-  "delivery_changes",
-  "delivery_changes_pending",
-  "delivery_session_group_members",
-  "delivery_session_groups",
-  "delivery_run_jobs",
-  "delivery_runs",
-  "delivery_pull_requests",
-  "pull_request_deploys",
   "deploys",
   "applied_deliveries",
   "delivery_owed_envelopes",
@@ -182,8 +173,6 @@ const tables = [
   "commit_holds",
   "commit_pull_reads",
   "deploys",
-  "delivery_reconcile_progress",
-  "delivery_run_warnings",
   "github_rate_limits",
   "github_read_attempts",
   "github_send_allowances",
@@ -1074,10 +1063,9 @@ async function resetDatabaseOnce(): Promise<void> {
         locked := targets || ${scopedTables()};`,
       body: `        -- The deletes below empty the tables of rowLocked as they empty the closure's.
         targets := targets || ${recordedTables(rowLocked)};
-        -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
-        -- delivery tables log their own deletions into delivery_changes, a delete of a text's
-        -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
-        -- text or a document queues search_items_queue and search_term_queue. So a pass that
+        -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: a
+        -- delete of a text's references or blocks owes refs_forms_owed its source, and a delete of
+        -- an issue, a text or a document queues search_items_queue and search_term_queue. So a pass that
         -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
         -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
         -- 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
@@ -1153,8 +1141,7 @@ ${rewrites
   .join("\n")}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
         -- columns own (pg_depend's 'a' for a serial, 'i' for an identity column). A DELETE leaves
-        -- them where they stood, and the next insert would then collide with a row a trigger
-        -- logged under a seq this reset gave back (delivery_changes), so this is not optional.
+        -- them where they stood.
         FOR sequence_name IN
           SELECT DISTINCT s.oid::regclass::text
             FROM pg_class s
