@@ -252,6 +252,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Admission, pause and release keep their own records.
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
+  A legacy architect start keeps the IDs of the Envoy deliveries that woke it beside the outbox payload, so a previous daemon can still read the start.
+  A wake that joins a running start and the transaction that finishes that start lock the same outbox row.
+  The outbox logs those IDs when the row settles, and the supervisor identifies the start row when it launches the worker.
 
 - A pass of admission gives a starting slot only to an issue that it has read at Dispatch.
   Two passes read the waiting issues, the owed pass and the pass over a listing.

@@ -433,6 +433,70 @@ func TestADuplicateDeliveryCommitsOnce(t *testing.T) {
 	})
 }
 
+func TestAnEnvoyDeliveryWakesTheExistingWorkspaceFreeSessionOnce(t *testing.T) {
+	r := newRig(t, apart)
+	r.start("gateway")
+	r.start("driver")
+	first := r.dial()
+	sid, err := first.open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end := first.prompt(sid, "e2e-resume: establish the session", "first-turn").wait(t, 30*time.Second); end.Code != string(event.CodeDone) {
+		t.Fatalf("the original turn ended %+v, want it to finish before the Envoy input", end)
+	}
+	first.close()
+
+	relay := r.dial()
+	const delivery = "kept-architect-message"
+	params := legionacp.SubmitParams{
+		SessionID: sid.String(), DeliveryID: delivery, Source: string(event.SourceEnvoy),
+		Prompt: []acp.ContentBlock{acp.TextBlock("e2e-resume: the architect's kept message")},
+	}
+	sent := actorCall[legionacp.SubmitResult](t, relay, legionacp.MethodSubmit, params)
+	if sent.Dup || sent.Seq == 0 {
+		t.Fatalf("the kept message submission returned %+v, want a new input", sent)
+	}
+	ended := r.waitEvent(sid, "the Envoy input's turn to end", event.KindTurnEnded, func(e event.Event) bool {
+		return decode[event.TurnEnded](t, e).Turn == 2
+	})
+	if end := decode[event.TurnEnded](t, ended); end.Code != event.CodeDone {
+		t.Fatalf("the Envoy turn ended %+v, want done", end)
+	}
+	replay := actorCall[legionacp.SubmitResult](t, relay, legionacp.MethodSubmit, params)
+	if !replay.Dup || replay.Seq != sent.Seq {
+		t.Fatalf("replayed the kept message: %+v, want a repeat of input %d", replay, sent.Seq)
+	}
+
+	events := r.events(sid)
+	inputs, turns := ofKind(events, event.KindInput), ofKind(events, event.KindTurnStarted)
+	if len(inputs) != 2 || len(turns) != 2 {
+		t.Fatalf("the session has %d inputs and %d turns, want the original and one Envoy turn", len(inputs), len(turns))
+	}
+	in, turn := decode[event.Input](t, inputs[1]), decode[event.TurnStarted](t, turns[1])
+	if in.DeliveryID != delivery || in.Source != event.SourceEnvoy || !in.Wake ||
+		len(turn.InputSeqs) != 1 || turn.InputSeqs[0] != inputs[1].Seq || inputs[1].Seq != sent.Seq {
+		t.Fatalf("the Envoy input %d is %+v, second turn %+v, want the turn started by input %d with delivery %q", inputs[1].Seq, in, turn, sent.Seq, delivery)
+	}
+	var answer string
+	for _, e := range ofKind(events, event.KindModelReply) {
+		reply := decode[event.ModelReply](t, e)
+		if reply.Turn == 2 {
+			answer += text(reply.Items)
+		}
+	}
+	if answer != "e2e-resume done" {
+		t.Fatalf("the Envoy turn's saved answer = %q, want the scripted model's reply", answer)
+	}
+	head, err := r.log.Head(r.ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.Spec.Workspace != nil || len(ofKind(events, event.KindWorkspaceSet)) != 0 || len(ofKind(events, event.KindToolStarted)) != 0 {
+		t.Fatalf("the message attached a workspace or started a tool in the session: %+v", head.Spec.Workspace)
+	}
+}
+
 func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newRig(t, m)

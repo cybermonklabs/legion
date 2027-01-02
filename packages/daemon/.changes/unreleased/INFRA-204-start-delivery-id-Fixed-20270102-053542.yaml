@@ -1,12 +1,9 @@
 kind: Fixed
 body: >-
-  The start of a tree root's architect whose own exit ended its session now carries the delivery id
-  of each kept role message or notice that woke it, in the start row's `deliveries`, and the outbox
-  logs those ids when the start brings the architect back. A second message or notice while that
-  start is queued joins its id to the same start, so each id is on exactly one start; a repeated id,
-  a replayed wake report and a wake after a restart change nothing. The daemon reads at most 32 ids
-  from one listener wake report and keeps at most 1024 on one start. A start that already runs takes
-  no more ids: the wake is logged with them as a warning.
+  When a kept message or notice wakes a legacy tree-root architect after its own exit, the
+  start row stores the delivery ID beside the payload. Later wakes can join the same row
+  while a start is queued or running. The outbox logs the IDs at settlement, and the
+  supervisor logs the row number when it launches the worker.
 time: 2027-01-02T05:35:42Z
 custom:
     Issue: INFRA-204-start-delivery-id

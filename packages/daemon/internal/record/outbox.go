@@ -262,6 +262,7 @@ type OutboxRow struct {
 	Kind             OutboxKind
 	Issue            string
 	Payload          json.RawMessage
+	Deliveries       []string
 	Attempts         int
 	NextAt           time.Time
 	LastError        string
@@ -318,7 +319,11 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	if err != nil {
 		return OutboxRow{}, fmt.Errorf("encode outbox payload: %w", err)
 	}
-	return OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}, nil
+	row := OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}
+	if start, ok := payload.(SuperviseRequest); ok {
+		row.Deliveries = start.Deliveries.IDs()
+	}
+	return row, nil
 }
 
 func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, error) {
@@ -371,6 +376,10 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		value := SuperviseRequest{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		value.Deliveries = StartDeliveries(row.Deliveries...)
+		if !slices.Equal(value.Deliveries.IDs(), row.Deliveries) {
+			return nil, fmt.Errorf("decode outbox row %d: invalid start deliveries", row.ID)
 		}
 		payload = value
 	case OutboxKindGateSeed:

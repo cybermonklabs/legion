@@ -152,6 +152,10 @@ func publishSend(ctx context.Context, reader copyReader, subject string, publish
 
 func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.Envelope, sender requestSender) (duplicate bool) {
 	duplicate = held.EventID != item.EventID
+	if rec.noticeEventID != "" && item.SourceEventID != held.SourceEventID {
+		duplicate = true
+		sender.eventID = ""
+	}
 	rec.source, rec.sourceSession = item.Source, item.SourceSession
 	rec.held = held.EventID
 	rec.item = nil

@@ -426,9 +426,26 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 
 func startDeliveriesOf(t *testing.T, pool *pgxpool.Pool) [][]string {
 	t.Helper()
+	rows, err := pool.Query(t.Context(), `select deliveries, payload ? 'deliveries' from outbox
+		where issue = 'LEGION-208' and kind = 'supervise' and payload->>'op' = 'start' order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
 	var carried [][]string
-	for _, start := range superviseRowsOf(t, pool, "LEGION-208", "start") {
-		carried = append(carried, start.Deliveries.IDs())
+	for rows.Next() {
+		var ids []string
+		var inPayload bool
+		if err := rows.Scan(&ids, &inPayload); err != nil {
+			t.Fatal(err)
+		}
+		if inPayload {
+			t.Fatal("an architect start puts delivery IDs in the strict payload")
+		}
+		carried = append(carried, ids)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	return carried
 }
@@ -518,16 +535,27 @@ func TestEachStartOfARootArchitectWhoseSessionEndedCarriesEachKeptMessageOnce(t 
 		}
 	})
 
-	t.Run("a start that already runs takes no message, and the wake queues no second start", func(t *testing.T) {
+	t.Run("a wake joins a running start without queuing another", func(t *testing.T) {
 		t.Parallel()
 		rig := newWakeRig(t)
 		queueArchitectStart(t, rig.pool, true)
 		rig.apply("wake-1", kept(t, "report-1", ids[0]))
-		if carried := startDeliveriesOf(t, rig.pool); len(carried) != 1 || len(carried[0]) != 0 {
-			t.Fatalf("the starts of the architect carry %q, want the one running start with no delivery", carried)
+		oneStartCarriesEach(t, rig.pool, ids[:1])
+		if _, err := rig.pool.Exec(t.Context(), `update claims set state = 'launching',
+			last_start_row = (select id from outbox where issue = 'LEGION-208' and kind = 'supervise' and lease_token = 'the-outbox-runs-it')
+			where token = $1`, architect(t)); err != nil {
+			t.Fatal(err)
 		}
-		if !strings.Contains(rig.logged.String(), "start already running or full") {
-			t.Errorf("the log does not say the running start does not carry the wake's message:\n%s", rig.logged)
+		rig.apply("wake-2", kept(t, "report-2", ids[1]))
+		oneStartCarriesEach(t, rig.pool, ids[:2])
+		if _, err := rig.pool.Exec(t.Context(), `update outbox set lease_token = '', lease_until = null
+			where issue = 'LEGION-208' and lease_token = 'the-outbox-runs-it'`); err != nil {
+			t.Fatal(err)
+		}
+		rig.apply("wake-3", kept(t, "report-3", ids[2]))
+		oneStartCarriesEach(t, rig.pool, ids[:3])
+		if !strings.Contains(rig.logged.String(), "this wake joins its deliveries to that start") {
+			t.Errorf("the log says no wake joined the running start:\n%s", rig.logged)
 		}
 	})
 

@@ -57,10 +57,6 @@ func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role str
 	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
 }
 
-func writeRoleHolderError(w http.ResponseWriter, role string, result roles.Resolution, held []string) {
-	writeJSON(w, http.StatusNotFound, roleHolderRefusal(role, result, held))
-}
-
 // roleHolderRefusal is the refusal of a message to role as result found it. held are the topics on which other projects'
 // roles of that name are held.
 func roleHolderRefusal(role string, result roles.Resolution, held []string) listenerwire.RoleRefusal {

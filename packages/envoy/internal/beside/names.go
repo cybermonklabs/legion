@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -135,6 +136,12 @@ func namesOf(e listenerwire.Envelope) []string {
 	}
 	if e.DedupeKey != "" && contracts.DedupeKeyNamesTheUpstreamEvent(e) {
 		add("key", e.DedupeKey)
+	}
+	if original, forwarded := strings.CutPrefix(e.DedupeKey, contracts.RoleForwardDedupePrefix); forwarded && e.KeptAt != nil {
+		e.DedupeKey = original
+		if contracts.PublisherOwnsKey(e) && contracts.DedupeKeyNamesTheUpstreamEvent(e) {
+			add("key", original)
+		}
 	}
 	return all
 }

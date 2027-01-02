@@ -188,10 +188,11 @@ func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbo
 func unread(box rolemailbox.Mailbox) ([]rolelease.Unread, error) {
 	mail := make([]rolelease.Unread, len(box.Copies))
 	for i, c := range box.Copies {
-		mail[i] = rolelease.Unread{ID: string(c.ID)}
-		if err := json.Unmarshal([]byte(c.Note), &mail[i].Mentions); err != nil {
+		var note waitingNote
+		if err := json.Unmarshal([]byte(c.Note), &note); err != nil {
 			return nil, fmt.Errorf("the note of copy %s: %w", c.ID, err)
 		}
+		mail[i] = rolelease.Unread{ID: string(c.ID), DeliveryID: note.Delivery, Mentions: note.Mentions}
 	}
 	return mail, nil
 }

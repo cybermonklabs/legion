@@ -7,14 +7,21 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
 const (
-	copyHeader = "Envoy-Role-Copy"
-	endLead    = time.Hour
+	copyHeader     = "Envoy-Role-Copy"
+	deliveryHeader = "Envoy-Role-Delivery"
+	endLead        = time.Hour
 )
+
+type waitingNote struct {
+	rolelease.Mentions
+	Delivery string `json:"delivery,omitempty"`
+}
 
 func newMail(stores Stores, options Options) *rolemailbox.Box {
 	return &rolemailbox.Box{
@@ -26,15 +33,29 @@ func newMail(stores Stores, options Options) *rolemailbox.Box {
 				options.Logger.Error("a copy cannot be read", "error", err)
 				return "", err
 			}
-			note, err := json.Marshal(record.Mentions)
+			note, err := json.Marshal(waitingNote{Mentions: record.Mentions, Delivery: deliveryIDOf(c)})
 			return string(note), err
 		},
 	}
 }
 
-func copyMeta(record rolelease.CopyRecord) (map[string]string, error) {
-	text, err := rolelease.EncodeCopy(record)
-	return map[string]string{copyHeader: base64.StdEncoding.EncodeToString(text)}, err
+func copyMeta(m message) (map[string]string, error) {
+	text, err := rolelease.EncodeCopy(m.record)
+	return map[string]string{
+		copyHeader:     base64.StdEncoding.EncodeToString(text),
+		deliveryHeader: base64.StdEncoding.EncodeToString([]byte(m.delivery)),
+	}, err
+}
+
+func deliveryIDOf(c rolemailbox.Copy) string {
+	if kept, err := base64.StdEncoding.DecodeString(c.Meta[deliveryHeader]); err == nil && len(kept) > 0 {
+		return string(kept)
+	}
+	var item listenerwire.Envelope
+	if json.Unmarshal(c.Body, &item) != nil {
+		return ""
+	}
+	return listenerwire.DeliveryID(item, "")
 }
 
 func copyRecord(c rolemailbox.Copy) (rolelease.CopyRecord, error) {
@@ -64,7 +85,7 @@ func CopyOf(by rolelease.Caller, ask SendRequest, public rolelease.Public) (role
 	if err != nil {
 		return rolemailbox.Copy{}, err
 	}
-	meta, err := copyMeta(m.record)
+	meta, err := copyMeta(m)
 	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: rolemailbox.ID(m.id)}, Meta: meta, Body: m.body}, err
 }
 

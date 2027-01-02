@@ -13,7 +13,7 @@ import (
 var secret = []byte("the service's own key")
 
 func unread(id string, projects ...string) rolelease.Unread {
-	return rolelease.Unread{ID: id, EventID: "event-of-" + id, Mentions: rolelease.Mentions{Projects: projects, Placed: true}}
+	return rolelease.Unread{ID: id, DeliveryID: "delivery-of-" + id, Mentions: rolelease.Mentions{Projects: projects, Placed: true}}
 }
 
 func unplaced(u rolelease.Unread) rolelease.Unread {
@@ -137,9 +137,9 @@ func TestAWakeNamesEachMessageItsAgentCanSeeOnce(t *testing.T) {
 		mail []rolelease.Unread
 		want []string
 	}{
-		{"nobody holds the role", facts(leaseless()), []rolelease.Unread{hidden, shown, other}, []string{"event-of-hidden", "event-of-shown", "event-of-other"}},
-		{"the holder that is gone sees two of them", facts(heldBy()), []rolelease.Unread{hidden, shown, other}, []string{"event-of-shown", "event-of-other"}},
-		{"one that nobody can ever see, a copy twice, and one whose event nobody read", facts(leaseless()), []rolelease.Unread{unplaced(hidden), shown, shown, {ID: "unread-event", Mentions: shown.Mentions}}, []string{"event-of-shown"}},
+		{"nobody holds the role", facts(leaseless()), []rolelease.Unread{hidden, shown, other}, []string{"delivery-of-hidden", "delivery-of-shown", "delivery-of-other"}},
+		{"the holder that is gone sees two of them", facts(heldBy()), []rolelease.Unread{hidden, shown, other}, []string{"delivery-of-shown", "delivery-of-other"}},
+		{"one that nobody can ever see, a copy twice, and one whose delivery id nobody read", facts(leaseless()), []rolelease.Unread{unplaced(hidden), shown, shown, {ID: "unread-delivery", Mentions: shown.Mentions}}, []string{"delivery-of-shown"}},
 	} {
 		n := rolelease.NudgeFor(row.f, row.mail, private, secret)
 		if n == nil || n.Kind != rolelease.NudgeRole || !slices.Equal(n.Messages, row.want) {

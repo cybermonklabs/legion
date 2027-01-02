@@ -75,6 +75,7 @@ type requestRecord struct {
 	finishedBodyRefused         *metrics.Counter
 	roleSend                    eventline.RoleSend
 	roleSendOwed                bool
+	noticeEventID               string
 }
 
 func (rec *requestRecord) enterRoleSend(r *http.Request, dispatchPrincipal string, path eventline.RoleSendPath, role, sourceSession string) {
@@ -251,7 +252,9 @@ func (rec *requestRecord) refuseRoleClaimUnreadable(w http.ResponseWriter, role 
 }
 
 func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, result roles.Resolution, held []string) {
-	writeRoleHolderError(w, role, result, held)
+	refusal := roleHolderRefusal(role, result, held)
+	refusal.EventID = rec.noticeEventID
+	writeJSON(w, http.StatusNotFound, refusal)
 	outcome := outcomeRoleUnclaimed
 	if result.State == roles.Lapsed {
 		outcome = outcomeRoleLapsed
@@ -276,6 +279,7 @@ func (rec *requestRecord) refuseNothingKept(w http.ResponseWriter, role string, 
 	refusal := roleHolderRefusal(role, result, held)
 	refusal.Error += why
 	refusal.Code = code
+	refusal.EventID = rec.noticeEventID
 	writeJSON(w, http.StatusNotFound, refusal)
 	rec.holder = result.Holder
 	rec.write(http.StatusNotFound, outcomeRoleNoSourceSession)

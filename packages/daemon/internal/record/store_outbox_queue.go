@@ -62,19 +62,19 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, refusals, state_seq, state_at, state_tx, first_publish, task_check_failure,
-	first_attempt_at`
+	first_attempt_at, deliveries`
 
 const (
-	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
-	enqueueRefusedOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals)
+	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, deliveries)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
-	enqueueTaskCheckFailureOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, task_check_failure)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
-	enqueueRefusedTaskCheckFailureOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, task_check_failure, refusals)
+	enqueueRefusedOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, deliveries, refusals)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11)`
-	enqueueUnderOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals, id)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11)
+	enqueueTaskCheckFailureOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, deliveries, task_check_failure)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11)`
+	enqueueRefusedTaskCheckFailureOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, deliveries, task_check_failure, refusals)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11, $12)`
+	enqueueUnderOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, deliveries, refusals, id)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11, $12)
 		on conflict (id) do nothing`
 	enqueueGatewayClassConflictSQL = `
 		on conflict (issue, payload) where kind = 'gateway_class'
@@ -95,7 +95,7 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
 	statement := enqueueOutboxSQL
-	args := []any{string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil}
+	args := []any{string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, row.Deliveries}
 	switch {
 	case row.TaskCheckFailure != nil && row.Refusals != 0:
 		statement, args = enqueueRefusedTaskCheckFailureOutboxSQL, append(args, row.TaskCheckFailure, row.Refusals)
@@ -178,7 +178,7 @@ func (s *Postgres) EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row Ou
 		return false, err
 	}
 	tag, err := tx.Exec(ctx, enqueueUnderOutboxSQL, string(row.Kind), row.Issue, string(row.Payload),
-		row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, row.Refusals, id)
+		row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, row.Deliveries, row.Refusals, id)
 	if err != nil {
 		return false, fmt.Errorf("enqueue %s for %s under row %d: %w", row.Kind, row.Issue, id, err)
 	}
@@ -225,7 +225,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at, payload),
+			returning attempts, next_at, last_error, created_at, payload, deliveries),
 		stopped as (
 			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
 			select 'supervise', $1,
@@ -244,7 +244,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					where issue_claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
 						else 'legion-' || issue_claims.project || '-' || lower(issue_claims.issue) || '-' || (owed.payload->>'role') end
 					and issue_claims.state = $7 and issue_claims.release_stopped))
-		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, deliveries)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
 					and owed.payload->'generation' = ($2::jsonb)->'generation'
@@ -260,10 +260,17 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					'obligationGeneration', owed.payload->'obligationGeneration'))
 				else '{}'::jsonb end,
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
-			coalesce(owed.created_at, now()), '', null
+			coalesce(owed.created_at, now()), '', null,
+			case when (owed.payload->>'role', coalesce(owed.payload->>'claim', ''))
+					is not distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
+					and owed.payload->'generation' = ($2::jsonb)->'generation'
+					and owed.payload->'tree' = ($2::jsonb)->'tree'
+				then nullif(array(select delivery from unnest(owed.deliveries || $9::text[]) with ordinality as d(delivery, place)
+					group by delivery order by min(place) limit $10), '{}'::text[])
+				else $9::text[] end
 		from (values (1)) as caller(one) left join owed on true`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
-		string(supervise.StateQueued), string(claim.RoleArchitect)); err != nil {
+		string(supervise.StateQueued), string(claim.RoleArchitect), row.Deliveries, MaxStartDeliveries); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil

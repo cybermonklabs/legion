@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -69,8 +70,11 @@ func (e *Engine) KnowsSession(ctx context.Context, tx pgx.Tx, session string) (b
 }
 
 func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Claim, fact intake.ListenerWake) (bool, error) {
-	if held.Role != claim.RoleArchitect || held.State != supervise.StateQueued || held.Session == "" || held.ProjectReleased() ||
+	if held.Role != claim.RoleArchitect || held.Session == "" || held.ProjectReleased() ||
 		!claim.IsTreeRoot(held.Issue, held.Tree) {
+		return false, nil
+	}
+	if held.State != supervise.StateQueued && (held.LastStartRow == 0 || len(fact.Messages) == 0) {
 		return false, nil
 	}
 	if held.StopHolds() {
@@ -94,49 +98,83 @@ func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Clai
 	if err != nil {
 		return false, err
 	}
+	if held.State != supervise.StateQueued {
+		run.Queued = slices.DeleteFunc(run.Queued, func(start record.QueuedSupervise) bool {
+			return start.ID != held.LastStartRow
+		})
+		if !run.StartQueued() {
+			return false, nil
+		}
+	}
 	kind, detail := wakeOfReport(fact)
 	if run.StartQueued() {
-		return true, e.joinQueuedStart(ctx, tx, root.Key, run, kind, detail, fact.Messages...)
+		joined, err := e.joinQueuedStart(ctx, tx, root.Key, run, kind, detail, fact.Messages...)
+		if err != nil || joined {
+			return true, err
+		}
+		current, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(held.Token))
+		if err != nil || !found {
+			return found, err
+		}
+		run, err = e.store.RoleRun(ctx, tx, held.Token, *root, claim.RoleArchitect)
+		if err != nil {
+			return true, err
+		}
+		if current.State != supervise.StateQueued {
+			run.Queued = slices.DeleteFunc(run.Queued, func(start record.QueuedSupervise) bool {
+				return start.ID != current.LastStartRow
+			})
+		}
+		if current.StopHolds() || current.ProjectReleased() || current.Session != held.Session {
+			return true, nil
+		}
+		if run.StartQueued() {
+			joined, err := e.joinQueuedStart(ctx, tx, root.Key, run, kind, detail, fact.Messages...)
+			if err == nil && !joined {
+				e.warnOnCommit(ctx, "wake: the root architect's start ended or is full; it does not carry this wake's deliveries",
+					"issue", root.Key, "kind", kind, "detail", detail, "deliveries", fact.Messages)
+			}
+			return true, err
+		}
+		if current.State != supervise.StateQueued {
+			return false, nil
+		}
 	}
 	e.logOnCommit(ctx, "wake: a message to the root architect whose session ended starts it again",
 		"issue", root.Key, "architect", held.Token, "kind", kind, "detail", detail, "deliveries", record.StartDeliveries(fact.Messages...).IDs())
 	return true, e.enqueue(ctx, tx, root.Key, SessionWakeRow(*root, kind, detail, fact.Messages...))
 }
 
-func (e *Engine) joinQueuedStart(ctx context.Context, tx pgx.Tx, issue string, run record.RoleRun, kind, detail string, deliveries ...string) error {
+func (e *Engine) joinQueuedStart(ctx context.Context, tx pgx.Tx, issue string, run record.RoleRun, kind, detail string, deliveries ...string) (bool, error) {
 	joining := record.StartDeliveries(deliveries...).IDs()
 	if len(joining) == 0 {
-		e.logOnCommit(ctx, "wake: the root architect is coming back on a start already queued; this wake takes nothing",
+		e.logOnCommit(ctx, "wake: the root architect already has a start; this wake takes nothing",
 			"issue", issue, "kind", kind, "detail", detail)
-		return nil
+		return true, nil
 	}
 	row, err := JoinQueuedStart(ctx, tx, e.store, run, joining...)
-	if err != nil {
-		return err
+	if err != nil || row == 0 {
+		return false, err
 	}
-	if row == 0 {
-		e.warnOnCommit(ctx, "wake: the root architect is coming back on a start already running or full; that start does not carry this wake's deliveries",
-			"issue", issue, "kind", kind, "detail", detail, "deliveries", joining)
-		return nil
-	}
-	e.logOnCommit(ctx, "wake: the root architect is coming back on a start already queued; this wake joins its deliveries to that start",
+	e.logOnCommit(ctx, "wake: the root architect already has a start; this wake joins its deliveries to that start",
 		"issue", issue, "kind", kind, "detail", detail, "row", row, "deliveries", joining)
-	return nil
+	return true, nil
 }
 
-// JoinQueuedStart joins deliveries, the ids of the kept messages or notices of a wake, to the first start of
-// run that is queued and not yet running, so the one start carries each of them. It returns that start's
-// outbox row, or 0 when no queued start takes them: the start already runs, or it carries the most it can.
+// JoinQueuedStart adds kept message and notice IDs to the first start, including one already running.
+// It returns zero if the start has finished or has no room for all the IDs.
 func JoinQueuedStart(ctx context.Context, tx pgx.Tx, records record.Store, run record.RoleRun, deliveries ...string) (int64, error) {
 	for _, queued := range run.Queued {
-		if queued.Running || !queued.Request.StartsWork() {
+		if !queued.Request.StartsWork() {
 			continue
 		}
 		joined, err := records.JoinStartDeliveries(ctx, tx, queued.ID, deliveries)
-		if err != nil || !joined {
+		if err != nil {
 			return 0, err
 		}
-		return queued.ID, nil
+		if joined {
+			return queued.ID, nil
+		}
 	}
 	return 0, nil
 }

@@ -2,6 +2,7 @@ package roleservice_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -9,8 +10,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -180,4 +183,111 @@ func TestAPushNeedsNoSecret(t *testing.T) {
 	if err := s.engine.Pass(t.Context()); err == nil || len(s.world.Notices()) != 0 {
 		t.Errorf("a pass without the secret = %v, and stored %+v, want an error and no wake", err, s.world.Notices())
 	}
+}
+
+// A person's message that Dispatch delivers shows in the agent under the id of its post, and its sender is
+// told the event id of its envelope. A wake of the role names each kept message as the agent shows it: at
+// the send, and at a pass an hour later on an engine that started since. A pass in the hour of the send
+// wakes nobody again. The id of the copy, which its receipt names, is neither of the two.
+func TestAWakeNamesAKeptMessageAsTheAgentShowsIt(t *testing.T) {
+	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+	fromPerson := func(ask *roleservice.SendRequest) {
+		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) {
+			item.Source, item.DedupeKey, item.EventID, item.PayloadSummary = "dispatch", "m-1", "event-of-m-1", "look"
+			item.Payload = personsMessage(post, "2027-01-02T01:02:03.5+02:00")
+		})
+	}
+	for _, row := range []struct {
+		what   string
+		by     rolelease.Caller
+		change func(*roleservice.SendRequest)
+		shown  func(answer roleservice.SendAnswer) string
+	}{
+		{"an agent's message, by the event id that its sender is told", sender, nil, func(answer roleservice.SendAnswer) string { return answer.EventID }},
+		{"a person's message, by its post and the time of its edit in UTC", dispatch, fromPerson, func(roleservice.SendAnswer) string { return post + "@2027-01-01T23:02:03.5Z" }},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := plainScene(t)
+			answer := s.send(row.by, "m-1", row.change)
+			shown, kept := row.shown(answer), keptCopy(t, s)
+			if answer.Result != rolelease.SendStored || answer.EventID == "" || eventOf(t, string(kept.Body)) != answer.EventID {
+				t.Fatalf("the send = %+v, and its copy keeps the event id %q; want it stored under the event id that its sender is told", answer, eventOf(t, string(kept.Body)))
+			}
+			if shown == string(kept.ID) || answer.EventID == string(kept.ID) {
+				t.Errorf("the copy %s is named as its delivery %s or as its event %s", kept.ID, shown, answer.EventID)
+			}
+			if got, err := base64.StdEncoding.DecodeString(kept.Meta["Envoy-Role-Delivery"]); err != nil || string(got) != shown {
+				t.Errorf("the copy keeps the delivery id %q (%v), want %q", got, err, shown)
+			}
+			if _, named := wakes(t, s.world.Notices()); !slices.EqualFunc(named, [][]string{{shown}}, slices.Equal) {
+				t.Errorf("the wake of the send names %q, want %q", named, shown)
+			}
+			if err := s.engine.Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, named := wakes(t, s.world.Notices()); len(named) != 1 {
+				t.Errorf("a pass in the hour of the send wakes again: the wakes name %q", named)
+			}
+			s.world.Pass(time.Hour)
+			if err := s.world.Engine().Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, named := wakes(t, s.world.Notices()); !slices.EqualFunc(named, [][]string{{shown}, {shown}}, slices.Equal) {
+				t.Errorf("the wakes of the send and of the pass an hour later name %q, want %q in each", named, shown)
+			}
+			holder := agent(sessionA)
+			s.holds(holder)
+			s.read(holder)
+			if len(s.copies) != 1 || s.copies[0].Copy != string(kept.ID) || eventOf(t, s.copies[0].Body) != answer.EventID || shownAs(t, s.copies[0].Body) != shown {
+				t.Errorf("the holder reads %+v, want the copy %s with the event id %s, shown as %s", s.copies, kept.ID, answer.EventID, shown)
+			}
+		})
+	}
+}
+
+func personsMessage(post, edited string) string {
+	return `{"event":{"id":1,"type":"message.created","issue_key":"ACME-4","project":"ACME","actor":{"kind":"user","id":"alice"},"payload":` +
+		`{"id":"` + post + `","issue_key":"ACME-4","author":{"kind":"user","id":"alice"},"body":"look","target":"role:ACME.reviewer","in_reply_to":null,` +
+		`"created_at":"2027-01-02T00:00:00Z","edited_at":"` + edited + `","deliveries":[]}},"delivery":{"attempt":1,"mode":"btw"}}`
+}
+
+func keptCopy(t *testing.T, s *scene) rolemailbox.Copy {
+	t.Helper()
+	subjects, err := s.world.Mail.Subjects(t.Context(), "")
+	if err != nil || len(subjects) != 1 {
+		t.Fatalf("the mailboxes hold %q (%v), want one copy", subjects, err)
+	}
+	kept, err := s.world.Mail.Read(t.Context(), subjects[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kept
+}
+
+func shownAs(t *testing.T, body string) string {
+	t.Helper()
+	var item listenerwire.Envelope
+	if err := json.Unmarshal([]byte(body), &item); err != nil {
+		t.Fatalf("the body of a copy: %v", err)
+	}
+	return listenerwire.DeliveryID(item, "")
+}
+
+func wakes(t *testing.T, notices []storetest.Notice) (ids []string, named [][]string) {
+	t.Helper()
+	for _, n := range notices {
+		if !strings.HasPrefix(n.ID, roleWake) {
+			continue
+		}
+		var item contracts.Envelope
+		var report listenerwire.LegionWakeReport
+		if err := json.Unmarshal(n.Body, &item); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &report); err != nil {
+			t.Fatal(err)
+		}
+		ids, named = append(ids, n.ID), append(named, report.Messages)
+	}
+	return ids, named
 }

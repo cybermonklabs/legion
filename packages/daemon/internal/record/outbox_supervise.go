@@ -2,7 +2,6 @@ package record
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -65,7 +64,7 @@ type SuperviseRequest struct {
 	WakeKind             string         `json:"wakeKind,omitempty"`
 	StartAt              *StartAt       `json:"startAt,omitempty"`
 	WakeDetail           string         `json:"wakeDetail,omitempty"`
-	Deliveries           Deliveries     `json:"deliveries,omitzero"`
+	Deliveries           Deliveries     `json:"-"`
 	AfterSignOff         bool           `json:"afterSignOff,omitempty"`
 	FirstMessage         bool           `json:"firstMessage,omitempty"`
 }
@@ -93,7 +92,7 @@ const MaxStartDeliveries = 1024
 const maxStartDeliveryBytes = 255
 
 // Deliveries are the ids of the kept messages and notices that a start is for, once each, in the order
-// they reached it. The value is comparable, so a SuperviseRequest stays comparable; it is a JSON array.
+// they reached it. The value is comparable, so a SuperviseRequest stays comparable.
 type Deliveries struct{ joined string }
 
 // StartDeliveries is deliveries as a start carries them: the valid ids, once each, in their order, and at
@@ -118,33 +117,6 @@ func (d Deliveries) IDs() []string {
 
 // IsZero says whether d names no delivery.
 func (d Deliveries) IsZero() bool { return d.joined == "" }
-
-// MarshalJSON writes d as an array of its ids.
-func (d Deliveries) MarshalJSON() ([]byte, error) {
-	ids := d.IDs()
-	if ids == nil {
-		ids = []string{}
-	}
-	return json.Marshal(ids)
-}
-
-// UnmarshalJSON reads d from an array of ids, and refuses one that is not a valid, distinct id.
-func (d *Deliveries) UnmarshalJSON(raw []byte) error {
-	var ids []string
-	if err := json.Unmarshal(raw, &ids); err != nil {
-		return err
-	}
-	if len(ids) > MaxStartDeliveries {
-		return fmt.Errorf("a start carries %d deliveries, more than %d", len(ids), MaxStartDeliveries)
-	}
-	for i, id := range ids {
-		if !ValidStartDelivery(id) || slices.Contains(ids[:i], id) {
-			return fmt.Errorf("a start carries the delivery %q, which is empty, longer than %d bytes, not printable or named twice", id, maxStartDeliveryBytes)
-		}
-	}
-	*d = Deliveries{joined: strings.Join(ids, "\n")}
-	return nil
-}
 
 func validStartDeliveries(value SuperviseRequest) error {
 	if !value.Deliveries.IsZero() && value.Op != "start" {

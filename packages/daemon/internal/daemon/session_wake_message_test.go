@@ -156,4 +156,31 @@ func TestAMessageToARootArchitectWhoseOwnExitEndedItsSessionWakesItAndReachesIt(
 		t.Errorf("the woken root architect of %s runs session %q, want the session it kept, %q", issue.key, got, held.Session)
 	}
 	idleRigDeliveredOnce(t, rig, architect, message)
+	var id string
+	for _, got := range rig.agents.messages(architect.key, string(claim.RoleArchitect)) {
+		if got.Text == message {
+			id = got.ID
+		}
+	}
+	if id == "" {
+		t.Fatal("the delivered role message did not name its event")
+	}
+	const finished = "outbox start row settled with deliveries"
+	matches := func() int {
+		resumed := make(map[any]int)
+		for _, entry := range rig.loggedEntries("supervise: launched") {
+			if entry["claim"] == string(token) && entry["resumed"] == true {
+				resumed[entry["start_row"]]++
+			}
+		}
+		return rig.loggedWhere(finished, func(entry map[string]any) bool {
+			ids, ok := entry["deliveries"].([]any)
+			return entry["issue"] == architect.key && ok && len(ids) == 1 && ids[0] == id &&
+				resumed[entry["row"]] == 1
+		})
+	}
+	idleRigEventually(t, "one actual architect resume linked to the delivered role message's ID", func() bool { return matches() != 0 })
+	if got := matches(); got != 1 {
+		t.Fatalf("%d architect starts finished with the delivered role message %s, want one", got, id)
+	}
 }

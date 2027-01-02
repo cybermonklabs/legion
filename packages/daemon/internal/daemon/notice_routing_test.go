@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -98,6 +102,62 @@ func (p *holderPublisher) setAbsent(topics ...string) {
 	for _, topic := range topics {
 		p.absent[topic] = true
 	}
+}
+
+// statingListener answers as holderPublisher does, and refuses a message that no holder takes as the listener does:
+// a notify client reads the 404 of a listener whose event_id is what states gives for the topic and key sent.
+type statingListener struct {
+	*holderPublisher
+	origin  string
+	states  func(topic, key string) string
+	refuser *notify.HTTPPublisher
+	saidMu  sync.Mutex
+	said    []string
+}
+
+func newStatingListener(t *testing.T, origin string, states func(topic, key string) string) *statingListener {
+	t.Helper()
+	listener := &statingListener{holderPublisher: &holderPublisher{}, origin: origin, states: states}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var sent listenerwire.PublishRequest
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		stated := listener.states(sent.Topic, sent.DedupeKey)
+		listener.saidMu.Lock()
+		listener.said = append(listener.said, stated)
+		listener.saidMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(listenerwire.RoleRefusal{Error: "no holder for role " + strings.TrimPrefix(sent.Topic, notify.RoleTopicPrefix),
+			Reason: "unclaimed", EventID: stated})
+	}))
+	t.Cleanup(server.Close)
+	listener.refuser = notify.New(server.URL, "")
+	return listener
+}
+
+func (l *statingListener) NoticeOrigin() string { return l.origin }
+
+func (l *statingListener) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	taken, err := l.holderPublisher.Publish(ctx, topic, message, payload, key)
+	if !errors.Is(err, notify.ErrNoHolder) {
+		return taken, err
+	}
+	return l.refuser.Publish(ctx, topic, message, payload, key)
+}
+
+func (l *statingListener) statements() []string {
+	l.saidMu.Lock()
+	defer l.saidMu.Unlock()
+	return slices.Clone(l.said)
+}
+
+const statingDaemon = "legion-daemon:LEGION"
+
+func statesTheDaemonsID(topic, key string) string {
+	return listenerwire.DaemonNoticeEventID(statingDaemon, topic, key)
 }
 
 func architectTopic(t *testing.T, issue string) string {
@@ -722,7 +782,7 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 				t.Fatalf("create the root architect's claim: %v", err)
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
-			publisher := &holderPublisher{}
+			publisher := newStatingListener(t, statingDaemon, statesTheDaemonsID)
 			publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
 				project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -745,8 +805,8 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 				t.Fatalf("starts of the root architect = %+v, want one start of a role message's kind naming %s with the wake's task", starts, token)
 			}
 			carried := starts[0].Deliveries.IDs()
-			if len(carried) != 1 {
-				t.Fatalf("the start of the root architect carries %q, want the one delivery of its notice", carried)
+			if said := publisher.statements(); len(said) != 1 || said[0] == "" || !slices.Equal(carried, said) {
+				t.Fatalf("the start of the root architect carries %q, and the listener's refusal stated %q; want the one id the listener stated", carried, said)
 			}
 			root := readIssue(t, pool, "LEGION-1")
 			tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: *root, issues: map[string]record.Issue{root.Key: *root}}}
@@ -769,9 +829,61 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 	}
 }
 
+func TestARootArchitectsStartNamesANoticeOnlyUnderTheIDTheListenerStates(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		origin  string
+		states  func(topic, key string) string
+		carries bool
+	}{
+		{name: "a listener that states the notice's id", origin: statingDaemon, states: statesTheDaemonsID, carries: true},
+		{name: "control: a listener of an earlier release states none", origin: statingDaemon, states: func(string, string) string { return "" }},
+		{name: "control: a publisher with the Envoy token has no session to check the id against", states: statesTheDaemonsID},
+		{name: "control: the listener states an id the daemon does not give the attempt", origin: statingDaemon,
+			states: func(string, string) string { return "5737dc4b1f83df53a8f25a5e7a8f7a12" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+				Role: claim.RoleArchitect, State: supervise.StateQueued, Session: "ses-root"}); err != nil {
+				t.Fatalf("create the root architect's claim: %v", err)
+			}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
+			publisher := newStatingListener(t, tc.origin, tc.states)
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+				project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run the notice: %v", err)
+			}
+			said := publisher.statements()
+			starts := architectStartsOf(t, pool, "LEGION-1")
+			if len(said) != 1 || len(starts) != 1 {
+				t.Fatalf("the listener stated %q, and the root architect has starts %+v; want one refusal and one start", said, starts)
+			}
+			var want []string
+			if tc.carries {
+				want = said
+			}
+			if carried := starts[0].Deliveries.IDs(); !slices.Equal(carried, want) || slices.ContainsFunc(carried, func(id string) bool {
+				return strings.HasPrefix(id, "legion-outbox:")
+			}) {
+				t.Fatalf("the start of the root architect carries %q, want %q and no dedupe key", carried, want)
+			}
+		})
+	}
+}
+
 func architectStartsOf(t *testing.T, pool *store.Pool, issue string) []record.SuperviseRequest {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'supervise'
+	rows, err := pool.Query(context.Background(), `select id, issue, payload, deliveries from outbox where issue = $1 and kind = 'supervise'
 		and payload->>'op' = 'start' and payload->>'role' = 'architect' order by id`, issue)
 	if err != nil {
 		t.Fatalf("read the architect starts of %s: %v", issue, err)
@@ -779,15 +891,19 @@ func architectStartsOf(t *testing.T, pool *store.Pool, issue string) []record.Su
 	defer rows.Close()
 	var starts []record.SuperviseRequest
 	for rows.Next() {
-		var payload []byte
-		var start record.SuperviseRequest
-		if err := rows.Scan(&payload); err != nil {
+		row := record.OutboxRow{Kind: record.OutboxKindSupervise}
+		if err := rows.Scan(&row.ID, &row.Issue, &row.Payload, &row.Deliveries); err != nil {
 			t.Fatalf("scan an architect start of %s: %v", issue, err)
 		}
-		if err := json.Unmarshal(payload, &start); err != nil {
-			t.Fatalf("decode an architect start of %s: %v", issue, err)
+		payload, err := record.DecodeOutboxPayload(row)
+		start, isStart := payload.(record.SuperviseRequest)
+		if err != nil || !isStart {
+			t.Fatalf("decode the architect start %d of %s: %T, %v", row.ID, issue, payload, err)
 		}
 		starts = append(starts, start)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the architect starts of %s: %v", issue, err)
 	}
 	return starts
 }
@@ -830,6 +946,7 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 		paused, lingers bool
 		leftWorkflow    bool
 		startQueued     bool
+		stoppedBy       supervise.Asker
 		starts          bool
 		rows            int
 	}{
@@ -838,6 +955,8 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 		{name: "its own exit in a lingering tree", lingers: true},
 		{name: "its own exit after the issue left the workflow", leftWorkflow: true, rows: 1},
 		{name: "its own exit while a start of the architect is queued", startQueued: true, rows: 2},
+		{name: "control: its own exit and then an operator's stop", stoppedBy: supervise.AskedByOperator},
+		{name: "control: its own exit and then the controller's stop", stoppedBy: supervise.AskedByController},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -850,6 +969,17 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 			}
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := exitedRootArchitect(t, sup)
+			if tc.stoppedBy != "" {
+				machine, _ := sup.Machine(token)
+				if err := machine.Handle(context.Background(), supervise.RequestStop{Claim: token, By: tc.stoppedBy, Asked: true}); err != nil {
+					t.Fatalf("stop the root architect as %s: %v", tc.stoppedBy, err)
+				}
+				machine.Wait()
+				if held := machine.View(); !held.StopHolds() || held.Session != "ses-root" {
+					t.Fatalf("premise: the root architect after the %s's stop is %s on session %q with stop mark %d and last start %d; want its stop to hold on ses-root",
+						tc.stoppedBy, held.State, held.Session, held.StoppedStartRow, held.LastStartRow)
+				}
+			}
 			if tc.paused {
 				if _, err := pool.Exec(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
 					values ('LEGION', now() - interval '1 minute', 'operator', 'test pause')`); err != nil {
@@ -862,7 +992,7 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
 			clock := time.Now()
-			publisher := &holderPublisher{}
+			publisher := newStatingListener(t, statingDaemon, statesTheDaemonsID)
 			publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
 				project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -871,6 +1001,20 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 				t.Fatalf("run the notice: %v", err)
 			}
 			starts := architectStartsOf(t, pool, "LEGION-1")
+			if tc.stoppedBy != "" {
+				if len(starts) != 0 {
+					t.Fatalf("starts of the root architect after the notice's attempt with the %s's stop holding = %+v, want none", tc.stoppedBy, starts)
+				}
+				current := readIssue(t, pool, "LEGION-1")
+				tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: *current, issues: map[string]record.Issue{current.Key: *current}}}
+				if err := runner.wakeRootForNotice(context.Background(), tree, token, "091b54116fdda1938ee1a60758dec6b5"); err != nil {
+					t.Fatalf("a notice's attempt that the listener named, with the %s's stop holding: %v", tc.stoppedBy, err)
+				}
+				if again := architectStartsOf(t, pool, "LEGION-1"); len(again) != 0 {
+					t.Fatalf("starts of the root architect after a named notice with the %s's stop holding = %+v, want none", tc.stoppedBy, again)
+				}
+				return
+			}
 			if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != tc.rows {
 				t.Fatalf("after the notice's attempt: delivered %+v, %d rows, starts %+v; want none delivered and %d rows",
 					delivered, outboxRows(t, pool), starts, tc.rows)
@@ -892,8 +1036,9 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 				}
 			}
 			carried := starts[0].Deliveries.IDs()
-			if len(carried) != 1 {
-				t.Fatalf("the start of the root architect carries %q, want the one delivery of its notice", carried)
+			said := publisher.statements()
+			if len(said) != 1 || said[0] == "" || !slices.Equal(carried, said) {
+				t.Fatalf("the start of the root architect carries %q, and the listener's refusal stated %q; want the one id the listener stated", carried, said)
 			}
 			if _, err := pool.Exec(context.Background(), "delete from outbox where kind = $1", string(record.OutboxKindSupervise)); err != nil {
 				t.Fatalf("finish the start: %v", err)
@@ -905,8 +1050,11 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 			}
 			if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[pull-request-missing to LEGION-1]" || outboxRows(t, pool) != 0 {
 				t.Fatalf("after the woken root holds its role: delivered %v, %d rows left; want the notice delivered once", deliveredKinds(t, delivered), outboxRows(t, pool))
-			} else if delivered[0].key != carried[0] {
-				t.Fatalf("the notice reached the woken root as %s, and its start carried %s; want the same delivery", delivered[0].key, carried[0])
+			} else if !strings.HasSuffix(delivered[0].key, ":r1") {
+				t.Fatalf("premise: the notice reached the woken root under key %s, want the key after one refusal, ending :r1", delivered[0].key)
+			} else if reached := listenerwire.DaemonNoticeEventID(statingDaemon, delivered[0].topic, delivered[0].key); reached != carried[0] {
+				t.Fatalf("the notice reached the woken root under key %s, which the listener shows as %s, and its start carried %s; want the same delivery",
+					delivered[0].key, reached, carried[0])
 			}
 		})
 	}

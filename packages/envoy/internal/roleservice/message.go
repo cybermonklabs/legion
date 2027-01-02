@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -20,11 +21,12 @@ var ErrInvalidSend = errors.New("the send cannot be taken")
 const daemonNotices = "notifications.envoy.kept.daemon."
 
 type message struct {
-	id      string
-	eventID string
-	body    []byte
-	asks    rolelease.Delivery
-	record  rolelease.CopyRecord
+	id       string
+	eventID  string
+	delivery string
+	body     []byte
+	asks     rolelease.Delivery
+	record   rolelease.CopyRecord
 }
 
 func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Public, ask SendRequest, now time.Time) (message, error) {
@@ -41,7 +43,7 @@ func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Publi
 	if err != nil {
 		return message{}, fmt.Errorf("%w: its envelope: %w", ErrInvalidSend, err)
 	}
-	m.eventID, m.body, m.asks = item.EventID, body, deliveryOf(item.Payload)
+	m.eventID, m.delivery, m.body, m.asks = item.EventID, listenerwire.DeliveryID(item, ""), body, deliveryOf(item.Payload)
 	lane := ""
 	if by.Kind == rolelease.CallerDaemon {
 		project := strings.ToUpper(by.Principal)

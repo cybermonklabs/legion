@@ -146,18 +146,21 @@ func TestOneKeyOfASenderWithOtherWordsIsAnotherMessage(t *testing.T) {
 func TestTheCopyForTheNextHolderOfARoleIsARepeatAlsoAfterARestart(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(testtmp.Dir(t, "state/names.jsonl"), "state", "names.jsonl")
-	event := func(seq int, id, key string) *nats.Msg {
-		return frame(t, uint64(seq), listenerwire.Envelope{EventID: id, Source: "github", SourceEventID: "delivery-1", DedupeKey: key, Topic: "notifications.role.lead", Payload: "{}"})
+	event := func(seq int, id, key, topic string, keptAt *int64) *nats.Msg {
+		return frame(t, uint64(seq), listenerwire.Envelope{EventID: id, Source: "github", SourceEventID: "delivery-1", DedupeKey: key, Topic: topic, KeptAt: keptAt, Payload: "{}"})
 	}
 	i := startMailWith(t, file)
-	i.Receive(event(1, "e1", "github.delivery-1"))
+	i.Receive(event(1, "e1", "github.delivery-1", "notifications.team.infra.all", nil))
 	i.waitPut("e1")
 
 	again := startMailWith(t, file)
-	again.Receive(event(2, "e1", "agent.takeover.e1"))
-	again.Receive(event(3, "e2", "github.delivery-1"))
-	again.Receive(event(4, "e3", "github.delivery-2"))
-	again.waitPut("e1", "e1", "e3")
+	keptAt := int64(1)
+	const role = "notifications.role.lead"
+	again.Receive(event(2, "e1", "agent.takeover.e1", role, nil))
+	again.Receive(event(3, "e2", contracts.RoleForwardDedupePrefix+"github.delivery-1", role, &keptAt))
+	again.Receive(event(4, "e3", contracts.RoleForwardDedupePrefix+"github.delivery-2", role, &keptAt))
+	again.Receive(event(5, "e4", contracts.RoleForwardDedupePrefix+"github.delivery-1", role, nil))
+	again.waitPut("e1", "e1", "e3", "e4")
 }
 
 func dispatchFrame(t testing.TB, name string) listenerwire.Envelope {
@@ -493,6 +496,151 @@ func TestOneEventByTwoRoutesIsOneMessage(t *testing.T) {
 	})
 }
 
+const noticeID = "503875d554a8b462eb6c32386b327894"
+
+func daemonNotice() listenerwire.Envelope {
+	return listenerwire.Envelope{
+		EventID: noticeID, Source: "agent", SourceEventID: "ae82b63453f1345f1714603a50313494", Topic: "notifications.role.legion-acme-acme-9001-architect",
+		DedupeKey: contracts.RoleForwardDedupePrefix + "legion-outbox:106", IssuedAt: 1796402593385, PayloadSummary: "owner-step on ACME-9001", TraceID: "6fa8932b0a6ed73052542c4d9abff150",
+		Payload: `{"kind":"owner-step","role":"architect","phase":"accepting","reason":"Accept ACME-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.","ownerStep":{"task":"default","kind":"step","place":5,"starts":1}}`,
+	}
+}
+
+const stableNoticeID = "091b54116fdda1938ee1a60758dec6b5"
+
+func stableNotice() listenerwire.Envelope {
+	return listenerwire.Envelope{
+		EventID: stableNoticeID, Source: "agent", SourceSession: "legion-daemon:LEGION", SourceEventID: "5d4c3b2a19087f6e5d4c3b2a19087f6e",
+		Topic: "notifications.role.legion-legion-legion-1-architect", DedupeKey: contracts.RoleForwardDedupePrefix + "legion-outbox:106:1767225600000000",
+		IssuedAt: 1767225600123, PayloadSummary: "owner-step on LEGION-1", TraceID: "7a6b5c4d3e2f10928374655647382910",
+		Payload: `{"kind":"owner-step","role":"architect","phase":"accepting","reason":"Accept LEGION-1: read the pull request's checks against the issue's verification, then sign off or ask for changes.","ownerStep":{"task":"default","kind":"step","place":5,"starts":1}}`,
+	}
+}
+
+// A Legion wake report and a root architect's start name a message by the id under which the adapter puts
+// it into the conversation. Each id here is written out from the envelope by hand, and the listener hears
+// only once the conversation has the copy.
+func TestEachDeliveryGoesInUnderItsDeliveryID(t *testing.T) {
+	t.Parallel()
+	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+	edited := changed(t, dispatchFrame(t, personsMessage), func(_, message, delivery map[string]any) {
+		message["edited_at"], delivery["attempt"] = "2026-12-30T06:01:12.123456+01:00", 2
+	})
+	forRole := dispatchFrame(t, "targeted message for a role, role-marked: PRIV's issue's message")
+	forRole.Topic = contracts.RoleTopicPrefix + "lead"
+	forwarded := agentSent("kept-event-1", "For the role.")
+	forwarded.Topic, forwarded.DedupeKey = contracts.RoleTopicPrefix+"lead", contracts.RoleForwardDedupePrefix+bus.PublishDedupePrefix+"0123456789abcdef0123456789abcdef"
+	unnamed := agentSent("", "A copy that names no event.")
+	unnamed.DedupeKey = ""
+	for _, row := range []struct {
+		name string
+		e    listenerwire.Envelope
+		data []byte
+		want string
+	}{
+		{name: "a person's message", e: dispatchFrame(t, personsMessage), want: post},
+		{name: "a person's edit, at the time of the edit in UTC", e: edited, want: post + "@2026-12-30T05:01:12.123456Z"},
+		{name: "a person's post to this session", e: dispatchFrame(t, "a direct post: a reply in the conversation"), want: "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"},
+		{name: "a person's message for a role", e: forRole, want: post},
+		{name: "a post that no person wrote", e: dispatchFrame(t, "a direct post: an Ask Rewrite side question"), want: "sent-event"},
+		{name: "a person's mention, which is for no one session", e: dispatchFrame(t, "a comment mention on another project's document"), want: "sent-event"},
+		{name: "an event of Dispatch without a delivery", e: dispatchFrame(t, "mention, the outbox's copy: PRIV's comment"), want: "dispatch-41"},
+		{name: "a role's kept copy that the listener forwards to the holder", e: forwarded, want: "kept-event-1"},
+		{name: "a notice under an id that the listener draws, as on a shared token or from an older listener", e: daemonNotice(), want: noticeID},
+		{name: "a notice of the daemon under the id of its outbox row, which the daemon names in the start", e: stableNotice(), want: stableNoticeID},
+		{name: "a copy with no event id, at its stream and sequence", e: unnamed, want: stream + ":5"},
+		{name: "a frame whose envelope is no JSON, at its stream and sequence", e: agentSent("m5", "x"), data: []byte("no JSON"), want: stream + ":5"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			i := startMail(t)
+			copied := frame(t, 5, row.e)
+			if row.data != nil {
+				copied.Data = row.data
+			}
+			i.Receive(copied)
+			i.waitPut(row.want)
+			i.read(func() { require.Equal(t, []string{"reply-5 received"}, i.replies, "the copy is confirmed before the conversation has it") })
+			shown := i.Recent(1)
+			require.Equal(t, []string{row.want, "waiting"}, []string{shown[0].ID, shown[0].State})
+			i.isSaved(row.want)
+			i.read(func() { require.Equal(t, []string{"reply-5 received", "reply-5 done"}, i.replies) })
+			require.Equal(t, "saved", i.Recent(1)[0].State)
+		})
+	}
+}
+
+// A delivery that the listener hands over again after a restart of the program, a later copy of one upstream
+// event under a new event id, or a notice that the daemon sends again goes in under the id of the first copy.
+// It starts no second turn, and the listener hears that each copy is in.
+func TestADeliveryThatComesAgainStartsNoSecondTurn(t *testing.T) {
+	t.Parallel()
+	github := listenerwire.Envelope{EventID: "e1", Source: "github", SourceEventID: "delivery-1", DedupeKey: "github.delivery-1", Topic: "notifications.github.o.r.pr.7", Payload: "{}"}
+	redelivered := github
+	redelivered.EventID = "e2"
+	retried := daemonNotice()
+	retried.SourceEventID, retried.TraceID, retried.IssuedAt = "0f3c2d1e4b5a69788796a5b4c3d2e1f0", "1e2d3c4b5a6978877869a5b4c3d2e1f0", retried.IssuedAt+60_000
+	refusedOnce := stableNotice()
+	refusedOnce.DedupeKey += ":r1"
+	refusedOnce.SourceEventID, refusedOnce.TraceID, refusedOnce.IssuedAt = "6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b", "2b3c4d5e6f708192a3b4c5d6e7f80912", refusedOnce.IssuedAt+60_000
+	for _, row := range []struct {
+		name         string
+		first, later listenerwire.Envelope
+		id, other    string
+	}{
+		{"a later copy of one upstream event under a new event id", github, redelivered, "e1", "e2"},
+		{"a notice that the daemon sends again under its event id", daemonNotice(), retried, noticeID, ""},
+		{"a notice that the daemon sends again after a refusal, under the id of its outbox row", stableNotice(), refusedOnce, stableNoticeID, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(testtmp.Dir(t, "state/names.jsonl"), "state", "names.jsonl")
+			h := startHub(t)
+			var mu sync.Mutex
+			var replies []string
+			start := func() (*Mail, *running) {
+				r := join(t, h)
+				return NewMail(MailConfig{Session: ownSession, Names: file, Put: r.Put, Reply: func(subject, word string) {
+					mu.Lock()
+					defer mu.Unlock()
+					replies = append(replies, subject+" "+word)
+				}}), r
+			}
+			confirmed := func(subjects ...string) {
+				t.Helper()
+				testwait.Eventually(t, fmt.Sprintf("%v to be confirmed", subjects), func() bool {
+					mu.Lock()
+					defer mu.Unlock()
+					return !slices.ContainsFunc(subjects, func(subject string) bool { return !slices.Contains(replies, subject+" done") })
+				})
+			}
+			mail, r := start()
+			mail.Receive(frame(t, 1, row.first))
+			h.waitFor(row.id)
+			h.save()
+			confirmed("reply-1")
+			h.end(acp.StopReasonEndTurn)
+			r.stop()
+			require.ErrorIs(t, testwait.Receive(t, "the end of the run", r.ended), context.Canceled)
+
+			mail, _ = start()
+			again := frame(t, 1, row.first)
+			again.Reply = "reply-1-again"
+			mail.Receive(again)
+			mail.Receive(frame(t, 2, row.later))
+			confirmed("reply-1-again", "reply-2")
+			require.Equal(t, []string{row.id}, h.said())
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			require.Equal(t, 1, h.turns, "a copy that came again started a turn of its own")
+			require.Contains(t, h.calls[row.id], acp.AgentMethodSessionPrompt, "the turn did not begin with the first copy")
+			if row.other != "" {
+				require.NotContains(t, h.calls, row.other, "the later copy was offered under its own event id")
+			}
+		})
+	}
+}
+
 func TestTheSenderHearsThatItsMessageNeverGoesIn(t *testing.T) {
 	t.Parallel()
 	i := startMail(t)
@@ -512,6 +660,12 @@ func TestTheSenderHearsThatItsMessageNeverGoesIn(t *testing.T) {
 		return slices.Contains(i.replies, "reply-1 done") && slices.Contains(i.replies, "reply-2 done") && slices.Contains(i.replies, "reply-3 done")
 	})
 	i.read(func() { require.Equal(t, []string{"session-2 plan_mode"}, i.told) })
+	var shown []string
+	for _, each := range i.Recent(3) {
+		shown = append(shown, each.ID)
+	}
+	require.NotContains(t, shown, "m1", "the inbox shows a message that never went in")
+	require.NotContains(t, shown, "m3", "the inbox shows a message that never went in")
 	given := i.log.String()
 	require.Contains(t, given, "message=m3 topic=notifications.agent."+ownSession+" reason=plan_mode", "nobody hears of this one, so the log names it")
 	require.Equal(t, 1, strings.Count(given, "\n"), "%s", given)

@@ -527,20 +527,26 @@ func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event
 		change(event, message, delivery)
 		key = fmt.Sprint(message["id"], ":", delivery["mode"])
 	}))
-	body, err := json.Marshal(listenerwire.SendRequest{TargetSession: hubSession, MessageBody: listenerwire.MessageBody{
+	status, answer := p.callAs(t, p.server.Token(t, listenerservertest.DispatchPrincipal), "/v1/messages/send", listenerwire.SendRequest{TargetSession: hubSession, MessageBody: listenerwire.MessageBody{
 		Source: "dispatch", Message: readDispatchEvent(e.Payload).Payload.Body, Payload: &e.Payload, IdempotencyKey: key,
 	}})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+}
+
+func (p *pod) callAs(t *testing.T, token, path string, body any) (int, []byte) {
+	t.Helper()
+	raw, err := json.Marshal(body)
 	require.NoError(t, err)
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, p.server.URL+"/v1/messages/send", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, p.server.URL+path, bytes.NewReader(raw))
 	require.NoError(t, err)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+p.server.Token(t, listenerservertest.DispatchPrincipal))
+	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
 	defer func() { _ = response.Body.Close() }()
 	answer, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, response.StatusCode, "%s", answer)
+	return response.StatusCode, answer
 }
 
 func asDelivery(mode string) func(event, message, delivery map[string]any) {
@@ -621,6 +627,246 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	require.Equal(t, []string{"d1"}, p.waiting)
 	require.Equal(t, "person:ana@example.com", p.writers["d1"])
 	require.Equal(t, "Please start.", p.hub.texts["d1"])
+}
+
+func (p *pod) keep(t *testing.T, token string, request listenerwire.PublishRequest) listenerwire.PublishResponse {
+	t.Helper()
+	status, answer := p.callAs(t, token, "/v1/messages/publish", request)
+	require.Equal(t, http.StatusAccepted, status, "%s", answer)
+	var kept listenerwire.PublishResponse
+	require.NoError(t, json.Unmarshal(answer, &kept))
+	require.True(t, kept.Kept, "%s", answer)
+	return kept
+}
+
+func dispatchForRole(role string, e listenerwire.Envelope, attempt string) listenerwire.PublishRequest {
+	e = forHub(e)
+	event := readDispatchEvent(e.Payload)
+	return listenerwire.PublishRequest{
+		Topic: contracts.RoleTopicPrefix + role, Keep: new(true),
+		DispatchPost: &listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: event.Payload.ID},
+		MessageBody:  listenerwire.MessageBody{Source: "dispatch", Message: event.Payload.Body, Payload: &e.Payload, IdempotencyKey: event.Payload.ID + ":" + attempt},
+	}
+}
+
+func roleWakeMessages(t *testing.T, wakes *nats.Subscription, role string, n int) []string {
+	t.Helper()
+	var named []string
+	testwait.Eventually(t, fmt.Sprintf("the wakes of role %s to name %d messages", role, n), func() bool {
+		wake, err := wakes.NextMsg(50 * time.Millisecond)
+		if err != nil {
+			require.ErrorIs(t, err, nats.ErrTimeout)
+			return false
+		}
+		var item listenerwire.Envelope
+		require.NoError(t, json.Unmarshal(wake.Data, &item))
+		var report listenerwire.LegionWakeReport
+		require.NoError(t, json.Unmarshal([]byte(item.Payload), &report))
+		if report.Kind == listenerwire.WakeKindRole && report.Role == role {
+			for _, id := range report.Messages {
+				if !slices.Contains(named, id) {
+					named = append(named, id)
+				}
+			}
+		}
+		return len(named) >= n
+	})
+	return named
+}
+
+// A message kept for a role that no session holds wakes the role under the id that the role's next holder
+// then shows, and those messages start one turn there. The listener writes the wake and the program puts the
+// messages in; each id is the one that the sender was told, or the one that Dispatch wrote. A copy that the
+// listener hands over again starts no second turn.
+func TestAKeptMessageStartsOneTurnUnderTheIDThatItsWakeNames(t *testing.T) {
+	t.Parallel()
+	const (
+		role = "lead"
+		post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+	)
+	p := startPod(t, http.NotFoundHandler())
+	wakes, err := testnats.Connect(t, p.server.NATSURL()).SubscribeSync(bus.LegionWakeTopic)
+	require.NoError(t, err)
+	sent := p.keep(t, listenerservertest.SharedToken, listenerwire.PublishRequest{Topic: contracts.RoleTopicPrefix + role, MessageBody: listenerwire.MessageBody{
+		Source: "agent", SourceSession: "session-2", Message: "For the role.", IdempotencyKey: "for-the-role",
+	}})
+	require.NotEmpty(t, sent.EventID)
+	dispatch := p.server.Token(t, listenerservertest.DispatchPrincipal)
+	p.keep(t, dispatch, dispatchForRole(role, dispatchFrame(t, personsMessage), "steer"))
+	p.keep(t, dispatch, dispatchForRole(role, changed(t, dispatchFrame(t, personsMessage), func(_, message, delivery map[string]any) {
+		message["edited_at"], delivery["attempt"] = "2026-12-30T06:01:12.123456+01:00", 2
+	}), "steer:2"))
+	ids := []string{sent.EventID, post, post + "@2026-12-30T05:01:12.123456Z"}
+	require.ElementsMatch(t, ids, roleWakeMessages(t, wakes, role, len(ids)))
+
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": role}, &said))
+	p.awaitRole(t, role)
+	p.awaitWaiting(t, len(ids))
+	var before int
+	func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		require.ElementsMatch(t, ids, p.waiting)
+		require.Equal(t, 1, p.turns)
+		require.True(t, slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(p.calls[id], acp.AgentMethodSessionPrompt) }),
+			"no message that the wake names started the turn: %v", p.calls)
+		before = p.asked
+	}()
+
+	t.Log("the launcher saves them, and both programs die before Envoy hears of that")
+	p.saveUnseen()
+	p.killProgram(t)
+	p.start()
+	p.startProgram(t)
+	p.awaitConfirmed(t)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Greater(t, p.asked, before, "no copy came again, so this shows nothing about a repeat")
+	require.ElementsMatch(t, ids, p.conversation)
+	require.Empty(t, p.waiting)
+	require.Equal(t, 1, p.turns)
+}
+
+func dispatchMessage(seq int, post, text string) string {
+	return fmt.Sprintf(`{"id":%d,"issue_key":"INFRA-7","project":"INFRA","seq":%d,"type":"message.created","actor":{"kind":"user","id":"alice"},"notify":true,`+
+		`"created_at":"2027-01-02T09:00:00Z","payload":{"id":%q,"issue_key":"INFRA-7","author":{"kind":"user","id":"alice"},"body":%q,"created_at":"2027-01-02T09:00:00Z","deliveries":null}}`, seq, seq, post, text)
+}
+
+func keptByDispatch(role, post, key, text, event string) listenerwire.PublishRequest {
+	return listenerwire.PublishRequest{
+		Topic: contracts.RoleTopicPrefix + role, Keep: new(true),
+		DispatchPost: &listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: post},
+		MessageBody:  listenerwire.MessageBody{Source: "dispatch", Message: text, Payload: &event, IdempotencyKey: key},
+	}
+}
+
+func (p *pod) unconfirmed(t *testing.T) uint64 {
+	t.Helper()
+	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
+	require.NoError(t, err)
+	name, ok := bus.SessionConsumerName(hubSession)
+	require.True(t, ok)
+	info, err := js.ConsumerInfo(bus.Stream, name)
+	require.NoError(t, err)
+	return uint64(info.NumAckPending) + info.NumPending
+}
+
+// One event that Dispatch sends to a team and to a role starts one turn. The team's copy comes first and the
+// conversation saves it. The role's copy is kept while the agent is away, and comes when the agent is back:
+// the program shows it under the id of the team's copy, the launcher starts no turn for it, and the listener
+// hears that it is in. Without the team's copy, the role's copy starts the turn under the id that its wake
+// names, and the listener hears that it is in only once the conversation saves it. Either way the next
+// message for the role wakes the role under its own id alone and starts a turn.
+func TestAnEventThatCameOnATeamStartsNoSecondTurnWhenItsKeptRoleCopyComes(t *testing.T) {
+	t.Parallel()
+	const (
+		role     = "lead"
+		post     = "3c9e2f47-8d1a-4b6e-9f05-7a2c4d6e8b10"
+		next     = "9b1d3f5a-2c4e-4d6f-8a0b-1c3e5f7a9b2d"
+		teamCopy = "dispatch-7-team"
+		said     = "The build on main is red."
+	)
+	for _, row := range []struct {
+		name string
+		came bool
+	}{
+		{"the team's copy is in the conversation", true},
+		{"no copy came on the team", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server := listenerservertest.Start(t, listenerservertest.WithRetryWindow(time.Second))
+			p := newPodAt(t, server, server.URL, "", http.NotFoundHandler(), func(*hub) {})
+			testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
+			conn := testnats.Connect(t, server.NATSURL())
+			var answer map[string]any
+			require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &answer))
+			require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": role}, &answer))
+			p.awaitRole(t, role)
+			dispatch := server.Token(t, listenerservertest.DispatchPrincipal)
+			keptWhileAway := func(request listenerwire.PublishRequest) string {
+				t.Helper()
+				wakes, err := conn.SubscribeSync(bus.LegionWakeTopic)
+				require.NoError(t, err)
+				p.admits(false)
+				require.Zero(t, p.leaves(t), "%s", p.program.Output.String())
+				require.Empty(t, p.holder(t, role).Holder)
+				sent := p.keep(t, dispatch, request)
+				require.Equal(t, []string{sent.EventID}, roleWakeMessages(t, wakes, role, 1), "the wake names a message other than the one kept now")
+				require.NoError(t, wakes.Unsubscribe())
+				p.resumed = true
+				p.startProgram(t)
+				p.awaitRole(t, role)
+				p.admits(true)
+				return sent.EventID
+			}
+
+			shown := ""
+			if row.came {
+				js, err := conn.JetStream()
+				require.NoError(t, err)
+				raw, err := json.Marshal(listenerwire.Envelope{
+					EventID: teamCopy, Source: "dispatch", Topic: team, DedupeKey: bus.PublishDedupePrefix + post + ":7",
+					IssuedAt: 1798880400000, PayloadSummary: said, Payload: dispatchMessage(7, post, said),
+				})
+				require.NoError(t, err)
+				_, err = js.Publish(team, raw)
+				require.NoError(t, err)
+				p.waitFor(teamCopy)
+				p.save()
+				p.end(acp.StopReasonEndTurn)
+				p.awaitConfirmed(t)
+				shown = teamCopy
+			}
+			kept := keptWhileAway(keptByDispatch(role, post, post+":7", said, dispatchMessage(7, post, said)))
+			if row.came {
+				testwait.Eventually(t, "the role's copy to reach the launcher", func() bool {
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					_, own := p.calls[kept]
+					return own || slices.ContainsFunc(p.keys[teamCopy], func(asked string) bool {
+						return strings.HasSuffix(asked, " envoy.role.forward.publish.3c9e2f47-8d1a-4b6e-9f05-7a2c4d6e8b10:7")
+					})
+				})
+				func() {
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					require.NotContains(t, p.calls, kept, "the role's copy was shown under its own id beside the team's copy of its event")
+				}()
+				p.awaitConfirmed(t)
+				require.Contains(t, p.program.Output.String(), "delivery="+kept+" message="+teamCopy, "the program does not say under which id the copy that the wake names went in")
+			} else {
+				shown = kept
+				p.waitFor(kept)
+				require.NotZero(t, p.unconfirmed(t), "the listener heard that the role's copy is in before the conversation saved it")
+				p.save()
+				p.end(acp.StopReasonEndTurn)
+				p.awaitConfirmed(t)
+			}
+			func() {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				require.Equal(t, 1, p.turns, "the copies of one event started more than one turn")
+				require.Contains(t, p.calls[shown], acp.AgentMethodSessionPrompt, "the turn did not begin with the copy that the conversation has")
+				require.Equal(t, []string{shown}, p.conversation)
+				require.Empty(t, p.waiting)
+			}()
+
+			t.Log("the next message for the role wakes it under its own id and starts a turn")
+			after := keptWhileAway(keptByDispatch(role, next, next+":8", "Deploy the fix.", dispatchMessage(8, next, "Deploy the fix.")))
+			p.waitFor(shown, after)
+			func() {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				require.Equal(t, 2, p.turns)
+				require.Contains(t, p.calls[after], acp.AgentMethodSessionPrompt)
+			}()
+			p.save()
+			p.end(acp.StopReasonEndTurn)
+			p.awaitConfirmed(t)
+		})
+	}
 }
 
 func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {

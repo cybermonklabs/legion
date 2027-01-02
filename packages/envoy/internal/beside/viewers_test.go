@@ -2,6 +2,7 @@ package beside
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
@@ -163,7 +165,12 @@ func TestAViewerGetsTheLastLinesOfTheAgentAndThenTheEnd(t *testing.T) {
 		require.NoError(t, conn.Close())
 	}
 	testwait.Eventually(t, "the program to hear of the agent's end", func() bool {
-		_, err := acprelay.Dial(testwait.Context(t), dispatch, hubSession)
+		probe, cancel := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)
+		defer cancel()
+		conn, err := acprelay.Dial(probe, dispatch, hubSession)
+		if err == nil {
+			_ = conn.Close()
+		}
 		return errors.Is(err, acprelay.ErrNobody)
 	})
 	go func() {

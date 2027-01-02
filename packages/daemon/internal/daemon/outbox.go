@@ -680,10 +680,29 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
+		var deliveries []string
+		if row.Kind == record.OutboxKindSupervise {
+			err := tx.QueryRow(ctx, `select deliveries from outbox
+				where id = $1 and lease_token = $2 and payload->>'op' = 'start' for update`,
+				row.ID, row.LeaseToken).Scan(&deliveries)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		logDeliveries := func() {
+			if len(deliveries) > 0 {
+				pg.OnCommit(ctx, func() {
+					r.logger().Info("outbox start row settled with deliveries", "row", row.ID, "issue", row.Issue, "deliveries", deliveries)
+				})
+			}
+		}
 		if step != nil {
 			err := r.finishOwnerStep(ctx, tx, row, *step)
 			if errors.Is(err, record.ErrOutboxLeaseLost) {
 				return nil
+			}
+			if err == nil {
+				logDeliveries()
 			}
 			return err
 		}
@@ -711,6 +730,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := finish(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
+		logDeliveries()
 		if finished != nil && !keepsOtherCloses && finished.stopped == "" {
 			if finished.successor.Kind != "" {
 				if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
@@ -3016,7 +3036,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			case ownerStepNoHolder:
 				return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrNoHolder)
 			case ownerStepWaitsForCheckout:
-				if err := r.wakeRootForNotice(ctx, tree, architect, dedupeKey); err != nil {
+				if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
 					return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
 				}
 				return fmt.Errorf("%w: the owner-step of %s waits for the architect %s's receiving checkout", errNoticeWaits, row.Issue, architect)
@@ -4608,10 +4628,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if brought != nil {
 			return brought
 		}
-		if deliveries := payload.Deliveries.IDs(); len(deliveries) > 0 {
-			r.log.Info("outbox start brings back its claim for the deliveries it carries", "row", row.ID, "issue", issue.Key, "claim", token,
-				"role", payload.Role, "deliveries", deliveries)
-		}
 		held, gave := machine.Claim(), false
 		if task != nil && payload.RuleResume && payload.LevelResume() && !supervise.HoldsWork(held.Pending) {
 			revision, completion, err := store.ReadPhaseCompletion(ctx, r.pool, token)
@@ -4659,6 +4675,24 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				gave = true
 			}
 			told = true
+		}
+		if payload.Role == claim.RoleArchitect && claim.IsTreeRoot(issue.Key, issue.Tree) &&
+			current.Session != "" && payload.WakeKind == "" && (told || keeps) {
+			delivery := task.ID
+			if keeps {
+				delivery = held.Pending.ID
+			}
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				linked, err := r.records.JoinStartDeliveries(ctx, tx, row.ID, []string{delivery})
+				if err == nil && !linked {
+					pg.OnCommit(ctx, func() {
+						r.logger().Warn("outbox start did not retain its task ID", "row", row.ID, "issue", issue.Key, "delivery", delivery)
+					})
+				}
+				return err
+			}); err != nil {
+				return fmt.Errorf("link task %s to start row %d: %w", delivery, row.ID, err)
+			}
 		}
 		if payload.OwedEffect != 0 && (told || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
 			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), r.coreTime()); err != nil {

@@ -2851,6 +2851,7 @@ type podGrant struct {
 
 func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) (err error) {
 	starting, started := m.startable(ctx)
+	startRow := m.claim.LastStartRow
 	defer started()
 	defer func() {
 		if err != nil && !errors.Is(err, ErrStartStopped) && errors.Is(context.Cause(starting), ErrStartStopped) {
@@ -2921,7 +2922,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.leftPodRoundAt(loc)
 			m.armBoot()
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
-				"resumed", way != wayNone, "resumedBy", string(way))
+				"resumed", way != wayNone, "resumedBy", string(way), "start_row", startRow)
 			m.podStarted(hold, loc)
 			recorded := false
 			if m.deps.LaunchStarted != nil {

@@ -189,7 +189,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	}
 	var delivery string
 	if r.pool != nil && r.records != nil {
-		if delivery, err = r.sendKey(ctx, row); err != nil {
+		if delivery, err = r.noticeDelivery(ctx, row, architect, published); err != nil {
 			return fmt.Errorf("read the delivery of the notice for %s to start its architect %s: %w", row.Issue, architect, err)
 		}
 	}
@@ -197,6 +197,47 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
+}
+
+func (r *outbox) noticeDelivery(ctx context.Context, row record.OutboxRow, architect claim.Token, published error) (string, error) {
+	stated := notify.StatedEventID(published)
+	if stated == "" {
+		return "", nil
+	}
+	topic := notify.RoleTopicPrefix + string(architect)
+	var key string
+	if first := row.FirstPublish; first != nil {
+		key = first.DedupeKey
+		if first.Topic != "" {
+			topic = first.Topic
+		}
+		if target := first.TaskNoticeTarget; target.Session != "" {
+			topic = notify.RoleTopicPrefix + target.Role
+		}
+	} else {
+		composed, err := r.sendKey(ctx, row)
+		if err != nil {
+			return "", err
+		}
+		key = composed
+	}
+	session := publisherSession(r.notices)
+	if own := listenerwire.DaemonNoticeEventID(session, topic, key); own != stated {
+		r.log.Warn("outbox notice names no delivery for its architect's start: the listener states an id that is not the one the daemon gives this attempt",
+			"row", row.ID, "issue", row.Issue, "architect", architect, "session", session, "topic", topic, "key", key, "stated", stated, "own", own)
+		return "", nil
+	}
+	return stated, nil
+}
+
+func publisherSession(roles notify.Roles) string {
+	if keeper, ok := roles.(epochKeeper); ok {
+		roles = keeper.Roles
+	}
+	if named, ok := roles.(interface{ NoticeOrigin() string }); ok {
+		return named.NoticeOrigin()
+	}
+	return ""
 }
 
 func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot, architect claim.Token, outcome string) error {
@@ -226,6 +267,11 @@ func wakesRoot(root record.Issue, held supervise.ClaimView) bool {
 	return held.State == supervise.StateQueued && held.Session != "" && !held.StopHolds() && record.InWorkflow(root) && !root.Lingers()
 }
 
+func joinsRootStart(root record.Issue, held supervise.ClaimView, carried []string) bool {
+	return held.State != supervise.StateQueued && held.LastStartRow != 0 && len(carried) > 0 && held.Session != "" &&
+		!held.StopHolds() && !held.ProjectReleased() && record.InWorkflow(root) && !root.Lingers()
+}
+
 func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token, deliveries ...string) error {
 	root := tree.root
 	own, err := claim.NewToken(tree.project, root.Key, claim.RoleArchitect)
@@ -233,34 +279,28 @@ func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, archi
 		return nil
 	}
 	held := r.supervisedClaim(architect)
-	if !wakesRoot(root, held) {
+	carried := record.StartDeliveries(deliveries...).IDs()
+	taken := joinsRootStart(root, held, carried)
+	if !taken && !wakesRoot(root, held) {
 		return nil
 	}
-	carried := record.StartDeliveries(deliveries...).IDs()
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		run, err := r.records.RoleRun(ctx, tx, architect, root, claim.RoleArchitect)
 		if err != nil {
 			return err
 		}
 		run.Claim = nil
+		if taken {
+			run.Queued = slices.DeleteFunc(run.Queued, func(start record.QueuedSupervise) bool {
+				return start.ID != held.LastStartRow
+			})
+			return r.joinRootStart(ctx, tx, root, architect, run, carried)
+		}
 		if _, coming := workflow.ArchitectStartPending(root, 0, run); coming {
 			if len(carried) == 0 {
 				return nil
 			}
-			joined, err := workflow.JoinQueuedStart(ctx, tx, r.records, run, carried...)
-			if err != nil {
-				return err
-			}
-			pg.OnCommit(ctx, func() {
-				if joined == 0 {
-					r.log.Warn("outbox notice finds the root architect coming back on a start already running or full; that start does not carry the notice's delivery",
-						"issue", root.Key, "architect", architect, "deliveries", carried)
-					return
-				}
-				r.log.Info("outbox notice joins its delivery to the start of the root architect already queued",
-					"issue", root.Key, "architect", architect, "row", joined, "deliveries", carried)
-			})
-			return nil
+			return r.joinRootStart(ctx, tx, root, architect, run, carried)
 		}
 		start, err := record.NewOutboxRow(root.Key, workflow.SessionWakeRow(root, pods.WakeRoleMessage, string(architect), carried...), r.now())
 		if err != nil {
@@ -274,6 +314,23 @@ func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, archi
 		})
 		return nil
 	})
+}
+
+func (r *outbox) joinRootStart(ctx context.Context, tx pgx.Tx, root record.Issue, architect claim.Token, run record.RoleRun, carried []string) error {
+	joined, err := workflow.JoinQueuedStart(ctx, tx, r.records, run, carried...)
+	if err != nil {
+		return err
+	}
+	pg.OnCommit(ctx, func() {
+		if joined == 0 {
+			r.log.Warn("outbox notice finds the root architect's start ended or full; it does not carry the notice's delivery",
+				"issue", root.Key, "architect", architect, "deliveries", carried)
+			return
+		}
+		r.log.Info("outbox notice joins its delivery to the root architect's start",
+			"issue", root.Key, "architect", architect, "row", joined, "deliveries", carried)
+	})
+	return nil
 }
 
 func reholdMark(key string, resends int) string {

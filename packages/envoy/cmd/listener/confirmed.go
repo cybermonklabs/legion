@@ -306,7 +306,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			}
 		}
 	} else {
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, false, s.record.noticeEventID)
 	}
 	s.record.charge.woke()
 	refuseRole := s.record.refuseRoleHolder
@@ -320,7 +320,11 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.refused(err)
 			return
 		}
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil, keptMessages(kept, err)...)
+		woken := keptMessages(kept, err)
+		if err != nil {
+			woken = []string{s.record.noticeEventID}
+		}
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil, woken...)
 		if err == nil {
 			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
 				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
@@ -468,10 +472,10 @@ func (s *roleSend) missConfirmed() bool {
 }
 
 func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
-	if kept.repeat {
+	duplicate := s.record.answerStored(&s.item, kept.item, s.sender)
+	if kept.repeat || s.record.noticeEventID != "" && duplicate {
 		s.record.charge.forgive()
 	}
-	duplicate := s.record.answerStored(&s.item, kept.item, s.sender)
 	s.hold(result)
 	s.accept(duplicate, func() {
 		s.record.holder = s.holder
@@ -638,11 +642,16 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 }
 
 func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
+	side := d.sides.of(role)
+	if named := daemonNoticeEventID(r, side, role, item, vouched); named != "" {
+		item.EventID, sender.eventID, record.noticeEventID = named, named, named
+		record.item = &item
+	}
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
-	if side := d.sides.of(role); !side.listener() {
+	if !side.listener() {
 		send.pass(r, request, side)
 		return
 	}

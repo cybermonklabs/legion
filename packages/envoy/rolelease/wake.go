@@ -9,11 +9,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Unread is a copy that waits in the role's mailbox. EventID is the event id its sender was told, where
-// the reader knows it.
+// Unread is a copy that waits in the role's mailbox. DeliveryID is the id under which the agent's adapter shows
+// the message (listenerwire.DeliveryID), where the reader knows it.
 type Unread struct {
-	ID      string
-	EventID string
+	ID         string
+	DeliveryID string
 	Mentions
 }
 
@@ -28,7 +28,7 @@ const (
 )
 
 // Nudge is a push or a wake. The fields that its kind does not use are empty, so none of them can slip
-// into a message that may not hold it. A wake's Messages are the ids of the mail it is for, in stored order.
+// into a message that may not hold it. A wake's Messages are the delivery ids of the mail it is for, in stored order.
 type Nudge struct {
 	Kind     NudgeKind
 	Role     Role
@@ -68,8 +68,8 @@ func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	default:
 		var messages []string
 		for _, u := range mail[i:] {
-			if visible(u) && u.EventID != "" && !slices.Contains(messages, u.EventID) {
-				messages = append(messages, u.EventID)
+			if visible(u) && u.DeliveryID != "" && !slices.Contains(messages, u.DeliveryID) {
+				messages = append(messages, u.DeliveryID)
 			}
 		}
 		return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, Messages: messages, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,

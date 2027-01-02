@@ -120,6 +120,7 @@ type delivery struct {
 	topic    string
 	replies  []string
 	envelope listenerwire.Envelope
+	deliveryID string
 	event    dispatchEvent
 }
 
@@ -217,7 +218,8 @@ func (m *Mail) take(d *delivery, data []byte) {
 			return
 		}
 	}
-	message := Message{ID: m.names.id(e, listenerwire.DeliveryID(e, d.key)), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
+	d.deliveryID = listenerwire.DeliveryID(e, d.key)
+	message := Message{ID: m.names.id(e, d.deliveryID), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
 	switch {
 	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
 		message.Writer = legionacp.ActorLegion
@@ -232,6 +234,9 @@ func (m *Mail) put(d *delivery, message Message) {
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
+		if refused == "" && d.deliveryID != "" && d.deliveryID != message.ID {
+			m.cfg.Log.Info("a message copy settled under its first delivery ID", "delivery", d.deliveryID, "message", message.ID)
+		}
 		if e := d.envelope; refused != "" && refused != "taken_back" {
 			if fromAgent(e) {
 				go func() {

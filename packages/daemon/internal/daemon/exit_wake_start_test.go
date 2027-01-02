@@ -2,8 +2,9 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -50,6 +51,44 @@ func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T
 					t.Fatalf("run the start %+v: %v", start, err)
 				}
 				testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
+				if tc.task {
+					want := fmt.Sprintf("outbox:%d", row.ID)
+					var deliveries []string
+					if err := pool.QueryRow(ctx, `select deliveries from outbox where id = $1`, row.ID).Scan(&deliveries); err != nil {
+						t.Fatalf("read the task's start row %d: %v", row.ID, err)
+					}
+					if !slices.Equal(deliveries, []string{want}) || machine.Claim().Pending == nil || machine.Claim().Pending.ID != want {
+						t.Fatalf("start row %d carries %q and the supervisor has %+v, want task delivery %s in both", row.ID, deliveries, machine.Claim().Pending, want)
+					}
+					if err := runner.finish(ctx, row, nil); err != nil {
+						t.Fatalf("finish the start row %d: %v", row.ID, err)
+					}
+					return row
+				}
+				joining, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer joining.Rollback(ctx)
+				joined, err := records.JoinStartDeliveries(ctx, joining, row.ID, []string{"event-kept-late", "event-kept-2"})
+				if err != nil || !joined {
+					t.Fatalf("join the wake arriving during the lease = %t, %v", joined, err)
+				}
+				finished := make(chan error, 1)
+				go func() { finished <- runner.finish(ctx, row, nil) }()
+				holder := int32(joining.Conn().PgConn().PID())
+				testwait.Eventually(t, "outbox finish waits on the transaction joining a late delivery", func() bool {
+					var waiting bool
+					err := pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+						where datname = current_database() and $1::int = any(pg_blocking_pids(pid)))`, holder).Scan(&waiting)
+					return err == nil && waiting
+				})
+				if err := joining.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-finished; err != nil {
+					t.Fatalf("finish the start row %d: %v", row.ID, err)
+				}
 				return row
 			}
 
@@ -68,11 +107,17 @@ func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T
 				t.Fatalf("the started architect records session %q and task %+v; want its kept session ses-root and the start's task %q",
 					held.Session, held.Pending, start.Task)
 			}
-			carries := strings.Contains(logged.String(), `"msg":"outbox start brings back its claim for the deliveries it carries"`) &&
-				strings.Contains(logged.String(), `"deliveries":["event-kept-1","event-kept-2"]`)
-			if carries == tc.task {
-				t.Fatalf("the start of row %d (a task's start: %t) logged that it carries the kept messages' deliveries: %t, want it only for the message's start:\n%s",
-					row.ID, tc.task, carries, logged)
+			receipts := jsonLines(t, logged, "outbox start row settled with deliveries")
+			if len(receipts) != 1 || receipts[0]["row"] != float64(row.ID) {
+				t.Fatalf("settled deliveries = %v, want one record for start row %d", receipts, row.ID)
+			}
+			want := []any{"event-kept-1", "event-kept-2", "event-kept-late"}
+			if tc.task {
+				want = []any{fmt.Sprintf("outbox:%d", row.ID)}
+			}
+			ids, _ := receipts[0]["deliveries"].([]any)
+			if !slices.Equal(ids, want) {
+				t.Fatalf("start row %d settled with deliveries %v, want %v", row.ID, ids, want)
 			}
 		})
 	}

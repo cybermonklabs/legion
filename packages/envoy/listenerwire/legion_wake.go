@@ -1,8 +1,11 @@
 package listenerwire
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -10,10 +13,11 @@ import (
 // LegionWakeReport is what the Legion daemons read on their wake lanes: a role or a session that has a
 // message and no running agent, or a listener that has started. The listener and the role service write it.
 //
-// Messages names the messages kept for a role that the wake is for, by the event id under which each is
-// kept. The sender was told that id, and the forward to the role's next holder carries it, so the start of
-// the role's agent can carry it too. A wake names at most MaxLegionWakeMessages of them; a wake that keeps
-// nothing names none.
+// Messages names the kept messages that the wake is for, using DeliveryID.
+// A wake names at most MaxLegionWakeMessages of them. A wake that keeps nothing names none, except for a Legion
+// daemon's notice that no holder took and the listener kept nothing of: the daemon keeps that notice in its outbox
+// row and sends it again, so such a wake, with Kept false, names the id that the listener gives the notice
+// (DaemonNoticeEventID).
 type LegionWakeReport struct {
 	Kind     string   `json:"kind"`
 	Role     string   `json:"role,omitempty"`
@@ -62,6 +66,68 @@ func DeliveryID(e Envelope, fallback string) string {
 		return e.EventID
 	}
 	return fallback
+}
+
+// DaemonNoticeEventID is the event id of a notice that a Legion daemon publishes as itself on a role topic
+// under the key of one of its outbox rows. The listener gives the notice this id only where the daemon's
+// broker token proves origin, the daemon's session, and the notice names origin as its source session. The
+// daemon computes the same id to name the notice in the start of the agent that the notice wakes.
+//
+// key names the row by its id and the microsecond it was created: "legion-outbox:", the id, ":" and the
+// time, each a decimal number with no leading zero. After n refusals of the row's attempts, the daemon
+// sends the row under the same key followed by ":r" and n. The id leaves that count out, so every attempt
+// of one row has one id. Two stored copies with that id are copies of one attempt: the listener stores no
+// copy of an attempt that it refuses, and the daemon sends the row under a new count only after a refusal,
+// so no attempt under an earlier count left a copy that a session can show. A row whose key has no creation
+// time keeps the id that the listener draws for each message.
+//
+// The id is the first 32 hex characters of the SHA-256 of the kind of the message, origin, topic and the
+// row's key, each written as its length in bytes, ":" and itself. It is "" where origin or topic is empty,
+// or key does not name a row in that form.
+func DaemonNoticeEventID(origin, topic, key string) string {
+	row, ok := outboxRowKey(key)
+	if !ok || origin == "" || topic == "" {
+		return ""
+	}
+	var identity strings.Builder
+	for _, part := range [...]string{daemonNoticeKind, origin, topic, row} {
+		identity.WriteString(strconv.Itoa(len(part)))
+		identity.WriteByte(':')
+		identity.WriteString(part)
+	}
+	sum := sha256.Sum256([]byte(identity.String()))
+	return hex.EncodeToString(sum[:16])
+}
+
+const (
+	daemonNoticeKind   = "legion-daemon-notice"
+	outboxRowKeyPrefix = "legion-outbox:"
+)
+
+func outboxRowKey(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, outboxRowKeyPrefix)
+	if !ok {
+		return "", false
+	}
+	parts := strings.Split(rest, ":")
+	switch {
+	case len(parts) == 2:
+	case len(parts) == 3 && strings.HasPrefix(parts[2], "r") && keyNumber(parts[2][1:]):
+	default:
+		return "", false
+	}
+	if !keyNumber(parts[0]) || !keyNumber(parts[1]) {
+		return "", false
+	}
+	return outboxRowKeyPrefix + parts[0] + ":" + parts[1], true
+}
+
+func keyNumber(digits string) bool {
+	if digits == "" || digits[0] < '1' || digits[0] > '9' {
+		return false
+	}
+	_, err := strconv.ParseInt(digits, 10, 64)
+	return err == nil
 }
 
 func personsPostID(payload string) (string, bool) {

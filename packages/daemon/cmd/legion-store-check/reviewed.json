@@ -1,6 +1,11 @@
 {
   "migrations": [
     {
+      "name": "outbox_deliveries",
+      "sha256": "08b2db53a8e1099e0a2d74c937ab589f64f66bd992c70d1e82a99c1628542d51",
+      "effect": "adds"
+    },
+    {
       "name": "obsolete_holds",
       "sha256": "a59e023f63405a58b3cf490ce3a249d204df01755c2c64500d278269e32006cd",
       "effect": [

@@ -209,6 +209,10 @@ func NewWithTransport(baseURL string, transport http.RoundTripper, sourceSession
 	}}
 }
 
+// NoticeOrigin is the session as which the listener knows this publisher as a Legion daemon: the session of the
+// broker token that it presents, or "" where it presents the Envoy token, which proves no daemon.
+func (p *HTTPPublisher) NoticeOrigin() string { return p.sourceSession }
+
 func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error) {
 	return p.publish(ctx, topic, message, payload, dedupeKey, false)
 }
@@ -272,6 +276,9 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	}
 	answer := publishRefusal(op, response.StatusCode, answered,
 		fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut)))
+	if stated := statedEventID(response.StatusCode, answered, cut); stated != "" && errors.Is(answer, ErrNoHolder) {
+		answer = statedEvent{error: answer, eventID: stated}
+	}
 	if errors.Is(answer, ErrPublishRefused) || errors.As(answer, new(*EndedError)) {
 		return Published{}, answer
 	}
@@ -292,6 +299,36 @@ func storedFor(body io.Reader) string {
 		return ""
 	}
 	return answer.Holder
+}
+
+func statedEventID(status int, body []byte, cut bool) string {
+	if status != http.StatusNotFound || cut {
+		return ""
+	}
+	var refusal listenerwire.RoleRefusal
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	return refusal.EventID
+}
+
+type statedEvent struct {
+	error
+	eventID string
+}
+
+func (e statedEvent) Unwrap() error { return e.error }
+
+// StatedEventID is the event id that the listener's refusal err states for its message, refused for want of a
+// holder: the id under which the listener forwards the message when an attempt under the same row key reaches a
+// holder (listenerwire.DaemonNoticeEventID). It is "" where err states none, as a listener of an earlier release
+// and every other refusal do.
+func StatedEventID(err error) string {
+	var stated statedEvent
+	if errors.As(err, &stated) {
+		return stated.eventID
+	}
+	return ""
 }
 
 func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {

@@ -209,6 +209,58 @@ func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 	}
 }
 
+func TestANoHolderRefusalStatesTheEventIDOnlyWhereTheListenerSaysIt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		stated   string
+		noHolder bool
+	}{
+		{"a listener that names the notice's id", http.StatusNotFound, `{"error":"no holder for role legion-legion-legion-1-architect","reason":"unclaimed","claim_revision":0,"event_id":"091b54116fdda1938ee1a60758dec6b5"}`, "091b54116fdda1938ee1a60758dec6b5", true},
+		{"a lapsed holder's refusal that names it", http.StatusNotFound, `{"error":"role legion-legion-legion-1-architect holder ses_a lapsed; claim retained (last seen 1)","reason":"holder_lapsed","holder":"ses_a","last_seen":1,"claim_released":false,"claim_revision":3,"event_id":"091b54116fdda1938ee1a60758dec6b5"}`, "091b54116fdda1938ee1a60758dec6b5", true},
+		{"a listener of an earlier release", http.StatusNotFound, `{"error":"no holder for role legion-legion-legion-1-architect","reason":"unclaimed","claim_revision":0}`, "", true},
+		{"a route the listener lacks, whatever it names", http.StatusNotFound, `{"error":"not found","event_id":"091b54116fdda1938ee1a60758dec6b5"}`, "", false},
+		{"a stream that is down, whatever it names", http.StatusInternalServerError, `{"error":"nats: no response from stream","event_id":"091b54116fdda1938ee1a60758dec6b5"}`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			_, err := NewWithTransport(server.URL, http.DefaultTransport, "legion-daemon:LEGION").Publish(context.Background(),
+				"notifications.role.legion-legion-legion-1-architect", "held on LEGION-1", map[string]string{"kind": "held"}, "legion-outbox:106:1767225600000000")
+			if err == nil {
+				t.Fatalf("publish answered by %d %s = no error, want a refusal", tc.status, tc.body)
+			}
+			if got := StatedEventID(err); got != tc.stated {
+				t.Fatalf("StatedEventID(%v) = %q, want %q", err, got, tc.stated)
+			}
+			if got := errors.Is(err, ErrNoHolder); got != tc.noHolder {
+				t.Fatalf("errors.Is(%v, ErrNoHolder) = %t, want %t", err, got, tc.noHolder)
+			}
+			if tc.noHolder && !errors.Is(err, ErrPublishRefused) {
+				t.Fatalf("errors.Is(%v, ErrPublishRefused) = false, want a refusal of the message itself", err)
+			}
+		})
+	}
+	if got := StatedEventID(nil); got != "" {
+		t.Fatalf("StatedEventID(nil) = %q, want none", got)
+	}
+}
+
+func TestOnlyAPublisherWithTheDaemonsBrokerTokenHasANoticeOrigin(t *testing.T) {
+	if got := NewWithTransport("http://listener.invalid", http.DefaultTransport, "legion-daemon:LEGION").NoticeOrigin(); got != "legion-daemon:LEGION" {
+		t.Fatalf("broker publisher's NoticeOrigin() = %q, want legion-daemon:LEGION", got)
+	}
+	if got := New("http://listener.invalid", "envoy-token").NoticeOrigin(); got != "" {
+		t.Fatalf("Envoy-token publisher's NoticeOrigin() = %q, want none", got)
+	}
+}
+
 func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

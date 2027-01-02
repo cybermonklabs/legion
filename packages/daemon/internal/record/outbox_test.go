@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 type unsupportedOutboxPayload struct{}
@@ -2051,8 +2052,8 @@ func TestAStartCarriesEachValidDeliveryOnceAndNoOtherOperationCarriesOne(t *test
 	if err != nil {
 		t.Fatalf("encode a start that carries two deliveries: %v", err)
 	}
-	if !strings.Contains(string(row.Payload), `"deliveries":["event-1","event-2"]`) {
-		t.Errorf("the stored start = %s, want it to carry the deliveries event-1 and event-2", row.Payload)
+	if strings.Contains(string(row.Payload), `"deliveries"`) {
+		t.Errorf("the stored payload = %s, want a payload an earlier daemon can decode", row.Payload)
 	}
 	decoded, err := DecodeOutboxPayload(row)
 	if err != nil {
@@ -2070,13 +2071,75 @@ func TestAStartCarriesEachValidDeliveryOnceAndNoOtherOperationCarriesOne(t *test
 		t.Errorf("the stored start that carries no delivery = %s, want no deliveries key", plain.Payload)
 	}
 
-	for _, deliveries := range []string{`["event-1","event-1"]`, `[""]`, `["bell\u0007"]`, `"event-1"`} {
+	for _, deliveries := range []string{`["event-1","event-2"]`, `["event-1","event-1"]`, `[""]`, `["bell\u0007"]`, `"event-1"`} {
 		body := `{"op":"start","tree":"LEGION-208","role":"architect","generation":3,"task":"A message waits.","deliveries":` + deliveries + `}`
 		if _, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-208", Kind: OutboxKindSupervise, Payload: json.RawMessage(body)}); err == nil {
-			t.Errorf("decode of a start that carries the deliveries %s succeeded, want it refused", deliveries)
+			t.Errorf("a payload with the deliveries key %s decoded, want it refused", deliveries)
 		}
 	}
 	if err := validStartDeliveries(SuperviseRequest{Op: "end_session", Deliveries: StartDeliveries("event-1")}); err == nil {
 		t.Errorf("an end_session that carries a delivery is valid, want only a start to carry one")
+	}
+}
+
+func TestStartDeliveryMigrationLeavesEarlierWritersAndQueuedPayloadsUsable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	const payload = `{"op":"start","tree":"LEGION-208","role":"architect","generation":3}`
+	var id int64
+	err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', 'LEGION-208', $1::jsonb, 0, now(), '') returning id`, payload).Scan(&id)
+	must(t, err)
+
+	read := func() ([]string, bool) {
+		t.Helper()
+		var ids []string
+		var compatible bool
+		err := st.Pool().QueryRow(ctx, `select deliveries, payload = $2::jsonb from outbox where id = $1`,
+			id, payload).Scan(&ids, &compatible)
+		must(t, err)
+		return ids, compatible
+	}
+	if ids, compatible := read(); ids != nil || !compatible {
+		t.Fatalf("an earlier writer's row has deliveries %v and original payload %t, want NULL and original payload", ids, compatible)
+	}
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		joined, err := records.JoinStartDeliveries(ctx, tx, id, []string{"event-db"})
+		must(t, err)
+		if !joined {
+			t.Fatal("the existing start did not take the delivery")
+		}
+	})
+	if ids, compatible := read(); !slices.Equal(ids, []string{"event-db"}) || !compatible {
+		t.Fatalf("the joined start has deliveries %v and original payload %t, want event-db and original payload", ids, compatible)
+	}
+
+	back, err := migrations.WayBack(20270102073852)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, back)
+	must(t, err)
+	var compatible bool
+	err = st.Pool().QueryRow(ctx, `select payload = $2::jsonb from outbox where id = $1`, id, payload).Scan(&compatible)
+	must(t, err)
+	if !compatible {
+		t.Fatal("rollback changed the earlier daemon's start payload")
+	}
+	var columns int
+	err = st.Pool().QueryRow(ctx, `select count(*) from information_schema.columns
+		where table_schema = current_schema() and column_name = 'deliveries'
+		and table_name in ('outbox', 'task_branch_rows_removed', 'daemon_task_writes_removed')`).Scan(&columns)
+	must(t, err)
+	if columns != 0 {
+		t.Fatalf("rollback left %d delivery columns, want zero", columns)
+	}
+	applied, err := st.Migrate(ctx)
+	must(t, err)
+	if applied != 1 {
+		t.Fatalf("roll-forward applied %d migrations, want the delivery column migration only", applied)
+	}
+	if ids, compatible := read(); ids != nil || !compatible {
+		t.Fatalf("roll-forward has deliveries %v and original payload %t, want NULL and original payload", ids, compatible)
 	}
 }

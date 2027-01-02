@@ -674,6 +674,10 @@ type RoleHolder struct {
 	Title            string       `json:"title"`
 }
 
+// RoleRefusal is the answer to a message for a role with no holder that took it, or to a question who holds a
+// role that nobody holds. EventID is the id under which the listener forwards the message when an attempt under
+// the same row key reaches a holder (DaemonNoticeEventID). It is empty for any other message, and in the answer
+// of a listener that gives each attempt an id of chance.
 type RoleRefusal struct {
 	Code             string       `json:"code,omitempty"`
 	Error            string       `json:"error"`
@@ -688,6 +692,7 @@ type RoleRefusal struct {
 	LastSeen         *int64       `json:"last_seen,omitempty"`
 	ClaimReleased    *bool        `json:"claim_released,omitempty"`
 	Answering        bool         `json:"answering,omitempty"`
+	EventID          string       `json:"event_id,omitempty"`
 }
 
 type RoleSendFailure struct {

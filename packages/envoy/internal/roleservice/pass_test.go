@@ -115,12 +115,19 @@ func (s *passScene) recordOf(role, id string, projects ...string) string {
 
 func (s *passScene) storesAs(subject, record string) string {
 	s.Helper()
-	header := map[string]string{"Envoy-Role-Copy": base64.StdEncoding.EncodeToString([]byte(record))}
-	body := `{"event_id":"e1","source":"envoy","source_event_id":"s1","topic":"notifications.role.reviewer","dedupe_key":"k1","payload_summary":"hello","payload":"hello"}`
+	return s.storesText(subject, map[string]string{"Envoy-Role-Copy": base64.StdEncoding.EncodeToString([]byte(record))}, keptText("e1"))
+}
+
+func (s *passScene) storesText(subject string, header map[string]string, body string) string {
+	s.Helper()
 	if err := s.world.Mail.Put(s.Context(), subject, header, []byte(body)); err != nil {
 		s.Fatal(err)
 	}
 	return subject
+}
+
+func keptText(event string) string {
+	return `{"event_id":"` + event + `","source":"envoy","source_event_id":"s1","topic":"notifications.role.reviewer","dedupe_key":"k1","payload_summary":"hello","payload":"hello"}`
 }
 
 func (s *passScene) waiting(role string) int {
@@ -244,6 +251,40 @@ func TestALaterMessageMakesNoSecondWakeInTheSameHour(t *testing.T) {
 	}
 	if wakes := s.stored(roleWake, "reviewer"); wakes != 1 {
 		t.Errorf("%d wakes while the first message waits, want 1", wakes)
+	}
+}
+
+// A copy that an older release kept has no delivery id beside it: the pass names it by the delivery id of its
+// text. A copy whose send kept a delivery id is named by that id, also where its text would give another.
+func TestAPassNamesEachWaitingCopyByTheDeliveryIDOfItsSend(t *testing.T) {
+	s := newPassScene(t)
+	s.stores("reviewer", "old")
+	const shown = "5a660655-04ad-4ce0-8a9b-93dd03c412b7@2027-01-01T23:02:03.5Z"
+	s.storesText(acme("reviewer").Mailbox()+"."+rolelease.CopyID(storedSender, "kept", acme("reviewer")), map[string]string{
+		"Envoy-Role-Copy":     base64.StdEncoding.EncodeToString([]byte(s.recordOf("reviewer", "kept"))),
+		"Envoy-Role-Delivery": base64.StdEncoding.EncodeToString([]byte(shown)),
+	}, keptText("e2"))
+	s.pass()
+	if _, named := wakes(t, s.world.Notices()); !slices.EqualFunc(named, [][]string{{"e1", shown}}, slices.Equal) {
+		t.Errorf("the wake of the pass names %q, want %q", named, []string{"e1", shown})
+	}
+}
+
+// A wake names at most 32 messages in one report, so the pass names the 33rd waiting copy in a second report
+// of the same wake, under an id of its own.
+func TestAPassNamesTheThirtyThirdWaitingCopyInASecondReport(t *testing.T) {
+	s := newPassScene(t)
+	var events []string
+	for i := range 33 {
+		id, event := fmt.Sprint("m", i), fmt.Sprint("e", i)
+		s.storesText(acme("reviewer").Mailbox()+"."+rolelease.CopyID(storedSender, id, acme("reviewer")),
+			map[string]string{"Envoy-Role-Copy": base64.StdEncoding.EncodeToString([]byte(s.recordOf("reviewer", id)))}, keptText(event))
+		events = append(events, event)
+	}
+	s.pass()
+	ids, named := wakes(t, s.world.Notices())
+	if len(ids) != 2 || ids[1] != ids[0]+".1" || !slices.EqualFunc(named, [][]string{events[:32], events[32:]}, slices.Equal) {
+		t.Errorf("the pass stores the wakes %q naming %q, want two, the second under the id of the first with .1, naming %q and %q", ids, named, events[:32], events[32:])
 	}
 }
 

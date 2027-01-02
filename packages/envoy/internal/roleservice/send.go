@@ -114,7 +114,7 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	if err != nil || !decision.Store {
 		return decision, err
 	}
-	meta, err := copyMeta(m.record)
+	meta, err := copyMeta(m)
 	if err != nil {
 		return rolelease.SendDecision{}, err
 	}
@@ -153,7 +153,7 @@ func (e *Engine) finish(ctx context.Context, role rolelease.Role, m message) {
 func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {
 	f, err := e.read(ctx, group, role, false)
 	if err == nil {
-		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, EventID: m.eventID, Mentions: m.record.Mentions}})
+		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, DeliveryID: m.delivery, Mentions: m.record.Mentions}})
 	}
 	if err != nil {
 		e.logger.WarnContext(ctx, "nobody is told of a message until the next pass", "role", role.Key(), "copy", m.id, "error", err)
