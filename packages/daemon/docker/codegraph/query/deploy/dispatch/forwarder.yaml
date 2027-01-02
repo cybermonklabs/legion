@@ -1,0 +1,118 @@
+# The service's address in cluster dispatch (us-west1), where Legion issue pods run:
+# http://codegraph-query.engineering.svc.cluster.local:8080, the same URL as in theorem-us-central1.
+# A TCP forwarder (HAProxy, mode tcp) passes each connection to the internal load balancer of
+# central-ilb.yaml. It reads no HTTP, so it logs no token, query or path. The service decides
+# access by the caller's own GitHub token, so the forwarder needs no Google identity.
+# (A Service without a selector plus an EndpointSlice to the load balancer's address would need
+# no pod, but engineering-pods@ may not write EndpointSlices or Endpoints in dispatch.)
+# deploy-dispatch.sh sets the container's UPSTREAM to <load balancer address>:8080 and applies this
+# file to dispatch/engineering.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: codegraph-query-forwarder
+  namespace: engineering
+  labels:
+    app.kubernetes.io/name: codegraph-query
+    app.kubernetes.io/component: forwarder
+data:
+  haproxy.cfg: |
+    global
+      log stdout format raw local0 notice
+      maxconn 4096
+    defaults
+      mode tcp
+      log global
+      timeout connect 10s
+      # The tool waits at most 90 s for an answer; the service runs a query for at most 60 s.
+      timeout client 10m
+      timeout server 10m
+    frontend codegraph-query
+      bind :8080
+      default_backend central
+    backend central
+      server central-ilb "${UPSTREAM}" check inter 10s
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codegraph-query-forwarder
+  namespace: engineering
+  labels:
+    app.kubernetes.io/name: codegraph-query
+    app.kubernetes.io/component: forwarder
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: codegraph-query
+      app.kubernetes.io/component: forwarder
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: codegraph-query
+        app.kubernetes.io/component: forwarder
+    spec:
+      serviceAccountName: default
+      automountServiceAccountToken: false
+      nodeSelector:
+        cloud.google.com/compute-class: autopilot
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 99
+        runAsGroup: 99
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: haproxy
+          image: docker.io/library/haproxy:3.2-alpine@sha256:8599e41b8a250dbec0e12c70f3a824cd3e447354aacc0083c27cfbec8cd0bcf5
+          command: ["haproxy", "-db", "-f", "/etc/haproxy/haproxy.cfg"]
+          env:
+            - name: UPSTREAM
+              value: "@UPSTREAM@"
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          # Ready only while the server answers through the load balancer.
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/haproxy
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: codegraph-query-forwarder
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: codegraph-query
+  namespace: engineering
+  labels:
+    app.kubernetes.io/name: codegraph-query
+    app.kubernetes.io/component: forwarder
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: codegraph-query
+    app.kubernetes.io/component: forwarder
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

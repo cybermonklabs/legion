@@ -1,0 +1,28 @@
+# The server's address for callers outside cluster theorem-us-central1: an internal passthrough
+# load balancer (an RFC 1918 address in the VPC dispatch-network-6376d92, which both theorem-us-central1
+# and dispatch use) with global access, so pods in us-west1 reach it. It has no external address.
+# Pod IPs of theorem-us-central1 are not reachable from dispatch pods (checked); this address is.
+# deploy-dispatch.sh applies it to theorem-us-central1/engineering and reads its address from
+# status.loadBalancer.ingress for the forwarder in dispatch (forwarder.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: codegraph-query-ilb
+  namespace: engineering
+  labels:
+    app.kubernetes.io/name: codegraph-query
+    app.kubernetes.io/component: server-ilb
+  annotations:
+    networking.gke.io/load-balancer-type: "Internal"
+    networking.gke.io/internal-load-balancer-allow-global-access: "true"
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Cluster
+  selector:
+    app.kubernetes.io/name: codegraph-query
+    app.kubernetes.io/component: server
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

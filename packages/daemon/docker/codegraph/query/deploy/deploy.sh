@@ -14,6 +14,8 @@
 # updates the ConfigMap and restarts the server's container in the same pod, which keeps /data;
 # only a change of the rendered server-job.yaml (the image, the entry or any other field; the Job
 # carries its SHA-256), or a failed Job, replaces the Job and its pod.
+# Last, dispatch/deploy-dispatch.sh gives the service the same URL in cluster dispatch, where Legion
+# issue pods run (CODEGRAPH_QUERY_DISPATCH_CONTEXT= with an empty value skips it).
 set -euo pipefail
 
 CONTEXT=${CODEGRAPH_QUERY_CONTEXT:-theorem-us-central1}
@@ -35,7 +37,7 @@ while [ $# -gt 0 ]; do
     --image) IMAGE=${2:?--image needs a value}; shift 2 ;;
     --entry) ENTRY=${2:?--entry needs a value}; shift 2 ;;
     --repo) repo=${2:?--repo needs a value}; shift 2 ;;
-    -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) break ;;
   esac
@@ -130,6 +132,8 @@ if [ "$dry_run" = 1 ]; then
   else
     kc create --dry-run=server -f "$work/server-job.yaml" -o name
   fi
+  # The same address in cluster dispatch, for Legion issue pods (dispatch/deploy-dispatch.sh).
+  "$here/dispatch/deploy-dispatch.sh" --dry-run
   exit 0
 fi
 
@@ -166,3 +170,5 @@ fi
 pod=$(wait_ready)
 echo "deploy.sh: $pod is Ready with code $commit (sha256 $sha)" >&2
 kc get pods -l "$SELECTOR" -o wide
+# The same address in cluster dispatch, for Legion issue pods (dispatch/deploy-dispatch.sh).
+"$here/dispatch/deploy-dispatch.sh"
