@@ -6,17 +6,27 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func operatorHeldRows() []string {
-	return []string{
-		bus.NotificationsHoldBarrier,
-		bus.MailboxHoldBarrier,
-		bus.RoleMailboxHoldBarrier,
-		native.AgentInputCutSubject,
-		jsAPI + "STREAM.MSG.GET." + bus.Stream,
-		bus.RoleLeaseAccountsMovedKey,
+	rows := append([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, RoleMailBarriers()...)
+	for n := range topology.RoleMailStreams {
+		rows = append(rows, jsAPI+"STREAM.PURGE."+n.Name())
 	}
+	return append(rows,
+		native.AgentInputCutSubject,
+		bus.RoleLeaseAccountsMovedKey,
+	)
+}
+
+// RoleMailBarriers is the barrier of each stream of role mail, which the held operator alone publishes.
+func RoleMailBarriers() []string {
+	var barriers []string
+	for n := range topology.RoleMailStreams {
+		barriers = append(barriers, n.HoldBarrier())
+	}
+	return barriers
 }
 
 func heldPublishStream(subject string) string {
@@ -25,8 +35,11 @@ func heldPublishStream(subject string) string {
 		return bus.Stream
 	case bus.MailboxHoldBarrier:
 		return native.MailboxStream
-	case bus.RoleMailboxHoldBarrier:
-		return native.RoleMailboxStream
+	}
+	for n := range topology.RoleMailStreams {
+		if subject == n.HoldBarrier() {
+			return n.Name()
+		}
 	}
 	return ""
 }
@@ -56,7 +69,7 @@ func heldEntryStream(entry string) string {
 		return kvStream + tokens[1]
 	case strings.HasPrefix(entry, "$JS.SNAPSHOT."):
 		at = 3
-	case strings.HasPrefix(entry, jsAPI+"STREAM.MSG."), strings.HasPrefix(entry, jsAPI+"CONSUMER.MSG."):
+	case strings.HasPrefix(entry, jsAPI+"STREAM.MSG."), strings.HasPrefix(entry, jsAPI+"STREAM.LEADER."), strings.HasPrefix(entry, jsAPI+"CONSUMER.MSG."):
 		at = 5
 	case strings.HasPrefix(entry, jsAPI+"STREAM."), strings.HasPrefix(entry, jsAPI+"CONSUMER."), strings.HasPrefix(entry, jsAPI+"DIRECT."):
 		at = 4

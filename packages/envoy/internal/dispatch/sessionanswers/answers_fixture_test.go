@@ -236,13 +236,18 @@ func (f *answersFixture) writeItems() answersItems {
 	f.messageCreated(items.onIssueMessage, toReader)
 	items.aimed = f.message(fixtureMessage{issue: "AN-2", author: alice, body: "Please resize the pool.", target: new("session:" + answersReader), at: minutes(28)})
 	f.messageCreated(items.aimed)
-	f.messageDelivery(items.aimed, answersReader, "steer", "sent", minutes(28))
+	f.baseDelivery(items.aimed, answersReader, "steer", "sent", minutes(28))
 	direct := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: minutes(26)})
 	f.messageCreated(direct)
-	f.messageDelivery(direct, answersReader, "btw", "queued", minutes(26))
+	f.baseDelivery(direct, answersReader, "btw", "queued", minutes(26))
 	asked := f.message(fixtureMessage{issue: "AN-1", author: reader, body: "Shall I ship it?", at: minutes(25)})
 	f.messageCreated(asked)
 	f.messageCreated(f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Yes.", inReplyTo: asked, at: minutes(24)}), toReader)
+	answer := f.message(fixtureMessage{author: reader, body: "I am.", target: new("session:" + answersReader), inReplyTo: direct, at: minutes(23)})
+	f.messageCreated(answer)
+	followUp := f.message(fixtureMessage{author: alice, body: "Then resize the pool.", target: new("session:" + answersReader), inReplyTo: answer, at: minutes(22)})
+	f.messageCreated(followUp)
+	f.baseDelivery(followUp, answersReader, "btw", "sent", minutes(22))
 	return items
 }
 
@@ -308,11 +313,14 @@ func (f *answersFixture) writeEarlierNoise() {
 				       $2::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
 				from generate_series($1::int, $10::int) n
 			), written as (
-				insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-				select $3, n, type, $4::jsonb, jsonb_build_object('id', gen_random_uuid()::text), true, at, at,
-				       array[$5 || type, $6 || session]
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select $3, n, type, $4::jsonb, jsonb_build_object('id', gen_random_uuid()::text), true, at
 				from noise
 				returning id, seq, created_at
+			), delivered as (
+				insert into event_delivery_state (id, published_at, published_destinations)
+				select written.id, noise.at, array[$5 || noise.type, $6 || noise.session]
+				from written join noise on noise.n = written.seq
 			)
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 			select written.id, $7, noise.session, $8, 1, true, false, written.created_at
@@ -321,16 +329,20 @@ func (f *answersFixture) writeEarlierNoise() {
 			model.RecipientKindSession, model.RecipientReasonPublished, earlierNoiseSessions, first+earlierNoiseBatch-1)
 	}
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.delivery', $1::jsonb,
-		       jsonb_build_object('comment_id', gen_random_uuid()::text, 'target', 'session:' || session, 'attempt', 1,
-		                          'delivery', 'steer', 'session_id', session, 'state', 'sent'),
-		       false, at, at
-		from generate_series(1, $2::int) n
-		cross join lateral (
-			select 'session-earlier-' || lpad((n % $3::int)::text, 4, '0') as session,
-			       $4::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
-		) old
+		with written as (
+			insert into events (seq, type, actor, payload, notify, created_at)
+			select 0, 'comment.delivery', $1::jsonb,
+			       jsonb_build_object('comment_id', gen_random_uuid()::text, 'target', 'session:' || session, 'attempt', 1,
+			                          'delivery', 'steer', 'session_id', session, 'state', 'sent'),
+			       false, at
+			from generate_series(1, $2::int) n
+			cross join lateral (
+				select 'session-earlier-' || lpad((n % $3::int)::text, 4, '0') as session,
+				       $4::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
+			) old
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, f.encode(bob), earlierNoiseReceipts, earlierNoiseSessions, f.now)
 }
 
@@ -408,8 +420,12 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 	}
 	destinations = append(destinations, topics...)
 	f.exec(`
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		with written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at, published_destinations) select id, $9::timestamptz, $10::text[] from written
 	`, owner.issueKey, owner.artifactID, seq, eventType, f.encode(actor), f.encode(payload), actor.Kind == "user", at, publishedAt, destinations)
 	if sessions := publishedSessions(destinations); !f.rowless && len(sessions) > 0 && actor.Kind == "user" && slices.Contains(personWordTypes, eventType) {
 		f.exec(`
@@ -429,6 +445,13 @@ func publishedSessions(destinations []string) []string {
 		}
 	}
 	return sessions
+}
+
+func (f *answersFixture) sendReceipt(kind, post, target string, at time.Time) {
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, state, created_at, settled_at, receipt_event_id)
+		values ($1, $2, $3, 1, $3, 'direct', 'steer', $2::uuid::text || ':steer', 'sent', $4, $4, (select max(id) from events))
+	`, kind, post, target, at)
 }
 
 type fixtureAsk struct {
@@ -545,12 +568,20 @@ type fixtureMessage struct {
 	target    *string
 	inReplyTo *writtenMessage
 	at        time.Time
+	broadcast string
+	position  int
 }
 
 type writtenMessage struct {
 	model.Message
 	owner     eventOwner
 	replyBody string
+}
+
+func (f *answersFixture) broadcast(author model.Actor, body, delivery string) string {
+	id := uuid.NewString()
+	f.exec(`insert into broadcasts (id, author, body, delivery) values ($1, $2, $3, $4)`, id, f.encode(author), body, delivery)
+	return id
 }
 
 func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
@@ -566,9 +597,13 @@ func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
 		written.InReplyTo = &m.inReplyTo.ID
 		written.replyBody = m.inReplyTo.Body
 	}
+	if m.broadcast != "" {
+		written.BroadcastID = &m.broadcast
+	}
 	f.exec(`
-		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at) values ($1, $2, $3, $4, $5, $6, $7)
-	`, written.ID, written.IssueKey, f.encode(m.author), m.body, m.target, written.InReplyTo, m.at)
+		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at, broadcast_id, broadcast_position)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8::uuid is not null then $9::integer end)
+	`, written.ID, written.IssueKey, f.encode(m.author), m.body, m.target, written.InReplyTo, m.at, written.BroadcastID, m.position)
 	return written
 }
 
@@ -598,16 +633,25 @@ func (f *answersFixture) commentReceipt(c *writtenComment, session, state string
 	}, at)
 }
 
-func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
+func (f *answersFixture) messageAttempt(m *writtenMessage, session, delivery, state string, at time.Time) {
 	f.exec(`
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		values ($1, 1, $2, $3, $4, $5)
 	`, m.ID, delivery, session, state, at)
+}
+
+func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
+	f.messageAttempt(m, session, delivery, state, at)
 	if state != model.DeliveryStatePending {
 		f.event(m.owner, "message.delivery", relay, model.MessageDeliveryEventPayload{
 			MessageID: m.ID, Attempt: 1, Delivery: delivery, SessionID: session, State: state,
 		}, at)
 	}
+}
+
+func (f *answersFixture) baseDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
+	f.messageDelivery(m, session, delivery, state, at)
+	f.sendReceipt(model.IntentPostMessage, m.ID, *m.Target, at)
 }
 
 var relay = model.Actor{Kind: "system", ID: "dispatch"}

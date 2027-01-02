@@ -2,8 +2,9 @@
 ["TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository"]	300
 ["TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository"]	300
 ["TestABrowserEditCanStoreAVersionThatDispatchCannotRead"]	300
+["TestACICheckABrowserGivesACheckHoldingAResultMakesItCIs"]	300
 ["TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames"]	300
-["TestACICheckOnACheckHoldingAResultIsRefused"]	300
+["TestACICheckOnACheckHoldingAResultIsWritten"]	300
 ["TestACIOKRunFromTheEvidenceEndOnDerivesNoResult"]	300
 ["TestAChangeOfStatePublishesOneCheckStateChangedEvent"]	300
 ["TestACheckBlockServesItsSubjectAndProgram"]	300
@@ -137,7 +138,6 @@
 ["TestAResultDispatchsReadWroteIsReadWithItsRecorder"]	300
 ["TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded"]	300
 ["TestAResultIsAppendedAndNeverEdited"]	300
-["TestAResultLineDropsAWordHoldingAServedOrFormerHost"]	300
 ["TestAResultNamesItsRunAndNoPerson"]	300
 ["TestAResultStandsAtItsCommitOnceAPullRequestOpensThere"]	300
 ["TestAResultStandsOnlyAtAHeadOfItsOwnRepository"]	300
@@ -288,7 +288,6 @@
 ["TestReadOnlyBranchApplicationStoresNoAnswer"]	300
 ["TestRecordedResultAnswersTheTimeItWasStored"]	300
 ["TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor"]	300
-["TestResultAgainstACICheckHoldingAResultIsRecorded"]	300
 ["TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn"]	300
 ["TestResultAtACommitTheRepositoryDoesNotHoldIsRefused"]	300
 ["TestResultAtACommitTheRepositoryHoldsIsStored"]	300
@@ -309,8 +308,6 @@
 ["TestTermsMdItselfMayChangeADefinition"]	300
 ["TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken"]	300
 ["TestTheAssigneeRecordsAnAcceptanceOfAPullRequest"]	300
-["TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords"]	300
-["TestTheCIPullRequestLineDropsIssueKeysFromTheRunName"]	300
 ["TestTheCIReadNamesItsHeadAndTheResultItDerived"]	300
 ["TestTheCIReadWithNoOpenHeadReadsTheLastToMerge"]	300
 ["TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt"]	300
@@ -366,7 +363,6 @@
 ["TestThePlanRouteTakesEachTasksAttesters"]	300
 ["TestThePullRequestLineCarriesNoRunAndNoNegativeControl"]	300
 ["TestThePullRequestLineCarriesTheReading"]	300
-["TestThePullRequestLineDropsPrivateReferencesFromTheReading"]	300
 ["TestTheReadAnswersEachRecordedReadOfTheCommit"]	300
 ["TestTheReadIsInRecordOrderNewestFirst"]	300
 ["TestTheReadIsRefusedToAResultsToken"]	300

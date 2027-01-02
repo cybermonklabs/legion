@@ -34,9 +34,9 @@ const refusals: readonly Refusal[] = [
     method: "markThreadRead",
   },
   {
-    call: (api) => api.createAgentMessage("", { body: "Ready?", delivery: "btw" }, bounds),
-    message: "/api/v1/agents/{session_id}/messages has no value for {session_id}",
-    method: "createAgentMessage",
+    call: (api) => api.createDirectPost("", { body: "Ready?", delivery: "btw" }, bounds),
+    message: "/api/v2/agents/{session_id}/comments has no value for {session_id}",
+    method: "createDirectPost",
   },
   {
     call: (api) => api.putDocumentRead("", 3, bounds),
@@ -45,8 +45,13 @@ const refusals: readonly Refusal[] = [
   },
   {
     call: (api) => api.getArtifactVersion("", 3),
-    message: "/api/v1/artifacts/{id}/versions/{number} has no value for {id}",
+    message: "/api/v2/artifacts/{id} has no value for {id}",
     method: "getArtifactVersion",
+  },
+  {
+    call: (api) => api.getArtifactVersionBytes("", 3),
+    message: "/api/v2/artifacts/{id}/versions/{number} has no value for {id}",
+    method: "getArtifactVersionBytes",
   },
   {
     call: (api) => api.putIssueState("", { pinned: true }, bounds),

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -95,7 +96,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 			fills = append(fills, step)
 		}
 	}
-	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
+	for _, name := range []string{"artifact_versions", "artifacts", "asks", "ask_followers", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
 		add(name)
 	}
 	for _, name := range slices.Sorted(maps.Keys(l)) {
@@ -424,6 +425,22 @@ func keyFillSteps() []string {
 	return steps
 }
 
+func keyFillStepsOver(tables []string) []string {
+	var steps []string
+	for _, fill := range rowSecurityKeyFills() {
+		if slices.Contains(tables, fill.table) {
+			steps = append(steps, cmp.Or(fill.progress, fill.table))
+		}
+	}
+	return steps
+}
+
+func endKeyFillStep(step string) string {
+	return `insert into public.key_fills as fill (table_name, started_at, done_at, unsourced) values (` + QuoteLiteral(step) + `, now(), now(), 0)
+		on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()), done_at = coalesce(fill.done_at, now()),
+			next_block = 0, stale = 0, unsourced = 0`
+}
+
 const fromKeyFillStepsLeft = `from unnest($1::text[]) with ordinality as named(step, place)
 	where not exists (select from public.key_fills where table_name = step and done_at is not null)`
 
@@ -475,10 +492,10 @@ func (l RowSecurityList) unsourcedRow(name string) string {
 	if len(table.ownMarkers()) != 0 {
 		counted = append(counted, table.keepsOwnMarker())
 	}
-	if missing := l.missingSource(table.Parents, nil); missing != "" && !table.TargetOnly {
+	if missing := l.missingSource(table.Parents, inPlace{}); missing != "" && !table.TargetOnly {
 		counted = append(counted, "(t."+table.KeyColumn()+" = '"+NobodyTarget+"') and ("+missing+")")
 	}
-	if missing := l.missingTarget(name, nil); missing != "" && table.HasTargets() {
+	if missing := l.missingTarget(name, inPlace{}); missing != "" && table.HasTargets() {
 		counted = append(counted, "("+table.holdsMarker("t."+table.TargetColumn(), []string{NobodyTarget})+") and ("+missing+")")
 	}
 	return strings.Join(counted, " or ")
@@ -492,7 +509,7 @@ func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classe
 			where table_name = $1 and done_at is not null and unsourced is distinct from counted.found
 			returning unsourced`, table).Scan(&found)
 		switch {
-		case errors.Is(err, pgx.ErrNoRows):
+		case errors.Is(err, pgx.ErrNoRows), ReadSQLState(err).Is(pgerrcode.UndefinedTable):
 		case err != nil:
 			return fmt.Errorf("count the rows of %s without their source: %w", table, err)
 		case found > 0:

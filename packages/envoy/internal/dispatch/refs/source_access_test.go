@@ -35,7 +35,7 @@ type accessSource struct {
 
 // The reader's access rule (sourceReadable) answers every source kind that cites an issue. Each
 // links ACME-1 through the arm that makes it - a child issue, a document's mention, a document's
-// block, an ask's, a comment's and a message's mention, their blocks, and the store's part_of out
+// block, an ask's and a comment's mention, their blocks, and the store's part_of out
 // of a lens and a constraint of ACME - and is read through readEdgeRows with checkRead: a source
 // of ACME is kept for every reader of ACME and withheld from the zero viewer, which reads no
 // project; a source of PRIV is withheld from bob, who does not read PRIV, and kept for alice, who
@@ -78,13 +78,10 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	for _, item := range itemKinds {
 		write := func(owner accessOwner) string {
 			issue := map[accessOwner]string{ownedByACME: "ACME-2", ownedByPRIV: "PRIV-1"}[owner]
-			switch item {
-			case ItemAsk:
+			if item == ItemAsk {
 				return seed.ask(issue, seed.at(next()))
-			case ItemComment:
-				return seed.comment(issue, nil, seed.at(next()))
 			}
-			return seed.message(issue, seed.at(next()))
+			return seed.comment(issue, nil, seed.at(next()))
 		}
 		for _, owner := range []accessOwner{ownedByACME, ownedByPRIV} {
 			mentioning := write(owner)

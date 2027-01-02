@@ -1,4 +1,4 @@
-import { usesTokenFile } from "@legion/cipher-client/environment";
+import { type PathTrade, usesTokenFile } from "@legion/cipher-client/environment";
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { bearerCredential, bearerSource, fileBearer, type RequestCredential } from "./bearer";
@@ -25,8 +25,10 @@ import type { NatsServers } from "./nats-connection";
 import {
   NATS_AUTH_VAR,
   type NatsCredential,
+  type NatsTokenFunctions,
   NoSessionNamedError,
   sessionNatsCredential,
+  sharedTokenFunctions,
 } from "./nats-credential";
 import { readSecretFile } from "./secret-file";
 
@@ -112,16 +114,25 @@ export async function natsSeedFromEnvironment(
 const NO_NATS_SERVER = "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)";
 const NO_NATS_CONNECTION = "this session opens no NATS connection";
 
+interface NatsInbound {
+  readonly natsUrls: readonly string[];
+  readonly natsServersSetting: string;
+  readonly natsCredential: NatsCredential;
+  readonly nativeServers?: NatsServers | undefined;
+  readonly nativeServersLeftOut?: string | undefined;
+}
+
+interface InboundFault {
+  readonly off: string;
+  readonly noSessionNamed?: true;
+  readonly chosen?: undefined;
+}
+
 export type EnvoyInbound =
-  | {
-      readonly natsUrls: readonly string[];
-      readonly natsServersSetting: string;
-      readonly natsCredential: NatsCredential;
-      readonly nativeServers?: NatsServers | undefined;
-      readonly nativeServersLeftOut?: string | undefined;
-    }
+  | NatsInbound
   | { readonly relaySetting: string; readonly relayCredential: RequestCredential }
-  | { readonly off: string; readonly noSessionNamed?: true };
+  | InboundFault
+  | { readonly off: string; readonly chosen: true; readonly view: NatsInbound | InboundFault };
 
 export interface PathServers {
   readonly relay: NatsServers;
@@ -211,6 +222,16 @@ function otherServers(
     : `${variable} names other servers than ${filePath}'s envoy.${field}; set ${remedy} for them`;
 }
 
+function nativeListLeftOut(
+  env: EnvoyEnvironment,
+  section: EnvoyFileSettings,
+  filePath: string
+): string | undefined {
+  return nonEmpty(env.NATS_AUTH) === undefined && section.natsAuth === "broker"
+    ? otherServers(env, section, filePath, NATIVE_LIST, "NATS_AUTH=broker")
+    : undefined;
+}
+
 async function natsSeed(
   env: EnvoyEnvironment,
   section: EnvoyFileSettings,
@@ -231,9 +252,10 @@ async function natsCredential(
   section: EnvoyFileSettings,
   filePath: string,
   session: BrokerSessionName | undefined,
-  brokerOnly = false
+  brokerOnly = false,
+  tokens?: NatsTokenFunctions | undefined
 ): Promise<NatsCredential> {
-  if (brokerOnly) return sessionBrokerNatsCredential(env, session, NATS_AUTH_VAR);
+  if (brokerOnly) return sessionBrokerNatsCredential(env, session, NATS_AUTH_VAR, tokens);
   const named = nonEmpty(env.NATS_AUTH);
   const auth =
     named !== undefined
@@ -254,7 +276,7 @@ async function natsCredential(
     return { kind: "seed", seed };
   }
   if (auth?.value !== "broker") return { kind: "none" };
-  const credential = sessionBrokerNatsCredential(env, session, auth.source);
+  const credential = sessionBrokerNatsCredential(env, session, auth.source, tokens);
   const refusal =
     named === undefined
       ? otherServers(env, section, filePath, RELAY_LIST, "NATS_AUTH=broker")
@@ -266,12 +288,13 @@ async function natsCredential(
 function sessionBrokerNatsCredential(
   env: EnvoyEnvironment,
   session: BrokerSessionName | undefined,
-  source: string
+  source: string,
+  tokens: NatsTokenFunctions | undefined
 ): NatsCredential {
   if (session === undefined) throw new NoSessionNamedError(source);
   const route = brokerRouteConfigured(env);
   if (!route.traded) throw new Error(`${source} is broker, but ${route.gap}`);
-  return { kind: "broker", broker: sessionNatsCredential(env, session, source) };
+  return { kind: "broker", broker: sessionNatsCredential(env, session, source, tokens) };
 }
 
 const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
@@ -311,6 +334,22 @@ function plainHttpOffMachine(url: string): string | undefined {
     : undefined;
 }
 
+export type RelayAlone = (input: {
+  readonly servers: NatsServers;
+  readonly nativeLeftOut?: string | undefined;
+  readonly named: NatsTokenFunctions;
+  readonly silent: NatsTokenFunctions;
+}) => NatsTokenFunctions;
+
+export function relayPath(env: EnvoyEnvironment, config: EnvoyConfig): PathTrade | undefined {
+  if (config.kind !== "read") return undefined;
+  const { envoy, path } = config;
+  const hasServer =
+    natsServers(env, envoy, path, NATIVE_LIST) !== undefined &&
+    nativeListLeftOut(env, envoy, path) === undefined;
+  return hasServer ? undefined : { paths: ["legacy"] };
+}
+
 export async function envoySettings(
   env: EnvoyEnvironment,
   config: EnvoyConfig,
@@ -318,6 +357,7 @@ export async function envoySettings(
     readonly nats?: boolean | undefined;
     readonly session?: BrokerSessionName | undefined;
     readonly codexThread?: string | undefined;
+    readonly relayAlone?: RelayAlone | undefined;
   } = {}
 ): Promise<EnvoySettings> {
   const { codexThread } = options;
@@ -330,6 +370,8 @@ export async function envoySettings(
   const namedUrl = nonEmpty(env.ENVOY_URL);
   const relayServers = natsServers(env, section, config.path, RELAY_LIST);
   const nativeServers = natsServers(env, section, config.path, NATIVE_LIST);
+  const { relayAlone } = options;
+  const path = relayAlone && relayPath(env, config);
   const natsSetting = (relayServers ?? nativeServers)?.setting;
   const addressed =
     namedUrl !== undefined ||
@@ -389,7 +431,7 @@ export async function envoySettings(
         if (codexThread !== undefined) return offWithError(route.gap);
         noBrokerRoute = route.gap;
       } else {
-        const broker = brokerCredential(env, session);
+        const broker = brokerCredential(env, session, undefined, path);
         credential = codexThread === undefined ? broker : bindCodexCredential(broker, codexThread);
       }
     } else {
@@ -400,36 +442,57 @@ export async function envoySettings(
   } catch (error) {
     return offWithError(messageFor(error));
   }
-  let inbound: EnvoyInbound;
-  if (options.nats === false) inbound = { off: NO_NATS_CONNECTION };
-  else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
-    inbound = { off: `${choice.source} is neither nats nor listener` };
-  } else if (choice?.value === "listener") {
-    inbound = listenerInbound(choice.source, natsSetting, credential ?? { noBrokerRoute }, session);
-  } else if (relayServers === undefined) inbound = { off: NO_NATS_SERVER };
-  else {
+  const natsInbound = async (
+    asksPath: RelayAlone | undefined
+  ): Promise<NatsInbound | InboundFault> => {
+    if (relayServers === undefined) return { off: NO_NATS_SERVER };
     try {
       const brokerOnly = codexThread !== undefined;
-      const natsAccess = await natsCredential(env, section, config.path, session, brokerOnly);
-      const isFilesBroker =
-        natsAccess.kind === "broker" && !brokerOnly && nonEmpty(env.NATS_AUTH) === undefined;
-      const nativeServersLeftOut = isFilesBroker
-        ? otherServers(env, section, config.path, NATIVE_LIST, "NATS_AUTH=broker")
-        : undefined;
-      inbound = {
+      const nativeServersLeftOut =
+        brokerOnly || nativeServers === undefined
+          ? undefined
+          : nativeListLeftOut(env, section, config.path);
+      const tokens =
+        path &&
+        asksPath?.({
+          servers: relayServers,
+          nativeLeftOut: nativeServersLeftOut,
+          named: sharedTokenFunctions(env, session, path),
+          silent: sharedTokenFunctions(env, session),
+        });
+      return {
         natsUrls: relayServers.urls,
         natsServersSetting: relayServers.setting,
-        natsCredential: natsAccess,
+        natsCredential: await natsCredential(
+          env,
+          section,
+          config.path,
+          session,
+          brokerOnly,
+          tokens
+        ),
         nativeServers: nativeServersLeftOut === undefined ? nativeServers : undefined,
         nativeServersLeftOut,
       };
     } catch (error) {
-      inbound =
-        error instanceof NoSessionNamedError
-          ? { off: messageFor(error), noSessionNamed: true }
-          : { off: messageFor(error) };
+      return error instanceof NoSessionNamedError
+        ? { off: messageFor(error), noSessionNamed: true }
+        : { off: messageFor(error) };
     }
-  }
+  };
+  let inbound: EnvoyInbound;
+  if (options.nats === false) inbound = { off: NO_NATS_CONNECTION };
+  else if (choice?.value === "off") {
+    inbound = {
+      off: `${choice.source} is off: Envoy's program beside the agent receives them`,
+      chosen: true,
+      view: await natsInbound(undefined),
+    };
+  } else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
+    inbound = { off: `${choice.source} is none of nats, listener and off` };
+  } else if (choice?.value === "listener") {
+    inbound = listenerInbound(choice.source, natsSetting, credential ?? { noBrokerRoute }, session);
+  } else inbound = await natsInbound(relayAlone);
   const heartbeatMs = resolvedInterval(env.ENVOY_HEARTBEAT_MS, DEFAULT_HEARTBEAT_MS);
   const tmuxPlaceCacheMs = resolvedInterval(
     env.ENVOY_TMUX_PLACE_CACHE_MS,

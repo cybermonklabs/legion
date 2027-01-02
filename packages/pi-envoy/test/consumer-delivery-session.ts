@@ -145,6 +145,7 @@ export async function bootConsumer(
     readonly registry?: InterestEntry;
     readonly refuseEntry?: (customType: string, data: unknown) => boolean;
     readonly extensionEntry?: string;
+    readonly consumerStart?: number;
     readonly dispatchCredential?: "broker" | "written";
   } = {}
 ) {
@@ -209,10 +210,13 @@ export async function bootConsumer(
         dir: body.dir,
         topics: body.topics,
         ...(options.directReplies === undefined ? {} : { subagent_direct: true }),
-        delivery: consumerDelivery(SESSION, {
-          streamID: STREAM,
-          gap: options.gap === true && registrations.length === 1,
-        }),
+        delivery: {
+          ...consumerDelivery(SESSION, {
+            streamID: STREAM,
+            gap: options.gap === true && registrations.length === 1,
+          }),
+          ...(options.consumerStart !== undefined ? { consumer_start: options.consumerStart } : {}),
+        },
       });
     }
     if (url.pathname === "/v1/interests/unsubscribe" && options.registry !== undefined) {
@@ -239,7 +243,7 @@ export async function bootConsumer(
     }
     const read = await options.dispatch?.(url, init);
     if (read !== undefined) return read;
-    return noCheckIns(url.pathname) ?? response({});
+    return noCheckIns(url) ?? response({});
   }) as typeof fetch;
   const listenerClock = options.listenerClock;
   globalThis.fetch =
@@ -389,6 +393,7 @@ export async function bootConsumer(
         readonly storedAt?: Date;
         readonly streamID?: string;
         readonly controllerDeliveryEpoch?: string;
+        readonly gap?: boolean;
       } = {}
     ): string => {
       stillOn(ownRow, `relaying stored message ${seq}`);
@@ -405,6 +410,7 @@ export async function bootConsumer(
         ...(frame.controllerDeliveryEpoch === undefined
           ? {}
           : { [RelayHeader.controllerDeliveryEpoch]: frame.controllerDeliveryEpoch }),
+        ...(frame.gap ? { [RelayHeader.gap]: "true" } : {}),
       });
       return inbox;
     },

@@ -985,7 +985,7 @@
     "FanoutAnswer": {
       "valid": [
         "{\"v\":1,\"slice\":3,\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":42,\"followers\":[{\"session\":\"ses_a\",\"topics\":[\"notifications.dispatch.issue.OPEN.OPEN-1\",\"notifications.dispatch.>\"]}]}",
-        "{\"v\":1,\"slice\":3,\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":42,\"followers\":[{\"session\":\"ses_a\",\"topics\":[\"notifications.dispatch.issue.OPEN.OPEN-1\",\"notifications.dispatch.>\"]},{\"session\":\"ses_b\",\"topics\":[\"notifications.dispatch.issue.OPEN-1\"]}],\"incomplete\":[\"list_unresolved\",\"private_list_stale\"]}",
+        "{\"v\":1,\"slice\":3,\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":42,\"followers\":[{\"session\":\"ses_a\",\"topics\":[\"notifications.dispatch.issue.OPEN.OPEN-1\",\"notifications.dispatch.>\"]},{\"session\":\"ses_b\",\"topics\":[\"notifications.dispatch.issue.OPEN-1\"]}],\"incomplete\":[\"list_unresolved\",\"private_list_unreadable\"]}",
         "{\"v\":1,\"slice\":0,\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":0,\"followers\":[]}",
         "{\"v\":1,\"slice\":3,\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":42,\"followers\":[],\"incomplete\":[\"private_list_unreadable\"]}",
         "{\"v\":1,\"slice\":3,\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":42,\"followers\":[],\"incomplete\":[\"private_list_unsynced\"]}",

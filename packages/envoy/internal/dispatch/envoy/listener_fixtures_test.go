@@ -1,6 +1,7 @@
 package envoy
 
 import (
+	"cmp"
 	"encoding/json"
 	"flag"
 	"io"
@@ -35,6 +36,7 @@ type listenerFrames struct {
 	Actors        map[string]string          `json:"actors"`
 	PayloadTypes  map[string]string          `json:"payload_types"`
 	Payloads      map[string]string          `json:"payloads"`
+	Fields        map[string]map[string]any  `json:"fields"`
 }
 
 type listenerRequest struct {
@@ -199,14 +201,7 @@ func (event publishedIssueEvent) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(stored, &members); err != nil {
-		return nil, err
-	}
-	for _, unpublished := range contracts.IssuePriorityFields() {
-		delete(members, unpublished)
-	}
-	return contracts.EncodeInStoredOrder(stored, members)
+	return contracts.WithoutMembers(stored, contracts.StrategicPriorityFields()...)
 }
 
 func frameIssueEvent(project, typ string, payload any) model.Event {
@@ -285,6 +280,8 @@ func sentFrame(t *testing.T, event model.Event, delivery map[string]any, key, ro
 const textLeftOut = ", its text left out"
 
 var tooLongToKeep = strings.Repeat("a", model.StandInFieldBytes)
+
+var frameLongText = strings.Repeat("é", 160)
 
 func withTextLeftOut(t *testing.T, frame string) string {
 	t.Helper()
@@ -439,6 +436,10 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		parent := frameParent
 		payload.InReplyTo, payload.ReplyBody, payload.ThreadTarget = &parent, "Can you look?", target
 	}
+	replyToLong := func(payload *model.MessageEventPayload) {
+		reply(payload)
+		payload.ReplyBody = frameLongText
+	}
 	agentWithLogin := framePerson
 	agentWithLogin.Act = &model.ActorAct{Session: "ses_w"}
 	agentsMessage, agentsComment := frameMessagePayload("", "Look at the build.", target), frameCommentPayload("PRIV-1", "PRIV's comment")
@@ -465,7 +466,9 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		"the small copy of a person's short message, which keeps its text": withTextLeftOut(t, conversation(nil)),
 		"a BTW in the session's own conversation": sentFrame(t, frameAPIEvent("", "message.created", frameMessagePayload("", "fyi", target)),
 			map[string]any{"attempt": 2, "mode": "btw"}, "m-1:btw", ""),
-		"a reply in the session's own conversation": conversation(reply),
+		"a reply in the session's own conversation":                         conversation(reply),
+		"a reply in the session's own conversation to a long message":       conversation(replyToLong),
+		"the small copy of a reply to a long message, which keeps its text": withTextLeftOut(t, conversation(replyToLong)),
 		"a broadcast's copy to the session": conversation(func(payload *model.MessageEventPayload) {
 			id := frameBroadcast
 			payload.BroadcastID = &id
@@ -560,6 +563,8 @@ func privateActorFrames(t *testing.T) map[string]string {
 	return frames
 }
 
+// directPostFrames are the frames of a post to one session, which Dispatch writes as a comment on no
+// issue and no document.
 func directPostFrames(t *testing.T) map[string]string {
 	t.Helper()
 	target, session := "session:"+frameSession, frameSession
@@ -602,6 +607,12 @@ func directPostFrames(t *testing.T) map[string]string {
 		"a reply in the conversation": func(_ *model.Event, payload, _ map[string]any) {
 			payload["reply_to"], payload["answers"], payload["thread_root_id"] = frameParent, frameParent, frameParent
 		},
+		"a reply that quotes a long block": func(_ *model.Event, payload, _ map[string]any) {
+			payload["reply_to"], payload["reply_block"] = frameParent, model.ReplyBlock{Text: frameLongText}
+		},
+		"a suggestion of a long text": func(_ *model.Event, payload, _ map[string]any) {
+			payload["suggestion"] = model.Suggestion{ReplaceWith: frameLongText}
+		},
 		"a broadcast's copy to the session": func(_ *model.Event, payload, _ map[string]any) {
 			payload["broadcast_id"] = frameBroadcast
 		},
@@ -628,6 +639,10 @@ func directPostFrames(t *testing.T) map[string]string {
 		frames["a direct post: "+name] = post(edit)
 		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, post(edit, longBody))
 	}
+	frames["a direct post written by a session of PRIV"] = post(func(event *model.Event, payload, _ map[string]any) {
+		event.Actor = ownedByPriv("private-writer")
+		payload["author"] = event.Actor
+	})
 	return frames
 }
 
@@ -697,6 +712,7 @@ func listenerEvents(t *testing.T) map[string]string {
 			frameAPIEvent("PUB-1", "message.created", frameMessagePayload("PUB-1", "PUB's message", target))),
 		"a person's direct message, as the API's frame carries it": frameJSON(t,
 			frameAPIEvent("", "message.created", frameMessagePayload("", "Take this as my next turn.", target))),
+<<<<<<< HEAD
 		"a controller feed of PRIV": frameJSON(t, model.Event{
 			ID: 41, Project: "PRIV", Seq: 1, Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor, Notify: true, CreatedAt: stored,
 			Payload: model.ControllerFeedEventPayload{
@@ -710,6 +726,14 @@ func listenerEvents(t *testing.T) map[string]string {
 		"a controller feed of TT: Earlier unread feed":                    ttFeed(43, "Earlier unread feed"),
 		"a controller feed of TT: Later acknowledged feed":                ttFeed(44, "Later acknowledged feed"),
 		"a controller feed of TT: Feed ended without acceptance evidence": ttFeed(45, "Feed ended without acceptance evidence"),
+=======
+		"an issue's change, as the outbox publishes it": frameJSON(t, struct {
+			model.Event
+			Quiet bool `json:"quiet"`
+		}{Event: frameIssueEvent("PUB", "issue.updated", publishedIssueEvent{IssueEventPayload: model.IssueEventPayload{
+			Issue: model.Issue{Key: "PUB-1", Title: "open", Status: "todo", BlockedBy: []string{"PUB-2"}},
+		}})}),
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 	}
 }
 
@@ -743,6 +767,10 @@ func TestTheListenersDispatchFramesAreWhatDispatchWrites(t *testing.T) {
 		Actors:        listenerActors(t),
 		PayloadTypes:  types,
 		Payloads:      payloads,
+		Fields: map[string]map[string]any{
+			"model.Event":               jsonFieldsOf(reflect.TypeFor[model.Event]()),
+			"model.MessageEventPayload": jsonFieldsOf(reflect.TypeFor[model.MessageEventPayload]()),
+		},
 	})
 }
 
@@ -774,4 +802,21 @@ func holdListenerFixture(t *testing.T, path string, want any) {
 		t.Fatalf("%s is not what Dispatch's types write; write it again with -update and format it as cmd/listener/testdata/README.md says.\nDispatch writes:\n%s",
 			path, encoded)
 	}
+}
+
+func jsonFieldsOf(of reflect.Type) map[string]any {
+	fields := map[string]any{}
+	for index := range of.NumField() {
+		field := of.Field(index)
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		switch {
+		case name == "-":
+		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
+			maps.Copy(fields, jsonFieldsOf(field.Type))
+		case !field.IsExported():
+		default:
+			fields[cmp.Or(name, field.Name)] = reflect.Zero(field.Type).Interface()
+		}
+	}
+	return fields
 }

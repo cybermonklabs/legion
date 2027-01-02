@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,11 +85,14 @@ func lastExpiry(t *testing.T, database *store.Store, eventID int64, role string)
 
 type endsRecorder struct {
 	rolesend.UndeliveredWriter
+	mu   sync.Mutex
 	ends []rolesend.End
 }
 
 func (r *endsRecorder) Queue(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {
+	r.mu.Lock()
 	r.ends = append(r.ends, end)
+	r.mu.Unlock()
 	return r.UndeliveredWriter.Queue(ctx, tx, end)
 }
 
@@ -178,8 +182,8 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 		t.Fatalf("event %d's last expiry is settled %q, want %s", event.ID, outcome, expiryUndelivered)
 	}
 	const messageID = "8f14e45f-ceea-467a-9c1e-000000000001"
-	if linked := text.Extract(comment.body, text.Origins{}); len(linked) != 1 || linked[0].Kind != "message" || linked[0].ID != messageID {
-		t.Fatalf("the comment links %+v, want the event's message %s alone", linked, messageID)
+	if linked := text.Refs(text.ExtractAt(comment.body, text.Origins{})); len(linked) != 1 || linked[0].Kind != "comment" || linked[0].ID != messageID {
+		t.Fatalf("the comment links %+v, want the event's post %s alone", linked, messageID)
 	}
 	if comment.notify {
 		t.Fatal("the comment's event notifies, want one that wakes no route")
@@ -362,7 +366,7 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 		}},
 		{name: "a closed issue", seed: func(t *testing.T, rig *roleRig) (int64, undeliveredComment, func()) {
 			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-			return event.ID, undeliveredComment{issue: "T-1", body: "`message.created` about dispatch://T-1/message/8f14e45f-ceea-467a-9c1e-000000000001"}, func() {
+			return event.ID, undeliveredComment{issue: "T-1", body: "`message.created` about dispatch://T-1/comment/8f14e45f-ceea-467a-9c1e-000000000001"}, func() {
 				if _, err := rig.database.Pool.Exec(context.Background(), `update issues set status = 'done', closed_at = now() where key = 'T-1'`); err != nil {
 					t.Fatalf("close T-1: %v", err)
 				}

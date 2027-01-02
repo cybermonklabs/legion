@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -216,6 +215,7 @@ func defineFailure(failed *reviewer.ModelError) string {
 	return "the model gave no definition: the model's provider answered " + answered
 }
 
+<<<<<<< HEAD
 func sideQuestionFrame(id, writer, question string) systemFrame {
 	return systemFrame{
 		id: id, body: question, writer: writer, key: "definition:" + id, mode: "btw", expects: contracts.ExpectsReplyRequired,
@@ -313,10 +313,13 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 	return nil
 }
 
+=======
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 type systemFrame struct {
-	id, body, writer, key, mode string
-	expects                     contracts.ExpectsReply
-	protected                   access.ProtectedProjects
+	id, body, writer, key, mode, project string
+	private                              bool
+	expects                              contracts.ExpectsReply
+	protected                            access.ProtectedProjects
 }
 
 func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
@@ -324,14 +327,13 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return errors.New("no listener reaches the writer session")
 	}
 	target := "session:" + frame.writer
-	message := model.Message{
-		ID: frame.id, Author: conversationkit.ReviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC(),
-		Deliveries: []model.MessageDelivery{},
+	question := model.Comment{
+		ID: frame.id, DirectSessionID: &frame.writer, Author: conversationkit.ReviewerActor, Body: frame.body, CreatedAt: time.Now().UTC(),
+		Mentions: []model.Mention{{Target: target, Delivery: frame.mode, SessionID: &frame.writer}},
 	}
 	encoded, err := json.Marshal(model.DeliveryFrame{
-		Event: conversationkit.MessageEvent(message, model.MessageCreated, conversationkit.ReviewerActor,
-			conversationkit.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})),
-		Delivery: model.FrameDelivery{Attempt: 1, Mode: frame.mode},
+		Event:    model.Event{Type: model.CommentCreated.Type(), Actor: conversationkit.ReviewerActor, Payload: core.DirectPostPayloadOf(question)},
+		Delivery: model.FrameDelivery{Attempt: 1, CommentID: frame.id, Mode: frame.mode, Target: target},
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)
@@ -342,8 +344,12 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	carried, _ := model.EventBody(frame.body)
 	_, err = s.Deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
+<<<<<<< HEAD
 		ExpectsReply: frame.expects, ControllerDelivery: contracts.ControllerDeliveryRoutine,
 		GuardAutomaticDelivery: s.Deps.ControllerDeliveryGate,
+=======
+		ExpectsReply: frame.expects, Project: frame.project, Private: frame.private,
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 	})
 	return err
 }

@@ -19,11 +19,12 @@ import {
   type SignedInUser,
   whoAmIQuery,
 } from "../../api/queries";
-import type { ShownArtifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
+import { moveTheBox, putTheBoxAt } from "../../lib/readers-place";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import { liveTextQueryOptions, useTextAgainOnFocus } from "../doc/live-text";
@@ -32,7 +33,6 @@ import {
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
-import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import {
   cancelBlockScroll,
   scrollBlockToTop,
@@ -308,6 +308,7 @@ function useDocumentAtBlock({
           bringMarkIntoView(drawn, markId, column);
         }
         recordSectionPlacement(column, before);
+        if (openAt === "start") hold.release();
       }
       const bar = sectionBarOf(drawn, heading, block);
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));

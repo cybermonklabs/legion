@@ -19,7 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+<<<<<<< HEAD
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+=======
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -119,11 +123,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	threadLeaver := func(t *testing.T, rig *relayRig) map[string]any {
 		root := seedThreadComment(t, rig.database, relayIssue, "", alice, nil)
 		seedThreadComment(t, rig.database, relayIssue, "", mentioned, &root)
-		if _, err := rig.database.Pool.Exec(context.Background(), `
-			insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, false)
-		`, root, session); err != nil {
-			t.Fatalf("leave the thread of %s: %v", root, err)
-		}
+		storetest.FollowThreads(t, rig.database, storetest.ThreadFollow{Root: root, Session: session})
 		return map[string]any{"reply_to": root}
 	}
 	for _, row := range []struct {
@@ -160,8 +160,8 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				}
 				listener := newStandInListener(t, map[string]string{session: answer}, nil)
 				rig := newRelayRig(t, listener)
-				if stored.marked {
-					rig.broker.RecordRecipients()
+				if !stored.marked {
+					rig.broker.LeaveRecipients()
 				}
 				comment := rig.mention(t, "s-d4, keep the current order.", row.seed(t, rig), "session:"+session)
 				intent := requireCommittedIntents(t, rig.database, comment, 1)[0]

@@ -83,7 +83,7 @@ func requireScoresRunThePlanForTheirValues(t *testing.T, database *store.Store, 
 	}
 	served := testserver.DirectServer(deps)
 	picked, err := api.ServerPickRelatedTermsForTest(served, ctx, tx, apitest.NearCopyPlanProject, graphkit.DuplicateGateTextForTest(title, spec), title, *searchkit.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}),
-		apitest.EveryProjectViewer, searchkit.PriceUnheldTermsForTest)
+		apitest.EveryProjectViewer, searchkit.PriceUnheldTerms)
 	if err != nil {
 		t.Fatalf("pick the create's terms: %v", err)
 	}
@@ -201,7 +201,7 @@ func requirePicksRunThePlanForTheirValues(t *testing.T, database *store.Store, d
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
 			if _, err := api.ServerPickRelatedTermsForTest(served, ctx, heldDeps.Store.Pool, apitest.NearCopyPlanProject, text, title, *searchkit.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}),
-				apitest.EveryProjectViewer, searchkit.PriceUnheldTermsForTest); err != nil {
+				apitest.EveryProjectViewer, searchkit.PriceUnheldTerms); err != nil {
 				t.Fatalf("run %d of the pick: %v", run, err)
 			}
 			reported := plans.Take(t)

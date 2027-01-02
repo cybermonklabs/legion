@@ -30,6 +30,10 @@ type Store struct {
 	releasing          sync.Map
 	// plannedAgents holds, by issue, the slots of the open tasks of its selected plan (ExpectPlanAgents).
 	plannedAgents sync.Map
+	plannedRoles  sync.Map
+	// afterIssueHomeRead, set only by tests, runs inside ReadIssueHome after its read of the issue's home and
+	// before its other reads.
+	afterIssueHomeRead atomic.Pointer[func()]
 }
 
 type architectFailurePublication struct {

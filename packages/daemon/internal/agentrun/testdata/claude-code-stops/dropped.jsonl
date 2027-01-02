@@ -1,0 +1,8 @@
+{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's message IDs, without its change for steered messages","model":"claude-haiku-5-5","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":0.2,"launcher":"cancel"}
+{"ms":31.7,"adapter":"answers","id":"p1","result":"cancelled"}
+{"ms":33.5,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":34.2,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}
+{"ms":34.4,"claude":{"type":"command_lifecycle","state":"cancelled","idle":true,"command_uuid":"p1"}}
+{"ms":34.7,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}

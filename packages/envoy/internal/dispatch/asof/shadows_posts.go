@@ -20,11 +20,11 @@ func CommentStateTypes() []string { return slices.Clone(commentStateTypes) }
 // messageStateTypes are the events whose payload is the whole message (model.MessageEventPayload):
 // message.answered creates a reply, as message.created creates every other message. The predicate
 // of the partial index events_message_state names exactly these types, in this order, for the
-// messages shadow's reads, as commentStateTypes do for the comments shadow's.
+// comments shadow's reads of a moved post's message events (commentStates).
 var messageStateTypes = []string{"message.created", "message.answered", "message.edited", "message.deleted"}
 
-// MessageStateTypes are the event types the messages shadow reads a message from, in the order of
-// the predicate of events_message_state.
+// MessageStateTypes are the event types the comments shadow reads a moved post's message from, in
+// the order of the predicate of events_message_state.
 func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
 
 var commentReceiptTypes = []string{"comment.delivery"}
@@ -37,14 +37,34 @@ var (
 	messageRewriteTypes = []string{"message.edited", "message.deleted"}
 )
 
-// The type lists of the posts' shadows as SQL lists (sqlList), each quoted once.
 var (
 	commentStateList   = sqlList(CommentStateTypes())
 	messageStateList   = sqlList(MessageStateTypes())
 	commentRewriteList = sqlList(commentRewriteTypes)
-	messageRewriteList = sqlList(messageRewriteTypes)
+	movedRewriteList   = sqlList(slices.Concat(commentRewriteTypes, messageRewriteTypes))
 	commentReceiptList = sqlList(commentReceiptTypes)
 )
+
+func commentStates(post string) string {
+	return `select * from (` + postEvents(post+".id", commentStateList) + `) comment_states
+		union all
+		select * from (` + postEvents(post+".id", messageStateList) + `) message_states where ` + post + `.moved`
+}
+
+func commentReceipts(post string) string {
+	return `select sent.id, sent.created_at, sent.payload, sent.payload->>'target' as target
+		from (` + ownEvents("comment_id", post+".id", commentReceiptList, false) + `) sent
+		union all
+		select sent.id, sent.created_at, sent.payload, coalesce(nullif(sent.payload->>'target', ''), (
+			select min(own.target) from public.comment_mentions own where own.comment_id = ` + post + `.id and own.added_at is null),
+			` + post + `.answer_target)
+		from (
+			select e.id, e.type, e.created_at, e.payload from public.events e
+			where coalesce(e.payload->>'message_id', e.payload->>'id') = ` + post + `.id::text and e.type like 'message.%'
+			offset 0
+		) sent
+		where ` + post + `.moved and sent.type = 'message.delivery'`
+}
 
 // CommentBodiesNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id of each
 // comment that its author did not delete and whose body at the cut $2 (timestamptz) no record
@@ -66,7 +86,7 @@ var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 			where r.created_at <= $2::timestamptz
 			order by r.id desc limit 1), false)
 		and (
-			select f.created_at from (` + rewriteAfterCut("c", commentStateList, commentRewriteList, "$2::timestamptz") + `) f
+			select f.created_at from (` + rewriteAfterCut(postEvents("c.id", commentStateList), commentRewriteList, "$2::timestamptz") + `) f
 		) < ` + postHistoryBegan
 
 // CommentAnchorsOrphanedNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the
@@ -218,49 +238,52 @@ func anchorBlocksNotGiven(table string, events func(id string) string) string {
 		and coalesce(n.cleared, nullif((case when n.type is null then x.anchor else n.anchor end)->>'block_id', '')) is not null`
 }
 
-// CommentHistoryRowsAtCut and MessageHistoryRowsAtCut are SQL expressions for the history read of
-// one post at the cut cut (a timestamptz literal or parameter; decision 17). Each is the number of
-// post_body_history rows that the post had at the cut, for the post whose row the alias p names:
-// one row for each edit or delete event of the post that began at or after the time
-// post_body_history began and at or before the cut (historyEventsCount). So the history at the cut
-// is the first rows, as many as this number. An edit made before the history began wrote no row,
-// and it does not count. The expression reads public.events, the log as it is now, and tests the
-// cut itself, so the binding at the cut reads no events shadow in its place (Bind), whose test of
-// the cut would sit beside the post's id (postEvents).
+// CommentHistoryRowsAtCut is an SQL expression for the history read of one post at the cut cut (a
+// timestamptz literal or parameter; decision 17): the number of post_body_history rows that the
+// post had at the cut, for the post whose row the alias p names: one row for each edit or delete
+// event of the post that began at or after the time post_body_history began and at or before the
+// cut (historyEventsCount). So the history at the cut is the first rows, as many as this number.
+// An edit made before the history began wrote no row, and it does not count. A moved post's edits
+// and deletes are its comment's and its message's (commentStates), and the bridge writes the
+// comment's history row of each of its message's. The expression reads public.events, the log as it is now, and
+// tests the cut itself, so the binding at the cut reads no events shadow in its place (Bind),
+// whose test of the cut would sit beside the post's id (postEvents).
 func CommentHistoryRowsAtCut(cut string) string {
-	return historyEventsCount("p", commentStateList, commentRewriteList, cut)
-}
-
-// MessageHistoryRowsAtCut is CommentHistoryRowsAtCut for a message.
-func MessageHistoryRowsAtCut(cut string) string {
-	return historyEventsCount("p", messageStateList, messageRewriteList, cut)
+	return historyEventsCount(commentStates("p"), movedRewriteList, cut)
 }
 
 // commentsShadow is decision 2's comments: each comment whose creating event (comment.created, or
-// the comment.answered of a delivery callback's reply) began at or before the cut. Its
-// created_at is not that clock: the insert takes clock_timestamp(), later than its transaction's
-// start. Columns no write changes after the insert are the row's (id, issue_key, author,
-// reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
+// the comment.answered of a delivery callback's reply) began at or before the cut, and each moved
+// post (comments.moved) whose message's creating event did: its created_at is the message's, which
+// is that event's time, the creating transaction's now() read before the message's insert, so a
+// moved post is read from its row's created_at. A
+// comment's own created_at is not that clock: the insert takes clock_timestamp(), later than its
+// transaction's start. Columns no write changes after the insert are the row's (id, issue_key,
+// author, reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
 // replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
-// replies_to_block and no edit changes, 20261125133328, and direct_session_id, broadcast_id and
-// broadcast_position, which no code writes yet, 20261230170000).
+// replies_to_block and no edit changes, 20261125133328, and direct_session_id, broadcast_id,
+// broadcast_position, moved, answer_target and note).
 //   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
 //     (20261109022248). It names the comment, not anything it holds, so it is the same at every
 //     time; a writer of an older build left it null, and a later pass fills it.
 //   - body: the body at the cut by the one-clock rule (postBodyAtCut).
 //   - anchor, resolved, resolved_by, resolved_at, suggestion and edited_at: the newest payload
-//     at the cut, by event id (one owner's events commit in id order).
+//     at the cut, by event id (one owner's events commit in id order), a moved post's message.*
+//     events among them (commentStates); a message's payload holds no anchor, resolution or
+//     suggestion, as its comment holds none.
 //   - deleted_at and deleted_by: the present values (decision 14). A comment deleted after the
 //     cut reads deleted with no body, and with no suggestion, which its delete cleared, as the
 //     present read gives it.
-//   - search: what the comments_search trigger computes, from the body at the cut.
+//   - search: what the comments_search trigger computes, from the body at the cut, and null for a
+//     comment with no issue and no document, for which the trigger computes none (20261230200014).
 //
 // Each read of the comment's events is a lateral join of one row, by the comment's id in their
-// payload, so it reads events_comment_state for that comment; each names the comment's id and its
-// types alone inside a subquery of its own, and tests the time outside it (postEvents). PostgreSQL
-// keeps no statistics of payload->>'id' (a partial index's expression gives the table none), so
-// it takes a comment to have hundreds of events; an EXISTS of the creating event, which it plans
-// as a semi-join, it then read as a hash of every comment.created.
+// payload, so it reads events_comment_state for that comment, and events_message_state too for a
+// moved post (commentStates); each names the comment's id and its types alone inside a subquery of
+// its own, and tests the time outside it (postEvents). PostgreSQL keeps no statistics of
+// payload->>'id' (a partial index's expression gives the table none), so it takes a comment to
+// have hundreds of events; an EXISTS of the creating event, which it plans as a semi-join, it then
+// read as a hash of every comment.created.
 func commentsShadow(cut string) string {
 	return `select c.id as id,
 		c.issue_key as issue_key,
@@ -273,7 +296,8 @@ func commentsShadow(cut string) string {
 		c.created_at as created_at,
 		c.ask_id as ask_id,
 		c.artifact_id as artifact_id,
-		public.search_vector('', public.search_text(b.body)) as search,
+		case when c.issue_key is not null or c.artifact_id is not null
+			then public.search_vector('', public.search_text(b.body)) end as search,
 		` + jsonValue(`p.payload->'resolved_by'`) + ` as resolved_by,
 		(p.payload->>'resolved_at')::timestamptz as resolved_at,
 		(p.payload->>'edited_at')::timestamptz as edited_at,
@@ -291,76 +315,28 @@ func commentsShadow(cut string) string {
 		c.direct_session_id as direct_session_id,
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,
+		c.moved as moved,
+		c.answer_target as answer_target,
 		c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties,
 		c.copied_project_keys, c.copied_owner_required, c.copied_parties,
 		c.writer_project, c.writer_person, c.writer_recorded, c.writer_decides, c.writer_project_known, c.writer_origin,
-		c.recipient_project, c.recipient_person, c.recipient_decided
+		c.recipient_project, c.recipient_person, c.recipient_decided,
+		c.note as note
 	from public.comments c
 	cross join lateral (
-		select from (` + postEvents("c.id", commentCreatedList) + `) r
+		select 1 from (` + postEvents("c.id", commentCreatedList) + `) r
 		where r.created_at <= ` + cut + `
+		union all
+		select 1 where c.moved and c.created_at <= ` + cut + `
 		limit 1
 	) created
-	cross join lateral (
-		select r.id, r.payload from (` + postEvents("c.id", commentStateList) + `) r
-		where r.created_at <= ` + cut + `
-		order by r.id desc limit 1
-	) p
-	left join lateral (` + rewriteAfterCut("c", commentStateList, commentRewriteList, cut) + `) f on true
-	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
-}
-
-// messagesShadow is decision 2's messages: each message whose creating event (message.created, or
-// message.answered for a reply) began at or before the cut. A message's created_at is the
-// creating transaction's now(), read before its insert (api/core/messages.go,
-// api/conversations/message_delivery.go) or its column's default (api/conversations/broadcasts.go),
-// the very value that transaction's event takes, so the row's created_at is that event's.
-//   - body: the body at the cut by the one-clock rule (postBodyAtCut). Only an issue message is
-//     edited or deleted (beginMessageCorrection). Its events are read by the message's id in
-//     their payload, through events_message_state, as a comment's are through events_comment_state
-//     (postEvents).
-//   - edited_at: the newest payload at the cut; a payload written before the field existed
-//     carries none, as no message was edited then.
-//   - deleted_at and deleted_by: the present values (decision 14).
-//   - search: what the messages_search trigger computes, from the body at the cut.
-//   - Every other column: the row's, which no write changes after the insert. replies_to_quote and
-//     replies_to_occurrence (20261125133328) are among them: the reply's insert writes them beside
-//     replies_to_block, and no edit changes them. A direct Send's request key is not in messages: a
-//     read at a cut reads it from message_send_request_keys. The shadow does not
-//     answer the old column of the key that a database which ran the first text of 20261204090404
-//     keeps, which nothing reads (20261206082611).
-func messagesShadow(cut string) string {
-	return `select m.id as id,
-		m.issue_key as issue_key,
-		m.author as author,
-		b.body as body,
-		m.created_at as created_at,
-		public.search_vector('', public.search_text(b.body)) as search,
-		m.in_reply_to as in_reply_to,
-		m.target as target,
-		m.broadcast_id as broadcast_id,
-		m.broadcast_position as broadcast_position,
-		m.replies_to_block as replies_to_block,
-		(p.payload->>'edited_at')::timestamptz as edited_at,
-		m.deleted_at as deleted_at,
-		m.deleted_by as deleted_by,
-		m.replies_to_quote as replies_to_quote,
-		m.replies_to_occurrence as replies_to_occurrence,
-		m.project_key, m.owner, m.parties, m.target_project_keys,
-		m.target_owner_required, m.target_parties,
-		m.copied_project_keys, m.copied_owner_required, m.copied_parties,
-		m.writer_project, m.writer_person, m.writer_recorded, m.writer_decides,
-		m.writer_project_known, m.writer_origin, m.recipient_project,
-		m.recipient_person, m.recipient_decided
-	from public.messages m
 	left join lateral (
-		select r.id, r.payload from (` + postEvents("m.id", messageStateList) + `) r
+		select r.id, r.payload from (` + commentStates("c") + `) r
 		where r.created_at <= ` + cut + `
 		order by r.id desc limit 1
 	) p on true
-	left join lateral (` + rewriteAfterCut("m", messageStateList, messageRewriteList, cut) + `) f on true
-	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", messageStateList, messageRewriteList, cut) + ` as body) b
-	where m.created_at <= ` + cut
+	left join lateral (` + rewriteAfterCut(commentStates("c"), movedRewriteList, cut) + `) f on true
+	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStates("c"), movedRewriteList, cut) + ` as body) b`
 }
 
 // commentDeliveriesShadow is decision 2's comment_deliveries: each attempt of a mention whose
@@ -368,24 +344,38 @@ func messagesShadow(cut string) string {
 // dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
 // (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply), read
 // by the comment's id through events_comment_receipts, or by the creating event of the reply that
-// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery.go). The
-// receipt of a mention kept for a role with no holder names no session, and the reply that answers
-// it writes its author's on the row with no receipt, so from the reply on, the session is the
-// row's where the receipt names none. The columns its send wrote with that state (envelope_id,
+// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery_reply.go). The
+// receipt of a post kept for a role with no holder names no session, and the reply that answers it
+// writes its author's on the row with no receipt, so from the reply on, the session is the row's
+// where the receipt names none. The columns its send wrote with that state (envelope_id,
 // resolve_error) are the row's, which nothing writes again once the attempt is settled, as is
-// requested_by, which the Retry that opened it wrote. An attempt no event at the cut
-// dates holds a state the records cannot give (reason E): its state is the empty string and every
-// column a send or a Retry writes is its default (delivery the empty string; session_id,
-// envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).
-// claimed_at is a sender's lease, which no record dates; it is null.
+// requested_by, which the Retry that opened or resumed it wrote. An attempt of a moved post that a
+// build before release 1 made is dated by its message.delivery receipt (commentReceipts;
+// model.MessageDeliveryEventPayload, which names the post as message_id, holds no reply, and may
+// hold an empty target, which is the post's own: the one mention it was written with), and by its
+// reply's creating event, its message's, whose time a moved reply's created_at holds: the reply's
+// created_at. An attempt no event at the cut dates holds a state the records cannot give (reason
+// E): its state is the empty string and every column a send or a Retry writes is its default
+// (delivery the empty string; session_id, envelope_id, error, resolve_error, reply_id and
+// requested_by null; duplicate false). claimed_at is a sender's lease, which no record dates; it is
+// null.
+//   - accepted_at and accepted_as: the row's when the take is at or before the cut. The take writes
+//     accepted_at as its transaction's now(), the time its comment.accepted takes.
+//   - withdrawn_at: the row's from the transaction that recorded the withdrawal onward, whose
+//     comment.withdrawn takes the same time.
+//   - urgency and connected_only: the row's for an attempt that its receipt or its reply dates at
+//     the cut, which the attempt's insert wrote; null for one no event dates.
+//   - command_outcome and command_outcome_at: the row's for an attempt so dated, once the
+//     transaction that recorded the outcome is at or before the cut.
+//   - queues_unknown_session: the immutable delivery rule written when the attempt is inserted.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
 		d.attempt as attempt,
 		case when r.id is not null then coalesce(r.payload->>'delivery', d.delivery)
 			when y.id is not null then d.delivery else '' end as delivery,
-		case when y.id is not null then coalesce(r.payload->>'session_id', d.session_id)
-			when r.id is not null then r.payload->>'session_id' end as session_id,
+		case when y.id is not null then coalesce(nullif(r.payload->>'session_id', ''), d.session_id)
+			when r.id is not null then nullif(r.payload->>'session_id', '') end as session_id,
 		case when r.id is not null or y.id is not null then d.envelope_id end as envelope_id,
 		case when y.id is not null then 'sent'
 			when r.id is not null then coalesce(r.payload->>'state', '') else '' end as state,
@@ -401,96 +391,43 @@ func commentDeliveriesShadow(cut string) string {
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
 		d.error_author,
+		case when d.accepted_at <= ` + cut + ` then d.accepted_at end as accepted_at,
+		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
+		case when r.id is not null or y.id is not null then d.urgency end as urgency,
+		case when r.id is not null or y.id is not null then d.connected_only end as connected_only,
+		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
+		case when (r.id is not null or y.id is not null) and d.command_outcome_at <= ` + cut + `
+			then d.command_outcome end as command_outcome,
+		case when (r.id is not null or y.id is not null) and d.command_outcome_at <= ` + cut + `
+			then d.command_outcome_at end as command_outcome_at,
+		d.queues_unknown_session as queues_unknown_session,
 		d.owner, d.parties
 	from public.comment_deliveries d
+	join public.comments c on c.id = d.comment_id
 	left join lateral (
-		select receipt.id, receipt.payload
-		from (` + ownEvents("comment_id", "d.comment_id", commentReceiptList, false) + `) receipt
-		where receipt.payload->>'target' = d.target and receipt.payload->>'attempt' = d.attempt::text
+		select receipt.id, receipt.payload from (` + commentReceipts("c") + `) receipt
+		where receipt.target = d.target and receipt.payload->>'attempt' = d.attempt::text
 			and receipt.created_at <= ` + cut + `
 		order by receipt.id desc limit 1
 	) r on true
 	left join lateral (
-		select reply.id from (` + postEvents("d.reply_id", commentCreatedList) + `) reply
+		select 1 as id from (` + postEvents("d.reply_id", commentCreatedList) + `) reply
 		where d.reply_id is not null and reply.created_at <= ` + cut + `
+		union all
+		select 1 from public.comments moved_reply
+		where moved_reply.id = d.reply_id and moved_reply.moved and moved_reply.created_at <= ` + cut + `
 		limit 1
 	) y on true
 	where d.created_at <= ` + cut + ` or r.id is not null or y.id is not null`
 }
 
-// PostsAttemptedTo selects from the attempts of the table deliveries (comment_deliveries or
-// message_deliveries), the rows as they are now, the id under post (comment_id or message_id) of
+// PostsAttemptedTo selects from comment_deliveries, the rows as they are now, the comment_id of
 // each post with an attempt to session created from since to an hour after the cut (rowClockMargin),
 // once each. A read at a cut of one session's posts looks up the attempts on each of them, and tests
 // the session of what it built. It misses none: an attempt whose receipt or reply names a session
 // has that session on its row ever after.
-func PostsAttemptedTo(deliveries, post, session, since, cut string) string {
-	return `select distinct sent.` + post + ` from public.` + deliveries + ` sent
+func PostsAttemptedTo(session, since, cut string) string {
+	return `select distinct sent.comment_id from public.comment_deliveries sent
 		where sent.session_id = ` + session + ` and sent.created_at >= ` + since + `
 			and sent.created_at <= ` + cut + ` + ` + rowClockMargin
-}
-
-// messageDeliveriesShadow is decision 2's message_deliveries, by the rule of
-// commentDeliveriesShadow: an attempt's state is dated by its newest message.delivery receipt at
-// the cut (model.MessageDeliveryEventPayload), read by the message's id through
-// events_message_copy, whose predicate the read repeats word for word, or by the reply that
-// answered it at the cut, whose created_at is its creating event's (messagesShadow).
-//   - requested_by and envelope_id: the row's for a dated attempt, which its send or its insert
-//     wrote; null for one no event dates (reason E).
-//   - accepted_at and accepted_as: the row's when the accept is at or before the cut. The accept
-//     writes accepted_at as its transaction's now(), the time its message.accepted takes
-//     (acceptDelivery, api/conversations/message_delivery.go).
-//   - command_outcome and command_outcome_at: the row's, once the transaction that recorded
-//     the terminal reply or failed receipt is at or before the cut, including a follow-up.
-//   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.
-//   - urgency and connected_only: the row's, which the attempt's insert writes.
-//   - An attempt no event dates: state, delivery and session_id the empty string (the two last
-//     are not null, with no default); envelope_id, error, reply_id and requested_by null;
-//     duplicate false.
-//   - claimed_at: a sender's lease, null.
-func messageDeliveriesShadow(cut string) string {
-	return `select d.message_id as message_id,
-		d.attempt as attempt,
-		case when r.id is not null then coalesce(r.payload->>'delivery', d.delivery)
-			when y.replied then d.delivery else '' end as delivery,
-		case when y.replied then coalesce(nullif(r.payload->>'session_id', ''), d.session_id)
-			when r.id is not null then coalesce(r.payload->>'session_id', d.session_id) else '' end as session_id,
-		case when r.id is not null or y.replied then d.envelope_id end as envelope_id,
-		case when y.replied then 'sent'
-			when r.id is not null then coalesce(r.payload->>'state', '') else '' end as state,
-		case when not y.replied and r.id is not null then nullif(r.payload->>'error', '') end as error,
-		case when y.replied then d.reply_id end as reply_id,
-		d.created_at as created_at,
-		null::timestamptz as claimed_at,
-		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
-		case when r.id is not null or y.replied then d.requested_by end as requested_by,
-		case when d.accepted_at <= ` + cut + ` then d.accepted_at end as accepted_at,
-		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
-		d.urgency as urgency,
-		d.connected_only as connected_only,
-		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
-		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
-		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
-		d.project_key, d.owner, d.parties,
-		d.target_project_keys, d.target_owner_required, d.target_parties,
-		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
-		d.error_author
-	from public.message_deliveries d
-	left join lateral (
-		select receipt.id, receipt.payload
-		from (
-			select e.id, e.type, e.created_at, e.payload from public.events e
-			where coalesce(e.payload->>'message_id', e.payload->>'id') = d.message_id::text and e.type like 'message.%'
-			offset 0
-		) receipt
-		where receipt.type = 'message.delivery' and receipt.payload->>'attempt' = d.attempt::text
-			and receipt.created_at <= ` + cut + `
-		order by receipt.id desc limit 1
-	) r on true
-	cross join lateral (
-		select exists (
-			select from public.messages reply where reply.id = d.reply_id and reply.created_at <= ` + cut + `
-		) as replied
-	) y
-	where d.created_at <= ` + cut + ` or r.id is not null or y.replied`
 }

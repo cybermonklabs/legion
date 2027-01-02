@@ -1,10 +1,9 @@
 package advisorystore
 
 // Order is the published lock order, every row of the registry once each: a transaction takes a
-// row only after each row it holds that comes before it here, but for a known cycle's exempt
-// edges. The recorded edges decide where a row that they name stands; a
-// row that no recorded edge names stands where the code of its writers takes it: an access write
-// takes the approval lock of the person it removes, a group's name and then that group's owner
+// row only after each row it holds that comes before it here. The recorded edges decide where a row
+// that they name stands; a row that no recorded edge names stands where the code of its writers takes
+// it: an access write takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
 // repository's default-branch lock, shared, and then its link-read lock, before any owner lock
@@ -19,7 +18,8 @@ package advisorystore
 // marking of repeats, which can have deleted its queue rows before, only try it; a merge bot
 // staging's start, the snippet
 // cache's publication, a session move's reservation,
-// consumption and assignment, a CI lane control's apply, a receipt debt's claim, the push waits'
+// consumption and assignment, a CI lane control's apply, a receipt debt's claim, a write of a
+// GitHub send share's counts (githubsend.Lock), the push waits'
 // comparison and an enrollment's seed of them (pushstore.LockWaits), a storetest binary's claim of
 // its run and a sweep's try of an ended run's key (storetest's claimRun, sweepOrphans), the display
 // tree partitions' ensure and repair, the index retirement, the
@@ -31,11 +31,17 @@ package advisorystore
 // the project's owner lock before it; the kept backlink counts' worker tries the expansion's key, or the
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
-// connection of its own; a move between equal neighbours tries its issue rank keys after its owner
-// locks (boardrank.TryRankKeys),
-// which a try may do, since it waits for nothing; and the priority members' lock comes after every
-// lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
-// it at the commit and each boot fill's batch takes no other. A duty lease comes first: a pass
+// connection of its own; a create and a board move only try their issue rank keys, after their
+// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; the priority
+// members' lock comes after every lock a transaction takes before its commit, since the deferred
+// triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
+// takes no other, but for the meaning vectors' owner lock that a deferred trigger of the same
+// commit can take after it (below); and the locks of the sessions and then of the people of
+// person_nodes come after that one and after the lock of a command bar item, which its guards take
+// at the commit (going_copies_lock), since the deferred trigger that takes them runs behind every
+// other deferred trigger (person_nodes_settle) and each batch of their fill takes one person's lock
+// with no other.
+// A duty lease comes first: a pass
 // holds its duty lease on its lease connection across every lock it takes there and only ever
 // tries it, as a unit of a duty that tries it for its transaction alone does first
 // (duty.TryTransactionLease). The migration runner's key comes next: the runner holds it,
@@ -51,7 +57,7 @@ package advisorystore
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
 // (goingrun). A run's reversal takes its reviewed writes' lock
 // (going.LockGoingWrites, through GoingRouteMutation.PrepareIssueWrite) before its deploy,
-// dependency, rank and owner locks; an approved call holds it in a separate guard transaction
+// dependency, owner and rank locks; an approved call holds it in a separate guard transaction
 // around its canonical write route (going.callApprovedRow). A deploy write takes its repository's
 // program set, shared, and then its program's lock, first in its own transaction
 // (delivery.RecordDeploy, delivery.RecordProductionDeploys); a close takes the program set
@@ -61,14 +67,50 @@ package advisorystore
 // lock, and a write of the setting takes it exclusive first in its transaction
 // (access.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
-// after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks). A write
-// of the wait graph takes the deployment's dependency lock and then, before its rank and owner
-// locks, the locks of the issue trees that it reads and changes.
+// after those and before their dependency, owner and rank locks (api.lockGitHubIssueLinks). A write
+// of the wait graph takes the deployment's dependency lock and then, before its owner and rank
+// locks, the locks of the issue trees that it reads and changes. A batch of the key fill or of the
+// session tuples fill holds its turn's key first in its transaction, and only tries the migration
+// key, shared, after it (store's takeBatchTurn); a batch of the key fill then tries the first-use
+// keys of the sessions it fills (store's tryLockFirstUses); a session's first use takes its
+// first-use lock last in its transaction (store.RecordSessionUse).
+// The search upkeep's recount takes its key with no other. An issue's search coverage lock comes
+// after the meaning vectors' owner lock: the after triggers of a write of issues, artifacts,
+// artifact_versions or embeddings take it (search_coverage_issue_refresh), after every lock the
+// writer took before that write, and a write of embeddings fires them after the triggers that take
+// the owner lock, since Postgres fires a statement's row triggers before its statement triggers,
+// and triggers of one kind in name order. A raise of a
+// Legion fence takes the fence's activation lock, shared, and then its project's gate
+// (legion.RaiseFence); the registration of a process of a build that does not check the fence takes
+// the activation lock exclusive, in SQL, after the process registry's lock; and a daemon write takes
+// its project's gate shared in the step before its commit (legion.TransactionStep), after every lock
+// it took while it wrote; legion.FenceGateNamespace says how that gate and a raise wait on each
+// other. An item's meaning vectors' owner lock is among those locks: a write that deletes the item's
+// embedding windows, as the delete of a post does (refs.TombstoneItem), takes it shared in the
+// trigger of that delete (meaning_vectors_embedding_delete_stmt) where a deleted window had an
+// embedding. Only the deferred triggers of the write's commit take an advisory lock after the gate:
+// priority_members_recompute and issue_resolved_recompute, which their deferred triggers call, the
+// triggers that update priority_members' stored values, and events_session_title take the priority
+// members' lock, and meaning_vectors_owner_hidden and meaning_vectors_document_marked take,
+// exclusive, the meaning vectors' owner lock of an item that the write hid or a document that it
+// marked deleted (meaning_vectors_delete_copies). Postgres fires the deferred triggers in the order
+// their row events were queued, and those of one row in name order, so such an owner take follows
+// the priority members' lock only where a trigger that takes that lock was queued before the
+// hide's: an issue's delete fires issues_priority_members_delete before
+// meaning_vectors_issue_hidden_delete. Only test code deletes an issue or sets a document's deleted
+// mark (artifact_deletions.deleted_at); the routes that hide a comment, a message or a document
+// write the hide before they append their event. Every other holder of an item's meaning vectors'
+// owner lock either first takes the owner lock of the item's issue or document, as those routes do
+// (conversations' lockOwnerOfComment, core's LockIssue, documents' openArtifactWrite), so that two
+// of them take turns before either commits, or takes no priority members' lock, as the embed
+// worker, the passes over the vectors and the block index's window arm (docs' windowItem and
+// windowDocument) do.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
 	Migration.Name,
+	KeyFillBatchTurn.Name,
 	WorkflowTaskAttemptKeysFill.Name,
 	EventIDsRaise.Name,
 	LensKind.Name,
@@ -78,6 +120,7 @@ var Order = []string{
 	DeployProgramSet.Name,
 	DeployProgram.Name,
 	ProvenSessions.Name,
+	IssueCreateExternal.Name,
 	ExternalLink.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
@@ -90,6 +133,7 @@ var Order = []string{
 	AgentArtifacts.Name,
 	RepositoryDefaultBranch.Name,
 	PullRequestLinkRead.Name,
+	PullRequestHeadIdentity.Name,
 	OwnerArtifact.Name,
 	OwnerIssue.Name,
 	OwnerProject.Name,
@@ -101,6 +145,7 @@ var Order = []string{
 	SlackChannels.Name,
 	SessionOwner.Name,
 	SessionTie.Name,
+	SessionFirstUse.Name,
 	TestHook.Name,
 	StoretestTemplateHold.Name,
 	StoretestTemplateBuild.Name,
@@ -110,9 +155,11 @@ var Order = []string{
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
 	SearchItems.Name,
+	RecipientsCatchUp.Name,
 	GitHubSnippetCache.Name,
 	SearchIndexBuild.Name,
 	MeaningVectorIndexBuild.Name,
+	MeaningGraphBuilds.Name,
 	IndexRetirement.Name,
 	OwedIndexBuild.Name,
 	MeaningVectorPartition.Name,
@@ -122,21 +169,27 @@ var Order = []string{
 	SessionMoves.Name,
 	CILaneControls.Name,
 	CILoss.Name,
+	GitHubSendAllowances.Name,
 	MergeWindowBase.Name,
 	MergeWindowReadinessCheck.Name,
 	PushWaits.Name,
 	BacklinkCountsExpansion.Name,
 	BacklinkCountsAsk.Name,
+	SearchUpkeepRecount.Name,
 	SearchCoverageCounts.Name,
 	FilesBackfill.Name,
 	HNSWFreezeWork.Name,
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
+	SearchCoverageIssue.Name,
+	LegionFenceActivation.Name,
+	LegionFenceGate.Name,
 	PriorityMembers.Name,
 	CommandBarItem.Name,
+	PersonNodesSession.Name,
+	PersonNodesPerson.Name,
 	ClickHouseMigration.Name,
-	DeferredIndexBuild.Name,
 	MigrationRun.Name,
 	GitHubGraphQLSlot.Name,
 }

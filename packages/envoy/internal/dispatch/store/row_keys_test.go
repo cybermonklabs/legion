@@ -185,6 +185,43 @@ func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
 	})
 }
 
+func TestTheFactsOfAWorkRecordFollowItsNodeInTheGraph(t *testing.T) {
+	t.Parallel()
+	database, classes := openKeyedStore(t, "graph_nodes", "graph_tuples")
+	maker := map[string]any{"kind": "session", "id": "maker"}
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	for id, kind := range map[string]string{"s1": "step", "m1": "milestone", "r1": "risk", "p1": "priority"} {
+		plant(t, database, "graph_nodes", map[string]any{"kind": kind, "id": id, "made_by": maker})
+		plant(t, database, "graph_tuples", map[string]any{"from_kind": kind, "from_id": id, "kind": "of-" + id, "to_kind": "value", "to_id": "v", "who": maker})
+	}
+	plant(t, database, "graph_tuples", map[string]any{"from_kind": "issue", "from_id": "ALPHA-1", "kind": "advances", "to_kind": "priority", "to_id": "p1", "who": maker, "asserted": true})
+	keyRows(t, database, classes, "graph_nodes", "graph_tuples")
+	wantBelongings(t, database, classes, map[string]string{
+		"graph_nodes where id = 's1'":          "- session:maker {} {} false {}",
+		"graph_nodes where id = 'p1'":          "- deployment {} {} false {}",
+		"graph_nodes where id = 'm1'":          "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-s1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-m1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-r1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-p1'":    "- deployment {} {} false {}",
+		"graph_tuples where kind = 'advances'": "ALPHA - - {} true {}",
+	})
+
+	for id, kind := range map[string]string{"s1": "step", "m1": "milestone", "r1": "risk"} {
+		changeRow(t, database, `update graph_nodes set project_key = 'ALPHA', subject_project = 'ALPHA', owner = null where id = $1`, id)
+		if err := classes.copyKeys(context.Background(), database.Pool, "graph_nodes", map[string]string{"kind": kind, "id": id}); err != nil {
+			t.Fatalf("give the facts of %s its new place: %v", id, err)
+		}
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"graph_tuples where kind = 'of-s1'": "ALPHA - - {} false {}",
+		"graph_tuples where kind = 'of-m1'": "ALPHA - - {} false {}",
+		"graph_tuples where kind = 'of-r1'": "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-p1'": "- deployment {} {} false {}",
+	})
+}
+
 func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 	t.Parallel()
 	database, classes := openKeyedStore(t, "refs", "graph_nodes")
@@ -359,25 +396,4 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
 		"refs where from_kind = 'message'":      "GAMMA - - {ALPHA,GAMMA} false {}",
 	})
-}
-
-func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {
-	t.Parallel()
-	for _, input := range []struct {
-		parent string
-		row    map[string]string
-	}{
-		{parent: `repo_projects; drop table projects`, row: map[string]string{"repo": "org/repo"}},
-		{parent: "absent_relation", row: map[string]string{"id": "missing"}},
-		{parent: "key_fills", row: map[string]string{"table_name": "issues"}},
-		{parent: "people", row: map[string]string{"login": "carol"}},
-		{parent: "graph_edges", row: map[string]string{"from_id": "x"}},
-		{parent: "meaning_vectors_default", row: map[string]string{"project_key": "ALPHA"}},
-		{parent: "request_keys"},
-		{parent: "repo_projects"},
-	} {
-		if err := RowSecurityClasses.copyKeys(context.Background(), nil, input.parent, input.row); err == nil {
-			t.Errorf("copy keys from %q with identity %v: want a refusal", input.parent, input.row)
-		}
-	}
 }

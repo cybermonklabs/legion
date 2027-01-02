@@ -1,7 +1,12 @@
-import { AGENT_TOPIC_PREFIX, normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
+import {
+  AGENT_TOPIC_PREFIX,
+  normalizeSubscriptionTopic,
+  topicForms,
+  uncapturedTopicWarning,
+} from "@legion/contracts";
 import type { SessionTopicGap } from "@legion/contracts/envoy-native";
 import type { LedgerState } from "../delivery-ledger";
-import type { ListAt, SessionGap, TopicChange } from "../native/session-news";
+import type { ListAt, TopicChange } from "../native/session-news";
 import { taskSubagentOwner } from "../task-subagent-address";
 import { isOwnSubject } from "./follows";
 import type { FollowPayload, HostRecordPayloads, RecordView } from "./records";
@@ -21,6 +26,7 @@ import {
   leavesOutWords,
   leftOutWords,
   movedWords,
+  RECORD_LOST,
   refusedWords,
   replacedWords,
   sessionWords,
@@ -33,13 +39,20 @@ export type NativeStep =
 
 interface NewsWriter {
   readonly newId: () => string;
-  readonly wordsOfGap: (gap: SessionGap) => string;
+  readonly gapText: string | undefined;
 }
 
 const listGapNotice = (gapId: string, at?: ListAt): string =>
   ["list-gap", gapId, at?.listSeq, at?.write].join(":");
 
 const oldPathNotice = (session: string): string => `old-path:${session}`;
+
+export const lossNotice = (at: number): string => `record-lost:${at}`;
+
+export const recordLost = (recordLostAt: number) => ({
+  recordLostAt,
+  notices: [{ id: lossNotice(recordLostAt), text: RECORD_LOST }],
+});
 
 const missingMailNotice = (recordLostAt: number): string => `mail-may-be-missing:${recordLostAt}`;
 
@@ -126,6 +139,12 @@ function step(native: NativeSessionPayload, follows: FollowPayload | undefined):
     : { kind: "follow-change", payload: { ...follows, native } };
 }
 
+const NOT_STORED = "not_stored";
+const gapOfTopic = (sessionId: string, gap: SessionTopicGap): string =>
+  gap.what.includes(NOT_STORED)
+    ? uncapturedTopicWarning(gap.topic, sessionId)
+    : leavesOutWords(gap);
+
 const saysTheSame = (left: SessionTopicGap, right: SessionTopicGap): boolean =>
   left.topic === right.topic &&
   left.what.length === right.what.length &&
@@ -173,16 +192,16 @@ function noticesOf(
   next: ReadonlySet<string> | undefined,
   staysFollowed: (topic: string) => boolean,
   news: SessionNews,
-  { newId, wordsOfGap }: NewsWriter
+  { newId, gapText }: NewsWriter
 ): readonly Notice[] {
   const { native } = view;
   const notices: Notice[] = [];
   const add = (text: string, id = newId()): void => {
     notices.push({ id, text });
   };
-  if (news.gap !== undefined) {
+  if (news.gap !== undefined && gapText !== undefined) {
     const { gap_id: gapId } = news.gap;
-    notices.push({ id: listGapNotice(gapId, news.list?.at), text: wordsOfGap(news.gap), gapId });
+    notices.push({ id: listGapNotice(gapId, news.list?.at), text: gapText, gapId });
   }
   if (news.followsGone === true) add(FOLLOWS_GONE);
   const move = JSON.stringify(news.pathChangeSaved ?? native.pathChangeSaved ?? "");
@@ -213,7 +232,7 @@ function noticesOf(
   }
   for (const left of news.list?.leavesOut ?? [])
     if (native.list?.leavesOut?.some((known) => saysTheSame(known, left)) !== true)
-      add(leavesOutWords(left));
+      add(gapOfTopic(view.binding.sessionId, left));
   const takenOn = news.takenOn.filter(({ topic }) => next?.has(topic) === true);
   const known = new Set(saved?.topics);
   for (const topic of native.list?.at.untold ?? []) known.delete(topic);
@@ -296,12 +315,22 @@ function listWithout(
 
 export function stepOfNews(
   view: RecordView,
-  news: SessionNews,
+  heard: SessionNews,
   writer: NewsWriter
 ): NativeStep | undefined {
   const { native } = view;
   const savedBefore = savedFollows(view);
   const saved = savedBefore.state;
+  const isFollowed = normalized(saved?.topics ?? []);
+  const isAskedAgain = (topic: string): boolean =>
+    savedBefore.leftSinceListed.has(topic) &&
+    topicForms(normalizeSubscriptionTopic(topic)).some((form) => isFollowed.has(form));
+  const news: SessionNews = {
+    ...heard,
+    takenOff: heard.takenOff.filter(
+      ({ topic, reason }) => reason !== "changed_elsewhere" || !isAskedAgain(topic)
+    ),
+  };
   const { list } = news;
   const closed = new Set(
     news.takenOff.flatMap(({ topic, reason }) => (reason === "changed_elsewhere" ? [] : [topic]))
@@ -310,7 +339,12 @@ export function stepOfNews(
   for (const { id, topic, wasFollowed } of native.changes.values())
     if (wasFollowed === true && closed.has(topic)) answered.add(id);
   const made = news.changes ?? [];
-  const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
+  const newest = newestChanges(view);
+  const standing = [...native.changes.values()].filter(
+    ({ topic }) =>
+      newest.get(topic)?.kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
+  );
+  const unanswered = [...made, ...standing].filter(({ id }) => !answered.has(id));
   const takenOff = new Set(news.takenOff.map(({ topic }) => topic));
   const ended = new Set([...news.refused.map(({ topic }) => topic), ...takenOff]);
   const listed = new Set(list?.topics);
@@ -358,6 +392,7 @@ export function stepOfNews(
       : {}),
     ...(news.replaced === undefined ? {} : { replaced: news.replaced }),
     ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
+    ...(news.gap === undefined || writer.gapText !== undefined ? {} : { gaps: [news.gap.gap_id] }),
     ...(notices.length === 0 ? {} : { notices }),
   };
   const follows =
@@ -410,8 +445,10 @@ export function notAtEnvoy(
 ): readonly string[] {
   if (list === undefined) return [];
   const { sessionId } = view.binding;
-  const known = normalized([...list.topics, ...newestChanges(view).keys()]);
-  return (savedFollows(view).state?.topics ?? []).filter(
+  const { state, leftSinceListed } = savedFollows(view);
+  const listed = list.topics.filter((topic) => !leftSinceListed.has(topic));
+  const known = normalized(followed(listed, newestChanges(view).values()));
+  return (state?.topics ?? []).filter(
     (topic) =>
       !known.has(normalizeSubscriptionTopic(topic)) &&
       !isOwnSubject(sessionId, topic) &&

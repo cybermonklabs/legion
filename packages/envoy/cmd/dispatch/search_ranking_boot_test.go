@@ -87,14 +87,14 @@ func (p *dispatchProcess) seedRankedItems(t *testing.T, databaseURL string, titl
 	key := issue["key"].(string)
 	items := []rankedItem{{Kind: "issue", ID: key}, {Kind: "document", ID: issue["primary_artifact_id"].(string)}}
 	for _, item := range posts {
-		path, body := "/comments", map[string]any{"body": item.text}
+		kind, path, body := item.kind, "/comments", map[string]any{"body": item.text}
 		switch item.kind {
 		case "ask":
 			path, body = "/asks", map[string]any{"question": item.text, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}
 		case "message":
-			path = "/messages"
+			kind, path = "comment", "/messages"
 		}
-		items = append(items, rankedItem{Kind: item.kind, ID: post("/api/v1/issues/"+key+path, body)["id"].(string)})
+		items = append(items, rankedItem{Kind: kind, ID: post("/api/v1/issues/"+key+path, body)["id"].(string)})
 	}
 	return items
 }
@@ -217,17 +217,17 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	process.waitHealthy(t)
 	items := process.seedOfEveryKind(t, databaseURL)
 	process.stopped(t)
-	const pending = 20261225134546
+	const pending = 20261231073700
 	conn := connectEventStoreDatabase(t, databaseURL)
 	requirePending := func(after string) {
 		t.Helper()
 		var tablePresent, recorded bool
-		if err := conn.QueryRow(ctx, `select to_regclass('public.search_builtin_ranking') is not null,
+		if err := conn.QueryRow(ctx, `select to_regclass('public.pull_request_commit_read_heads') is not null,
 			exists (select from public.schema_migrations where version = $1)`, pending).Scan(&tablePresent, &recorded); err != nil {
 			t.Fatalf("read the schema and migration record after %s: %v", after, err)
 		}
 		if tablePresent || recorded {
-			t.Errorf("after %s, public.search_builtin_ranking exists: %t; schema_migrations records %d: %t; want both absent",
+			t.Errorf("after %s, public.pull_request_commit_read_heads exists: %t; schema_migrations records %d: %t; want both absent",
 				after, tablePresent, pending, recorded)
 		}
 	}
@@ -249,7 +249,7 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	releaseResult(t, env, 0, "", "migrate")
 	var recorded bool
 	if err := conn.QueryRow(ctx, `select exists (select from public.schema_migrations where version = $1 and name = $2)`,
-		pending, "20261225134546_search_builtin_ranking.up.sql").Scan(&recorded); err != nil || !recorded {
+		pending, "20261231073700_pull_request_commit_read_heads.up.sql").Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("the loaded migrate control recorded migration %d: %t, %v; want it applied", pending, recorded, err)
 	}
 	if err := conn.Close(ctx); err != nil {

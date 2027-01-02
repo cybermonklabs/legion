@@ -1,6 +1,7 @@
 import {
   type BarSize,
   Chip,
+  ChipSize,
   ChipText,
   type ChipTone,
   ChoiceChips,
@@ -41,8 +42,8 @@ const STATES = [
 ] as const satisfies readonly (readonly [string, StatedTone])[];
 
 const KINDS = [
-  ["Question", "question"],
-  ["Blocking", "danger"],
+  ["Question", "question", "question"],
+  ["Blocking", "danger", undefined],
 ] as const;
 
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
@@ -65,13 +66,14 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         ))}
       </div>
       <div className={CONTROL_WRAP} data-row="kinds">
-        {KINDS.map(([label, tone]) =>
+        {KINDS.map(([label, tone, sign]) =>
           [false, true].map((selected) => (
             <Chip
               key={`${label} ${selected}`}
               label={label}
               onClick={onPress}
               selected={selected}
+              sign={sign}
               size="page"
               tone={tone}
             />
@@ -139,6 +141,10 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         <ChipText label="Owner" size="page" value={{ value: "Ada" }} wrap />
         <ChipText label="Not requested" size="page" tone="draft" wrap />
       </div>
+      <div className={CONTROL_WRAP} data-row="size">
+        <Chip label="Rewritten" onClick={onPress} size="page" />
+        <ChipSize label="Rewritten" />
+      </div>
       <div className="flex w-48 flex-col items-start gap-2" data-row="lines">
         <ChipText label="Approved v1" tone="success" />
         <ChipText label="Not requested" tone="draft" wrap />
@@ -158,6 +164,8 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
         <Chip label="Owner" onClick={onPress} size="page" value={{ value: LONG_NAME }} wrap />
         <Chip label={LONG_NAME} onClick={onPress} size="page" title={LONG_NAME} />
+        <Chip label={LONG_NAME} onClick={onPress} selected={false} size="page" wrap />
+        <Chip label="Failing" onClick={onPress} selected={false} size="page" wrap />
       </div>
     </section>
   );

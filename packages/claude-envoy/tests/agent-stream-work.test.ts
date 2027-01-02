@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import * as fs from "node:fs/promises"
-import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, rename, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamFrame,
@@ -17,6 +17,7 @@ import {
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, span, until } from "@legion/test-fixtures/wait"
+import { ClaudeWork } from "../src/claude-work"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followCodexChild } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
@@ -171,6 +172,7 @@ test("a restarted Claude Code host sends the newest list and shows an unended su
     )
     expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toEqual({
       agent: "general-purpose",
+      endedAt: AFTER_ROWS,
       id: "toolu_msg_007_1",
       startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
       state: "incomplete",
@@ -219,7 +221,7 @@ test("a new Claude Code session sends both frames empty, and a moved session dro
   }
 })
 
-test("a Claude Code host that stops, or whose session moves, sends each subagent still running as incomplete", async () => {
+test("a Claude Code host that stops sends each subagent still running as incomplete, and a moved session leaves it running, since Claude Code runs it on", async () => {
   const lines = fixture("claude/work-2.1.311-tasks.jsonl")
   const launched = lines.findIndex((line) => line.includes('"tool_use_id": "toolu_msg_007_1"'))
   const configDir = await claudeConfig(claudeRows((_line, index) => index <= launched))
@@ -236,11 +238,11 @@ test("a Claude Code host that stops, or whose session moves, sends each subagent
       )
       if (how === "stops") live.runner.stop()
       else live.mod.moveSession(CLEARED)
-      expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toMatchObject({
-        endedAt: BEFORE_ROWS,
-        id: "toolu_msg_007_1",
-        state: "incomplete",
-      })
+      expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toMatchObject(
+        how === "stops"
+          ? { endedAt: BEFORE_ROWS, id: "toolu_msg_007_1", state: "incomplete" }
+          : { id: "toolu_msg_007_1", state: "running" },
+      )
     } finally {
       live.runner.stop()
       live.mod.close()
@@ -248,7 +250,7 @@ test("a Claude Code host that stops, or whose session moves, sends each subagent
   }
 })
 
-test("a Claude Code host that moves back to an earlier session shows a subagent with no recorded end as incomplete", async () => {
+test("a Claude Code host that moves back to an earlier session shows a subagent with no recorded end as running, since Claude Code runs it on over the switch", async () => {
   const lines = fixture("claude/work-2.1.311-tasks.jsonl")
   const launched = lines.findIndex((line) => line.includes('"tool_use_id": "toolu_msg_007_1"'))
   const configDir = await claudeConfig(claudeRows((_line, index) => index <= launched))
@@ -276,7 +278,7 @@ test("a Claude Code host that moves back to an earlier session shows a subagent 
       agent: "general-purpose",
       id: "toolu_msg_007_1",
       startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
-      state: "incomplete",
+      state: "running",
       title: "Check the summary",
       toolCallId: "toolu_msg_007_1",
     })
@@ -346,11 +348,11 @@ async function wokenConfig(mainBefore: string, ownBefore: string) {
   return { configDir, own, second, woke }
 }
 
-function kidStates(nats: FakeNats): string[] {
+function kidStates(nats: FakeNats, kid = "Kid"): string[] {
   const seen: string[] = []
   for (const frame of workFrames(nats, SESSION)) {
     if (frame.kind !== "subagents") continue
-    const state = frame.subagents.find(({ title }) => title === "Kid")?.state ?? ""
+    const state = frame.subagents.find(({ title }) => title === kid)?.state ?? ""
     if (state !== seen.at(-1)) seen.push(state)
   }
   return seen
@@ -436,6 +438,218 @@ test("a Claude Code host stops each subagent follower when it follows another se
   }
   expect(stopped).toEqual([path, path])
 })
+
+const NESTED = "claude/work-2.1.310-nested"
+const NESTED_AGENTS = ["a1086db7cc924ddaf", "a9fc88c7afdbdae4f"] as const
+
+async function nestedConfig(parentUntil: number, grandchildUntil: number) {
+  const configDir = await claudeConfig(
+    claudeRows((_line, index) => index < parentUntil, `${NESTED}.jsonl`),
+  )
+  const children = join(configDir, "projects", "-workspace", SESSION, "subagents")
+  await mkdir(children, { recursive: true })
+  const own = (agent: string): string => `${NESTED}/subagents/agent-${agent}`
+  for (const agent of NESTED_AGENTS) {
+    const until = agent === NESTED_AGENTS[1] ? grandchildUntil : Number.POSITIVE_INFINITY
+    await writeFile(
+      join(children, `agent-${agent}.jsonl`),
+      claudeRows((_line, index) => index < until, `${own(agent)}.jsonl`),
+    )
+    await writeFile(
+      join(children, `agent-${agent}.meta.json`),
+      readFileSync(join(FIXTURES, `${own(agent)}.meta.json`)),
+    )
+  }
+  return { children, configDir }
+}
+
+function nestedStates(nats: FakeNats): string[] {
+  const listed = shown(workFrames(nats, SESSION)).subagents ?? []
+  return listed.map(({ state, title }) => `${title} ${state}`)
+}
+
+test("a Claude Code host lists a subagent's own subagent while it runs, and its end, until its parent leaves", async () => {
+  const { children, configDir } = await nestedConfig(8, 1)
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-19T18:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the subagent's own subagent", () =>
+      nestedStates(live.nats).includes("grandchild-g running"),
+    )
+    expect(nestedStates(live.nats)).toEqual(["child-g running", "grandchild-g running"])
+    await appendFile(
+      join(children, `agent-${NESTED_AGENTS[1]}.jsonl`),
+      claudeRows(
+        (_line, index) => index >= 1,
+        `${NESTED}/subagents/agent-${NESTED_AGENTS[1]}.jsonl`,
+      ),
+    )
+    await appendFile(
+      join(configDir, "projects", "-workspace", `${SESSION}.jsonl`),
+      claudeRows((_line, index) => index >= 8, `${NESTED}.jsonl`),
+    )
+    await until(
+      "the child's row leaving at the prompt after its notice",
+      () => kidStates(live.nats, "child-g").length === 4,
+    )
+    expect(kidStates(live.nats, "child-g")).toEqual(["", "running", "completed", ""])
+    expect(kidStates(live.nats, "grandchild-g")).toEqual(["", "running", "completed", ""])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code host that reads the notice of a subagent's own subagent before the subagent's record lists it as ended", async () => {
+  const { configDir } = await nestedConfig(10, Number.POSITIVE_INFINITY)
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-19T18:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the subagent's own subagent, with its own record read",
+      () =>
+        shown(workFrames(live.nats, SESSION)).subagents?.find(
+          ({ title }) => title === "grandchild-g",
+        )?.transcriptCursor,
+    )
+    expect(nestedStates(live.nats)).toEqual(["child-g completed", "grandchild-g completed"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+type Row = Record<string, unknown>
+const NESTED_NOW = () => Date.parse("2026-12-19T18:00:00.000Z")
+const nestedRoot = (configDir: string) =>
+  join(configDir, "projects", "-workspace", `${SESSION}.jsonl`)
+const rowsOf = (name: string): Row[] => fixture(name).map((line) => JSON.parse(line) as Row)
+const iso = (at: number): string => new Date(at).toISOString()
+
+function lines(rows: readonly (Row | undefined)[]): string {
+  const kept = rows.map((row) => (row && "sessionId" in row ? { ...row, sessionId: SESSION } : row))
+  return `${kept.map((row) => JSON.stringify(row)).join("\n")}\n`
+}
+
+function markRow(at: number): Row {
+  const row = JSON.parse(fixture(`${NESTED}.jsonl`)[4] ?? "{}")
+  row.uuid = "mark"
+  row.timestamp = iso(at)
+  row.message.id = "msg_mark"
+  row.message.content[0].id = "toolu_mark"
+  row.message.content[0].input.description = "mark"
+  return row
+}
+
+test("a Claude Code host shows a subagent's own subagent that its own record wakes as running, also when a copy of its older notice comes later", async () => {
+  const { children, configDir } = await nestedConfig(10, 1)
+  const root = rowsOf(`${NESTED}.jsonl`)
+  const delivered = Date.parse(String(root[13]?.["timestamp"]))
+  const wake = rowsOf(WOKEN_OWN).find(({ timestamp }) => timestamp === "2026-12-29T05:29:14.090Z")
+  const live = running(undefined, SESSION, {
+    now: NESTED_NOW,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const grandchild = () =>
+    shown(workFrames(live.nats, SESSION)).subagents?.find(({ title }) => title === "grandchild-g")
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the ended subagent with its record",
+      () => grandchild()?.state === "completed" && grandchild()?.transcriptCursor,
+    )
+    const woken = { ...wake, agentId: NESTED_AGENTS[1], timestamp: iso(delivered - 1) }
+    await appendFile(join(children, `agent-${NESTED_AGENTS[1]}.jsonl`), lines([woken]))
+    await until("the wake from its own record", () => grandchild()?.state === "running")
+    const copy = { ...root[9], operation: "remove", timestamp: iso(delivered) }
+    await appendFile(nestedRoot(configDir), lines([copy, markRow(delivered + 1)]))
+    await until("the mark after the copy", () => nestedStates(live.nats).includes("mark running"))
+    expect(grandchild()?.state).toBe("running")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+async function afterParentLeft(cold: boolean): Promise<string[]> {
+  const { configDir } = await nestedConfig(8, 1)
+  const root = rowsOf(`${NESTED}.jsonl`)
+  const left = Date.parse(String(root[11]?.["timestamp"]))
+  const prompt = { ...root[2], message: { content: "Go on.", role: "user" }, uuid: "next-turn" }
+  const next = { ...prompt, timestamp: iso(left + 1) }
+  const suffix = lines([root[8], root[10], root[11], next, markRow(left + 2)])
+  if (cold) await appendFile(nestedRoot(configDir), suffix)
+  const live = running(undefined, SESSION, {
+    now: NESTED_NOW,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    if (!cold) {
+      await until("the subagent's own subagent", () =>
+        nestedStates(live.nats).includes("grandchild-g running"),
+      )
+      await appendFile(nestedRoot(configDir), suffix)
+    }
+    await until("the mark", () => nestedStates(live.nats).includes("mark running"))
+    return nestedStates(live.nats)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+}
+
+test("a Claude Code host read live or cold shows the same list after the parent of a subagent's own subagent left it", async () => {
+  const warm = await afterParentLeft(false)
+  expect(warm).toEqual(["mark running"])
+  expect(await afterParentLeft(true)).toEqual(warm)
+})
+
+test.each([
+  ["only its task id", false],
+  ["its tool use id", true],
+])(
+  "a Claude Code host ends a subagent's own subagent whose notice, with %s, it read before the launch",
+  async (_words, useId) => {
+    const { children, configDir } = await nestedConfig(10, 1)
+    const root = rowsOf(`${NESTED}.jsonl`)
+    const notice = String(root[9]?.["content"])
+    const kept = notice.split("\n").filter((line) => useId || !line.startsWith("<tool-use-id>"))
+    await writeFile(
+      nestedRoot(configDir),
+      lines([...root.slice(0, 9), { ...root[9], content: kept.join("\n") }]),
+    )
+    const caughtUp = spyOn(ClaudeWork.prototype, "historyRead")
+    let feed: ((row: Row) => void) | undefined
+    const live = running(undefined, SESSION, {
+      followChild: ({ path, row }) => {
+        if (path === join(children, `agent-${NESTED_AGENTS[0]}.jsonl`)) feed = row
+        return { stop: () => undefined }
+      },
+      now: NESTED_NOW,
+      transcript: { configDir, sessionId: SESSION },
+    })
+    try {
+      await live.control(SESSION, watchRequest)
+      await until("the read of the history", () => caughtUp.mock.calls.length === 1)
+      const read = await until("the follower of the subagent's record", () => feed)
+      for (const row of rowsOf(`${NESTED}/subagents/agent-${NESTED_AGENTS[0]}.jsonl`)) read(row)
+      await until("the ended subagent's own subagent", () =>
+        nestedStates(live.nats).includes("grandchild-g completed"),
+      )
+    } finally {
+      caughtUp.mockRestore()
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
 
 const CHILD_TASKS = "claude/work-2.1.311-child-tasks.jsonl"
 const CHILD_TASKS_AGENT = "a4f1b70b257f4214a"
@@ -536,7 +750,9 @@ test("a Claude Code host that reads its transcript while a viewer watches sends 
     await live.control(SESSION, watchRequest)
     await until("the lists before the read", () => shown(workFrames(live.nats, SESSION)).subagents)
     const watched = live.nats.published.length - 1
-    await writeFile(join(project, `${SESSION}.jsonl`), claudeRows())
+    const transcript = join(project, `${SESSION}.jsonl`)
+    await writeFile(`${transcript}.whole`, claudeRows())
+    await rename(`${transcript}.whole`, transcript)
     await until(
       "the to-do list after the read",
       () =>

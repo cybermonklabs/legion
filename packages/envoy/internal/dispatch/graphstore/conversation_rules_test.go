@@ -411,10 +411,6 @@ func TestAPostAnAgentWroteForAPersonIsNoSourceOfARequirement(t *testing.T) {
 		return seed(`insert into comments (issue_key, author, body, reply_to, answers)
 			values ($1, $2::jsonb, 'Keep the order.', $3::uuid, $4::uuid) returning id::text`, r.issue(1), author, replyTo, answers)
 	}
-	message := func(author string, inReplyTo any) string {
-		return seed(`insert into messages (issue_key, author, body, in_reply_to)
-			values ($1, $2::jsonb, 'Keep the order.', $3::uuid) returning id::text`, r.issue(1), author, inReplyTo)
-	}
 	for _, source := range []struct {
 		name, kind string
 		post       func(author string) string
@@ -431,10 +427,10 @@ func TestAPostAnAgentWroteForAPersonIsNoSourceOfARequirement(t *testing.T) {
 			comment(author, head, answered)
 			return answered
 		}},
-		{"a message", KindMessage, func(author string) string { return message(author, nil) }},
-		{"an agent's message replied to", KindMessage, func(author string) string {
-			root := message(alone, nil)
-			message(author, root)
+		{"a comment under its message address", KindMessage, func(author string) string { return comment(author, nil, nil) }},
+		{"an agent's comment under its message address, replied to", KindMessage, func(author string) string {
+			root := comment(alone, nil, nil)
+			comment(author, root, nil)
 			return root
 		}},
 	} {
@@ -476,7 +472,7 @@ func TestTheStatementArmsRefuseRequirementsAndChecks(t *testing.T) {
 		{"a check's claim", nil, nil, []Claim{{FromKind: KindCheck, FromID: id, Kind: LinkServes, ToKind: KindRequirement, ToID: id, At: r.at, Who: alice}}},
 	} {
 		_, _, armsErr := WriteArms(1, write.nodes, write.tuples, write.claims)
-		_, _, _, uncausedErr := WriteArmsUncaused(1, write.nodes, write.tuples, write.claims)
+		_, _, _, uncausedErr := writeArms(1, write.nodes, write.tuples, write.claims, ConditionalTuples{}, false)
 		for _, err := range []error{armsErr, uncausedErr} {
 			if err == nil || !strings.Contains(err.Error(), "never by the arms of a caller's statement") {
 				t.Errorf("%s in a caller's statement arms: %v, want the refusal that sends it to Write", write.name, err)

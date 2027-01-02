@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// OldestMetric is the gauge of the age, in whole seconds, of the oldest note that the broker has not said
-// yes to, and of the last good read of the notes where that found none. So it also rises while the notes
-// cannot be read. A process that runs the sender serves it from its start.
+// OldestMetric is the age in whole seconds of the oldest note known to wait for the broker.
+// A failed read keeps that note's recorded time. The sender reports zero when it knows of no
+// waiting note.
 const OldestMetric = "envoy_dispatch_access_loss_oldest_seconds"
 
 const (
@@ -31,19 +31,19 @@ const (
 	unsentKept = 24 * time.Hour
 )
 
-// Broker is the secrets broker, as cipher.Client calls it. TellLosses answers nil where the broker said
-// yes to each of losses.
+// Broker is the secrets broker, as ciphercontrol.Approver calls it. TellLosses answers nil where the
+// broker said yes to each of losses.
 type Broker interface {
 	TellLosses(ctx context.Context, losses cipherwire.AccessLosses) error
 }
 
 type sender struct {
-	pool   *store.Pool
-	broker Broker
-	clock  clock.Clock
-	// since is when the oldest note was written, or when the notes were last read if none is left.
-	since       atomic.Pointer[time.Time]
-	failureLine time.Time
+	pool         *store.Pool
+	broker       Broker
+	clock        clock.Clock
+	oldest       atomic.Pointer[time.Time]
+	acknowledged map[string]struct{}
+	failureLine  time.Time
 }
 
 // Run sends the notes until ctx ends. Several processes can run it at once: the broker takes a note that
@@ -55,15 +55,17 @@ func Run(ctx context.Context, pool *store.Pool, broker Broker, registry *metrics
 
 func newSender(pool *store.Pool, broker Broker, c clock.Clock, registry *metrics.Registry) *sender {
 	s := &sender{pool: pool, broker: broker, clock: c}
-	started := c.Now()
-	s.since.Store(&started)
 	registry.NewGaugeFunc(OldestMetric,
-		"The age of the oldest note of lost access that the secrets broker has not said yes to, or where there is none the time since the notes were last read.", s.oldestSeconds)
+		"The age in seconds of the oldest access-loss note known to wait for the broker.", s.oldestSeconds)
 	return s
 }
 
 func (s *sender) oldestSeconds() int64 {
-	return int64(max(s.clock.Now().Sub(*s.since.Load()), 0) / time.Second)
+	recordedAt := s.oldest.Load()
+	if recordedAt == nil {
+		return 0
+	}
+	return int64(max(s.clock.Now().Sub(*recordedAt), 0) / time.Second)
 }
 
 func (s *sender) run(ctx context.Context) {
@@ -94,51 +96,77 @@ func (s *sender) forget(ctx context.Context) (full bool, err error) {
 	if _, err := s.pool.Exec(deleting, `delete from access_losses where recorded_at < $1`, s.clock.Now().Add(-unsentKept)); err != nil {
 		return false, fmt.Errorf("delete the old notes of lost access: %w", err)
 	}
-	_, _, err = s.read(ctx)
+	_, err = s.read(ctx)
 	return false, err
 }
 
 // send sends the oldest notes in one request and deletes exactly those once the broker has said yes. It
 // answers whether the request was full, since more can wait then.
 func (s *sender) send(ctx context.Context) (full bool, err error) {
-	losses, readAt, err := s.read(ctx)
+	losses, err := s.read(ctx)
 	if err != nil || len(losses) == 0 {
 		return false, err
 	}
-	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: losses}); err != nil {
+	batchSize := min(len(losses), cipherwire.MaxAccessLosses)
+	batch := losses[:batchSize:batchSize]
+	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: batch}); err != nil {
 		return false, err
 	}
-	sent := make([]string, len(losses))
-	for i, loss := range losses {
+	s.setOldestWaiting(losses[batchSize:])
+	sent := make([]string, batchSize)
+	for i, loss := range batch {
 		sent[i] = loss.ID
 	}
 	deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
 	defer end()
 	if _, err := s.pool.Exec(deleting, `delete from access_losses where id = any($1::uuid[])`, sent); err != nil {
+		if s.acknowledged == nil {
+			s.acknowledged = make(map[string]struct{}, len(sent))
+		}
+		for _, id := range sent {
+			s.acknowledged[id] = struct{}{}
+		}
 		return false, fmt.Errorf("delete the notes that the secrets broker said yes to: %w", err)
 	}
-	s.since.Store(&readAt)
-	return len(losses) == cipherwire.MaxAccessLosses, nil
+	for _, id := range sent {
+		delete(s.acknowledged, id)
+	}
+	return batchSize == cipherwire.MaxAccessLosses, nil
 }
 
-// read reads the oldest notes and sets since by them. readAt is from just before.
-func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, readAt time.Time, err error) {
-	readAt = s.clock.Now()
+func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, err error) {
 	reading, end := s.clock.WithTimeout(ctx, statementTimeout)
 	defer end()
+	readLimit := cipherwire.MaxAccessLosses + len(s.acknowledged) + 1
 	rows, err := s.pool.Query(reading, `
 		select id::text, person, project, limited, recorded_at from access_losses order by recorded_at, id limit $1
-	`, cipherwire.MaxAccessLosses)
+	`, readLimit)
 	if err == nil {
 		losses, err = pgx.CollectRows(rows, pgx.RowToStructByPos[cipherwire.AccessLoss])
 	}
 	if err != nil {
-		return nil, readAt, fmt.Errorf("read the notes of lost access: %w", err)
+		return nil, fmt.Errorf("read the notes of lost access: %w", err)
 	}
-	if len(losses) == 0 {
-		s.since.Store(&readAt)
-	} else {
-		s.since.Store(&losses[0].RecordedAt)
+	if len(losses) < readLimit && len(s.acknowledged) > 0 {
+		remaining := make(map[string]struct{})
+		for _, loss := range losses {
+			if _, acknowledged := s.acknowledged[loss.ID]; acknowledged {
+				remaining[loss.ID] = struct{}{}
+			}
+		}
+		s.acknowledged = remaining
 	}
-	return losses, readAt, nil
+	s.setOldestWaiting(losses)
+	return losses, nil
+}
+
+func (s *sender) setOldestWaiting(losses []cipherwire.AccessLoss) {
+	for _, loss := range losses {
+		if _, acknowledged := s.acknowledged[loss.ID]; !acknowledged {
+			recordedAt := loss.RecordedAt
+			s.oldest.Store(&recordedAt)
+			return
+		}
+	}
+	s.oldest.Store(nil)
 }

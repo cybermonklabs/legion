@@ -29,10 +29,12 @@ const (
 )
 
 // The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
-// adapter. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries one.
+// adapter, and Oh My Pi. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries
+// one.
 const (
 	AgentProgramClaudeCode = "claude-code"
 	AgentProgramCodex      = "codex"
+	AgentProgramOhMyPi     = "oh-my-pi"
 )
 
 // The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
@@ -53,29 +55,56 @@ const LauncherExitConversationUnknown = -4
 // Conversation is what the launcher last told the daemon in LauncherAgent. Only the program knows what
 // it means. Empty orders a new conversation, whatever the launcher has on its disk.
 //
-// Executable is the program behind an adapter. ProviderEnvDir is the directory of the pod's provider
+// Executable is the program behind an adapter. Oh My Pi has no adapter: there it is Oh My Pi's own file, by which the
+// launcher knows its process, and an order for Oh My Pi must name it. ProviderEnvDir is the directory of the pod's provider
 // keys, one file for each variable, which the launcher puts into the program's environment; it is
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
 //
+// Effort is how much the model thinks, in the program's own words, and is empty for the program's own
+// choice. ModelGateway is where the program reaches its model, for a program that takes it from the order.
+//
 // Beside are the commands of programs that run beside the agent and join it as ACP clients (package
 // legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
+//
+// CallLimits says when the launcher cancels a turn because of a call in it that has not ended.
 type LauncherAgentOrder struct {
-	Program        string               `json:"program"`
-	Issue          string               `json:"issue,omitempty"`
-	Role           string               `json:"role"`
-	RoleType       string               `json:"roleType"`
-	Directory      string               `json:"directory"`
-	Conversation   string               `json:"conversation,omitempty"`
-	Executable     string               `json:"executable,omitempty"`
-	Model          string               `json:"model,omitempty"`
-	RoleTextFile   string               `json:"roleTextFile,omitempty"`
-	PluginDirs     []string             `json:"pluginDirs,omitempty"`
-	ToolServers    []LauncherToolServer `json:"toolServers,omitempty"`
-	SkillInstaller string               `json:"skillInstaller,omitempty"`
-	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
-	NewTries       int                  `json:"newTries,omitempty"`
-	Beside         [][]string           `json:"beside,omitempty"`
+	Program        string                `json:"program"`
+	Issue          string                `json:"issue,omitempty"`
+	Role           string                `json:"role"`
+	RoleType       string                `json:"roleType"`
+	Directory      string                `json:"directory"`
+	Conversation   string                `json:"conversation,omitempty"`
+	Executable     string                `json:"executable,omitempty"`
+	Model          string                `json:"model,omitempty"`
+	Effort         string                `json:"effort,omitempty"`
+	ModelGateway   *LauncherModelGateway `json:"modelGateway,omitempty"`
+	RoleTextFile   string                `json:"roleTextFile,omitempty"`
+	PluginDirs     []string              `json:"pluginDirs,omitempty"`
+	ToolServers    []LauncherToolServer  `json:"toolServers,omitempty"`
+	SkillInstaller string                `json:"skillInstaller,omitempty"`
+	ProviderEnvDir string                `json:"providerEnvDir,omitempty"`
+	NewTries       int                   `json:"newTries,omitempty"`
+	Beside         [][]string            `json:"beside,omitempty"`
+	CallLimits     LauncherCallLimits    `json:"callLimits,omitzero"`
+}
+
+// LauncherCallLimits is how long a tool call, a tool call that waits for a subagent or a job, and a call
+// of the model may take. A kind of call without a limit is never cancelled.
+type LauncherCallLimits struct {
+	ToolSeconds  int `json:"toolSeconds,omitempty"`
+	WaitSeconds  int `json:"waitSeconds,omitempty"`
+	ModelSeconds int `json:"modelSeconds,omitempty"`
+}
+
+// LauncherModelGateway is a server of models at URL. The program gets its key from one of two files, which
+// the order names as the role sees them. TokenFile holds the key, which can change while the program runs.
+// CommandFile holds a shell command that prints the key: it is one of the start's private files, and the
+// program runs it again while it runs.
+type LauncherModelGateway struct {
+	URL         string `json:"url"`
+	TokenFile   string `json:"tokenFile,omitempty"`
+	CommandFile string `json:"commandFile,omitempty"`
 }
 
 type LauncherToolServer struct {
@@ -89,6 +118,15 @@ type LauncherToolServer struct {
 // says that this turn is a compaction of the conversation, in which the agent does no work. A launcher from
 // before this field leaves it out.
 //
+// Unasked says that the agent program has not asked the model in this turn yet, so the agent has heard nothing of it. The
+// launcher says the state again, without it, at the first request. A command that Claude Code answers itself, such as
+// /context, never gets there. A launcher from before this field leaves it out, and so does one whose program cannot say when
+// it asks: each turn then counts as one that asks from its start.
+//
+// LastUnasked is the last turn that the launcher told a daemon as Unasked or Compacting, in any state before this one. A
+// daemon that restarted learns from it which turn without work the daemon before it had heard of last. A launcher from
+// before this field leaves it out.
+//
 // EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed, which
 // waits for Dispatch's final answer to a report that the turn saved or for the daemon itself. The
 // launcher keeps such a report on the pod's disk, so the pod must stay until the end is sent. A
@@ -100,8 +138,20 @@ type LauncherAgent struct {
 	Turn         string `json:"turn,omitempty"`
 	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 	Compacting   bool   `json:"compacting,omitempty"`
+	Unasked      bool   `json:"unasked,omitempty"`
+	LastUnasked  string `json:"lastUnasked,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
+}
+
+// LauncherModelCall is the name of a LauncherOverdueCall that is a call of the model.
+const LauncherModelCall = "model"
+
+// LauncherOverdueCall has no title of the call, which can be a whole command line.
+type LauncherOverdueCall struct {
+	Name         string    `json:"name"`
+	Since        time.Time `json:"since"`
+	LimitSeconds int       `json:"limitSeconds"`
 }
 
 // LauncherUnsaved is the `unsaved` member of a LauncherAgent.
@@ -145,7 +195,9 @@ type LauncherTurnEnded struct {
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
 // error: the launcher does not try again by itself. Compaction says that the turn was a compaction of the
-// conversation, in which the agent did no work.
+// conversation, in which the agent did no work. Unasked says that the turn was no work of the agent because the program asked
+// the model nothing in it. The end of a turn that a person stopped never says so. A launcher from before this field leaves it
+// out. Overdue is the call for which the launcher cancelled the turn. It starts a new turn that names the call.
 type LauncherTurnEnd struct {
 	Turn     string                 `json:"turn"`
 	Number   uint64                 `json:"number"`
@@ -160,7 +212,9 @@ type LauncherTurnEnd struct {
 	NextTry  time.Time              `json:"nextTry,omitzero"`
 	LastTry  bool                   `json:"lastTry,omitempty"`
 
-	Compaction bool `json:"compaction,omitempty"`
+	Compaction bool                 `json:"compaction,omitempty"`
+	Unasked    bool                 `json:"unasked,omitempty"`
+	Overdue    *LauncherOverdueCall `json:"overdue,omitempty"`
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
@@ -275,14 +329,15 @@ type LauncherAdmissionAnswer struct {
 
 // LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
 // that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
-// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code,
-// which tells the agent itself, as agentrun.Admission says. ResultWaiting says that the end of a job waits to go into
-// the conversation; the jobs that a person's stop ended do not count, a result that waits after a person's
-// stop counts for now, and a result that only the program has stops counting once the model has read what the
-// runner told of its job, as agentrun.Admission says. WorkOwed says that a new try or interrupted work waits.
+// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code;
+// for Claude Code a job that ended counts until the model has its result, as agentrun.Admission says. ResultWaiting
+// says that the end of a job, or what the agent has to read about a cancelled call, waits to go into the
+// conversation; the jobs that a person's stop ended do not count, a result that waits after a person's stop counts for
+// now, and a result that only the program has stops counting once the model has read what the runner told of its job,
+// as agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
 // InputSinceClose says that since the close something asked for a turn: a new message, the end of a job that
-// goes in as its result, the death of the program, a new try, interrupted work, a compaction, or a turn of the
-// program's own.
+// goes in as its result, the death of the program, a new try, interrupted or cancelled work, a compaction, or
+// a turn of the program's own.
 type LauncherAdmissionStatus struct {
 	Closed          bool `json:"closed"`
 	TurnOpen        bool `json:"turnOpen"`
@@ -401,8 +456,12 @@ func (f LauncherStart) validateAgent() error {
 		return malformed(fmt.Sprintf("directory %q is not an absolute path", order.Directory))
 	case order.ProviderEnvDir != "" && !filepath.IsAbs(order.ProviderEnvDir):
 		return malformed(fmt.Sprintf("providerEnvDir %q is not an absolute path", order.ProviderEnvDir))
+	case order.ModelGateway != nil && (order.ModelGateway.TokenFile == "") == (order.ModelGateway.CommandFile == ""):
+		return malformed("modelGateway carries not exactly one of tokenFile and commandFile")
 	case order.NewTries < 0:
 		return malformed(fmt.Sprintf("newTries is %d", order.NewTries))
+	case min(order.CallLimits.ToolSeconds, order.CallLimits.WaitSeconds, order.CallLimits.ModelSeconds) < 0:
+		return malformed(fmt.Sprintf("callLimits is %+v", order.CallLimits))
 	case slices.ContainsFunc(order.Beside, func(argv []string) bool { return len(argv) == 0 }):
 		return malformed("names a program in beside without a command")
 	}

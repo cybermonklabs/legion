@@ -18,7 +18,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:      routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerReadsProjectRankOrder},
 		Read:       core.ReadNoHistory,
 		Description: "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its " +

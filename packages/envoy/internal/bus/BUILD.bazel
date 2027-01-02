@@ -46,6 +46,7 @@ go_library(
         "default_logger.go",
         "delivery_permit.go",
         "denials.go",
+        "dial_once.go",
         "direct_send_receipt.go",
         "dispatch_ci_durable.go",
         "dispatch_requests.go",
@@ -74,6 +75,7 @@ go_library(
         "kv_copied.go",
         "kv_create.go",
         "kv_ensure.go",
+        "kv_judged_writes.go",
         "kv_last_good.go",
         "kv_leader_read.go",
         "kv_listed_read.go",
@@ -142,9 +144,11 @@ go_library(
         "stream_state.go",
         "stream_values.go",
         "subject_guard.go",
+        "subject_index.go",
         "subscribe_accepted.go",
         "takeover.go",
         "testhooks.go",
+        "topic_state.go",
         "transfer_reads.go",
         "window_answers.go",
         "window_batch.go",
@@ -219,6 +223,7 @@ go_test(
         "cas_conflict_replicated_test.go",
         "ci_publish_test.go",
         "ci_pull_test.go",
+        "ci_pull_unsent_test.go",
         "clear_max_age_test.go",
         "clickhouse_durable_test.go",
         "clock_options_hooks_test.go",
@@ -267,8 +272,13 @@ go_test(
         "credential_printed_test.go",
         "credential_test.go",
         "credential_wait_test.go",
+        "crossed_answer_test.go",
         "default_logger_test.go",
+<<<<<<< HEAD
         "delivery_permit_test.go",
+=======
+        "dial_once_test.go",
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
         "dial_reach_test.go",
         "direct_send_await_test.go",
         "dispatch_ci_durable_test.go",
@@ -398,6 +408,7 @@ go_test(
         "private_projects_marker_test.go",
         "private_projects_unopened_test.go",
         "production_clocks_test.go",
+        "program_roots_test.go",
         "prompt_redial_test.go",
         "proxy_test.go",
         "publish_cancel_reconnect_test.go",
@@ -565,6 +576,7 @@ go_test(
         "subject_guard_leader_test.go",
         "subject_guard_refusal_test.go",
         "subject_guard_test.go",
+        "subject_index_test.go",
         "subject_not_deployed_test.go",
         "subject_project_coverage_test.go",
         "subscribe_accepted_test.go",
@@ -741,6 +753,12 @@ _CONTROLS = [(
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
     test = ":hidden_refusal_control_test",
+    test_args = [
+        "-test.run=^" + filter + "$",
+        "-test.v",
+        "-test.count=1",
+        "-test.timeout=30s",
+    ] if filter == "TestADiscardedConnectionIsForgottenOnceItIsClosed" else None,
 ) for name, fault, filter, message in _CONTROLS]
 
 # keep

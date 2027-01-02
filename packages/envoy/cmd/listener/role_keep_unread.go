@@ -129,6 +129,7 @@ func (w *keptWalks) leadLocked(leader bus.StreamLeader) {
 }
 
 func (w *keptWalks) beginLocked(leader bus.StreamLeader) {
+	w.reopened = w.reopened || w.led.leader.Name != ""
 	w.loseLocked(bus.KeptGap{Through: math.MaxUint64}, nil)
 	if leader.Name != "" {
 		if leader.Stream == "" || w.known.stream != "" && w.known.stream != leader.Stream {
@@ -136,6 +137,7 @@ func (w *keptWalks) beginLocked(leader bus.StreamLeader) {
 		}
 		w.known.stream = leader.Stream
 	}
+	w.walks = slices.DeleteFunc(w.walks, func(walk *keptCopyWalk) bool { return !walk.leader.Is(leader) })
 	w.led = keptUnderLeader{leader: leader, subjects: map[string][]uint64{}}
 }
 
@@ -265,8 +267,7 @@ func (w *keptWalks) forgetUnread(leader bus.StreamLeader) {
 		_, passed := w.led.next(walk.leader, max(walk.from, 1)-1, walk.through)
 		return passed || walk.running
 	})
-	w.beginLocked(bus.StreamLeader{})
-	w.reopened = true
+	w.beginLocked(leader)
 	w.tellLocked()
 }
 
@@ -284,9 +285,13 @@ func (w *keptWalks) openedAgain(ctx context.Context, client *bus.Client, leader 
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	reopened := w.reopened
-	w.reopened = false
-	return reopened
+	return w.reopened
+}
+
+func (w *keptWalks) keepReopened() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.reopened = true
 }
 
 func (w *keptWalks) walkAnew(walk *keptCopyWalk, awaited *keptWalkAwaited) {

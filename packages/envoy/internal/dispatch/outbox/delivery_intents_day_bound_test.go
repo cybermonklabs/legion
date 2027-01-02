@@ -45,6 +45,7 @@ func checkUnpublishedIntentOrder(t *testing.T, adopted bool) {
 		intents[index] = requireCommittedIntents(t, rig.database, messages[index], 1)[0]
 	}
 	tickIntent := requireCommittedIntents(t, rig.database, tick, 1)[0]
+<<<<<<< HEAD
 	if adopted {
 		execOne(t, rig, "date the original message attempt before its intent", `
 			update message_deliveries set created_at = now() - interval '50 hours' where message_id = $1 and attempt = 1
@@ -52,6 +53,10 @@ func checkUnpublishedIntentOrder(t *testing.T, adopted bool) {
 	}
 	first := eventOfPost(t, rig.database, "message.created", messages[0])
 	second := eventOfPost(t, rig.database, "message.created", messages[1])
+=======
+	first := eventOfPost(t, rig.database, "comment.created", messages[0])
+	second := eventOfPost(t, rig.database, "comment.created", messages[1])
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1
 	`, first); err != nil {
@@ -85,6 +90,7 @@ func checkUnpublishedIntentOrder(t *testing.T, adopted bool) {
 		}
 	}
 
+<<<<<<< HEAD
 	failedReceipts := 0
 	if adopted {
 		execOne(t, rig, "put the older message attempt outside its original duplicate window", `
@@ -135,6 +141,33 @@ func checkUnpublishedIntentOrder(t *testing.T, adopted bool) {
 	}
 	if receipts != failedReceipts {
 		t.Fatalf("the log holds %d failed receipts for attempt 1, want %d", receipts, failedReceipts)
+=======
+	ageIntent(t, rig.database, intents[0].ID, model.IntentSendWindow)
+	outbox.signalIntents()
+	given := awaitIntentSettled(t, rig.database, intents[0].ID)
+	if given.State != model.IntentFailed || given.LastError == nil || !strings.Contains(*given.LastError, "its event was not published") {
+		t.Fatalf("the first intent past its bound reads %+v (last error %v), want failed, saying its event was not published",
+			given, given.LastError)
+	}
+	if attempt := commentAttempt(t, rig.database, messages[0], "session:"+session, 1); attempt.state != model.DeliveryStateFailed ||
+		attempt.failure == nil || *attempt.failure != *given.LastError {
+		t.Fatalf("the first message's attempt reads %s with error %v, want failed with the intent's reason %q",
+			attempt.state, attempt.failure, *given.LastError)
+	}
+	if receipts := commentReceiptsIn(t, rig.database, messages[0], "session:"+session, 1, model.DeliveryStateFailed); receipts != 1 {
+		t.Fatalf("the log holds %d failed comment.delivery receipts of the first message's attempt, want 1", receipts)
+	}
+
+	later := awaitIntentSettled(t, rig.database, intents[1].ID)
+	if later.State != model.IntentSent {
+		t.Fatalf("the second message's intent settled as %+v once the first gave up, want sent", later)
+	}
+	if sends := listener.sendsUnder(intents[0].DedupeID); len(sends) > 0 {
+		t.Fatalf("the listener took %v under the first message's key, want nothing: an intent past its bound settles with no send", sends)
+	}
+	if sends := listener.sendsUnder(intents[1].DedupeID); len(sends) != 1 {
+		t.Fatalf("the listener took %v under the second message's key, want one send", sends)
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 	}
 	if publishedAt(t, rig.database, first) != nil {
 		t.Fatalf("the first message's event %d was published while the test held it back", first)

@@ -47,20 +47,17 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		words, changed, value := "body", "changed_revision", "1"
-		switch item {
-		case ItemAsk:
+		words := "body"
+		if item == ItemAsk {
 			words = "question"
-		case ItemMessage:
-			changed, value = "made_at", "now()"
 		}
 		steps = append(steps,
 			step{"create 60 " + tables.items + " of JOIN-1 and one of each other issue", `
 				insert into ` + tables.items + ` (id, issue_key, author, ` + words + `)
 				select md5('join-' || n)::uuid, 'JOIN-' || greatest(n - 59, 1), '{"kind":"user","id":"alice"}', 'Item ' || n from generate_series(1, 160) n`},
 			step{"write their blocks", `
-				insert into ` + tables.blocks + ` (` + tables.item + `, block_id, node_id, position, type, text_sha256, excerpt, ` + changed + `, changed_at)
-				select x.id, 'b1', '` + string(item) + `/' || x.id || '#b1', 0, 'paragraph', 'sha', 'Block', ` + value + `, now() from ` + tables.items + ` x`},
+				insert into ` + tables.blocks + ` (` + tables.item + `, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+				select x.id, 'b1', '` + string(item) + `/' || x.id || '#b1', 0, 'paragraph', 'sha', 'Block', 1, now() from ` + tables.items + ` x`},
 			link(item.BlockKind(), `'`+string(item)+`/' || md5('join-' || n)::uuid`))
 		fences[item.BlockKind()] = "x.id = b." + tables.item + " offset 0)"
 	}
@@ -94,6 +91,22 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 		}
 		return rows, strings.Join(joins, "\n")
 	}
+	blockLinksRead := func(sql, mode string) float64 {
+		statement := explaintest.Statement{SQL: sql, Args: closureArgs("JOIN-1", model.Actor{})}
+		nodes := explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json"))
+		total := 0.0
+		for _, node := range nodes {
+			if node.CTE != "block_links" {
+				continue
+			}
+			rows := node.Rows * node.Loops
+			if node.Parent >= 0 && nodes[node.Parent].Type == "Materialize" {
+				rows = max(rows, nodes[node.Parent].Rows*nodes[node.Parent].Loops)
+			}
+			total += rows
+		}
+		return total
+	}
 	for _, mode := range explaintest.PlanCacheModes {
 		rows, joins := removed(linksInQuery(), mode)
 		if rows > linksIntoOwnBlocks {
@@ -103,6 +116,16 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 		if rows > linksOutOfTheIssue {
 			t.Errorf("under %s, the out statement's joins remove %.0f rows for the %d links out of JOIN-1, more than one a link:\n%s", mode, rows, linksOutOfTheIssue, joins)
 		}
+		if rows := blockLinksRead(linksOutQuery(), mode); rows == 0 || rows > 2*linksOutOfTheIssue {
+			t.Errorf("under %s, the out statement reads %.0f rows of the block links for the %d links out of JOIN-1, want each read once to hash it and once to list it", mode, rows, linksOutOfTheIssue)
+		}
+	}
+	const hashed = "from block_links h"
+	if !strings.Contains(linksOutQuery(), hashed) {
+		t.Fatalf("the out statement holds no %q", hashed)
+	}
+	if rows := blockLinksRead(strings.Replace(linksOutQuery(), hashed, hashed+" where r.kind is not null", 1), "force_generic_plan"); rows <= 2*linksOutOfTheIssue {
+		t.Errorf("control: without the hash the out statement reads %.0f rows of the block links, so the count cannot tell the hash lost", rows)
 	}
 	for kind, fence := range fences {
 		if !strings.Contains(linksInQuery(), fence) {

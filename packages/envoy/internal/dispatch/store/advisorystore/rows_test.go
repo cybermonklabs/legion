@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -44,8 +46,10 @@ func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 			if len(row.SQLModes) != 0 {
 				problem("SQL-only row lists SQLModes")
 			}
-			if len(row.StatementCaptures) != 0 {
-				problem("SQL-only row lists StatementCaptures")
+			for _, c := range row.StatementCaptures {
+				if c.KeyCapturedAt == "" || row.Modes&c.Mode == 0 || c.Mode&(c.Mode-1) != 0 || c.Scope != Transaction {
+					problem("each mode capture of an SQL-only row needs a commit and one of its modes in a transaction")
+				}
 			}
 			continue
 		}
@@ -87,7 +91,7 @@ func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 			problem("statements do not match Scopes")
 		}
 		for _, c := range row.StatementCaptures {
-			if c.KeyCapturedAt == "" || !slices.ContainsFunc(row.Statements, func(s Statement) bool { return s.Mode == c.Mode && s.Scope == c.Scope }) {
+			if c.KeyCapturedAt == "" || !slices.ContainsFunc(row.Statements, func(s Statement) bool { return captureMode(s) == c.Mode && s.Scope == c.Scope }) {
 				problem("each statement capture needs a commit and a statement of its mode and scope")
 			}
 		}
@@ -133,6 +137,9 @@ func TestTheRowCheckSeesAPlantedRow(t *testing.T) {
 	}{
 		{"ChanceMeeting", IssueRank, func(row *Row) { row.ChanceMeeting = "" }, "ChanceMeeting"},
 		{"ReachedBy", MeaningVectorsOwner, func(row *Row) { row.ReachedBy = "" }, "ReachedBy"},
+		{"an SQL-only capture of a mode the row does not take", MeaningVectorsOwner, func(row *Row) {
+			row.Modes = Shared | Tried
+		}, "each mode capture of an SQL-only row needs a commit and one of its modes in a transaction"},
 		{"Why", PriorityRank, func(row *Row) { row.Why = "" }, "Why"},
 		{"SQL-only modes removed", PriorityMembers, func(row *Row) { row.SQLModes = nil },
 			"statements and SQL-only modes take 0x1, but Modes is 0x3"},

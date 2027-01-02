@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The worker process runs `ANALYZE` on `search_items` when a search index on an expression has no statistics, and a changed index gets its statistics before it takes the old one's name. Release 93.1.0 built `search_items_author` anew and left it without them; the first worker of this release adds them.
+  Without them PostgreSQL takes a very active author for one with few items. On a test database of 1.4 million items, a search for such an author's items of the last hours, with no word to rank by, then timed out after 15 s; with the statistics it takes about 0.3 s.
+time: 2027-01-01T18:07:21Z
+custom:
+    Issue: INFRA-4896

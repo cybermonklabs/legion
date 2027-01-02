@@ -13,9 +13,12 @@
 // store. The storage one reads and writes, and can answer nobody. Where the streams stand on two sets of
 // NATS servers, the storage one signs in on each of them, and the answering one only where the mail stands.
 //
-// A page of mail goes out only while all the connections on which it was judged still stand, and only while
-// the service knows that the answering one ends when its sign-in says. So no page outlives the login that
-// asked for it.
+// A page of mail or of stored messages goes out only while all the connections on which it was judged still stand,
+// and only while the service knows that the answering one ends when its sign-in says. So no page outlives the login
+// that asked for it.
+//
+// By read a session looks through the log for stored messages. A stop ends a search at once, and its session asks
+// again.
 //
 // Each call and each heartbeat with mail first asks whether the service may serve on the build of the NATS
 // servers. All who ask at a time wait for one question, since the gate takes one after the other and the wait
@@ -34,7 +37,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -47,10 +49,12 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/oldmail"
+	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
@@ -80,7 +84,8 @@ type Service struct {
 
 	refused       chan error
 	refusedAnswer sync.Once
-	stopping      atomic.Bool
+	running       context.Context
+	halt          context.CancelFunc
 	attendance    attendance
 	beside        sync.WaitGroup
 
@@ -96,6 +101,7 @@ type Service struct {
 	signIns    *pool
 	changes    *pool
 	ends       singleflight.Group
+	searcher   *search.Searcher
 	mailPlaces chan struct{}
 	owed       *owed
 	handedOn   chan struct{}
@@ -161,6 +167,8 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		status:        listenerwire.HealthStarting,
 		why:           "the store has not answered yet",
 	}
+	s.running, s.halt = context.WithCancel(context.Background())
+	s.searcher = search.New(logger, c)
 	s.series = newSeries(s)
 	s.served = s.servedCalls()
 	s.newGate = func(connections ...func() *nats.Conn) *bus.HubGate {
@@ -174,8 +182,10 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 	s.old = oldmail.New(oldmail.Settings{Clock: c, Logger: logger, Places: s.requestPlaces, Bytes: settings.OldMailBytes, Silent: s.oldMailSilent})
 	s.calls = calls.New(calls.Settings{
 		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, MayFollow: mayFollow, Found: s.found,
-		Walker: &chains.Walker{Clock: c, Old: s.old}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
-		Seen: s.seenOf, Heard: s.heardOf, OldSilent: s.old.ConsumerSilent,
+		Renames: settings.RepositoryRenames, SourceCheck: settings.SourceCheck,
+		Walker: &chains.Walker{Clock: c, Old: s.old, Timed: func(d time.Duration) { s.series.texts.Observe(d.Seconds(), native.SessionCallVerbMail) }},
+		Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+		Seen:   s.seenOf, Heard: s.heardOf, OldSilent: s.old.ConsumerSilent,
 	})
 	return s
 }
@@ -196,7 +206,7 @@ func (s *Service) Run(ctx context.Context) error {
 	case refused = <-s.refused:
 	case <-ctx.Done():
 	}
-	s.stopping.Store(true)
+	s.halt()
 	stop()
 	select {
 	case err := <-ended:
@@ -223,7 +233,7 @@ func (s *Service) work(ctx context.Context) error {
 	kept.Go(func() { s.renewLogins(ctx) })
 	kept.Go(func() { s.keepDuties(ctx) })
 	kept.Wait()
-	err = s.leave(ctx, s.standing())
+	err = s.leave(ctx, s.standing(), StopLimit)
 	s.beside.Wait()
 	return err
 }
@@ -265,7 +275,7 @@ func (s *Service) report(status, why string) {
 }
 
 func (s *Service) health() listenerwire.Health {
-	if s.stopping.Load() {
+	if s.running.Err() != nil {
 		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "stopping"}
 	}
 	s.mu.Lock()

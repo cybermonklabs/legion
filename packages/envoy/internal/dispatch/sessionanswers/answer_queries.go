@@ -41,8 +41,7 @@ func recipientsArm(atCut bool, bound string) string {
 		  and r.addressee = $1 and r.event_at >= ` + deliveredSince
 	if atCut {
 		return arm + ` and r.event_at <= $3::timestamptz
-		  and (r.at_commit or (select case when d.id is not null then d.published_at else e.published_at end
-		      from (select 1) one left join event_delivery_state d on d.id = e.id) <= $3::timestamptz)`
+		  and (r.at_commit or (select d.published_at from event_delivery_state d where d.id = e.id) <= $3::timestamptz)`
 	}
 	if bound == "" {
 		return arm
@@ -58,6 +57,7 @@ func answerBound(event, bound string) string {
 	return `(` + event + `.type not in ('ask.answered', 'ask.resolved') or ` + event + `.id <= ` + bound + `)`
 }
 
+<<<<<<< HEAD
 // query reads, in one statement, every item a person wrote that Dispatch addressed to the session
 // $1 since $2, of those the viewer $3 may read (access.VisibilityArgument), as the current state
 // decides it: each attempt and each ask by its state now, at no position in the log (itemSources).
@@ -165,38 +165,65 @@ var asOfQuery = presentQuery(false, "$4", asOfFilter)
 var commandAsOfQuery = presentQuery(true, "$4", asOfFilter)
 
 // asOfFilter holds asOfQuery's moved attempts to the posts $5 (movedAttempts), and narrows nothing
+=======
+// asOfFilter holds asOfQueries' moved attempts to the posts $5 (movedAttempts), and narrows nothing
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 // else.
 var asOfFilter = sourceFilter{movedPosts: "$5::text[]"}
 
-// presentQuery is query, with failed commands where commandOutcomes, as of the event id bound where
-// bound is not empty, its sources narrowed by filter.
-func presentQuery(commandOutcomes bool, bound string, filter sourceFilter) string {
+type readerFlags struct {
+	commandOutcomes, targetedComments bool
+}
+
+var readers = [...]readerFlags{{}, {commandOutcomes: true}, {targetedComments: true}, {commandOutcomes: true, targetedComments: true}}
+
+type statements [len(readers)]string
+
+func statementsOf(build func(readerFlags) string) (built statements) {
+	for index, reader := range readers {
+		built[index] = build(reader)
+	}
+	return built
+}
+
+func (s *statements) of(reader readerFlags) string {
+	index := 0
+	if reader.commandOutcomes {
+		index = 1
+	}
+	if reader.targetedComments {
+		index += 2
+	}
+	return s[index]
+}
+
+// presentQuery is the statement of queries for reader, as of the event id bound where bound is not
+// empty, its sources narrowed by filter.
+func presentQuery(reader readerFlags, bound string, filter sourceFilter) string {
 	return `
 	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(false, bound) + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, filter, bound) + itemRows("$3", false, bound) + itemOrder
+	), ` + itemSources(presentAnswerEvents, reader.commandOutcomes, false, filter, bound) + itemRows("$3", false, reader, bound) + itemOrder
 }
 
-// cutQuery is query at the cut $3, of what the viewer $4 may read. The events shadow supplies the
-// upper created_at bound of S1's events, and a row of event_recipients counts as recipientsArm
+// cutQueries are queries at the cut $3, of what the viewer $4 may read. The events shadow supplies
+// the upper created_at bound of S1's events, and a row of event_recipients counts as recipientsArm
 // counts it at a cut: a row the write wrote at the commit dates itself by its event, and every
 // other row by its event's publish. The intents count as pendingIntents counts them at a cut, and
-// the deliveries the listener took as their shadows give them. answer_events reads the answered
-// asks' events at the cut $3 (cutAnswerEvents), and the arms of the deliveries the listener took
-// build the attempts on the session's posts alone (cutSources).
-var cutQuery = queryAtCut(false)
-var commandCutQuery = queryAtCut(true)
+// the deliveries the listener took as their shadow gives them. answer_events reads the answered
+// asks' events at the cut $3 (cutAnswerEvents), and the arms of the session's attempts build the
+// attempts on the session's posts alone (cutSources).
+var cutQueries = statementsOf(queryAtCut)
 
-func queryAtCut(commandOutcomes bool) string {
+func queryAtCut(reader readerFlags) string {
 	return `
 	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(true, "") + `
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, true, cutSources, "") + itemRows("$4", true, "") + itemOrder
+	), ` + itemSources(cutAnswerEvents, reader.commandOutcomes, true, cutSources, "") + itemRows("$4", true, reader, "") + itemOrder
 }
 
-var cutSources = sourceFilter{
-	mentions: ` and cd.comment_id = any(array(` +
-		asof.PostsAttemptedTo("comment_deliveries", "comment_id", "$1", deliveredSince, "$3::timestamptz") + `))`,
-	deliveries: ` and md.message_id = any(array(` +
-		asof.PostsAttemptedTo("message_deliveries", "message_id", "$1", deliveredSince, "$3::timestamptz") + `))`,
+var cutSources = sourceFilter{taken: onAttemptedPosts("cd"), failed: onAttemptedPosts("failed")}
+
+func onAttemptedPosts(attempt string) string {
+	return ` and ` + attempt + `.comment_id = any(array(` + asof.PostsAttemptedTo("$1", deliveredSince, "$3::timestamptz") + `))`
 }
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
@@ -205,25 +232,24 @@ var cutSources = sourceFilter{
 const presentAnswerEvents = `events e
 		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)`
 
-// cutAnswerEvents is the from item and the where clause of answer_events at the cut $3 (cutQuery):
+// cutAnswerEvents is the from item and the where clause of answer_events at the cut $3 (cutQueries):
 // the events of the asks answer_ids lists from asof.AskEventsAtCut, the type tested outside it.
-// query keeps presentAnswerEvents, since only a read at a cut may take events_ask_state (migration
-// 20261120004316).
 var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$3::timestamptz`) + `
 		where e.type = 'ask.answered'`
 
-// sourceFilter narrows the delivery and intent arms of itemSources, each to a condition appended to
-// its where clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message
-// arm's message_deliveries md, and mentionIntents and messageIntents to the pending intents i of the
-// mention arm and of the message arm; movedPosts, a text[] expression of the posts whose attempts
+// sourceFilter narrows the delivery and intent arms of itemSources: taken, failed and intents are
+// each a condition appended to the where clause of one arm, taken to the session's
+// comment_deliveries cd that the listener took, failed to its failed comment_deliveries failed, and
+// intents to the pending intents i; movedPosts is a text[] expression of the posts whose attempts
 // moved after the position the arms read (movedAttempts), which a read as of a position needs; and
-// failedMessages, a text[] expression of the messages whose failed receipts the arms read
-// (failedReceiptIDs). query takes the zero value, which narrows nothing; cutQuery narrows the two
+// failedPosts is one of the posts that failed_receipt_ids holds whole, in place of the session's
+// failed attempts. queries take the zero value, which narrows nothing; cutQueries narrow the two
 // delivery arms to the posts with an attempt to the session (cutSources), so a read at a cut builds
-// no attempt on another post; asOfQuery names only the moved posts (asOfFilter); and an after read
-// narrows each arm to the items it touched (touchedFilter).
+// no attempt on another post; asOfQueries name only the moved posts (asOfFilter); and an after read
+// narrows each arm to the items it touched (touchedFilter), so its cost follows them whatever start
+// its caller passes.
 type sourceFilter struct {
-	mentions, deliveries, movedPosts, failedMessages, mentionIntents, messageIntents string
+	taken, failed, intents, movedPosts, failedPosts string
 }
 
 const itemOrder = ` order by at desc, id desc`

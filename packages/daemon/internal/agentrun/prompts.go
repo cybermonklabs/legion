@@ -1,13 +1,16 @@
 package agentrun
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -17,40 +20,58 @@ type call struct {
 	title  string
 	closed bool
 	owed   bool
+	since  time.Time
+	facts  ToolCall
 }
 
 type calls []call
 
-func (c *calls) read(update acpclient.Update, turns bool) {
+func (c *calls) read(update acpclient.Update, turns bool, facts ToolCall) (ended bool) {
 	if update.Typed == nil {
-		return
+		return false
 	}
 	switch kind := update.Typed.Update; {
 	case kind.UserMessageChunk != nil && turns:
 		*c = slices.DeleteFunc(*c, func(known call) bool { return !known.owed })
 	case kind.ToolCall != nil:
 		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCall.ToolCallId })
-		if i < 0 || kind.ToolCall.ToolCallId == "" {
+		begun := call{id: kind.ToolCall.ToolCallId, since: time.Now()}
+		switch {
+		case i < 0 || begun.id == "":
 			i = len(*c)
-			*c = append(*c, call{id: kind.ToolCall.ToolCallId})
+			*c = append(*c, begun)
+		case (*c)[i].closed:
+			(*c)[i] = begun
 		}
 		(*c)[i].title, (*c)[i].closed = kind.ToolCall.Title, closes(kind.ToolCall.Status)
+		(*c)[i].facts.add(facts)
 	case kind.ToolCallUpdate != nil:
 		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCallUpdate.ToolCallId })
 		if i < 0 {
-			return
+			return false
 		}
+		(*c)[i].facts.add(facts)
+		counted := (*c)[i].counts()
 		if title, set := kind.ToolCallUpdate.Title.Value(); set && title != "" {
 			(*c)[i].title = title
 		}
-		if status, set := kind.ToolCallUpdate.Status.Value(); set {
-			(*c)[i].closed = closes(status)
+		if status, set := kind.ToolCallUpdate.Status.Value(); set && closes(status) {
+			(*c)[i].closed = true
 		}
+		return counted && !(*c)[i].counts()
 	}
+	return false
 }
 
 func closes(status acp.ToolCallStatus) bool {
 	return status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed
+}
+
+func owedCalls(open []journal.Call) (owed calls) {
+	for _, known := range open {
+		owed = append(owed, call{id: acp.ToolCallId(known.ID), title: known.Title, owed: true})
+	}
+	return owed
 }
 
 func (c calls) open() []journal.Call {
@@ -64,7 +85,7 @@ func (c calls) open() []journal.Call {
 }
 
 func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
-	text := "A turn of yours was interrupted: the program that runs you ended in the middle of it. Nobody stopped your work on purpose."
+	text := "A turn of yours was interrupted: the program that runs you ended in the middle of it. Nobody stopped that turn on purpose."
 	if len(calls) == 0 {
 		text += "\n\nThis conversation shows no tool call of that turn without an answer."
 	} else {
@@ -78,11 +99,40 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
 }
 
-func goOn(taskAgain bool) string {
-	if taskAgain {
-		return "\n\nYou were started anew. So first run `dispatch task start` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+const anew = "\n\nYou were started anew. So first run `dispatch task start` again, also when the text of your task is already in this conversation: without that, a report of yours is refused."
+
+func cancelledMessage(cancelled journal.Cancelled) []acp.ContentBlock {
+	overdue := cancelled.Overdue
+	since := overdue.Since.UTC().Format(time.RFC3339)
+	what := fmt.Sprintf("a call of the model, which began at %s, did not end within %s.", since, overdue.Limit)
+	if overdue.ID != journal.ModelCall {
+		what = fmt.Sprintf("the tool call `%s` (%s), which began at %s, did not end within %s.",
+			strings.ReplaceAll(cmp.Or(overdue.Title, overdue.Name), "\n", " "), overdue.Name, since, overdue.Limit)
 	}
-	return "\n\nGo on with your work where it stopped."
+	text := "A turn of yours was cancelled, because one call in it did not end: " + what + " Nobody stopped your work on purpose."
+	if overdue.ID != journal.ModelCall {
+		text += "\n\nThe call can have had its effect or not, so check what it did. When you need it again, run it so that it ends: give it a time limit, or let it run in the background."
+	}
+	calls := slices.DeleteFunc(slices.Clone(cancelled.Calls), func(known journal.Call) bool { return known.ID == overdue.ID })
+	if len(calls) > 0 {
+		text += "\n\nThese other tool calls had no answer either, so check what they did too:\n"
+		for _, known := range calls {
+			text += "\n- `" + strings.ReplaceAll(known.Title, "\n", " ") + "`"
+		}
+	}
+	return []acp.ContentBlock{acp.TextBlock(text)}
+}
+
+func goOnPrompt(taskAgain bool) []acp.ContentBlock {
+	return []acp.ContentBlock{acp.TextBlock(strings.TrimSpace(goOn(taskAgain)))}
+}
+
+func goOn(taskAgain bool) string {
+	const over = " A request that a person stopped is over: do not go on with it."
+	if taskAgain {
+		return anew + " Then go on with your work where it broke off." + over
+	}
+	return "\n\nGo on with your work where it broke off." + over
 }
 
 func failedPrompt(failure journal.TurnError, taskAgain bool) []acp.ContentBlock {
@@ -138,6 +188,36 @@ func missingBlock(block acp.ContentBlock) acp.ContentBlock {
 		kind, detail = "a file", block.Resource.Resource.TextResourceContents.Uri
 	}
 	return acp.TextBlock(fmt.Sprintf("[The message had %s here (%s), which this program does not take. Ask the sender for it in another form if you need it.]", kind, detail))
+}
+
+func shellReport(run *shellRun) string {
+	parts := []string{
+		"This shell command was run in your directory, by a person. Nothing is asked of you: this is the command and what it printed.",
+		"!" + run.Command,
+	}
+	if run.Result.Output == "" {
+		parts = append(parts, "The command printed nothing.")
+	} else {
+		fence := "```"
+		for strings.Contains(run.Result.Output, fence) {
+			fence += "`"
+		}
+		parts = append(parts, fence+"\n"+run.Result.Output+"\n"+fence)
+	}
+	if run.Cut {
+		parts = append(parts, fmt.Sprintf("The output was cut at %d characters.", shellCharacters))
+	}
+	switch code := run.Result.ExitCode; {
+	case run.Result.Ended == legionacp.ShellLimit:
+		parts = append(parts, fmt.Sprintf("The command was ended after %v, the longest that one can run.", shellLimit))
+	case run.Result.Ended == legionacp.ShellClosing:
+		parts = append(parts, "The command was ended with the program that runs you.")
+	case run.Result.Ended == legionacp.ShellUnknown:
+		parts = append(parts, "How the command ended is not known, so it can have had its effect or not.")
+	case code != nil && *code != 0:
+		parts = append(parts, fmt.Sprintf("The command ended with exit status %d.", *code))
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func refusedPrompt(request savedRequest) []acp.ContentBlock {

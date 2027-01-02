@@ -30,14 +30,20 @@ func (d Deps) laneWindow() int {
 }
 
 // batchable reports whether s may go in a fast batch: a plain publish - no role forward, no delivery
+<<<<<<< HEAD
 // intent, no copy decided behind a mention, no copy that nobody could judge (unjudged) - that waits
 // for no send of another chain still open (chainSend.awaited).
+=======
+// intent, no copy decided behind a mention, no copy that nobody could judge (unjudged), none that Envoy
+// is asked for first (askedSession) - that waits for no topic send still open (after).
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 //
 // A send whose event an earlier pass or holder may have sent when the pass read it (priorSends) goes
 // alone: on a stream with more than one copy a fast batch counts as stored a message whose earlier
 // copy the stream has not committed yet, where a single publish answers that the message is still in
 // process.
 func (s *chainSend) batchable() bool {
+<<<<<<< HEAD
 	if s.dest.forward != nil || s.dest.intent != nil || s.dest.postIntentComment != "" || s.dest.unjudged != nil ||
 		s.dest.messageReplyID != "" || s.dest.controllerReplySession != "" || s.dest.architectReoffer != nil ||
 		s.awaited() != nil || s.event.mayBeSent {
@@ -58,6 +64,10 @@ func (s *chainSend) batchable() bool {
 func (s *chainSend) batchNeedsReservation() bool {
 	item := s.envelope()
 	return bus.RequiresControllerDeliveryClass(s.dest.subject, item) && ordinaryOutboxDelivery(classifyPlannedSessionCopy(s, item))
+=======
+	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" && s.dest.unjudged == nil &&
+		s.askedSession() == "" && (s.after == nil || s.after.passed()) && !s.event.mayBeSent
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 }
 
 // laneRun is the run of c's sends from its next that may go as one fast batch: up to window sends,

@@ -135,7 +135,7 @@ func projectAgentMailThroughTheSharedRelay(t *testing.T) {
 			t.Fatalf("the relay's next message is %s, want the marker %s", got, marker)
 		}
 	}
-	route.awaitWithheld(t, withheldPrivateProject)
+	route.awaitWithheld(t, withheldPrivateProject, 1)
 }
 
 func projectAgentMailThroughTheEdge(t *testing.T) {

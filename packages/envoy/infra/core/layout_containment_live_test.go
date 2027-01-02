@@ -84,7 +84,7 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 		}
 	}
 
-	outbox, err := bus.DialReplyPath([]string{r.url}, r.inbox, func(time.Duration) {}, bus.WithName("dispatch-outbox"),
+	outbox, err := bus.DialReplyPath([]string{r.url}, r.inbox, bus.WithName("dispatch-outbox"),
 		bus.WithEnvironment(testnats.SeedOnly(r.seed)))
 	require.NoError(t, err)
 	t.Cleanup(outbox.Close)

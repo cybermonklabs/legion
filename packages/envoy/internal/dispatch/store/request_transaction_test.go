@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -33,7 +35,7 @@ func TestARequestsTransactionTakesItsStepsAsTheRequestRole(t *testing.T) {
 	viewed := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "PATCH /probe", []ownerrule.Rule{probeRule})
 	ctx := WithBeforeCommit(
 		WithFenceStep(viewed, step("fence", `select project_key, epoch from legion_fences for share`)),
-		step("mark", `update request_keys set committed_at = now() where login = 'nobody'`),
+		step("mark", `update request_invocations set digest = digest where login = 'nobody'`),
 	)
 	insert := func(id int, project string) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error {

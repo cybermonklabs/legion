@@ -22,10 +22,10 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 	client := batchClient(t, proxy.URL())
 	var mu sync.Mutex
 	var observed []time.Duration
-	client.ObserveAcknowledgedSends(func(elapsed time.Duration) {
+	client.ObserveSends(func(send bus.AcknowledgedSend) {
 		mu.Lock()
 		defer mu.Unlock()
-		observed = append(observed, elapsed)
+		observed = append(observed, send.RoundTrip)
 	})
 	items := batchItems(10)
 	w := client.WindowUntil(nil)
@@ -54,6 +54,7 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 // deliberate gives item the deliberate class, which the bus asks of a Dispatch request to an agent's
 // subject: it refuses an unclassified one ("controller delivery classification").
 func deliberate(item contracts.Envelope) contracts.Envelope {
@@ -62,6 +63,9 @@ func deliberate(item contracts.Envelope) contracts.Envelope {
 }
 
 func TestTheDetailedObserverNamesEachSendAndTheOldOneLeavesRequestsOut(t *testing.T) {
+=======
+func TestTheObserverNamesEachSendAndANewOneTakesItsPlace(t *testing.T) {
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 	t.Parallel()
 	_, url := testnats.Start(t)
 	client := batchClient(t, url)
@@ -107,11 +111,15 @@ func TestTheDetailedObserverNamesEachSendAndTheOldOneLeavesRequestsOut(t *testin
 		t.Fatalf("observed %+v, want %+v: a publish, a batch's first message and its commit, and a request, each once", got, want)
 	}
 
-	var durations int
-	client.ObserveAcknowledgedSends(func(time.Duration) {
+	var requests, publishes int
+	client.ObserveSends(func(send bus.AcknowledgedSend) {
 		mu.Lock()
 		defer mu.Unlock()
-		durations++
+		if send.Request {
+			requests++
+		} else {
+			publishes++
+		}
 	})
 	request("second")
 	if err := testwait.Receive(t, "the publish beside it", client.WindowUntil(nil).PublishAsync(numberedEnvelope(items[0].Topic, 300))); err != nil {
@@ -119,8 +127,8 @@ func TestTheDetailedObserverNamesEachSendAndTheOldOneLeavesRequestsOut(t *testin
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if durations != 1 || len(sends) != len(want) {
-		t.Fatalf("the duration observer took %d sends and the one it replaced holds %d, want 1, the publish alone, and %d", durations, len(sends), len(want))
+	if requests != 1 || publishes != 1 || len(sends) != len(want) {
+		t.Fatalf("the new observer took %d requests and %d publishes and the one it replaced holds %d sends, want 1, 1 and %d", requests, publishes, len(sends), len(want))
 	}
 }
 

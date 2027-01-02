@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import { newIssueSettingsQuery } from "../../api/queries";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { useWrites, type Writes } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
+import type { Writes } from "../writes/write-store";
 import { type FiledIssue, fileNewIssue, type NewIssueWrite } from "./new-issue";
 import {
   barNoteClassName,

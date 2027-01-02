@@ -257,21 +257,34 @@ func TestACopyThatTheSessionFormPlacesGoesInItsLanesBatch(t *testing.T) {
 		name, session, subject, topic string
 		onForm, routine               bool
 	}{
+<<<<<<< HEAD
 		{"on the form", laneReader, laneReadsOn(true).subject, contracts.AgentSubject("TT", laneReader), true, true},
 		{"an addressed answer on the form", laneReader, laneReadsOn(true).subject, contracts.AgentSubject("TT", laneReader), true, false},
 		{"for a session that the form cannot name", unnameable, contracts.LegacyAgentSubject(unnameable), contracts.LegacyAgentSubject(unnameable), false, true},
+=======
+		{"on the form", laneReader, laneReadsOn(true).subject, contracts.AgentSubject("TT", laneReader), true},
+		{"for a session that the form cannot name, of an event that records no recipient", unnameable, contracts.LegacyAgentSubject(unnameable), contracts.LegacyAgentSubject(unnameable), false},
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged logtest.Recorder
 			logtest.SetDefault(t, &logged)
 			scene := newLaneScene(t)
 			scene.outbox.deps.SessionCopyForm = true
+<<<<<<< HEAD
 			topics, appendTo := laneSubjectsOf("ask.answered"), (*laneScene).appendAnsweredTo
 			if tc.routine {
 				topics, appendTo = laneSubjects(), (*laneScene).appendCopiedTo
 			}
 			written := appendTo(scene, t, tc.session, 8)
 			copies := laneCopies{subject: tc.subject, topics: topics, key: laneEventKey}
+=======
+			if !tc.onForm {
+				scene.broker.LeaveRecipients()
+			}
+			written := scene.appendCopiedTo(t, tc.session, 8)
+			copies := laneCopies{subject: tc.subject, topics: laneSubjects(), key: laneEventKey}
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 
 			scene.scanToTheCopies(t, copies, written, func() {}).await(t)
 

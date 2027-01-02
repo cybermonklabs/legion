@@ -36,6 +36,7 @@ func TestAccountGateReadersKeepTheJobThatMakesStoresFromStarting(t *testing.T) {
 			"kubeconfig": pulumi.String(hub.Kubeconfig), "namespace": pulumi.String(accountgatetest.Namespace),
 			"statefulSetName": pulumi.String(accountgatetest.StatefulSet), "serviceName": pulumi.String(accountgatetest.Service),
 			"accounts": pulumi.String(hub.Digest(text)), "fileConfigMapName": pulumi.String(hub.FileConfigMap(text)),
+			"chartValuesHash": pulumi.String(hub.ChartValues(text)),
 			"compareJob": pulumi.Map{
 				"namespace": pulumi.String(accountgatetest.JobNamespace), "serviceAccountName": pulumi.String(accountgatetest.JobAccount),
 				"image": pulumi.String(accountgatetest.Image), "podLabels": pulumi.ToStringMap(accountgatetest.JobPodLabels),

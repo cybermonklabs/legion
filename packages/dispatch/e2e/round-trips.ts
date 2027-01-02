@@ -1,5 +1,8 @@
 import { expect, type Page } from "@playwright/test";
 
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
+import type { ApiRequests } from "./traffic";
+
 const ROUND_TRIP_READ = "/api/v1/me/state";
 
 const ROUND_TRIP_SOCKET = "/ws/round-trip";
@@ -21,6 +24,26 @@ export async function spendPageClock<T>(
   await page.clock.setSystemTime(Date.now());
   await requestRoundTrip(page);
   await expect.poll(settled, { message }).toBe(value);
+}
+
+export async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
+  const ended = () => traffic.quietFor(0);
+  await expect
+    .poll(ended, { intervals: [20], message: "a request of the page never ended" })
+    .toBe(true);
+  for (const half of ["first", "second"] as const) {
+    await page.evaluate(() => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const probe = new IntersectionObserver(() => {
+        probe.disconnect();
+        resolve();
+      });
+      probe.observe(document.documentElement);
+      return promise;
+    });
+    if (half === "first") await page.clock.runFor(DWELL_MS);
+    else await spendPageClock(page, DWELL_MS, ended, true, "a request the span sent never ended");
+  }
 }
 
 export async function routeSocketRoundTrips(page: Page): Promise<() => Promise<void>> {

@@ -3901,13 +3901,13 @@ func TestEditsBesideAnAskTheBrowserLeftUnreadableAreAccepted(t *testing.T) {
 	}
 }
 
-// The browser editor derives attributes that no rendering carries: every heading's id, slugged
-// from its text as soon as it opens the document (Milkdown's syncHeadingIdPlugin), and every
-// ordered list item's label and list type, rewritten on the first keyboard caret move or edit
-// (syncListOrderPlugin). The server parses headings with an empty id and every list item as a
-// bullet. A version records the rendered markdown alone, so such an update changes nothing a
-// version records: it credits no connected reader and settles without a version, which would
-// otherwise be a version and, over an approved document, a carried approval no change explains.
+// The browser editor derives an attribute that no rendering carries: every heading's id, slugged
+// from its text as soon as it opens the document (Milkdown's syncHeadingIdPlugin). No rendering
+// carries the label or the list type of a list item either. The server parses headings with an
+// empty id and every list item as a bullet. A version records the rendered markdown alone, so such
+// an update changes nothing a version records: it credits no connected reader and settles without a
+// version, which would otherwise be a version and, over an approved document, a carried approval no
+// change explains.
 func TestAttributesTheEditorDerivesSettleWithoutAVersion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -4913,11 +4913,17 @@ func roomAppendCounts(service *Service, room string) (pending int, durable int64
 }
 
 func settleNow(service *Service, artifactID string) {
-	state := service.room(artifactID)
+	service.settleRoom(artifactID, roomGenerationOf(service.room(artifactID)))
+}
+
+func settleAtOnce(ctx context.Context, service *Service, artifactID string) settleOutcome {
+	return service.settleRoomWithin(ctx, artifactID, roomGenerationOf(service.room(artifactID)), false)
+}
+
+func roomGenerationOf(state *roomState) uint64 {
 	state.mu.Lock()
-	generation := state.roomGeneration
-	state.mu.Unlock()
-	service.settleRoom(artifactID, generation)
+	defer state.mu.Unlock()
+	return state.roomGeneration
 }
 
 func appendBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node {
@@ -5659,9 +5665,6 @@ func joinedWriteContext(ctx context.Context, service *Service, write func(ctx co
 
 func loadEdit(ctx context.Context, service *Service, artifactID string) (context.Context, error) {
 	loaded, load := service.LoadBeforeLock(ctx, artifactID, store.ArtifactOwner(artifactID))
-	if !load.Needed() {
-		return loaded, nil
-	}
 	return loaded, load.Load(ctx)
 }
 
@@ -5763,7 +5766,7 @@ func quoteBlock(ctx context.Context, service *Service, artifactID, quote string)
 	if err != nil {
 		return "", err
 	}
-	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
+	r, err := pmdoc.FindQuote(tree, quote, nil)
 	if err != nil {
 		return "", err
 	}

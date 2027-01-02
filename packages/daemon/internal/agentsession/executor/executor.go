@@ -24,8 +24,8 @@
 // loginctl enable-linger or logind's RemoveIPC=no, as appropriate. If the directory disappears,
 // the executor exits so its supervisor can restart it and the driver can settle its calls.
 //
-// The sessions of a second concurrent `legion-harness run` in one workdir name a different
-// executor ID. Their tools cannot run after it stops until another run holds that same ID.
+// Concurrent `legion-harness run` processes register distinct executor IDs. Other drivers on
+// this host reach them over their registered loopback endpoints.
 package executor
 
 import (
@@ -50,15 +50,20 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// Log is the part of the harness log (sessionlog.Log) the executor writes: the fenced
-// tool_started, and the unfenced output chunks and results.
+// Log is the part of the harness log (sessionlog.PG) the executor uses: it writes the fenced
+// tool_started and the unfenced output chunks and results, and reads how many of a call's chunks
+// the log already holds when it follows a call again after a restart.
 type Log interface {
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
+	FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error)
+	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
+	CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error)
 }
 
 // Program runs a call: exactly one of Argv (looked up on the session's PATH) and File
@@ -75,38 +80,43 @@ type Resolver func(name string, args json.RawMessage) (Program, error)
 
 // Config is an executor's setting.
 type Config struct {
-	ID        string
-	Dir       string
-	OutputDir string
-	Workdir   string
-	Toolwrap  string
-	User      *toolwrap.Identity
-	Resolve   Resolver
-	Log       Log
-	Start     procgroup.Starter
-	Grace     time.Duration
-	Poll      time.Duration
-	Logf      func(format string, args ...any)
-	Activity  func(delta int)
+	ID                   string
+	Dir                  string
+	OutputDir            string
+	Toolwrap             string
+	User                 *toolwrap.Identity
+	EnableToolNamespaces bool
+	Resolve              Resolver
+	Log                  Log
+	Start                procgroup.Starter
+	Grace                time.Duration
+	Poll                 time.Duration
+	FollowGiveUp         time.Duration
+	Logf                 func(format string, args ...any)
+	Activity             func(delta int)
 }
 
 // Run is the driver's command to run one planned call under the epoch of its lease. Deadline 0
 // sets none; Env is the tool process's whole environment.
 type Run struct {
-	Session  uuid.UUID         `json:"session"`
-	Call     string            `json:"call"`
-	Epoch    int64             `json:"epoch"`
-	Name     string            `json:"name"`
-	Args     json.RawMessage   `json:"args,omitempty"`
-	Deadline time.Duration     `json:"deadline"`
-	Env      map[string]string `json:"env,omitempty"`
+	Session   uuid.UUID         `json:"session"`
+	Call      string            `json:"call"`
+	Reply     int64             `json:"reply"`
+	Epoch     int64             `json:"epoch"`
+	Name      string            `json:"name"`
+	Args      json.RawMessage   `json:"args,omitempty"`
+	Dir       string            `json:"dir"`
+	Deadline  time.Duration     `json:"deadline"`
+	Env       map[string]string `json:"env,omitempty"`
+	SecretEnv []string          `json:"secret_env,omitempty"`
 }
 
-// Kill is the driver's command to end a call's process group, for a cancel.
+// Kill stops the named call, or every call in the session when All is set.
 type Kill struct {
 	Session uuid.UUID `json:"session"`
 	Call    string    `json:"call"`
 	Epoch   int64     `json:"epoch"`
+	All     bool      `json:"all,omitempty"`
 }
 
 // Reconcile asks where each of a session's unfinished calls stands.
@@ -133,8 +143,9 @@ var (
 	ErrHasRecord = errors.New("executor: the call already has a record")
 	// ErrDirHeld means another executor holds the record or output directory.
 	ErrDirHeld = errors.New("executor: another executor holds the directory")
-	// ErrRecordDirLost means the records were removed or replaced; the executor must restart.
-	ErrRecordDirLost = errors.New("executor: the record directory was removed or replaced; restart the executor")
+	// ErrRecordDirLost means the records were removed, replaced or could not be read; the executor
+	// must restart.
+	ErrRecordDirLost = errors.New("executor: the record directory was removed, replaced or damaged; restart the executor")
 	// ErrLiveTools means a retired executor's records name a live supervisor.
 	ErrLiveTools = errors.New("executor: a record of the directory names a live toolwrap")
 )
@@ -142,6 +153,10 @@ var (
 const (
 	defaultPoll = 100 * time.Millisecond
 	readyBound  = 30 * time.Second
+	// DefaultFollowGiveUp outlasts a passing failure to read a file, such as a process out of
+	// file descriptors or a disk being cleared, and ends a broken one well before a tool's
+	// default deadline of 300 s would have.
+	DefaultFollowGiveUp = 2 * time.Minute
 )
 
 // ToolwrapName is the supervisor binary's name, cmd/legion-toolwrap: a program of its own rather
@@ -151,19 +166,26 @@ const ToolwrapName = "legion-toolwrap"
 // Executor runs tools for the sessions whose drivers command it. It handles one command at a time
 // per session.
 type Executor struct {
-	cfg          Config
-	locks        []*os.File
-	identityPath string
-	identity     string
-	lost         chan struct{}
-	ctx          context.Context
-	cancel       context.CancelFunc
-	wg           sync.WaitGroup
+	cfg             Config
+	locks           []*os.File
+	identityPath    string
+	identity        string
+	lost            chan struct{}
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
+	incarnation     string
+	namespaced      bool
+	namespaceNotice string
+	told            map[uuid.UUID]struct{}
 
-	mu       sync.Mutex
-	sessions map[uuid.UUID]*session
-	watching map[callKey]bool
-	lostErr  error
+	directoryFallback sync.Once
+
+	mu               sync.Mutex
+	sessions         map[uuid.UUID]*session
+	watching         map[callKey]bool
+	activeNamespaces map[callKey]toolwrap.Record
+	lostErr          error
 }
 
 type callKey struct {
@@ -173,6 +195,9 @@ type callKey struct {
 
 type session struct {
 	mu     sync.Mutex
+	e      *Executor
+	sid    uuid.UUID
+	users  int
 	loaded bool
 	newest int64
 }
@@ -205,6 +230,9 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	if cfg.Poll == 0 {
 		cfg.Poll = defaultPoll
 	}
+	if cfg.FollowGiveUp == 0 {
+		cfg.FollowGiveUp = DefaultFollowGiveUp
+	}
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
 	}
@@ -234,13 +262,51 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	e := &Executor{
 		cfg: *cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
 		identityPath: filepath.Join(cfg.Dir, ".identity"), identity: uuid.NewString() + "\n",
-		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{},
+		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{}, told: map[uuid.UUID]struct{}{},
+	}
+	if cfg.EnableToolNamespaces {
+		var err error
+		if cfg.User != nil {
+			err = errors.New("a separate Unix tool user is configured")
+		} else {
+			probe, stop := context.WithTimeout(ctx, 3*time.Second)
+			err = toolwrap.CheckNamespace(probe, cfg.Toolwrap)
+			stop()
+		}
+		if err == nil {
+			e.namespaced = true
+		} else {
+			e.namespaceNotice = fmt.Sprintf("Only process-group cleanup is available on this executor: %v. Tools that leave the group can survive a stop.", err)
+			cfg.Logf("executor: %s", e.namespaceNotice)
+		}
 	}
 	if err := e.openRecords(); err != nil {
 		_ = e.Close()
 		return nil, err
 	}
+	e.followSessionEnds()
 	return e, nil
+}
+
+func (e *Executor) claimNamespaceNotice(sid uuid.UUID) bool {
+	if e.namespaceNotice == "" {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, told := e.told[sid]; told {
+		return false
+	}
+	e.told[sid] = struct{}{}
+	return true
+}
+
+func (e *Executor) forgetSessions(sids ...uuid.UUID) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, sid := range sids {
+		delete(e.told, sid)
+	}
 }
 
 func (e *Executor) openRecords() error {
@@ -324,27 +390,48 @@ func supervisorPresent(path string) error {
 	return nil
 }
 
-// Close stops following calls and frees the directory. It kills nothing: toolwrap keeps each
-// running tool, and the next executor of the directory reports it.
+// Close stops following calls and frees the directory without stopping any tool.
+// The next executor reattaches to the live boundaries in the saved records.
 func (e *Executor) Close() error {
 	e.mu.Lock()
+	graceful := e.ctx.Err() == nil
 	e.cancel()
 	e.mu.Unlock()
 	e.wg.Wait()
+	if graceful {
+		e.logLiveBoundaries()
+	}
 	return closeLocks(e.locks)
 }
 
 func (e *Executor) resume() error {
+	checked := make(map[uuid.UUID]bool)
 	if err := visitSessionFiles(e.cfg.Dir, func(sid uuid.UUID, name string) error {
 		call, ok := strings.CutSuffix(name, ".json")
 		if !ok || validCall(call) != nil {
 			return nil
 		}
+		if !checked[sid] {
+			checked[sid] = true
+			head, err := e.cfg.Log.Head(e.ctx, sid)
+			if err != nil && !errors.Is(err, sessionlog.ErrNoSession) {
+				e.cfg.Logf("executor: could not check session state while recovering %s: %v", sid, err)
+			}
+			if head.QuarantineReason != "" || head.State == sessionlog.StateEnded {
+				s := e.session(sid)
+				err := e.stopScopes(sid)
+				s.unlock()
+				if err != nil {
+					e.cfg.Logf("executor: could not confirm cleanup on recovery of %s: %v", sid, err)
+				}
+			}
+		}
 		path := recordPath(e.cfg.Dir, sid, call)
 		rec, err := toolwrap.ReadRecord(path)
 		switch {
-		case err != nil || rec == nil:
+		case err != nil:
 			e.cfg.Logf("executor: resume %s: %v", path, err)
+		case rec == nil:
 		case rec.State == toolwrap.StateStarting && !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart):
 			e.dropStarting(rec)
 		default:
@@ -358,15 +445,34 @@ func (e *Executor) resume() error {
 }
 
 func (e *Executor) session(sid uuid.UUID) *session {
-	e.mu.Lock()
-	s := e.sessions[sid]
-	if s == nil {
-		s = &session{}
-		e.sessions[sid] = s
-	}
-	e.mu.Unlock()
+	s := e.sessionEntry(sid)
 	s.mu.Lock()
 	return s
+}
+
+func (e *Executor) sessionEntry(sid uuid.UUID) *session {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.sessions[sid]
+	if s == nil {
+		s = &session{e: e, sid: sid}
+		e.sessions[sid] = s
+	}
+	s.users++
+	return s
+}
+
+func (s *session) unlock() {
+	s.mu.Unlock()
+	s.release()
+}
+
+func (s *session) release() {
+	s.e.mu.Lock()
+	defer s.e.mu.Unlock()
+	if s.users--; s.users == 0 && s.e.sessions[s.sid] == s {
+		delete(s.e.sessions, s.sid)
+	}
 }
 
 func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
@@ -404,17 +510,29 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 	return nil
 }
 
+// BindRegistration installs this process's registry incarnation before serving commands.
+func (e *Executor) BindRegistration(incarnation uuid.UUID) { e.incarnation = incarnation.String() }
+
+// ErrNotStarted means the held child could not run and the executor did not release it.
+var ErrNotStarted = errors.New("executor: the tool did not start")
+
 // Run starts a planned call: a starting record, toolwrap with the tool held at its gate, the
 // fenced tool_started, and only then the tool. If the fenced write fails, the tool never runs and
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
 func (e *Executor) Run(ctx context.Context, r Run) error {
+	if err := e.ctx.Err(); err != nil {
+		if cause := e.Err(); cause != nil {
+			return cause
+		}
+		return err
+	}
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)
 	}
 	s := e.session(r.Session)
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
 		return err
 	}
@@ -437,10 +555,17 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	if (len(prog.Argv) == 0) == (prog.File == "") {
 		return fmt.Errorf("executor: tool %s must resolve to exactly one of argv or a file tool", r.Name)
 	}
+	if prog.File != "" && r.Reply <= 0 {
+		return fmt.Errorf("%w: file tool %s needs a positive model reply sequence", ErrNotStarted, r.Name)
+	}
+	if !filepath.IsAbs(r.Dir) || filepath.Clean(r.Dir) != r.Dir {
+		return fmt.Errorf("%w: workspace directory %q is not an absolute, clean path", ErrNotStarted, r.Dir)
+	}
 	spec := toolwrap.Spec{
-		Session: r.Session, Call: r.Call, Epoch: r.Epoch, Record: path,
+		Session: r.Session, Call: r.Call, Reply: r.Reply, Epoch: r.Epoch, Record: path,
 		Output: outputPath(e.cfg.OutputDir, r.Session, r.Call), Argv: prog.Argv, File: prog.File, Env: environ(r.Env),
-		Dir: e.cfg.Workdir, User: e.cfg.User, Deadline: r.Deadline.Milliseconds(), Grace: e.cfg.Grace.Milliseconds(),
+		Dir: r.Dir, User: e.cfg.User, Deadline: r.Deadline.Milliseconds(), Grace: e.cfg.Grace.Milliseconds(),
+		SecretEnv: r.SecretEnv,
 	}
 	if err := os.MkdirAll(sessionDir(e.cfg.Dir, r.Session), 0o700); err != nil {
 		return fmt.Errorf("executor: %w", err)
@@ -458,10 +583,12 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	sup, err := e.startToolwrap(ctx, &spec)
 	if err != nil {
 		e.removeCall(r.Session, r.Call, spec.Output)
-		return err
+		return fmt.Errorf("%w: start in workspace directory %q: %w", ErrNotStarted, r.Dir, err)
 	}
 	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
 		CallID: r.Call, ExecutorID: e.cfg.ID, PID: sup.pid, PGID: sup.pid,
+		WorkspaceDir: r.Dir, ExecutorIncarnation: e.incarnation,
+		Namespace: e.namespaced,
 	})
 	if err == nil {
 		started.Epoch = r.Epoch
@@ -470,6 +597,9 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	if err != nil {
 		sup.abort(e.cfg.Grace)
 		e.removeCall(r.Session, r.Call, spec.Output)
+		if errors.Is(err, sessionlog.ErrWriter) {
+			return fmt.Errorf("%w: %w", ErrNotStarted, err)
+		}
 		return fmt.Errorf("executor: tool_started for %s, so the tool did not run: %w", r.Call, err)
 	}
 	if err := sup.release(); err != nil {
@@ -523,10 +653,6 @@ type supervisor struct {
 }
 
 func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*supervisor, error) {
-	line, err := json.Marshal(spec)
-	if err != nil {
-		return nil, err
-	}
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("executor: %w", err)
@@ -553,6 +679,10 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*sup
 	cmd.Env = []string{}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if e.namespaced {
+		cmd.Args = append(cmd.Args, toolwrap.ModeNamespace)
+		cmd.SysProcAttr = toolwrap.NamespaceAttrs()
+	}
 	done, err := e.cfg.Start(cmd)
 	_ = outW.Close()
 	if err != nil {
@@ -560,13 +690,41 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*sup
 		return nil, fmt.Errorf("executor: start toolwrap: %w", err)
 	}
 	sup := &supervisor{cmd: cmd, in: inW, answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{})}
+	key := callKey{session: spec.Session, call: spec.Call}
+	if e.namespaced {
+		spec.NamespacePID = cmd.Process.Pid
+		spec.NamespaceStart, _ = toolwrap.StartTime(spec.NamespacePID)
+		if spec.NamespaceStart != 0 {
+			e.mu.Lock()
+			if e.activeNamespaces == nil {
+				e.activeNamespaces = make(map[callKey]toolwrap.Record)
+			}
+			e.activeNamespaces[key] = toolwrap.Record{Session: spec.Session, Call: spec.Call, Namespace: true,
+				Supervisor: spec.NamespacePID, SupervisorStart: spec.NamespaceStart}
+			e.mu.Unlock()
+		}
+	}
 	go func() {
 		_ = cmd.Wait()
 		done()
+		if e.namespaced {
+			e.mu.Lock()
+			delete(e.activeNamespaces, key)
+			e.mu.Unlock()
+		}
 		close(sup.exited)
 	}()
 	go sup.read(outR, logPath(e.cfg.Dir, spec.Session, spec.Call))
 	outR = nil
+	if e.namespaced && spec.NamespaceStart == 0 {
+		sup.abort(e.cfg.Grace)
+		return nil, fmt.Errorf("executor: cannot identify tool namespace init")
+	}
+	line, err := json.Marshal(spec)
+	if err != nil {
+		sup.abort(e.cfg.Grace)
+		return nil, err
+	}
 	if _, err := inW.Write(append(line, '\n')); err != nil {
 		sup.abort(e.cfg.Grace)
 		return nil, fmt.Errorf("executor: hand toolwrap its spec: %w", err)
@@ -580,6 +738,11 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*sup
 		return nil, err
 	}
 	sup.pid = r.PID
+	if r.DirectoryFallback {
+		e.directoryFallback.Do(func() {
+			e.cfg.Logf("executor: cannot enter a pinned directory through /proc/self/fd at fork; checking it in the held child")
+		})
+	}
 	return sup, nil
 }
 
@@ -647,39 +810,64 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 		defer e.cfg.Activity(-1)
 	}
 	s := e.session(k.Session)
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
 		return err
 	}
-	if err := validCall(k.Call); err != nil {
-		return err
+	if k.All == (k.Call != "") {
+		return errors.New("executor: stop requires either a call or the entire session")
+	}
+	if k.Call != "" {
+		if err := validCall(k.Call); err != nil {
+			return err
+		}
+	}
+	if k.All {
+		ok, err := e.cfg.Log.CanStopToolSession(ctx, k.Session, k.Epoch)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: epoch %d cannot stop the session", ErrStale, k.Epoch)
+		}
 	}
 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
 		return err
+	}
+	if k.All {
+		return e.stopScopes(k.Session)
 	}
 	path := recordPath(e.cfg.Dir, k.Session, k.Call)
 	rec, err := toolwrap.ReadRecord(path)
 	if err != nil || rec == nil {
 		return err
 	}
+	if rec.Namespace {
+		return e.stopNamespaceRecord(path, rec)
+	}
 	switch rec.State {
 	case toolwrap.StateStarting:
 		return e.killStarting(k.Session, k.Call, rec)
 	case toolwrap.StateExited:
-		return nil
+		return e.stopExited(path, rec)
 	}
 	if toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
-		_ = syscall.Kill(rec.Supervisor, syscall.SIGTERM)
+		if err := syscall.Kill(rec.Supervisor, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return fmt.Errorf("executor: stop toolwrap: %w", err)
+		}
 		toolwrap.WaitFor(e.cfg.Grace+toolwrap.KillBound+time.Second, func() bool {
 			now, err := toolwrap.ReadRecord(path)
 			return err != nil || now == nil || now.State == toolwrap.StateExited || !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart)
 		})
-		if rec, err = toolwrap.ReadRecord(path); err != nil || rec == nil || rec.State == toolwrap.StateExited {
+		if rec, err = toolwrap.ReadRecord(path); err != nil || rec == nil {
 			return err
 		}
+		if rec.State == toolwrap.StateExited {
+			return e.stopExited(path, rec)
+		}
 	}
-	if start, ok := toolwrap.StartTime(rec.PID); !ok || start == rec.Start {
-		toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound)
+	if err := e.stopRecordedGroup(rec); err != nil {
+		return err
 	}
 	rec.State, rec.Ended = toolwrap.StateExited, toolwrap.EndedCancelled
 	if err := toolwrap.WriteRecord(path, rec); err != nil {
@@ -689,13 +877,34 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 	return nil
 }
 
+func (e *Executor) stopExited(path string, rec *toolwrap.Record) error {
+	if rec.GroupStopped {
+		return nil
+	}
+	if err := toolwrap.StopExitedGroup(rec, e.cfg.Grace); err != nil {
+		if len(rec.GroupRemaining) != 0 {
+			return errors.Join(err, toolwrap.WriteRecord(path, rec))
+		}
+		return err
+	}
+	rec.GroupStopped = true
+	rec.GroupRemaining = nil
+	return toolwrap.WriteRecord(path, rec)
+}
+
 func (e *Executor) killStarting(sid uuid.UUID, call string, rec *toolwrap.Record) error {
 	if toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
-		_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
-		toolwrap.WaitFor(toolwrap.KillBound, func() bool { return !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) })
+		if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return fmt.Errorf("executor: stop starting toolwrap: %w", err)
+		}
+		if !toolwrap.WaitFor(toolwrap.KillBound, func() bool { return !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) }) {
+			return fmt.Errorf("executor: starting toolwrap %d did not stop", rec.Supervisor)
+		}
 	}
 	if toolwrap.Alive(rec.PID, rec.Start) {
-		toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound)
+		if err := toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound); err != nil {
+			return err
+		}
 	}
 	path := recordPath(e.cfg.Dir, sid, call)
 	now, err := toolwrap.ReadRecord(path)
@@ -727,12 +936,21 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	}
 	out := Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
 	s := e.session(r.Session)
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
 		return out, err
 	}
 	if err := e.observe(s, r.Session, r.Epoch); err != nil {
 		return out, err
+	}
+	head, err := e.cfg.Log.Head(ctx, r.Session)
+	if err != nil && !errors.Is(err, sessionlog.ErrNoSession) {
+		return out, err
+	}
+	if head.QuarantineReason != "" || head.State == sessionlog.StateEnded {
+		if err := e.stopScopes(r.Session); err != nil {
+			return out, err
+		}
 	}
 	for _, call := range r.Calls {
 		if validCall(call) != nil {
@@ -740,11 +958,24 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 			continue
 		}
 		rec, err := toolwrap.ReadRecord(recordPath(e.cfg.Dir, r.Session, call))
+		if errors.Is(err, toolwrap.ErrMalformedRecord) {
+			e.cfg.Logf("executor: cannot account for %s/%s: %v", r.Session, call, err)
+			out.Missing = append(out.Missing, call)
+			continue
+		}
 		if err != nil {
 			return out, err
 		}
 		switch {
 		case rec == nil:
+			e.mu.Lock()
+			active, ok := e.activeNamespaces[callKey{session: r.Session, call: call}]
+			e.mu.Unlock()
+			if ok {
+				if err := e.stopNamespaceRecord(recordPath(e.cfg.Dir, r.Session, call), &active); err != nil {
+					return out, err
+				}
+			}
 			out.Missing = append(out.Missing, call)
 		case rec.State == toolwrap.StateStarting && toolwrap.Alive(rec.Supervisor, rec.SupervisorStart):
 			out.Live = append(out.Live, call)

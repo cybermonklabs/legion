@@ -195,13 +195,8 @@ func New(deps Deps) *Outbox {
 	}
 	if deps.Metrics != nil {
 		deps.Metrics.NewOptionalGaugeFunc(OldestUnsentMetric,
-			"The age in whole seconds of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included: served by the process that holds the publisher hold alone, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
-			func() (int64, bool) {
-				if !o.Publishing() {
-					return 0, false
-				}
-				return o.unsent.value()
-			})
+			"The age in whole seconds of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included: served by each process that runs the outbox, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
+			o.unsent.value)
 		o.backlog.register(deps.Metrics, o.Publishing)
 	}
 	return o
@@ -252,10 +247,17 @@ func (o *Outbox) OneAtATime() bool {
 // without it this process's own alone, through the events broker), each new LISTEN connection, the
 // NATS connection changing (the prompt resend of the events a lost connection released), and the
 // holder's one retry timer, armed to the earliest back-off due (nextRetry), which the intent pass
+<<<<<<< HEAD
 // beside it is no part of (nextIntentPass). With the controller delivery gate on, the holder also
 // scans on the expiry tick to find architects that became eligible without an event wake; else
 // nothing scans on a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
 // passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's of
+=======
+// beside it is no part of (nextIntentPass). Nothing scans on a period. Three other reads run on one:
+// the age's of the oldest thing owed (oldestUnsentReadEvery), which a standby makes too, so that the
+// age stays readable while no process can publish; the expiry notices' (keptExpiryReadEvery,
+// passKeptExpiries), which the listeners write to NATS and no insert wakes; and the intent pass's of
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 // the attempts an older build left (adoptEvery).
 //
 // A process keeps each session's copy that arrived and that its own record of the pass does not hold
@@ -296,6 +298,7 @@ func (o *Outbox) Run(ctx context.Context) {
 	if o.deps.Publisher != nil {
 		changed := o.deps.Publisher.ConnectionChanged()
 		wg.Go(func() { o.wakeOnConnectionChange(ctx, changed) })
+		wg.Go(func() { o.unsent.readEvery(ctx, cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)) })
 	}
 	// The publisher is one of the process's transaction openers, so its context carries the
 	// pool's marker: a read it ever makes while one of its transactions is open is refused
@@ -697,8 +700,6 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	defer reader.Wait()
 	reads, endReads := context.WithCancel(ctx)
 	defer endReads()
-	unsentReads := cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)
-	reader.Go(func() { o.unsent.readEvery(poolguard.ForConcurrentWorker(reads), unsentReads) })
 	if o.deps.Metrics != nil {
 		reader.Go(func() { o.backlog.readEvery(poolguard.ForConcurrentWorker(reads), o.deps) })
 	}

@@ -15,6 +15,7 @@ var (
 	AcceptNotWrittenByPerson   = both("ACCEPT_NOT_WRITTEN_BY_PERSON", http.StatusConflict, "Only a message a person wrote is taken as the session's turn.")
 	AcceptStale                = both("ACCEPT_STALE", http.StatusConflict, "The attempt was requested more than a minute ago.")
 	AcceptSuperseded           = both("ACCEPT_SUPERSEDED", http.StatusConflict, "The attempt is not the message's latest attempt.")
+	AcceptWithdrawn            = both("ACCEPT_WITHDRAWN", http.StatusConflict, "A stop withdrew the attempt.")
 	AcceptWrittenByAgent       = both("ACCEPT_WRITTEN_BY_AGENT", http.StatusConflict, "An agent acting for the person wrote the message, so it is shown as a card rather than taken as the session's turn.")
 )
 
@@ -23,14 +24,17 @@ var (
 )
 
 var (
-	BroadcastEmpty    = both("BROADCAST_EMPTY", http.StatusBadRequest, "No selected session can receive the broadcast; the error says why each was left out.")
-	BroadcastInput    = both("BROADCAST_INPUT", http.StatusBadRequest, "The broadcast's input is invalid: its delivery is not btw, aside or steer, it names no session, too many sessions, or a session id Dispatch does not send to.")
-	BroadcastNotFound = both("BROADCAST_NOT_FOUND", http.StatusNotFound, "No broadcast has the id the request names.")
+	BroadcastEmpty    = v2Only("BROADCAST_EMPTY", http.StatusBadRequest, "No selected session can receive the broadcast; the error says why each was left out.")
+	BroadcastInput    = v2Only("BROADCAST_INPUT", http.StatusBadRequest, "The broadcast's input is invalid: its delivery is not btw, aside or steer, it names no session, too many sessions, or a session id Dispatch does not send to.")
+	BroadcastNotFound = v2Only("BROADCAST_NOT_FOUND", http.StatusNotFound, "No broadcast has the id the request names.")
 )
 
 var (
 	CommentIDInput  = both("COMMENT_ID_INPUT", http.StatusBadRequest, "The comment id in the path is not a whole UUID.")
 	CommentNotFound = both("COMMENT_NOT_FOUND", http.StatusNotFound, "The comment or its delivery was not found: for example no comment the caller can see has the id the request names, the comment has no mentions to deliver, or it has no delivery of the named target and attempt.")
+	// CommentNotDirect is an answer at POST /comments/{id}/direct-replies to a comment an issue or a
+	// document owns, which the comment reply route of its version takes.
+	CommentNotDirect = both("COMMENT_NOT_DIRECT", http.StatusBadRequest, "The comment belongs to an issue or a document, and only a post of a direct conversation is answered at this route.")
 )
 
 var (
@@ -67,15 +71,6 @@ var (
 
 var (
 	PostDeleted = both("POST_DELETED", http.StatusConflict, "The comment or message is deleted.")
-)
-
-var (
-	// RecoveryUnreadable refuses a request that needs a post a later build wrote with no message
-	// side, which this build does not hold: a repeat of a keyed write whose recovery point or stored
-	// answer names one, and a session's take or answer of a direct one, with a key or without.
-	// Nothing is written, no key keeps the refusal and the connection closes, so the caller sends the
-	// request again until a process of that build answers it.
-	RecoveryUnreadable = both("RECOVERY_UNREADABLE", http.StatusServiceUnavailable, "The request needs a post a later build wrote that this server does not read: for example a keyed write's recovery point or stored answer names it, or a session replies to or updates delivery of a direct post, with or without a key. Nothing is written, the refusal is not kept under a key, and the connection closes. Send the request again, retaining its key if it has one, until a server that reads the post answers.")
 )
 
 var (

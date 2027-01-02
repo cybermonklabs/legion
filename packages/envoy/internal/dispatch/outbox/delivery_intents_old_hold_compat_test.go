@@ -145,8 +145,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	if !oldSweepOwesMention(t, database.Pool, comment, target) {
 		t.Fatal("the old sweep did not find the new attempt owed after its claim and creation aged past a minute")
 	}
-	// The base's sweep reads the owed predicate and its bound send takes a free attempt's claim.
-	// This models those two steps, then the sender stops after the HTTP send and before settle.
 	tag, err = database.Pool.Exec(ctx, `
 		update comment_deliveries d set claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = 1 and d.state = 'pending'
@@ -289,6 +287,54 @@ func oldHoldSend(t *testing.T, endpoint, session, body, key string) {
 	}
 }
 
+<<<<<<< HEAD
+=======
+func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStreamContext) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			listener.writeRegistry(w, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			http.NotFound(w, r)
+			return
+		}
+		var send listenerwire.SendRequest
+		if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
+			Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
+		})
+		data, err := json.Marshal(item)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		key := envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)
+		ack, err := js.Publish(item.Topic, data, natsgo.MsgId(key), natsgo.Context(r.Context()))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		answer := sendStored
+		if ack.Duplicate {
+			answer = sendDuplicate
+		}
+		listener.record(standInSend{session: send.TargetSession, key: send.IdempotencyKey, answered: answer})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"event_id": fmt.Sprintf("stored-%d", ack.Sequence), "recipient": send.TargetSession,
+			"recipient_state": dispatchenvoy.StateLive, "state": dispatchenvoy.SendStateConnected,
+			"duplicate": ack.Duplicate,
+		})
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 func oldHoldOneCopy(sends []standInSend, ids []string, session, oldKey string) error {
 	wantID := envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey(session, oldKey), contracts.LegacyAgentSubject(session))
 	if len(sends) != 2 || sends[0].session != session || sends[1].session != session ||

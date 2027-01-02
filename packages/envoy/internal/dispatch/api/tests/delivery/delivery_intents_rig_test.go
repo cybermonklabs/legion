@@ -3,30 +3,14 @@
 package delivery_test
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
-	"slices"
-	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
+<<<<<<< HEAD
 type intentRig struct {
 	*readAsBeforeRig
 	served   *api.ServerForTest
@@ -172,6 +156,8 @@ func (l *listenerLog) Hold(t *testing.T) func() {
 	return release
 }
 
+=======
+>>>>>>> 0db96eb6b7ed7064f11f4664698cc65ca2ea9993
 func intentShapes(t *testing.T, database *store.Store, posts ...string) []string {
 	t.Helper()
 	var shapes []string
@@ -183,17 +169,4 @@ func intentShapes(t *testing.T, database *store.Store, posts ...string) []string
 		shapes = append(shapes, shape)
 	}
 	return shapes
-}
-
-func awaitIntentOfMessage(t *testing.T, database *store.Store, body string) (string, []model.DeliveryIntent) {
-	t.Helper()
-	intents := testwait.Until(t, fmt.Sprintf("the message %q to commit its delivery intent", body), func() ([]model.DeliveryIntent, bool) {
-		intents, err := testserver.ReadDeliveryIntents(context.Background(), database.Pool,
-			`post_id in (select id from messages where body = $1)`, body)
-		if err != nil {
-			t.Fatalf("read the delivery intents of the message %q: %v (delivery_intents is the table of dispatch://INFRA-7343's W2, and the writers commit their intents in it from its W3)", body, err)
-		}
-		return intents, len(intents) > 0
-	})
-	return intents[0].PostID, intents
 }

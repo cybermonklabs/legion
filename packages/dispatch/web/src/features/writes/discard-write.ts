@@ -1,5 +1,6 @@
 import type { WriteRequest } from "../../api/client";
-import type { Write, Writes } from "./write-store";
+import type { Write } from "./write-rows";
+import type { Writes } from "./write-store";
 
 type DiscardListener = (row: Write, request: WriteRequest | undefined) => void;
 
