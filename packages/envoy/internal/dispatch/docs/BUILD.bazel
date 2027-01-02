@@ -336,16 +336,21 @@ _NESTED_HEAP = ["TestTheChargeOfNestedAndMarkedDocumentsCoversTheirHeap"]
 # keep
 _EDIT_REBUILD = [
     "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
-    "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
-    "TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark",
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
     "TestAnEditThatKeepsTheTextOwesASettlementWhereItRebuildsTheHistory",
     "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
 ]
 
 # keep
+_EDIT_REBUILD_FOLDED_CAP = ["TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision"]
+
+# keep
+_EDIT_REBUILD_COPIED_MARK = ["TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark"]
+
+# keep
 _JOINED_TEXT = [
     "TestALoadJoinsTextThatWasStoredLetterByLetter",
+    "TestAnEditsItemsAreCountedAsTheNextLoadCountsThem",
     "TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted",
 ]
 
@@ -764,6 +769,7 @@ go_test(
         "open_repair_hooks_test.go",
         "outlived_fork_test.go",
         "own_text_link_whole_find_test.go",
+        "owner_lock_waiters_hooks_test.go",
         "owner_moves_test.go",
         "page_drop_test.go",
         "page_update_check_bench_test.go",
@@ -1108,7 +1114,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _JOINED_TEXT + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_FOLDED_CAP + _EDIT_REBUILD_COPIED_MARK + _EDIT_REBUILD_REFUSALS + _JOINED_TEXT + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -1135,7 +1141,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 56,  # keep
+    shards = 55,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
@@ -1636,6 +1642,44 @@ go_test_part(
         "-test.v",
     ],
     deadline = 120,
+    tags = [
+        "cpu:3",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_rebuild_folded_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_EDIT_REBUILD_FOLDED_CAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:3",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_rebuild_copied_mark_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_EDIT_REBUILD_COPIED_MARK),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
     tags = [
         "cpu:3",
         "resources:memory:1024",
