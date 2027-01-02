@@ -1,8 +1,9 @@
 -- The kept counts of the links into a question (backlink_counts) read text_links. Each change of a link into a
 -- question or a part of one marks that question, as the triggers backlink_mark_block_refs_* do for block_refs,
 -- which stay for the build before. text_links names a part of a question a block, and backlink_marks an ask_block. A
--- new name of the same target marks nothing. It runs as its owner, so that a writer who may not see a link's target
--- still marks it.
+-- new name of the same target marks nothing.
+--
+-- It runs as its owner, so that a writer who may not see a link's target still marks it.
 create function public.backlink_mark_text_links() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare

@@ -8,7 +8,7 @@ func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
 		exclude = ` and not (l.kind = any($4))`
 	}
 	sources := linkSources
-	if target.kind == graphstore.KindAsk {
+	if target.kind == graphstore.KindAsk || target.kind == ItemAsk.BlockKind() {
 		sources = linkSourcesAtBlocks
 	}
 	into := func(toIDIs string) string {

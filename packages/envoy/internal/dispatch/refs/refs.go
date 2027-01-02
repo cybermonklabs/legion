@@ -129,7 +129,7 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 		kinds[index] = graphstore.StoredLinkKind(kind)
 	}
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		b.Queue("settle the links of the whole text", settleWholeTextLinksStatement, r.fromKind, r.fromID, kinds, r.ids, r.insertedAt)
+		b.Queue("settle the links of the whole text", settleWholeTextLinksStatement, r.fromKind, r.fromID, kinds, r.ids, r.insertedAt, nodeKinds)
 		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 	})
 }

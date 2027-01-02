@@ -47,13 +47,13 @@ const ties = (() => {
   const migration = readFileSync(
     join(
       import.meta.dir,
-      "../../packages/envoy/internal/dispatch/store/migrations/20270102040000_graph_ties.up.sql",
+      "../../packages/envoy/internal/dispatch/store/migrations/20270102040000_graph_ties.up.sql"
     ),
-    "utf8",
+    "utf8"
   );
   const view =
     /create view public\.graph_ties (\([^)]*\))\s+with \(security_invoker = on\) as\n([\s\S]*?);\n/.exec(
-      migration,
+      migration
     );
   if (!view) throw new Error("the migration of graph_ties holds no view");
   return `graph_ties ${view[1]} as not materialized (\n${view[2]})`;
@@ -70,7 +70,7 @@ const withTies = (sql: string) => {
     : `with ${ties} ${sql}`;
 };
 
-const valueOf = (argument: Argument, item: Item) => {
+const valueFor = (argument: Argument, item: Item) => {
   if (!argument.item) return argument.value;
   const name = argument.item.replace("[]", "");
   if (!(name in item)) throw new Error(`no item value named ${name}`);
@@ -86,7 +86,7 @@ const bound = (statement: Statement, item: Item) =>
   withTies(statement.sql).replace(/\$(\d+)/g, (_, number) => {
     const argument = statement.arguments[Number(number) - 1];
     if (!argument) throw new Error(`${statement.read} has no argument ${number}`);
-    return `(${quoted(valueOf(argument, item))}::${argument.type})`;
+    return `(${quoted(valueFor(argument, item))}::${argument.type})`;
   });
 
 const run = (sql: string) => {
@@ -103,7 +103,7 @@ const run = (sql: string) => {
       "set jit = off;",
       sql,
       "",
-    ].join("\n"),
+    ].join("\n")
   );
   const ended = spawnSync("bash", ["-c", `${command} "$1"`, "psql", file], {
     encoding: "utf8",
@@ -184,7 +184,10 @@ const listed = new Map([
     "kind other_kind other_id created_at source_seq at_block dependency_kind",
     { time: "c4", at: "c6", rows: "select * from" },
   ],
-  ["kind from_kind from_id ref_key", { time: "null::timestamptz", at: "null::text", rows: "select distinct c1, c2, c3 from" }],
+  [
+    "kind from_kind from_id ref_key",
+    { time: "null::timestamptz", at: "null::text", rows: "select distinct c1, c2, c3 from" },
+  ],
 ]);
 
 const keyLengths = new Map([
@@ -215,26 +218,37 @@ const sides = (pair: Pair, item: Item) =>
 const parted = `gone as (select * from before except all select * from after),
   come as (select * from after except all select * from before)`;
 
-const listComparison = (pair: Pair, item: Item, list: { time: string; at: string; rows: string }) => {
+const listComparison = (
+  pair: Pair,
+  item: Item,
+  list: { time: string; at: string; rows: string }
+) => {
   const at = (side: string) => list.at.replace(/^c/, `${side}.c`);
   const time = (side: string) => list.time.replace(/^c/, `${side}.c`);
   const same = `come.c1 = gone.c1 and come.c2 = gone.c2 and come.c3 = gone.c3 and ${at("come")} is not distinct from ${at("gone")}`;
   const part = `come.c1 = gone.c1 and gone.c2 = 'artifact' and come.c2 = 'block' and ${at("come")} is not distinct from ${at("gone")}
       and exists (select from artifacts doc where doc.id::text = gone.c3 and doc.ref_key = split_part(come.c3, '#', 1))`;
+  const beside = `after.c1 = gone.c1 and ${at("after")} is not distinct from ${at("gone")} and case gone.c2
+      when 'artifact' then after.c2 = 'block' and exists (select from artifacts doc where doc.id::text = gone.c3 and doc.ref_key = split_part(after.c3, '#', 1))
+      else after.c2 = gone.c2 || '_block' and split_part(after.c3, '#', 1) = gone.c2 || '/' || gone.c3 end`;
   return `with ${sides(pair, item)},
   before as materialized (${list.rows} sent_before),
   after as materialized (${list.rows} sent_after),
   ${parted},
   lost as (select gone.*, exists (select from come where ${same}) as moved,
-    exists (select from come where ${part}) as in_part from gone),
+    exists (select from come where ${part}) as in_part,
+    exists (select from after where ${beside}) as beside,
+    exists (select from after where ${same.replaceAll("come.", "after.")}) as twice from gone),
   found as (select come.*, exists (select from gone where ${same} and ${time("gone")} <= ${time("come")}) as moved,
     exists (select from gone where ${part}) as in_part from come)
   select jsonb_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
     'moved', (select count(*) from found where moved), 'in_part', (select count(*) from lost where in_part),
-    'gone', (select count(*) from lost where not moved and not in_part),
+    'beside', (select count(*) from lost where beside and not moved and not in_part),
+    'twice', (select count(*) from lost where twice and not beside and not moved and not in_part),
+    'gone', (select count(*) from lost where not (moved or in_part or beside or twice)),
     'come', (select count(*) from found where not moved and not in_part),
     'rows', (select jsonb_agg(named) from (
-      select 'gone' as side, c1 as kind, c2 as other_kind, c3 as other, ${list.at} as at_block from lost where not moved and not in_part
+      select 'gone' as side, c1 as kind, c2 as other_kind, c3 as other, ${list.at} as at_block from lost where not (moved or in_part or beside or twice)
       union all select 'come', c1, c2, c3, ${list.at} from found where not moved and not in_part limit 6) named));`;
 };
 
@@ -248,7 +262,10 @@ const keyedComparison = (pair: Pair, item: Item) => {
       .map((name, index) => `(${pair.recast?.[side]?.[index + 1] ?? name})::text as ${name}`)
       .join(", ")} from sent_${side}`;
   const key = all.slice(0, keys);
-  const same = ["true", ...key.map((name) => `come.${name} is not distinct from gone.${name}`)].join(" and ");
+  const same = [
+    "true",
+    ...key.map((name) => `come.${name} is not distinct from gone.${name}`),
+  ].join(" and ");
   const changed = all.slice(keys).flatMap((name, index) => {
     const column = columns[keys + index] ?? name;
     const label = `${column} (${keys + index + 1})`;
@@ -280,9 +297,25 @@ const comparison = (pair: Pair, item: Item) => {
 
 const planOf = (pair: Pair, side: "before" | "after", item: Item) => {
   const statement = pair[side];
-  const values = statement.arguments.map((argument) => quoted(valueOf(argument, item))).join(", ");
+  const values = statement.arguments.map((argument) => quoted(valueFor(argument, item))).join(", ");
   return `explain (analyze, buffers, timing off, format json) execute ${side}_read${values && ` (${values})`};`;
 };
+
+type PlanNode = {
+  "Node Type": string;
+  "Relation Name"?: string;
+  "Actual Loops": number;
+  "Shared Hit Blocks": number;
+  "Shared Read Blocks": number;
+  Plans?: PlanNode[];
+};
+
+const readWhole = (node: PlanNode): string[] => [
+  ...(node["Node Type"] === "Seq Scan" && node["Actual Loops"] > 0 && node["Relation Name"]
+    ? [node["Relation Name"]]
+    : []),
+  ...(node.Plans ?? []).flatMap(readWhole),
+];
 
 const pages = (text: string) => {
   const start = text.indexOf("[");
@@ -291,7 +324,20 @@ const pages = (text: string) => {
   return {
     pages: plan.Plan["Shared Hit Blocks"] + plan.Plan["Shared Read Blocks"],
     ms: Math.round(plan["Execution Time"] * 10) / 10,
+    whole: [...new Set(readWhole(plan.Plan))],
+    plan,
   };
+};
+
+const worst = new Map<string, number>();
+const keepPlans = (read: string, item: string, old: unknown, now: unknown, excess: number) => {
+  if (excess <= (worst.get(read) ?? 0)) return;
+  worst.set(read, excess);
+  mkdirSync(join(state, "plans"), { recursive: true });
+  writeFileSync(
+    join(state, "plans", `${read.replace(/[^a-z0-9]+/gi, "-")}.json`),
+    JSON.stringify({ read, item, before: old, after: now }),
+  );
 };
 
 const before = statementsOf(options.before);
@@ -300,7 +346,7 @@ const renamed = new Map<string, { name: string; recast: Recast }>(
   ["the decisions of an issue", "the decisions of a spec's margin"].map((read) => [
     `${read} (2)`,
     { name: `${read} (3)`, recast: { before: { 1: "c1 - 1" } } },
-  ]),
+  ])
 );
 const pairs: Pair[] = [];
 const alone: string[] = [];
@@ -309,7 +355,13 @@ for (const [name, statement] of before) {
   const other = renamed.get(name);
   const now = after.get(other?.name ?? name);
   if (now) {
-    pairs.push({ name, target: statement.target, before: statement, after: now, recast: other?.recast });
+    pairs.push({
+      name,
+      target: statement.target,
+      before: statement,
+      after: now,
+      recast: other?.recast,
+    });
     paired.add(other?.name ?? name);
   } else alone.push(`the build before alone: ${name}`);
 }
@@ -322,12 +374,15 @@ type Result = {
   after?: number;
   moved?: number;
   in_part?: number;
+  beside?: number;
+  twice?: number;
   gone?: number;
   come?: number;
   changed?: Record<string, number>;
   rows?: unknown[];
   pages?: { before: number; after: number };
   ms?: { before: number; after: number };
+  whole?: string[];
 };
 const resultsFile = join(state, "results.jsonl");
 const results: Result[] = existsSync(resultsFile)
@@ -363,14 +418,14 @@ for (const pair of pairs.filter((pair) => pair.name.includes(options.only))) {
           comparison(pair, item),
         ]),
         "\\echo @end",
-      ].join("\n"),
+      ].join("\n")
     );
     if (!answer.includes("@end")) throw new Error(`the query ended early: ${answer.slice(-2000)}`);
     const answered = new Map(
       answer.split(/^@/m).map((part) => {
         const end = part.indexOf("\n");
         return [part.slice(0, end), part.slice(end + 1)] as const;
-      }),
+      })
     );
     for (const [index, item] of items.entries()) {
       const rows = (answered.get(`rows ${index}`) ?? "")
@@ -385,14 +440,20 @@ for (const pair of pairs.filter((pair) => pair.name.includes(options.only))) {
         item: keyOf(item),
         ...(rows ? JSON.parse(rows) : {}),
         ...(old && now
-          ? { pages: { before: old.pages, after: now.pages }, ms: { before: old.ms, after: now.ms } }
+          ? {
+              pages: { before: old.pages, after: now.pages },
+              ms: { before: old.ms, after: now.ms },
+              whole: now.whole,
+            }
           : {}),
       };
+      if (old && now) keepPlans(pair.name, keyOf(item), old.plan, now.plan, now.pages - old.pages);
       results.push(result);
       appendFileSync(resultsFile, `${JSON.stringify(result)}\n`);
     }
     const errors = answer.split("\n").filter((line) => line.includes("ERROR:"));
-    if (errors.length > 0) appendFileSync(join(state, "errors.txt"), `${pair.name}\n${errors.join("\n")}\n`);
+    if (errors.length > 0)
+      appendFileSync(join(state, "errors.txt"), `${pair.name}\n${errors.join("\n")}\n`);
   }
 }
 
@@ -407,19 +468,28 @@ for (const pair of pairs) {
     if (count > 0) changed.set(column, (changed.get(column) ?? 0) + count);
   const counted = read.filter((result) => result.pages);
   const more = counted.filter((result) => (result.pages?.after ?? 0) > (result.pages?.before ?? 0));
+  const whole = [...new Set(counted.flatMap((result) => result.whole ?? []))];
   console.log(
     `${pair.name}: ${read.length} items, ${sum(read, (r) => r.before)} rows before and ${sum(read, (r) => r.after)} now; ` +
-      `${sum(read, (r) => r.moved)} with a later time, ${sum(read, (r) => r.in_part)} at a part and no longer at the whole text; ` +
+      `${sum(read, (r) => r.moved)} with a later time, ${sum(read, (r) => r.in_part)} at a part and no longer at the whole text, ` +
+      `${sum(read, (r) => r.beside)} of a whole text beside its block, ${sum(read, (r) => r.twice)} answered twice before; ` +
       `${sum(read, (r) => r.gone)} gone and ${sum(read, (r) => r.come)} new with no reason; ` +
-      (changed.size > 0 ? `changed: ${[...changed].map(([column, count]) => `${column} ${count}`).join(", ")}; ` : "") +
+      (changed.size > 0
+        ? `changed: ${[...changed].map(([column, count]) => `${column} ${count}`).join(", ")}; `
+        : "") +
       `${read.filter((r) => r.before === undefined).length} not compared; ` +
-      `${sum(counted, (r) => r.pages?.before)} pages before and ${sum(counted, (r) => r.pages?.after)} now, more for ${more.length} items`,
+      `${sum(counted, (r) => r.pages?.before)} pages before and ${sum(counted, (r) => r.pages?.after)} now, more for ${more.length} items` +
+      (whole.length > 0 ? `; now reads the whole of ${whole.join(", ")}` : "")
   );
 }
 const unexplained = (result: Result) =>
   Object.entries(result.changed ?? {}).some(
-    ([column, count]) => count > 0 && column !== "rows" && !column.endsWith(" later"),
+    ([column, count]) => count > 0 && column !== "rows" && !column.endsWith(" later")
   );
 process.exit(
-  results.some((result) => result.gone || result.come || unexplained(result) || result.before === undefined) ? 1 : 0,
+  results.some(
+    (result) => result.gone || result.come || unexplained(result) || result.before === undefined
+  )
+    ? 1
+    : 0
 );

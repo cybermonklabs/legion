@@ -37,9 +37,23 @@ For each item it plans and runs both statements with `explain (analyze, buffers)
 
 - A statement is planned for its values or for any values, as the server has it planned.
 
-For each list of edges it counts three things: `moved`, a link whose time is later because the block that had it first has it no longer; `in_part`, a link that the list shows at the block that holds it and no longer at the whole document; and `gone` and `come`, the rows that are gone or new for no such reason.
+For each list of edges it counts:
+
+- `moved`, a link whose time is later because the block that had it first has it no longer.
+
+- `in_part`, a link that the list shows at the block that holds it and no longer at the whole document.
+
+- `beside`, a row of a whole text that the earlier statement answers beside the row of the block that holds the link, where the earlier list goes on to show the block alone.
+
+- `twice`, a row that the earlier statement answers two times, of which the list shows one.
+
+- `gone` and `come`, the rows that are gone or new for no such reason.
 
 Each other answer has key columns, such as the kind and the id of a node.
 For it the script counts the keys that are gone or new, and for each column with a time the rows whose value is later or earlier, and for each other column the rows whose value differs (`changed`).
+
+It also names each table that the statement of this build reads as a whole.
+A small table is read that way where the same table in production is read by its key, so judge such a line on a database of production's size.
+For each list with an item that reads more pages now, `plans/` in the state directory holds both plans of the item with the largest excess.
 
 It exits 1 where a row is gone or new with no reason, where a column changed in another way than to a later time, or where an item was not compared.

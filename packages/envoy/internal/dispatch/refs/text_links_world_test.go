@@ -270,7 +270,7 @@ func (w *linkWorld) saveLinks(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 		for index, target := range targets {
 			kinds[index], ids[index] = target[0], target[1]
 		}
-		_, err := tx.Exec(ctx, settleWholeTextLinksStatement, text.Kind, text.ID, kinds, ids, at)
+		_, err := tx.Exec(ctx, settleWholeTextLinksStatement, text.Kind, text.ID, kinds, ids, at, nodeKinds)
 		return err
 	}
 	event, err := newEvent(ctx, tx, []string{"comment.created", "references.published"}[random.IntN(2)])
