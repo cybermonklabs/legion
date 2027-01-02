@@ -41,8 +41,8 @@ func switchTimes(t *testing.T, database *Store) (held string) {
 }
 
 // requireLimiting checks a write that limits a person on pool: it goes on where want is empty, and is refused with want
-// in the refusal otherwise. Beside a refusal that it did not expect, its report names the sessions of the database
-// (activityAfterRefusal).
+// in the refusal otherwise. Beside a refusal that it did not expect, its report names the sessions of the database twice:
+// as the refused transaction read them (activityInRefusal), and right after the refusal (activityAfterRefusal).
 func requireLimiting(t testing.TB, pool *Pool, when, want string) {
 	t.Helper()
 	requireLimitingThen(t, pool, when, want, nil)
@@ -59,10 +59,14 @@ func requireLimitingThen(t testing.TB, pool *Pool, when, want string, afterRefus
 		}
 		return errors.Is(err, ErrRowSecurityNotReady) && strings.Contains(err.Error(), want)
 	}
+	var inRefusal string
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		err := RequireRowSecurity(ctx, tx)
-		if err != nil && !expected(err) && afterRefusal != nil {
-			afterRefusal()
+		if err != nil && !expected(err) {
+			if afterRefusal != nil {
+				afterRefusal()
+			}
+			inRefusal = activityInRefusal(ctx, tx)
 		}
 		return err
 	})
@@ -71,13 +75,31 @@ func requireLimitingThen(t testing.TB, pool *Pool, when, want string, afterRefus
 	}
 	sessions := ""
 	if err != nil {
-		sessions = "; " + activityAfterRefusal(t.Context(), pool)
+		if inRefusal != "" {
+			sessions = "; " + inRefusal
+		}
+		sessions += "; " + activityAfterRefusal(t.Context(), pool)
 	}
 	if want == "" {
 		t.Errorf("%s a write that limits a person is refused: %v, want it to go on%s", when, err, sessions)
 		return
 	}
 	t.Errorf("%s a write that limits a person is answered %v, want a refusal that says %q%s", when, err, want, sessions)
+}
+
+// activityInRefusal names each other session of the database as the refused transaction tx read them. PostgreSQL keeps a
+// transaction's one reading of the sessions until the transaction ends or calls pg_stat_clear_snapshot, which this read
+// does not do. So where the refusal read the sessions, this is the list on which it decided, and it holds a session whose
+// connection has ended since. It reads as the login, as RequireRowSecurity does: the role of a request may not read the
+// transactions of other logins.
+func activityInRefusal(ctx context.Context, tx pgx.Tx) string {
+	var sessions string
+	if err := AsOwner(ctx, tx, OwnerReadsAccess, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, sessionsSQL, "the sessions of the database in the refused transaction").Scan(&sessions)
+	}); err != nil {
+		return "the sessions of the database in the refused transaction cannot be read: " + err.Error()
+	}
+	return sessions
 }
 
 // activityAfterRefusal names each other session of pool's database as the system pool reads it right after a refusal

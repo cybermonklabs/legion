@@ -343,9 +343,12 @@ func TestARunThatLosesItsLeaseWhileItReadsTheLimitsAsksForNothing(t *testing.T) 
 	}
 }
 
-// rateLimitsLockWaits is whether a session waits for a lock of github_rate_limits.
+// rateLimitsLockWaits is whether a session waits for a lock of github_rate_limits. It reads the locks of its own database
+// alone: pg_locks holds those of every database on the server, and each copy of the template holds github_rate_limits
+// under the same oid.
 func rateLimitsLockWaits(ctx context.Context, q store.Queryer) (waiting bool, err error) {
-	err = q.QueryRow(ctx, `select exists (select 1 from pg_locks where relation = 'github_rate_limits'::regclass and not granted)`).Scan(&waiting)
+	err = q.QueryRow(ctx, `select exists (select 1 from pg_locks where relation = 'github_rate_limits'::regclass and not granted
+		and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting)
 	return waiting, err
 }
 

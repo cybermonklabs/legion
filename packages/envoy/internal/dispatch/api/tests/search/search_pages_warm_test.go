@@ -110,9 +110,12 @@ func TestAPassOverTheSearchPagesCutShortIsLeftToTheNext(t *testing.T) {
 	}
 }
 
-// searchItemsLockWaits counts the sessions that wait for a lock of search_items.
+// searchItemsLockWaits counts the sessions that wait for a lock of search_items. It reads the locks of its own database
+// alone: pg_locks holds those of every database on the server, and each copy of the template holds search_items under
+// the same oid.
 func searchItemsLockWaits(ctx context.Context, q store.Queryer) (waiting int, err error) {
-	err = q.QueryRow(ctx, `select count(*) from pg_locks where relation = 'search_items'::regclass and not granted`).Scan(&waiting)
+	err = q.QueryRow(ctx, `select count(*) from pg_locks where relation = 'search_items'::regclass and not granted
+		and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting)
 	return waiting, err
 }
 
