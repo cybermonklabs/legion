@@ -1841,8 +1841,17 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 			return result, err
 		}
 		awaitReconnect(ctx, limit.clock, nil, err)
-		if ended := pause(ctx, againAfter(err)); ended != nil {
-			return result, leaderless.named(fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended))
+		waited := func(d time.Duration) error {
+			if ended := pause(ctx, d); ended != nil {
+				return leaderless.named(fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended))
+			}
+			return nil
+		}
+		noLeader := NoLeader(err)
+		if noLeader {
+			if ended := waited(noLeaderInterval); ended != nil {
+				return result, ended
+			}
 		}
 		again, readErr := read()
 		switch {
@@ -1852,6 +1861,11 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 			return result, leaderless.named(fmt.Errorf("%w, and the read after it: %w", err, readErr))
 		case overlaps == overlapSends:
 			return result, err
+		}
+		if !noLeader {
+			if ended := waited(bucketAppliedInterval); ended != nil {
+				return result, ended
+			}
 		}
 		result.from, settings = again.info, again.settings
 	}

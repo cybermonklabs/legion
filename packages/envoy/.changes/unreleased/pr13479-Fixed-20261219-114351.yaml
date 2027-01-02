@@ -6,9 +6,11 @@ body: |-
   election. Before, that answer ended the step: Dispatch's start ended its program, a keeper pass
   gave up its step, a listener's start step failed and waited for its next try, and a reconnect
   ensure failed at once. The request is sent again every 250 ms until a leader answers, within the
-  step's existing guard; an error at that guard names the answer. An update sent again is made
-  from a read after that wait, so it does not write over a change that another program made
-  meanwhile.
+  step's existing guard; an error at that guard names the answer. A stream or bucket read is sent
+  again for at most 5 s of such answers and then returns the answer, so that a listener's start
+  still reports the cluster's state and tries again. An update sent again after 10008 is made from
+  a read after that wait, so it does not write over a change that another program made meanwhile;
+  an update whose answer was lost is read back at once, before any wait.
 time: 2026-12-19T11:43:51Z
 custom:
     Issue: pr13479
