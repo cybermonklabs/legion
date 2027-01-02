@@ -787,11 +787,18 @@ It stands there for its price alone: PostgreSQL counts it for each row of the wh
 The price is about what reading the words of a long document costs: three pages, each fetched alone, at the 4 units that PostgreSQL counts for such a page (`random_page_cost`).
 It comes from the `generate_series` in the dear branch: PostgreSQL does not know its end, so it expects 1,000 rows and counts 12.5 units for them.
 PostgreSQL takes two plans within 1 % of each other for equal, so a dear join beside the choice would hide that price.
-The search therefore chooses the documents with the words in a part of its own, which `offset 0` closes (`searchAsOfDocumentsWithTheWords`), and joins them afterwards to the table `public.artifacts` in one pass (`asof.DocumentMayStand`).
-So a search for a common word goes over the rows of all documents with that word, in a small project too, but it reads the words of none of them.
-It reads once which projects the reader may see at the past time (`searchAsOfReadableProjects`), and looks no project up for a document.
+The search therefore chooses the documents with the words in a part of its own, which `offset 0` closes (`searchAsOfDocumentsWithTheWords`), and joins them afterwards to the table `public.artifacts` (`searchAsOfDocumentsOfTheReader`).
+So a search for a common word goes over the rows of all documents with that word, in a small project too.
+It reads the whole word list of none of them that has its [rows](/legion/dispatch/server/backfills/#the-words-of-documents-in-rows).
+Where nearly every document holds the words, at 99 of 100, PostgreSQL still takes the whole table and tests each list.
+
+That join is closed too, and the only test inside it is whether the document may stand at the past time in a project that the reader may see, in a form that PostgreSQL gives a fixed share (`searchPlanNeutral`).
+The author, the status and the time that the search asks for are tested after it.
+Leave them there: PostgreSQL has no statistics of an author, so with that test at the join it expects one document of the table and reads the chosen documents again for each document of that author.
+The projects of the reader are read once, and no project is looked up for a document.
+
 The view of documents at the past time, whose look-up PostgreSQL counts as dear, is opened at the end, for the documents that match.
-A search that only leaves words out finds nothing by the index, so that part tests no words: they are tested at the end, for the documents that pass the other filters.
+Where a question also finds documents that hold none of its words, as `-quiet` and `keel OR -mast` do, the index finds nothing, so that part tests no words: they are tested at the end, for the documents that pass the other filters.
 Keep the words themselves a constant: from a sub-select PostgreSQL has no estimate of the matching documents, expects few, and looks each one up in `artifacts`.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 The search joins these documents to the whole table of documents, not to one row at a time by its key as [other reads at a past time](/legion/dispatch/server/reads-at-a-past-time/) do, because some weeks back most documents have changed, and one pass over the table then costs less than a lookup for each.

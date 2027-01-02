@@ -67,22 +67,22 @@ func TestAPastTimeDocumentSearchLooksNoDocumentUpMoreOftenThanMain(t *testing.T)
 			if node.Relation != "document_search" {
 				continue
 			}
-			whole := -1
-			for arm, input := at, at; tree.Nodes[arm].Parent >= 0; arm, input = tree.Nodes[arm].Parent, arm {
-				if name := tree.Nodes[arm].SubplanName; name == "CTE hits" {
-					whole = -1
-					continue
-				} else if name != "" {
+			from := at
+			tree.Above(at, func(above int) bool {
+				if tree.Nodes[above].SubplanName != "CTE hits" {
+					return false
+				}
+				from = tree.Nodes[above].Parent
+				return true
+			})
+			for arm, input := from, from; tree.Nodes[arm].Parent >= 0 && tree.Nodes[arm].SubplanName == ""; arm, input = tree.Nodes[arm].Parent, arm {
+				if parent := tree.Nodes[tree.Nodes[arm].Parent].Type; parent == "Append" || parent == "Merge Append" {
+					if tree.Nodes[arm].Type == "Subquery Scan" {
+						arm = input
+					}
+					arms[arm] = struct{}{}
 					break
 				}
-				if parent := tree.Nodes[tree.Nodes[arm].Parent].Type; whole < 0 && (parent == "Append" || parent == "Merge Append") {
-					if whole = arm; tree.Nodes[arm].Type == "Subquery Scan" {
-						whole = input
-					}
-				}
-			}
-			if whole >= 0 {
-				arms[whole] = struct{}{}
 			}
 		}
 		reads := documentReads{map[string]float64{}, map[string]float64{}, tree.Nodes[0].SharedHitBlocks + tree.Nodes[0].SharedReadBlocks}

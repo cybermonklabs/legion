@@ -876,6 +876,8 @@ func TestASearchAtACutTakesADocumentsProjectFromItsRow(t *testing.T) {
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{CutStatementBound: cutRoutedStatementBound}, "ASMV", "Stow the rigging", "The stowage notes.")
 	apitest.CreateTestProject(t, w.handler, "ASMW")
 	document := apitest.AsOfUpload(t, w.handler, "/api/v1/projects/ASMV", "rigging.md", "The marlinspike lies aft.\n").ID
+	storetest.MakeVersionWords(t, w.database)
+	storeTheRowsOfEachDocument(t, w.database, func(string) {})
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
