@@ -376,6 +376,9 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 	steps := make([]model.StepRecord, 0, len(w.Attempts))
 	for _, attempt := range w.Attempts {
 		if attempt.PlanID != "" && attempt.Step != nil {
+			if attempt.Step.Role == "reviewer" && attempt.Step.Result == "failed" {
+				continue
+			}
 			steps = append(steps, *attempt.Step)
 		}
 	}
