@@ -72,6 +72,13 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			}
 		}, "not within the 24 hours before"},
 		{"a warm-up under 30 minutes", func(c *testCampaign) { c.start[slices.Index(c.start, "-warmup")+1] = "29m" }, "-warmup"},
+		{"production's sessions of another hour", func(c *testCampaign) {
+			if err := writeIndentedJSON(argAfter(c.start, "-session-spread"), testSessionSpread(testSchedule(46).Hour.Add(time.Hour))); err != nil {
+				t.Fatal(err)
+			}
+		}, "is of the hour from 2026-11-30T23:00:00Z, and the load is of the hour from 2026-11-30T22:00:00Z"},
+		{"a session's share in percent", func(c *testCampaign) { c.start = append(c.start, "-busiest-session-limit", "2.2") }, "-busiest-session-limit 2.2 is no share from 0 to 1"},
+		{"a floor of sessions under none", func(c *testCampaign) { c.start = append(c.start, "-sessions-floor", "-1") }, "-sessions-floor -1 is no number of sessions"},
 		{"no value of the version pass", func(c *testCampaign) { c.start = dropFlags(c.start, "-version-pass") }, "-version-pass is required"},
 		{"a version pass that is on", func(c *testCampaign) { c.start = append(c.start, "-version-pass", "on") }, "-version-pass \"on\": every copy runs with DISPATCH_VERSION_PASS=off"},
 		{"no session read rate", func(c *testCampaign) { c.start = append(c.start, "-prewarm-session-mibps", "0") }, "-prewarm-session-mibps"},

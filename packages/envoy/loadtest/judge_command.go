@@ -72,10 +72,14 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	explained := explainedRoutes{}
 	fs.Var(explained, "explained", "a `'<METHOD> <route>=<reason>'`: why the run's requests of a route of the report's table are lighter than production's in db_calls or answer bytes, or have none beside production's median, repeatable; "+
 		"the reason stands beside the route and its pass counts (default: such a pass reads \""+string(measureLighter)+"\" and does not count)")
+	spread := fs.String(sessionSpreadFlag, "", "production's sessions in the replayed hour: a JSON file of its hour, requests, sessions_that_sent, by_caller_kind and requests_by_session, whose numbers the lines of the run's sessions give beside their own; a file of another hour than the mix file's is refused (default: none)")
+	var sessions sessionLimits
+	fs.IntVar(&sessions.Floor, sessionsFloorFlag, 0, "the least number of different sessions that send a request in the window, by the servers' request lines: fewer fail "+measureLoadSendingSessions+" (default: reported and not gated)")
+	fs.Float64Var(&sessions.Busiest, busiestSessionLimitFlag, 0, "the largest share of the requests that one session may send, for example 0.022: a larger one fails "+measureLoadBusiestAtStart+", of the replay's requests in the ten minutes from its first, or "+measureLoadBusiestSessionShare+", of the window's (default: reported and not gated)")
 	acceptCopyAgeFlags(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-mix <mix doc>] [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -view <view> -run <id> [-instance <name>] -from <t> -to <t> [-mix <mix doc>] [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [the disk's limits and -projection-bytes as above]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-mix <mix doc>] [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>] [-session-spread <file>] [-sessions-floor <n>] [-busiest-session-limit <share>]")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -view <view> -run <id> [-instance <name>] -from <t> -to <t> [-mix <mix doc>] [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [the disk's limits, -projection-bytes and the sessions' flags as above]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
 		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 with no fail and none unmeasured or not yet explained, 1 naming each fail, 2 naming each")
 		_, _ = fmt.Fprintln(fs.Output(), "unmeasured or not yet explained, 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
@@ -155,6 +159,9 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	case *projection < 0:
 		return usage(fmt.Errorf("-projection-bytes must not be below 0, not %d", *projection))
 	}
+	if err := sessions.check(); err != nil {
+		return usage(err)
+	}
 	acceptCopyAge, err := acceptedCopyAgeOf(fs)
 	if err != nil {
 		return usage(err)
@@ -209,7 +216,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	if err != nil {
 		return err
 	}
-	in.Floors, in.DiskLimits, in.ProjectionBytes, in.Explained = *floors, limits, *projection, explained
+	in.Floors, in.DiskLimits, in.ProjectionBytes, in.Explained, in.SessionLimits = *floors, limits, *projection, explained, sessions
 	in.AcceptCopyAge = acceptCopyAge
 	if in.Void != nil {
 		in.Void.MarksProven = *marksProven
@@ -218,6 +225,13 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return usage(fmt.Errorf("-floors %s holds the measured hour to ten times the load, and this step was %s: it is a step after that hour; judge it without -floors", floorsTenfold, in.Schedule.MeanRate))
 	}
 	if in.Plan, err = readMixPlan(*step, *mix); err != nil {
+		return err
+	}
+	var loadHour time.Time
+	if a := in.Plan.Doc.Agents; a != nil {
+		loadHour = a.Hour
+	}
+	if in.SessionLimits.Production, err = readSessionSpread(*spread, loadHour); err != nil {
 		return err
 	}
 	if err := in.comparedRoutes().checkExplained(explained); err != nil {

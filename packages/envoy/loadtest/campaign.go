@@ -183,6 +183,9 @@ type campaignConfig struct {
 	DegradedEvidence    string            `json:"degraded_evidence"`
 	RulesSeedDSNFile    string            `json:"rules_seed_dsn_file"`
 	NamedChanges        string            `json:"named_changes"`
+	SessionSpread       string            `json:"session_spread,omitempty"`
+	SessionsFloor       int               `json:"sessions_floor,omitempty"`
+	BusiestSessionLimit float64           `json:"busiest_session_limit,omitempty"`
 	VersionPass         string            `json:"version_pass"`
 	VersionPassReason   string            `json:"version_pass_reason,omitempty"`
 	ServerCommit        string            `json:"server_commit"`
@@ -6395,6 +6398,15 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 		if cfg.Floors == floorsTenfold {
 			args = append(args, "-floors", floorsTenfold)
 		}
+		if cfg.SessionSpread != "" {
+			args = append(args, "-"+sessionSpreadFlag, cfg.SessionSpread)
+		}
+		if cfg.SessionsFloor > 0 {
+			args = append(args, "-"+sessionsFloorFlag, strconv.Itoa(cfg.SessionsFloor))
+		}
+		if cfg.BusiestSessionLimit > 0 {
+			args = append(args, "-"+busiestSessionLimitFlag, number(cfg.BusiestSessionLimit))
+		}
 		if j.Kind != shapeKindControl {
 			args = append(args, "-named-changes", cfg.NamedChanges, "-repo", cfg.Repo, "-degraded-marks-proven")
 		}
@@ -8781,7 +8793,8 @@ In order:
      verdict is judged as it comes and the decision taken then, the runs under way going on. In
      the pod: judge -job where the run replayed, held to the shape's disk limits from the table
      (-read-limit-iops, -read-limit-mibps, -write-limit-iops, -write-limit-mibps) and, but on the
-     base's control, given -named-changes; neighbour-cpu where its neighbour load ran; shape-price
+     base's control, given -named-changes, with -session-spread, -sessions-floor and
+     -busiest-session-limit where the start gives them; neighbour-cpu where its neighbour load ran; shape-price
      of its instance at the judge's db.disk.tenfold_gib (the shape's storage_gb where it replayed
      nothing), on Hyperdisk with -peak-iops and -peak-mibps, its reads' and writes' highest
      minutes added; run.json (from run-measured.json while the run goes on, and again once its
@@ -9024,6 +9037,9 @@ A common defect stays held until -first-passed.`)
 	degradedEvidence := fs.String("degraded-mark-evidence", "", "request lines of the head's build, a log of a run of it while a meaning graph was cold, of which a search answer must carry search_degraded= (required)")
 	rulesSeed := fs.String("rules-seed-dsn-file", "", "a file holding the DSN of a seed the run's build migrated, on which each dump's check for tables with no copy rule runs (required)")
 	namedChanges := fs.String("named-changes", "", "judge -named-changes's file of the named changes the head's build carries, given to the judge of every run but the base's control (required)")
+	spreadFile := fs.String(sessionSpreadFlag, "", "judge -session-spread's file of production's sessions in the hour that -schedule is of, given to the judge of every run (default: none)")
+	sessionsFloor := fs.Int(sessionsFloorFlag, 0, "judge -sessions-floor, given to the judge of every run: the least number of different sessions that send a request in its window (default: reported and not gated)")
+	busiestSession := fs.Float64(busiestSessionLimitFlag, 0, "judge -busiest-session-limit, given to the judge of every run: the largest share of the requests that one session may send, for example 0.022 (default: reported and not gated)")
 	versionPass := fs.String("version-pass", "", "off, the value of DISPATCH_VERSION_PASS on every copy, so that no server packs stored versions in a measured hour (required, with no default; on is refused): each copy is prepared and each run made with it, the base's control too, each run's run.json records it, and a run whose record lacks it does not count")
 	versionPassReason := fs.String("version-pass-reason", "", "why -version-pass has its value whatever production's is, which each run's run.json gives as its rule (default: none, and the rule names the flag, and a dry run as one)")
 	serverCommit := fs.String("server-commit", "", "the commit of the head's Dispatch build, at which meaning-bounds reads each kind's exact-read bound and the depth constants (required; with -resume, the next dump's server commit where the architect and the check's owner gave one after a recall check missed, whatever its depths, or a server-code fix's)")
@@ -9597,7 +9613,7 @@ A common defect stays held until -first-passed.`)
 				ScopeBytes: scopeBytes, ColdReadRate: coldReadRate, AfterHourBound: campaignDuration(*afterHourBound),
 				AfterHourCollection: campaignDuration(*afterHourCollection), AfterHourRestart: campaignDuration(*afterHourRestart),
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
-				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, VersionPass: *versionPass, VersionPassReason: *versionPassReason, ServerCommit: *serverCommit, Repo: *repo, PublicProjects: *publicProjectsPath, Floors: *floors,
+				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, SessionSpread: *spreadFile, SessionsFloor: *sessionsFloor, BusiestSessionLimit: *busiestSession, VersionPass: *versionPass, VersionPassReason: *versionPassReason, ServerCommit: *serverCommit, Repo: *repo, PublicProjects: *publicProjectsPath, Floors: *floors,
 				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
 				RehearsalReport: *rehearsalReport, DryRunShared: *dryRunShared,
 				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB, RecallRootIssue: *recallRootIssue, Issue: *issue,
@@ -9694,15 +9710,23 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	case cfg.Schedule == "" && cfg.ScheduleFullCount != "":
 		return errors.New("-schedule-full-count goes with -schedule: it is posted beside the schedule's counts")
 	}
+	if err := (sessionLimits{Floor: cfg.SessionsFloor, Busiest: cfg.BusiestSessionLimit}).check(); err != nil {
+		return err
+	}
+	var loadHour time.Time
 	if cfg.Schedule != "" {
 		sched, err := readMixSchedule(cfg.Schedule)
 		if err != nil {
 			return err
 		}
+		loadHour = sched.doc.Hour
 		if cfg.Window%campaignDuration(time.Minute) != 0 || cfg.Window > campaignDuration(time.Hour) {
 			return fmt.Errorf("-window %s is not whole minutes up to 1h: the measured step replays minutes of the schedule's one hour", time.Duration(cfg.Window))
 		}
 		cfg.ScheduleStart = scheduleWindowStart(sched.doc.BusiestMinute, time.Duration(cfg.Window))
+	}
+	if _, err := readSessionSpread(cfg.SessionSpread, loadHour); err != nil {
+		return err
 	}
 	switch {
 	case cfg.RecallOnly && !cfg.DryRun:
@@ -10104,7 +10128,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	for _, k := range []struct {
 		into *string
 		name string
-	}{{&cfg.HubGrowth, "hub-growth.json"}, {&cfg.DryRunSteps, "dry-run-steps.json"}, {&cfg.TenTimesSteps, "ten-times-steps.json"},
+	}{{&cfg.HubGrowth, "hub-growth.json"}, {&cfg.DryRunSteps, "dry-run-steps.json"}, {&cfg.TenTimesSteps, "ten-times-steps.json"}, {&cfg.SessionSpread, "session-spread.json"},
 		{&cfg.RehearsalReport, "rehearsal-report.json"}} {
 		if *k.into, err = keep(*k.into, k.name); err != nil {
 			return err

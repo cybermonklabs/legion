@@ -315,6 +315,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)
 	j.RouteCalls, j.calls = lines.calls.runRoutes(), lines.calls
+	j.SendingSessions = logs.sessions
 	u := sum.UngrantedLocks
 	j.DeployLock = &deployLockReading{Samples: u.Samples, Errors: u.Errors, LongestS: u.DeployLockLongestWaitS, IntervalS: u.IntervalS}
 	if found {
