@@ -1038,8 +1038,16 @@ with socket.socket(socket.AF_UNIX) as resolver:
         resolver_visible = False
     else:
         resolver_visible = True
+# Oh My Pi starts a child with stdin "ignore" by opening /dev/null, its apiKey command too; a view
+# whose /dev is a nodev bind refuses that open, and the child never runs.
+try:
+    os.close(os.open("/dev/null", os.O_RDONLY))
+except OSError as error:
+    dev_null = error.strerror
+else:
+    dev_null = "opens"
 print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": results,
-                  "resolverVisible": resolver_visible}))
+                  "resolverVisible": resolver_visible, "devNull": dev_null}))
 `
       );
       const run = rpcRun("rpc-network", {}, ["prompt"], {
@@ -1076,6 +1084,7 @@ print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": resu
       ]);
       expect(observed.namespace).not.toBe(readlinkSync("/proc/self/ns/net"));
       expect(observed.resolverVisible).toBe(false);
+      expect(observed.devNull).toBe("opens");
     } finally {
       reader.releaseLock();
       service.kill();
