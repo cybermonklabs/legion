@@ -100,12 +100,16 @@ It stores a new revision when the pull request's newest decision differs in head
 The writer reads the deciding pull requests and their owners' owed marks in one database snapshot.
 It compares the pull requests, branches, owners, visibility, and marks again before rendering.
 Before sending a success or a failure, the publisher checks them and the stored decision revisions again.
-When a check finds a change, the head waits for a retry.
+A success requires complete attribution for every deciding pull request and no pending check-state settlement for their issues.
+The writer checks both conditions during planning and before sending.
+When the writer finds a change or defers a success, the head stays owed for a retry.
 A confirmed run carrying the same conclusion, title, summary and revision needs no new post.
 Each run's summary has, for each deciding pull request that an issue owns, a line with its decision's revision and counts, then a line that reads that stored decision, `Read the decision: [<owner/name>#<n> at revision <r>](<origin>/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>), or dispatch verification --repo <owner/name> --pr <n> --revision <r>`.
 The link opens the route's answer for that stored decision; Dispatch's web app has no page of its own for it.
 For a pull request whose issue is in a private project, neither the run nor the link names the issue or its items; the route names the items only to a reader who can see that project.
 An input write queues each affected issue in its transaction.
+Recording or retracting a check result queues check-state settlement and verification for the issue that owns the check.
+Dispatch also queues verification when attribution becomes complete or incomplete, even if the recorded issue stays the same.
 At commit PostgreSQL advances each issue's `verification_owed` generation once in issue-key order and notifies the writer.
 An open input transaction can queue marks without locking another open input transaction's issue mark.
 A change to head ownership or membership marks the affected issues, including the issues of other open pull requests at the old and new heads.
