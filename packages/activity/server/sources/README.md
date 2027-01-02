@@ -154,9 +154,9 @@ The store may continue an aborted query until its execution limit if the deploye
 
 The endpoint can direct separate HTTP statements to different ClickHouse replicas.
 The commit in `transcripts.loads` can reach a replica before the session, message, tool, reset, usage or classifier data reaches it because the backing tables replicate separately.
-Before reading the cut, the refresh samples `system.replicas` for the transcript, interval and grade tables.
+The refresh checks `system.replicas` before and after reading the cut.
+It checks the transcript, interval and grade tables and the event tables that back Dispatch, GitHub continuous integration, the issue timeline, tool days and session changes.
 It reads the replica log first, then checks for pending replication tasks, parts awaiting a check and reported lost parts.
-The refresh reads `events.activity_replica_status_v1` for Dispatch, GitHub continuous integration, the issue timeline, tool days and session changes.
 Tool days (`events.tool_call_days`) back the tool-call view that the time split reads (`events.tool_call_days_scoped`).
 The lost-parts counter is cumulative, so a table that has reported a lost part remains held even after its replication queue drains.
 A required table needs one status row per statement from a writable replica with a live Keeper session.

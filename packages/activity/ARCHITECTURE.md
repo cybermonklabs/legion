@@ -144,9 +144,8 @@ Surfaces with a history step fill older data during the writer's wait, leaving 2
 The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
 A completion can leave time for the next surface.
 History reads in short statements against the committed cut and reads published core data through `context.generation`.
-Pulls history checks its own backend before and after fetching each part.
-An explicit unknown status in the Pulls projection holds the history part even when the raw counters look healthy.
-Pulls uses raw counters when a missing projection response identifies the backend that answered the counters.
+Pulls history reads `system.replicas` before and after fetching each part and requires the same backend for both checks and the data read.
+A missing status row or an ambiguous log position holds the history part until Pulls can verify the affected source.
 The publisher commits the surface write, the checkpoint and any replica coverage together while the generation and previous checkpoint still match.
 A history checkpoint write revokes the owning surface's replica stamp and the generation's replica proof, even if it leaves the checkpoint at the same time.
 The transaction records an incomplete-history notice for that surface and leaves the core recovery stamp in place.

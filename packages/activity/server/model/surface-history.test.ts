@@ -8,7 +8,7 @@ import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../share
 import { withSelection } from "../selection";
 import { cutHostsSql } from "../sources/cut-guard";
 import { createReader, type Params, type StoreReader, StoreResponseError } from "../sources/store";
-import { readyReplicaProjection, replicaStatusRows, storeAnswer } from "../sources/store.fixture";
+import { replicaStatusRows, storeAnswer } from "../sources/store.fixture";
 import type { Sources } from "../sources/types";
 import { loadSurfaceModules } from "../surface-modules";
 import { registerSurfaces } from "../surface-registry";
@@ -197,9 +197,7 @@ test("upgrading saved replica stamps invalidates only Store-backed history owner
   const pull = { repo: "example/widgets", number: 7 };
   const store: StoreReader = Object.assign(
     async function* <Row>(sql: string, _params: Params, decode: (row: unknown) => Row) {
-      if (sql.includes("FROM events.activity_replica_status_v1"))
-        yield decode(readyReplicaProjection);
-      else if (sql === cutHostsSql)
+      if (sql === cutHostsSql)
         yield decode({
           host: member.host,
           state: "committed",
@@ -339,7 +337,7 @@ test("upgrading saved replica stamps invalidates only Store-backed history owner
 });
 
 test.each(["preflight", "postflight", "missing identity"] as const)(
-  "Pulls history refuses a missing projection without the serving backend's identity (%s)",
+  "Pulls history holds the part when a replica check cannot identify the serving backend (%s)",
   async (fault) => {
     const pull = { repo: "example/widgets", number: 7 };
     const earlier = hour;
@@ -353,25 +351,22 @@ test.each(["preflight", "postflight", "missing identity"] as const)(
       async fetch(request) {
         const sql = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
         let rows: readonly object[] = [];
-        if (sql.includes("FROM events.activity_replica_status_v1")) {
+        if (sql.includes("FROM system.replicas")) {
           if (filling) {
             const afterRead = historyRequests.includes("listed");
-            historyRequests.push("projection");
-            if (afterRead === (fault === "postflight"))
-              return new Response("Code: 60. UNKNOWN_TABLE", {
-                status: 404,
-                headers: {
-                  "X-ClickHouse-Exception-Code": "60",
-                  ...(fault !== "missing identity" && {
-                    "X-ClickHouse-Server-Display-Name": "other-backend",
-                  }),
-                },
+            const statement = sql.includes("log_pointer") ? "log" : "queue";
+            historyRequests.push(statement);
+            const failedStatement = fault === "missing identity" ? "log" : "queue";
+            if (statement === failedStatement && afterRead === (fault === "postflight"))
+              return storeAnswer("", {
+                headers:
+                  fault === "missing identity"
+                    ? {}
+                    : { "X-ClickHouse-Server-Display-Name": "other-backend" },
               });
           }
-          rows = [readyReplicaProjection];
-        } else if (sql.includes("FROM system.replicas"))
           rows = replicaStatusRows(sql, undefined, eventReplicaStatusSources);
-        else if (sql === pullsQueries.credits)
+        } else if (sql === pullsQueries.credits)
           rows = [
             { ...pull, issueKey: "DEMO-1", project: "DEMO", terminal: null, terminalAt: null },
           ];
@@ -413,7 +408,11 @@ test.each(["preflight", "postflight", "missing identity"] as const)(
       filling = true;
       await model.fillHistory(Date.now() + 30_000, signal);
       expect(historyRequests).toEqual(
-        fault === "postflight" ? ["projection", "listed", "projection"] : ["projection"]
+        fault === "postflight"
+          ? ["log", "queue", "listed", "log", "queue"]
+          : fault === "missing identity"
+            ? ["log"]
+            : ["log", "queue"]
       );
       expect(surfacePreparation(model.db, "pulls")).toMatchObject({
         generation: initial.id,
@@ -435,20 +434,20 @@ test.each(["preflight", "postflight", "missing identity"] as const)(
 
 test.each([
   "unknown",
-  "absent",
-  "raw recovery",
-  "raw recovery loses proof",
-  "projection-only warning",
+  "owning recovery",
+  "owning recovery loses proof",
+  "source outside the Pulls check",
   "inherited history",
   "unchecked history",
 ] as const)(
   "Pulls history with %s uses the checked policy to recover its source rows",
   async (fault) => {
-    const rawRecovery = fault === "raw recovery" || fault === "raw recovery loses proof";
-    const projectionOnlyWarning = fault === "projection-only warning";
+    const outsidePullsCheck = fault === "source outside the Pulls check";
+    const ownerRecovery =
+      fault === "owning recovery" || fault === "owning recovery loses proof" || outsidePullsCheck;
     const inherited = fault === "inherited history";
     const unchecked = fault === "unchecked history";
-    let rawUnknown = false;
+    let deliveryStatusMissing = ownerRecovery;
     let losePostflight = false;
     let fullNewestReads = 0;
     let ownerStatusReads = 0;
@@ -470,33 +469,30 @@ test.each([
       mergedAt: null,
       receivedAt: openedAt,
     };
-    let projection: "ready" | "unknown" | "absent" = rawRecovery ? "absent" : "ready";
-    let reviewVisible = fault === "absent" || inherited || unchecked;
+    let reviewVisible = inherited || unchecked;
     const headers = { "X-ClickHouse-Server-Display-Name": "pulls-history-fixture" };
-    const path = join(await directories(), "pulls-projection.sqlite");
+    const path = join(await directories(), "pulls-recovery.sqlite");
     const upstream = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(request) {
         const sql = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
         let rows: readonly object[] = [];
-        if (sql.includes("FROM events.activity_replica_status_v1")) {
-          if (projection === "absent")
-            return new Response("Code: 60. UNKNOWN_TABLE", {
-              status: 404,
-              headers: { ...headers, "X-ClickHouse-Exception-Code": "60" },
-            });
-          rows = [{ ...readyReplicaProjection, github_ci: projection }];
-        } else if (sql.includes("FROM system.replicas")) {
-          if (sql.includes("'github_deliveries'")) ownerStatusReads++;
+        if (sql.includes("FROM system.replicas")) {
+          const core = sql.includes("('transcripts', 'loads')");
+          if (!core) ownerStatusReads++;
+          const deliveryUnavailable = core
+            ? ownerRecovery
+            : deliveryStatusMissing || (losePostflight && retryFromNewest);
           rows = replicaStatusRows(
             sql,
-            (table): Readonly<Record<string, number>> =>
-              table === "events.github_deliveries" &&
-              (rawUnknown || (losePostflight && retryFromNewest))
-                ? { log_pointer: 0, log_max_index: 0 }
-                : {},
-            eventReplicaStatusSources.filter((table) => table !== "events.session_invalidations")
+            (table): Readonly<Record<string, number>> | null => {
+              if (table === "events.ci_markers" && outsidePullsCheck) return null;
+              if (table === "events.github_deliveries" && deliveryUnavailable)
+                return { log_pointer: 0, log_max_index: 0 };
+              return {};
+            },
+            eventReplicaStatusSources
           );
         } else if (sql === pullsQueries.credits)
           rows = [
@@ -551,7 +547,7 @@ test.each([
       const initial = await model.refresh(input, range, signal);
       expect(surfacePreparation(model.db, "pulls")?.completeFrom).toBe(reviewedAt + 1);
       expect(proof.get()).toEqual({
-        stamp: rawRecovery ? null : expect.stringContaining(initial.id),
+        stamp: ownerRecovery ? null : expect.stringContaining(initial.id),
       });
       expect(snapshot()).toEqual([]);
       expect(loaded.values()).toEqual([]);
@@ -560,11 +556,9 @@ test.each([
         model.db.run(
           "UPDATE surface_preparations SET complete_from = complete_from WHERE surface = 'pulls'"
         );
-      if (rawRecovery || fault === "absent") projection = "absent";
-      else if (fault === "unknown" || projectionOnlyWarning) projection = "unknown";
-      rawUnknown = rawRecovery;
+      deliveryStatusMissing = ownerRecovery || fault === "unknown";
       await model.fillHistory(Date.now() + 30_000, signal);
-      if (fault === "absent" || inherited || unchecked) {
+      if (inherited || unchecked) {
         expect(surfacePreparation(model.db, "pulls")?.completeFrom).toBeNull();
         expect(snapshot()).toEqual([["pull-opened"]]);
         expect(loaded.values()).toEqual([[pull.repo, pull.number]]);
@@ -572,12 +566,6 @@ test.each([
         expect(surfacePreparation(model.db, "pulls")?.completeFrom).toBe(reviewedAt + 1);
         expect(snapshot()).toEqual([]);
         expect(loaded.values()).toEqual([]);
-      }
-      if (fault === "absent") {
-        expect(reviews()).toEqual([["review:6021"]]);
-        expect(warnings()).toEqual([]);
-        expect(proof.get()).toEqual({ stamp: expect.stringContaining(initial.id) });
-        return;
       }
       if (inherited || unchecked) {
         expect(reviews()).toEqual([["review:6021"]]);
@@ -601,13 +589,16 @@ test.each([
         detail: replicaStatusUnavailable,
       });
 
-      projection = rawRecovery || projectionOnlyWarning ? "absent" : "ready";
       reviewVisible = true;
-      if (rawRecovery) {
+      if (ownerRecovery) {
         const checkpoint = surfacePreparation(model.db, "pulls");
         expect(historyNotices()).toEqual([["events.github_deliveries"]]);
-        if (fault === "raw recovery loses proof") {
-          rawUnknown = false;
+        if (outsidePullsCheck)
+          model.db.run(
+            "INSERT INTO replica_coverage_notices VALUES ('pulls', 'events.ci_markers')"
+          );
+        if (fault === "owning recovery loses proof") {
+          deliveryStatusMissing = false;
           losePostflight = true;
           preparingRecovery = true;
           await model.refresh(input, { ...range, observedAt: range.observedAt + 1 }, signal);
@@ -619,9 +610,9 @@ test.each([
           expect(reviews()).toEqual([]);
           expect(historyNotices()).toEqual([["events.github_deliveries"]]);
         }
-        rawUnknown = false;
         losePostflight = false;
       }
+      deliveryStatusMissing = false;
       const next = await model.refresh(
         input,
         { ...range, observedAt: range.observedAt + 2 },
@@ -635,8 +626,8 @@ test.each([
       });
       expect(loaded.values()).toEqual([[pull.repo, pull.number]]);
       expect(reviews()).toEqual([["review:6021"]]);
-      if (rawRecovery || projectionOnlyWarning) {
-        expect(historyNotices()).toEqual(projectionOnlyWarning ? [["events.ci_markers"]] : []);
+      if (ownerRecovery) {
+        expect(historyNotices()).toEqual(outsidePullsCheck ? [["events.ci_markers"]] : []);
         expect(proof.get()).toEqual({ stamp: null });
         expect(
           model.db
@@ -646,7 +637,7 @@ test.each([
         const settledStatusReads = ownerStatusReads;
         const settledFullReads = fullNewestReads;
         await model.refresh(input, { ...range, observedAt: range.observedAt + 3 }, signal);
-        expect(ownerStatusReads).toBe(settledStatusReads + (projectionOnlyWarning ? 2 : 0));
+        expect(ownerStatusReads).toBe(settledStatusReads + (outsidePullsCheck ? 2 : 0));
         expect(fullNewestReads).toBe(settledFullReads);
       } else {
         expect(warnings()).toEqual([]);
@@ -668,9 +659,6 @@ test("pulls history keeps a refused part pending and publishes a verified retry 
   const pull = { repo: "example/widgets", number: 7 };
   const notice = replicaStatusUnavailable;
   const unavailable = new Set(["events.ci_jobs", "events.github_deliveries"]);
-  const statusTables = eventReplicaStatusSources.filter(
-    (table) => table !== "events.session_invalidations"
-  );
   const path = join(await directories(), "replica-history.sqlite");
   let filling = false;
   const healthyCheckpoints: (number | null)[] = [];
@@ -681,13 +669,12 @@ test("pulls history keeps a refused part pending and publishes a verified retry 
       const form = await request.formData();
       const sql = String(form.get("query")).replaceAll("\r\n", "\n");
       let rows: readonly object[] = [];
-      if (sql.includes("FROM events.activity_replica_status_v1")) rows = [readyReplicaProjection];
-      else if (sql.includes("FROM system.replicas"))
+      if (sql.includes("FROM system.replicas"))
         rows = replicaStatusRows(
           sql,
           (table): Readonly<Record<string, string | number>> | null =>
             !filling || !unavailable.has(table) ? {} : null,
-          statusTables
+          eventReplicaStatusSources
         );
       else if (sql === cutHostsSql)
         rows = [

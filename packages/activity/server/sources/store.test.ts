@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
+import { eventReplicaStatusSources } from "../../shared/contract";
 import { createHandler, defineRoute } from "../http";
 import { withReplicaScope } from "./replica";
 import {
@@ -24,7 +25,7 @@ import {
   UnreadSessionsError,
   visibleSince,
 } from "./store";
-import { readyReplicaProjection, replicaStatusRows, storeAnswer } from "./store.fixture";
+import { replicaStatusRows, storeAnswer } from "./store.fixture";
 
 test("a key list splits into parts whose form field each stays within the store's limit", () => {
   const keys = Array.from(
@@ -401,13 +402,12 @@ test("the fixed replica probe reads grade metadata while the store reader refuse
     async fetch(request) {
       const query = String((await request.formData()).get("query"));
       requests++;
-      const rows = query.includes("FROM events.activity_replica_status_v1")
-        ? [readyReplicaProjection]
-        : replicaStatusRows(
-            query,
-            (table): Record<string, number> =>
-              gradeLagging && table === "events.graded_runs" ? { queue_size: 1 } : {}
-          );
+      const rows = replicaStatusRows(
+        query,
+        (table): Record<string, number> =>
+          gradeLagging && table === "events.graded_runs" ? { queue_size: 1 } : {},
+        eventReplicaStatusSources
+      );
       return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
         headers: { "X-ClickHouse-Server-Display-Name": "fixture" },
       });

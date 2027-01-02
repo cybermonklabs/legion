@@ -13,11 +13,7 @@ import {
 import { eventReplicaStatusSources } from "../../../shared/contract";
 import { migrate, surfacePreparation } from "../../model";
 import { createReader, type Params, type StoreReader } from "../../sources/store";
-import {
-  readyReplicaProjection,
-  replicaStatusRows,
-  storeAnswer,
-} from "../../sources/store.fixture";
+import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { ReadCut, Sources } from "../../sources/types";
 import { visibleRepositoriesSql } from "../../sources/visibility";
 import { registerSurfaces } from "../../surface-registry";
@@ -373,7 +369,7 @@ const merge = (repo: string, number: number, commit: string): Merge => ({
   receivedAt: at("12:00:00"),
 });
 
-test.each(["raw lag", "lost parts", "projection refusal", "other replica"] as const)(
+test.each(["raw lag", "lost parts", "status read refusal", "other replica"] as const)(
   "a Pulls history preflight with %s keeps ordinary Pulls and Deploys refreshes",
   async (fault) => {
     const pull = { repo: widgets, number: 7 };
@@ -382,7 +378,6 @@ test.each(["raw lag", "lost parts", "projection refusal", "other replica"] as co
     const headers = { "X-ClickHouse-Server-Display-Name": "deploys-fixture" };
     const historyRange = { from: cut.from, to: at("03:00:00"), observedAt: at("04:00:00") };
     let phase: "initial" | "history" | "next" = "initial";
-    let checkingOwner = false;
     let faultReplies = 0;
     const upstream = Bun.serve({
       hostname: "127.0.0.1",
@@ -391,12 +386,26 @@ test.each(["raw lag", "lost parts", "projection refusal", "other replica"] as co
         const sql = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
         let rows: readonly object[] = [];
         if (sql.includes("FROM system.replicas")) {
-          const owner = sql.includes("'github_deliveries'");
-          if (phase === "next" && owner) checkingOwner = true;
+          const owner = !sql.includes("('transcripts', 'loads')");
+          if (phase === "next" && owner && fault === "status read refusal") {
+            faultReplies++;
+            return new Response("Code: 497. ACCESS_DENIED", {
+              status: 403,
+              headers: { ...headers, "X-ClickHouse-Exception-Code": "497" },
+            });
+          }
+          if (phase === "next" && owner && fault === "other replica") {
+            faultReplies++;
+            return storeAnswer("", {
+              headers: { "X-ClickHouse-Server-Display-Name": "different-replica" },
+            });
+          }
           rows = replicaStatusRows(
             sql,
-            (name): Readonly<Record<string, string>> => {
-              if (phase !== "next" || !owner || name !== "events.github_deliveries") return {};
+            (name): Readonly<Record<string, string>> | null => {
+              if (name !== "events.github_deliveries") return {};
+              if ((owner && phase === "history") || (!owner && phase === "next")) return null;
+              if (!owner || phase !== "next") return {};
               if (fault === "raw lag" && sql.includes("log_pointer")) {
                 faultReplies++;
                 return { log_pointer: "19" };
@@ -407,24 +416,8 @@ test.each(["raw lag", "lost parts", "projection refusal", "other replica"] as co
               }
               return {};
             },
-            eventReplicaStatusSources.filter((name) => name !== "events.session_invalidations")
+            eventReplicaStatusSources
           );
-        } else if (sql.includes("FROM events.activity_replica_status_v1")) {
-          if (checkingOwner && (fault === "projection refusal" || fault === "other replica")) {
-            faultReplies++;
-            const missing = fault === "other replica";
-            return new Response(missing ? "Code: 60. UNKNOWN_TABLE" : "Code: 497. ACCESS_DENIED", {
-              status: missing ? 404 : 403,
-              headers: {
-                ...headers,
-                ...(missing && { "X-ClickHouse-Server-Display-Name": "different-replica" }),
-                "X-ClickHouse-Exception-Code": missing ? "60" : "497",
-              },
-            });
-          }
-          rows = [
-            { ...readyReplicaProjection, github_ci: phase === "initial" ? "ready" : "unknown" },
-          ];
         } else if (sql === pullsQueries.credits) {
           rows = [
             {
