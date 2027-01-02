@@ -10,11 +10,11 @@ import (
 )
 
 // MountTableForTest is MountAPI over registries in place of the package's: it composes the module
-// list, judges it and mounts it as the command does, and answers the server it mounted.
-func MountTableForTest(registries core.RouteRegistriesForTest) func(api.RouteMux, context.Context, core.Deps) *api.ServerForTest {
+// list and beside, judges them and mounts them as the command does, and answers the server it mounted.
+func MountTableForTest(registries core.RouteRegistriesForTest, beside ...Module) func(api.RouteMux, context.Context, core.Deps) *api.ServerForTest {
 	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
 		var served *api.ServerForTest
-		Build(ModulesForTest(registries), deps).mount(mux, lifetime, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
+		Build(append(ModulesForTest(registries), beside...), deps).mount(mux, lifetime, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
 			served = api.RegisterWithForTest(mux, lifetime, deps, registries)
 			return api.ServerBackgroundForTest(served)
 		})
