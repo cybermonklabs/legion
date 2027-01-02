@@ -1662,6 +1662,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The folder gets emptier until the last of these routes is gone, and a new route needs no file there.
   The file of a route that goes moves to `ended/` beside it, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place, or says that nothing did where the line is `none`.
   In `ended/` the line can also name `GET /assets/{chunk}.js.map`, the source map of a script and the only address outside `/api/` that a line can name.
+  Package `v2`, in the folder above them, reads both and imports nothing of Dispatch, so that `app` can read them as well as `routes`: the tests of package `routes` import `app`, which therefore cannot import `routes`.
   `internal/dispatch/routes/v2/going-allowed.txt` names each route that has had a file there or in `testdata/v1-routes/`.
   Once such a route is served no more, a test asks for its file in `ended/` or `testdata/v1-ended/`.
   Without it, the callers of a route of `/api/v2` would get a bare `404`; the file of a route of `/api/v1` changes no answer, and only keeps the route from coming back unseen.
