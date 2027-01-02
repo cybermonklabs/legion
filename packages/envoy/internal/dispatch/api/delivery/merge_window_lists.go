@@ -14,7 +14,7 @@ import (
 func (h mergeBotHandlers) decisions(ctx context.Context, in *mergebotops.DecisionsInput) (*mergebotops.DecisionsAnswer, error) {
 	answer := &mergebotops.DecisionsAnswer{}
 	return answer, h.windowDay(ctx, &in.DayInput, func(tx pgx.Tx, repo string, day time.Time) error {
-		page, err := mergebotops.DecisionPaging.Open(in.Address(), in.Limit)
+		page, err := mergebotops.DecisionPaging.Open(in.Page())
 		if err != nil {
 			return err
 		}
