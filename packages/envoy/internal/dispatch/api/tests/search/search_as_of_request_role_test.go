@@ -38,7 +38,6 @@ var searchAtCutForeignLosses = []searchAtCutForeignLoss{
 	{table: "artifact_deletions", repairedBy: "dispatch://INFRA-7885"},
 	{table: "asks", holds: "pg_input_is_valid(a.id, 'uuid')", lookup: "(r.id = CASE WHEN pg_input_is_valid(a.id, 'uuid'::text)", repairedBy: "dispatch://INFRA-7885"},
 	{table: "graph_nodes", repairedBy: "dispatch://INFRA-10021"},
-	{table: "artifacts", holds: "store_artifact.id::text = ", lookup: "((a.id)::text = ", repairedBy: "dispatch://INFRA-7284"},
 	{table: "comments", holds: "c.id = (case when tv.id ~", lookup: "(c.id = CASE WHEN (v.id ~ '", repairedBy: "dispatch://INFRA-8556"},
 	{table: "ask_block_texts", repairedBy: "dispatch://INFRA-8556"},
 	{table: "comment_block_texts", repairedBy: "dispatch://INFRA-8556"},
