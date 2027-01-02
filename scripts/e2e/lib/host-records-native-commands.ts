@@ -142,18 +142,16 @@ export async function commandsOnTheRelay(session: NativeSession, model: Question
   };
   const tells = async (body: string): Promise<Json> => {
     const { id } = await relay.person(old, body, "steer");
-    const replies = await until(`the answer to ${body}`, async () => {
-      const all = await relay.repliesTo(String(id));
-      return all.length > 0 ? all : undefined;
-    }, MAIL_MS, session.log).catch((): string[] => []);
-    return { replies, outcome: (await relay.commandOutcome(old, String(id)).catch((error: unknown) => `unread: ${String(error).slice(0, 200)}`)) ?? null };
+    // A slow command gets a first answer that it still runs, so only the outcome ends the wait.
+    const outcome = await until(`the outcome of ${body}`, () => relay.commandOutcome(old, String(id)), MAIL_MS, session.log).catch(() => null);
+    return { outcome, replies: await relay.repliesTo(String(id)) };
   };
   const settings = { before: await asked("before-the-new-model"), model: await tells(`/model ${MODEL}`), effort: await tells(`/effort ${EFFORT}`), after: await asked("after-the-new-model") };
   judged(session, "commands.jsonl", "commands-on-the-relay-settings", { settings });
 
   let clearing = "";
   let following = "";
-  let isFollowingSent = false;
+  let followingFrame: Json | undefined;
   const cleared = await terminal.goesBy("the /clear from Dispatch", async () => {
     const goesOn = terminal.silencesTheServer();
     try {
@@ -161,7 +159,8 @@ export async function commandsOnTheRelay(session: NativeSession, model: Question
       clearing = String((await relay.person(old, "/clear", "steer")).id);
       await relay.delivery(old, "/clear", floor);
       following = String((await relay.post(rig.dispatch, `/api/v1/agents/${old}/messages`, { body: command.text(justAfter!), delivery: "steer" }, true)).id);
-      isFollowingSent = await relay.delivery(old, command.text(justAfter!), floor, 20_000).then(() => true, () => false);
+      // The server takes the plugin's part in Claude Code for gone after ten seconds without a word of it, so it stands still for less.
+      followingFrame = await relay.delivery(old, command.text(justAfter!), floor, 4_000).catch(() => undefined);
     } finally {
       if (!goesOn()) throw new Refusal("Claude Code replaced the server that stood still");
     }
@@ -180,14 +179,19 @@ export async function commandsOnTheRelay(session: NativeSession, model: Question
   };
   const after = await bothRun(session, cleared.session, inTheNewer!, model);
   const ranJustAfter = command.ran(justAfter!);
-  judged(session, "commands.jsonl", "commands-on-the-relay", { old, cleared, isFollowingSent, before, settings, ranJustAfter, shown, told, after });
+  followingFrame ??= relay.deliveries.find((row) => row.session === old && String(row.data).includes(justAfter!));
+  const answersToIt = followingFrame === undefined ? [] : relay.answers(followingFrame).map(({ at, data }) => ({ at, data }));
+  judged(session, "commands.jsonl", "commands-on-the-relay", { old, cleared, followingFrameAt: followingFrame?.at ?? null, answersToIt, before, settings, ranJustAfter, shown, told, after });
   await session.capture("final-native");
   assert.deepEqual([before.command, before.question, before.isAnswered], [1, 1, true], "A command or a side question from Dispatch does not run once");
   assert.deepEqual([settings.model.outcome, settings.effort.outcome], ["ran", "ran"], `Dispatch does not hear that a new model and a new effort were set: ${JSON.stringify(settings)}`);
-  assert(String(settings.before.model) !== MODEL && String(settings.after.model).startsWith(MODEL), `The agent's next request does not have the new model: ${JSON.stringify(settings)}`);
-  if (ranJustAfter > 0 && shown.inTheNewer.length === 0) throw new Refusal(`The command ran in the older conversation, before the /clear took effect: ${JSON.stringify(shown).slice(0, 900)}`);
+  assert(!String(settings.before.model).startsWith(MODEL) && String(settings.after.model).startsWith(MODEL), `The agent's next request does not have the new model: ${JSON.stringify(settings)}`);
+  if (ranJustAfter > 0 && shown.inTheOlder.length > 0 && shown.inTheNewer.length === 0) throw new Refusal(`The command ran in the older conversation, before the /clear took effect: ${JSON.stringify(shown).slice(0, 900)}`);
   assert.equal(ranJustAfter, 0, "A command that was sent to the older conversation runs in the newer one");
   assert.deepEqual([after.command, after.question, after.isAnswered], [1, 1, true], "A command or a side question from Dispatch does not run once in the new conversation");
+  if (answersToIt.length === 0) throw new Refusal("The plugin never answered for the second command, so it did not reach the plugin of the older conversation");
   const words = JSON.stringify([told.following.attempts.map(({ error }) => error ?? null), told.following.replies, told.outcome]);
   assert(/before it ran|did not run|not run/i.test(words), `The person is not told that the command did not run: ${words}`);
+  if (settings.before.effort === null && settings.after.effort === null) throw new Refusal("Claude Code names no effort to the stand-in model, so nothing shows the new one");
+  assert.deepEqual([settings.before.effort === EFFORT, settings.after.effort], [false, EFFORT], `The agent's next request does not have the new effort: ${JSON.stringify(settings)}`);
 }

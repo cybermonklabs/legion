@@ -398,7 +398,7 @@ export async function claudeKeepsNotes(scenarios: Scenarios, dir: string): Promi
 
 const asksOf = ({ model }: Scenarios) => ({
   asked: (mark: string): number => model.asked(mark),
-  requestWith: (words: string): Json | undefined => model.requests.findLast(({ input }) => JSON.stringify(input.messages).includes(words))?.input as Json | undefined,
+  requestWith: (words: string): Json | undefined => model.requests.findLast(({ input }) => ((input.tools as Json[] | undefined) ?? []).length > 0 && JSON.stringify(input.messages).includes(words))?.input as Json | undefined,
 });
 export const claudeCommandsOnTheRelay = (scenarios: Scenarios, dir: string): Promise<void> => commandsOnTheRelay(claudeNative(scenarios, dir), asksOf(scenarios));
 export const claudeCommandsAroundAClear = (scenarios: Scenarios, dir: string): Promise<void> => commandsAroundAClear(claudeNative(scenarios, dir), asksOf(scenarios));

@@ -427,6 +427,13 @@ export async function losesAProject(session: NativeSession): Promise<void> {
   assert(found.lineIsRead, "No request to the model holds the line that the project is gone");
 }
 
+/** The number of the attempt that a frame of a person's message names. */
+function attemptIn(frame: string): number | undefined {
+  const envelope = JSON.parse(frame) as Json;
+  const payload = (typeof envelope.payload === "string" ? JSON.parse(envelope.payload) : envelope.payload) as Json | undefined;
+  return (payload?.delivery as Json | undefined)?.attempt as number | undefined;
+}
+
 export const attemptsOf = async (session: NativeSession, id: string): Promise<{ readonly attempts: readonly Json[]; readonly replies: readonly string[] }> => ({
   attempts: (((await session.relay.messageThread(id)).message?.deliveries ?? []) as Json[]).map(({ attempt, delivery, state, error, accepted_at, withdrawn_at }) => ({ attempt, delivery, state, error, isAccepted: accepted_at != null, isWithdrawn: withdrawn_at != null })),
   replies: await session.relay.repliesTo(id),
@@ -457,10 +464,12 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     const words = marker("the-person-stops-it");
     /** The attempt that each row shows: a card names it, and the person's own words without a card are the first one. The line that says that the person took the message back quotes it, and is no showing of it. */
     const seen = async (): Promise<{ readonly rows: number; readonly ofAttempts: readonly number[]; readonly asked: number; readonly quoted: number }> => {
-      const all = (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words));
+      // The words before any card are the person's own, which come with the attempt that is sent as a prompt.
+      const asPrompt = how.asideFirst === true ? 2 : 1;
+      const all = (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m).map((card, place) => ({ card, other: place === 0 ? asPrompt : 1 }))).filter(({ card }) => card.includes(words));
       const isQuote = (card: string): boolean => !card.replace(/^[^\n]*The person withdrew [^\n]*$/gm, "").includes(words);
-      const cards = all.filter((card) => !isQuote(card));
-      return { rows: cards.length, ofAttempts: cards.map((card) => Number(/^ *attempt: (\d+)$/m.exec(card)?.[1] ?? 1)), asked: session.requests(words), quoted: all.length - cards.length };
+      const cards = all.filter(({ card }) => !isQuote(card));
+      return { rows: cards.length, ofAttempts: cards.map(({ card, other }) => Number(/^ *attempt: (\d+)$/m.exec(card)?.[1] ?? other)), asked: session.requests(words), quoted: all.length - cards.length };
     };
     const waitsStill = async (when: string): Promise<void> => {
       const now = await seen();
@@ -490,7 +499,7 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
       const floor = relay.deliveries.length;
       const again = await relay.retryPerson(id, how.asideFirst === true ? "steer" : "aside");
       if (again.duplicate === true || again.attempt !== 2) throw new Refusal(`Dispatch made no second attempt: ${JSON.stringify(again).slice(0, 600)}`);
-      if (how.movesBack || isOnRelay) await until("the relay to bring the second attempt", () => (relay.deliveries.slice(floor).some((row) => row.session === session.id() && String(row.data).includes(words)) ? true : undefined), 120_000);
+      if (how.movesBack || isOnRelay) await until("the relay to bring the second attempt", () => (relay.deliveries.slice(floor).some((row) => row.session === session.id() && String(row.data).includes(words) && attemptIn(String(row.data)) === 2) ? true : undefined), 120_000);
       else await until("the mailbox to hold the second attempt", async () => ((await stores.copies(words).catch(() => [])).length > 1 ? true : undefined), 120_000);
       await Bun.sleep(REACHES_MS);
     }
@@ -499,6 +508,9 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     const stopped = await relay.interrupt(session.id(), turnId);
     goesOn();
     note(session, "native-stop", { how, before, stopped });
+    await Bun.sleep(LATE_COPY_MS);
+    // Words that a program puts back into its input at a Stop go out with the next prompt.
+    await asks(session);
     await Bun.sleep(LATE_COPY_MS);
     const after = { ...(await seen()), ...(await attemptsOf(session, id)) };
     await session.capture("after-the-stop");
@@ -526,7 +538,7 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     assert(attempts.every((each) => isTakenBack(each) || isNotKnown(each) || ofAttempts.includes(Number(each.attempt))), `The person is not told what became of an attempt that never showed: ${JSON.stringify(attempts)}`);
     for (const each of attempts) assert(!isTakenBack(each) || !ofAttempts.includes(Number(each.attempt)), `An attempt shows that the person reads was taken back: ${JSON.stringify({ each, ofAttempts })}`);
     assert(rows <= 1, `The message shows ${rows} times`);
-    if (rows > 0 || (asked > 0 && quoted === 0)) assert(attempts.some((each) => !isTakenBack(each)), `The agent got the message, and the person reads that each attempt was taken back: ${JSON.stringify(attempts)}`);
+    if (rows > 0 || asked > (quoted > 0 ? session.requests("The person withdrew ") : 0)) assert(attempts.some((each) => !isTakenBack(each)), `The agent got the message, and the person reads that each attempt was taken back: ${JSON.stringify(attempts)}`);
     const lateAndUntold = attempts.filter((each) => !isTakenBack(each) && !isNotKnown(each) && ofAttempts.includes(Number(each.attempt)) && !before.ofAttempts.includes(Number(each.attempt)));
     const asksWithTheQuote = session.requests("The person withdrew ");
     if (isNamed) assert(rows === 0 && (asked === 0 || (quoted > 0 && asked <= asksWithTheQuote)), "The Stop names a message as taken back that the conversation or a request to the model holds");
