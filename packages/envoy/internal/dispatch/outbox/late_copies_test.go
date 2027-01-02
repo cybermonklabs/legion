@@ -199,6 +199,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			return written
 		}},
 		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene, holds *clocktest.Fake, _ bool) []model.Event {
+			lapseHold(t, scene.database, scene.outbox.instance)
 			gate, reading, taken := storetest.NewStatementGate(), make(chan struct{}), make(chan struct{})
 			deps := scene.outbox.deps
 			deps.Store = tracedStore(t, deps.Store, gate)
