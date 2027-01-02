@@ -1,13 +1,5 @@
 import { Button } from "@legion/design/ui";
 import {
-  defaultRangeExtractor,
-  measureElement,
-  type Range,
-  useVirtualizer,
-  useWindowVirtualizer,
-  type Virtualizer,
-} from "@tanstack/react-virtual";
-import {
   type CSSProperties,
   createContext,
   type FocusEvent,
@@ -25,12 +17,7 @@ import {
 } from "react";
 
 import { AnchoringHold } from "../lib/native-anchoring";
-import {
-  moveTheBox,
-  scrollportTop,
-  theBrowserPulledItBack,
-  whereTheReaderIs,
-} from "../lib/readers-place";
+import { moveTheBox, theBrowserPulledItBack, whereTheReaderIs } from "../lib/readers-place";
 import { dangerText } from "../theme/shell-classes";
 import { focusLost, focusOwnStop } from "./focus-place";
 import { armHeldClick } from "./held-press";
@@ -45,6 +32,12 @@ import {
   type QueryContinuation,
 } from "./row-paging";
 import { WINDOW_ROW_ATTRIBUTE } from "./window-row";
+import {
+  drawnOrKnownHeight,
+  type MountedRow,
+  type RowsVirtualizer,
+  useWindowedRows,
+} from "./windowed-rows";
 
 export type Continuation = QueryContinuation;
 
@@ -71,13 +64,6 @@ export interface RowWindowOptions {
   readonly sharedScroll?: RowHeights<number>;
 }
 
-export interface MountedRow {
-  readonly index: number;
-  readonly key: string;
-  readonly spaceBefore: number;
-  readonly spaceAfter: number;
-}
-
 export interface RowWindowModel {
   readonly listRef: (node: HTMLElement | null) => void;
   readonly mounted: readonly MountedRow[];
@@ -92,27 +78,12 @@ interface ReadersRow {
   readonly delta: number;
 }
 
-type AnyVirtualizer = Virtualizer<Window, Element> | Virtualizer<HTMLElement, Element>;
-
-function drawnOrKnownHeight(
-  row: Element,
-  entry: ResizeObserverEntry | undefined,
-  virtualizer: AnyVirtualizer
-): number {
-  const drawn = measureElement(row, entry, virtualizer);
-  if (drawn > 0) return drawn;
-  const index = virtualizer.indexFromElement(row);
-  const { estimateSize, getItemKey } = virtualizer.options;
-  return virtualizer.itemSizeCache.get(getItemKey(index)) ?? estimateSize(index);
-}
-
 function readersRowsOf(
-  virtualizer: AnyVirtualizer,
-  keys: readonly string[],
-  margin: number
+  virtualizer: RowsVirtualizer,
+  keys: readonly string[]
 ): readonly ReadersRow[] {
   const offset = virtualizer.scrollOffset ?? 0;
-  if (offset <= margin) return [];
+  if (offset <= virtualizer.options.scrollMargin) return [];
   const screenEnd = offset + (virtualizer.scrollRect?.height ?? 0);
   return virtualizer.measurementsCache
     .filter(({ end, start }) => end > offset && start < screenEnd)
@@ -122,7 +93,7 @@ function readersRowsOf(
 function movesOf(
   rows: readonly ReadersRow[],
   keys: readonly string[],
-  virtualizer: AnyVirtualizer
+  virtualizer: RowsVirtualizer
 ): readonly number[] {
   const offset = virtualizer.scrollOffset ?? 0;
   return rows.flatMap(({ delta, key }) => {
@@ -143,7 +114,7 @@ function useAnchoringHold(scroller?: RefObject<HTMLElement | null>): () => void 
 export function useRowWindow({
   after,
   estimate,
-  gap = 0,
+  gap,
   kept = [],
   keys,
   mounts = true,
@@ -152,25 +123,22 @@ export function useRowWindow({
   scroller,
   sharedScroll,
 }: RowWindowOptions): RowWindowModel {
-  const [margin, setMargin] = useState(0);
   const placed = useRef<{
     height: number;
     keys: readonly string[];
-    virtualizer: AnyVirtualizer | null;
+    virtualizer: RowsVirtualizer | null;
   }>({ height: 0, keys, virtualizer: null });
   const prior = placed.current;
   const readersRows =
     prior.keys !== keys && prior.virtualizer !== null
-      ? readersRowsOf(prior.virtualizer, prior.keys, margin)
+      ? readersRowsOf(prior.virtualizer, prior.keys)
       : [];
-  const getItemKey = useCallback((index: number) => keys[index] ?? index, [keys]);
-  const keptRows = kept.map((key) => keys.indexOf(key)).filter((index) => index !== -1);
   const isUnmeasured = (index: number) =>
     sharedScroll !== undefined && sharedScroll.get(index) === undefined;
   const heightOf = (
     row: Element,
     entry: ResizeObserverEntry | undefined,
-    virtualizer: AnyVirtualizer
+    virtualizer: RowsVirtualizer
   ): number => {
     if (sharedScroll === undefined) return drawnOrKnownHeight(row, entry, virtualizer);
     const height =
@@ -178,44 +146,26 @@ export function useRowWindow({
     sharedScroll.set(virtualizer.indexFromElement(row), height);
     return height;
   };
-  const shared = {
-    count: keys.length,
-    estimateSize: (index: number) => sharedScroll?.get(index) ?? estimate(index),
+  const list = useRef<HTMLElement | null>(null);
+  const { margin, mounted, paddingBottom, paddingTop, virtualizer } = useWindowedRows({
+    alsoAbove: sharedScroll === undefined ? undefined : isUnmeasured,
+    estimate: (index) => sharedScroll?.get(index) ?? estimate(index),
+    firstLook:
+      scroller === undefined && kept.length > 0
+        ? { height: window.innerHeight, width: window.innerWidth }
+        : undefined,
     gap,
-    getItemKey,
-    measureElement: heightOf,
+    heightOf,
+    kept,
+    keys,
+    list,
+    mounts,
     overscan,
-    rangeExtractor: (range: Range) => {
-      const drawn = [...(mounts ? defaultRangeExtractor(range) : []), ...keptRows];
-      const unmeasuredAbove = [...keys.keys()].slice(0, Math.max(0, ...drawn)).filter(isUnmeasured);
-      return [...new Set([...unmeasuredAbove, ...drawn])].sort((left, right) => left - right);
-    },
-    scrollMargin: margin,
-  };
-  const page = useWindowVirtualizer({
-    ...shared,
-    enabled: scroller === undefined,
-    initialRect:
-      kept.length === 0 ? undefined : { height: window.innerHeight, width: window.innerWidth },
+    scroller: scroller === undefined ? undefined : () => scroller.current,
+    spaceInRows: sharedScroll !== undefined,
   });
-  const box = useVirtualizer({
-    ...shared,
-    enabled: scroller !== undefined,
-    getScrollElement: () => scroller?.current ?? null,
-  });
-  const virtualizer = scroller === undefined ? page : box;
   if (sharedScroll !== undefined)
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
-  const list = useRef<HTMLElement | null>(null);
-
-  useLayoutEffect(() => {
-    const node = list.current;
-    if (node === null) return;
-    const scrollBox = scroller?.current ?? null;
-    const start =
-      node.getBoundingClientRect().top - scrollportTop(scrollBox) + whereTheReaderIs(scrollBox);
-    if (Math.abs(start - margin) >= 1) setMargin(start);
-  });
 
   const holdAnchoring = useAnchoringHold(scroller);
   const height = virtualizer.getTotalSize();
@@ -353,30 +303,12 @@ export function useRowWindow({
     observe(key === after.live.key && (of !== after.population || cursor !== after.cursor));
   });
 
-  const first = items[0];
-  const last = items.at(-1);
-  const above = first === undefined ? virtualizer.getTotalSize() : first.start - margin;
-  const below = last === undefined ? 0 : virtualizer.getTotalSize() - (last.end - margin);
-  const spaceInRows = sharedScroll !== undefined && first !== undefined;
   return {
     listRef: (node) => {
       list.current = node;
     },
     measure: virtualizer.measureElement,
-    mounted: items.map((item, at) => {
-      const before = items[at - 1];
-      return {
-        index: item.index,
-        key: keys[item.index] ?? "",
-        spaceAfter: spaceInRows && item === last ? below : 0,
-        spaceBefore:
-          before !== undefined
-            ? Math.max(0, item.start - before.end - gap)
-            : spaceInRows
-              ? above
-              : 0,
-      };
-    }),
+    mounted,
     paging: {
       press: () => {
         const live = latest.current?.live.read();
@@ -392,8 +324,8 @@ export function useRowWindow({
       },
       shown: pagingShown(paging.current),
     },
-    paddingBottom: spaceInRows ? 0 : below,
-    paddingTop: spaceInRows ? 0 : above,
+    paddingBottom,
+    paddingTop,
   };
 }
 
