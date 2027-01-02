@@ -115,7 +115,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
     return Response.json(rowsAsked().map(storedArtifact));
   }
   if (pathname !== LIST) {
-    const [, id, version] = /^\/api\/v1\/artifacts\/([^/]+)(\/versions\/1)?$/.exec(pathname) ?? [];
+    const [, id, version] = /^\/api\/v2\/artifacts\/([^/]+)(\/versions\/1)?$/.exec(pathname) ?? [];
     const row = held.find((candidate) => candidate.id === id);
     if (row === undefined) {
       return Response.json({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, { status: 404 });
@@ -557,7 +557,7 @@ describe("dispatch doc-read against a server that does not declare reference=", 
       "GET /api/v1/projects/DSP/artifacts/shared.bin",
       `GET ${LIST}?issue=none&reference=shared.bin&limit=200&offset=0`,
       `GET ${V1_LIST}?unlinked=true`,
-      "GET /api/v1/artifacts/id-2/versions/1",
+      "GET /api/v2/artifacts/id-2/versions/1",
     ]);
   });
 });

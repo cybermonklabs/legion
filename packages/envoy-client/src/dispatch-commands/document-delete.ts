@@ -42,19 +42,3 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
     answer
   );
 }
-
-export async function artifactRestoreCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, documentOwner } = context;
-  const named = await resolveArtifact(client, documentOwner(), stringArg(args, "artifact"), {
-    deleted: true,
-  });
-  const { write_recipients, ...answered } = await client.restoreArtifact(named.artifact.id, actor);
-  const resolved: ResolvedArtifact = { ...named, artifact: answered };
-  return withWriteRecipients(
-    {
-      text: `Dispatch answered the restore of ${documentNames(resolved)}.`,
-      details: writeResultDetails(resolved, { artifact: resolved.artifact.id }),
-    },
-    { write_recipients }
-  );
-}

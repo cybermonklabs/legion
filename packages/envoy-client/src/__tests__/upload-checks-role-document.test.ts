@@ -1,16 +1,24 @@
 import { describe, expect, test } from "bun:test";
-import type { Artifact } from "@legion/contracts";
+import type { Artifact, Version } from "@legion/contracts";
 import { artifactKindConflictRule } from "@legion/contracts";
 import { artifactNameExistsProblem } from "../dispatch-commands/upload-checks";
 
 const OWNER = "issue DSP-1";
 
+const versionOne = (token?: string): Version => ({
+  number: 1,
+  named: false,
+  summary: null,
+  authors: [{ kind: "session", id: "ses-0" }],
+  created_at: "2026-11-24T00:00:00Z",
+  ...(token === undefined ? {} : { token }),
+});
+
 function heldArtifact(
   slug: string,
   name: string,
   kind: Artifact["kind"],
-  issueKey: string | null,
-  token?: string
+  issueKey: string | null
 ): Artifact {
   return {
     id: `artifact-${slug}`,
@@ -24,16 +32,7 @@ function heldArtifact(
     primary: false,
     created_by: { kind: "session", id: "ses-0" },
     created_at: "2026-11-24T00:00:00Z",
-    versions: [
-      {
-        number: 1,
-        named: false,
-        summary: null,
-        authors: [{ kind: "session", id: "ses-0" }],
-        created_at: "2026-11-24T00:00:00Z",
-        ...(token === undefined ? {} : { token }),
-      },
-    ],
+    versions: null,
   };
 }
 
@@ -58,9 +57,10 @@ describe("artifactNameExistsProblem for a Markdown upload over an issue's role d
     )
   )("%s held as %s advises --force alone and no other name", (slug, _label, name, kind, token) => {
     const text = artifactNameExistsProblem(
-      heldArtifact(slug, name, kind, "DSP-1", token),
+      heldArtifact(slug, name, kind, "DSP-1"),
       OWNER,
-      "doc"
+      "doc",
+      versionOne(token)
     );
     expect(text).toStartWith(
       `${OWNER} already holds ${name} (slug ${slug}, kind ${kind}) at version 1, which session ses-0 wrote.`
@@ -80,12 +80,12 @@ describe("artifactNameExistsProblem for every other upload of another kind than 
   test.each([
     [
       "a Markdown upload over a project's plan-md held as a file",
-      heldArtifact("plan-md", "plan.md", "file", null, TOKEN),
+      heldArtifact("plan-md", "plan.md", "file", null),
       "doc",
     ],
     [
       "a Markdown upload over an issue's notes-md held as a file",
-      heldArtifact("notes-md", "notes.md", "file", "DSP-1", TOKEN),
+      heldArtifact("notes-md", "notes.md", "file", "DSP-1"),
       "doc",
     ],
     [
@@ -99,7 +99,7 @@ describe("artifactNameExistsProblem for every other upload of another kind than 
       "image",
     ],
   ] as const)("%s is told to take another name", (_label, held, upload) => {
-    const text = artifactNameExistsProblem(held, OWNER, upload);
+    const text = artifactNameExistsProblem(held, OWNER, upload, versionOne(TOKEN));
     expect(text).toEndWith(` ${artifactKindConflictRule(held.kind, upload)}`);
     expect(text).toContain("Choose another name.");
     expect(text).not.toContain("--force");

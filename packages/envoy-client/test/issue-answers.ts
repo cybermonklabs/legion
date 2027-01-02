@@ -20,6 +20,10 @@ export function onlyAsked<Read extends object, Member extends keyof Read & strin
 }
 
 export function withoutVersions<Row extends object>(artifact: Row): Omit<Row, "versions"> {
-  const { versions: _versions, ...row } = artifact as Row & { readonly versions?: unknown };
-  return row;
+  const { versions, ...row } = artifact as Row & {
+    readonly versions?: readonly { readonly number: number }[];
+  };
+  if (versions === undefined) return row;
+  const latest = versions.length === 0 ? null : Math.max(...versions.map(({ number }) => number));
+  return { ...row, latest_version: latest, version_count: versions.length };
 }

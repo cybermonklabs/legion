@@ -32,7 +32,7 @@ describe("the client's reads of approval answers", () => {
       for (const answer of [body, withAddedApproval(body)]) {
         const { client, requests } = answering(answer);
         expect<unknown>(await client.getArtifact(body["id"] as string), scenario).toEqual(answer);
-        expect(requests()).toEqual([`GET /api/v1/artifacts/${body["id"] as string}`]);
+        expect(requests()).toEqual([`GET /api/v2/artifacts/${body["id"] as string}`]);
       }
     }
 

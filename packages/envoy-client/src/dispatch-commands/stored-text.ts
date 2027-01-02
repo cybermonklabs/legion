@@ -20,8 +20,7 @@ import { dispatchAnswered } from "./failures";
 import { storedUpload } from "./stored-spelling";
 import { uploadIsDocument } from "./upload-checks";
 
-const MARKDOWN_ROUND_TRIP = "POST /api/v2/markdown-round-trips";
-const FILE_ROUND_TRIP = "POST /api/v2/markdown-file-round-trips";
+const ROUND_TRIP = "POST /api/v2/markdown-round-trips";
 
 export function storedTextCheckFailed(failed: Extract<StoredTextCheck, { kind: "failed" }>): Error {
   const again =
@@ -140,7 +139,6 @@ function unchecked(answer: Extract<RoundTripAnswer, { kind: "unanswered" }>): St
 
 async function askRoundTrip(
   client: () => DispatchClient,
-  route: string,
   ask: (dispatch: DispatchClient) => Promise<string>
 ): Promise<RoundTripAnswer> {
   const dispatch = client();
@@ -155,10 +153,10 @@ async function askRoundTrip(
       kind: "unanswered",
       failure:
         error instanceof DispatchAnswerNotKeptError
-          ? `${route} wrote nothing, and Dispatch kept no copy of its answer (${error.code})`
+          ? `${ROUND_TRIP} wrote nothing, and Dispatch kept no copy of its answer (${error.code})`
           : error instanceof DispatchAnswerMissingError
-            ? `${route} answered without the text it would store (${error.code})`
-            : `${route} failed with ${messageFor(error).replace(/\.$/, "")}`,
+            ? `${ROUND_TRIP} answered without the text it would store (${error.code})`
+            : `${ROUND_TRIP} failed with ${messageFor(error).replace(/\.$/, "")}`,
       error,
       routeAbsent,
     };
@@ -175,7 +173,7 @@ async function storedTextCheck(
   const tooLarge = documentTooLarge(content);
   if (tooLarge !== undefined) return { kind: "refused", refusal: tooLarge };
   if (content === "") return { kind: "kept" };
-  const answer = await askRoundTrip(client, MARKDOWN_ROUND_TRIP, (dispatch) =>
+  const answer = await askRoundTrip(client, (dispatch) =>
     dispatch.markdownRoundTrip(content, !force)
   );
   const blank = goBlankPattern.test(content);
@@ -204,9 +202,7 @@ async function storedFileCheck(
   bytes: Uint8Array,
   force: boolean
 ): Promise<StoredTextCheck> {
-  const answer = await askRoundTrip(client, FILE_ROUND_TRIP, (dispatch) =>
-    dispatch.fileRoundTrip(bytes, !force)
-  );
+  const answer = await askRoundTrip(client, (dispatch) => dispatch.fileRoundTrip(bytes, !force));
   switch (answer.kind) {
     case "stored":
       return { kind: "kept" };

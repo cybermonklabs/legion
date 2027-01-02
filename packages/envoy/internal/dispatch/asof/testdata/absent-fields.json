@@ -410,6 +410,7 @@
     "/items/*/ask/question",
     "/items/*/ask/question_tree"
   ],
+  "GET /api/v2/agents/{session_id}/artifacts": [],
   "GET /api/v2/artifacts/{id}": [
     "/approval/content_sha256",
     "/approval/content_sha256_source",
@@ -423,6 +424,7 @@
     "/token"
   ],
   "GET /api/v2/artifacts/{id}/versions": [],
+  "GET /api/v2/artifacts/{id}/versions/{number}": [],
   "GET /api/v2/issues": [
     "/items/*/claim_liveness",
     "/items/*/components/ids",

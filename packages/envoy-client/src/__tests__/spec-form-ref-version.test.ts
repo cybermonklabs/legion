@@ -57,7 +57,7 @@ const server = Bun.serve({
       });
     }
     if (url.pathname === "/api/v1/issues/ACME-5/artifacts") return Response.json(ARTIFACTS);
-    const form = url.pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/spec-form$/);
+    const form = url.pathname.match(/^\/api\/v2\/artifacts\/([^/]+)\/spec-form$/);
     if (form?.[1] !== undefined) {
       const artifact = ARTIFACTS.find((each) => each.id === form[1]);
       if (artifact === undefined)
@@ -119,7 +119,7 @@ for (const ref of ["dispatch://ACME-5/spec", "dispatch://ACME-5/artifact/spec.md
     const { code } = await run(["spec-form", "--ref", ref, "--version", "1"]);
     expect(code).toBe(0);
     expect(requests.filter((each) => each.includes("/spec-form"))).toEqual([
-      "GET /api/v1/artifacts/ACME-5-spec/spec-form?version=1",
+      "GET /api/v2/artifacts/ACME-5-spec/spec-form?version=1",
     ]);
   });
 }

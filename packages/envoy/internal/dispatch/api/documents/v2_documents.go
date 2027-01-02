@@ -122,6 +122,7 @@ type projectArtifactsV2Query struct {
 }
 
 type agentArtifactsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Slug           string            `query:"slug"`
 	Sort           routing.QuerySort `query:"sort" enum:"created_at" default:"created_at"`
@@ -137,6 +138,9 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	shape.Given("slug", query.Slug != "")
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
+	if core.RefuseAtCut(w, r, refuseListWithoutSlugAtCut(r.Context(), query.Slug)) {
+		return
+	}
 	if query.Slug == "" {
 		if _, ok := s.ActingPersonWithCredential(w, r); !ok {
 			return
@@ -162,6 +166,14 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	list.Sort(query.Sort)
 	s.AnswerArtifactList(w, r, list, query.PageQuery, nil)
+}
+
+func refuseListWithoutSlugAtCut(ctx context.Context, slug string) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut || slug != "" {
+		return nil
+	}
+	return apicode.Refuse(apicode.AsOfNotServed,
+		"a list with no slug: a conversation's files are read one at a time at a past time; send the request with slug=<slug>")
 }
 
 func refuseListTextAtCut(ctx context.Context, include []string) error {
@@ -576,6 +588,7 @@ func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type artifactVersionV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	Download       bool     `query:"download"`
 	Include        []string `query:"include,comma" enum:"blocks"`
 	TaskIdentities bool     `query:"task-identities"`

@@ -316,6 +316,14 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
+  test("artifact-restore, whose job no call does, is refused with the line that the command prints", () => {
+    const refusal = dispatchToolRefusal(["artifact-restore", "--issue", "DSP-1"])
+    expect(refusal).toBe(
+      "dispatch artifact-restore was not called: this command is gone. Dispatch does not restore documents, so no call does this job.",
+    )
+    expect(dispatchToolRefusal(["artifact-restore", "--help"])).toBe(refusal)
+  })
+
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
     const hostWriteFlagPattern =
       /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/

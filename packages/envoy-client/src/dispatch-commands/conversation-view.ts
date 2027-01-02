@@ -4,11 +4,11 @@ import { type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, ITEM_KINDS } from "../dispatch-owner";
 import { jsonEscape } from "../runner-log";
 import type { DispatchToolResult } from "./context";
+import { LINE_BREAK } from "./line-break";
 import { oneLineJson } from "./one-line-json";
 
 const READS = 3;
 const QUOTE = "|";
-const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/u;
 const UNPRINTED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 const UNPRINTED_IN_LINE = /(?!\t)[\p{Cc}\p{Cf}]/gu;
 
@@ -139,7 +139,7 @@ async function readPages(client: DispatchClient, issueKey: string): Promise<Issu
       const stale =
         cursor !== undefined &&
         error instanceof DispatchServiceError &&
-        error.code === "INVALID_QUERY";
+        (error.code === "INVALID_QUERY" || error.code === "INVALID_INPUT");
       if (!stale) throw error;
       if (attempt === READS) {
         throw new Error(

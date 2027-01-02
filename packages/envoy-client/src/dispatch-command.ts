@@ -25,6 +25,7 @@ import { LAUNCHER_COMMANDS } from "./dispatch-launcher-commands";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import {
+  type RetiredCall,
   type RetiredCommand,
   retiredCommand,
   retiredCommandCall,
@@ -980,7 +981,7 @@ function namedSession(caller: RetiredCommandCaller): string | undefined {
   return goTrimSpace(caller.sessionId) === "" ? undefined : caller.sessionId;
 }
 
-function sessionFirst(command: RetiredCommand, caller: RetiredCommandCaller): string {
+function sessionFirst(command: RetiredCall, caller: RetiredCommandCaller): string {
   const again = `run \`dispatch ${command.name}\` again`;
   if ("problem" in caller) {
     const sentence = caller.problem.replace(/^dispatch: /, "").replace(/\.?$/, ".");
@@ -994,9 +995,11 @@ export function retiredCommandRefusal(
   command: RetiredCommand,
   caller: RetiredCommandCaller
 ): string {
+  const gone = `dispatch ${command.name} was not called: this command is gone.`;
+  if (command.path === undefined) return `${gone} ${command.why}`;
   const call = commandLine("dispatch_api", retiredCommandCall(command, namedSession(caller)));
   const rule = command.rule === undefined ? "" : `${command.rule} `;
-  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
+  return `${gone} ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

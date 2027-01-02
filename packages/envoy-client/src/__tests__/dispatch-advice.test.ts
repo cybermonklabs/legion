@@ -13,6 +13,7 @@ import type {
 import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { until } from "@legion/test-fixtures/wait";
+import { textReadOf } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -62,7 +63,7 @@ interface ChainIssue {
 }
 
 function textRead(target: URL, method: string): Response | undefined {
-  return method === "GET" && /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(target.pathname)
+  return method === "GET" && textReadOf(target) !== undefined
     ? response({ markdown: "", version: 1, token: "sha256:live" })
     : undefined;
 }
