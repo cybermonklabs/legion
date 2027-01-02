@@ -29,13 +29,8 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aNodeTakenGoneTakesItsWholePartOfSubtreeOn)
-}
-
-func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	first := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"findings": []string{"The first lens's finding."}})
 	finding := first.Findings[0].Address
 	onLens := rig.Invoke(first.Address, "trade-off", "alice", map[string]any{"findings": []string{"Said of the first lens."}})
@@ -113,10 +108,10 @@ func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.Nod
 		"finding": ownFinding,
 	} {
 		refused := asAgent(routes.State(rig.Issue, address, graphstore.StateGone))
-		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), apicode.StateNotPermitted.V1Name()) ||
+		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), apicode.StateNotPermitted.Name()) ||
 			!strings.Contains(refused.Body.String(), address) {
 			t.Errorf("the agent's gone on its own %s %s answers %d %s, want 403 %s naming it: a person alone takes a %s to gone",
-				name, address, refused.Code, refused.Body.String(), apicode.StateNotPermitted.V1Name(), name)
+				name, address, refused.Code, refused.Body.String(), apicode.StateNotPermitted.Name(), name)
 		}
 		if state := testserver.StoredNodeOf(t, rig.Database, address).State; state != graphstore.StateLive {
 			t.Errorf("after the agent's gone on its own %s %s, it is %s, want the live it held", name, address, state)
@@ -212,7 +207,7 @@ func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.Nod
 	alicePremortem := settle.Invoke(t, "alice's pre-mortem", settle.AsAlice, map[string]any{"on": settle.Spec, "kind": graphstore.LensKindPreMortem})
 	r := settle.Risk(t, "R, alice's risk", settle.AsAlice, alicePremortem.Address)
 	l6 := settle.Invoke(t, "the first agent's lens L6 on R", settle.AsFirst, map[string]any{"on": r.Address, "kind": "trade-off"})
-	aliceConstraint := apitest.DecodeBody[issues.RiskWrittenForTest](t, settle.Posted(t, "alice's constraint", "/api/v1/issues/"+settle.Issue.Key+"/constraints", settle.AsAlice,
+	aliceConstraint := apitest.DecodeBody[issues.RiskWrittenForTest](t, settle.Posted(t, "alice's constraint", "/api/v2/issues/"+settle.Issue.Key+"/constraints", settle.AsAlice,
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"})).Address
 	onAliceConstraint := settle.Invoke(t, "the first agent's lens on alice's constraint", settle.AsFirst, map[string]any{"on": aliceConstraint, "kind": "trade-off"})
 	takeGone("R", r.Address)
@@ -228,11 +223,11 @@ func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.Nod
 		refused := response.Code == http.StatusForbidden
 		if refused {
 			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			refused = refusal.Code == apicode.StateNotPermitted.V1Name() && strings.Contains(refusal.Error, address)
+			refused = refusal.Code == apicode.StateNotPermitted.Name() && strings.Contains(refusal.Error, address)
 		}
 		if !refused {
 			t.Errorf("%s answers %d %s, want 403 %s naming %s: a person alone takes a lens, a finding, a risk or a constraint to gone, its author included",
-				name, response.Code, response.Body.String(), apicode.StateNotPermitted.V1Name(), address)
+				name, response.Code, response.Body.String(), apicode.StateNotPermitted.Name(), address)
 		}
 		after := testserver.StoredStateOf(t, settle.Database, address)
 		if after.State != held.State {
@@ -255,7 +250,7 @@ func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.Nod
 		t.Errorf("the first agent's gone on its risk %s with nothing under it answers %s, and on its risk %s under which alice keeps a lens %s: want the two alike",
 			bare.Address, bareRefusal, covered.Address, coveredRefusal)
 	}
-	agentConstraint := apitest.DecodeBody[issues.RiskWrittenForTest](t, settle.Posted(t, "the first agent's constraint", "/api/v1/issues/"+settle.Issue.Key+"/constraints", settle.AsFirst,
+	agentConstraint := apitest.DecodeBody[issues.RiskWrittenForTest](t, settle.Posted(t, "the first agent's constraint", "/api/v2/issues/"+settle.Issue.Key+"/constraints", settle.AsFirst,
 		map[string]any{"standard": "RFC 9111", "reference": "section 4"}))
 	refusedGone("the first agent's gone on its own constraint "+agentConstraint.Address, agentConstraint.Address, agentConstraint.ID)
 	if marked := settle.AsFirst(routes.State(settle.Issue.Key, bare.Address, graphstore.StateOvertaken)); marked.Code != http.StatusOK {
@@ -281,13 +276,8 @@ func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.Nod
 
 func TestAWriteOnALensOnARemovedDocumentIsRefusedAsGone(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aWriteOnALensOnARemovedDocumentIsRefusedAsGoneOn)
-}
-
-func aWriteOnALensOnARemovedDocumentIsRefusedAsGoneOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	type lensed struct {
 		document     model.Artifact
 		address      string
@@ -428,13 +418,7 @@ func requireNamedParent(t *testing.T, rig testserver.ReasoningRig, address, want
 
 func TestAFindingAskedForProjectUnderAnAuthorOnlyLensIsRefused(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aFindingAskedForProjectUnderAnAuthorOnlyLensIsRefusedOn)
-}
-
-func aFindingAskedForProjectUnderAnAuthorOnlyLensIsRefusedOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
 	nodes, tuples := rig.Counts(refs.BlockNodeKind, graphstore.TuplePartOf)
 	asked := "a finding asked for project under alice's author-only lens " + lens.Address

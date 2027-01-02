@@ -119,7 +119,7 @@ func TestAHiddenOwedDocumentIsCountedAndNotNamed(t *testing.T) {
 		}
 		return answer.Body.String()
 	}
-	coverage, tree := "/api/v1/issues/"+issue.Key+"/coverage", "/api/v2/issues/"+issue.Key+"/tree"
+	coverage, tree := "/api/v2/issues/"+issue.Key+"/coverage", "/api/v2/issues/"+issue.Key+"/tree"
 	for _, path := range []string{coverage, tree} {
 		if body := read(path, "bob"); !strings.Contains(body, "secret-name-md") {
 			t.Fatalf("before the document is hidden, %s does not name it: %s", path, body)

@@ -204,7 +204,7 @@ The history of this check.
     );
     let coverageRequests = 0;
     const countCoverage = (request: { url(): string }) => {
-      if (new URL(request.url()).pathname === `/api/v1/issues/${issue.key}/coverage`) {
+      if (new URL(request.url()).pathname === `/api/v2/issues/${issue.key}/coverage`) {
         coverageRequests += 1;
       }
     };
@@ -214,7 +214,7 @@ The history of this check.
       return url.pathname === path && url.searchParams.get("comparisons") === "none";
     });
     const dashboardCoverage = page.waitForResponse(
-      (answer) => new URL(answer.url()).pathname === `/api/v1/issues/${issue.key}/coverage`
+      (answer) => new URL(answer.url()).pathname === `/api/v2/issues/${issue.key}/coverage`
     );
     await page.getByRole("tab", { name: "Dashboard" }).click();
     const [compact, coverage] = await Promise.all([dashboardResults, dashboardCoverage]);

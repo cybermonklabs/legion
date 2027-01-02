@@ -582,9 +582,11 @@ test("a refused keyed reply names its key; a 4xx refusal is kept for the key and
 
 test("a keyed graph write releases a 4xx refusal so the next attempt sees the new answer", async () => {
   const running = fake();
-  for (const version of ["v1", "v2"]) {
-    const path = `/api/${version}/issues/CORE-12/constraints`;
-    const send = () => post(running, path, "{}", { "idempotency-key": `constraint-${version}` });
+  for (const { path, key } of [
+    { path: "/api/v1/issues/CORE-12/artifacts/spec/premortem-convert", key: "convert" },
+    { path: "/api/v2/issues/CORE-12/constraints", key: "constraint" },
+  ]) {
+    const send = () => post(running, path, "{}", { "idempotency-key": key });
     const refuse = (error: string) =>
       rule(running, {
         method: "POST",
@@ -594,7 +596,7 @@ test("a keyed graph write releases a 4xx refusal so the next attempt sees the ne
     expect((await refuse("First refusal")).status).toBe(201);
     const first = await send();
     expect(first.status).toBe(400);
-    expect(first.headers.get("idempotency-key")).toBe(`constraint-${version}`);
+    expect(first.headers.get("idempotency-key")).toBe(key);
     expect(await first.json()).toMatchObject({ error: "First refusal" });
 
     expect((await refuse("Second refusal")).status).toBe(201);
@@ -832,7 +834,7 @@ test("a key is read only on a route Dispatch keys: elsewhere even a malformed ke
   const refuse = { code: "EXAMPLE", error: "the handler ran", status: 400 };
   const routes = [
     ["POST", "/api/v2/me/capability-checks"],
-    ["POST", "/api/v1/delivery-rank"],
+    ["POST", "/api/v1/projects/CORE/delivery-rank"],
     ["POST", "/api/v1/not-a-route"],
     ["PUT", "/api/v2/settings/new-issue"],
     ["POST", "/api/v2/issues"],
@@ -863,8 +865,8 @@ test("a key is read only on a route Dispatch keys: elsewhere even a malformed ke
     status: 400,
   };
   expect(answered).toEqual({
-    "POST /api/v1/delivery-rank": ran,
     "POST /api/v1/not-a-route": ran,
+    "POST /api/v1/projects/CORE/delivery-rank": ran,
     "POST /api/v2/issues": refused,
     "POST /api/v2/me/capability-checks": ran,
     "PUT /api/v2/settings/new-issue": refused,

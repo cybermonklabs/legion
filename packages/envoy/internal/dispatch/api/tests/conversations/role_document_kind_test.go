@@ -187,7 +187,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 		t.Fatalf("a plan review of the converted plan's version 2: status=%d body=%s; want 201", reviewed.Code, reviewed.Body.String())
 	}
 
-	coverageRead := apitest.DispatchRequest(t, handler, http.MethodGet, api+"/issues/"+issue.Key+"/coverage", nil, "alice")
+	coverageRead := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/coverage", nil, "alice")
 	if coverageRead.Code != http.StatusOK {
 		t.Fatalf("read the coverage: status=%d body=%s", coverageRead.Code, coverageRead.Body.String())
 	}

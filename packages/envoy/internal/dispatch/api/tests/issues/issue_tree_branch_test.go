@@ -70,7 +70,7 @@ func TestTreeBranchPage(t *testing.T) {
 		wantChecks = append(wantChecks, id)
 	}
 	testserver.CreateIssueDocument(t, handler, issue, "verification.md", verification.String())
-	coverage, _ := issuestest.ReadAsAlice[displaymodel.IssueCoverage](t, handler, "/api/v1/issues/"+issue+"/coverage")
+	coverage, _ := issuestest.ReadAsAlice[displaymodel.IssueCoverage](t, handler, "/api/v2/issues/"+issue+"/coverage")
 	if got := apitest.RequirementOf(t, coverage, "parent").Checks; got != len(wantChecks) {
 		t.Fatalf("fixture links %d checks to the requirement, want %d", got, len(wantChecks))
 	}
@@ -547,7 +547,7 @@ func TestTreeDocumentGrandchildrenResumeThroughTheEmittedCursor(t *testing.T) {
 	want := make(map[string]string)
 	for n := range 51 {
 		heading := fmt.Sprintf("Risk **%02d** prevents the release.", n)
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/risks", map[string]any{
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/risks", map[string]any{
 			"lens": lens.Address, "heading": heading,
 			"early_warning": "The *queue* grows.", "prevention": "Keep a **replica**.",
 		}, "alice")

@@ -139,14 +139,12 @@ func TestDirectNodeStateRoutesTwoInstallsOvertakeStateTheNodeOnce(t *testing.T) 
 				rig.WriteState(rig.Requirement, graphstore.StateProposed)
 			}
 			before := testserver.StoredStateOf(t, rig.Database, rig.Requirement)
-			var input any
 			wantState := graphstore.StateSettled
 			if route == "state" {
-				input = map[string]any{"state": graphstore.StateProposed}
 				wantState = graphstore.StateProposed
 			}
 			checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
-			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.StatePath(rig.Issue, rig.Requirement, route), input, "alice")
+			response := apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, wantState, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s response=%d %s, want 200", route, response.Code, response.Body.String())
 			}

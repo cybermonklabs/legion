@@ -302,7 +302,7 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 				t.Fatalf("begin: %v", err)
 			}
 			defer tx.Rollback(ctx)
-			if err := Retarget(ctx, tx, pointer, KindLensKind, to); err != nil {
+			if err := Retarget(ctx, tx, Writing(ctx, tx), pointer, KindLensKind, to); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)
@@ -352,7 +352,7 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 			t.Fatalf("begin: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		if err := Retarget(ctx, tx, place, KindLens, lensPreMortemBare); err == nil {
+		if err := Retarget(ctx, tx, Writing(ctx, tx), place, KindLens, lensPreMortemBare); err == nil {
 			t.Error("a retarget of a risk's part_of was taken, want it left to the parent route")
 		}
 	})
@@ -463,7 +463,7 @@ func TestTheStoreHoldsARisksCheckToTheRisksProject(t *testing.T) {
 			})
 		}},
 		{"Retarget, from the risk's check to one of another project", func(ctx context.Context, tx pgx.Tx) error {
-			return Retarget(ctx, tx, held, blockKind, foreign)
+			return Retarget(ctx, tx, Writing(ctx, tx), held, blockKind, foreign)
 		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
@@ -536,10 +536,10 @@ func TestTheStoreHoldsATriggerToALensInvokedBefore(t *testing.T) {
 				})
 			}, lensPreMortem, "lens-astray-unplaced"},
 		{"Retarget, from a lens invoked before to a lens invoked later", func(ctx context.Context, tx pgx.Tx) error {
-			return Retarget(ctx, tx, held, KindLens, lensKindless)
+			return Retarget(ctx, tx, Writing(ctx, tx), held, KindLens, lensKindless)
 		}, lensTradeOff, lensKindless},
 		{"Retarget, from a lens invoked before to the lens itself", func(ctx context.Context, tx pgx.Tx) error {
-			return Retarget(ctx, tx, held, KindLens, lensTradeOff)
+			return Retarget(ctx, tx, Writing(ctx, tx), held, KindLens, lensTradeOff)
 		}, lensTradeOff, lensTradeOff},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
@@ -612,7 +612,7 @@ func TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired(t *testing.T) {
 			})
 		}},
 		{"Retarget, from the risk's check to one of a retired document", func(ctx context.Context, tx pgx.Tx) error {
-			return Retarget(ctx, tx, held, blockKind, check)
+			return Retarget(ctx, tx, Writing(ctx, tx), held, blockKind, check)
 		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {

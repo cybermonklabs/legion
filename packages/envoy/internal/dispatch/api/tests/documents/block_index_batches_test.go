@@ -281,7 +281,7 @@ func (r *batchedIssues) pass(ctx context.Context) error {
 }
 
 var blockIndexReads = []struct{ name, path string }{
-	{"coverage", "/api/v1/issues/%s/coverage"},
+	{"coverage", "/api/v2/issues/%s/coverage"},
 	{"the tree", "/api/v2/issues/%s/tree"},
 	{"the Plan", "/api/v2/issues/%s/tree?view=plan"},
 }

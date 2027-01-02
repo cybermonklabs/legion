@@ -173,9 +173,9 @@ func TestIssueTreeAttributeProseCarriesOnlyItsKnownTreesUnderTheHeader(t *testin
 		"value":       "**41** ms\n\n" + apitest.BodyTreeFooter,
 		"taken_where": "The *staging* run\n\n" + apitest.BodyTreeFooter,
 	}
-	standard := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/constraints",
+	standard := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v2/issues/"+rig.Issue+"/constraints",
 		standardFields, false, http.StatusCreated))
-	measurement := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/constraints",
+	measurement := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v2/issues/"+rig.Issue+"/constraints",
 		measurementFields, false, http.StatusCreated))
 	verdict := "Keep **one** region.\n\n" + apitest.BodyTreeFooter
 	lens := rig.Invoke("dispatch://"+rig.Issue, "pre-mortem", "alice", map[string]any{"verdict": verdict})
@@ -185,7 +185,7 @@ func TestIssueTreeAttributeProseCarriesOnlyItsKnownTreesUnderTheHeader(t *testin
 		"early_warning": "Writes *queue*.\n\n" + apitest.BodyTreeFooter,
 		"prevention":    "Build the index *concurrently*.\n\n" + apitest.BodyTreeFooter,
 	}
-	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/risks",
+	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v2/issues/"+rig.Issue+"/risks",
 		riskFields, false, http.StatusCreated))
 	want := map[string]map[string]string{
 		standard.ID: {
@@ -278,7 +278,7 @@ func TestIssueTreeByteBoundIncludesAttributeTreesAndKeepsTheContinuation(t *test
 	issue := apitest.CreateAtCutIssue(t, handler, "TRAB", "Attribute tree byte bounds", nil)
 	var want []string
 	for n := range 16 {
-		constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, handler, "/api/v1/issues/"+issue+"/constraints",
+		constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, handler, "/api/v2/issues/"+issue+"/constraints",
 			map[string]any{
 				"measurement": fmt.Sprintf("Measurement %d\n\n", n) + strings.Repeat("A paragraph.\n\n", 900),
 				"value":       "**41** ms", "taken_where": "The *staging* run",
@@ -456,7 +456,7 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
 	var wantRisks []string
 	for n := range 51 {
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/risks", map[string]any{
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/risks", map[string]any{
 			"lens": lens.Address, "heading": fmt.Sprintf("Risk **%02d**.", n),
 			"early_warning": "The *queue* grows.", "prevention": "Keep a **replica**.",
 		}, "alice")

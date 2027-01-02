@@ -48,15 +48,19 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	const lenderTitle = "Lender written after the revoke"
 	for _, version := range []string{"v1", "v2"} {
 		for _, route := range []struct {
-			name string
-			path string
-			body func(blocked string) any
+			name     string
+			path     string
+			versions []string
+			body     func(blocked string) any
 		}{
-			{"across", "/delivery-rank", func(blocked string) any { return issues.DeliveryRankOrderRequestForTest{Issues: []string{blocked}} }},
-			{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", func(blocked string) any {
+			{"across", "/delivery-rank", []string{"v2"}, func(blocked string) any { return issues.DeliveryRankOrderRequestForTest{Issues: []string{blocked}} }},
+			{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", []string{"v1", "v2"}, func(blocked string) any {
 				return issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{blocked}}
 			}},
 		} {
+			if !slices.Contains(route.versions, version) {
+				continue
+			}
 			t.Run(version+"/"+route.name, func(t *testing.T) {
 				t.Parallel()
 				hook := &apitest.AfterTheViewerRead{}

@@ -1,5 +1,6 @@
 // Package conversationnodes writes the requirement and check nodes of an issue's conversation
-// tree, and moves its asks and root comments in it: the ops of POST
+// tree, moves its asks and root comments in it, and writes the state and the pointers of the
+// issue's other nodes, which a FindNode finds: the ops of POST
 // /api/v2/issues/{key}/node-operations, applied in one transaction under the issue's owner lock.
 // The store's writer holds each write to the rules of the requirement and check kinds
 // (graphstore.ConversationStateRefusal and the source check) and judges the end of the whole batch
@@ -38,6 +39,8 @@ const (
 	OpUnsettle = "unsettle"
 	OpDelete   = "delete"
 	OpRestore  = "restore"
+	OpState    = "state"
+	OpPointers = "pointers"
 )
 
 // NodeOperation is one op of a write. create takes kind, text, under (a check may leave it out and
@@ -60,15 +63,18 @@ const (
 // write created, N counting from 1, so one write proposes a requirement and the check that serves it.
 // A move also takes, as its node, an ask or a root comment of the issue that every reader of the
 // issue sees (dispatch://ISSUE/ask/<uuid>, dispatch://ISSUE/comment/<uuid>), and gives it a new
-// place in the tree (movePost): no other op takes one.
+// place in the tree (movePost): text, set, settle, unsettle, delete and restore take none.
 // A create of a supersession (graphstore.KindSupersession) takes kind, under and of alone. under is the
 // head of the branch it supersedes, an ask or a comment of the issue that every reader sees,
 // and of, answer, makes the head the current answer of the ask under names. It is written proposed for
 // every writer: settle is the agreement of a person, and there node may be op:N, the supersession that
 // op N of the same write created. A supersession takes no text, set or move.
+// state takes node, state and revision, and pointers takes node, kind, action, to, from and revision:
+// they write the state and the pointers of a node of any other kind, which the FindNode of Apply
+// finds. No other op takes state, action, to or from.
 type NodeOperation struct {
-	Op         string            `json:"op" required:"true" enum:"create,text,set,move,settle,unsettle,delete,restore"`
-	Kind       string            `json:"kind,omitempty" enum:"requirement,check,supersession"`
+	Op         string            `json:"op" required:"true" enum:"create,text,set,move,settle,unsettle,delete,restore,state,pointers"`
+	Kind       string            `json:"kind,omitempty" enum:"requirement,check,supersession,has_kind,triggered_by,constrained_by,prevented_by" description:"In a create, the kind of the node: requirement, check or supersession. In pointers, the kind of the pointer: has_kind, triggered_by, constrained_by or prevented_by."`
 	Of         string            `json:"of,omitempty" enum:"answer" description:"In a create of a supersession, answer supersedes the current answer of the ask under names, and not the ask."`
 	Node       string            `json:"node,omitempty" description:"In a settle, op:N names the supersession that op N of the same write made, N counting from 1."`
 	Text       string            `json:"text,omitempty"`
@@ -77,18 +83,26 @@ type NodeOperation struct {
 	Serves     []string          `json:"serves,omitempty" description:"In a create, op:N names the requirement that op N of the same write made, N counting from 1."`
 	InformedBy []string          `json:"informed_by,omitempty"`
 	Fields     map[string]string `json:"fields,omitempty"`
+	State      string            `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken" description:"In state, the state the node takes."`
+	Action     string            `json:"action,omitempty" enum:"append,retract,retarget" description:"In pointers, what the op does with the pointer."`
+	To         string            `json:"to,omitempty" description:"In pointers, the far end of the pointer: the one a retarget moves it to."`
+	From       *string           `json:"from,omitempty" description:"In a retarget of pointers, the far end that the pointer has now."`
 	Revision   string            `json:"revision,omitempty"`
 }
 
 // Written is one node a write leaves, as the store holds it once the whole write is applied: a
-// requirement, a check or a supersession of the issue Issue, or an ask or a comment a move placed,
-// whose State is its graph node's, live.
+// requirement, a check or a supersession of the issue Issue, an ask or a comment a move placed, or
+// the node of a state or a pointers op. The State of the last two is their graph node's.
 type Written struct {
 	Kind, ID, Issue, State, Revision string
+	address                          string
 }
 
 // Address is the written node's address.
 func (w Written) Address() string {
+	if w.address != "" {
+		return w.address
+	}
 	if graphstore.IsConversationKind(w.Kind) {
 		return Address(w.Kind, w.ID)
 	}
@@ -98,18 +112,20 @@ func (w Written) Address() string {
 type nodeKey struct{ kind, id string }
 
 type batch struct {
-	tx      pgx.Tx
-	write   graphstore.WriteFunc
-	writer  model.Actor
-	issue   string
-	project string
-	at      time.Time
-	checked map[nodeKey]bool
-	placed  map[nodeKey]bool
-	before  map[nodeKey]string
-	ops     []NodeOperation
-	made    []nodeKey
-	current int
+	tx        pgx.Tx
+	write     graphstore.WriteFunc
+	writer    model.Actor
+	issue     string
+	project   string
+	at        time.Time
+	checked   map[nodeKey]bool
+	placed    map[nodeKey]bool
+	before    map[nodeKey]string
+	ops       []NodeOperation
+	made      []nodeKey
+	current   int
+	find      FindNode
+	addresses map[nodeKey]string
 }
 
 // CheckSize refuses a write that holds no op, or more than MaxOperations.
@@ -122,14 +138,17 @@ func CheckSize(ops []NodeOperation) error {
 
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
 // as the store holds it after the last op. writer carries its request's credential, whose approve
-// scope makes a write a person's own. A refused op refuses the whole write: the caller rolls tx back.
-func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []NodeOperation) ([]Written, error) {
+// scope makes a write a person's own. find finds the node of each state and pointers op, and may be
+// nil where ops hold none. A closed issue takes those two and no other. A refused op refuses the whole
+// write: the caller rolls tx back.
+func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []NodeOperation, find FindNode) ([]Written, error) {
 	if err := CheckSize(ops); err != nil {
 		return nil, err
 	}
 	b := &batch{
 		tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{},
 		before: map[nodeKey]string{}, ops: ops, made: make([]nodeKey, len(ops)),
+		find: find, addresses: map[nodeKey]string{},
 	}
 	var open bool
 	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue), store.IssueProjectAndOpenSQL, []any{issue}, &b.project, &open)
@@ -139,7 +158,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	if err != nil {
 		return nil, fmt.Errorf("lock the issue %s: %w", issue, err)
 	}
-	if !open {
+	if !open && slices.ContainsFunc(ops, func(op NodeOperation) bool { return !op.NamesAnyKind() }) {
 		return nil, refuse(apicode.IssueClosed, "issue %s is closed, and a closed issue takes no change to its requirements and checks", issue)
 	}
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&b.at); err != nil {
@@ -171,7 +190,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 		if err != nil {
 			return nil, err
 		}
-		written[index] = Written{Kind: key.kind, ID: key.id, Issue: issue, State: state, Revision: revision}
+		written[index] = Written{Kind: key.kind, ID: key.id, Issue: issue, State: state, Revision: revision, address: b.addresses[key]}
 	}
 	return written, nil
 }
@@ -182,17 +201,20 @@ func writtenState(ctx context.Context, tx pgx.Tx, key nodeKey) (string, error) {
 		return held.State, err
 	}
 	var state string
-	err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, key.kind, key.id).Scan(&state)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows) && key.kind == graphstore.KindComment:
-		return graphstore.StateLive, nil
-	case err != nil:
+	if err := tx.QueryRow(ctx, `select coalesce((select state from graph_nodes where kind = $1 and id = $2), $3)`,
+		key.kind, key.id, graphstore.StateLive).Scan(&state); err != nil {
 		return "", fmt.Errorf("read the state of the %s %s: %w", key.kind, key.id, err)
 	}
 	return state, nil
 }
 
 func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
+	if err := refuseForeignMembers(op); err != nil {
+		return nodeKey{}, err
+	}
+	if op.NamesAnyKind() {
+		return b.writeFound(ctx, op)
+	}
 	if op.Op == OpCreate {
 		return b.create(ctx, op)
 	}
@@ -254,7 +276,7 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 		}
 		return key, b.refuseSecondSupersession(ctx, key)
 	}
-	return key, refuse(apicode.NodeOperationInput, "op %q is none of create, text, set, move, settle, unsettle, delete, restore", op.Op)
+	return key, refuse(apicode.NodeOperationInput, "op %q is none of create, text, set, move, settle, unsettle, delete, restore, state, pointers", op.Op)
 }
 
 func refuseHeldState(op NodeOperation, key nodeKey, held graphstore.ConversationHeld) error {

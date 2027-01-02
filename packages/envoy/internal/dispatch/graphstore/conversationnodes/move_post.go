@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -65,7 +64,7 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 	switch {
 	case op.Op != OpMove:
 		return refuse(apicode.NodeOperationInput,
-			"%s is %s, and an ask or a comment takes only a move: %s writes a requirement or a check", address, article(key.kind), op.Op)
+			"%s is %s, and an ask or a comment takes only move and state: %s writes a requirement or a check", address, article(key.kind), op.Op)
 	case op.Text != "" || op.Serves != nil || op.InformedBy != nil || op.Fields != nil:
 		return refuse(apicode.NodeOperationInput, "move takes node, under, after and revision alone")
 	}
@@ -125,9 +124,6 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 
 func (b *batch) lockPost(ctx context.Context, key nodeKey, address string) error {
 	missing := refuse(apicode.NotFound, "no %s %s on issue %s that every reader of the issue sees", key.kind, address, b.issue)
-	if uuid.Validate(key.id) != nil {
-		return missing
-	}
 	if err := store.ExecLockWait(ctx, b.tx, graphstore.NodeRowLockSQL, key.kind, key.id); err != nil {
 		return fmt.Errorf("lock the %s %s: %w", key.kind, key.id, err)
 	}
@@ -190,7 +186,7 @@ func treeParentShown(ctx context.Context, q store.Queryer, issue string, node no
 		return seenByEveryReader(ctx, q, node)
 	}
 	statement, known := parentPostSQL[node.kind]
-	if !known || uuid.Validate(node.id) != nil {
+	if !known {
 		return false, nil
 	}
 	var shown bool

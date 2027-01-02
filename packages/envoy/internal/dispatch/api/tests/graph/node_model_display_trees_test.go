@@ -41,11 +41,11 @@ func writeNodeModelNodes(t *testing.T, rig testserver.ReasoningRig) nodeModelNod
 	})
 	nodes.finding = nodes.lens.Findings[0]
 	nodes.premortem = rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", map[string]any{"verdict": "The *migration* is the risk."})
-	nodes.risk = apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/risks", map[string]any{
+	nodes.risk = apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v2/issues/"+rig.Issue+"/risks", map[string]any{
 		"lens": nodes.premortem.Address, "heading": "The **migration** locks the table.",
 		"early_warning": "Writes queue.", "prevention": "Build the index *concurrently*.",
 	}, false, http.StatusCreated))
-	nodes.constraint = apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/constraints",
+	nodes.constraint = apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v2/issues/"+rig.Issue+"/constraints",
 		map[string]any{"standard": "RFC **9110**", "reference": "section 9.2.2"}, false, http.StatusCreated))
 	nodes.run = apitest.DecodeBody[going.GoingRequestForTest](t, apitest.PostTrees(t, rig.Handler, "/api/v2/going-requests",
 		map[string]any{"words": "Which **risk** comes first?"}, false, http.StatusCreated))

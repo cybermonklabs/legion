@@ -255,7 +255,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	var onIssue string
 	write("the lens on the issue", func() { onIssue = invoke(target, reference).Address })
 	write("the risk under the lens on the issue", func() {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target+"/risks", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+target+"/risks", map[string]any{
 			"lens": onIssue, "heading": "The plan slips.", "early_warning": "The child stalls.", "prevention": "Split the plan.",
 		}, "alice")
 		if response.Code != http.StatusCreated {

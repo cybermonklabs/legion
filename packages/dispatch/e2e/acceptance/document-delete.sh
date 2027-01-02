@@ -1002,23 +1002,23 @@ walk_reaching() {
   route "GET /api/v2/references?to={block}@v2" agent GET "/api/v2/references?to=$(q "$block_ref@v2")"
   route "POST /api/v2/issues/{key}/lenses on the document" agent POST "/api/v2/issues/$key/lenses" \
     "$(jq -cn --arg o "$ref" --argjson w "$w" '{on: $o, kind: "trade-off", actor: $w}')"
-  route "POST /api/v1/issues/{key}/nodes/{id}/findings under its lens" agent POST \
-    "/api/v1/issues/$key/nodes/$(q "$lens")/findings" \
+  route "POST /api/v2/issues/{key}/nodes/{id}/findings under its lens" agent POST \
+    "/api/v2/issues/$key/nodes/$(q "$lens")/findings" \
     "$(jq -cn --argjson w "$w" '{text: "A finding the walk adds.", actor: $w}')"
-  route "POST /api/v1/issues/{key}/risks under its lens" agent POST "/api/v1/issues/$key/risks" \
+  route "POST /api/v2/issues/{key}/risks under its lens" agent POST "/api/v2/issues/$key/risks" \
     "$(jq -cn --arg l "$lens" --argjson w "$w" \
       '{lens: $l, heading: "The walk stalls.", early_warning: "Rows stop.", prevention: "Batch it.", actor: $w}')"
   for node in "own node|$ref" "lens|$lens"; do
-    route "POST /api/v1/issues/{key}/nodes/{id}/state on its ${node%%|*}" agent POST \
-      "/api/v1/issues/$key/nodes/$(q "${node#*|}")/state" "$(jq -cn --argjson w "$w" '{state: "overtaken", actor: $w}')"
-    route "POST /api/v1/issues/{key}/nodes/{id}/settle on its ${node%%|*}" person POST \
-      "/api/v1/issues/$key/nodes/$(q "${node#*|}")/settle" '{}'
+    route "PUT /api/v2/issues/{key}/nodes/{id}/state, overtaken, on its ${node%%|*}" agent PUT \
+      "/api/v2/issues/$key/nodes/$(q "${node#*|}")/state" "$(jq -cn --argjson w "$w" '{state: "overtaken", actor: $w}')"
+    route "PUT /api/v2/issues/{key}/nodes/{id}/state, settled, on its ${node%%|*}" person PUT \
+      "/api/v2/issues/$key/nodes/$(q "${node#*|}")/state" '{"state": "settled"}'
   done
-  route "POST /api/v1/issues/{key}/nodes/{id}/pointers on its own node" agent POST \
-    "/api/v1/issues/$key/nodes/$(q "$ref")/pointers" \
+  route "POST /api/v2/issues/{key}/nodes/{id}/pointers on its own node" agent POST \
+    "/api/v2/issues/$key/nodes/$(q "$ref")/pointers" \
     "$(jq -cn --argjson w "$w" '{kind: "has_kind", action: "append", to: "trade-off", actor: $w}')"
-  route "POST /api/v1/issues/{key}/nodes/{id}/pointers on its lens" agent POST \
-    "/api/v1/issues/$key/nodes/$(q "$lens")/pointers" \
+  route "POST /api/v2/issues/{key}/nodes/{id}/pointers on its lens" agent POST \
+    "/api/v2/issues/$key/nodes/$(q "$lens")/pointers" \
     "$(jq -cn --argjson w "$w" '{kind: "has_kind", action: "retarget", from: "pre-mortem", to: "trade-off", actor: $w}')"
   route "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert, a dry run" agent POST \
     "/api/v1/issues/$key/artifacts/$slug/premortem-convert" \

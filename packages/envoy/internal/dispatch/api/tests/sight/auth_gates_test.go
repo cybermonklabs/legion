@@ -382,7 +382,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a credential's create under a parent, behind a blocker", Gate: "issuekit.ReadCreateParent", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/issues", child("By a credential"))},
 		{What: "a credential's create in its project", Gate: "sightkit.ProjectVisibility", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": own.Key, "title": "Alone", "force": true})},
-		{What: "a person's read of the coverage of an issue with children", Gate: "documentkit.seenDescendants", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/issues/"+parent+"/coverage", nil)},
+		{What: "a person's read of the coverage of an issue with children", Gate: "documentkit.seenDescendants", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/issues/"+parent+"/coverage", nil)},
 		{What: "a credential's change of a blocker", Gate: "core.ReadDependencyKeys", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPatch, issue, map[string]any{"parent": parent})},
 		{What: "a credential's comment on an issue", Gate: "sightkit.IssueProject", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/comments", map[string]any{"body": "Seen."})},
 		{What: "a credential's change of an issue's status", Gate: "sightkit.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/status-change", map[string]any{"status": "todo"})},
@@ -489,7 +489,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			return err
 		})},
 		{What: "a person's pointer to a check from a node no issue holds", Gate: "nodes.findWrittenNode", Status: http.StatusNotFound,
-			Send: asPerson(http.MethodPost, issue+apitest.NodePath("comment/"+uuid.NewString(), "pointers"), map[string]any{
+			Send: asPerson(http.MethodPost, "/api/v2/issues/"+own.Issue+apitest.NodePath("comment/"+uuid.NewString(), "pointers"), map[string]any{
 				"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": refs.BlockRef("dispatch://"+own.Issue+"/artifact/verification-md", "k1"),
 			})},
 		{What: "a definition of an ask's words", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {

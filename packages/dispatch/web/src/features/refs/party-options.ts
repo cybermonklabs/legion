@@ -1,4 +1,4 @@
-import type { IssueCollaboratorAgent } from "@legion/contracts";
+import type { CollaboratorV2 } from "@legion/contracts/dispatch-api-v2";
 import { deliveryCapabilities } from "../conversation/delivery";
 import type { AgentText } from "./AgentName";
 import type { AgentRow } from "./agent-registry";
@@ -86,7 +86,7 @@ export function mentionOptions(
 
 export function stoppedRoleOptions(
   live: readonly OptionRow[],
-  collaborators: readonly IssueCollaboratorAgent[],
+  collaborators: readonly CollaboratorV2[],
   text: Pick<AgentText["cached"], "sessionText">,
   notRunning: RefPickerWords["stoppedRole"] = REF_PICKER_DEFAULT_WORDS.stoppedRole
 ): MentionOption[] {

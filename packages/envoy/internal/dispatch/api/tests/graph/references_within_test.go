@@ -21,7 +21,8 @@ import (
 func TestTheReferencesReadNamesWhereInTheIssueEachLinkEnds(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	commented := rig.Post("/comments", map[string]any{"body": "The second region costs twice as much."}, "alice")
+	comments := "/api/v1/issues/" + rig.Issue + "/comments"
+	commented := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, comments, map[string]any{"body": "The second region costs twice as much."}, "alice")
 	if commented.Code != http.StatusCreated {
 		t.Fatalf("comment: status=%d body=%s", commented.Code, commented.Body.String())
 	}
@@ -31,7 +32,7 @@ func TestTheReferencesReadNamesWhereInTheIssueEachLinkEnds(t *testing.T) {
 	for _, on := range []string{rig.Spec, rig.Requirement, comment} {
 		want = append(want, "part_of "+rig.Invoke(on, "trade-off", "alice", nil).Address+" at "+on)
 	}
-	posted := rig.Post("/comments", map[string]any{"body": "One region is enough."}, "alice")
+	posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, comments, map[string]any{"body": "One region is enough."}, "alice")
 	if posted.Code != http.StatusCreated {
 		t.Fatalf("comment: status=%d body=%s", posted.Code, posted.Body.String())
 	}

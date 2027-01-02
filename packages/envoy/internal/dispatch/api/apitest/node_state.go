@@ -12,13 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func StatePath(issue, address, route string) string {
-	return "/api/v1/issues/" + issue + NodePath(address, route)
+func StatePath(issue, address string) string {
+	return "/api/v2/issues/" + issue + NodePath(address, "state")
 }
 
 func WriteStateAs(t *testing.T, handler http.Handler, issue, address, state, login string) *httptest.ResponseRecorder {
 	t.Helper()
-	return DispatchRequest(t, handler, http.MethodPost, StatePath(issue, address, "state"), map[string]any{"state": state}, login)
+	return DispatchRequest(t, handler, http.MethodPut, StatePath(issue, address), map[string]any{"state": state}, login)
 }
 
 func StateTupleCount(t *testing.T, database *store.Store) int64 {

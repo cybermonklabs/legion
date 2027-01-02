@@ -299,7 +299,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Errorf("%s's refused comment left %d tuples into alice's run, want the %d it held", bob.name, tuples, heldTuples)
 	}
 
-	changed := alice.Request(t, handler, http.MethodPost, apitest.StatePath(issue, graphstore.KindComment+"/"+comment, "state"), map[string]any{
+	changed := alice.Request(t, handler, http.MethodPut, apitest.StatePath(issue, graphstore.KindComment+"/"+comment), map[string]any{
 		"state": graphstore.StateProposed, "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)
 	t.Logf("%s's second write of the comment under the run: status=%d body=%s", alice.name, changed.Code, changed.Body.String())

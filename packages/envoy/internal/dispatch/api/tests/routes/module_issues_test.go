@@ -30,7 +30,6 @@ var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidato
 
 var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
 	"POST /api/v1/projects/{key}/delivery-rank": noObject,
-	"POST /api/v1/delivery-rank":                noObject,
 })
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{

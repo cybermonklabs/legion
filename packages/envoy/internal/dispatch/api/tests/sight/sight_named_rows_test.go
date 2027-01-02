@@ -743,7 +743,7 @@ func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+child, "verification.md",
 		apitest.CheckServing("k1", "dispatch://"+root.Key+"/spec#b-r1"))
 	checksOf := func(login string) int {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+root.Key+"/coverage", nil, login)
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+root.Key+"/coverage", nil, login)
 		if read.Code != http.StatusOK {
 			t.Fatalf("GET the coverage of %s as %s: %d %s", root.Key, login, read.Code, read.Body.String())
 		}
@@ -943,8 +943,8 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 	})
 
 	t.Run("a pointer's far end", func(t *testing.T) {
-		issuePath := "/api/v1/issues/" + f.Seen.Issue
-		premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on SEEN's issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+f.Seen.Issue+"/lenses",
+		issuePath := "/api/v2/issues/" + f.Seen.Issue
+		premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on SEEN's issue", apitest.DispatchRequest(t, handler, http.MethodPost, issuePath+"/lenses",
 			map[string]any{"on": "dispatch://" + f.Seen.Issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
 		risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.WantStatus(t, "write a risk under it", apitest.DispatchRequest(t, handler, http.MethodPost, issuePath+"/risks", map[string]any{
 			"lens": premortem.Address, "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",

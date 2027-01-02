@@ -1524,6 +1524,16 @@ describe("renderInbound dispatch events", () => {
       }
     });
 
+    test("a move of a comment or a question that also marks it proposed takes back no accept", () => {
+      for (const kind of ["comment", "ask"]) {
+        expect(
+          read(
+            node({ kind, act: "moved", state_before: "settled", state_after: "proposed" })
+          ).content.split("\n")[0]
+        ).toBe(`On DSP-1, alice moved your ${kind} ${requirement} under ${message}.`);
+      }
+    });
+
     test("a restore says whether the node is accepted again or a proposal again", () => {
       for (const [after, says] of [
         ["settled", "it is accepted again"],

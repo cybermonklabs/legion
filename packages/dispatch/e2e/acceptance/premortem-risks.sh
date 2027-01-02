@@ -56,7 +56,7 @@ lenses_on() {
 }
 
 pointer() {
-  send POST "/api/v1/issues/$key/nodes/$(q "$1")/pointers" "$(jq -c --argjson a "$(actor)" '. + {actor: $a}' <<<"$2")"
+  send POST "/api/v2/issues/$key/nodes/$(q "$1")/pointers" "$(jq -c --argjson a "$(actor)" '. + {actor: $a}' <<<"$2")"
 }
 
 upload() {
@@ -73,7 +73,7 @@ upload() {
 }
 
 write_risk() {
-  send POST "/api/v1/issues/$key/risks" "$(jq -cn --arg l "$3" --arg c "${4-}" --arg h "$2" --argjson a "$(actor)" \
+  send POST "/api/v2/issues/$key/risks" "$(jq -cn --arg l "$3" --arg c "${4-}" --arg h "$2" --argjson a "$(actor)" \
     '{lens: $l, heading: $h, early_warning: "The first sign of \($h | ascii_downcase)",
       prevention: "What keeps \($h | ascii_downcase) from happening", actor: $a}
      + (if $c == "" then {} else {prevented_by: $c} end)')"
@@ -229,14 +229,14 @@ readonly risk2 risk2_id="${risk2#dispatch://risk/}"
 expect P1 "the second risk's write answers its lens and no check" \
   "$(jq -cn --arg l "$lens" '{lens: $l, prevented_by: []}')" '{lens, prevented_by}'
 
-send POST "/api/v1/issues/$key/constraints" "$(jq -cn --arg s "$standard" --arg r "$reference" --argjson a "$(actor)" \
+send POST "/api/v2/issues/$key/constraints" "$(jq -cn --arg s "$standard" --arg r "$reference" --argjson a "$(actor)" \
   '{standard: $s, reference: $r, actor: $a}')"
 want_status 201 P1 "write the constraint carrying a standard with its reference"
 standard_constraint="$(jq -er '.address' "$work/body")" || fail P1 "write the first constraint" "no address: $(body)"
 readonly standard_constraint
 pass P1 "wrote the constraint $standard_constraint"
 
-send POST "/api/v1/issues/$key/constraints" "$(jq -cn --argjson a "$(actor)" \
+send POST "/api/v2/issues/$key/constraints" "$(jq -cn --argjson a "$(actor)" \
   '{measurement: "p99 latency of one graph write", value: "41 ms", taken_where: "the staging cluster, 2026-11-12, 10 000 writes", actor: $a}')"
 want_status 201 P1 "write the constraint carrying a measurement with its value and where it was taken"
 measured_constraint="$(jq -er '.address' "$work/body")" || fail P1 "write the second constraint" "no address: $(body)"

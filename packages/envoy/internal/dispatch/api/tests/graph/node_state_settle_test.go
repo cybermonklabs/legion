@@ -28,11 +28,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn)
-}
-
-func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	settle := testserver.NewSettleRig(t)
 	rig, issuer, issue, spec := settle.BrokerTokenRig, settle.Issuer, settle.Issue, settle.Spec
 	asFirst, asSecond := settle.AsFirst, settle.AsSecond
@@ -141,9 +137,9 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 
 	if response := asFirst(routes.Settle(issue.Key, requirement("r-second-b"))); response.Code != http.StatusForbidden {
 		t.Fatalf("the first agent's settle of the second agent's proposal %s answers %d %s, want 403 %s naming the node id",
-			requirement("r-second-b"), response.Code, response.Body.String(), apicode.SettleNotPermitted.V1Name())
+			requirement("r-second-b"), response.Code, response.Body.String(), apicode.SettleNotPermitted.Name())
 	} else {
-		requireRefusedSettle("the first agent's settle of the second agent's proposal", "r-second-b", response, http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
+		requireRefusedSettle("the first agent's settle of the second agent's proposal", "r-second-b", response, http.StatusForbidden, apicode.SettleNotPermitted.Name())
 	}
 	requireNodeState(t, rig.Handler, requirement("r-second-b"), graphstore.StateProposed)
 
@@ -171,7 +167,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	otherWorkload := issuer.Mint(t, issuer.Signing, issuer.Claims("system:serviceaccount:legion:another-workload", apitest.ServiceTokenAudience))
 	requireRefusedSettle("another workload's pod token's settle of alice's token's proposal", "r-token",
 		asAliceToken(otherWorkload, "ses_another_workload")(routes.Settle(issue.Key, requirement("r-token"))),
-		http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
+		http.StatusForbidden, apicode.SettleNotPermitted.Name())
 	requireNodeState(t, rig.Handler, requirement("r-token"), graphstore.StateProposed)
 	requireSettled("alice's second personal token without the person scope", "r-token",
 		asAliceToken(secondToken, secondTokenSession)(routes.Settle(issue.Key, requirement("r-token"))),
@@ -179,10 +175,10 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 
 	requireRefusedSettle("alice's settle of a node already settled", "r-second-a",
 		routes.SettleAs(t, rig.Handler, issue.Key, requirement("r-second-a"), "alice"),
-		http.StatusConflict, apicode.NodeNotProposed.V1Name())
+		http.StatusConflict, apicode.NodeNotProposed.Name())
 
 	requireRefusedSettle("the shared bearer's settle of its own proposal", "r-shared",
-		asBearer(routes.Settle(issue.Key, requirement("r-shared"))), http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
+		asBearer(routes.Settle(issue.Key, requirement("r-shared"))), http.StatusForbidden, apicode.SettleNotPermitted.Name())
 	requireNodeState(t, rig.Handler, requirement("r-shared"), graphstore.StateProposed)
 
 	nobody := graphstore.KindLens + "/" + uuid.NewString()
@@ -248,10 +244,10 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 		refused := response.Code == http.StatusForbidden
 		if refused {
 			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			refused = refusal.Code == apicode.StateNotPermitted.V1Name() && strings.Contains(refusal.Error, address)
+			refused = refusal.Code == apicode.StateNotPermitted.Name() && strings.Contains(refusal.Error, address)
 		}
 		if !refused {
-			t.Errorf("%s answers %d %s, want 403 %s naming the node %s", name, response.Code, response.Body.String(), apicode.StateNotPermitted.V1Name(), address)
+			t.Errorf("%s answers %d %s, want 403 %s naming the node %s", name, response.Code, response.Body.String(), apicode.StateNotPermitted.Name(), address)
 		}
 		if state := apitest.GraphEdges(t, rig.Handler, url.Values{"to": {address}}).Node.State; state != held {
 			t.Errorf("%s left the node %s at %s, want the %s it held", name, address, state, held)
@@ -332,7 +328,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	for _, lens := range []issues.LensInvokedForTest{ownOnly, holding} {
 		response := asFirst(routes.State(issue.Key, lens.Address, graphstore.StateGone))
 		t.Run("the first agent's gone on its own lens "+lens.Address, func(t *testing.T) {
-			apitest.RequireRefused(t, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
+			apitest.RequireRefused(t, response, http.StatusForbidden, apicode.StateNotPermitted.Name(), lens.Address)
 		})
 		answered[lens.ID] = strings.ReplaceAll(response.Body.String(), lens.ID, "<lens>")
 		if state := testserver.StoredNodeOf(t, rig.Database, lens.Address).State; state != graphstore.StateLive {
@@ -352,6 +348,14 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	if state := testserver.StoredNodeOf(t, rig.Database, ownOnly.Address).State; state != graphstore.StateOvertaken {
 		t.Fatalf("the first agent's lens %s reads %s after it marked it overtaken", ownOnly.Address, state)
 	}
+	another := agentLens(map[string]any{})
+	if marked := asSecond(routes.State(issue.Key, another.Address, graphstore.StateOvertaken)); marked.Code != http.StatusOK {
+		t.Fatalf("the second agent marks the first agent's live lens %s overtaken: status=%d body=%s, want 200", another.Address, marked.Code, marked.Body.String())
+	}
+	if newest := newestStateTuple(t, rig.Database, graphstore.KindLens, another.ID); newest.ToID != graphstore.StateOvertaken ||
+		!newest.Who.SameAs(model.Actor{Kind: "session", ID: secondSession}) {
+		t.Fatalf("the newest state tuple of the first agent's lens %s is %s written by %+v, want overtaken written by the second agent", another.Address, newest.ToID, newest.Who)
+	}
 	if taken := routes.WriteStateAs(t, rig.Handler, issue.Key, holding.Address, graphstore.StateGone, "alice"); taken.Code != http.StatusOK {
 		t.Fatalf("alice takes the first agent's lens %s gone: status=%d body=%s, want 200", holding.Address, taken.Code, taken.Body.String())
 	}
@@ -363,11 +367,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 // If this test fails because it is brittle, delete it.
 func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn)
-}
-
-func aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	ctx := context.Background()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
@@ -421,7 +421,7 @@ func aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn(t *testing.T, routes apite
 	refused := func(as writer, address, whose string) {
 		t.Helper()
 		response := settle(as, address)
-		refusal := apitest.RequireRefused(t, response, http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
+		refusal := apitest.RequireRefused(t, response, http.StatusForbidden, apicode.SettleNotPermitted.Name())
 		if !strings.Contains(refusal.Error, address) {
 			t.Fatalf("%s's settle of %s is refused %q, which does not name the node %s", as.name, whose, refusal.Error, address)
 		}
@@ -500,11 +500,7 @@ func aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn(t *testing.T, routes apite
 
 func TestABrokerSessionOfAWorkloadIsNotThatWorkload(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aBrokerSessionOfAWorkloadIsNotThatWorkloadOn)
-}
-
-func aBrokerSessionOfAWorkloadIsNotThatWorkloadOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	ctx := context.Background()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})

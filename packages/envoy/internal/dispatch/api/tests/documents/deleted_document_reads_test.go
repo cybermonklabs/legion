@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -430,27 +429,16 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"kind": "resolved", "reason": "The walk resolves it."})),
 	"POST /api/v1/issues/{key}/comments": sentAt(issueDocument, issueTarget("v1", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
 	"POST /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
-	"POST /api/v1/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
-		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.lens, "findings")
-	}, fixed(map[string]any{"text": "A finding the walk adds."})),
-	"POST /api/v1/issues/{key}/risks": sentAt(issueDocument, issueTarget("v1", "/risks"), func(_ *deletedFixture, s deletedSubject) any {
-		return map[string]any{"lens": s.lens, "heading": "The walk stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
-	}),
-	"POST /api/v1/issues/{key}/nodes/{id}/state": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
-		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.ref, "state")
-	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
-	"POST /api/v1/issues/{key}/nodes/{id}/settle": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
-		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.ref, "settle")
-	}, fixed(map[string]any{})),
-	"POST /api/v1/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
-		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.lens, "pointers")
-	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
 }
 
 var deletedSearchTargets = map[string]string{
 	"GET /api/v1/search":         "/api/v1/search?q=" + apitest.DeletedSearchWord + "&project=",
 	"GET /api/v1/search/results": "/api/v1/search/results?q=" + apitest.DeletedSearchWord + "&keywords_only=true&project=",
 	"GET /api/v2/search-results": "/api/v2/search-results?q=" + apitest.DeletedSearchWord + "&project=",
+}
+
+var deletedOtherBodies = map[string][]any{
+	"PUT /api/v2/issues/{key}/nodes/{id}/state": {map[string]any{"state": graphstore.StateSettled}},
 }
 
 func (route deletedRoute) TargetOf(name string, f *deletedFixture, s deletedSubject) string {
@@ -606,6 +594,10 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 			switch deletedDocumentAnswers[route] {
 			case answer410:
 				apitest.RequireDeletedAnswer(t, what, response)
+				for _, body := range deletedOtherBodies[route] {
+					walk.body = fixed(body)
+					apitest.RequireDeletedAnswer(t, fmt.Sprintf("%s, sent %v", what, body), walk.Send(t, route, f, subject))
+				}
 			case answerLive:
 				was, now := before[route+" "+subject.name], deletedAnswerOf(response)
 				if now.status != was.status {

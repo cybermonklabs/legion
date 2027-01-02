@@ -148,9 +148,9 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		for _, of := range []apitest.ProjectFixture{f.Seen, f.Hidden} {
 			seedArchitectureSource(t, rig.Database, of.Key)
 			testserver.SeededID(t, rig, "comment", "/api/v1/artifacts/"+of.Document+"/comments", map[string]any{"body": "A remark on " + of.Key + "'s document."})
-			apitest.RequireTaken(t, "write "+of.Key+"'s constraint", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+of.Issue+"/constraints",
+			apitest.RequireTaken(t, "write "+of.Key+"'s constraint", rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+of.Issue+"/constraints",
 				map[string]any{"standard": of.Key + "'s rule", "reference": of.Key + "'s notes"}), http.StatusCreated)
-			apitest.RequireTaken(t, "write "+of.Key+"'s second constraint", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+of.Issue+"/constraints",
+			apitest.RequireTaken(t, "write "+of.Key+"'s second constraint", rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+of.Issue+"/constraints",
 				map[string]any{"standard": "An unplaced rule on " + of.Key, "reference": of.Key + "'s notes"}), http.StatusCreated)
 			apitest.SeedExec(t, rig.Database, "take the project off its node", `update graph_nodes set project_key = null
 				where kind = $1 and attributes->>'standard' = 'An unplaced rule on ' || $2`, graphstore.KindConstraint, of.Key)

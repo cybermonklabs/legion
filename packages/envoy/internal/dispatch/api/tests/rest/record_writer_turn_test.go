@@ -32,7 +32,7 @@ func TestTheRecordsOfABusyIssueAndTheSettingsOfABusyProjectWaitWithNoConnection(
 				wait: slices.Concat(
 					turnRequests(turnWriters/2, func(i int) turnRequest {
 						return turnRequest{
-							name: fmt.Sprintf("constraint %d", i), method: http.MethodPost, target: "/api/v1/issues/" + busy + "/constraints",
+							name: fmt.Sprintf("constraint %d", i), method: http.MethodPost, target: "/api/v2/issues/" + busy + "/constraints",
 							body: map[string]any{"standard": fmt.Sprintf("Standard %d", i), "reference": "section 1"},
 						}
 					}),

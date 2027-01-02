@@ -38,7 +38,7 @@ func TestReferencedByPagesAndCountLeaveOutALensAndAConstraintTheirAuthorReserved
 			body         map[string]any
 		}{
 			{graphstore.KindLens, apitest.NodeRoutes{}.Lenses(issue), lens},
-			{graphstore.KindConstraint, "/api/v1/issues/" + issue + "/constraints", constraint},
+			{graphstore.KindConstraint, apitest.NodeRoutes{}.Under(issue, "/constraints"), constraint},
 		} {
 			what := "POST " + write.target + ", alice's " + visibility + " " + write.kind + " of the issue"
 			response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodPost, write.target, write.body, "alice"), http.StatusCreated)

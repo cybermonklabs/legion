@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves two reads of `/api/v1`. Each answers `410 API_V1_ENDED` and names its address under `/api/v2`, which takes the same input and answers the same body. A refusal there is an RFC 9457 problem under `application/problem+json` that still holds `code` and `error`.
+  - `GET /api/v1/issues/{key}/coverage`: `GET /api/v2/issues/{key}/coverage`. A `dispatch` command of an older release prints the text of the `410` where the coverage of an issue stood, and the rest of its output stays.
+  - `POST /api/v1/delivery-rank`: `POST /api/v2/delivery-rank`. `POST /api/v1/projects/{key}/delivery-rank` stays.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-10573

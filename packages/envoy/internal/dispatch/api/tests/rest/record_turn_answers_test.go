@@ -99,8 +99,15 @@ func (r recordRig) lens(t *testing.T, kind string, triggeredBy *string) issues.L
 	})
 }
 
+func (r recordRig) node(path string, body map[string]any) turnRequest {
+	return turnRequest{name: "the write to " + path, method: http.MethodPost, target: apitest.NodeRoutes{}.Under(r.issue, path), body: body}
+}
+
 func (r recordRig) state(address, state string) turnRequest {
-	return r.post(apitest.NodePath(address, "state"), map[string]any{"state": state})
+	return turnRequest{
+		name: "the state " + state + " of " + address, method: http.MethodPut, target: apitest.StatePath(r.issue, address),
+		body: map[string]any{"state": state},
+	}
 }
 
 func (r recordRig) pointer(address, kind, action, to string, from *string) turnRequest {
@@ -108,7 +115,7 @@ func (r recordRig) pointer(address, kind, action, to string, from *string) turnR
 	if from != nil {
 		body["from"] = *from
 	}
-	return r.post(apitest.NodePath(address, "pointers"), body)
+	return r.node(apitest.NodePath(address, "pointers"), body)
 }
 
 func (r recordRig) proposeDuringUpload(t *testing.T, spec, id string) recordScene {
@@ -172,7 +179,7 @@ func TestARecordWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 			name: "a constraint moved from one that went away", status: http.StatusNotFound, refused: "NOT_FOUND",
 			scene: func(t *testing.T, r recordRig) recordScene {
 				constraint := func(standard string) string {
-					return recordMade[issues.ConstraintReadForTest](t, r, r.post("/constraints", map[string]any{"standard": standard, "reference": "its first section"})).Address
+					return recordMade[issues.ConstraintReadForTest](t, r, r.node("/constraints", map[string]any{"standard": standard, "reference": "its first section"})).Address
 				}
 				from, to, requirement := constraint("The old standard"), constraint("The new standard"), r.block("spec", "r1")
 				requireTurnsSucceed(t, r.process.send(t, r.pointer(requirement, graphstore.TupleConstrainedBy, issuekit.PointerAppendForTest, from, nil)))
@@ -244,7 +251,7 @@ func TestARecordWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 		{
 			name: "a prevention by a check whose document was created", status: http.StatusOK,
 			scene: func(t *testing.T, r recordRig) recordScene {
-				risk := recordMade[issues.RiskWrittenForTest](t, r, r.post("/risks", map[string]any{
+				risk := recordMade[issues.RiskWrittenForTest](t, r, r.node("/risks", map[string]any{
 					"lens": r.lens(t, graphstore.LensKindPreMortem, nil).Address, "heading": "The migration locks the table.",
 					"early_warning": "Writes queue.", "prevention": "Build the index concurrently.",
 				}))
@@ -260,7 +267,7 @@ func TestARecordWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 			scene: func(t *testing.T, r recordRig) recordScene {
 				return recordScene{
 					change: r.upload(t, "verification.md", apitest.CheckServing("k1", r.block("spec", "r1"))),
-					write: r.post("/risks", map[string]any{
+					write: r.node("/risks", map[string]any{
 						"lens": r.lens(t, graphstore.LensKindPreMortem, nil).Address, "heading": "The migration locks the table.",
 						"early_warning": "Writes queue.", "prevention": "Build the index concurrently.",
 						"prevented_by": r.block("artifact/verification-md", "k1"),

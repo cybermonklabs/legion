@@ -745,7 +745,7 @@ describe("the boxes and the send (R9, R11)", () => {
     const users = spyOn(api, "listUsers").mockResolvedValue([]);
     const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([plannerAgent()]));
     const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
-      issueCollaborators({ issue_key: KEY })
+      issueCollaborators()
     );
     const search = spyOn(api, "search").mockResolvedValue(searchResponse([]));
     const drawn = drawThreads(threadsAt(FIRST_MESSAGE?.message.id));

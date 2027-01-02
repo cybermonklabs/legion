@@ -24,11 +24,7 @@ import (
 
 func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theStateRouteRefusesAnAskBlockAndWritesTheAskOn)
-}
-
-func theStateRouteRefusesAnAskBlockAndWritesTheAskOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	handler, database := testserver.BlockAskHandler(t)
 	ctx := context.Background()
 	const question = "Ship the cache this week?"
@@ -53,14 +49,14 @@ func theStateRouteRefusesAnAskBlockAndWritesTheAskOn(t *testing.T, routes apites
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
 		response := routes.WriteStateAs(t, handler, issue.Key, block, state, "alice")
 		t.Run(state+" on the ask block by its dispatch address", func(t *testing.T) {
-			apitest.RequireRefused(t, response, http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
+			apitest.RequireRefused(t, response, http.StatusConflict, apicode.AskHoldsState.Name(), block, ask)
 		})
 	}
 	apitest.RequireRefused(t, routes.WriteStateAs(t, handler, issue.Key, blockNode, graphstore.StateProposed, "alice"),
-		http.StatusConflict, apicode.AskHoldsState.V1Name(), ask)
+		http.StatusConflict, apicode.AskHoldsState.Name(), ask)
 	apitest.RequireRefused(t,
 		routes.SettleAs(t, handler, issue.Key, block, "alice"),
-		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
+		http.StatusConflict, apicode.AskHoldsState.Name(), block, ask)
 	if after := testserver.StoredStateOf(t, database, block); after != blockBefore {
 		t.Fatalf("the refused writes moved the block %s from %+v to %+v", block, blockBefore, after)
 	}
@@ -90,11 +86,7 @@ func theStateRouteRefusesAnAskBlockAndWritesTheAskOn(t *testing.T, routes apites
 
 func TestTheStateRouteRefusesACopiedAskBlockNamingItsSourceAsk(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theStateRouteRefusesACopiedAskBlockNamingItsSourceAskOn)
-}
-
-func theStateRouteRefusesACopiedAskBlockNamingItsSourceAskOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	copied := uploadAskBlockCopy(t, "Copy of a question")
 	testwait.Eventually(t, fmt.Sprintf("the copy's block %s to hold a current copied_from to ask %s", copied.blockNode, copied.askID), func() bool {
 		ties := apitest.CurrentTies(t, copied.database, copied.blockNode, graphstore.TupleCopiedFrom)
@@ -108,11 +100,7 @@ func theStateRouteRefusesACopiedAskBlockNamingItsSourceAskOn(t *testing.T, route
 
 func TestTheStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNames(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNamesOn)
-}
-
-func theStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNamesOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	copied := uploadAskBlockCopy(t, "An unclaimed copy of a question")
 	testserver.AwaitSettledVersionHolding(t, copied.handler, copied.database, copied.document.ID, `copied_from="`+copied.askID+`"`)
 	if removed, err := copied.database.Pool.Exec(context.Background(), `delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`,
@@ -172,9 +160,9 @@ func (c askBlockCopy) requireStateRefused(t *testing.T, routes apitest.NodeRoute
 	askBefore := testserver.StoredStateOf(t, c.database, c.ask)
 
 	apitest.RequireRefused(t, routes.WriteStateAs(t, c.handler, c.issue, block, graphstore.StateProposed, "alice"),
-		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, c.ask)
+		http.StatusConflict, apicode.AskHoldsState.Name(), block, c.ask)
 	apitest.RequireRefused(t, routes.SettleAs(t, c.handler, c.issue, block, "alice"),
-		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, c.ask)
+		http.StatusConflict, apicode.AskHoldsState.Name(), block, c.ask)
 	if after := testserver.StoredStateOf(t, c.database, block); after != blockBefore {
 		t.Fatalf("the refused write moved the copied block %s from %+v to %+v", block, blockBefore, after)
 	}

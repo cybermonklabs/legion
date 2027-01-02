@@ -92,10 +92,10 @@ var callerWholeMounts = []string{
 	// A person who is no administrator approves.
 	"POST /api/v1/artifacts/{id}/reviews",
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
-	// Its handler judges the caller by what the request names (callerValueChecks).
-	"POST /api/v1/issues/{key}/nodes/{id}/settle",
 	// The approve-only gate reads the kind of an ask that its token sees.
 	"POST /api/v1/asks/{id}/answer",
+	// Its handler judges the caller by what the request names (callerValueChecks).
+	"PUT /api/v2/issues/{key}/nodes/{id}/state",
 	// A token with a cut searches only what the index held at the cut.
 	"GET /api/v1/search",
 	"GET /api/v1/search/results",

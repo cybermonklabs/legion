@@ -559,21 +559,21 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 			return map[string]any{"prevented_by": entries, "dry_run": dryRun}
 		}
 	}
-	convertPath := "/artifacts/" + rig.Slug + "/premortem-convert"
+	convertTarget := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
 	writes := []struct {
-		name, path string
-		body       func(check string) map[string]any
-		refused    int
-		code       string
-		taken      int
-		converts   bool
+		name, target string
+		body         func(check string) map[string]any
+		refused      int
+		code         string
+		taken        int
+		converts     bool
 	}{
-		{"a risk", "/risks", riskBody, http.StatusNotFound, "NOT_FOUND", http.StatusCreated, false},
-		{"an append", apitest.NodePath(apitest.DecodeBody[issues.RiskWrittenForTest](t, written).Address, "pointers"), func(check string) map[string]any {
+		{"a risk", rig.Routes.Under(rig.Issue, "/risks"), riskBody, http.StatusNotFound, "NOT_FOUND", http.StatusCreated, false},
+		{"an append", rig.Routes.Under(rig.Issue, apitest.NodePath(apitest.DecodeBody[issues.RiskWrittenForTest](t, written).Address, "pointers")), func(check string) map[string]any {
 			return map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": check}
 		}, http.StatusNotFound, "NOT_FOUND", http.StatusOK, false},
-		{"a dry run", convertPath, conversion(true), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK, false},
-		{"a conversion", convertPath, conversion(false), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK, true},
+		{"a dry run", convertTarget, conversion(true), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK, false},
+		{"a conversion", convertTarget, conversion(false), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK, true},
 	}
 	setVisibility := func(t *testing.T, visibility string) {
 		t.Helper()
@@ -604,11 +604,11 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 		refusedAs := func(t *testing.T, lookup lookup) string {
 			t.Helper()
 			setVisibility(t, "private")
-			path, body := "/api/v1/issues/"+rig.Issue+write.path, write.body(lookup.check)
-			request := apitest.NewDispatchRequest(t, http.MethodPost, path, body, "bob")
+			body := write.body(lookup.check)
+			request := apitest.NewDispatchRequest(t, http.MethodPost, write.target, body, "bob")
 			if lookup.token != "" {
 				body["actor"] = map[string]any{"kind": "session", "id": apitest.UnreadableRowSession}
-				request = apitest.BrokerRequest(t, http.MethodPost, path, body, "Bearer "+lookup.token, "")
+				request = apitest.BrokerRequest(t, http.MethodPost, write.target, body, "Bearer "+lookup.token, "")
 			}
 			var answer *httptest.ResponseRecorder
 			if lookup.appears {
@@ -638,7 +638,7 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 	taken := func(t *testing.T, index int, check, held string, whileItWaits func()) {
 		t.Helper()
 		write := writes[index]
-		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(check), "bob")
+		request := apitest.NewDispatchRequest(t, http.MethodPost, write.target, write.body(check), "bob")
 		if answer := answeredAfterWaiting(t, write.name, held, request, whileItWaits); answer.Code != write.taken {
 			t.Errorf("%s answers %d %s, want %d", write.name, answer.Code, answer.Body, write.taken)
 		}

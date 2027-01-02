@@ -70,7 +70,7 @@ func (r SettleRig) Invoke(t *testing.T, name string, as apitest.Sender, body map
 
 func (r SettleRig) Risk(t *testing.T, name string, as apitest.Sender, lens string) issues.RiskWrittenForTest {
 	t.Helper()
-	return apitest.DecodeBody[issues.RiskWrittenForTest](t, r.Posted(t, name, "/api/v1/issues/"+r.Issue.Key+"/risks", as, map[string]any{
+	return apitest.DecodeBody[issues.RiskWrittenForTest](t, r.Posted(t, name, "/api/v2/issues/"+r.Issue.Key+"/risks", as, map[string]any{
 		"lens": lens, "heading": name, "early_warning": "It shows early.", "prevention": "It is kept from happening.",
 	}))
 }

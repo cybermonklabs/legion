@@ -61,7 +61,7 @@ func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *te
 	}
 	requireListed("all three proposed", graphstore.StateProposed)
 	for _, address := range addresses {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.StatePath(issue.Key, address, "settle"), nil, "alice")
+		response := apitest.WriteStateAs(t, handler, issue.Key, address, graphstore.StateSettled, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("settle %s: status=%d body=%s", address, response.Code, response.Body.String())
 		}

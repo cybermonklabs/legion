@@ -50,10 +50,9 @@ body: |-
   builds side by side. It also keeps draining when this release rolls out again after a rollback
   to the release before.
 
-  `POST /api/v1/issues/{key}/nodes/{id}/state` moves a node's state, `GET
-  /api/v1/issues/{key}/proposed` lists the proposed nodes of an issue, and
-  `POST /api/v1/issues/{key}/nodes/{id}/settle` lets a person or the node's author settle a proposed
-  node. Any other move of a node into or out of proposed or settled takes the same rule: any other
+  `PUT /api/v2/issues/{key}/nodes/{id}/state` moves a node's state, `GET
+  /api/v1/issues/{key}/proposed` lists the proposed nodes of an issue, and the state `settled` lets
+  a person or the node's author settle a proposed node. Any other move of a node into or out of proposed or settled takes the same rule: any other
   caller is refused with `403 STATE_NOT_PERMITTED`, so the shared agent token makes no such move.
   A state write or settle on the block of an `:::ask` block returns `409 ASK_HOLDS_STATE` and
   writes nothing, naming the ask whose node holds the question's state (the block's own ask or

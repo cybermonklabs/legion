@@ -23,20 +23,14 @@ const UNSTORED_CONFLICTS: ReadonlySet<string> = new Set([
 ]);
 
 export const V1_UNKEYED_WRITES: Readonly<Record<string, true>> = {
-  "POST /api/v1/delivery-rank": true,
   "POST /api/v1/projects/{key}/delivery-rank": true,
 };
 
 const RELEASED_REFUSALS: Readonly<Record<string, true>> = {
   "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": true,
-  "POST /api/v1/issues/{key}/constraints": true,
-  "POST /api/v1/issues/{key}/nodes/{id}/findings": true,
-  "POST /api/v1/issues/{key}/nodes/{id}/pointers": true,
-  "POST /api/v1/issues/{key}/nodes/{id}/settle": true,
-  "POST /api/v1/issues/{key}/nodes/{id}/state": true,
-  "POST /api/v1/issues/{key}/risks": true,
   "POST /api/v2/issues/{key}/constraints": true,
   "POST /api/v2/issues/{key}/lenses": true,
+  "POST /api/v2/issues/{key}/node-operations": true,
   "POST /api/v2/issues/{key}/nodes/{id}/findings": true,
   "POST /api/v2/issues/{key}/nodes/{id}/pointers": true,
   "POST /api/v2/issues/{key}/risks": true,

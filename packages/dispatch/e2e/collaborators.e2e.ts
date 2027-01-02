@@ -122,7 +122,7 @@ test("the Collaborators tab lists the issue's Legion agents while the Envoy list
 
   try {
     const page = await alice.newPage();
-    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
+    const collaborators = answerTo(page, "GET", `/api/v2/issues/${issueKey}/collaborators`);
     await page.goto(`/issues/${issueKey}/collaborators`);
     const tab = page.getByRole("tabpanel", { name: "Collaborators" });
     await expectCollaboratorsWhileListenerDown(collaborators, issueKey, tab);

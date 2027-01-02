@@ -158,13 +158,7 @@ func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes api
 
 func TestTheReasoningRoutesRefuseAndStoreNothing(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theReasoningRoutesRefuseAndStoreNothingOn)
-}
-
-func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 
 	before, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
 	apitest.RequireRefused(t, rig.PostLens(map[string]any{"on": rig.Spec}, "alice"),
@@ -234,13 +228,7 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 
 func TestAPointerRetargetMovesTheKindAndKeepsThePlace(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aPointerRetargetMovesTheKindAndKeepsThePlaceOn)
-}
-
-func aPointerRetargetMovesTheKindAndKeepsThePlaceOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", nil)
 	place := rig.Current(graphstore.KindLens, lens.ID, graphstore.TuplePartOf)
 
@@ -361,13 +349,7 @@ func aFarEndTheCallerMayNotSeeAnswersAsNoNodeOn(t *testing.T, routes apitest.Nod
 
 func TestARisksPreventedByIsACheckOfAnyIssueOfItsProject(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn)
-}
-
-func aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
-	rig.Routes = routes
 	foreign, foreignNode := rig.OtherProjectCheck()
 	premortem := rig.Invoke(rig.Requirement, graphstore.LensKindPreMortem, "alice", nil)
 	riskBody := func(preventedBy string) map[string]any {
@@ -455,13 +437,7 @@ func aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn(t *testing.T, routes apit
 // If this test fails because it is brittle, delete it.
 func TestARetiredDocumentsChecksPreventNoRisk(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aRetiredDocumentsChecksPreventNoRiskOn)
-}
-
-func aRetiredDocumentsChecksPreventNoRiskOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
-	rig.Routes = routes
 	ctx := context.Background()
 	premortem := rig.Invoke(rig.Requirement, graphstore.LensKindPreMortem, "alice", nil)
 	riskBody := func(heading, check string) map[string]any {
@@ -644,13 +620,7 @@ func TestALensOnABlockOfACommentStandsOnItWhereEveryReaderKeysIt(t *testing.T) {
 
 func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aChildIsNeverWiderThanItsParentOn)
-}
-
-func aChildIsNeverWiderThanItsParentOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	hidden := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", map[string]any{
 		"visibility": graphstore.VisibilityAuthor, "findings": []string{"Her own finding."},
 	})
