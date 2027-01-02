@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync/atomic"
 )
 
 // Recovery answers the repeat of a write that was committed under the same Idempotency-Key, from the point
@@ -31,7 +32,9 @@ type Replays int
 const (
 	// ReplaysLost is a repeat whose first answer was lost. A kept answer goes back as it was kept.
 	ReplaysLost Replays = iota + 1
-	// ReplaysEach is each repeat of a success, which is always answered by the Recovery.
+	// ReplaysEach is each repeat of a success, which is always answered by the Recovery. Only a success that
+	// says that it keeps no point (KeepNoRecoveryPoint) gives its kept answer, as AuthorizeStoredSuccess
+	// judges it, so a binding can give both.
 	ReplaysEach
 	// ReplaysMerged is each repeat, and the server adds two things to the Recovery's answer: the members
 	// that only the kept answer has, such as its advice, and the recipients of the comment or the message
@@ -69,11 +72,23 @@ func Recover[P, O any](replay func(ctx context.Context, request *Request, point 
 	}}
 }
 
+// NoRecoveryPointKey is the context key of the mark that KeepNoRecoveryPoint sets.
+type NoRecoveryPointKey struct{}
+
+// KeepNoRecoveryPoint says that the success of this request keeps no recovery point, on purpose: a repeat gets
+// the kept answer, as the operation's AuthorizeStoredSuccess judges it. A point that the request keeps too
+// counts more.
+func KeepNoRecoveryPoint(ctx context.Context) {
+	if noPoint, keyed := ctx.Value(NoRecoveryPointKey{}).(*atomic.Bool); keyed {
+		noPoint.Store(true)
+	}
+}
+
 func (recovery *Recovery) fits(binding Binding) error {
 	body, has := binding.output.FieldByName("Body")
 	switch {
-	case binding.hooks.AuthorizeStoredSuccess != nil:
-		return errors.New("its binding gives a Recovery and AuthorizeStoredSuccess, and only one of them can answer a repeat")
+	case binding.hooks.AuthorizeStoredSuccess != nil && recovery.Replays != ReplaysEach:
+		return errors.New("its binding gives a Recovery and AuthorizeStoredSuccess, and both stand together under ReplaysEach alone")
 	case recovery.output != binding.output:
 		return fmt.Errorf("its Recovery answers a %s, and the operation a %s", recovery.output, binding.output)
 	case !has || body.Type.Kind() == reflect.Func:

@@ -207,6 +207,9 @@ const StoredOwnRefusal = StoredSuccessorValue + "own refusal"
 
 const StoredWriter = StoredSuccessorValue + "writer"
 
+// StoredNoPoint marks a kept success that keeps no recovery point on purpose.
+const StoredNoPoint = StoredSuccessorValue + "no recovery point"
+
 type KeySettlement struct {
-	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand bool
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand, NoPoint bool
 }
