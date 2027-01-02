@@ -266,6 +266,7 @@ test("at 1440 px a row of each list is 37 px high, and the repositories' numbers
   await expect(repositoriesOf(page).getByRole("row", { name: "acme/core" })).toBeVisible();
   for (const name of ["People with access", "Groups with access", "Architecture repositories"]) {
     const list = page.getByRole("region", { exact: true, name });
+    await expect.poll(async () => (await drawnRows(list)).length).toBeGreaterThan(0);
     expect(new Set(await drawnRows(list)), `the rows of ${name}`).toEqual(new Set([37]));
   }
   const ends = await repositoriesOf(page).evaluate((region) => {

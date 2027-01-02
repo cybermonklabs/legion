@@ -27,9 +27,7 @@ export function repositoryRow(page: Page, repo: string): Locator {
 export async function typeRepository(page: Page, repo: string, branch = "main"): Promise<Locator> {
   const dialog = page.getByRole("dialog", { exact: true, name: "Add a repository" });
   if ((await dialog.count()) === 0) {
-    await repositoriesOf(page)
-      .getByRole("button", { exact: true, name: "Add a repository" })
-      .click();
+    await page.getByRole("button", { exact: true, name: "Add a repository" }).click();
   }
   await dialog.getByRole("textbox", { exact: true, name: "Repository" }).fill(repo);
   await dialog.getByRole("textbox", { exact: true, name: "Branch" }).fill(branch);
