@@ -3,6 +3,7 @@ load("//bazel/go:build_inputs_test.bzl", "go_build_inputs_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:command_result.bzl", "command_rule_test")  # keep
 load(":defs.bzl", "dead_code_report")  # keep
 
 all_files()
@@ -81,7 +82,8 @@ dead_code_report(
 )
 
 # keep
-build_test(
+command_rule_test(
+    build_test,
     name = "deadcode_test",
     size = "small",
     targets = [":deadcode"],
@@ -158,7 +160,8 @@ go_build_inputs_test(
 )
 
 # keep
-build_test(
+command_rule_test(
+    build_test,
     name = "unused_test",
     size = "small",
     targets = [":unused"],

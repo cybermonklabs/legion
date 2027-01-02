@@ -8,6 +8,7 @@ here and not in a build's wall time.
 """
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("//bazel/sh:command_result.bzl", "command_rule_test")
 
 _MODULE_FILES = ["go.mod", "go.sum", "go.work", "go.work.sum"]
 
@@ -51,7 +52,7 @@ def _go_build_inputs_test_impl(ctx):
         )
     return analysistest.end(env)
 
-go_build_inputs_test = analysistest.make(
+_go_build_inputs_test = analysistest.make(
     _go_build_inputs_test_impl,
     doc = "Refuses an action that reads a workspace `go.mod` the projected manifests cover, and names every module file it reads either way.",
     attrs = {
@@ -64,3 +65,7 @@ go_build_inputs_test = analysistest.make(
         "workspace": attr.label(default = "//:go_work", doc = "The workspace and module files of the checkout."),
     },
 )
+
+def go_build_inputs_test(name, **kwargs):
+    """The analysis test, run by command_rule_test so its attempt writes a command report, which an analysis test's own script does not."""
+    command_rule_test(_go_build_inputs_test, name = name, **kwargs)
