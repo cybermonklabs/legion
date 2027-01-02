@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "api.go",
         "api_run.go",
+        "auth_view_run.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatchcli/corecmd",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -17,11 +18,15 @@ go_library(
 
 go_test(
     name = "corecmd_test",
-    srcs = ["api_test.go"],
+    srcs = [
+        "api_test.go",
+        "auth_view_test.go",
+    ],
     embed = [":corecmd"],
     deps = [
         "//packages/envoy/clikit",
         "//packages/envoy/dispatchclient",
+        "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/cmdtest",
     ],
 )
