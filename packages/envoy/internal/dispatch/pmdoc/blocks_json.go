@@ -3,6 +3,8 @@ package pmdoc
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 )
 
 // EncodeBlocks is blocks as the JSON of ProseMirror, with every attribute that they hold. It checks
@@ -27,6 +29,47 @@ func DecodeBlocks(encoded []byte) ([]*Node, error) {
 		sortNodeMarks(blocks[index])
 	}
 	return blocks, nil
+}
+
+// UnknownIn names the first node, mark or attribute in block that this build does not know or cannot
+// read, which block holds all the same, and is empty where there is none. It leaves the attributes of a
+// typed block to its validation.
+func UnknownIn(block *Node) string {
+	manifest, unknown := active.Load(), ""
+	Walk(block, func(node *Node) bool {
+		if unknown == "" {
+			unknown = manifest.unknownOn(node)
+		}
+		return unknown == ""
+	})
+	return unknown
+}
+
+func (m *compiledManifest) unknownOn(node *Node) string {
+	if _, typed := m.types[node.Type]; !typed && !m.nodes[node.Type] {
+		return fmt.Sprintf("the node %q", node.Type)
+	}
+	if name := node.Attrs.carried.first(); name != "" {
+		return fmt.Sprintf("the attribute %q of a %q", name, node.Type)
+	}
+	for _, mark := range node.Marks {
+		if !m.marks[mark.Type] {
+			return fmt.Sprintf("the mark %q", mark.Type)
+		}
+		if name := mark.Attrs.carried.first(); name != "" {
+			return fmt.Sprintf("the attribute %q of a %q", name, mark.Type)
+		}
+	}
+	return ""
+}
+
+func (c carriedAttrs) first() string {
+	for _, name := range slices.Sorted(maps.Keys(c)) {
+		if c[name] != nil {
+			return name
+		}
+	}
+	return ""
 }
 
 func (n *Node) toJSON() *jsonNode {

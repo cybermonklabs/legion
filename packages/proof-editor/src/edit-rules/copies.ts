@@ -8,7 +8,8 @@ export function withId(node: ProseMirrorNode, id: string | null): ProseMirrorNod
 export function sameAttributes(one: ProseMirrorNode, other: ProseMirrorNode): boolean {
   return Object.keys(one.attrs).every(
     (name) =>
-      name === BLOCK_ID_ATTR || JSON.stringify(one.attrs[name]) === JSON.stringify(other.attrs[name])
+      name === BLOCK_ID_ATTR ||
+      JSON.stringify(one.attrs[name]) === JSON.stringify(other.attrs[name])
   );
 }
 

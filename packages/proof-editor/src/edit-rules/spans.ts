@@ -37,7 +37,8 @@ export function inlineIn(
   { block, start }: Textblock,
   { from, to }: Range
 ): readonly ProseMirrorNode[] {
-  return block.cut(from - start, to - start).children;
+  const inside = (pos: number) => Math.min(Math.max(pos - start, 0), block.content.size);
+  return block.cut(inside(from), inside(to)).children;
 }
 
 export function spansOver({ block, start }: Textblock, range: Range): readonly MarkedSpan[] {
@@ -99,7 +100,9 @@ export function marksKept(
 ): CoveringMarks {
   const runs = places.flatMap((place) => inlineIn(place, match)).filter((run) => run.isText);
   const isReplaced = (link: Mark) => {
-    const spans = places.flatMap((place) => spansOver(place, match)).filter(({ mark }) => mark.eq(link));
+    const spans = places
+      .flatMap((place) => spansOver(place, match))
+      .filter(({ mark }) => mark.eq(link));
     return spans.every((span) => covers(match, span) && writtenAsItsText(span));
   };
   return {

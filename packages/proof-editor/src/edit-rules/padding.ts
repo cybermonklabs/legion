@@ -25,8 +25,9 @@ export function joinsTwo(doc: ProseMirrorNode, { from, to }: Range, type: string
 
 function tablesIn(doc: ProseMirrorNode, first: number, last: number): readonly HeldTable[] {
   const $start = doc.resolve(0);
+  const [from, to] = [first, last + 1].map((index) => Math.min(index, doc.childCount));
   const tables: HeldTable[] = [];
-  doc.nodesBetween($start.posAtIndex(first), $start.posAtIndex(last + 1), (node, pos) => {
+  doc.nodesBetween($start.posAtIndex(from), $start.posAtIndex(to), (node, pos) => {
     if (node.type.name === "table") tables.push({ node, pos });
     return node.type.name !== "table" && !node.isTextblock;
   });

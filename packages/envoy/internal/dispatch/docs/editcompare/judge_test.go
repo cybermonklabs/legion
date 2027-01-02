@@ -230,6 +230,9 @@ func settled(answer docs.EditAnswerForTest, given map[string]struct{}) settledAn
 		return strings.Join(slices.Sorted(strings.SplitSeq(list, ", ")), ", ")
 	})
 	for _, offset := range answer.Offsets {
+		if offset.From == offset.To {
+			continue
+		}
 		made.places = append(made.places, blockText{ID: rename(offset.ID), text: rename(answer.Markdown[offset.From:offset.To])})
 	}
 	return made

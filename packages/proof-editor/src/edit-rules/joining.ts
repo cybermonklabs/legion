@@ -2,6 +2,7 @@ import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { sameAttributes, withChildren } from "./copies.js";
 import type { Range } from "./matches.js";
 import { climbed, Remains, type Unplaced } from "./placing.js";
+import type { Run } from "./run.js";
 import { shapeRefusal, typedBlockOf } from "./shape.js";
 
 type Nodes = readonly ProseMirrorNode[];
@@ -15,7 +16,12 @@ export type Joining =
   | { readonly is: "empties a typed block" }
   | Unplaced;
 
-export function joined(doc: ProseMirrorNode, { from, to }: Range, line: Nodes = []): Joining {
+export function joined(
+  run: Run,
+  doc: ProseMirrorNode,
+  { from, to }: Range,
+  line: Nodes = []
+): Joining {
   const $from = doc.resolve(from);
   const $to = doc.resolve(to);
   const { parent: left } = $from;
@@ -25,7 +31,7 @@ export function joined(doc: ProseMirrorNode, { from, to }: Range, line: Nodes = 
   if (!$from.sameParent($to) && left.type === right.type && !sameAttributes(left, right)) {
     const { paragraph } = doc.type.schema.nodes;
     const between = line.length === 0 ? [] : [paragraph.create(null, [...line])];
-    return climbed(doc, { from, to }, between, {
+    return climbed(run, doc, { from, to }, between, {
       before: before.size === 0 ? [] : [left.copy(before)],
       after: behind.size === 0 ? [] : [right.copy(behind)],
     });

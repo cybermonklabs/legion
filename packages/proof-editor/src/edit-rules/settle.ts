@@ -1,5 +1,5 @@
 import type { TextCounts } from "@legion/contracts/dispatch-editor-text";
-import { Mark, type Node as ProseMirrorNode } from "@milkdown/prose/model";
+import { Fragment, Mark, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { blockIdOf, withBlockIds } from "../editor/schema/block-ids.js";
 import { aligned, writtenChildren } from "../read-back.js";
 import type { Writing } from "../server-text.js";
@@ -70,6 +70,17 @@ function isEmptiedTask(node: ProseMirrorNode): boolean {
   );
 }
 
+function withIds(run: Run): ProseMirrorNode {
+  const { doc } = run;
+  const nameIn = (blocks: ProseMirrorNode) => withBlockIds(blocks, () => run.freshId());
+  if (!run.request.changes.some((change) => "at" in change)) return nameIn(doc);
+  const stood = new Set(run.start.children);
+  const written = doc.children.filter((block) => !stood.has(block));
+  const named = nameIn(doc.copy(Fragment.fromArray(written))).children;
+  let at = 0;
+  return doc.copy(Fragment.fromArray(doc.children.map((each) => (stood.has(each) ? each : named[at++]))));
+}
+
 interface HeldBefore {
   readonly block: ProseMirrorNode;
   readonly node: ProseMirrorNode;
@@ -84,7 +95,7 @@ class Settling {
 
   constructor(run: Run) {
     this.#run = run;
-    this.#doc = withBlockIds(run.doc, () => run.freshId());
+    this.#doc = withIds(run);
     this.#writer = new DocumentWriter(run, this.#doc);
   }
 

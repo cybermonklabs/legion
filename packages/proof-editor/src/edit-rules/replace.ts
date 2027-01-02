@@ -312,7 +312,7 @@ function replaceByBlocks(
   const before = run.doc;
   const step = run.step(next);
   if (refersAhead(run, written)) readAtTheEnd(run, FIELD);
-  else refuseMisread(run, before, { field: FIELD, inAnItem: true });
+  else refuseMisread(run, before, FIELD);
   return step;
 }
 

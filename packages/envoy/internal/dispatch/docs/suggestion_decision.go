@@ -53,7 +53,10 @@ func (d suggestionDecision) rejectIn(ctx context.Context, codec doctext.Codec, s
 		return start.editor.decided()
 	}
 	next, err := rejectedInsert(start.node, d.id)
-	return decidedSuggestion{tree: next}, err
+	if err != nil {
+		return decidedSuggestion{}, err
+	}
+	return decidedSuggestion{tree: pmdoc.SettleDerived(start.node, next, nil)}, nil
 }
 
 func (d suggestionDecision) acceptIn(ctx context.Context, codec doctext.Codec, start *batchTree) (decidedSuggestion, error) {

@@ -31,7 +31,7 @@ function isList({ type: { name } }: ProseMirrorNode): boolean {
   return name === "bullet_list" || name === "ordered_list";
 }
 
-function isEmptyParagraph(node: ProseMirrorNode | null): boolean {
+export function isEmptyParagraph(node: ProseMirrorNode | null): boolean {
   return node?.type.name === "paragraph" && node.childCount === 0;
 }
 

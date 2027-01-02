@@ -21,7 +21,7 @@ import {
 import { eachBlock, footnotesOf } from "./writing.js";
 
 type Nodes = readonly ProseMirrorNode[];
-type SentPiece = Pick<TextPiece, "markdown" | "place" | "footnotes">;
+export type SentPiece = Pick<TextPiece, "markdown" | "place" | "footnotes">;
 type Answered = Exclude<Reading, { kind: "refused" }>;
 
 interface Where {
@@ -37,7 +37,7 @@ export function notADocument(field: string | undefined, refusal: Cause): EditRef
     return new EditRefused({ kind: "error", ...refusal });
   }
   const message = `${NOT_A_DOCUMENT}: ${refusal.message}`;
-  const cause = { wraps: NOT_A_DOCUMENT, message };
+  const cause: Cause = { wraps: NOT_A_DOCUMENT, message };
   return field === undefined
     ? new EditRefused({ kind: "error", ...cause })
     : invalidOp(field, message, cause);
@@ -74,8 +74,11 @@ export function spend(run: Run, piece: SentPiece, reading: Reading, refuse: Refu
 
 export function readSent(
   run: Run,
-  { markdown, place, footnotes = footnotesFor(run) }: Omit<SentPiece, "footnotes"> &
-    Pick<Where, "footnotes">,
+  {
+    markdown,
+    place,
+    footnotes = footnotesFor(run),
+  }: Omit<SentPiece, "footnotes"> & Pick<Where, "footnotes">,
   refuse: Refuse
 ): Answered {
   const piece = { markdown, place, footnotes };

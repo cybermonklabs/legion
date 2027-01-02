@@ -3,6 +3,7 @@
 package editcompare
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,8 +59,9 @@ func TestEachRefusalCrosses(t *testing.T) {
 		kind := asked.Refused.Refusal["kind"].(string)
 		for _, place := range []string{"ahead", "outside"} {
 			if other, answered := asked.Refused.Refusal[place].(map[string]any); answered {
-				other["steps"] = []any{}
-				other["refused"].(map[string]any)["guard"] = map[string]any{}
+				refused := other["refused"].(map[string]any)
+				refused["guard"] = map[string]any{}
+				other["steps"] = slices.Repeat([]any{map[string]any{"guard": map[string]any{}, "put": []any{}}}, int(refused["change"].(float64)))
 			}
 		}
 		answer, err := asked.answeredBy(t.Context(), answering(encodedJSON(t, map[string]any{
@@ -89,27 +91,34 @@ const (
 	paragraphID = "b1"
 )
 
-func rowDeletion(t *testing.T) edit {
+const tableMarkdown = "Intro.\n\n| a | b |\n| --- | --- |\n| one | two |\n| three | four |\n"
+
+func documentOfMarkdown(t *testing.T, markdown string) json.RawMessage {
 	t.Helper()
 	minted := 0
-	tree, err := pmdoc.ParseWithBlockIDs("Intro.\n\n| a | b |\n| --- | --- |\n| one | two |\n| three | four |\n", func() string {
+	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
 		minted++
 		return fmt.Sprintf("b%d", minted)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tree.Children[0].ID() != paragraphID || tree.Children[1].ID() != tableID {
-		t.Fatalf("the blocks have the ids %q and %q", tree.Children[0].ID(), tree.Children[1].ID())
-	}
 	document, err := pmdoc.NodeJSONForTest(tree)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return edit{Name: "a deleted row", Document: document, Ops: []model.EditOp{{Op: "delete_row", Block: tableID, Index: json.RawMessage("1")}}, Guard: unguarded()}
+	return document
 }
 
-func settledDeletion(t *testing.T, asked edit) (answer string, by docs.EditAnswerForTest) {
+func rowDeletion(t *testing.T) edit {
+	t.Helper()
+	return edit{
+		Name: "a deleted row", Document: documentOfMarkdown(t, tableMarkdown), Guard: unguarded(),
+		Ops: []model.EditOp{{Op: "delete_row", Block: tableID, Index: json.RawMessage("1")}},
+	}
+}
+
+func settledDeletion(t *testing.T, asked edit) string {
 	t.Helper()
 	by, err := asked.answeredBy(t.Context(), doctext.Go())
 	if err != nil || by.Refusal != "" {
@@ -125,69 +134,133 @@ func settledDeletion(t *testing.T, asked edit) (answer string, by docs.EditAnswe
 			"offsets": []any{map[string]any{"id": tableID, "type": "table", "from": 0, "to": len(table) - 1}},
 			"grew":    map[string]int{"elements": 0, "nodes": 0, "cells": 0},
 		}},
-	}), by
+	})
+}
+
+func settledWhole(t *testing.T, asked edit, guard, deleted map[string]any) string {
+	t.Helper()
+	before, err := asked.tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	by, err := asked.answeredBy(t.Context(), doctext.Go())
+	if err != nil || by.Refusal != "" {
+		t.Fatalf("the server's rules answer %+v, %v", by, err)
+	}
+	after, err := documentOf(by.Blocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writings, err := doctext.Go().Write(t.Context(), []doctext.Run{{Blocks: before.Children, Place: doctext.Whole}, {Blocks: after.Children, Place: doctext.Whole}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, written := writings[0], writings[1]
+	put := map[string]any{"where": map[string]any{"is": "blocks", "from": 0, "to": len(before.Children)}, "nodes": by.Blocks}
+	step := map[string]any{"guard": guard, "put": []any{put}}
+	if deleted != nil {
+		step["deleted"] = deleted
+	}
+	return encodedJSON(t, map[string]any{
+		"is": "settled", "steps": []any{step},
+		"settled": []any{map[string]any{
+			"put": put, "markdown": written.Markdown, "starts": written.Starts, "same": written.Same,
+			"offsets": mapped(written.Offsets, func(offset pmdoc.BlockOffset) doctext.EditorOffset {
+				return doctext.EditorOffset{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
+			}),
+			"grew": map[string]int{
+				"elements": written.Counts.Elements - was.Counts.Elements, "nodes": written.Counts.Nodes - was.Counts.Nodes, "cells": written.Counts.Cells - was.Counts.Cells,
+			},
+		}},
+	})
 }
 
 func TestTheEditorsAnswerIsTaken(t *testing.T) {
 	t.Parallel()
-	asked := rowDeletion(t)
-	answer, want := settledDeletion(t, asked)
-	guards := map[string]guard{"no guard": unguarded()}
-	tree, err := asked.tree()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, blocks := editgen.Tokens(tree)
-	for name, id := range map[string]string{"a guard that names the table": tableID, "a guard that names another block": paragraphID} {
-		guards[name] = guard{DeleteCount: new(int64), Blocks: slices.DeleteFunc(slices.Clone(blocks), func(block model.EditBlockPrecondition) bool { return block.ID != id })}
-	}
-	for name, held := range guards {
+	quoted := map[string]any{"quoteBlock": paragraphID}
+	for name, row := range map[string]struct {
+		markdown       string
+		op             model.EditOp
+		guard, deleted map[string]any
+		named, other   []string
+	}{
+		"a row":   {op: rowDeletion(t).Ops[0], guard: map[string]any{}, named: []string{tableID}, other: []string{paragraphID}},
+		"a block": {op: model.EditOp{Op: "delete", Block: paragraphID}, guard: map[string]any{"removes": []int{0}}, deleted: map[string]any{"block": paragraphID, "held": []string{}}, named: []string{paragraphID}, other: []string{tableID}},
+		"a quote": {op: model.EditOp{Op: "delete", Find: "Intro"}, guard: quoted, deleted: map[string]any{"held": []string{}}, named: []string{paragraphID}, other: []string{tableID}},
+		"a quote that takes its blockquote with it": {
+			markdown: "> Alone.\n\nOutro.\n", op: model.EditOp{Op: "delete", Find: "Alone."}, guard: map[string]any{"quoteBlock": "b2", "removes": []int{0}}, deleted: map[string]any{"held": []string{}},
+			named: []string{"b1", "b2"}, other: []string{"b2"},
+		},
+		"other words":      {op: model.EditOp{Op: "replace", Find: "Intro", With: "Start"}, guard: quoted, named: []string{paragraphID}, other: []string{tableID}},
+		"a block moved":    {op: model.EditOp{Op: "move", Block: paragraphID, After: "block:" + tableID}, guard: map[string]any{"removes": []int{0}}, named: []string{paragraphID, tableID}, other: []string{tableID}},
+		"a block inserted": {op: model.EditOp{Op: "insert", Markdown: "More.", After: "Intro."}, guard: quoted, named: []string{paragraphID}, other: []string{tableID}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			guarded := asked
-			guarded.Guard = held
-			byServer, err := guarded.answeredBy(t.Context(), doctext.Go())
+			asked := edit{Name: name, Document: documentOfMarkdown(t, cmp.Or(row.markdown, tableMarkdown)), Ops: []model.EditOp{row.op}, Guard: unguarded()}
+			answer := settledWhole(t, asked, row.guard, row.deleted)
+			tree, err := asked.tree()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if refused := name == "a guard that names another block"; (byServer.Refusal != "") != refused || !refused && byServer.Markdown != want.Markdown {
-				t.Fatalf("the server's rules answer %+v", byServer)
-			}
-			calls := 0
-			byEditor, err := guarded.answeredBy(t.Context(), writtenEditor{Codec: doctext.Go(), answer: func(request []byte) string {
-				var sent struct {
-					FreshIDs []string       `json:"freshIds"`
-					HeldIDs  map[string]int `json:"heldIds"`
-					Words    []string       `json:"words"`
+			_, blocks := editgen.Tokens(tree)
+			var byServer []docs.EditAnswerForTest
+			for _, named := range [][]string{nil, row.named, row.other} {
+				guarded := asked
+				if named != nil {
+					guarded.Guard.Blocks = slices.DeleteFunc(slices.Clone(blocks), func(block model.EditBlockPrecondition) bool { return !slices.Contains(named, block.ID) })
 				}
-				if err := json.Unmarshal(request, &sent); err != nil {
-					t.Error(err)
+				given, err := guarded.answeredBy(t.Context(), doctext.Go())
+				if err != nil {
+					t.Fatal(err)
 				}
-				switch calls++; {
-				case len(sent.FreshIDs) < 9:
-					return `{"is":"missing","needs":[{"is":"fresh ids","count":9},{"is":"count of ids","ids":["b2"]},{"is":"blocks with words","words":["one"]}]}`
-				case len(sent.FreshIDs) != 9 || sent.HeldIDs["b2"] != 1 || !slices.Equal(sent.Words, []string{"one"}):
-					t.Errorf("the second call holds %+v", sent)
+				byServer = append(byServer, given)
+				taken, err := guarded.answeredBy(t.Context(), askingFirst(t, answer))
+				if err != nil {
+					t.Fatal(err)
 				}
-				return answer
-			}})
-			if err != nil {
-				t.Fatal(err)
+				if differs := judge(guarded, side{given, goCopy{}}, side{taken, goCopy{}}); differs.kind != sameAnswer {
+					t.Errorf("guarded by %q, the answers differ in %s: %s", named, differs.kind, differs.detail)
+				}
 			}
-			if calls != 2 {
-				t.Errorf("the editor's code was asked %d times, want 2", calls)
-			}
-			if differs := judge(guarded, side{byServer, goCopy{}}, side{byEditor, goCopy{}}); differs.kind != sameAnswer {
-				t.Errorf("the answers differ in %s: %s", differs.kind, differs.detail)
+			if byServer[1].Refusal != "" || byServer[2].Refusal == "" && byServer[1].Facts == byServer[2].Facts {
+				t.Errorf("the server's rules answer %+v guarded by %q, and %+v guarded by %q", byServer[1], row.named, byServer[2], row.other)
 			}
 		})
 	}
 }
 
+func askingFirst(t *testing.T, answer string) doctext.Codec {
+	t.Helper()
+	calls := 0
+	t.Cleanup(func() {
+		if calls != 2 {
+			t.Errorf("the editor's code was asked %d times, want 2", calls)
+		}
+	})
+	return writtenEditor{Codec: doctext.Go(), answer: func(request []byte) string {
+		var sent struct {
+			FreshIDs []string       `json:"freshIds"`
+			HeldIDs  map[string]int `json:"heldIds"`
+			Words    []string       `json:"words"`
+		}
+		if err := json.Unmarshal(request, &sent); err != nil {
+			t.Error(err)
+		}
+		switch calls++; {
+		case len(sent.FreshIDs) < 9:
+			return `{"is":"missing","needs":[{"is":"fresh ids","count":9},{"is":"count of ids","ids":["b2"]},{"is":"blocks with words","words":["one"]}]}`
+		case len(sent.FreshIDs) != 9 || sent.HeldIDs["b2"] != 1 || !slices.Equal(sent.Words, []string{"one"}):
+			t.Errorf("the second call holds %+v", sent)
+		}
+		return answer
+	}}
+}
+
 func TestAnAnswerThatDoesNotFitIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	asked := rowDeletion(t)
-	settled, _ := settledDeletion(t, asked)
+	settled := settledDeletion(t, asked)
 	swapped := func(from, to string) string {
 		t.Helper()
 		if !strings.Contains(settled, from) {

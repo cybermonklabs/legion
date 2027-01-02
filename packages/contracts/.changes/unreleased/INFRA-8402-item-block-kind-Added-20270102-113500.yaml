@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `itemBlockKind` in `@legion/contracts/dispatch-block-ref` says whether a reference names a block of an ask, a comment, a message or a lens. A `block[]` attribute that names a finding of a lens is refused as a block of a lens, in the words that Dispatch's server uses.
+time: 2027-01-02T11:35:00Z
+custom:
+  Issue: INFRA-8402

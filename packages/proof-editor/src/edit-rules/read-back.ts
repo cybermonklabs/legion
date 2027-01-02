@@ -80,13 +80,13 @@ function keyOf({ block, differs }: Misread): string {
   return JSON.stringify([blockIdOf(block), differs]);
 }
 
-function newMisread(run: Run, before: ProseMirrorNode, aside: ReadonlySet<string>) {
+function newMisread(run: Run, before: ProseMirrorNode): string | undefined {
   const now = wholeRead(run, run.doc);
-  if (typeof now !== "string" && readsAlike(now.written, now.back, aside)) return undefined;
+  if (typeof now !== "string" && readsAlike(now.written, now.back, SPREAD)) return undefined;
   const was = wholeRead(run, before);
   if (typeof was === "string") return undefined;
   if (typeof now === "string") return unreadableReason(run.doc, now);
-  const drift = new Set([...aside, ...attributeDrift(was.written, was.back)]);
+  const drift = new Set([...SPREAD, ...attributeDrift(was.written, was.back)]);
   const known = new Set<string>();
   for (const stale of misreads(was.written, was.back, drift)) known.add(keyOf(stale));
   for (const found of misreads(now.written, now.back, drift)) {
@@ -96,7 +96,7 @@ function newMisread(run: Run, before: ProseMirrorNode, aside: ReadonlySet<string
   return undefined;
 }
 
-function changesReadAlike(run: Run, before: ProseMirrorNode, aside: ReadonlySet<string>): boolean {
+function changesReadAlike(run: Run, before: ProseMirrorNode): boolean {
   if (!opensWithItsFrontmatter(run.doc)) return false;
   const writer = new DocumentWriter(run, run.doc);
   return changesBetween(before.children, run.doc.children).every(({ nodes }) => {
@@ -105,7 +105,7 @@ function changesReadAlike(run: Run, before: ProseMirrorNode, aside: ReadonlySet<
     const at = run.doc.children.indexOf(nodes[0]);
     const pos = run.doc.children.slice(0, at).reduce((end, { nodeSize }) => end + nodeSize, 0);
     const compared = comparedIn(run, sent, writer.inPlaceOf(nodes, run.pathTo(pos)[0])(sent));
-    return typeof compared !== "string" && readsAlike(compared.written, compared.back, aside);
+    return typeof compared !== "string" && readsAlike(compared.written, compared.back, SPREAD);
   });
 }
 
@@ -123,22 +123,14 @@ export function refersAhead({ doc, labels }: Run, written: Nodes): boolean {
   return labels.some((label) => referred.has(labelKey(label)) && !defined.has(labelKey(label)));
 }
 
-export function misreadSince(
-  run: Run,
-  before: ProseMirrorNode,
-  aside: ReadonlySet<string> = new Set()
-): string | undefined {
-  if (changesReadAlike(run, before, aside)) return undefined;
+export function misreadSince(run: Run, before: ProseMirrorNode): string | undefined {
+  if (changesReadAlike(run, before)) return undefined;
   if (!run.whole) throw new Lacking({ is: "document" });
-  return newMisread(run, before, aside);
+  return newMisread(run, before);
 }
 
-export function refuseMisread(
-  run: Run,
-  before: ProseMirrorNode,
-  { field, inAnItem = false }: { readonly field: string; readonly inAnItem?: boolean }
-): void {
-  const reason = misreadSince(run, before, inAnItem ? SPREAD : undefined);
+export function refuseMisread(run: Run, before: ProseMirrorNode, field: string): void {
+  const reason = misreadSince(run, before);
   if (reason === undefined) return;
   throw invalidOp(
     field,
@@ -148,5 +140,5 @@ export function refuseMisread(
 }
 
 export function readAtTheEnd(run: Run, field: string): void {
-  run.deferred = () => refuseMisread(run, run.start, { field, inAnItem: true });
+  run.deferred = () => refuseMisread(run, run.start, field);
 }

@@ -199,7 +199,10 @@ export class Run {
     if (lacking.size > 0) {
       throw new Lacking({ is: "blocks", at: [...lacking].sort((one, other) => one - other) });
     }
-    return spans.map(({ from, to }) => ({ from: this.#positionOf(from), to: this.#positionOf(to) }));
+    return spans.map(({ from, to }) => ({
+      from: this.#positionOf(from),
+      to: this.#positionOf(to),
+    }));
   }
 
   #positionOf({ block: [seat, ...path], offset }: Place): number {
@@ -219,6 +222,10 @@ export class Run {
     if (seats === undefined) return (this.#doc.nodeAt(pos as number) as ProseMirrorNode).childCount;
     if (seats.count !== undefined) return seats.count;
     throw this.lacksBlockAt(pos as number);
+  }
+
+  get holdsEachBlock(): boolean {
+    return this.childCount(undefined) === this.#doc.childCount;
   }
 
   lacksBlockAt(pos: number): Lacking {

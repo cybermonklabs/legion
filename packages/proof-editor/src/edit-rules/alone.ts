@@ -1,5 +1,5 @@
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
-import { reshaping, withoutUnwrittenMarks } from "../read-back.js";
+import { isEmptyParagraph, reshaping, withoutUnwrittenMarks } from "../read-back.js";
 import { refusedIn } from "./fragment.js";
 import { readerRefusal, schemaRefusal } from "./reader-refusals.js";
 import type { Run } from "./run.js";
@@ -14,6 +14,7 @@ export interface ReadAlone {
 type Judge = (read: ReadAlone) => string | undefined;
 
 export function readAlone(run: Run, doc: ProseMirrorNode, block: ProseMirrorNode): ReadAlone {
+  if (isEmptyParagraph(block)) return {};
   const writing = new DocumentWriter(run, doc).alone(block);
   if (writing.kind === "refused") {
     const unreadable = schemaRefusal(writing.reason).message;

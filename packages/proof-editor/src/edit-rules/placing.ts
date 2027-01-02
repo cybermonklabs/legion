@@ -111,6 +111,7 @@ export class Remains {
 }
 
 export function climbed(
+  run: Run,
   doc: ProseMirrorNode,
   { from, to }: Range,
   written: Nodes,
@@ -138,7 +139,7 @@ export function climbed(
     const blocks = fitted(parent, written, ahead, item);
     if (blocks === undefined) continue;
     const held = [...ahead, ...blocks, ...(after[0]?.children ?? [])];
-    if (depth === 0 && held.length === 0) held.push(emptyParagraph(doc));
+    if (depth === 0 && held.length === 0 && run.holdsEachBlock) held.push(emptyParagraph(doc));
     const candidate = parent.copy(Fragment.fromArray(held));
     if (shapeRefusal(parent, candidate) !== undefined) continue;
     const next =
@@ -167,7 +168,7 @@ export function placeBlocks(run: Run, match: Range, removed: Range, blocks: Node
     before: $from.parentOffset > 0 ? [first.cut(0, cut.from - $from.start())] : [],
     after: $to.parentOffset < last.content.size ? [last.cut(cut.to - $to.start())] : [],
   });
-  const placed = climbed(run.doc, match, blocks, halvesBeside(match));
+  const placed = climbed(run, run.doc, match, blocks, halvesBeside(match));
   if (placed.is !== "placed") return placed;
   if (placed.joined) return { ...placed, written: blocks };
   const { before, after } = halvesBeside(removed);
@@ -181,6 +182,6 @@ export function placeBlocks(run: Run, match: Range, removed: Range, blocks: Node
     before,
     after: isSplit && id !== null ? after.map((half) => withId(half, run.freshId())) : after,
   };
-  const settled = climbed(run.doc, match, written, halves);
+  const settled = climbed(run, run.doc, match, written, halves);
   return settled.is === "placed" ? { ...settled, written } : settled;
 }

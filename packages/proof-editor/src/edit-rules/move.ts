@@ -69,7 +69,8 @@ function moved(run: Run, block: HeldBlock, next: ProseMirrorNode): Step {
   if (refusal !== undefined) throw invalidOp("block", refusal.message);
   for (const id of idsIn(block.node)) run.wrote.add(id);
   const step = run.step(next);
-  if (run.request.changes.length === 1 && !opensWithItsFrontmatter(next)) readAtTheEnd(run, "block");
+  if (run.request.changes.length === 1 && !opensWithItsFrontmatter(next))
+    readAtTheEnd(run, "block");
   return step;
 }
 

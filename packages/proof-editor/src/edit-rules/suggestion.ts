@@ -25,7 +25,7 @@ export const rejectInsertion: Rule<RejectChange> = (run, { at }) => {
         "the insert runs from one table into the next, and removing it would join the two tables"
       );
     }
-    const left = joined(doc, cut);
+    const left = joined(run, doc, cut);
     if (left.is === "misshapen") throw misshapen(left.refusal);
     if (left.is === "no room") throw misshapen(outsideSchema("replacement does not fit document"));
     if (left.is === "empties a typed block") {

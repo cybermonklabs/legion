@@ -219,12 +219,7 @@ function brokenWords(
   return `replace_with ${quoted(words)} leaves text the document reads back as another block where it lands (${reason}); reject the suggestion, or reply asking for the text inside a line`;
 }
 
-function refuseBroken(
-  run: Run,
-  suggested: Suggested,
-  written: Written,
-  accepted: Accepted
-): void {
+function refuseBroken(run: Run, suggested: Suggested, written: Written, accepted: Accepted): void {
   const { next, before, after } = accepted;
   const ancestors = ancestorsOf(run, suggested.first);
   const isCode = suggested.first.block.type.name === "code_block";
@@ -260,7 +255,7 @@ export const acceptSuggestion: Rule<AcceptChange> = (run, { at, mark, with: word
   const placing =
     written.line === undefined
       ? placeBlocks(run, match, match, written.blocks)
-      : joined(run.doc, match, marked(written.line, marks));
+      : joined(run, run.doc, match, marked(written.line, marks));
   if (placing.is !== "placed") throw unplaced(placing);
   const accepted = padded(run, suggested, written, placing);
   const { next, before, after } = accepted;

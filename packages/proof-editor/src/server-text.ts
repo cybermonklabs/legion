@@ -193,7 +193,7 @@ class ServerTextEditor implements ServerText {
     const tops = traced.filter(({ atTop }) => atTop).slice(lead, lead + blocks.length);
     const from = tops[0].from;
     const to = tops[tops.length - 1].to;
-    const markdown = text.slice(from, to + 1);
+    const markdown = `${text.slice(from, to)}\n`;
     const bytes = utf8Offsets(markdown);
     const offsets = traced.flatMap((written): BlockOffset[] => {
       const id = nameOf(written.block);
