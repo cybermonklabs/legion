@@ -464,11 +464,10 @@ func TestAnOutcomeKeepsTheNoticeIDsOfTheCopyThatStands(t *testing.T) {
 		t.Run(string(by.Kind), func(t *testing.T) {
 			s := plainScene(t)
 			s.holds(agent(sessionA))
-			lost := false
+			made := map[string]int{}
 			s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 				err := do()
-				if call.Name == "Mail.Put" && !lost {
-					lost = true
+				if made[call.Name]++; made[call.Name] == 1 && (call.Name == "Mail.Put" || call.Name == "Mail.Read") {
 					return rolemailbox.ErrTryAgain
 				}
 				return err
