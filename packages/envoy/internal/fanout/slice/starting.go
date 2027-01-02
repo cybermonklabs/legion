@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
@@ -277,16 +276,6 @@ func (c *core) endStart(s *session) {
 	c.send(s)
 }
 
-func directNames(session string) [native.FanoutNewSessionNames][]string {
-	return [...][]string{
-		{contracts.LegacyAgentSubject(session), contracts.AgentSubject("*", session)},
-		{native.DispatchAgentPrefix + "*." + session},
-		{native.NoticePrefix + "*." + session},
-		{native.GithubMergeStatePrefix + session + ".>"},
-		{native.BrokerWakePrefix + session},
-	}
-}
-
 func (c *core) askWaiting(s *session, st *starting) {
 	c.workers.Add(1)
 	go func() {
@@ -313,7 +302,7 @@ func countWaiting(ctx context.Context, js jetstream.JetStream, session string, l
 	if err != nil {
 		return counts, 0, err
 	}
-	for i, filters := range directNames(session) {
+	for i, filters := range route.DirectNames(session) {
 		name := &counts.Counts[i]
 		for _, filter := range filters {
 			answer, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
@@ -338,7 +327,7 @@ func countWaiting(ctx context.Context, js jetstream.JetStream, session string, l
 	}
 	from = list
 	waits := false
-	for i, filters := range directNames(session) {
+	for i, filters := range route.DirectNames(session) {
 		if counts.Counts[i].Count == 0 {
 			continue
 		}
@@ -407,7 +396,7 @@ func lostWaiting(ctx context.Context, js jetstream.JetStream, session string, ma
 	for _, name := range mark.NewSession.Counts {
 		total += name.Count
 	}
-	for i, filters := range directNames(session) {
+	for i, filters := range route.DirectNames(session) {
 		name := mark.NewSession.Counts[i]
 		if total > countedMail || name.Count == 0 {
 			continue

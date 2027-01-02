@@ -24,6 +24,7 @@ type reading struct {
 	mark    *Mark
 	newest  *NewestCopy
 	session *SessionRecord
+	direct  *LogMessage
 	unread  error
 }
 
@@ -46,11 +47,21 @@ func (r reading) began(stay uint64, earlier *native.TransferStart) uint64 {
 	case list != nil && list.List.From != nil:
 		from, _ = r.log.number(list.List.From.LogID, list.List.From.LogSeq)
 	case stay == 0 && first != nil && first.Count == 1 && r.log.Before == "":
-		from = first.Seq
+		if from = first.Seq; r.direct != nil {
+			from = min(from, r.direct.Seq-1)
+		}
 	case earlier != nil && earlier.Log == r.log.stream() && r.log.keptSince(earlier.At):
 		from = earlier.Seq
 	}
 	return from
+}
+
+func (r reading) finished() uint64 {
+	if r.unread != nil || r.session == nil {
+		return 0
+	}
+	seq, _ := r.log.number(r.session.LogID, r.session.LogSeq)
+	return seq
 }
 
 func (r reading) settled(stay uint64) (seq uint64, waited bool, err error) {

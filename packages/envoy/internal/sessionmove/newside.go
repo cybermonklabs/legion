@@ -13,7 +13,7 @@ import (
 
 // NewSide reads what the native path holds of a session, each call at the leader of one store, and asks the
 // read service to end the session's list. Any error is a store that gave nothing to act on, and the run asks
-// again. Entries, NextMessage and Subagents read the log, and Log reads it with the value that fan-out's store adds to
+// again. Entries, NextMessage, NextDirect and Subagents read the log, and Log reads it with the value that fan-out's store adds to
 // its identity. Places, Mark and Newest read fan-out's store, and Session the session records.
 type NewSide interface {
 	Log(ctx context.Context) (LogState, error)
@@ -23,6 +23,7 @@ type NewSide interface {
 	Newest(ctx context.Context, sessionID string) (*NewestCopy, error)
 	Session(ctx context.Context, sessionID string) (*SessionRecord, error)
 	NextMessage(ctx context.Context, after uint64) (*LogMessage, error)
+	NextDirect(ctx context.Context, sessionID string, after uint64) (*LogMessage, error)
 	Subagents(ctx context.Context, sessionID string, after uint64) ([]string, error)
 	NewLookSum() LookSum
 	MoveEnd(ctx context.Context, sessionID string, request native.MoveEndRequest) (native.MoveEndResult, error)

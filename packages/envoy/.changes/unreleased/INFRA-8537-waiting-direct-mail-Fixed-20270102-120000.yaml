@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `envoy-admin session move <session> --to legacy` no longer leaves behind a direct message that
+  waited for a session which began on the native path, and that the agent has not read. The old path
+  then starts right before the oldest such message. Before, it always started at the session's first
+  list, which is later. Where the agent has read those messages, the old path starts at that list as
+  before, so the agent gets no older mail of its topics.
+time: 2027-01-02T12:00:00Z
+custom:
+    Issue: INFRA-8537

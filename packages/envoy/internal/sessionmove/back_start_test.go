@@ -73,6 +73,12 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 	const waitingTopic = "notifications.github.example.other.pull.4"
 	finishes := func(count int) func(n *nativeSide) { return func(n *nativeSide) { n.finished = count } }
 	unstated := func(n *nativeSide) { n.entries, n.copies, n.finished = nil, nil, 0 }
+	waited := func(finished int, direct ...uint64) func(n *nativeSide) {
+		return func(n *nativeSide) {
+			n.direct, n.copies, n.finished = direct, direct, finished
+			n.mark = &sessionmove.Mark{LogID: logID, Seq: 450}
+		}
+	}
 	dropsATopic := func(fanOutAt uint64, finished ...uint64) func(n *nativeSide) {
 		return func(n *nativeSide) {
 			n.copies, n.finished, n.mine, n.slice, n.look = finished, len(finished), append(finished, 700), fanOutAt, fanOutAt-5
@@ -169,6 +175,22 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "begun on native, with nothing finished before a long absence", begun: true, set: func(n *nativeSide) {
 			n.finished, n.last().Count, n.mine = 0, 7, []uint64{470, 520}
 		}, want: begins{seq: 0, unread: "28 10:02:11"}},
+		{name: "begun on native, with a direct message from before its list that fan-out has not brought", begun: true, set: func(n *nativeSide) {
+			waited(0, 470)(n)
+			n.copies = nil
+		}, want: begins{seq: 469, unread: "02 09:10:01"}},
+		{name: "begun on native, with a direct message from before its list unread", begun: true, set: waited(0, 470, 520),
+			want: begins{seq: 469, unread: "02 09:10:01"}},
+		{name: "begun on native, with each direct message from before its list finished", begun: true, set: waited(1, 470), want: begins{seq: 500, unread: "02 09:10:32"}},
+		{name: "begun on native, with the first of two direct messages from before its list finished", begun: true, set: waited(1, 470, 485),
+			want: begins{seq: 484, unread: "02 09:10:16"}},
+		{name: "begun on native, with such a message unread and signed in over a handover", begun: true, set: func(n *nativeSide) {
+			waited(0, 470)(n)
+			n.handsOver(620)
+			n.states(750, 0, taken)
+		}, want: begins{seq: 750, unread: "02 09:14:42", topics: []string{taken}}},
+		{name: "where the move there began, with an older direct message", set: func(n *nativeSide) { n.finished, n.direct = 0, []uint64{470} },
+			want: begins{seq: 480, unread: "02 09:10:12"}},
 		{name: "begun on native, and it has stated no list", begun: true, set: unstated, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownNoList, topics: []string{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

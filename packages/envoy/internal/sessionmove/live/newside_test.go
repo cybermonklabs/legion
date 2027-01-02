@@ -238,6 +238,18 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		next, err := side.NextMessage(testwait.Context(t), 7)
 		equal(t, "the end of the log", next, (*sessionmove.LogMessage)(nil), err)
 	})
+	t.Run("the next message to the session itself", func(t *testing.T) {
+		t.Parallel()
+		s := livetest.Start(t, "")
+		side := newSideAt(t, s.URL, s.URL)
+		s.Mail(t, contracts.AgentSubject("APP", moved), topic, native.NoticePrefix+"APP."+moved, contracts.AgentSubject("APP", "ses_other"), contracts.LegacyAgentSubject(moved), contracts.AgentSubject("OPS", moved))
+		for after, want := range map[uint64]uint64{0: 1, 1: 3, 3: 5, 5: 6, 6: 0} {
+			next, err := side.NextDirect(testwait.Context(t), moved, after)
+			if err != nil || (next == nil) != (want == 0) || next != nil && (next.Seq != want || next.StoredAt.IsZero()) {
+				t.Errorf("after message %d comes %+v, %v, want %d", after, next, err, want)
+			}
+		}
+	})
 }
 
 func TestTheNewSideReadsTheLogAndTheStoresEachOnItsOwnServers(t *testing.T) {

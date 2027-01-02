@@ -97,9 +97,9 @@ func TestAWayBackWaitsForTheMailThatFanoutStillBringsANewSession(t *testing.T) {
 		n.marksANewSession(markedAt)
 		return n
 	}
-	goesBack := func(what string, n *nativeSide, command sessionmove.Command) {
+	goesBack := func(what string, n *nativeSide) {
 		t.Helper()
-		command.To, command.Check = native.SideLegacy, true
+		command := sessionmove.Command{To: native.SideLegacy, Check: true}
 		raw := string(n.raw)
 		if out := n.run(context.Background(), command); out.Code != sessionmove.ExitDone || strings.Contains(out.Text, "mail_on_the_way") || string(n.raw) != raw {
 			t.Errorf("%s: the dry run ended with %d and\n%s", what, out.Code, out.Text)
@@ -116,9 +116,32 @@ func TestAWayBackWaitsForTheMailThatFanoutStillBringsANewSession(t *testing.T) {
 		t.Errorf("right before its time the way back ended with %d and\n%s", out.Code, out.Text)
 	}
 	n.clock.Advance(time.Nanosecond)
-	goesBack("at the time that the line names", n, sessionmove.Command{})
+	goesBack("at the time that the line names", n)
 
-	goesBack("without the stores", begun(morning), sessionmove.Command{WithoutStores: true})
+	n = begun(morning)
+	out := n.run(context.Background(), sessionmove.Command{To: native.SideLegacy, WithoutStores: true})
+	if says := "mail_on_the_way: fan-out can still bring the mail that waited for this new session until 10:17:11Z\n"; out.Code != sessionmove.ExitDone || n.start().Seq != firstList || !strings.Contains(out.progress, says) {
+		t.Errorf("without the stores the way back ended with %d and\n%s%sand legacy starts at %+v", out.Code, out.progress, out.Text, n.start())
+	}
+
+	n = begunOnNative(t)
+	n.direct, n.copies, n.finished, n.storesErr = []uint64{470}, []uint64{470}, 1, errStores
+	if out := n.run(context.Background(), sessionmove.Command{To: native.SideLegacy, WithoutStores: true}); out.Code != sessionmove.ExitOpen || n.start().Seq != 469 || n.start().Reason != native.FloorUnknownUnreadable {
+		t.Errorf("where nobody can say what the session has read, the way back ended with %d and\n%sand legacy starts at %+v", out.Code, out.Text, n.start())
+	}
+
+	n = onNative(t)
+	n.finished = 4
+	n.last().List.From = nil
+	n.marksANewSession(morning)
+	n.mark.Stay = 1
+	if out := n.goBack(); out.Code != sessionmove.ExitRefused || !strings.Contains(out.Text, "mail_on_the_way") {
+		t.Errorf("a session that moved there, and whose list names no start, ended with %d and\n%s", out.Code, out.Text)
+	}
+	n.Move(strings.Repeat("d", 32), native.SideLegacy)
+	if out := n.goBack(); out.Code != sessionmove.ExitDone || n.start().Seq != stayStart {
+		t.Errorf("where another request has set its path to legacy, the way back ended with %d and\n%sand legacy starts at %+v", out.Code, out.Text, n.start())
+	}
 
 	n = begunOnNative(t)
 	n.finished = 4

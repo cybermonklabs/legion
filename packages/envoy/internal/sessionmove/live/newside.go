@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/signkey"
 	"github.com/sjawhar/envoy/internal/sessionmove"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -216,6 +217,29 @@ func (n newSide) NextMessage(ctx context.Context, after uint64) (*sessionmove.Lo
 		return nil, err
 	}
 	return &sessionmove.LogMessage{Seq: stored.Seq, StoredAt: stored.StoredAt}, nil
+}
+
+func (n newSide) NextDirect(ctx context.Context, sessionID string, after uint64) (*sessionmove.LogMessage, error) {
+	var next *sessionmove.LogMessage
+	for _, filters := range route.DirectNames(sessionID) {
+		for _, filter := range filters {
+			subjects, err := bus.ListSubjects(ctx, n.hub.api(), bus.Stream, filter)
+			if err != nil {
+				return nil, err
+			}
+			for _, subject := range subjects {
+				stored, err := numbered(bus.NextValue(ctx, n.hub.api(), bus.Stream, subject, after+1))
+				switch {
+				case errors.Is(err, bus.ErrNoMessage):
+				case err != nil:
+					return nil, err
+				case next == nil || stored.Seq < next.Seq:
+					next = &sessionmove.LogMessage{Seq: stored.Seq, StoredAt: stored.StoredAt}
+				}
+			}
+		}
+	}
+	return next, nil
 }
 
 func (n newSide) Subagents(ctx context.Context, sessionID string, after uint64) ([]string, error) {

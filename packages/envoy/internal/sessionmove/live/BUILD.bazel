@@ -42,6 +42,7 @@ go_library(
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/signkey",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",

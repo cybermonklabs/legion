@@ -35,6 +35,7 @@ type nativeSide struct {
 	gone       map[uint64]bool
 	refilled   uint64
 	mine       []uint64
+	direct     []uint64
 	entries    []sessionmove.ListEntry
 
 	slice, look uint64
@@ -260,6 +261,18 @@ func (n *nativeSide) NextMessage(_ context.Context, after uint64) (next *session
 				if n.refilled > 0 && seq >= n.refilled {
 					next.StoredAt = next.StoredAt.Add(time.Minute)
 				}
+				return
+			}
+		}
+	})
+	return next, err
+}
+
+func (n *nativeSide) NextDirect(_ context.Context, _ string, after uint64) (next *sessionmove.LogMessage, err error) {
+	err = n.look1("read a direct message", &n.logErr, func() {
+		for _, seq := range n.direct {
+			if seq > after && !n.gone[seq] {
+				next = &sessionmove.LogMessage{Seq: seq, StoredAt: n.stored[seq]}
 				return
 			}
 		}

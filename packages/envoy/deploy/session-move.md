@@ -159,6 +159,13 @@ Add `--without-stores` to take the session back all the same.
 The command then knows only what the log says, so it can name less of what stays behind, and the agent may hear that messages are missing.
 The log itself must be readable.
 
+For a session that began on `native`, the old path starts no earlier than the session's first list of topics.
+But if the agent has not read a direct message from before that list, the old path starts right before the oldest such message.
+Then the agent also gets the mail of its topics from there on, and some of it twice.
+So for 15 minutes after such a session begins, the command refuses with `mail_on_the_way`: fan-out is still bringing the direct messages that waited for it, and the agent can read them.
+The line names the time from which the same command works, and a later refusal can name a later time, since fan-out can have brought more of that mail meanwhile.
+With `--without-stores` the session goes back at once, and the output says until when such mail can come.
+
 ## How it ends
 
 | Exit code | The first words | Who serves the session | What to do |
@@ -222,7 +229,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `consumer_changes`, `old_side_unread` | Run the command again. If it stays, look at the listener and the hub. |
 | `other_path`, `path_disagrees` | Another request has changed the session's path. Set the path that the line names, as "Setting a path by hand" says, and run the same command again. |
 | `stores_unread`, `count_unread` | Look at the servers of the native path and at `--native-servers`, and run the command again. To go back all the same, add `--without-stores`. |
-| `mail_on_the_way` | Run the command again at the time in the line, and first let the agent read its unread direct messages. Until then fan-out can still bring the session the mail that waited for its first sign-in, and the native path goes on serving it. The old path starts at the first list of a session that began on `native`, so waiting mail that the agent has not read stays behind, and the agent hears that some may be missing. So take back a session that began on `native` only if it has to leave the native path, and only after its agent has read its unread direct messages or you have given them to it. A session that came from `legacy` can go back at any time. With `--without-stores` the session goes back at once, and that mail stays behind too. In a log that has lost its end the agent can get it twice instead. |
+| `mail_on_the_way` | Wait until the time in the line, let the agent read its unread direct messages, and run the command again. "The way back" says what an earlier way back costs. |
 | `log_unread` | Look at the hub that `--servers` names, and run the command again. Without the log nobody knows where the old path starts. |
 | `bad_request` | Use the version of the command that belongs to the read service. |
 | `id_too_long`, `id_has_slash` | The old path cannot carry this session's id. The session stays on the native path. |

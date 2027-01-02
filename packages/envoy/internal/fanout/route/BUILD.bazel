@@ -7,6 +7,7 @@ go_library(
         "apply.go",
         "chain.go",
         "copy.go",
+        "direct.go",
         "followers.go",
         "gap.go",
         "id.go",

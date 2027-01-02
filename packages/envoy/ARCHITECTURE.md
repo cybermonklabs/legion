@@ -565,9 +565,11 @@ The six share one module, which pins their dependency versions, and one image; t
   Once the old consumer stands, the command compares what fan-out read last with the log: from then on that consumer brings each message, so no later look can find another gap.
   Of the losses of the log's end only the last one is known, so a number that stands without the log's full name counts only if the log has lost nothing since: else the place is unknown.
   If fan-out's store does not answer at the close, the message at the place must still have the time of before the last step.
-  While fan-out can still bring a new session the mail that waited for it, a way back does not begin by itself, since the old path starts at the session's first list and would leave the rest of that mail behind.
-  It begins all the same where the operator goes without the stores.
+  For a session that began on `native` the old path starts no earlier than its first list, except where a message to the session itself is older than that list and still unread: then it starts right before that message, and brings again what followed it.
+  Where the session's record cannot be read, each such message counts as unread.
+  While fan-out can still bring a new session the mail that waited for it, a way back does not begin by itself, since each message that the session reads in time keeps older mail of its topics away.
   That ends 15 minutes after the mark was stored, so a fan-out that is down holds no session on the native path.
+  A way back begins all the same where the operator goes without the stores, or where another request has set the path already, since then nobody serves the session.
   When all else is done, and at each later run, the command looks whether the list has still ended: a log that has lost the end would give the session's mail to another session again, beside the old side.
 
 - A session that has gone back can move to the native path again, as often as the operator wants.
