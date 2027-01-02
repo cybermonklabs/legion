@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -48,6 +49,7 @@ type ztLoad struct {
 	phase    string
 	stop     chan struct{}
 	group    sync.WaitGroup
+	kept     map[string][]string
 }
 
 func (l *ztLoad) enter(phase string) {
@@ -56,9 +58,9 @@ func (l *ztLoad) enter(phase string) {
 	l.phase = phase
 }
 
-func startZTLoad(t *testing.T, p *dispatchProcess, writers int, issue, document, left, right, middle string) *ztLoad {
+func startZTLoad(t *testing.T, p *dispatchProcess, writers int, issue, document, left, right, middle, readOnly string) *ztLoad {
 	t.Helper()
-	l := &ztLoad{statuses: map[string]int{}, slowest: map[string]time.Duration{}, phase: "before", stop: make(chan struct{})}
+	l := &ztLoad{statuses: map[string]int{}, slowest: map[string]time.Duration{}, phase: "before", stop: make(chan struct{}), kept: map[string][]string{}}
 	for i := range writers {
 		l.group.Go(func() {
 			for n := 0; ; n++ {
@@ -68,7 +70,9 @@ func startZTLoad(t *testing.T, p *dispatchProcess, writers int, issue, document,
 				default:
 				}
 				word := fmt.Sprintf("migrateload%dx%d", i, n)
+				texts := map[string]string{"comment": "A comment " + word, "ask": "Is " + word + " kept?", "message": "A message " + word, "document": "Paragraph " + word}
 				for _, r := range []struct{ kind, method, path, body string }{
+					{"read-only", http.MethodPost, "/api/v1/issues/" + issue + "/comments", jsonBody(t, map[string]any{"body": "Under the read-only token " + word, "actor": map[string]string{"kind": "session", "id": "zt-reader"}})},
 					{"title", http.MethodPatch, "/api/v1/issues/" + issue, jsonBody(t, map[string]string{"title": "Title " + word})},
 					{"comment", http.MethodPost, "/api/v1/issues/" + issue + "/comments", jsonBody(t, map[string]string{"body": "A comment " + word})},
 					{"ask", http.MethodPost, "/api/v1/issues/" + issue + "/asks", jsonBody(t, map[string]string{"question": "Is " + word + " kept?"})},
@@ -77,7 +81,11 @@ func startZTLoad(t *testing.T, p *dispatchProcess, writers int, issue, document,
 					{"rank", http.MethodPatch, "/api/v1/issues/" + middle, fmt.Sprintf(`{"rank":{"after":%q,"before":%q}}`, left, right)},
 				} {
 					began := time.Now()
-					answer, err := p.trySend(r.method, r.path, r.body, asUser(dispatchTestLogin))
+					header := asUser(dispatchTestLogin)
+					if r.kind == "read-only" {
+						header = http.Header{"Authorization": {"Bearer " + readOnly}}
+					}
+					answer, err := p.trySend(r.method, r.path, r.body, header)
 					ended := time.Now()
 					l.mu.Lock()
 					what := l.phase + " " + r.kind
@@ -88,6 +96,12 @@ func startZTLoad(t *testing.T, p *dispatchProcess, writers int, issue, document,
 						l.statuses[fmt.Sprintf("%s %d %s", what, answer.status, answer.code())]++
 					default:
 						l.statuses[fmt.Sprintf("%s %d", what, answer.status)]++
+						if text := texts[r.kind]; text != "" {
+							l.kept[r.kind] = append(l.kept[r.kind], text)
+							if l.phase == "during" {
+								l.kept["during "+r.kind] = append(l.kept["during "+r.kind], text)
+							}
+						}
 					}
 					l.slowest[what] = max(l.slowest[what], ended.Sub(began))
 					if ended.Sub(began) > 900*time.Millisecond {
@@ -198,7 +212,13 @@ func TestZTMigrateUnderLoad(t *testing.T) {
 	if untriggered {
 		ztDropQueueTriggers(t, db)
 	}
-	load := startZTLoad(t, old, 4, issue, document, left, right, middle)
+	var readOnly struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(old.call(t, http.MethodPost, "/api/v1/me/agent-tokens", jsonBody(t, map[string]any{"name": "read-only under load", "scopes": []string{model.ScopeRead, model.ScopePerson}}), http.StatusCreated), &readOnly); err != nil || readOnly.Token == "" {
+		t.Fatalf("mint a read-only token: %v", err)
+	}
+	load := startZTLoad(t, old, 4, issue, document, left, right, middle, readOnly.Token)
 	time.Sleep(4 * time.Second)
 	queued := ztCount(t, db, `select count(*) from search_term_queue`)
 	kinds := ztCount(t, db, `select count(distinct kind) from search_term_queue`)
@@ -257,6 +277,12 @@ func TestZTMigrateUnderLoad(t *testing.T) {
 
 	for what, n := range load.statuses {
 		t.Logf("load: %s: %d", what, n)
+		if strings.Contains(what, " read-only ") {
+			if !strings.HasSuffix(what, " 403 "+contracts.DispatchReadOnlyToken) {
+				t.Errorf("a comment with the read-only token was answered %s: %d times", what, n)
+			}
+			continue
+		}
 		if !strings.HasSuffix(what, " 200") && !strings.HasSuffix(what, " 201") {
 			t.Errorf("during the migrate step %s: %d times", what, n)
 		}
@@ -289,6 +315,44 @@ func TestZTMigrateUnderLoad(t *testing.T) {
 	}
 
 	current := builds.startCurrent(t, nil)
+	for kind, query := range map[string]string{
+		"comment": `select count(distinct body) from comments where issue_key = $1 and body = any($2)`,
+		"ask":     `select count(distinct question) from asks where issue_key = $1 and question = any($2)`,
+		"message": `select count(distinct body) from messages where issue_key = $1 and body = any($2)`,
+	} {
+		for _, when := range []string{"", "during "} {
+			texts := load.kept[when+kind]
+			var stored, withOneNeverSent int
+			if err := db.QueryRow(ctx, query, issue, texts).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(ctx, query, issue, append(slices.Clone(texts), "never sent")).Scan(&withOneNeverSent); err != nil {
+				t.Fatal(err)
+			}
+			if stored != len(texts) || stored == 0 || withOneNeverSent != stored {
+				t.Errorf("READ BACK: the database holds %d of the %d texts of kind %s%s that were answered 201, and %d with one that was never sent", stored, len(texts), when, kind, withOneNeverSent)
+			} else {
+				t.Logf("READ BACK: the database holds all %d texts of kind %s%s that were answered 201", stored, when, kind)
+			}
+		}
+	}
+	for name, p := range map[string]*dispatchProcess{"the older build": old, "the new build": current} {
+		text, missing := zzParagraphs(string(getJSON(t, p, "/api/v1/artifacts/"+document+"/text", nil))), 0
+		for _, paragraph := range load.kept["document"] {
+			if !text[paragraph] {
+				missing++
+			}
+		}
+		if missing > 0 || len(load.kept["during document"]) == 0 {
+			t.Errorf("READ BACK: %s misses %d of the %d paragraphs, %d of them written during the step", name, missing, len(load.kept["document"]), len(load.kept["during document"]))
+		} else {
+			t.Logf("READ BACK: %s reads all %d paragraphs, %d of them written during the step", name, len(load.kept["document"]), len(load.kept["during document"]))
+		}
+	}
+	var underReadOnly int
+	if err := db.QueryRow(ctx, `select count(*) from comments where body like 'Under the read-only token%'`).Scan(&underReadOnly); err != nil || underReadOnly != 0 {
+		t.Errorf("READ BACK: the database holds %d comments of the read-only token, want 0 (%v)", underReadOnly, err)
+	}
 	if _, err := db.Exec(ctx, `delete from search_term_queue`); err != nil {
 		t.Fatal(err)
 	}

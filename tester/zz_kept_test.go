@@ -38,6 +38,17 @@ var zzRetiredIndexOfMain = regexp.MustCompile(`"message":"dispatch: an index bui
 
 var zzDroppedTableOfMain = regexp.MustCompile(`"message":"dispatch: an index build failed","index":"public\.ci_merged_head_runs_pull_request","table":"public\.ci_merged_head_runs","sqlstate":"42P01","error":"migration 20261227152200_ci_merged_head_runs_pull_request\.up\.sql: ERROR: relation \\"public\.ci_merged_head_runs\\" does not exist \(SQLSTATE 42P01\)"`)
 
+var zzParagraph = regexp.MustCompile(`Paragraph [a-z]+load[0-9]+x[0-9]+`)
+
+// zzParagraphs answers the whole paragraphs of a load in a document's text, so that "0x1" is not found in "0x10".
+func zzParagraphs(text string) map[string]bool {
+	found := map[string]bool{}
+	for _, paragraph := range zzParagraph.FindAllString(text, -1) {
+		found[paragraph] = true
+	}
+	return found
+}
+
 func zzMissing(t *testing.T, processes map[string]*dispatchProcess) {
 	t.Helper()
 	for name, p := range processes {
@@ -198,6 +209,7 @@ func TestZZWritesKept(t *testing.T) {
 		t.Logf("%s: a comment, an ask, a message and a document change are read and found by the other build, and the comment has its windows", s.name)
 	}
 
+	ranks, removedDocuments := map[string]string{}, []string{}
 	for _, s := range sides {
 		var cards []string
 		for _, title := range []string{"first", "second", "third", "moved"} {
@@ -220,6 +232,7 @@ func TestZZWritesKept(t *testing.T) {
 		if own.Rank == "" || own.Rank != others.Rank {
 			t.Errorf("the rank of the card that %s moved reads %q there and %q in the other build", s.name, own.Rank, others.Rank)
 		}
+		ranks[cards[3]] = own.Rank
 		t.Logf("%s moved a card between two neighbours of one rank, and both builds read its rank as %q", s.name, own.Rank)
 	}
 
@@ -241,6 +254,7 @@ func TestZZWritesKept(t *testing.T) {
 			t.Errorf("%s answered the removal of a document %s, want 204", s.name, removed)
 		}
 		stands("after the removal", 0, http.StatusNotFound)
+		removedDocuments = append(removedDocuments, empty.id)
 		t.Logf("%s removed a document as the request role, and neither build reads it after that", s.name)
 	}
 
@@ -335,6 +349,10 @@ func TestZZWritesKept(t *testing.T) {
 		}
 	}
 
+	var titled, titledAlone struct {
+		Title string `json:"title"`
+	}
+	getJSON(t, current, "/api/v1/issues/"+issue, &titled)
 	stop(t, secondOld, secondNew, current, old)
 	if os.Getenv("ZZ_ROLLBACK") != "" {
 		conn, err := db.Acquire(ctx)
@@ -380,8 +398,40 @@ func TestZZWritesKept(t *testing.T) {
 	if listed := zzMessageLists(t, again, earlierIssue, "quokkaearlier"); listed == "" {
 		t.Error("the older build alone lists the message from before the migration nowhere")
 	}
+	getJSON(t, again, "/api/v1/issues/"+issue, &titledAlone)
+	if !strings.HasPrefix(titled.Title, "Title ") || titledAlone.Title != titled.Title {
+		t.Errorf("the older build alone reads the title %q, want %q", titledAlone.Title, titled.Title)
+	}
+	for key, rank := range ranks {
+		var card struct {
+			Rank string `json:"rank"`
+		}
+		getJSON(t, again, "/api/v1/issues/"+key, &card)
+		if card.Rank != rank {
+			t.Errorf("the older build alone reads the rank of %s as %q, want %q", key, card.Rank, rank)
+		}
+	}
+	for _, id := range removedDocuments {
+		if read := again.send(t, http.MethodGet, "/api/v1/artifacts/"+id+"/text", "", asUser(dispatchTestLogin)); read.status != http.StatusNotFound {
+			t.Errorf("the older build alone answers the read of a removed document %s, want 404", read)
+		}
+	}
+	asks := string(getJSON(t, again, "/api/v1/issues/"+issue+"/asks?state=all", nil))
+	for _, s := range sides {
+		if !strings.Contains(asks, s.word+"ask") {
+			t.Errorf("the older build alone does not read the ask of %s", s.name)
+		}
+		for _, kind := range []string{"comment", "ask", "message", "document"} {
+			testwait.Until(t, "the search of the older build alone to find the "+kind+" of "+s.name, func() (string, bool) {
+				body := getJSON(t, again, "/api/v1/search?q="+url.QueryEscape(s.word+kind), nil)
+				return string(body), strings.Contains(string(body), issue) && strings.Contains(string(body), s.word+kind)
+			})
+		}
+	}
+	t.Logf("ALONE: the older build alone reads the title %q, %d moved ranks, both asks and no removed document of %d, and its search finds each text of both builds", titledAlone.Title, len(ranks), len(removedDocuments))
+	paragraphs := zzParagraphs(text)
 	for _, word := range posted {
-		if !strings.Contains(text, "Paragraph "+word) {
+		if !paragraphs["Paragraph "+word] {
 			t.Errorf("the older build alone does not read the paragraph %s", word)
 		}
 	}

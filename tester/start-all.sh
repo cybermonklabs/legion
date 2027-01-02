@@ -21,6 +21,7 @@ case $3 in
   tester) go tester remote-tester.sh ZZ=zz_kept_test.go ZB=zz_bridge_test.go ZT=zz_tester_test.go ZC=zz_cutoff_test.go ;;
   all) go all remote-all.sh ZZ=zz_kept_test.go ZB=zz_bridge_test.go ZT=zz_tester_test.go ZC=zz_cutoff_test.go ZG=zz_going_test.go ZP=zz_prune_test.go ;;
   queue) go queue remote-queue.sh ZZ=zz_kept_test.go ZB=zz_bridge_test.go ZT=zz_tester_test.go ZC=zz_cutoff_test.go ;;
+  readback) go readback remote-readback.sh ZZ=zz_kept_test.go ZB=zz_bridge_test.go ZT=zz_tester_test.go ZC=zz_cutoff_test.go ;;
   small) go small remote-small.sh ZG=zz_going_test.go ZP=zz_prune_test.go ;;
   bridge) go bridge remote-bridge.sh ZZ=zz_kept_test.go ZB=zz_bridge_test.go ;;
   *) echo "kept|tester|small"; exit 2 ;;
