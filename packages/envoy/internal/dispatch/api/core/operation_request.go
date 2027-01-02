@@ -38,6 +38,5 @@ func SharedInputRefusal(err error) error {
 		return err
 	}
 	shared := *refused
-	shared.Code = apicode.InvalidInput
 	return &shared
 }

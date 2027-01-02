@@ -30,7 +30,7 @@ func (h issueActs) releaseTask(ctx context.Context, in *issueacts.ReleaseTaskInp
 	case input.State == report.TaskOpened && input.Attempt != "":
 		return nil, apicode.RefuseInput("attempt", apicode.InvalidInput, "an open names its launches in ended, and no attempt")
 	case input.State == report.TaskOpened:
-		act = s.openTaskAs(report.TaskOpenInput{TeamRun: input.TeamRun, ReleaseID: input.ReleaseID, Ended: append([]report.LaunchEnd{}, input.Ended...), VerifiedTeamStop: input.VerifiedTeamStop})
+		act = s.openTaskAs(report.TaskOpenInput{TeamRun: input.TeamRun, ReleaseID: input.ReleaseID, Ended: input.Ended, VerifiedTeamStop: input.VerifiedTeamStop})
 	case input.Ended != nil || input.VerifiedTeamStop:
 		return nil, apicode.RefuseInput("ended", apicode.InvalidInput, "a close takes no proof of an end: ended and verified_team_stop are an open's")
 	default:
