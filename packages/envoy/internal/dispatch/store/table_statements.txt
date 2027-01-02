@@ -460,11 +460,11 @@ user_agent_read mark | how far a person read a session's conversation | until on
 user_agent_reply_read mark | each single reply of a session that a person read after the point that user_agent_read holds | until one table holds what a person marks on a session, then INFRA-10505 deletes it
 user_agent_state mark | up to where a person cleared a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
 user_agent_thread_dismissed mark | that a person dismissed one thread of their conversation with a session | until the messages are comments, then INFRA-10505 deletes it
-user_ask_snooze mark | until when a person put a question aside | until user_threads holds its rows, then INFRA-10505 deletes it | into user_threads
+user_ask_snooze mark | until when a person put a question aside | until no release reads or writes it, then INFRA-10505 deletes it | into user_threads
 user_document_reads mark | the version of a document that a person last read
-user_issue_state mark | what a person marked on an issue: pinned, dismissed, and how far they read
+user_issue_state mark | what a person marked on an issue: pinned, the items that they pinned in it, and how far they read
 user_sessions actor | a number for each person that, raised by one, ends all of that person's browser sign-ins
-user_threads mark | how far a person read a thread that they wrote in or are named in, when somebody else last replied there, and whether the person dismissed it
+user_threads mark | how far a person read a thread that they wrote in or are named in, when somebody else last replied there, whether the person dismissed it, and until when they put a question aside
 word_questions event | each time that a person asked what words mean, with those words, so that a model that writes for the person knows them
 workflow_launch_task_texts text | the task text that an agent was given at a start | until one run node and its report hold it, then INFRA-10506 deletes it
 workflow_merge_inclusions observation | GitHub's answer whether a merge contains the commit that an agent reported
