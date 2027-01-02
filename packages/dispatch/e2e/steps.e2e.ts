@@ -902,14 +902,16 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
   ).toHaveCount(0);
 });
 
-async function slowTap(page: Page, fold: Locator) {
+async function slowTap(page: Page, fold: Locator, pressed: () => void) {
   await fold.scrollIntoViewIfNeeded();
   const box = await fold.boundingBox();
   const at = { x: (box?.x ?? 0) + 20, y: (box?.y ?? 0) + (box?.height ?? 0) / 2 };
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
-  await page.waitForTimeout(150);
+  pressed();
+  await page.waitForTimeout(300);
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.waitForTimeout(100);
   await cdp.detach();
 }
 
@@ -949,6 +951,16 @@ for (const order of ["down", "up"] as const)
       try {
         const page = await context.newPage();
         const ofTask = /^Steps and runs · ./;
+        let gate: PromiseWithResolvers<void> | undefined;
+        let held: string[] = [];
+        await page.route("**/api/**", async (route) => {
+          const until = gate;
+          if (until !== undefined && route.request().method() === "GET") {
+            held.push(new URL(route.request().url()).pathname);
+            await until.promise;
+          }
+          await route.continue().catch(() => {});
+        });
         for (const [path, words] of [
           [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Other task runs"]],
           [`/issues/${issue.key}/plan?issue_page=new`, [ofTask, ofTask, "Other task runs"]],
@@ -965,7 +977,7 @@ for (const order of ["down", "up"] as const)
             await expect(folds, `the folds of ${path}`).toHaveText([...words]);
             for (const fold of await folds.all()) {
               const where = `${await fold.textContent()} on ${path} at ${width} px, turned ${turn}`;
-              await expect(fold.locator("svg"), where).toHaveCSS("rotate", turn);
+              await expect.soft(fold.locator("svg"), where).toHaveCSS("rotate", turn, { timeout: 3000 });
               const face = await fold.boundingBox();
               const mark = await fold.locator("svg").boundingBox();
               const label = fold.locator("> span");
@@ -976,7 +988,20 @@ for (const order of ["down", "up"] as const)
             await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
             if (turn === "none") {
               const all = await folds.all();
-              for (const fold of order === "down" ? all : all.reverse()) await slowTap(page, fold);
+              held = [];
+              for (const fold of order === "down" ? all : [...all].reverse()) {
+                await slowTap(page, fold, () => {
+                  gate?.resolve();
+                  gate = Promise.withResolvers<void>();
+                });
+              }
+              gate?.resolve();
+              gate = undefined;
+              await page.waitForTimeout(500);
+              const open = await Promise.all(all.map((fold) => fold.getAttribute("aria-expanded")));
+              console.log(
+                `PROBE2 order=${order} ${path.replace(/.*HIST-1/, "")} open=${open.join(",")} held=${[...new Set(held)].sort().join(" ")}`
+              );
             }
           }
         }
