@@ -34,9 +34,9 @@ the test's own t (a call after another statement, which can return first, or in 
 or a function literal does not count). In each shard of a scenario with a tag and a shard_count
 above 1, with groups or without, it runs no test while one of them is in neither a group nor the
 skip. A pool shard runs its parallel tests together, and on a slow machine they stretch each other, so
-the shard takes longer than its longest test, and a long test can pass the 60 s that one test may
-take. A long parallel test belongs in a light group: it starts once the group's sequential tests end,
-and runs alone when it is the group's only parallel test.
+the shard takes longer than its longest test, and a long test can pass the default limit of 60 s for
+one test. A long parallel test belongs in a light group: it starts once the group's sequential tests
+end, and runs alone when it is the group's only parallel test.
 
 Such a scenario is medium, and the pull request's CI runs small tests, so the macro also writes
 `<name less _test>_groups_test`, a small test of the runner's checks alone (--guard): the same
