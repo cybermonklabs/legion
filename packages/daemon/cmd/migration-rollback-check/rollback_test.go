@@ -4431,11 +4431,11 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 }
 
 // TestALinkInTheCandidatesTreeLeavesTheIndexListWhole plants in the candidate's migrations directory,
-// as a commit of the candidate can, a link of the ways back's name beside the list of index checks that
-// the replay wrote there. The candidate's one new migration carries no way back, so a write through a
-// link to that list would leave it as [], and the index check would check nothing. The replay refuses
-// such a link and leaves the list, and a file outside the tree, as they were. A tree with no link gets
-// its ways back and keeps its list.
+// as a commit of the candidate can, a file or a link of the ways back's name beside the list of index
+// checks that the replay wrote there. The candidate's one new migration carries no way back, so a write
+// through a link to that list would leave it as [], and the index check would check nothing. The replay
+// refuses such a file or link and leaves the list, the planted file and a file outside the tree as they
+// were. A tree with neither gets its ways back and keeps its list.
 func TestALinkInTheCandidatesTreeLeavesTheIndexListWhole(t *testing.T) {
 	t.Parallel()
 	const noWayBack = "20270101045300_a_migration_with_no_way_back.up.sql"
@@ -4445,10 +4445,11 @@ func TestALinkInTheCandidatesTreeLeavesTheIndexListWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, link string }{
+	for _, tc := range []struct{ name, plant string }{
 		{name: "a tree with no link"},
-		{name: "the ways back's name linked to the index list", link: "the index list"},
-		{name: "the ways back's name linked to a file outside the tree", link: "outside"},
+		{name: "the ways back's name linked to the index list", plant: "a link to the index list"},
+		{name: "the ways back's name linked to a file outside the tree", plant: "a link outside the tree"},
+		{name: "a file of the ways back's name", plant: "a file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -4460,26 +4461,32 @@ func TestALinkInTheCandidatesTreeLeavesTheIndexListWhole(t *testing.T) {
 			if err := os.WriteFile(outside, checks, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			var link error
-			switch tc.link {
-			case "the index list":
-				link = os.Symlink(replayIndexManifest, filepath.Join(candidate, replayWaysBack))
-			case "outside":
-				link = os.Symlink(outside, filepath.Join(candidate, replayWaysBack))
+			var plant error
+			switch tc.plant {
+			case "a link to the index list":
+				plant = os.Symlink(replayIndexManifest, filepath.Join(candidate, replayWaysBack))
+			case "a link outside the tree":
+				plant = os.Symlink(outside, filepath.Join(candidate, replayWaysBack))
+			case "a file":
+				plant = os.WriteFile(filepath.Join(candidate, replayWaysBack), []byte("planted\n"), 0o600)
 			}
-			if link != nil {
-				t.Fatal(link)
+			if plant != nil {
+				t.Fatal(plant)
 			}
 			err := writeReplayWaysBack(candidate, previous, []string{noWayBack})
 			switch {
-			case tc.link == "" && err != nil:
+			case tc.plant == "" && err != nil:
 				t.Fatalf("writeReplayWaysBack with no link = %v", err)
-			case tc.link == "":
+			case tc.plant == "":
 				if got, err := os.ReadFile(filepath.Join(candidate, replayWaysBack)); err != nil || string(got) != "[]" {
 					t.Errorf("the candidate's ways back = %q, %v, want []", got, err)
 				}
 			case err == nil || !strings.Contains(err.Error(), replayWaysBack):
-				t.Errorf("writeReplayWaysBack through a link to %s = %v, want a refusal that names %s", tc.link, err, replayWaysBack)
+				t.Errorf("writeReplayWaysBack with %s = %v, want a refusal that names %s", tc.plant, err, replayWaysBack)
+			case tc.plant == "a file":
+				if got, err := os.ReadFile(filepath.Join(candidate, replayWaysBack)); err != nil || string(got) != "planted\n" {
+					t.Errorf("the planted file after writeReplayWaysBack holds %q (%v), want %q", got, err, "planted\n")
+				}
 			}
 			for _, path := range []string{filepath.Join(candidate, replayIndexManifest), outside} {
 				data, err := os.ReadFile(path)
