@@ -36,7 +36,7 @@ func TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumer(t *testing.T) {
 		t.Helper()
 		attempt := f.Take(t, task, f.Team)
 		worker := f.Worker(t, "session-unchanged-"+task)
-		f.ReportFor(t, attempt, f.Confirm(t, attempt, f.Team, worker), worker, report.Facts{Summary: summary, Body: "{}"})
+		f.ReportFor(t, attempt, f.Confirm(t, attempt, f.Team, worker), worker, report.Facts{Summary: summary, Commit: apitest.TaskWorkflowHead, Body: "{}"})
 		return attempt
 	}
 	startsOn := func(view workflowstore.TaskWorkflow, dependent, named, input string) bool {
@@ -55,8 +55,8 @@ func TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumer(t *testing.T) {
 
 	unchanged := pass("a", "The notes needed no change.")
 	view := f.Workflow(t)
-	if got := apitest.TaskAttemptIn(t, view, unchanged); !got.PassStands || got.Delivered || got.Report == nil || got.Report.Commit != "" {
-		t.Fatalf("a's result does not stand undelivered with no commit: %+v", got)
+	if got := apitest.TaskAttemptIn(t, view, unchanged); !got.PassStands || got.Delivered || got.Report == nil || got.Report.Commit != apitest.TaskWorkflowHead {
+		t.Fatalf("a's result does not stand undelivered at the unchanged base: %+v", got)
 	}
 	startsOn(view, "w1", "a", unchanged)
 	if slot := apitest.TaskSlotIn(t, f.Workflow(t), "m"); !slot.Ready {
@@ -65,8 +65,8 @@ func TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumer(t *testing.T) {
 
 	nothing := pass("m", "The work of a has no change, so nothing needs merging.")
 	view = f.Workflow(t)
-	if got := apitest.TaskAttemptIn(t, view, nothing); !got.PassStands || got.Report == nil || got.Report.Commit != "" || got.Report.PullRequest != nil {
-		t.Fatalf("m's result does not stand with no commit and no pull request: %+v", got)
+	if got := apitest.TaskAttemptIn(t, view, nothing); !got.PassStands || got.Report == nil || got.Report.Commit != apitest.TaskWorkflowHead || got.Report.PullRequest != nil {
+		t.Fatalf("m's result does not stand at the unchanged base with no pull request: %+v", got)
 	}
 	merging := apitest.TaskSlotIn(t, view, "m")
 	for _, slot := range view.Tasks {
