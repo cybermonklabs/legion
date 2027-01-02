@@ -183,13 +183,14 @@ func loadModule(t *testing.T, root string) *scanModule {
 		}
 	}
 	require.NotEmpty(t, m.path, "go.mod names no module")
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	dispatch := filepath.Join(root, "../../dispatch/internal")
+	visit := func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
 			switch name := d.Name(); {
-			case path == root:
+			case path == root || path == dispatch:
 				return nil
 			case name == "testdata" || name == "vendor" || name == "node_modules" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_"):
 				return filepath.SkipDir
@@ -215,7 +216,9 @@ func loadModule(t *testing.T, root string) *scanModule {
 			return err
 		}
 		importPath := m.path
-		if rel != "." {
+		if moved, ok := strings.CutPrefix(filepath.ToSlash(rel), "../../dispatch/internal"); ok {
+			importPath += "/internal/dispatch" + moved
+		} else if rel != "." {
 			importPath += "/" + filepath.ToSlash(rel)
 		}
 		p := m.packages[importPath]
@@ -230,7 +233,12 @@ func loadModule(t *testing.T, root string) *scanModule {
 			}
 		}
 		return nil
-	})
+	}
+	for _, tree := range []string{root, dispatch} {
+		if err = filepath.WalkDir(tree, visit); err != nil {
+			break
+		}
+	}
 	require.NoError(t, err)
 
 	core := []string{m.path + "/internal/bus", m.path + "/internal/contracts"}

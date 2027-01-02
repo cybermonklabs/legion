@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the record refuses it before it writes, and otherwise " +
 			"answered 200 line, " +
 			"the result line the record would answer, with nothing recorded and no event appended. " +
-			resultLineMarksText + " A closed issue, " +
+			checkkit.ResultLineText + " A closed issue, " +
 			"a screenshot and a check reworded while the record writes are refused by the record alone. " +
 			"A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 " +
 			"NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record " +
@@ -26,7 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: checkResultDryRun{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Refusals:    checkResultRefusals(),
-		RefusalForm: routing.RefusalProblem,
+		Refusals: checkResultRefusals(),
 	}
 })

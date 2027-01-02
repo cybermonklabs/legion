@@ -159,7 +159,7 @@ func (r *stateRows) judge(ctx context.Context, in Inputs) (err error) {
 	if r.slots, err = in.Store.Slots(ctx, in.Tx); err != nil {
 		return err
 	}
-	r.judged, err = blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, r.slots, in.Cap, in.Now)
+	r.judged, err = blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, r.slots, in.Cap, in.Now, in.ChildWaits)
 	return err
 }
 
