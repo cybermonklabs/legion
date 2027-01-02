@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -90,18 +89,7 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 	awaitedBlockIndexTick(t, service)
 	drainBlockIndex(t, service, "after the previous release left")
 
-	if blocks, links := rowsNamingNoNode(t, database, document); blocks+links != 0 {
-		t.Errorf("%d block row(s) and %d link row(s) of document %s name no node after this build's ticks, want none: the link the previous release added keeps naming no node",
-			blocks, links, document)
-	}
-	var asserted bool
-	if err := database.Pool.QueryRow(ctx, `
-		select coalesce((select asserted from graph_tuples
-			where from_kind = $1 and from_id like '%#' || $2 and kind = $3 and to_kind = $4 and to_id = $5
-			order by seq desc limit 1), false)
-	`, refs.BlockNodeKind, added.blockID, added.kind, added.toKind, added.toID).Scan(&asserted); err != nil || !asserted {
-		t.Errorf("the store asserts no %s %s:%s out of block %s (%v), want the link the previous release added stated",
-			added.kind, added.toKind, added.toID, added.blockID, err)
-	}
+	requireEveryBlockNamesItsNode(t, database, document)
+	requireTheLinkStands(t, database, document, added, true)
 	requireCensusReadsZero(t, database, "after this build wrote the version after the previous release's and ticked, with no second backfill")
 }

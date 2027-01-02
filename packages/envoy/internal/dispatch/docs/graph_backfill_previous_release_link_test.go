@@ -81,29 +81,9 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 
 	drainBlockIndex(t, service, "after the previous release's version")
 
-	middleAddress := refKey + "#" + middle
-	var named bool
-	if err := database.Pool.QueryRow(ctx, `
-		select node_kind is not null from block_refs
-		where artifact_id = $1 and block_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
-	`, document, middle, added.kind, added.toKind, added.toID).Scan(&named); err != nil {
-		t.Fatalf("read the middle paragraph's link row: %v", err)
-	}
-	if !named {
-		t.Errorf("the block_refs row of %s %s %s:%s names no node after this build drained the backfill's mark",
-			middleAddress, added.kind, added.toKind, added.toID)
-	}
-	held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, middleAddress, []string{added.kind})
-	if err != nil {
-		t.Fatalf("read the links the store states out of %s: %v", middleAddress, err)
-	}
-	if len(held) != 1 || held[0].ToKind != added.toKind || held[0].ToID != added.toID {
-		t.Errorf("the store states %#v out of %s, want the %s %s:%s the version holds", held, middleAddress, added.kind, added.toKind, added.toID)
-	}
+	requireTheLinkStands(t, database, document, added, true)
 	requireDroppedBlockGone(t, database, innerAddress)
-	if held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, innerAddress, []string{dropped.kind}); err != nil || len(held) != 0 {
-		t.Errorf("the store states %#v out of the dropped block %s (%v), want no link", held, innerAddress, err)
-	}
+	requireTheLinkStands(t, database, document, dropped, false)
 	census := takeStoreCensus(t, database)
 	for _, kind := range census.Kinds {
 		for _, difference := range append(append([]graphcensus.Difference{}, kind.ReportedRows...), kind.ReportedNodes...) {
@@ -158,18 +138,5 @@ func requireDroppedBlockGone(t *testing.T, database *store.Store, address string
 	`, refs.BlockNodeKind, address, graphstore.AttributeState).Scan(&newestState); err != nil || newestState != graphstore.StateGone {
 		t.Errorf("the newest state the log holds for %s is %q (%v), want %q, as a block a version drops is stated",
 			address, newestState, err, graphstore.StateGone)
-	}
-}
-
-func requireDroppedLinkRetracted(t *testing.T, database *store.Store, address string, link blockLinkRow) {
-	t.Helper()
-	var asserted bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select asserted from graph_tuples
-		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
-		order by seq desc limit 1
-	`, refs.BlockNodeKind, address, link.kind, link.toKind, link.toID).Scan(&asserted); err != nil || asserted {
-		t.Errorf("the newest tuple of %s %s %s:%s asserts=%t (%v), want the link retracted",
-			address, link.kind, link.toKind, link.toID, asserted, err)
 	}
 }

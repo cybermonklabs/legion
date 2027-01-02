@@ -147,15 +147,8 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 				block.address, newestState, err, graphstore.StateGone)
 		}
 	}
-	var asserted bool
-	if err := database.Pool.QueryRow(ctx, `
-		select asserted from graph_tuples
-		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
-		order by seq desc limit 1
-	`, refs.BlockNodeKind, innerAddress, dropped.kind, dropped.toKind, dropped.toID).Scan(&asserted); err != nil || asserted {
-		t.Errorf("the newest tuple of %s %s %s:%s asserts=%t (%v), want the link retracted",
-			innerAddress, dropped.kind, dropped.toKind, dropped.toID, asserted, err)
-	}
+	requireTheLinkStands(t, database, document, dropped, false)
+	requireTheLinkStands(t, database, document, added, true)
 	census := takeStoreCensus(t, database)
 	for _, kind := range census.Kinds {
 		for _, difference := range append(append([]graphcensus.Difference{}, kind.ReportedRows...), kind.ReportedNodes...) {
