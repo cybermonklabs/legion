@@ -524,12 +524,9 @@ const brokenCIChecks = [
     id: "c-control",
     rule: "a check proved by CI names its negative control",
   },
-  {
-    block: `:::check{#c-old ci_check="${ciRun}" negative_control="Break it and the run fails."}\nA check that already holds a result.\n:::\n`,
-    id: "c-old",
-    rule: "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one",
-  },
 ] as const;
+
+const heldCICheck = `:::check{#c-old ci_check="${ciRun}" negative_control="Break it and the run fails."}\nA check that already holds a result.\n:::\n`;
 
 // SLOW(>=2s): 4.6 s - a project, its default repository, a pull request in the fake GitHub, a
 test("a pasted check block whose ci_check breaks a rule loses it, and the Activity names the rule", async ({
@@ -570,7 +567,7 @@ End.
     const valid = `:::check{#c-fresh ci_check="${ciRun}" negative_control="Break it and the run fails."}\nA check CI proves under a new id.\n:::\n`;
     await paste(page, {
       html: "",
-      text: [...brokenCIChecks.map(({ block }) => block), valid].join("\n"),
+      text: [...brokenCIChecks.map(({ block }) => block), heldCICheck, valid].join("\n"),
     });
 
     await expect
@@ -582,7 +579,7 @@ End.
       .toEqual({
         "c-control": false,
         "c-fresh": true,
-        "c-old": false,
+        "c-old": true,
         "c-run": false,
         "c-when": false,
       });
@@ -595,6 +592,7 @@ End.
       await expect(ciCheckOf(id)).toHaveCount(0);
     }
     await expect(ciCheckOf("c-fresh")).toHaveText(ciRun);
+    await expect(ciCheckOf("c-old")).toHaveText(ciRun);
 
     await page.goto(`/issues/${issue.key}/activity`);
     const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
@@ -602,6 +600,7 @@ End.
       await expect(rows.filter({ hasText: `refused check ${id}: ${rule}` })).toHaveCount(1);
     }
     await expect(rows.filter({ hasText: "refused check c-fresh" })).toHaveCount(0);
+    await expect(rows.filter({ hasText: "refused check c-old" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
