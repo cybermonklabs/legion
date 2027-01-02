@@ -136,15 +136,28 @@ func (b *besideTemplates) await(t testing.TB, key string) {
 	select {
 	case <-ended:
 	default:
-		if test, ok := t.(*testing.T); ok {
-			b.wait(test, func() { <-ended })
-		} else {
-			<-ended
-		}
+		b.frame(t, func() { <-ended })
 	}
 	if err := b.failure(key); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (b *besideTemplates) makeBuiltFramed(t testing.TB, built Built, end time.Time, bounded bool) (name string, err error) {
+	began := time.Now()
+	b.frame(t, func() { name, err = makeBuilt(built, end, bounded) })
+	if took := time.Since(began); err == nil && took > b.limit {
+		err = fmt.Errorf("made or waited for in %s, past %s, the limit of a template made outside the case cap", took.Round(time.Millisecond), b.limit)
+	}
+	return name, err
+}
+
+func (b *besideTemplates) frame(t testing.TB, wait func()) {
+	if test, ok := t.(*testing.T); ok {
+		b.wait(test, wait)
+		return
+	}
+	wait()
 }
 
 func (b *besideTemplates) end(code int) int {

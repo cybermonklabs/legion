@@ -38,8 +38,9 @@
 // before the tests, so no test pays for them.
 // RunBesideFrom also makes the Filled templates it names beside the parallel tests, and
 // RunFromBeside the OpenFrom ones, from the first test that asks for one, and a test that asks for
-// one before it is made waits for it in a wait the case cap charges to no case. Any other template
-// is made by the first test that asks.
+// one before it is made waits for it in a wait the case cap charges to no case. OpenBuiltBeside has
+// the first test that asks make a Built's template in such a wait, for a Build that needs that test.
+// Any other template is made by the first test that asks.
 // Where TemplatesOnDemandEnv is set, none of them is made before the tests: each, Open's among
 // them, is made by the first test that asks.
 //
@@ -1051,6 +1052,22 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	t.Helper()
 	return openTemplate(t, built.Key, func(end time.Time, bounded bool) (string, error) {
 		return makeBuilt(built, end, bounded)
+	}, nil)
+}
+
+// OpenBuiltBeside is OpenBuilt, and makes built's template, and each template it copies, inside a
+// wait that slotwait.ForSlot frames, which the case cap deducts as it deducts a test's wait for a
+// template that RunBesideFrom makes beside the tests. The first test that asks makes it, as
+// OpenBuilt's does, and a test that asks while it is being made waits for it in the same frame. The
+// clone and all else the test does stay its own. It is for a template that many tests of the binary
+// share and whose Build needs the test that asks, such as one that starts Dispatch processes through
+// t, so RunBesideFrom cannot make it before a test asks. A make, or a wait for one, that returns more
+// than BesideTemplateLimit after it began fails t in the template's name. The limit ends no make
+// that hangs; the test binary's -timeout does.
+func OpenBuiltBeside(t testing.TB, built Built) *store.Store {
+	t.Helper()
+	return openTemplate(t, built.Key, func(end time.Time, bounded bool) (string, error) {
+		return templatesBeside.makeBuiltFramed(t, built, end, bounded)
 	}, nil)
 }
 
