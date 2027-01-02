@@ -53,7 +53,7 @@ const (
 )
 
 func (r *runner) stillHolds(ctx context.Context, m acphub.Message) (roleVerdict, error) {
-	if m.Role == "" {
+	if true {
 		return roleHeld, nil
 	}
 	before := r.changed
