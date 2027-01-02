@@ -74,6 +74,15 @@ jobs:
           docker image inspect worker:once --format 'SIZE {{.Size}}'
           df -h / "$RUNNER_TEMP"
 
+      # The system test of this head takes the image from here. It goes to no registry from this run, and it is gone after a day.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-oci
+          path: ${{ runner.temp }}/worker.oci.tar
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
       - name: List what the image holds
         run: |
           docker run --rm --network none --entrypoint /bin/bash worker:once -c '
