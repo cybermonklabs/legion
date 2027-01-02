@@ -1,5 +1,5 @@
 #!/bin/bash
-# faults.sh <full commit>: the nine planted faults on that commit, pushed; prints name and commit. Run it in a worktree
+# faults.sh <full commit> [suffix for the branches]: the eleven planted faults on that commit, pushed; prints name and commit. Run it in a worktree
 set -e
 T=$TMPDIR/i7055; R=$1; P=packages/envoy
 export GIT_AUTHOR_NAME='legion-implementer[bot]' GIT_COMMITTER_NAME='legion-implementer[bot]' GIT_AUTHOR_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com' GIT_COMMITTER_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com'
@@ -40,12 +40,46 @@ silent=$(bash $T/fault-commit.sh $silent $P/internal/rolemailbox/jsstore/jsstore
 		return nil
 	}
 ' 'fault: a copy that the store did not answer counts as stored (INFRA-8535)')
-stop=$(bash $T/fault-commit.sh $R $P/internal/roleservice/follow.go '	stop, seen := stops[group.name]
-' '	if e.stores != nil {
-		return
+stop=$(bash $T/fault-commit.sh $R $P/internal/roleservice/follow.go 'group.Number, time.Since(stop.since))' 'group.Number, 0*time.Since(stop.since))' 'fault: no replica ends the stop of a mover that died (INFRA-8535)')
+early=$(bash $T/fault-commit.sh $R $P/cmd/listener/role_store.go '	for as, next := msgID, ""; ; as = next {
+' '	if s != nil && role != "" {
+		go func() {
+			ctx, end := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer end()
+			_, _, _ = s.storeOnce(ctx, role, msgID, func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error) { return send(ctx, on, msgID) })
+		}()
+		return bus.StoredAck{Sequence: 1}, nil
 	}
-	stop, seen := stops[group.name]
-' 'fault: no replica ends the stop of a mover that died (INFRA-8535)')
-S=${R:0:8}
-git push -q origin $none:refs/heads/scratch/INFRA-8535-$S-fault-none $over:refs/heads/scratch/INFRA-8535-$S-fault-over $back:refs/heads/scratch/INFRA-8535-$S-fault-back $stays:refs/heads/scratch/INFRA-8535-$S-fault-stays $small:refs/heads/scratch/INFRA-8535-$S-fault-small $mail:refs/heads/scratch/INFRA-8535-$S-fault-mail $log:refs/heads/scratch/INFRA-8535-$S-fault-log $silent:refs/heads/scratch/INFRA-8535-$S-fault-silent $stop:refs/heads/scratch/INFRA-8535-$S-fault-stop
-echo "none $none"; echo "over $over"; echo "back $back"; echo "stays $stays"; echo "small $small"; echo "mail $mail"; echo "log $log"; echo "silent $silent"; echo "stop $stop"
+	for as, next := msgID, ""; ; as = next {
+' 'fault: the listener accepts a message before the log has it (INFRA-8535)')
+early=$(bash $T/fault-commit.sh $early $P/internal/rolemailbox/jsstore/jsstore.go '	stored, err := s.writeCopy(ctx, s.copyMessage(subject, meta, body, read))
+' '	if read.Sequence != math.MaxUint64 {
+		go func() {
+			ctx, end := context.WithTimeout(context.WithoutCancel(ctx), writeLimit)
+			defer end()
+			_, _ = s.writeCopy(ctx, s.copyMessage(subject, meta, body, read))
+		}()
+		return nil
+	}
+	stored, err := s.writeCopy(ctx, s.copyMessage(subject, meta, body, read))
+' 'fault: the role service accepts a message before the mailbox has it (INFRA-8535)')
+accepts=$(bash $T/fault-commit.sh $R $P/cmd/listener/api.go '	v1.HandleFunc(publishRoute, publishHandler(d, logger))
+' '	publishes := publishHandler(d, logger)
+	v1.HandleFunc(publishRoute, func(w http.ResponseWriter, r *http.Request) {
+		answer := httptest.NewRecorder()
+		publishes(answer, r)
+		if answer.Code == http.StatusServiceUnavailable {
+			answer.Code = http.StatusOK
+		}
+		maps.Copy(w.Header(), answer.Header())
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(answer.Body.Bytes())
+	})
+' 'fault: a send that the listener could not finish counts as accepted (INFRA-8535)')
+accepts=$(bash $T/fault-commit.sh $accepts $P/cmd/listener/api.go '	"net/http"
+' '	"net/http"
+	"net/http/httptest"
+' 'fault: the import of that answer (INFRA-8535)')
+S=${R:0:8}$2
+git push -q origin $none:refs/heads/scratch/INFRA-8535-$S-fault-none $over:refs/heads/scratch/INFRA-8535-$S-fault-over $back:refs/heads/scratch/INFRA-8535-$S-fault-back $stays:refs/heads/scratch/INFRA-8535-$S-fault-stays $small:refs/heads/scratch/INFRA-8535-$S-fault-small $mail:refs/heads/scratch/INFRA-8535-$S-fault-mail $log:refs/heads/scratch/INFRA-8535-$S-fault-log $silent:refs/heads/scratch/INFRA-8535-$S-fault-silent $stop:refs/heads/scratch/INFRA-8535-$S-fault-stop $early:refs/heads/scratch/INFRA-8535-$S-fault-early $accepts:refs/heads/scratch/INFRA-8535-$S-fault-accepts
+echo "none $none"; echo "over $over"; echo "back $back"; echo "stays $stays"; echo "small $small"; echo "mail $mail"; echo "log $log"; echo "silent $silent"; echo "stop $stop"; echo "early $early"; echo "accepts $accepts"
