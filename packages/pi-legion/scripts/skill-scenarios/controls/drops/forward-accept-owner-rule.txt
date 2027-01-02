@@ -1,1 +1,1 @@
-- **Failing acceptance.** Name the input tasks that need repair in the report's `failed_tasks`. <!-- task_by_command: yes -->
+- **Failing acceptance.** Name the input tasks that need repair in your report, as the end of your task's text says. <!-- task_by_command: yes -->

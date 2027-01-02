@@ -1,1 +1,1 @@
-Choose agents for what they must know. You give acceptance yourself. For each other task, name a fresh agent or an earlier task's agent, and explain the choice in the task text. Give independent tasks different agents when they should overlap. 
+Choose agents for what they must know. For each task other than acceptance, name a fresh agent or an earlier task's agent, and explain the choice in the task text. Give independent tasks different agents when they should overlap. 

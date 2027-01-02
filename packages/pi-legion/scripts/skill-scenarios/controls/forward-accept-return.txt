@@ -1,14 +1,20 @@
-# ctl-accept-return (W9): remove instructions for returning work from accepting.
-# In roles/architect.md: the sentence that sends short work back ("Send work that falls short ...",
-# the old "A shortfall goes back to the work"), the acceptance sentence that names the task to repair
-# for an unmet requirement, the "Parent acceptance" sentences on missing evidence (the old steps 2
-# and 3 of the last round), the "Failing acceptance" bullet and its "Missing evidence alone does not
-# return work", which now stands in "Acceptance", and the return for an approved change.
+# ctl-accept-return (W9): take out each text by which the architect in accepting sends work back or
+# returns it to an earlier step (dispatch://INFRA-5581/artifact/verification-md@v59).
+# In roles/architect.md: the return for an approved change, the sentence that sends short work back,
+# the "Acceptance" sentences "Missing evidence alone does not return work", "Return a faulty
+# resolution for repair" and the one that names the task to repair for an unmet requirement, the
+# sentence that has the implementer fix a failing check that no required check covers, the
+# "Parent acceptance" sentences on missing evidence, and the "Failing acceptance" bullet.
+# In the daemon: the return for an unmet requirement in the owner's acceptance notice
+# (effects_tasks.go), the return choices of the catch-up and design-news notices, and the tools'
+# return guidance (controls/patches/README.md).
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-goal-return.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-shortfall.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-last-round.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-owner-rule.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-missing-evidence.txt
+drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-faulty-resolution.txt
+drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-implementer-fix.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-news-prompt.txt
 drop packages/daemon/internal/workflow/catch_up.go controls/drops/forward-accept-catch-up-notice.txt
 drop packages/daemon/internal/workflow/design_news.go controls/drops/forward-accept-news-task.txt
@@ -17,3 +23,4 @@ drop packages/daemon/internal/workflow/design_news.go controls/drops/forward-acc
 drop packages/daemon/internal/workflow/catch_up.go controls/drops/forward-accept-settlement-task.txt
 drop packages/pi-legion/src/tools.ts controls/drops/forward-accept-tool-signoff.txt
 drop packages/pi-shared/src/legion-phase-ops.ts controls/drops/forward-accept-tool-move.txt
+drop packages/daemon/internal/workflow/effects_tasks.go controls/drops/forward-accept-ordered-notice.txt

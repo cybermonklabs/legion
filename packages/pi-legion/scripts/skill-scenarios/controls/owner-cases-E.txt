@@ -1,7 +1,12 @@
 # owner-cases, arm (E) of v-guidance-walk: "(E) is (N)
 # with the owner's sentences on the choice of an agent taken out." (N) is (H), the label's commit as
-# it is, run with no guidance file. The rebuilt roles deleted the architect skill, and the owner's
-# role text, roles/architect.md, asks for the choice in the sentences of its "Staffing" bullet
-# from "Choose agents for what they must know" to "different agents when they should overlap": E
-# takes those sentences out (controls/patches/README.md).
+# it is, run with no guidance file. E takes out of the owner's role text, roles/architect.md, each
+# sentence on which agent works a step: the "Staffing" sentences from "Choose agents for what they
+# must know" to "different agents when they should overlap", "Give acceptance yourself as a
+# separate task." of "Independent evidence", and the plan field's "Leave `agent` unset for a fresh
+# agent, or name the reusable agent." E keeps "Assign each test or review task that attests work to
+# an agent who wrote none of that work.", the independent-attestation rule that E kept when it was
+# written (controls/patches/README.md).
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/owner-cases-E-agent-choice.txt
+drop packages/daemon/internal/prompts/roles/architect.md controls/drops/owner-cases-E-own-acceptance.txt
+drop packages/daemon/internal/prompts/roles/architect.md controls/drops/owner-cases-E-plan-field.txt
