@@ -10,12 +10,13 @@ const OLD_COPIES_MS = 60_000;
 const RECORD_LOST = /record of the messages that it handled was lost/gi;
 /** The line of a start at which only the gap shows the loss. Where Envoy names a message that the record lacks, the line goes on with "or" instead. */
 const ONLY_THE_GAP = "record of the messages that it handled was lost. A message can come again";
-const LIST_LOST = /follows no topic any more/i;
+const LIST_LOST = /follows no topic any more/gi;
+const LIST_LOST_WORDS = "follows no topic any more";
 const PUT_BACK = /that this session has had are missing in this conversation/i;
 const OTHER_SIGN = "record of the messages that it handled was lost, or this conversation was put back";
 /** The host's words for a gap, beside those for the record. */
 const A_GAP = /may be missing|mail can be missing|stream recreated/i;
-const timesIn = (lines: readonly string[]): number => lines.reduce((count, line) => count + [...line.matchAll(RECORD_LOST)].length, 0);
+const timesIn = (lines: readonly string[], words = RECORD_LOST): number => lines.reduce((count, line) => count + [...line.matchAll(words)].length, 0);
 
 /** The topics that the record holds as Envoy's last answer. */
 const listedIn = (records: readonly Json[]): readonly string[] =>
@@ -61,7 +62,7 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   const before = { handled: await rowsWith(session, id, handled), onTheTopic: await rowsWith(session, id, onTheTopic), command: command?.ran(ranBefore!) ?? null, records: (await session.records(id)).length, list: (await stores.list()) ?? null };
   if (before.handled !== 1 || before.onTheTopic !== 1 || before.records === 0 || before.list?.includes(issue) !== true || (before.command ?? 1) !== 1) throw new Refusal(`The session did not work before the loss: ${JSON.stringify(before)}`);
   // A session that really starts for the first time has lost nothing.
-  const untrueAtTheFirstStart = (await told(session, id)).concat(await owedLines(session, id)).filter((line) => LIST_LOST.test(line) || timesIn([line]) > 0);
+  const untrueAtTheFirstStart = (await told(session, id)).concat(await owedLines(session, id)).filter((line) => timesIn([line], LIST_LOST) + timesIn([line]) > 0);
   const recordBefore = new Set((await session.records(id)).map(({ id: row }) => String(row)));
   await session.stopInOrder();
   await relay.publish(id, unread);
@@ -82,7 +83,9 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   const listAtTheStart = (await stores.list()) ?? null;
   if (listAtTheStart?.includes(issue) !== true) throw new Refusal(`Envoy knows no list of the session any more, so the gap is no sign of a lost record: ${JSON.stringify(listAtTheStart)}`);
   for (const words of [handled, unread, onTheTopic, ...(command === undefined ? [] : [command.text(ranBefore!), command.text(waited!)])])
-    await until("the new mailbox to hold a message from before the loss", async () => ((await stores.copies(words)).length > 0 ? true : undefined), OLD_COPIES_MS, session.log).catch(() => undefined);
+    await until("the new mailbox to hold a message from before the loss", async () => ((await stores.copies(words)).length > 0 ? true : undefined), OLD_COPIES_MS, session.log).catch((error: unknown) => {
+      throw new Refusal(`The new mailbox lacks a message from before the loss, so the start proves nothing of it: ${String(error).slice(0, 900)}`);
+    });
   const namedAtTheStart = await namedAsHandled(session, id);
   if (namedAtTheStart.named.length > 0) throw new Refusal(`Envoy still names a message that the session handled, so the gap is not the only sign: ${JSON.stringify(namedAtTheStart)}`);
   const placesAtTheStart = { handled: (await stores.copies(handled)).length, unread: (await stores.copies(unread)).length, onTheTopic: (await stores.copies(onTheTopic)).length };
@@ -118,7 +121,7 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   const topicsAtTheStart = listedIn(await next.records(id));
   const atTheStart = {
     counts: await counted(), recordLost: timesIn(linesAtTheStart.told), stillOwed: timesIn(linesAtTheStart.owed), topics: topicsAtTheStart,
-    isStillFollowed: topicsAtTheStart.some((topic) => topic.includes(issue)), saysListLost: linesAtTheStart.told.concat(linesAtTheStart.owed).some((line) => LIST_LOST.test(line)),
+    isStillFollowed: topicsAtTheStart.some((topic) => topic.includes(issue)), listLost: timesIn(linesAtTheStart.told, LIST_LOST), isListLossRead: next.requests(LIST_LOST_WORDS) > 0,
   };
   const waitingCommand = command === undefined ? null : await attemptsOf(next, waiting);
   await next.stopInOrder();
@@ -156,13 +159,15 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   assert.deepEqual([found.recordLost, found.stillOwed, found.isRecordLossRead, found.isOtherSignRead], [1, 0, true, false], `The agent reads ${found.recordLost} times that its record was lost, and once is right, without the words for a conversation that was put back`);
   assert.deepEqual([atTheStart.recordLost, atTheStart.stillOwed], [1, 0], `Before the program starts once more, the agent has read ${atTheStart.recordLost} times that its record was lost`);
   assert.deepEqual(untrueAtTheFirstStart, [], "A session that starts for the first time reads that its list or its record was lost");
-  assert.equal(atTheStart.saysListLost, !atTheStart.isStillFollowed, `The session ${atTheStart.isStillFollowed ? "still follows" : "no longer follows"} its topic, and the agent ${atTheStart.saysListLost ? "reads" : "does not read"} that its list was lost`);
+  const isListGone = !atTheStart.isStillFollowed;
+  assert.deepEqual([atTheStart.listLost, atTheStart.isListLossRead], [isListGone ? 1 : 0, isListGone], `The session ${isListGone ? "no longer follows" : "still follows"} its topic, and its conversation says ${atTheStart.listLost} times that its list was lost`);
+  assert.equal(timesIn(said, LIST_LOST), atTheStart.listLost, "The agent reads again at a later start that its list was lost");
   assert(!said.concat(owed).some((line) => PUT_BACK.test(line)), "The agent reads that its conversation was put back, and it was not");
   if (commands !== null) {
     assert.equal(commands.ranAfter, 1, "A command that a person sends once the session is back does not run once");
     assert.equal(commands.ranBefore, 1, "A command that ran before the loss runs again");
     assert.equal(commands.waited, 0, "A command from before the loss runs although nothing says whether it ran already");
-    assert(/This command did not run|before it ran/i.test(JSON.stringify(waitingCommand ?? "")), `The person is not told that the waiting command did not run: ${JSON.stringify(waitingCommand).slice(0, 900)}`);
+    assert(/This command did not run/i.test(JSON.stringify(waitingCommand ?? "")), `The person is not told that the waiting command did not run: ${JSON.stringify(waitingCommand).slice(0, 900)}`);
   }
   for (const [name, at] of Object.keys(ofBefore).flatMap((name) => [[name, atTheStart.counts], [name, counts]] as const)) {
     const { rows, saysRepeat } = at[name]!;

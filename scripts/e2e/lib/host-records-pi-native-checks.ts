@@ -221,6 +221,7 @@ export const piGoesBackOnTheRelay = (scenarios: PiScenarios, dir: string): Promi
 export const piGoesBackToTheLeft = (how: WayBack, isAnswered = false) => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => goesBackToTheLeft(session, how, isAnswered));
 export const piLosesItsRecord = (scenarios: PiScenarios, dir: string): Promise<void> => {
   const session = piNative(scenarios, dir);
+  if (session.host.storage !== "file") throw new Refusal("Oh My Pi keeps its records in the database, so an empty disk loses none");
   return losesItsRecord(session, () => {
     session.host.emptyRoot();
     return session;
