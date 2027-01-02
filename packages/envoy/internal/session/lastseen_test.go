@@ -87,11 +87,11 @@ func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
 		t.Fatalf("register %s through pod a: %v", sessionID, err)
 	}
 	want := awaitLastSeenRegistrationExpiry(t, a, sessionID, ttl)
-	if onA := a.LastSeen(t.Context(), sessionID); onA != want {
+	if onA := a.LastSeenEntry(t.Context(), sessionID).UpdatedAt; onA != want {
 		t.Fatalf("pod a reports %s last seen %d, want the server's registration timestamp %d", sessionID, onA, want)
 	}
 	b := lastSeenPod(t, "b", ttl)
-	if onB := b.LastSeen(t.Context(), sessionID); onB != want {
+	if onB := b.LastSeenEntry(t.Context(), sessionID).UpdatedAt; onB != want {
 		t.Fatalf("pod b, started after %s lapsed, reports last seen %d, want the server's registration timestamp %d", sessionID, onB, want)
 	}
 }
@@ -114,13 +114,13 @@ func TestEveryPodAnswersAlikeOnceTheBucketsLastSeenRecordIsGone(t *testing.T) {
 	}
 	want := awaitLastSeenRegistrationExpiry(t, a, sessionID, ttl)
 	b := lastSeenPod(t, "b", ttl, WithLastSeenRetention(time.Minute))
-	if onA, onB := a.LastSeen(t.Context(), sessionID), b.LastSeen(t.Context(), sessionID); onA != want || onB != want {
+	if onA, onB := a.LastSeenEntry(t.Context(), sessionID).UpdatedAt, b.LastSeenEntry(t.Context(), sessionID).UpdatedAt; onA != want || onB != want {
 		t.Fatalf("pods a and b report %s last seen %d and %d while the record stands, want the server's registration timestamp %d on both", sessionID, onA, onB, want)
 	}
 	if err := a.seen.Delete(bus.LastSeenKey(sessionID)); err != nil {
 		t.Fatalf("remove %s's seen record: %v", sessionID, err)
 	}
-	onA, onB := a.LastSeen(t.Context(), sessionID), b.LastSeen(t.Context(), sessionID)
+	onA, onB := a.LastSeenEntry(t.Context(), sessionID).UpdatedAt, b.LastSeenEntry(t.Context(), sessionID).UpdatedAt
 	if onA != onB {
 		t.Fatalf("pod a, which watched %s, reports last seen %d once the bucket's record is gone; pod b reports %d", sessionID, onA, onB)
 	}
@@ -410,7 +410,7 @@ func TestALastSeenReadOfAHangingBucketEndsWithItsContext(t *testing.T) {
 	bound, stop := context.WithTimeout(testnats.Context(t), 20*lastSeenRecordBudget)
 	defer stop()
 	done := make(chan int64, 1)
-	go func() { done <- reg.LastSeen(ctx, sessionID) }()
+	go func() { done <- reg.LastSeenEntry(ctx, sessionID).UpdatedAt }()
 	select {
 	case at := <-done:
 		if at != 0 {
@@ -442,7 +442,7 @@ func TestALastSeenReadOnAnEndedContextSendsNothingAndLogsNothing(t *testing.T) {
 	ended, cancel := context.WithCancel(testnats.Context(t))
 	cancel()
 	for _, sessionID := range []string{"ses_row_one", "ses_row_two", "ses_row_three"} {
-		if at := reg.LastSeen(ended, sessionID); at != 0 {
+		if at := reg.LastSeenEntry(ended, sessionID).UpdatedAt; at != 0 {
 			t.Fatalf("a read on an ended context reported %s last seen at %d, want 0", sessionID, at)
 		}
 	}
