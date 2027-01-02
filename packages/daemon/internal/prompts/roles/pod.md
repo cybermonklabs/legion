@@ -53,7 +53,11 @@
   Keep the original tested revision for any rerun that checks only whether the edit is neutral.
   Return behavior changes and uncertain or disputed edits to the implementer.
   Once Dispatch selects a cleanup commit, follow “Manual checks” at that commit.
-  In a retained round, wait for Legion to record the cleanup head on the assigned pull request and use the plan's existing checking assignment.
+  If you pushed the cleanup commit in a retained round, wait for Legion to record it on the assigned pull request.
+  Then continue at that head under the plan's existing assignment without a new brief.
+  Use that assignment to record the fresh results you decide, post any review it asks for, and hand off at that head.
+  If another role is the assigned checker, tell it the new head and ask for the fresh results.
+  If no one holds that role or its step cannot run again, tell the architect.
   Hand off a cleanup head only once the assigned checker has recorded the fresh results that “Manual checks” requires at that head.
 - **Manual checks.** Manual checks are non-CI `before_merge` checks. Use the plan's checking assignment for the submitted work.
   Run these checks only when the assignment or the base-merge procedure below makes you the checker. Use this procedure also after a repeat test or review.
