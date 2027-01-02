@@ -3,6 +3,8 @@ package agreements
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"reflect"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -130,7 +133,7 @@ func TestAgreeKeepsThePersonsOwn(t *testing.T) {
 			}
 			var before Agreement
 			var version string
-			for index, step := range []struct {
+			for _, step := range []struct {
 				name           string
 				by, want       Maker
 				changed, moves bool
@@ -165,12 +168,11 @@ func TestAgreeKeepsThePersonsOwn(t *testing.T) {
 				if step.moves && !after.At.After(opened) {
 					t.Errorf("%s: the time %s is the start of the transaction, %s", step.name, after.At, opened)
 				}
-				if now := written(); index > 0 && now == version {
-					t.Errorf("%s: the row is not written", step.name)
-				} else {
-					version = now
+				now := written()
+				if wrote := now != version; wrote != step.changed {
+					t.Errorf("%s: writes the row: %t, want %t", step.name, wrote, step.changed)
 				}
-				before = after
+				before, version = after, now
 			}
 		})
 	}
@@ -189,51 +191,185 @@ func TestAgreeKeepsThePersonsOwn(t *testing.T) {
 	})
 }
 
-func TestTakeBackWaitsForTheRemovalOfTheDocument(t *testing.T) {
+func begin(t *testing.T, ctx context.Context, database *store.Store) (pgx.Tx, uint32) {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	var pid uint32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return tx, pid
+}
+
+func TestTwoWritesOfOneAgreementEndOneAfterTheOther(t *testing.T) {
+	t.Parallel()
+	sql := func(statement string, arguments ...any) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, statement, arguments...)
+			return err
+		}
+	}
+	keyWrite := sql(`update artifacts set name = name where id = $1`, document)
+	remove := sql(`delete from artifacts where id = $1`, document)
+	agreeAgain := func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := Agree(ctx, tx, "alice", decision("A"), own)
+		return err
+	}
+	back := func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := TakeBack(ctx, tx, "alice", decision("A"), own)
+		return err
+	}
+	for _, test := range []struct {
+		name          string
+		first, second func(context.Context, pgx.Tx) error
+		left          []string
+	}{
+		{"the person agrees while the document passes its keys on", keyWrite, agreeAgain, []string{"alice own A d1", "bob own A d1"}},
+		{"the document passes its keys on while the person agrees", agreeAgain, keyWrite, []string{"alice own A d1", "bob own A d1"}},
+		{"a take-back while the document passes its keys on", keyWrite, back, []string{"bob own A d1"}},
+		{"the document passes its keys on during a take-back", back, keyWrite, []string{"bob own A d1"}},
+		{"a take-back during the removal of the document", remove, back, nil},
+		{"the removal of the document during a take-back", back, remove, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := openThings(t)
+			agree(t, database, "alice", decision("A"), token)
+			agree(t, database, "bob", decision("A"), own)
+			storetest.TakeKeysAway(t, database)
+			ctx := testwait.Context(t)
+			if _, err := database.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) select unnest(array['agent_sessions', 'artifacts', 'agreements']), now()
+				on conflict (table_name) do update set done_at = null`); err != nil {
+				t.Fatal(err)
+			}
+			first, _ := begin(t, ctx, database)
+			second, pid := begin(t, ctx, database)
+			if err := test.first(ctx, first); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan error, 1)
+			go func() { ended <- test.second(ctx, second) }()
+			err, early := storetest.WaitForQueuedBehind(t, first, pid, ended)
+			if early {
+				t.Fatalf("the second write ends with %v before the first has committed, so the two do not meet", err)
+			}
+			if err := first.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the second write to end after the first committed", ended); err != nil {
+				t.Fatal(err)
+			}
+			if err := second.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if left := stored(t, database); !slices.Equal(left, test.left) {
+				t.Errorf("the two leave %q, want %q", left, test.left)
+			}
+			var unkeyed int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from agreements where project_key is distinct from 'PP'`).Scan(&unkeyed); err != nil {
+				t.Fatal(err)
+			}
+			if unkeyed != 0 {
+				t.Errorf("%d agreements are without the key of the document's project", unkeyed)
+			}
+		})
+	}
+}
+
+func TestManyPeopleAgreeAndTakeBackAtOnce(t *testing.T) {
+	t.Parallel()
+	const people, actsOfAPerson = 8, 60
+	type act struct {
+		thing Decision
+		maker Maker
+		back  bool
+	}
+	seed := uint64(time.Now().UnixNano())
+	random := rand.New(rand.NewPCG(seed, 0))
+	acts := make([][]act, people)
+	for person := range acts {
+		for range actsOfAPerson {
+			thing := decision([]string{"A", "B", "C"}[random.IntN(3)])
+			thing.BlockID = []string{"d1", "d2"}[random.IntN(2)]
+			acts[person] = append(acts[person], act{thing, []Maker{own, token, session}[random.IntN(3)], random.IntN(3) == 0})
+		}
+	}
+	together, alone := openThings(t), openThings(t)
+	actAs := func(ctx context.Context, database *store.Store, person int) error {
+		login := fmt.Sprintf("p%d", person)
+		for _, next := range acts[person] {
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) (err error) {
+				if next.back {
+					_, _, err = TakeBack(ctx, tx, login, next.thing, next.maker)
+				} else {
+					_, _, err = Agree(ctx, tx, login, next.thing, next.maker)
+				}
+				return err
+			}); err != nil {
+				return fmt.Errorf("%s, take-back %t of %s: %w", login, next.back, next.thing.BlockID, err)
+			}
+		}
+		return nil
+	}
+	ctx := testwait.Context(t)
+	group, groupContext := errgroup.WithContext(ctx)
+	for person := range people {
+		group.Go(func() error { return actAs(groupContext, together, person) })
+	}
+	if err := group.Wait(); err != nil {
+		t.Fatalf("the acts of the seed %d at once: %v", seed, err)
+	}
+	for person := range people {
+		if err := actAs(ctx, alone, person); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, want := stored(t, together), stored(t, alone)
+	if len(want) < people {
+		t.Errorf("the acts of the seed %d leave %q, too few to show anything", seed, want)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the acts of the seed %d at once leave %q, and one person after the other %q", seed, got, want)
+	}
+}
+
+func TestATakeBackLocksTheDocumentBeforeTheAgreements(t *testing.T) {
 	t.Parallel()
 	database := openThings(t)
 	agree(t, database, "alice", decision("A"), own)
+	agree(t, database, "alice", decision("B"), own)
 	ctx := testwait.Context(t)
-	begin := func() pgx.Tx {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
-		return tx
-	}
-	remover, taker := begin(), begin()
-	if _, err := remover.Exec(ctx, `select from artifacts where id = $1 for update`, document); err != nil {
+	first, _ := begin(t, ctx, database)
+	second, pid := begin(t, ctx, database)
+	if _, err := first.Exec(ctx, `select from artifacts where id = $1 for update`, document); err != nil {
 		t.Fatal(err)
 	}
-	var pid uint32
-	if err := taker.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
-	var removed []Agreement
 	ended := make(chan error, 1)
 	go func() {
-		var err error
-		removed, _, err = TakeBack(ctx, taker, "alice", decision("A"), own)
+		_, _, err := TakeBack(ctx, second, "alice", decision("B"), own)
 		ended <- err
 	}()
-	if err, early := storetest.WaitForQueuedBehind(t, remover, pid, ended); early {
-		t.Fatalf("the take-back holds %+v and ends with %v while a removal holds the document", removed, err)
+	if err, early := storetest.WaitForQueuedBehind(t, first, pid, ended); early {
+		t.Fatalf("the take-back ends with %v while another write holds the document", err)
 	}
-	if _, err := remover.Exec(ctx, `delete from artifacts where id = $1`, document); err != nil {
-		t.Fatalf("remove the document while the take-back waits: %v", err)
+	if _, err := first.Exec(ctx, `select from agreements where login = 'alice' for update nowait`); err != nil {
+		t.Errorf("the take-back holds an agreement while it waits for the document: %v", err)
 	}
-	if err := remover.Commit(ctx); err != nil {
+	if err := first.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the take-back to end after the removal", ended); err != nil {
-		t.Fatalf("the take-back after the removal: %v", err)
-	}
-	if err := taker.Commit(ctx); err != nil {
+	if err := testwait.Receive(t, "the take-back to end after the document is free", ended); err != nil {
 		t.Fatal(err)
 	}
-	if len(removed) != 0 {
-		t.Errorf("the take-back removes %+v of a document that is gone", removed)
+	if err := second.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if left := stored(t, database); len(left) != 0 {
+		t.Errorf("the take-back leaves %q", left)
 	}
 }
 
@@ -378,12 +514,10 @@ func TestMakerOfNamesTheAgentOfAnAct(t *testing.T) {
 func TestTheListOfOnePersonUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	database := openThings(t)
-	for name, relation := range map[string]string{"the select of this package": OnAnswers, "the view of the older builds": "answer_agreements"} {
-		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool,
-			`select g.ask_id from `+relation+` g where g.login = $1 order by g.agreed_at desc, g.answer_event_id desc limit 50`,
-			[]string{"set local enable_seqscan = off"}, "alice")
-		if scans := explaintest.IndexScans(t, plan); len(scans) != 1 || scans[0].Index != "agreements_login_agreed" {
-			t.Errorf("%s reads %v, want one scan of agreements_login_agreed", name, scans)
-		}
+	plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool,
+		`select g.ask_id from `+OnAnswers+` g where g.login = $1 order by g.agreed_at desc, g.answer_event_id desc limit 50`,
+		[]string{"set local enable_seqscan = off"}, "alice")
+	if scans := explaintest.IndexScans(t, plan); len(scans) != 1 || scans[0].Index != "agreements_login_agreed" {
+		t.Errorf("the list reads %v, want one scan of agreements_login_agreed", scans)
 	}
 }

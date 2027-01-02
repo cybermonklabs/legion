@@ -344,11 +344,17 @@ var droppedTables = RowSecurityList{
 	"search_builtin_ranking":          {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"task_run_starts_fill_unreadable": {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},
 	"word_records_cursor":             {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+	"decision_keeps": {
+		Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")},
+		Owner: `'person:' || t.kept_by`, Writer: true, WriterActor: "jsonb_build_object('kind', 'user', 'id', t.kept_by)",
+		Surface: "content", Activated: true, LockOrder: 2800, GeneratorMarks: GeneratorMarks{onePlan: true, primaryKeyRead: true},
+		Leaving: "20270102034500_kept_decisions_leave_the_key_fill",
+	},
 }
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
+	classes := beforeLaterStages(beforeDirectPosts(RowSecurityClasses))
 	for name, table := range droppedTables {
 		if table.Leaving == "" {
 			classes[name] = table

@@ -370,18 +370,12 @@ In the release of that code, do not drop or rename a table or column, change a c
   PostgreSQL then passes each insert, update, delete, `on conflict` and row lock of those builds on to the table.
   The view has `security_invoker` and each column that those builds name, and the table keeps a unique constraint for each of their conflict targets.
   The row policies go with the table to its new name, so where its class changes, the same migration replaces them with those of `rowSecurityPolicySQL`.
-  A test runs a shipped build on the view: its statements are prepared before the migration, it writes while the migration runs, and no write fails or waits over 3 seconds (`TestThePreviousReleaseAgreesAcrossTheMigration`, for `answer_agreements`).
+  A test runs a shipped build on the view: its statements are prepared before the migration, it writes while the migration runs, and no write fails or waits over 3 seconds.
 
 - An old place may go in the release after the one that stops using it, if production cannot go back behind that first release, the program of the first release neither reads nor writes the place, and no job or login outside the server names it.
+  Where triggers keep the old place in step, cut them off in a file of its own, which first compares the two and stops where they differ.
+  Drop the table in the next file and delete what it left elsewhere in the one after, so that no file holds the locks of another (`TestTheOldPlacesOfAnAgreementAreGone`, for the places before `agreements`).
   The key fill of the first release may still list the place, if no fill runs from the merge of the release that deletes it until every server runs that release.
-
-- Until the release that deletes them, `decision_keeps`, the link `kept_by` and the value `kept_text_sum` show one agreement of each decision to a build that does not know `agreements`.
-  The triggers `agreements_state_old_decision_written`, `agreements_state_old_decision_removed` and `decision_keeps_make_agreement` keep them in step with `agreements` at each commit, whichever build writes.
-  They name the newest agreement with the words that somebody agreed with last, because no trigger knows the present words: the program makes those from the document.
-  So after the text changes, and until somebody agrees again, such a build can differ in two cases.
-  Where the text returns to words that only an earlier agreement has, it says that the decision waits for review, and this build says that somebody agreed.
-  Where nobody agreed with the present words, both say that it waits, but the two can name different people.
-  Neither ever says that somebody agreed with the present words when nobody did.
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 
@@ -442,13 +436,16 @@ That migration writes each propagation that named the table again without it, an
 `RowSecurityLeavingSQL` renders it, but not for a table that a parent names in `Changes`, or that is the last one to which a parent passes its keys: change that parent first.
 It also refuses a table with a second step in the key fill, such as `message_deliveries`, because the key fill ends only the step with the table's name behind a restore.
 The key fill ends such a row again wherever a restore has opened it (`endStepsOfLeavingTables`), and no other step waits for it.
-It does the same for a name that is a view now, and for a table that `RetireSearchUpkeep` dropped.
+It does the same for a table that `RetireSearchUpkeep` dropped.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
 The migration that drops it leaves the table's row in `key_fills` as it is, because an older server would add a missing one again.
-Name the table in `endStepsOfLeavingTables` in that release, beside `comment_thread_follows`, so that the key fill still ends the row behind a restore and takes each line about a row of the table out of `waits_for` in `key_fill_control`.
+Name the table in `droppedKeyFillTables` in that release, so that the key fill still ends the row behind a restore (`endStepsOfLeavingTables`) and takes each line about a row of the table out of `waits_for` in `key_fill_control`.
 That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
-It also takes the table out of `contentRelations`, and the table's stamp out of `onePlanFunctions`, which leaves it in `firstOnePlanFunctions`.
-Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list, and `standingContentTables` has to keep it there.
+It also takes the table out of `contentRelations`.
+The stamp of a table in `droppedKeyFillTables` leaves `onePlanFunctions` and stays in `firstOnePlanFunctions`.
+An `init` function that names the table writes an entry for it again, so its name leaves those functions too, and each other list of the code, such as `tablesOfOneComment`.
+In the tests, `generatedStatements` leaves those stamps out, because no trigger can stand on a table that is gone.
+Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list. Its entry in `droppedTables` keeps it there, as long as that entry has the surface `content`.
 Two migrations with which tables leave can write one function again, and the later one leaves out the tables of both.
 So give yours the highest number, and after each merge of `main` render it again with `go test -tags testhooks ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
 
