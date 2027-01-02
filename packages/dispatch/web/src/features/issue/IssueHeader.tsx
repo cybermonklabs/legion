@@ -499,7 +499,6 @@ export function IssueHeader({
               {(label) => (
                 <MultiSelect
                   ariaDisabled={statusHeld}
-                  chevron={false}
                   emptyMessage="No status matches that."
                   menuKeys
                   label="Status"
@@ -514,8 +513,8 @@ export function IssueHeader({
                   options={selectableStatuses}
                   restoreFocusTo={statusMenu.restoreFocusTo}
                   searchLabel="Search statuses"
-                  triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
                   triggerDescribedBy={statusSaving ? statusSavingId : undefined}
+                  triggerLook="bare"
                   value={shownStatus}
                 >
                   {label}
