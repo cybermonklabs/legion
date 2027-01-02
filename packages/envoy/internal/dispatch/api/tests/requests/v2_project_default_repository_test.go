@@ -116,8 +116,8 @@ func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 	}
 }
 
-// A default_repository that is not a repository GitHub could hold, or no string and no null, is
-// refused 400 INVALID_PROJECT naming default_repository, the code PATCH /api/v2/projects/{key}
+// A default_repository that is not a repository GitHub could hold is refused 400 INVALID_PROJECT, and one that is
+// no string and no null 400 INVALID_INPUT, each naming default_repository. INVALID_PROJECT is the code PATCH /api/v2/projects/{key}
 // answers a body naming none of its fields, a blank default_assignee, a bad gated_steps and a bad
 // default_repository with, and the one PUT /api/v1/projects/{key}/default-repository answers for
 // the same values; the project keeps the default it had and no event is appended.
@@ -127,17 +127,20 @@ func TestV2PatchRefusesADefaultRepositoryThatIsNoRepository(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "CORE")
 	patchedDefaultRepository(t, "the set", patchDefaultRepositoryV2(t, handler, "CORE", "acme/widgets"))
 
-	for name, value := range map[string]any{
-		"a name with no owner":  "acme",
-		"a name with two slash": "a/b/c",
-		"a path out of a tree":  "../x",
-		"a dot name":            "acme/..",
-		"a number":              42,
+	for name, refused := range map[string]struct {
+		value any
+		want  apicode.Code
+	}{
+		"a name with no owner":  {"acme", apicode.InvalidProject},
+		"a name with two slash": {"a/b/c", apicode.InvalidProject},
+		"a path out of a tree":  {"../x", apicode.InvalidProject},
+		"a dot name":            {"acme/..", apicode.InvalidProject},
+		"a number":              {42, apicode.InvalidInput},
 	} {
-		response := patchDefaultRepositoryV2(t, handler, "CORE", value)
+		response := patchDefaultRepositoryV2(t, handler, "CORE", refused.value)
 		code, _ := testserver.RefusalOf(t, response)
-		if response.Code != http.StatusBadRequest || code != apicode.InvalidProject.Name() {
-			t.Errorf("%s: status=%d body=%s, want 400 %s", name, response.Code, response.Body.String(), apicode.InvalidProject.Name())
+		if response.Code != http.StatusBadRequest || code != refused.want.Name() {
+			t.Errorf("%s: status=%d body=%s, want 400 %s", name, response.Code, response.Body.String(), refused.want.Name())
 		}
 	}
 	if got := string(testserver.V2ProjectMembers(t, handler, "CORE")["default_repository"]); got != `"acme/widgets"` {
