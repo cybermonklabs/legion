@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
@@ -78,6 +80,8 @@ esac
 record before
 if [ "$name" = implementer ]; then
     while [ ! -f "$state/end-turn" ]; do printf 'foreground\n' >> .proof-foreground; sleep 0.25; done
+elif [ "$name" = tester ] || [ "$name" = reviewer ]; then
+    while [ ! -f "$state/shared-attach-observed" ]; do sleep 0.25; done
 elif [ "$name" = left ] || [ "$name" = right ]; then
     while [ ! -f "$state/read-again" ]; do
         if [ "$name" = left ]; then printf 'left\n' >> .proof-left-writes; fi
@@ -86,7 +90,10 @@ elif [ "$name" = left ] || [ "$name" = right ]; then
 fi
 record after
 if [ "$name" = left ] || [ "$name" = right ]; then
-    while [ ! -f "$state/after-attach" ]; do sleep 0.25; done
+    while [ ! -f "$state/after-attach" ]; do
+        if [ "$name" = left ]; then printf 'left\n' >> .proof-left-writes; fi
+        sleep 0.25
+    done
     record after-attach
 fi
 `
@@ -129,7 +136,8 @@ func newPodWorkspaceProof(t *testing.T, r *rig, client *kubernetes.Clientset, ho
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = log.Close() })
-	dir, err := rolestart.WorkspaceDir(burstableLiveRepository, issue)
+	repository := ghrepo.MustParse(strings.ToLower(firstMessagePodRepository.name))
+	dir, err := rolestart.WorkspaceDir(repository, issue)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,12 +150,14 @@ func newPodWorkspaceProof(t *testing.T, r *rig, client *kubernetes.Clientset, ho
 	}
 	p.model = serveIssueCreateStandin(t, host, filepath.Join(evidence, arm+"-model-requests.jsonl"))
 	files := []kindPodModelFile{{name: "probe.sh", mountPath: workspaceProofScript, contents: workspaceProbe}}
-	if fault == "" {
+	if fault == "" || fault == "index-controls" {
 		launcher, err := os.ReadFile("/opt/codegraph/bin/codegraph")
 		if err != nil {
 			t.Fatalf("read the installed CodeGraph launcher: %v", err)
 		}
 		files = append(files, workspaceIndexModelFiles(p.dir, string(launcher))...)
+	}
+	if fault == "" {
 		if !p.ownPodEnabled() {
 			p.recordOwnPodWait()
 		} else {
@@ -156,8 +166,12 @@ func newPodWorkspaceProof(t *testing.T, r *rig, client *kubernetes.Clientset, ho
 	}
 	for _, name := range []string{"implementer", "tester", "reviewer", "left", "right", "background", "obstructed"} {
 		steps := []issueCreateStep{{id: "workspace-" + name, command: "bash " + workspaceProofScript + " " + name}}
-		if name == "background" && fault == "" {
-			for _, index := range []string{workspaceIndexReadOnly, workspaceIndexBuild, workspaceIndexIncomplete, workspaceIndexUnreadable} {
+		if name == "background" && (fault == "" || fault == "index-controls") {
+			arms := []string{workspaceIndexReadOnly}
+			if fault == "index-controls" {
+				arms = workspaceIndexControls
+			}
+			for _, index := range arms {
 				steps = append(steps, issueCreateStep{id: index, command: workspaceIndexJoiningCommand(index)})
 			}
 		}
@@ -228,10 +242,12 @@ func (p *podWorkspaceProof) tasks() []dispatch.WorkflowTask {
 		task("right", claim.RoleTester, &worktree, []string{"implementer"}, []string{"implementer"}),
 		task("obstructed", claim.RoleImplementer, &worktree, []string{"implementer"}, nil),
 		task("background", claim.RoleTester, nil, []string{"left"}, []string{"left"}),
+		task("obstructed-check", claim.RoleTester, nil, []string{"obstructed"}, []string{"obstructed"}),
 	}
 	if p.ownPodEnabled() {
 		pod := "pod"
 		tasks = append(tasks, task(workspaceOwnPodTask, claim.RoleImplementer, &pod, []string{"implementer"}, nil))
+		tasks = append(tasks, task("pod-check", claim.RoleTester, nil, []string{workspaceOwnPodTask}, []string{workspaceOwnPodTask}))
 	}
 	return tasks
 }
@@ -314,23 +330,26 @@ func (p *podWorkspaceProof) processRead(task, point string) workspaceProcessRead
 
 func (p *podWorkspaceProof) advance(path string) (int, int) {
 	p.t.Helper()
-	count := func() int {
-		words := strings.Fields(p.mustExec("wc", "-l", filepath.Join(p.dir, path)))
-		if len(words) == 0 {
-			p.t.Fatalf("no write count for %s", path)
-		}
-		n, err := strconv.Atoi(words[0])
-		if err != nil {
-			p.t.Fatal(err)
-		}
-		return n
-	}
-	before, after := count(), 0
+	path = filepath.Join(p.dir, path)
+	before, after := p.lineCount(path), 0
 	p.r.await("writer advances "+path, 10*time.Second, func() bool {
-		after = count()
+		after = p.lineCount(path)
 		return after > before
 	})
 	return before, after
+}
+
+func (p *podWorkspaceProof) lineCount(path string) int {
+	p.t.Helper()
+	words := strings.Fields(p.mustExec("wc", "-l", path))
+	if len(words) == 0 {
+		p.t.Fatalf("no write count for %s", path)
+	}
+	n, err := strconv.Atoi(words[0])
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return n
 }
 
 func (p *podWorkspaceProof) taskLaunch(client *dispatch.HTTPClient, id string) (dispatch.WorkflowAttempt, dispatch.WorkflowLaunch) {
@@ -387,35 +406,32 @@ func (p *podWorkspaceProof) resolveLeft(client *dispatch.HTTPClient) {
 
 func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Claim) {
 	p.t.Helper()
-	slot, ok := impl.Token.Slot()
-	if !ok {
-		p.t.Fatalf("the implementer's claim %s has no pod slot", impl.Token)
-	}
 	writer := p.processRead("implementer", "before")
 	if writer.dir != p.dir || writer.branch != "workspace-proof-shared" || writer.shared != "shared-dirty" {
 		p.t.Fatalf("shared writer fixture started in an unexpected checkout: %+v, want %s", writer, p.dir)
 	}
 	leaseObserved := p.t.Run("first-launch-lease", func(t *testing.T) {
-		roles := firstMessagePodRoles(t, p.config, p.context, p.pod.Namespace, p.pod.Name)
-		if roles["implementer"] != 1 || roles["tester"] != 0 || roles["reviewer"] != 0 {
-			t.Fatalf("first launch was not the only worker before any attach: %v", roles)
-		}
-		workspaceIndexAwaitHeld(t, p.kubectl, p.pod.Namespace, p.pod.Name, p.dir, string(slot), p.pod.Generation)
+		p.firstLaunchLease(t, impl)
 	})
 	badDir := p.assignedDir("obstructed")
 	p.mustExec("sh", "-eu", "-c", `mkdir -p "$(dirname "$1")"; test ! -e "$1"; touch "$1"`, "obstruct-checkout", badDir)
 	p.advance(".proof-foreground")
 	p.advance(".proof-background")
+	globalBefore := p.sandboxTraceStart()
 	firstMessageMakeChecksReady(p.t, p.r, client, p.issue, firstMessagePodRepository.head)
 	p.attached(client, "tester")
 	p.attached(client, "reviewer")
 	tester, reviewer := p.processRead("tester", "before"), p.processRead("reviewer", "before")
 	foregroundBefore, foregroundAfter := p.advance(".proof-foreground")
 	roles := firstMessagePodRoles(p.t, p.config, p.context, p.pod.Namespace, p.pod.Name)
+	p.mustExec("touch", workspaceProofState+"/shared-attach-observed")
+	testerAfter, reviewerAfter := p.processRead("tester", "after"), p.processRead("reviewer", "after")
 	p.verify(ownWorktreeChecks, "concurrent-shared", tester.dir == writer.dir && reviewer.dir == writer.dir &&
-		roles["implementer"] > 0 && roles["tester"] > 0 && roles["reviewer"] > 0,
-		"pod=%s active-role-inits=%v writer-turn=%d->%d shared=%s tester=%s reviewer=%s", p.pod.PodUID,
-		roles, foregroundBefore, foregroundAfter, writer.dir, tester.dir, reviewer.dir)
+		testerAfter == tester && reviewerAfter == reviewer &&
+		roles["implementer"] == 1 && roles["tester"] == 1 && roles["reviewer"] == 1,
+		"pod=%s live-role-inits=%v writer-turn=%d->%d writer=%s tester=%s reviewer=%s at %s", p.pod.PodUID,
+		roles, foregroundBefore, foregroundAfter, writer.pid, tester.pid, reviewer.pid, writer.dir)
+	firstTraceOK := p.sharedAttachTrace(globalBefore, "tester", "reviewer")
 	p.mustExec("touch", workspaceProofState+"/end-turn")
 	writerAfter := p.processRead("implementer", "after")
 
@@ -427,7 +443,9 @@ func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Clai
 		"pod=%s left=%s %s (%+v) right=%s %s (%+v)", p.pod.PodUID, left.dir, left.head, leftLaunch.Placement,
 		right.dir, right.head, rightLaunch.Placement)
 	p.verify(ownWorktreeChecks, "separate-worktree", assigned, "task B is in %s and shared task A is in %s", left.dir, writer.dir)
-	p.workspaceTraceFaults(leftLaunch, rightLaunch, left, right, roles)
+	if os.Getenv("FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE") == "" {
+		p.reportMissingEarlierWorkspaceInit()
+	}
 	p.verify([]string{parallelWorkspaceCheck}, "concurrent-distinct-worktrees", assigned, "both installed tasks read their own directories in pod %s", p.pod.PodUID)
 
 	var missed podWorkspaceStart
@@ -439,14 +457,21 @@ func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Clai
 	receipt := p.mustExec("sh", "-eu", "-c", `if [ -e "$1" ]; then printf present; else printf absent; fi`,
 		"checkout-refusal-receipt", workspaceProofState+"/obstructed-before")
 	p.verify([]string{podWorkspaceCheck}, "refused-checkout", missed.locator.Sandbox == nil &&
-		errors.As(missed.err, &unavailable) && errors.Is(missed.err, runtime.ErrNoProcessStarted) && receipt == "absent",
+		errors.As(missed.err, &unavailable) && unavailable.CheckoutMismatchRevision() == firstMessagePodRepository.base &&
+		errors.Is(missed.err, runtime.ErrNoProcessStarted) && receipt == "absent" && p.faultPodRoles()["obstructed"] == 0,
 		"path=%s returned locator=%+v error=%v process-receipt=%s", badDir, missed.locator, missed.err, receipt)
 	p.mustExec("touch", workspaceProofState+"/read-again")
 	leftAfter, rightAfter := p.processRead("left", "after"), p.processRead("right", "after")
+	leftWrites := filepath.Join(left.dir, ".proof-left-writes")
+	backgroundWrites := filepath.Join(p.dir, ".proof-background")
+	leftBefore, bgBefore := p.lineCount(leftWrites), p.lineCount(backgroundWrites)
+	globalBefore = p.sandboxTraceStart()
 
 	p.resolveLeft(client)
 	p.attached(client, "background")
 	background := p.processRead("background", "before")
+	leftEnd, bgEnd := p.lineCount(leftWrites), p.lineCount(backgroundWrites)
+	backgroundTraceOK := p.sharedAttachTrace(globalBefore, "background")
 	p.mustExec("touch", workspaceProofState+"/after-attach")
 	leftAfterAttach, rightAfterAttach := p.processRead("left", "after-attach"), p.processRead("right", "after-attach")
 	p.verify([]string{podWorkspaceCheck}, "isolated-files", leftAfter == left && rightAfter == right &&
@@ -454,19 +479,20 @@ func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Clai
 		left.left == "left-dirty" && left.right == "absent" && left.shared == "absent" &&
 		right.right == "right-dirty" && right.left == "absent" && right.shared == "absent",
 		"independent process re-reads after the checkout refusal and later attach: left=%+v right=%+v", leftAfterAttach, rightAfterAttach)
-	bgBefore, bgAfter := p.advance(".proof-background")
+	p.verify(ownWorktreeChecks, "git-trace", firstTraceOK && backgroundTraceOK, "runtime, launcher and pod-wide Git traces for the three shared attaches")
 	preserved := sameSharedWorkspace(tester, writer) && sameSharedWorkspace(reviewer, writer) &&
 		sameSharedWorkspace(writerAfter, writer) && sameSharedWorkspace(background, writer)
-	p.verify(ownWorktreeChecks, "background-attach", preserved, "later tester=%s background writes=%d->%d", background.dir, bgBefore, bgAfter)
+	p.verify(ownWorktreeChecks, "background-attach", preserved && bgEnd > bgBefore,
+		"later tester=%s background writes=%d->%d", background.dir, bgBefore, bgEnd)
 	p.verify(ownWorktreeChecks, "branch-file-preserved", preserved, "shared branch=%s head=%s dirty file=%s", writer.branch, writer.head, writer.shared)
-	p.verify([]string{podWorkspaceCheck}, "shared-attach", preserved, "writer and each attach read %s at %s with %s and writer advances %d->%d",
-		writer.dir, writer.head, writer.shared, bgBefore, bgAfter)
+	p.verify([]string{podWorkspaceCheck}, "shared-attach", preserved && bgEnd > bgBefore && leftEnd > leftBefore,
+		"each attach read %s at %s with %s; during the later attach shared writes=%d->%d and separate writes=%d->%d",
+		writer.dir, writer.head, writer.shared, bgBefore, bgEnd, leftBefore, leftEnd)
 	p.verify([]string{parallelWorkspaceCheck}, "shared-workspace-preserved", preserved, "shared branch=%s local file=%s", writer.branch, writer.shared)
 	if p.ownPodEnabled() {
 		p.observeOwnPod(client, impl, writer)
 	}
 	p.mustExec("touch", workspaceProofState+"/stop-background")
-	p.verifySharedAttachTrace()
 	if leaseObserved {
 		p.verifyIndex()
 	} else {
@@ -492,36 +518,81 @@ func (p *podWorkspaceProof) assignedDir(id string) string {
 	return path
 }
 
-func (p *podWorkspaceProof) verifySharedAttachTrace() {
+func (p *podWorkspaceProof) sandboxTraceStart() string {
 	p.t.Helper()
-	for _, role := range []string{"tester", "reviewer", "background"} {
+	if got := p.mustExec("git", "-C", p.dir, "rev-parse", "--show-toplevel"); got != p.dir {
+		p.t.Fatalf("Git trace probe returned workspace %q, want %q", got, p.dir)
+	}
+	trace := p.mustExec("cat", workspaceProofGit)
+	if commands, _, err := workspaceGitActions(trace); err != nil || commands == 0 {
+		p.t.Fatalf("no readable pod-wide Git trace after the trace probe: commands=%d err=%v", commands, err)
+	}
+	return trace
+}
+
+func (p *podWorkspaceProof) sandboxTraceSince(before string) string {
+	p.t.Helper()
+	after := p.mustExec("cat", workspaceProofGit)
+	trace, ok := strings.CutPrefix(after, before)
+	if !ok {
+		p.t.Fatal("pod-wide Git trace was replaced while a shared role attached")
+	}
+	return strings.TrimSpace(trace)
+}
+
+func (p *podWorkspaceProof) retainTrace(name, raw string) {
+	p.t.Helper()
+	if p.fault != "" {
+		name = p.fault + "-" + name
+	}
+	path := filepath.Join(filepath.Dir(p.log.Name()), "git-"+name+".jsonl")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *podWorkspaceProof) sharedAttachTrace(before string, roles ...string) bool {
+	p.t.Helper()
+	ok := true
+	for _, role := range roles {
 		start := p.startOf(role)
-		if start.before != nil || start.after != nil || start.locator.Sandbox == nil || start.locator.Sandbox.PodUID != p.pod.PodUID {
-			p.verify(ownWorktreeChecks, "git-trace", false, "%s did not start with shared placement in the issue pod: %+v", role, start)
-			return
+		if start.before != nil || start.after != nil || start.err != nil || start.locator.Sandbox == nil || start.locator.Sandbox.PodUID != p.pod.PodUID {
+			p.t.Logf("%s did not start with shared placement in the issue pod: %+v", role, start)
+			ok = false
 		}
 		raw := p.mustExec("cat", workspaceTracePath(p.token(role)))
+		p.retainTrace(role, raw)
 		commands, forbidden, err := workspaceGitActions(raw)
 		p.t.Logf("shared-attach Git Trace2 role=%s commands=%d forbidden=%v parse-error=%v", role, commands, forbidden, err)
-		if err != nil || commands == 0 || len(forbidden) != 0 {
-			p.verify(ownWorktreeChecks, "git-trace", false, "role=%s commands=%d forbidden=%v parse-error=%v", role, commands, forbidden, err)
-			return
-		}
+		ok = ok && err == nil && commands > 0 && len(forbidden) == 0
 	}
-	p.verify(ownWorktreeChecks, "git-trace", true, "runtime and role-init traces show no Git checkout, switch, reset or status in the three shared attaches")
+	raw := p.sandboxTraceSince(before)
+	p.retainTrace("pod-"+strings.Join(roles, "-"), raw)
+	commands, forbidden, err := workspaceGitActions(raw, p.assignedDir("left"), p.assignedDir("right"), p.assignedDir("obstructed"))
+	p.t.Logf("shared-attach pod-wide Git Trace2 roles=%v commands=%d forbidden=%v parse-error=%v", roles, commands, forbidden, err)
+	return ok && err == nil && len(forbidden) == 0
+}
+
+func (p *podWorkspaceProof) firstLaunchLease(t *testing.T, impl supervise.Claim) {
+	t.Helper()
+	slot, ok := impl.Token.Slot()
+	if !ok {
+		t.Fatalf("the implementer's claim %s has no pod slot", impl.Token)
+	}
+	roles := firstMessagePodRoles(t, p.config, p.context, p.pod.Namespace, p.pod.Name)
+	if roles["implementer"] != 1 || roles["tester"] != 0 || roles["reviewer"] != 0 {
+		t.Fatalf("first launch was not the only worker before any attach: %v", roles)
+	}
+	workspaceIndexAwaitHeld(t, p.kubectl, p.pod.Namespace, p.pod.Name, p.dir, string(slot), p.pod.Generation)
 }
 
 func (p *podWorkspaceProof) verifyIndex() {
 	p.t.Helper()
-	for _, arm := range []string{workspaceIndexReadOnly, workspaceIndexBuild, workspaceIndexIncomplete, workspaceIndexUnreadable} {
-		pass := p.t.Run(arm, func(t *testing.T) {
-			if arm == workspaceIndexReadOnly {
-				workspaceIndexReleaseAfterWait(t, p.kubectl, p.pod.Namespace, p.pod.Name, p.dir)
-			}
-			workspaceIndexCheck(t, p.kubectl, p.pod.Namespace, p.pod.Name, p.dir, arm)
-		})
-		p.verify(ownWorktreeChecks, arm, pass, "installed CodeGraph observation %s, in joining session %s", arm, p.token("background"))
-	}
+	pass := p.t.Run(workspaceIndexReadOnly, func(t *testing.T) {
+		workspaceIndexReleaseAfterWait(t, p.kubectl, p.pod.Namespace, p.pod.Name, p.dir)
+		workspaceIndexCheck(t, p.kubectl, p.pod.Namespace, p.pod.Name, p.dir, workspaceIndexReadOnly)
+	})
+	p.verify(ownWorktreeChecks, workspaceIndexReadOnly, pass, "installed CodeGraph read by joining session %s", p.token("background"))
 }
 
 func workspaceTracePath(token claim.Token) string {
@@ -529,24 +600,38 @@ func workspaceTracePath(token claim.Token) string {
 	return workspaceProofState + "/git-" + string(slot) + ".jsonl"
 }
 
-func workspaceGitActions(raw string) (int, []string, error) {
-	var forbidden []string
-	commands := 0
+func workspaceGitActions(raw string, otherWorktrees ...string) (int, []string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return 0, nil, nil
+	}
+	worktrees := make(map[string]string)
+	var commands []struct{ sid, name string }
 	for _, row := range strings.Split(strings.TrimSpace(raw), "\n") {
-		var event struct{ Event, Name string }
+		var event struct{ Event, Name, SID, Worktree string }
 		if err := json.Unmarshal([]byte(row), &event); err != nil {
 			return 0, nil, fmt.Errorf("unreadable Git Trace2 event: %w", err)
 		}
-		if event.Event != "cmd_name" {
-			continue
-		}
-		commands++
-		switch event.Name {
-		case "status", "checkout", "switch", "reset":
-			forbidden = append(forbidden, event.Name)
+		switch event.Event {
+		case "def_repo":
+			worktrees[event.SID] = event.Worktree
+		case "cmd_name":
+			commands = append(commands, struct{ sid, name string }{event.SID, event.Name})
 		}
 	}
-	return commands, forbidden, nil
+	var forbidden []string
+	for _, command := range commands {
+		switch command.name {
+		case "status", "checkout", "switch", "reset":
+			excluded := false
+			for _, path := range otherWorktrees {
+				excluded = excluded || (worktrees[command.sid] == path)
+			}
+			if !excluded {
+				forbidden = append(forbidden, command.name)
+			}
+		}
+	}
+	return len(commands), forbidden, nil
 }
 
 func (p *podWorkspaceProof) startOf(task string) podWorkspaceStart {
@@ -563,6 +648,7 @@ type podWorkspaceRuntime struct {
 func (r *podWorkspaceRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	before := spec.TaskWorktree
 	spawn := func(ctx context.Context, actual runtime.SpawnSpec) (runtime.Locator, error) {
+		actual.Env = maps.Clone(actual.Env)
 		if actual.Env == nil {
 			actual.Env = map[string]string{}
 		}

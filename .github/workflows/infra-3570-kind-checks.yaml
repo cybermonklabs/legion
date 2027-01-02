@@ -223,6 +223,7 @@ jobs:
           KIND_DOWNLOAD_OUTCOME: ${{ steps.kind-evidence.outcome }}
           KIND_JOB_RESULT: ${{ needs.kind.result }}
           LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
+          FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE: ${{ needs.worker.outputs.earlier-image }}
           WORKSPACE_CHECK_EVIDENCE: ${{ runner.temp }}/workspace-check
         run: |
           set -euo pipefail

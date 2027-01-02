@@ -32,7 +32,8 @@ judge_installed() {
     cat "$evidence/status.txt"
   fi
   if [[ ! ${LEGION_E2E_IMAGE:-} =~ @sha256:[a-f0-9]{64}$ ]] ||
-    ! cmp -s "$evidence/input.txt" <(printf 'checkout=%s\nimage=%s\n' "$GITHUB_SHA" "$LEGION_E2E_IMAGE"); then
+    ! cmp -s "$evidence/input.txt" <(printf 'checkout=%s\nimage=%s\nearlier_image=%s\n' \
+      "$GITHUB_SHA" "$LEGION_E2E_IMAGE" "${FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE:-}"); then
     fail "$check has no installed evidence for commit $GITHUB_SHA and its exact worker image"
   fi
   [[ -f $evidence/workspace-verdicts.tsv ]] ||

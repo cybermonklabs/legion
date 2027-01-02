@@ -29,7 +29,33 @@ original = re.findall(pattern, old)
 current = re.findall(pattern, source.read_text())
 if len(original) != 1 or len(current) != 1 or "TaskWorktreeNameVariable" in original[0] or "TaskWorktreeNameVariable" not in current[0]:
     sys.exit("cannot isolate the earlier roleWorkspace implementation and its current replacement")
-replacement, count = re.subn(pattern, lambda _: original[0], source.read_text())
+wrapper = r"""func roleWorkspace(ctx context.Context) error {
+	switch os.Getenv("WORKSPACE_PROOF_INITIALIZER") {
+	case "earlier":
+		return workspaceProofEarlier(ctx)
+	case "fallback":
+		name := os.Getenv(workspace.TaskWorktreeNameVariable)
+		revision := os.Getenv(workspace.TaskWorktreeHeadVariable)
+		err := workspaceProofCurrent(ctx)
+		var unavailable *workspace.TaskCheckoutUnavailable
+		if name == "" || revision == "" || !errors.As(err, &unavailable) || unavailable.Revision != revision {
+			return err
+		}
+		receipt := fmt.Sprintf("%s\t%s\t%s\n", name, revision, err)
+		if err := os.WriteFile("/legion/scratch/workspace-proof/fallback-refusal", []byte(receipt), 0644); err != nil {
+			return err
+		}
+		if err := errors.Join(os.Unsetenv(workspace.TaskWorktreeNameVariable), os.Unsetenv(workspace.TaskWorktreeHeadVariable)); err != nil {
+			return err
+		}
+	}
+	return workspaceProofCurrent(ctx)
+}
+
+"""
+earlier_body = original[0].replace("func roleWorkspace(", "func workspaceProofEarlier(", 1)
+current_body = current[0].replace("func roleWorkspace(", "func workspaceProofCurrent(", 1)
+replacement, count = re.subn(pattern, lambda _: wrapper + earlier_body + "\n" + current_body, source.read_text())
 if count != 1:
     sys.exit(f"the overlay replaced {count} functions, expected one")
 replacement_path = output / source.name

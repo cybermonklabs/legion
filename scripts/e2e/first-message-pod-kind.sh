@@ -110,7 +110,7 @@ kind_sandbox_deadline 7200 docker run --rm --name "$kind_cluster-driver" --netwo
   -e HOME="$work" -e TMPDIR="$work/tmp" \
   -e FIRST_MESSAGE_POD_EVIDENCE_DIR="$evidence" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
   -e FIRST_MESSAGE_POD_WORKSPACE_PROOF="${FIRST_MESSAGE_POD_WORKSPACE_PROOF:-}" \
-  -e FIRST_MESSAGE_POD_WORKSPACE_FAULTS="${FIRST_MESSAGE_POD_WORKSPACE_FAULTS:-drop-workspace drop-place-key issue-directory swap-revisions fallback force-new-copy wait-turn wait-background reset-branch ignore-separate-worktree launcher-checkout sandbox-status share-worktree-directory}" \
+  -e FIRST_MESSAGE_POD_WORKSPACE_FAULTS="${FIRST_MESSAGE_POD_WORKSPACE_FAULTS:-drop-workspace drop-place-key issue-directory swap-revisions fallback force-new-copy wait-turn wait-background reset-branch ignore-separate-worktree launcher-checkout sandbox-status share-worktree-directory trace-controls index-controls}" \
   -e FIRST_MESSAGE_POD_OWN_TASK_POD="${FIRST_MESSAGE_POD_OWN_TASK_POD:-}" \
   -e FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE="$earlier_image" \
   --env-file "$work/driver.env" \

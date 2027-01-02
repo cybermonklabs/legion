@@ -51,31 +51,37 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(evidence, "workspace-verdicts.tsv"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("workspace", func(t *testing.T) { runFirstMessageInIssuePod(t, "") })
+	earlierImage := os.Getenv("FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE")
 	for _, arm := range strings.Fields(os.Getenv("FIRST_MESSAGE_POD_WORKSPACE_FAULTS")) {
+		if arm == "fallback" && earlierImage == "" {
+			continue
+		}
 		t.Run(arm, func(t *testing.T) { runFirstMessageInIssuePod(t, arm) })
 	}
-	if os.Getenv("FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE") != "" {
+	if earlierImage != "" {
 		t.Run("earlier-init", func(t *testing.T) { runFirstMessageInIssuePod(t, "earlier-init") })
 	}
+	t.Run("workspace", func(t *testing.T) { runFirstMessageInIssuePod(t, "") })
 }
 
 func runFirstMessageInIssuePod(t *testing.T, fault string) {
 	t.Helper()
 	host, image, kubeconfig, kubecontext := os.Getenv("LEGION_E2E_STREAM_HOST"), os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT")
-	if fault == "earlier-init" {
+	if fault == "earlier-init" || fault == "fallback" {
 		image = os.Getenv("FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE")
 		if image == "" || image == os.Getenv("LEGION_E2E_IMAGE") {
-			t.Fatal("earlier-init requires a different, pinned worker with the historical role initializer")
+			t.Fatalf("%s requires a distinct pinned worker with the workspace control initializer", fault)
 		}
-		t.Logf("earlier initializer worker image %s", image)
+		t.Logf("%s worker image %s", fault, image)
 	}
 	for name, value := range map[string]string{"LEGION_E2E_STREAM_HOST": host, "LEGION_E2E_IMAGE": image, "LEGION_E2E_KUBECONFIG": kubeconfig, "LEGION_E2E_KUBE_CONTEXT": kubecontext} {
 		if value == "" {
 			t.Fatalf("%s is required by scripts/e2e/first-message-pod-kind.sh", name)
 		}
 	}
-	r := startFirstMessageRig(t, "scripts/e2e/first-message-pod-kind.sh", "First-message pod proof", nil)
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-pod-kind.sh", "First-message pod proof", func(opts *rigOptions) {
+		opts.dispatchGitHub = serveFirstMessageDispatchGitHub(t, firstMessagePodRepository)
+	})
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": burstableLiveRepository.String()}, nil)
 	issue := firstMessageIssue(t, r, "First-message pod proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)

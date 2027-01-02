@@ -109,6 +109,30 @@ func serveFirstMessageGitHub(t *testing.T, r *rig, issue string, repo firstMessa
 	r.githubAPI = github.url
 }
 
+func serveFirstMessageDispatchGitHub(t *testing.T, repo firstMessageRepository) string {
+	t.Helper()
+	permissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
+	prefix := "/repos/" + strings.ToLower(repo.name)
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		path := strings.ToLower(req.URL.Path)
+		switch {
+		case req.Method == http.MethodGet && path == prefix+"/installation":
+			if err := json.NewEncoder(w).Encode(map[string]any{"id": 1, "permissions": permissions}); err != nil {
+				t.Errorf("write installation: %v", err)
+			}
+		case req.Method == http.MethodPost && path == "/app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			mintedToken(w, "first-message-fixture-token", permissions)
+		case req.Method == http.MethodGet && (path == prefix || path == prefix+"/git/ref/heads/"+repo.branch):
+			answerFirstMessageRepository(t, w, req.URL.Path, "", repo)
+		case req.Method == http.MethodGet && (path == "/app/installations" || path == "/app/hook/deliveries"):
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			http.NotFound(w, req)
+		}
+	}})
+}
+
 func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, issue string, repo firstMessageRepository) bool {
 	prefix := "/repos/" + repo.name
 	if len(path) < len(prefix) || !strings.EqualFold(path[:len(prefix)], prefix) {
@@ -121,7 +145,7 @@ func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, iss
 	var answer any
 	switch {
 	case rest == "":
-		answer = map[string]any{"full_name": repo.name, "default_branch": repo.branch}
+		answer = map[string]any{"id": 81, "full_name": repo.name, "default_branch": repo.branch}
 	case rest == fmt.Sprintf("/pulls/%d", firstMessagePullRequest):
 		answer = map[string]any{"number": firstMessagePullRequest, "state": "open", "mergeable": true,
 			"base": map[string]string{"ref": repo.branch, "sha": repo.base},

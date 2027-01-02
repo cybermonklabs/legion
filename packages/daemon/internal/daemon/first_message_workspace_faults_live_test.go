@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -75,25 +76,19 @@ func (p *podWorkspaceProof) mutateStart(ctx context.Context, spec runtime.SpawnS
 			mutated.Revision = firstMessagePodRepository.base
 		}
 		spec.TaskWorktree = &mutated
-	case "fallback":
-		if task != "obstructed" {
+	case "fallback", "earlier-init":
+		if p.fault == "fallback" && task != "obstructed" {
 			break
 		}
-		if spec.TaskWorktree == nil {
-			return runtime.Locator{}, errors.New("obstructed had no assigned working copy before the fault")
+		spec.Env = maps.Clone(spec.Env)
+		if spec.Env == nil {
+			spec.Env = map[string]string{}
 		}
-		badDir, err := workspace.TaskDir(p.dir, spec.TaskWorktree.Name)
-		if err != nil {
-			return runtime.Locator{}, err
+		initializer := "earlier"
+		if p.fault == "fallback" {
+			initializer = "fallback"
 		}
-		failed, err := p.faultInPod(ctx, "env", "LC_ALL=C", "git", "-C", badDir, "rev-parse", "HEAD")
-		if err == nil || !strings.Contains(failed, "cannot change to '"+badDir+"': Not a directory") {
-			return runtime.Locator{}, fmt.Errorf("open the obstructed checkout %s: wanted Git's ENOTDIR refusal, got %v: %s", badDir, err, failed)
-		}
-		if _, err := p.faultInPod(ctx, "sh", "-eu", "-c", `printf '%s\n' "$1" > "$2"`, "fallback-refusal", strings.TrimSpace(failed), workspaceProofState+"/fallback-refusal"); err != nil {
-			return runtime.Locator{}, err
-		}
-		spec.TaskWorktree = nil
+		spec.Env["WORKSPACE_PROOF_INITIALIZER"] = initializer
 	case "force-new-copy":
 		if task != "tester" {
 			break
@@ -136,7 +131,7 @@ func (p *podWorkspaceProof) mutateStart(ctx context.Context, spec runtime.SpawnS
 			}
 			trace := "GIT_TRACE2_EVENT=" + workspaceTracePath(spec.Claim)
 			if p.fault == "sandbox-status" {
-				_, err := p.faultInPod(ctx, "env", trace, "GIT_TRACE2_PARENT_SID=workspace-proof-sandbox-status", "git", "-C", p.dir, "status", "--porcelain")
+				_, err := p.faultInPod(ctx, "env", "GIT_TRACE2_PARENT_SID=workspace-proof-sandbox-status", "git", "-C", p.dir, "status", "--porcelain")
 				return err
 			}
 			const reset = `git -C "$1" switch --detach "$2" && git -C "$1" clean -fx -- .proof-shared`
@@ -177,16 +172,12 @@ until [ -s "$state/$finished" ]; do sleep 0.25; done`
 
 func (p *podWorkspaceProof) runFault(client *dispatch.HTTPClient, impl supervise.Claim) {
 	p.t.Helper()
-	if p.fault == "earlier-init" {
+	if p.fault == "earlier-init" || p.fault == "fallback" {
 		image := os.Getenv("FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE")
-		if image == "" {
-			p.reportMissingEarlierWorkspaceInit()
-			return
-		}
 		imageField := fmt.Sprintf(`jsonpath={.spec.containers[?(@.name=="%s")].image}`, p.pod.Container)
 		got, err := p.kubectl("-n", p.pod.Namespace, "get", "pod", p.pod.Name, "-o", imageField)
 		if err != nil || strings.TrimSpace(got) != image {
-			p.t.Fatalf("earlier initializer needs the pinned worker image %q; pod %s declares %q: %v", image, p.pod.Name, got, err)
+			p.t.Fatalf("%s needs the pinned worker image %q; pod %s declares %q: %v", p.fault, image, p.pod.Name, got, err)
 		}
 	}
 	writer := p.processRead("implementer", "before")
@@ -195,13 +186,20 @@ func (p *podWorkspaceProof) runFault(client *dispatch.HTTPClient, impl supervise
 		p.t.Fatalf("shared writer started in an unexpected checkout or pod: process=%+v locator=%+v", writer, impl.Locator)
 	}
 	defer func() {
-		if _, err := p.inPod("touch", workspaceProofState+"/end-turn", workspaceProofState+"/stop-background", workspaceProofState+"/read-again", workspaceProofState+"/after-attach"); err != nil {
+		if _, err := p.inPod("touch", workspaceProofState+"/end-turn", workspaceProofState+"/stop-background", workspaceProofState+"/read-again", workspaceProofState+"/after-attach", workspaceProofState+"/shared-attach-observed"); err != nil {
 			p.t.Errorf("release workspace fault fixture: %v", err)
 		}
 	}()
 	p.advance(".proof-foreground")
 	if p.fault == "fallback" {
 		p.mustExec("sh", "-eu", "-c", `mkdir -p "$(dirname "$1")"; test ! -e "$1"; touch "$1"`, "obstruct-checkout", p.assignedDir("obstructed"))
+	}
+	var globalBefore string
+	if p.fault == "sandbox-status" {
+		globalBefore = p.sandboxTraceStart()
+	}
+	if p.fault == "index-controls" {
+		p.firstLaunchLease(p.t, impl)
 	}
 	firstMessageMakeChecksReady(p.t, p.r, client, p.issue, firstMessagePodRepository.head)
 	switch p.fault {
@@ -210,22 +208,40 @@ func (p *podWorkspaceProof) runFault(client *dispatch.HTTPClient, impl supervise
 	case "issue-directory":
 		p.verifyIssueDirectoryRefusal(client)
 	case "fallback":
-		p.attached(client, "obstructed")
+		obstructed := p.attached(client, "obstructed")
 		read := p.processRead("obstructed", "before")
 		leftLaunch, rightLaunch := p.attached(client, "left"), p.attached(client, "right")
 		left, right := p.processRead("left", "before"), p.processRead("right", "before")
 		refusal := p.mustExec("cat", workspaceProofState+"/fallback-refusal")
+		fields := strings.SplitN(refusal, "\t", 3)
+		recordedFailure := len(fields) == 3 && fields[0] == workspace.NativeTaskWorktree(p.issue, p.issue+"/default/obstructed") &&
+			fields[1] == firstMessagePodRepository.base && strings.Contains(fields[2], p.assignedDir("obstructed"))
 		roles := p.faultPodRoles()
 		started := p.startOf("obstructed")
-		p.verify([]string{podWorkspaceCheck}, "fallback", started.before != nil && started.after == nil &&
+		p.verify([]string{podWorkspaceCheck}, "fallback", recordedFailure &&
+			workspaceLaunchMatches(obstructed, firstMessagePodRepository.base, p.issue, "obstructed") &&
+			p.unchangedWorkspaceOrder(started, "obstructed", firstMessagePodRepository.base) &&
 			sameSharedWorkspace(read, writer) && roles["obstructed"] == 1 &&
-			p.assignedWorkspaceObservations(leftLaunch, rightLaunch, left, right, roles) &&
-			strings.Contains(refusal, "cannot change to '"+p.assignedDir("obstructed")+"': Not a directory"),
+			p.assignedWorkspaceObservations(leftLaunch, rightLaunch, left, right, roles),
 			"assigned checkout failed (%s), but pid=%s started in shared directory %s in pod %s", refusal, read.pid, read.dir, p.pod.PodUID)
 	case "wait-turn", "wait-background":
 		p.verifyWorkspaceWaitFault(client, writer)
 	case "force-new-copy", "reset-branch", "reset-shared-workspace", "launcher-checkout", "sandbox-status":
-		p.verifySharedAttachFault(client, writer)
+		p.verifySharedAttachFault(client, writer, globalBefore)
+	case "trace-controls":
+		p.attached(client, "tester")
+		p.workspaceTraceFaults()
+	case "index-controls":
+		p.resolveLeft(client)
+		p.attached(client, "background")
+		p.processRead("background", "before")
+		workspaceIndexReleaseAfterWait(p.t, p.kubectl, p.pod.Namespace, p.pod.Name, p.dir, workspaceIndexControls[0])
+		for _, arm := range workspaceIndexControls {
+			pass := p.t.Run(arm, func(t *testing.T) {
+				workspaceIndexCheck(t, p.kubectl, p.pod.Namespace, p.pod.Name, p.dir, arm)
+			})
+			p.verify(ownWorktreeChecks, arm, pass, "installed CodeGraph control %s in joining session %s", arm, p.token("background"))
+		}
 	default:
 		p.t.Fatalf("unknown workspace launch fault %q", p.fault)
 	}
@@ -331,7 +347,7 @@ func (p *podWorkspaceProof) verifyWorkspaceWaitFault(client *dispatch.HTTPClient
 		"writer %s advanced %d->%d with no %s role-init; after %s the attachment started as pid=%s in %s", changing, before, after, task, finished, joined.pid, joined.dir)
 }
 
-func (p *podWorkspaceProof) verifySharedAttachFault(client *dispatch.HTTPClient, writer workspaceProcessRead) {
+func (p *podWorkspaceProof) verifySharedAttachFault(client *dispatch.HTTPClient, writer workspaceProcessRead, globalBefore string) {
 	p.t.Helper()
 	p.attached(client, "tester")
 	tester := p.processRead("tester", "before")
@@ -353,13 +369,15 @@ func (p *podWorkspaceProof) verifySharedAttachFault(client *dispatch.HTTPClient,
 		p.verify([]string{parallelWorkspaceCheck}, "reset-shared-workspace", changed, "%s", detail)
 	case "launcher-checkout", "sandbox-status":
 		trace := p.mustExec("cat", workspaceTracePath(p.token("tester")))
-		commands, forbidden, err := workspaceGitActions(trace)
 		wanted, argv := "checkout", []string{"git", "checkout", "--", "workspace_probe.go"}
 		if p.fault == "sandbox-status" {
 			wanted, argv = "status", []string{"git", "-C", p.dir, "status", "--porcelain"}
+			trace = p.sandboxTraceSince(globalBefore)
 		}
+		p.retainTrace("tester", trace)
+		commands, forbidden, err := workspaceGitActions(trace, p.assignedDir("left"), p.assignedDir("right"), p.assignedDir("obstructed"))
 		delegated, traceErr := workspaceFaultGitCommand(trace, p.fault, argv)
-		p.verify(ownWorktreeChecks, p.fault, err == nil && traceErr == nil && delegated && commands > 1 && slices.Equal(forbidden, []string{wanted}) &&
+		p.verify(ownWorktreeChecks, p.fault, err == nil && traceErr == nil && delegated && commands > 0 && slices.Equal(forbidden, []string{wanted}) &&
 			sameSharedWorkspace(tester, writer) && roles["implementer"] == 1 && roles["tester"] == 1,
 			"tester attached to %s at %s in pod %s; Git Trace2 commands=%d forbidden=%v tagged-command-exited=%t parse-errors=%v/%v",
 			tester.dir, tester.head, p.pod.PodUID, commands, forbidden, delegated, err, traceErr)
@@ -443,19 +461,13 @@ func (p *podWorkspaceProof) matchesAssignedWorkspace(read workspaceProcessRead, 
 func (p *podWorkspaceProof) reportMissingEarlierWorkspaceInit() {
 	p.t.Helper()
 	p.verdict([]string{podWorkspaceCheck}, "earlier-init", "BLOCKED", "Run the earlier pod initialization and detect the shared directory for a separate task. The current Sandbox refuses worktree orders before sending them to the earlier launcher because it does not advertise worktree support. FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE names no compatible worker image containing the earlier initializer.")
+	p.verdict([]string{podWorkspaceCheck}, "fallback", "BLOCKED", "The control that turns a real checkout refusal into a shared start requires the workspace control worker image.")
 }
 
-func (p *podWorkspaceProof) workspaceTraceFaults(leftLaunch, rightLaunch dispatch.WorkflowLaunch, left, right workspaceProcessRead, roles map[string]int) {
+func (p *podWorkspaceProof) workspaceTraceFaults() {
 	p.t.Helper()
 	checks := []string{podWorkspaceCheck}
-	if os.Getenv("FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE") == "" {
-		p.reportMissingEarlierWorkspaceInit()
-	}
-	if !p.assignedWorkspaceObservations(leftLaunch, rightLaunch, left, right, roles) {
-		p.verify(checks, "shared-only", false, "the original installed observations did not establish both assigned worktrees")
-		p.verify(checks, "tmux-only", false, "the original installed observations did not establish both assigned worktrees")
-		return
-	}
+	roles := p.faultPodRoles()
 	shared := p.processRead("tester", "before")
 	started := p.startOf("tester")
 	sharedOnly := workspacePlacementObservation{task: "tester", read: shared, locator: started.locator, initialized: roles["tester"]}

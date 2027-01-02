@@ -25,6 +25,8 @@ const (
 	workspaceIndexEvidence   = ".codegraph/workspace-index-proof"
 )
 
+var workspaceIndexControls = []string{workspaceIndexBuild, workspaceIndexIncomplete, workspaceIndexUnreadable}
+
 func workspaceIndexModelFiles(worktree string, installedLauncher string) []kindPodModelFile {
 	return []kindPodModelFile{
 		{name: "codegraph-proof", mountPath: "/opt/codegraph/bin/codegraph", contents: "#!/bin/sh\nworktree=" + shellQuote(worktree) + "\n" + workspaceIndexWrapperScript},
