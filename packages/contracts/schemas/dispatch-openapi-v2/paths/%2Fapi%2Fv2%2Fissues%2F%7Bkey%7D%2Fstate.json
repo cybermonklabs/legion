@@ -137,7 +137,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/IssueStateAnswer"
+              "$ref": "#/components/schemas/StatusChangeAnswer"
             }
           },
           "application/problem+json": {

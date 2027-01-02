@@ -3,7 +3,12 @@
 package issuestate_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -84,6 +89,152 @@ func TestAChangeOfAnIssueStoresAndSendsWhatItsOldAddressDoes(t *testing.T) {
 			}
 			if got, want := waits(t, patched), waits(t, old); got != want || want != 0 {
 				t.Errorf("after the change %d questions wait for a web push and after the old address %d, want none", got, want)
+			}
+		})
+	}
+}
+
+type issuePatchCaller struct {
+	name, session string
+	request       func(t *testing.T, method, path string, body map[string]any) *http.Request
+}
+
+func (w *issuePatchWorld) callers(t *testing.T) []issuePatchCaller {
+	t.Helper()
+	person := func(login string) func(*testing.T, string, string, map[string]any) *http.Request {
+		return func(t *testing.T, method, path string, body map[string]any) *http.Request {
+			t.Helper()
+			return apitest.WithPerson(apitest.BrokerRequest(t, method, path, body, "", ""), login)
+		}
+	}
+	bearer := func(authorization string) func(*testing.T, string, string, map[string]any) *http.Request {
+		return func(t *testing.T, method, path string, body map[string]any) *http.Request {
+			t.Helper()
+			return apitest.BrokerRequest(t, method, path, body, authorization, "")
+		}
+	}
+	agent := func(token string) func(*testing.T, string, string, map[string]any) *http.Request {
+		return func(t *testing.T, method, path string, body map[string]any) *http.Request {
+			t.Helper()
+			return w.Caller.Presenting(t, method, path, token, body)
+		}
+	}
+	daemon := w.DaemonOf(t, apitest.PrivateTestProject)
+	return []issuePatchCaller{
+		{name: "a person of the project", request: person(apitest.BrokerTestPerson)},
+		{name: "a person outside the project", request: person(apitest.UnlistedPerson)},
+		{name: "an agent of the project", session: apitest.BrokerTestSession, request: agent(apitest.NamingToken)},
+		{name: "an agent of another project", session: apitest.BrokerTestSession, request: agent(apitest.ScopedToken)},
+		{name: "the project's daemon", session: "legion-daemon:" + apitest.PrivateTestProject,
+			request: func(_ *testing.T, method, path string, body map[string]any) *http.Request { return daemon(method, path, body) }},
+		{name: "the shared token", session: "session-of-the-shared-token", request: bearer("Bearer agent-token")},
+		{name: "nobody", request: bearer("")},
+	}
+}
+
+func answeredOfNoIssue(t *testing.T, response *httptest.ResponseRecorder, key string) map[string]any {
+	t.Helper()
+	var answer map[string]any
+	if err := json.Unmarshal([]byte(ofNoIssue(response.Body.String(), key)), &answer); err != nil {
+		t.Fatalf("decode the answer %s: %v", response.Body, err)
+	}
+	return answer
+}
+
+func (write issuePatchCase) atPatch(old map[string]any) map[string]any {
+	switch write.chosen {
+	case "state":
+		want := maps.Clone(old["issue"].(map[string]any))
+		for member, value := range old {
+			if member != "issue" {
+				want[member] = value
+			}
+		}
+		others := []any{}
+		changed, _ := old["changed"].([]any)
+		for _, entry := range changed {
+			if entry.(map[string]any)["key"] != "ISSUE" {
+				others = append(others, entry)
+			}
+		}
+		want["changed"] = others
+		return want
+	case "close":
+		return map[string]any{"close": map[string]any{"request": old}}
+	}
+	return old
+}
+
+func lackedBy(got, want any, at string) []string {
+	wanted, ok := want.(map[string]any)
+	if !ok {
+		if !reflect.DeepEqual(got, want) {
+			return []string{fmt.Sprintf("%s is %v, want %v", at, got, want)}
+		}
+		return nil
+	}
+	held, _ := got.(map[string]any)
+	var lacks []string
+	for _, member := range slices.Sorted(maps.Keys(wanted)) {
+		value, ok := held[member]
+		if !ok {
+			lacks = append(lacks, fmt.Sprintf("%s.%s is not there, want %v", at, member, wanted[member]))
+			continue
+		}
+		lacks = append(lacks, lackedBy(value, wanted[member], at+"."+member)...)
+	}
+	return lacks
+}
+
+// Each write goes to PATCH and to its old address, on two like issues, as each kind of caller. Both take it or both
+// refuse it with one code, both store the same, and PATCH answers all that the old address does.
+func TestAChangeOfAnIssueAnswersEachCallerAsItsOldAddressDoes(t *testing.T) {
+	t.Parallel()
+	w := newIssuePatchWorld(t)
+	callers := w.callers(t)
+	for _, write := range issuePatchCases() {
+		t.Run(write.name, func(t *testing.T) {
+			taken, refused := 0, 0
+			for _, caller := range callers {
+				t.Run(caller.name, func(t *testing.T) {
+					send := func(t *testing.T, issue, method, path string, body map[string]any) *httptest.ResponseRecorder {
+						t.Helper()
+						if caller.session != "" && write.chosen != "close" {
+							body = apitest.WithFields(body, map[string]any{"actor": map[string]any{"kind": "session", "id": caller.session}})
+						}
+						return w.sent(t, caller.request(t, method, "/api/v2/issues/"+issue+path, body))
+					}
+					old, patched := w.issue(t, write), w.issue(t, write)
+					oldBody, _ := write.body(apitest.ReadMarkedIssueState(t, w.Database, old).LastSeq)
+					_, patchBody := write.body(apitest.ReadMarkedIssueState(t, w.Database, patched).LastSeq)
+					before, after := send(t, old, write.method, write.path, oldBody), send(t, patched, http.MethodPatch, "", patchBody)
+
+					if got, want := ofNoIssue(w.stored(t, patched), patched), ofNoIssue(w.stored(t, old), old); got != want {
+						t.Errorf("the change stored\n%s\nand the old address\n%s", got, want)
+					}
+					if before.Code != http.StatusOK {
+						refused++
+						want, _ := testserver.RefusalOf(t, before)
+						if got, _ := testserver.RefusalOf(t, after); after.Code != before.Code || got != want {
+							t.Errorf("the change answered %d %s and the old address %d %s", after.Code, after.Body, before.Code, before.Body)
+						}
+						return
+					}
+					taken++
+					apitest.WantStatus(t, "the change", after, http.StatusOK)
+					got, want := answeredOfNoIssue(t, after, patched), write.atPatch(answeredOfNoIssue(t, before, old))
+					for _, lacked := range lackedBy(got, want, "the answer") {
+						t.Error(lacked)
+					}
+					for member := range got {
+						if _, held := want[member]; !held && write.chosen != "close" && member != "changed" && member != "close" {
+							t.Errorf("the answer adds %s: %v", member, got[member])
+						}
+					}
+				})
+			}
+			if taken == 0 || refused == 0 {
+				t.Errorf("premise: the old address took the write of %d callers and refused %d, want some of each", taken, refused)
 			}
 		})
 	}

@@ -280,10 +280,10 @@
             "schema": {
               "oneOf": [
                 {
-                  "$ref": "#/components/schemas/IssueChangeAnswerWithWriteAdvice"
+                  "$ref": "#/components/schemas/IssuePatchAnswerWithWriteAdvice"
                 },
                 {
-                  "$ref": "#/components/schemas/IssueStateAnswer"
+                  "$ref": "#/components/schemas/StatusChangeAnswer"
                 },
                 {
                   "$ref": "#/components/schemas/IssueCheckInAnswer"
