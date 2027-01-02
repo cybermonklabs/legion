@@ -259,6 +259,44 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	}
 }
 
+// A Legion agent in a free place of its issue's pod claims the place's name and not its role's, so
+// the address the collaborators give for its role is the claim the daemon stored for the holder: a
+// message to that address reaches the holder, and every session of the role carries the address.
+func TestAMessageToARolesAddressReachesItsHolderInAFreePlace(t *testing.T) {
+	t.Parallel()
+	listener := apitest.NewRoleRouteListener(t)
+	listener.Keeps = true
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Server.URL)
+	key := apitest.CreateInteractionIssue(t, handler, "TEST", "A retro in a free place", "spec").Key
+	place := testserver.ClaimTokenOf(key, "place-1")
+	listener.Claim(place, "ses-retro", true)
+	before := testserver.PublishRoleHolderSessionSet(t, handler, key, []legionkit.IssueRoleHolderSetEntryForTest{
+		{Role: "retro", Session: "ses-retro-before", Claim: testserver.ClaimTokenOf(key, "retro")},
+	})
+	apitest.AwaitDatabasePast(t, database, before.Holders[0].RecordedAt)
+	testserver.PublishRoleHolderSessionSet(t, handler, key, []legionkit.IssueRoleHolderSetEntryForTest{
+		{Role: "retro", Session: "ses-retro", Claim: place, WorksStep: true},
+	})
+
+	answer := readCollaborators(t, handler, key)
+	index := slices.Index(answer.sessionIDs(), "ses-retro")
+	if index < 0 || answer.Agents[index].Legion == nil {
+		t.Fatalf("agents = %v, want ses-retro as retro", answer.sessionIDs())
+	}
+	address := answer.Agents[index].Legion.RoleToken
+	message := apitest.CreateIssueMessage(t, handler, key, map[string]any{
+		"body": "How did it go?", "target": "role:" + address, "delivery": "aside",
+	}, "alice")
+	if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateSent || got[0].SessionID != "ses-retro" {
+		t.Fatalf("the message to %s, the address of retro: deliveries = %+v, want one sent to ses-retro", address, got)
+	}
+	for _, agent := range answer.Agents {
+		if agent.Legion == nil || agent.Legion.RoleToken != place {
+			t.Fatalf("%s legion = %+v, want the address %s on every session of retro", agent.SessionID, agent.Legion, place)
+		}
+	}
+}
+
 // Each event type that makes its actor a collaborator gives the reason it means, a person's and a
 // session's alike; an event of any other type makes nobody one, the role holders' change, which
 // the same read reads for its pairs, among them.

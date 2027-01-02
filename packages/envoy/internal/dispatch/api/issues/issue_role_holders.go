@@ -83,20 +83,10 @@ var v1RoleHolderShape = roleHolderShape[issueRoleHolders]{oneSessionPerRole: tru
 
 var sessionRoleHolderShape = roleHolderShape[legionkit.IssueRoleHolderSet]{oneSessionPerRole: false, answer: sessionRoleHoldersAnswer}
 
-func foldWins(a, b legionkit.IssueRoleHolderSetRecord) bool {
-	if a.WorksStep != b.WorksStep {
-		return a.WorksStep
-	}
-	if !a.RecordedAt.Equal(b.RecordedAt) {
-		return a.RecordedAt.After(b.RecordedAt)
-	}
-	return a.Session > b.Session
-}
-
 func foldRoleHolders(records []legionkit.IssueRoleHolderSetRecord) []model.IssueRoleHolderRecord {
 	winner := make(map[string]int, len(records))
 	for index, holder := range records {
-		if best, named := winner[holder.Role]; !named || foldWins(holder, records[best]) {
+		if best, named := winner[holder.Role]; !named || legionkit.RoleHolderFoldWins(holder, records[best]) {
 			winner[holder.Role] = index
 		}
 	}
