@@ -285,6 +285,7 @@ func TestALoginSetupRefusesAWrongSettingByItsName(t *testing.T) {
 		{"one that an input gives", loginSettings(map[string]string{"BROKER_NATS_URLS": loginHubURL}), "settings.BROKER_NATS_URLS: the component writes this setting from natsUrls"},
 		{"one that no input gives", loginSettings(map[string]string{"ENVOY_LOGIN_MODE": "judge"}), "settings.ENVOY_LOGIN_MODE: the component writes this setting itself"},
 		{"Cipher's address of the program", loginSettings(map[string]string{"BROKER_NATS_LOGIN_URL": "http://example.invalid"}), "settings.BROKER_NATS_LOGIN_URL is a setting of Cipher's"},
+		{"a file that the component does not mount", loginSettings(map[string]string{"BROKER_NATS_PROGRAM_RECORDS_FILE": "/etc/example/records.json"}), "settings.BROKER_NATS_PROGRAM_RECORDS_FILE names a file that the component cannot mount"},
 		{"a seed as a value", loginSettings(map[string]string{"BROKER_NATS_SERVICES": readmeSeed}), "settings.BROKER_NATS_SERVICES holds an nkey seed (not echoed)"},
 		{"a seed as a name", loginSettings(map[string]string{readmeSeed: "example"}), "a name in settings holds an nkey seed (not echoed)"},
 		{"no projects", map[string]string{"BROKER_NATS_LISTENER_MACHINE_IDS": "example-listener"}, "settings.BROKER_NATS_LEGION_PROJECTS is required"},
