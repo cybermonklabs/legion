@@ -391,13 +391,13 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 	if facts.Reader == ReadByHuma {
 		registered.Huma.MaxBodyBytes = -1
 		registered.Huma.RejectUnknownQueryParameters = true
-		registered.Huma.Middlewares = append(huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+		registered.Huma.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
 				_ = huma.WriteErr(api, ctx, http.StatusBadRequest, err.Error(), err)
 				return
 			}
 			next(ctx)
-		}})
+		}}
 	}
 	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))

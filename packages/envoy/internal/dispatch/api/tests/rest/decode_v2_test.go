@@ -505,11 +505,11 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		"a delegated write with a body of its own": {func(row *core.RouteRowForTest) {
 			row.Method, row.Delegation = http.MethodPost, routing.DelegationIssueComment
 			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
-		}, "its body is another: apitest.WidgetBody"},
+		}, "and its body is of type apitest.WidgetBody"},
 		"a delegated write with a union beside its type": {func(row *core.RouteRowForTest) {
 			row.Method, row.Delegation = http.MethodPost, routing.DelegationIssueComment
 			row.Body = routing.RequestBody{Kind: routing.BodyStateUnion, Type: core.CommentInput{}, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved]()}}
-		}, "reads a body of the one type core.CommentInput"},
+		}, "and its body is not JSON of one type"},
 		"a rule on a state no arm is": {func(row *core.RouteRowForTest) {
 			row.Body = routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved]()}}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "accepted", Scopes: person}}

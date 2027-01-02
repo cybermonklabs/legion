@@ -82,12 +82,12 @@ func TestAnOperationSaysWhatTheIDInItsPathNames(t *testing.T) {
 	}{
 		{"an id of a kind", &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}, nil},
 		{"an id of a kind and no answer for one that is not there", &routing.IDRoute{Kind: "artifact"}, []string{
-			"POST /api/v1/artifacts/{id}/scratch-paints: its ID resolves an id there and does not say what 404 the route answers for one it does not hold",
-			"POST /api/v2/artifacts/{id}/scratch-paints: its ID resolves an id there and does not say what 404 the route answers for one it does not hold"}},
+			"POST /api/v1/artifacts/{id}/scratch-paints: its IDs column resolves an id there and does not say what 404 the route answers for one it does not hold",
+			"POST /api/v2/artifacts/{id}/scratch-paints: its IDs column resolves an id there and does not say what 404 the route answers for one it does not hold"}},
 		{"an opaque id", &routing.IDRoute{Opaque: true, Reason: "a made-up id"}, nil},
 		{"nothing", nil, []string{
-			"POST /api/v1/artifacts/{id}/scratch-paints: it states no ID, which says neither what its id names nor why no prefix is resolved there",
-			"POST /api/v2/artifacts/{id}/scratch-paints: it states no ID, which says neither what its id names nor why no prefix is resolved there"}},
+			"POST /api/v1/artifacts/{id}/scratch-paints: its IDs column says neither what its id names nor why no prefix is resolved there",
+			"POST /api/v2/artifacts/{id}/scratch-paints: its IDs column says neither what its id names nor why no prefix is resolved there"}},
 	} {
 		operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[paintByID, struct{}]{
 			Huma: huma.Operation{Method: http.MethodPost, Path: "/artifacts/{id}/scratch-paints", Description: "Paint the document."},

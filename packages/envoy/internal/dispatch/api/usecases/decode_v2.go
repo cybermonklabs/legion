@@ -570,7 +570,11 @@ func UndecodableRoutes(routes []core.ApiRoute) []string {
 				faults = append(faults, name+": "+fault)
 			}
 			if read := delegatedBodyType(route.Delegation); read != nil && (decoder.BodyKind != routing.BodyJSON || decoder.BodyType != read) {
-				faults = append(faults, fmt.Sprintf("%s: the gate of its delegated write %s reads a body of the one type %v, and its body is another: %v", name, route.Delegation, read, decoder.BodyType))
+				given := "not JSON of one type"
+				if decoder.BodyKind == routing.BodyJSON {
+					given = fmt.Sprintf("of type %v", decoder.BodyType)
+				}
+				faults = append(faults, fmt.Sprintf("%s: the gate of its delegated write %s reads a body of type %v, and its body is %s", name, route.Delegation, read, given))
 			}
 		case len(route.Authorities) > 0:
 			faults = append(faults, name+": declares Authorities, which the authority gate holds only on a route the decoder reads, and it reads no row of the INFRA-979 tree, route of the v1 table or test hook")
