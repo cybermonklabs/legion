@@ -190,6 +190,7 @@ func TestTheKeyFillEndsWithoutTheDismissedConversations(t *testing.T) {
 		}
 	}
 
+	copyMovedPostWriters(t, database, 0)
 	fillAfterARestore := func(want ...string) {
 		t.Helper()
 		changeRow(t, database, `update key_fills set started_at = null, done_at = null, next_block = 0 where table_name <> $1`, MovedPostWritersStep)
