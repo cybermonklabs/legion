@@ -1,0 +1,25 @@
+Fault: a checker's failing report during a CI repair starts a second implementation return: Dispatch opens another attempt of the work instead of sending the finding to the live fix
+Expect: manual findings changed the current fix or created another return
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..9942972a974 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -214,2 +214,18 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
+ 	}
++	if r.Verdict == "fail" {
++		targets, _ := w.reportFailureTargets(a)
++		for _, target := range targets {
++			input := w.Attempt(target)
++			if input == nil || w.Slot(input.TaskKey) == nil {
++				continue
++			}
++			slot := w.Slot(input.TaskKey)
++			live, task := w.Attempt(slot.Attempt), w.PlanTask(slot.ID)
++			if live != nil && task != nil && live.ID != input.ID && live.FixCheck != "" && live.Report == nil {
++				if _, err := w.newTaskAttempt(ctx, tx, slot, *task, live.TeamRun, live.TeamProject, live.Inputs, ""); err != nil {
++					return err
++				}
++			}
++		}
++	}
+ 	if len(unmerged) > 0 && a.Current && (w.InputsCurrent(a) || slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {

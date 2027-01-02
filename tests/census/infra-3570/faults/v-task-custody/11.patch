@@ -1,0 +1,12 @@
+Fault: A refused task Open keeps no answer under its Idempotency-Key, so a retry under the same key after the job ends is decided again and releases the task.
+Expect: a retry of the refused Open after the job ends gets its original refusal: status=200 body=
+diff --git a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+index 0ee63714886..6f7f3cc1973 100644
+--- a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+@@ -664,2 +664,5 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
+ 		opened, changed, err := workflow.OpenTask(ctx, tx, slot, release, input.Ended, input.VerifiedTeamStop)
++		if err != nil {
++			core.DropKeyedAnswer(r.Context())
++		}
+ 		if err != nil || !changed {

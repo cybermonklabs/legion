@@ -1,0 +1,20 @@
+Fault: the refusal drops the line that counts the bound tasks it leaves out, so a plan with 22 such tasks answers 20 reasons and never says that 2 more were left out
+Expect: refusal = .*, want .*Legion leaves out 2 more of the tasks that bind another issue.s workflow: this answer names the first 20
+diff --git a/packages/daemon/internal/plan/validate.go b/packages/daemon/internal/plan/validate.go
+index f14f851a894..7cffd62eaaa 100644
+--- a/packages/daemon/internal/plan/validate.go
++++ b/packages/daemon/internal/plan/validate.go
+@@ -174,12 +174,4 @@ func (r *reasons) refusals() []Refusal {
+ 	refusals := make([]Refusal, 0, len(r.named)+int(causes))
+-	for at, named := range r.named {
++	for _, named := range r.named {
+ 		refusals = append(refusals, named.Refusal)
+-		if left := r.found[named.kind] - MostReasons; left > 0 && r.last[named.kind] == at {
+-			words := causeWords[named.kind]
+-			if named.kind == undefinedRole && r.defaultSteps {
+-				words = "roles of no step a project's default steps may name (" + defaultStepRoleNames() + ")"
+-			}
+-			refusals = append(refusals, Refusal{Reason: fmt.Sprintf(
+-				"Legion leaves out %d more of the %s: this answer names the first %d.", left, words, MostReasons)})
+-		}
+ 	}

@@ -1,0 +1,18 @@
+Fault: the archive verification skips the merge-base reachability check, so a remote tag on a sibling commit that cannot reach the reported revision is accepted instead of refused.
+Expect: want 400 PLAN_INPUT
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119cbe31..4791408644a 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -146,9 +146,4 @@ func (s *Server) verifyTaskArchives(ctx context.Context, issue string, selected
+ 			}
+-			body, status, _, err := client.Read(ctx, token, root+"/compare/"+revision+"..."+tip+"?per_page=1")
+-			var comparison struct {
+-				MergeBase struct {
+-					SHA string `json:"sha"`
+-				} `json:"merge_base_commit"`
+-			}
+-			return err == nil && status == http.StatusOK && json.Unmarshal(body, &comparison) == nil && comparison.MergeBase.SHA == revision
++			_, _, _, _ = client.Read(ctx, token, root+"/compare/"+revision+"..."+tip+"?per_page=1")
++			return true
+ 		}

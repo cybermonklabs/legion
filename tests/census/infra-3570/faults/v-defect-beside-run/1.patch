@@ -1,0 +1,10 @@
+Fault: a current task whose attempt is running does not hold the next change, so the fix of a defect recorded while B runs starts at once
+Expect: the next change started early while B runs: its fix is ready true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..f866729e0ac 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -334,2 +334,3 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
+ 		case a != nil && (a.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady):
++		case a != nil && a.Current && a.Report == nil:
+ 		case a == nil || !a.PassStands:
