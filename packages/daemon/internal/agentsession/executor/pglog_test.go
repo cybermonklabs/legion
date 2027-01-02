@@ -21,9 +21,10 @@ import (
 
 type pgLog struct {
 	*sessionlog.PG
-	mu      sync.Mutex
-	epochs  map[uuid.UUID]int64
-	appends map[uuid.UUID][][]event.Kind
+	mu         sync.Mutex
+	expiryHold uuid.UUID
+	epochs     map[uuid.UUID]int64
+	appends    map[uuid.UUID][][]event.Kind
 }
 
 func newTestLog(t *testing.T) *pgLog {
@@ -193,4 +194,14 @@ func (p *pgLog) chunks(t *testing.T, sid uuid.UUID, call string) []chunk {
 		}
 		out = append(out, c)
 	}
+}
+
+func (p *pgLog) Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error) {
+	h, err := p.PG.Head(ctx, sid)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil && sid == p.expiryHold && sid != uuid.Nil {
+		h.QuarantineReason = "five unclean expiries"
+	}
+	return h, err
 }
