@@ -57,6 +57,9 @@ The program `target/release/lake` takes Lake's own commands, so that people and 
 Put it with `leanplug`, `lakeside` and, for a build service, `farside` into one directory, and that directory first in `PATH`.
 `LAKE_PACK_LAKE` holds the path of Lake itself, such as `$TOOLCHAIN/bin/lake`.
 
+`pack.sh TOOLCHAIN OUT` puts the four programs into one archive, `OUT/lake-pack.tar.gz`, for the Lake of that toolchain. It takes about a minute, and under half a minute for another toolchain when the crate is built already.
+A pack fits one Lake only. With any other, its `lake` says so in one line and Lake runs; make a new pack then.
+
 - **`lake build`**, with modules, source files, libraries or no target, goes to `leanplug`. It prints the lines that Lake prints, among them the warnings of modules that were kept, and ends with Lake's exit status.
 - **Every other command goes to Lake**, with the same arguments: `lake exe`, `lake clean`, `lake lean`, a target such as `+Garden.Num:olean`, or a build with an option that `src/bin/lake.rs` does not list. So does a build that `leanplug` can not do or in which it fails itself. Lake compiles again what `leanplug` compiled, or takes it from its own cache.
 - **`lake env lean FILE`** goes to Lake too. Where the files of an import stayed on the build service, they are brought here before, as the last build of this checkout left them. That build writes them down in `.lake/build/leanplug-last.tsv`.
