@@ -1004,3 +1004,25 @@ func TestReplayLeavesAnOnlyAskRemovalUnsent(t *testing.T) {
 		t.Fatalf("unavailable edit sent %t and changed version %d to %d holding %q", sent, before, after, now)
 	}
 }
+
+// TestAnEditAnsweredUnchangedOwesNoVersion gives the record of the writes the server's answers to an edit. An edit that
+// leaves the document as its newest version reads it has no version to look for after the load, and each other one has.
+func TestAnEditAnsweredUnchangedOwesNoVersion(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		body string
+		want string
+	}{
+		{`{"applied":1,"changed":false,"version":{"number":4}}`, ""},
+		{`{"applied":1,"changed":true,"version":{"number":5}}`, evArtifactVersion},
+		{`{"applied":1,"version":{"number":5}}`, evArtifactVersion},
+		{`{"applied":1,"changed":fal`, evArtifactVersion},
+	} {
+		if got := owedEvent(evArtifactVersion, callResult{status: http.StatusOK, body: []byte(c.body)}); got != c.want {
+			t.Errorf("the answer %s owes %q, want %q", c.body, got, c.want)
+		}
+	}
+	if got := owedEvent(evCommentEdited, callResult{status: http.StatusOK, body: []byte(`{"changed":false}`)}); got != evCommentEdited {
+		t.Errorf("another write's answer with changed false owes %q, want %q", got, evCommentEdited)
+	}
+}

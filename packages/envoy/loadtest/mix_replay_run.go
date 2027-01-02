@@ -539,7 +539,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 	}
 	if req.marker > 0 {
 		mr.writes.add(mixWrite{marker: req.marker, entry: req.entry.Name, status: res.status, inWindow: in, wrote: res.wrote != 0,
-			project: req.target, eventType: req.eventType(), sent: res.start, acked: res.end})
+			project: req.target, eventType: owedEvent(req.eventType(), res), sent: res.start, acked: res.end})
 		if in && res.status/100 == 2 && req.entry.Method == http.MethodPost && req.entry.Route == "/api/v1/issues" {
 			if project, number, ok := createdIssue(res.body); ok {
 				mr.numbers.add(effectsNumber{Project: project, Number: number})
@@ -811,6 +811,13 @@ var mixWriteEventType = map[string]string{
 	"DELETE /api/v1/issues/{key}/claim":                                            "",
 	"POST /api/v1/projects/{key}/delivery-rank":                                    "",
 	"POST /api/v2/rum/forward":                                                     "",
+}
+
+func owedEvent(eventType string, res callResult) string {
+	if eventType == evArtifactVersion && editChangedNothing(res) {
+		return ""
+	}
+	return eventType
 }
 
 func (mr *mixRun) effects(nonce int64, commits []commitRow, frames mixFrames) effectsInput {

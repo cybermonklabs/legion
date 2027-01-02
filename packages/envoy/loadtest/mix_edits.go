@@ -471,6 +471,7 @@ type mixEditCounts struct {
 	Unanswered        int64 `json:"unanswered"`
 	Unread            int64 `json:"unread"`
 	Unchanged         int64 `json:"unchanged"`
+	AnsweredUnchanged int64 `json:"answered_unchanged"`
 	Moved             int64 `json:"moved"`
 	Documents         int64 `json:"documents"`
 	FallbackDocuments int64 `json:"fallback_documents"`
@@ -507,7 +508,7 @@ type mixEditWalks struct {
 	moved     atomic.Int64
 	keptBytes atomic.Int64
 
-	walked, walkedOps, guarded, fallback, refused, notLanded, unanswered, unread, unchanged, documents, fallbackDocuments atomic.Int64
+	walked, walkedOps, guarded, fallback, refused, notLanded, unanswered, unread, unchanged, answeredUnchanged, documents, fallbackDocuments atomic.Int64
 }
 
 func newMixEditWalks(pgURL string) *mixEditWalks {
@@ -660,7 +661,7 @@ func (ws *mixEditWalks) counts() mixEditCounts {
 	ws.mu.Unlock()
 	return mixEditCounts{Moved: ws.moved.Load(), NoEditBy: by, Walked: ws.walked.Load(), Guarded: ws.guarded.Load(), WalkedOps: ws.walkedOps.Load(), Fallback: ws.fallback.Load(),
 		Refused: ws.refused.Load(), NotLanded: ws.notLanded.Load(), Unanswered: ws.unanswered.Load(), Unread: ws.unread.Load(),
-		Unchanged: ws.unchanged.Load(), Documents: ws.documents.Load(), FallbackDocuments: ws.fallbackDocuments.Load()}
+		Unchanged: ws.unchanged.Load(), AnsweredUnchanged: ws.answeredUnchanged.Load(), Documents: ws.documents.Load(), FallbackDocuments: ws.fallbackDocuments.Load()}
 }
 
 type mixEdit struct {
@@ -836,6 +837,9 @@ func (e *mixEdit) writeTo(ctx context.Context, call func(body any) callResult) (
 	}
 	landed := res.ok()
 	slot.token = editedToken(res)
+	if editChangedNothing(res) {
+		ws.answeredUnchanged.Add(1)
+	}
 	if res.code == "PRECONDITION_FAILED" {
 		ws.notLanded.Add(1)
 		return res, true
@@ -921,6 +925,15 @@ func editedToken(res callResult) string {
 		return ""
 	}
 	return edited.Token
+}
+
+// editChangedNothing reports an edit after which the document reads as its newest version does. The server answers 2xx and
+// writes no version and no event, so none is owed.
+func editChangedNothing(res callResult) bool {
+	var edited struct {
+		Changed *bool `json:"changed"`
+	}
+	return res.ok() && json.Unmarshal(res.body, &edited) == nil && edited.Changed != nil && !*edited.Changed
 }
 
 const mixEditSourcesDDL = `create table if not exists public.loadtest_mix_edit_sources (
