@@ -87,6 +87,8 @@ type Config struct {
 	// volumeMounted answers whether the issue volume that holds the roles' saved reports is mounted;
 	// nil reads this namespace's mounts for VolumeRoot (volumeMountedAt).
 	volumeMounted func() (bool, error)
+	// seedRoot is the directory a launcher_seed unpacks into; "" is VolumeRoot.
+	seedRoot string
 
 	// ReapOrphans is for a launcher that has no namespaces for its role. It becomes the parent of every
 	// orphan of what it starts, so that it can end all of an agent run, and can tell when nothing of it is

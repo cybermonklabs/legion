@@ -249,6 +249,7 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: !p.actor, Actor: p.actor}
 	if p.actor {
 		hello.ActivationUID, hello.AdoptedIssue, hello.AdoptedRoles = p.helloActivation(), p.provisionedIssue(), p.adoptedRoles()
+		hello.Seeds = true
 	}
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
@@ -267,6 +268,8 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 		p.attach(writer, conn, ack.ActorFrames)
 		defer p.detach(writer)
 	}
+	var seed *seedStream
+	defer p.dropSeed(&seed)
 	for {
 		frame, err := readFrame(reader)
 		if err != nil {
@@ -277,6 +280,14 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 			p.logf("launcher: launcher_saved_list %s: %d holds, %d unread files", list.ID, len(result.Holds), len(result.Unread))
 			if err := writer.WriteFrame(result); err != nil {
 				return true, fmt.Errorf("answer launcher_saved_list: %w", err)
+			}
+			continue
+		}
+		if part, ok := frame.(shimwire.LauncherSeed); ok && p.actor {
+			if result := p.seedPart(&seed, part); result != nil {
+				if err := writer.WriteFrame(*result); err != nil {
+					return true, fmt.Errorf("answer launcher_seed: %w", err)
+				}
 			}
 			continue
 		}
