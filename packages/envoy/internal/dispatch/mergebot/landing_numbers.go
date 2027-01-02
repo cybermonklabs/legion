@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -14,22 +15,36 @@ import (
 // pass time to say so.
 const LandingNumbersLimit = 15 * time.Second
 
-func (l *landing) landingNumbers(ctx context.Context, unit []Member, mainAt, branch string, workflows bool) (stop bool, err error) {
+var errMainMovedBeforeMerge = fmt.Errorf("main moved after the migration comparison: %w", errLandingWaits)
+
+func landingWaitReason(err error) string {
+	if errors.Is(err, errMainMovedBeforeMerge) {
+		return "main moved before the merge"
+	}
+	return "readiness changed before the merge"
+}
+
+func (l *landing) landingNumbers(ctx context.Context, unit []Member, mainAt, branch string) (stop bool, err error) {
 	files, set := l.b.Migrations[l.s.Repo]
 	if !set {
 		return false, nil
 	}
+	top := unit[len(unit)-1]
 	limit := LandingNumbersLimit
 	if deadline, bounded := ctx.Deadline(); bounded {
 		limit = min(limit, time.Until(deadline)-landUnitBudget)
 	}
-	if limit <= 0 || ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return true, nil
 	}
-	top := unit[len(unit)-1]
+	if limit <= 0 {
+		l.b.log().Info("dispatch: merge bot: the landing waits for a new lease: too little of this one is left to compare migration numbers and then merge",
+			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "lease_left", limit+landUnitBudget)
+		return true, nil
+	}
 	ask, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	access, err := l.b.Tokens.StagingAccess(ask, l.s.Repo, workflows)
+	access, err := l.b.Tokens.StagingAccess(ask, l.s.Repo, false)
 	if err != nil {
 		return false, fmt.Errorf("get access to compare the migration numbers of #%d with main: %w", top.Number, err)
 	}
@@ -59,7 +74,7 @@ func (l *landing) landingNumbers(ctx context.Context, unit []Member, mainAt, bra
 	case answer.Conflict != nil:
 		return true, l.fail(ctx, fmt.Sprintf("git does not merge #%d into main at %s, so the merge bot cannot compare its migration numbers with main's", answer.Conflict.Number, mainAt))
 	case answer.Numbers == nil:
-		return false, fmt.Errorf("the git worker compared no migration numbers of #%d with main: it answered without the comparison, as a worker older than it does", top.Number)
+		return false, fmt.Errorf("the git worker compared no migration numbers of #%d with main: its answer has no comparison, so the worker is older than this merge bot", top.Number)
 	case answer.Numbers.Clash != nil:
 		return true, l.leaveForNumber(ctx, unit, *answer.Numbers.Clash, branch)
 	case answer.Numbers.Compared != len(unit):

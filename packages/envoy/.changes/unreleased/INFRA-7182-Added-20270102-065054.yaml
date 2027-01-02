@@ -9,7 +9,8 @@ body: |-
   directly in that directory with the numbers of the other files there: those that main and the
   layers below hold, also one that the layer deletes, since a database that applied a number
   skips a new file of it, and the other files that the layer adds. Two files of one number are one
-  migration only where they are the `.up` and `.down` files of one name and extension. A layer
+  migration only where they are the `.up` and `.down` files of one name and extension, or of one
+  name with no other extension. A layer
   that adds a number that another migration holds leaves the landing with the reason `conflict`:
   its issue is told both file names and to take a new number, later groups leave its head out
   until the head changes, and the others merge. Git merges two files of one number cleanly, since
@@ -17,9 +18,12 @@ body: |-
   numbers, and only among the commits it tested; the comparison also sees a member that merged
   earlier in the same landing and what main holds at the merge. A worker that fails, does not
   answer within 15 seconds or before the last 30 seconds of the lease, or answers without the full
-  comparison makes the landing wait. Until the merge, before each success post and the merge
-  request, the bot reads main's head again, and where main moved from the compared commit it
-  resets the unit's successes and waits. A commit that reaches main after that last read and
+  comparison makes the landing wait; with 30 seconds or less of the lease left, the bot asks
+  nothing and logs `the landing waits for a new lease`. Until the merge, before each success post
+  and the merge request, the bot reads main's head again; where main moved from the compared
+  commit, it posts no further success and resets the unit's successes, with the reason
+  `main moved before the merge`, and the landing then stops as main moved, unless main moved
+  before the group's first merge to a commit that holds the same tree. A commit that reaches main after that last read and
   before GitHub's squash is not compared; the bot then finds the squash on another commit and
   stops the landing, as before. The staging request and answer of the conflict worker have a new
   `numbers` field. An older worker ignores it: where it reports no git conflict, the bot waits for

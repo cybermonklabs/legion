@@ -556,9 +556,10 @@ func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUI
 
 // RecordLandingDeparture records each departure from the landing of a staging that has not ended,
 // in one transaction: a member and the stack layers above it leave together or not at all. Where
-// the departures leave only members whose merges are confirmed, as when the last unit of a landing
-// leaves after the others merged, it records the main build intent that the last confirmation
-// could not, since a member still stood then.
+// the staging is a build-service staging of land mode and the departures leave only members whose
+// merges are confirmed, as when the last unit of a landing leaves after the others merged, it
+// records the main build intent that the last confirmation could not, since a member still stood
+// then.
 func (s *Store) RecordLandingDeparture(ctx context.Context, lefts ...mergebot.StagingLeft) error {
 	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
 		if err := insertLandingDeparturesTx(ctx, tx, lefts); err != nil || len(lefts) == 0 {
@@ -592,10 +593,12 @@ func insertLandingDeparturesTx(ctx context.Context, tx pgx.Tx, lefts []mergebot.
 
 // landingDeparted holds where member m of staging s left its landing alone, at the head that s
 // holds: the merge bot's proof of the issue checks before the first merge found a check the run
-// did not prove, or a stack layer below it left, and the others merge from the same staging commit
-// with no new test. No other write gives a landing those reasons: a member that was not ready ends
-// the landing (failFor), so it counts. A departure stands after the landing fails, as the members
-// that merged stand on main.
+// did not prove, the migration comparison just before its merge found that it adds a number
+// another migration holds (conflict), or a stack layer below it left, and the others merge from
+// the same staging commit with no new test. A conflict found as the staging is built ends that
+// staging, which then never lands. No other write gives a landing those reasons: a member that
+// was not ready ends the landing (failFor), so it counts. A departure stands after the landing
+// fails, as the members that merged stand on main.
 const landingDeparted = `exists (select 1 from merge_bot_staging_left d
 	where (d.repo,d.staging,d.number)=(s.repo,s.id,(m->>'number')::integer) and d.head=m->>'head'
 		and d.reason in ('` + mergebot.LeftCheckNotProven + `','` + mergebot.LeftConflict + `','` + mergebot.LeftLayerBelow + `'))`

@@ -37,8 +37,9 @@ func (n StageNumbers) Check() error {
 // (the base, the trunk, and the members before it in the request), also one that the member
 // deletes, since a database that applied that number skips a new file of it; or another file that
 // the member adds. Two files of one number are one migration only where they are the ".up" and
-// ".down" files of one name and extension, such as x.up.sql and x.down.sql. The worker stops at a
-// clash, as it stops at a conflict, and builds no commit for that member or any after it.
+// ".down" files of one name and extension, such as x.up.sql and x.down.sql, or of one name with no
+// other extension, such as x.up and x.down. The worker stops at a clash, as it stops at a conflict,
+// and builds no commit for that member or any after it.
 type StageNumbersAnswer struct {
 	Compared int          `json:"compared"`
 	Clash    *NumberClash `json:"clash,omitempty"`
@@ -146,16 +147,13 @@ func (g *gitRunner) filesIn(ctx context.Context, treeish, dir string) ([]string,
 }
 
 func oneMigration(a, b string) bool {
-	ext := path.Ext(a)
-	if path.Ext(b) != ext {
-		return false
-	}
-	a, b = strings.TrimSuffix(a, ext), strings.TrimSuffix(b, ext)
-	for _, pair := range [][2]string{{".up", ".down"}, {".down", ".up"}} {
-		stem, first := strings.CutSuffix(a, pair[0])
-		other, second := strings.CutSuffix(b, pair[1])
-		if first && second && stem == other {
-			return true
+	for _, ext := range []string{path.Ext(a), ""} {
+		for _, pair := range [][2]string{{".up", ".down"}, {".down", ".up"}} {
+			stem, first := strings.CutSuffix(a, pair[0]+ext)
+			other, second := strings.CutSuffix(b, pair[1]+ext)
+			if first && second && stem == other {
+				return true
+			}
 		}
 	}
 	return false

@@ -72,7 +72,7 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-late-completion":  {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { time.Sleep(3 * time.Second); slog.Info(\"runtime inactive bot step completed\"); <-ctx.Done() }"}}},
 	"wrong-staging-run-verdict": {"push-ci", "failure", "server", []runtimeMutation{{runtimeBot + "staging.go", "return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)", "return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, halves)"}}},
 	"migration-number-unchecked": {"land", "migration-number", "server", []runtimeMutation{
-		{runtimeBot + "landing.go", "if stop, err := l.landingNumbers(ctx, unit, mainAt, seen.snapshot.DefaultBranch, workflows); err != nil || stop {", "if stop, err := false, error(nil); err != nil || stop {"},
+		{runtimeBot + "landing.go", "if stop, err := l.landingNumbers(ctx, unit, mainAt, seen.snapshot.DefaultBranch); err != nil || stop {", "if stop, err := false, error(nil); err != nil || stop {"},
 	}},
 	"inactive-print-stager": {"inactive", "", "server", []runtimeMutation{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.claimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.claimStagingStep("},

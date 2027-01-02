@@ -320,12 +320,17 @@ func (w movingNumbers) Stage(ctx context.Context, req conflicts.StageRequest) (c
 
 // TestALandingRevokesSuccessWhenMainMovesAfterTheMigrationCheck: main moves after the comparison
 // and the success check of #1, before its merge. The check just before the merge finds main moved,
-// so the landing revokes the success and merges nothing on a main it did not compare.
+// so the landing revokes the success, says main moved, and merges nothing on a main it did not
+// compare.
 func TestALandingRevokesSuccessWhenMainMovesAfterTheMigrationCheck(t *testing.T) {
 	r, g := newLandingRig(t)
 	w := compareNumbers(r)
 	const outside = "outside-after-check"
+	var failures []string
 	g.onPost = func(post githubapp.CheckRunPost) {
+		if post.HeadSHA == "head-1" && post.Conclusion == "failure" {
+			failures = append(failures, post.Title)
+		}
 		if post.HeadSHA == "head-1" && post.Conclusion == "success" {
 			g.commits[outside] = mergebot.Commit{Tree: "outside-tree", Parents: []string{g.main}}
 			g.main = outside
@@ -337,6 +342,12 @@ func TestALandingRevokesSuccessWhenMainMovesAfterTheMigrationCheck(t *testing.T)
 	}
 	if got := g.merges(); len(got) != 0 || g.check("head-1") == "success" {
 		t.Fatalf("main moved after the migration comparison: merges=%v check=%q", got, g.check("head-1"))
+	}
+	g.mu.Lock()
+	titles := slices.Clone(failures)
+	g.mu.Unlock()
+	if len(titles) == 0 || titles[0] != "not merged: main moved before the merge" {
+		t.Fatalf("the failure checks of #1 read %q; want the first to say main moved before the merge", titles)
 	}
 }
 
@@ -408,26 +419,37 @@ func (w mainMovesBeforePost) PostCheck(ctx context.Context, repo string, post gi
 
 // TestALandingPostsNoSuccessOnAMainItDidNotCompare: main moves after the comparison, just before the
 // success post of #1, whose pull request GitHub merges as soon as the check passes. The check just
-// before the post finds main moved, so #1 gets no success and stays open.
+// before the post finds main moved, so #1 gets no success, its check says main moved, and it stays
+// open.
 func TestALandingPostsNoSuccessOnAMainItDidNotCompare(t *testing.T) {
 	r, g := newLandingRig(t)
 	w := compareNumbers(r)
 	g.autoMerge[1] = true
 	r.b.Writes = mainMovesBeforePost{g, sync.OnceFunc(g.pushMain)}
+	var failures []string
+	g.onPost = func(post githubapp.CheckRunPost) {
+		if post.HeadSHA == "head-1" && post.Conclusion == "failure" {
+			failures = append(failures, post.Title)
+		}
+	}
 	r.landSteps(t, g, 2)
 	g.mu.Lock()
 	merged := g.pulls[1].merged
+	titles := slices.Clone(failures)
 	g.mu.Unlock()
 	if len(w.requests()) == 0 || merged || slices.Contains(g.posts(), "post #1 head-1 success") || len(g.merges()) != 0 {
 		t.Fatalf("comparisons=%d merged=%t posts=%v merges=%v; want #1 compared, then no success and no merge on the moved main",
 			len(w.requests()), merged, g.posts(), g.merges())
 	}
+	if len(titles) == 0 || titles[0] != "not merged: main moved before the merge" {
+		t.Fatalf("the failure checks of #1 read %q; want the first to say main moved before the merge", titles)
+	}
 }
 
 // TestALandingComparesOnlyBeforeTheLeaseTimeAMergeNeeds: the comparison never takes the last 30
 // seconds of the merge window's lease, which a unit's merge needs. With 40 seconds left the worker
-// is asked with at most 10 seconds to answer; with 25 seconds left it is not asked and nothing
-// merges, and a whole lease then lands the group.
+// is asked with at most 10 seconds to answer; with 25 seconds left it is not asked, nothing merges
+// and the log says why, and a whole lease then lands the group.
 func TestALandingComparesOnlyBeforeTheLeaseTimeAMergeNeeds(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -457,6 +479,9 @@ func TestALandingComparesOnlyBeforeTheLeaseTimeAMergeNeeds(t *testing.T) {
 			}
 			if !row.asked && (len(w.requests()) != 0 || len(g.merges()) != 0) {
 				t.Fatalf("with %s the worker was asked %d times and merges = %v; want neither", row.left, len(w.requests()), g.merges())
+			}
+			if waits := len(logLines(r.logs.String(), "the landing waits for a new lease", "number=1")); (waits > 0) == row.asked {
+				t.Fatalf("with %s the log holds %d lease waits for #1; logs=%s", row.left, waits, r.logs.String())
 			}
 			r.b.WindowLease = lease
 			r.landSteps(t, g, 6)

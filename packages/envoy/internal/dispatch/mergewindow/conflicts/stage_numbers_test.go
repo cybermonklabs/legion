@@ -212,9 +212,10 @@ func TestStageNumbersChecksAMigrationThatReplacesASubmodule(t *testing.T) {
 }
 
 // TestStageNumbersTellsOneMigrationFromAnother: two files of one number are one migration only
-// where they are the ".up" and ".down" files of one name and extension. Two dotted names that
-// differ before those parts, a second forward file and an up file of another extension are other
-// migrations, and one member that adds two migrations of one number clashes with itself.
+// where they are the ".up" and ".down" files of one name and extension, or of one name with no
+// other extension. Two dotted names that differ before those parts, a second forward file and an
+// up file of another extension are other migrations, and one member that adds two migrations of
+// one number clashes with itself.
 func TestStageNumbersTellsOneMigrationFromAnother(t *testing.T) {
 	t.Parallel()
 	o, work, client := numbersWorker(t)
@@ -238,6 +239,14 @@ func TestStageNumbersTellsOneMigrationFromAnother(t *testing.T) {
 			numbersDir + "/20270102030000_a.up.sql": "a\n",
 			numbersDir + "/20270102030000_b.up.sql": "b\n",
 		}, &conflicts.NumberClash{Number: 1, Added: numbersDir + "/20270102030000_b.up.sql", Held: numbersDir + "/20270102030000_a.up.sql", HeldBy: 1, Value: "20270102030000_"}},
+		{"the up and down files of a new migration with no other extension", map[string]string{
+			numbersDir + "/20270102040000_plain.up":   "up\n",
+			numbersDir + "/20270102040000_plain.down": "down\n",
+		}, nil},
+		{"an up file with no other extension and a down file with one", map[string]string{
+			numbersDir + "/20270102040000_plain.up":       "up\n",
+			numbersDir + "/20270102040000_plain.down.sql": "down\n",
+		}, &conflicts.NumberClash{Number: 1, Added: numbersDir + "/20270102040000_plain.up", Held: numbersDir + "/20270102040000_plain.down.sql", HeldBy: 1, Value: "20270102040000_"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			head := o.Commit(t, work, main, row.name, row.files)

@@ -157,9 +157,9 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	switch left.Reason {
 	case mergebot.LeftConflict:
 		if ran {
-			body += mergeBotTellRunLine(left) + "Clash:\n"
+			body += mergeBotTellRunLine(left) + "The merge bot holds this head until it changes.\nClash:\n"
 		} else {
-			body += "Run: none (no commit was built)\nFiles:\n"
+			body += "Run: none (no commit was built)\nThe merge bot holds this head until it changes.\nFiles:\n"
 		}
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)

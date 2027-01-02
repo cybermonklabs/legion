@@ -24,16 +24,17 @@ type Migrations map[string]MigrationFiles
 // regular expression in Go's RE2 syntax whose first match in a file's whole base name, where it is
 // not empty, is that migration's number, such as ^\d{14}_ for a 14-digit number and an underscore.
 // Two files of one number are one migration only where they are the ".up" and ".down" files of one
-// name and extension.
+// name and extension, or of one name with no other extension.
 type MigrationFiles struct {
 	Dir    string `json:"dir"`
 	Number string `json:"number"`
 }
 
-// ParseMigrations reads the migrations' setting, raw: a JSON object of owner/name keys, each
-// trimmed and lowercased as repos, the window's repository list, names it, one of repos and named
-// once, to {"dir": ..., "number": ...}, each a directory and pattern the git worker takes
-// (conflicts.StageNumbers.Check). A blank raw names none. Any other entry is refused, naming it.
+// ParseMigrations reads raw, the migrations' setting: a JSON object whose keys are owner/name
+// repositories and whose values are {"dir": ..., "number": ...}, a directory and a pattern that the
+// git worker accepts (conflicts.StageNumbers.Check). Each key is trimmed and lowercased as repos,
+// the window's repository list, names it; it must be one of repos and named once. A blank raw names
+// none. Any other entry is refused, naming it.
 func ParseMigrations(raw string, repos []string) (Migrations, error) {
 	return parseMigrations(raw, repos, true)
 }
@@ -112,7 +113,7 @@ func decodeMigrationFiles(decoder *json.Decoder, malformed error) (MigrationFile
 		case "number":
 			value = &files.Number
 		default:
-			return files, malformed
+			return files, fmt.Errorf("unknown field %q: %w", field, malformed)
 		}
 		if seen[field] {
 			return files, fmt.Errorf("field %q is named twice", field)

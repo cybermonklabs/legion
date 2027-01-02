@@ -320,10 +320,16 @@ const (
 const (
 	LeftOwnFailure      = "own_failure"
 	LeftCancelledThrice = "cancelled_three_times"
-	LeftConflict        = "conflict"
-	LeftUnknown         = "unknown"
-	LeftStalled         = "stalled"
-	LeftStaleStack      = "stale_stack"
+	// LeftConflict is a member that git found in conflict. As the staging is built, its head does
+	// not merge onto the base and the members before it; that staging ends before any run or
+	// push, so the departure holds neither. Just before its merge in a landing, it adds a migration
+	// whose number another migration already holds (DISPATCH_MERGE_BOT_MIGRATIONS); that departure
+	// holds the staging's run or build push, and its Test names both files. The issue comment
+	// tells the two apart by that run or push.
+	LeftConflict   = "conflict"
+	LeftUnknown    = "unknown"
+	LeftStalled    = "stalled"
+	LeftStaleStack = "stale_stack"
 	// LeftNotReady is a member that was not ready when the bot read it again: at its staging's
 	// end, when the window held it or its tree made it a draft again, before its queue entry, or
 	// when a half of its split was consumed without it (StagingDrop, a departure of the split).

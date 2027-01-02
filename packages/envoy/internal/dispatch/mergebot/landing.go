@@ -663,7 +663,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", err
 		}
 	}
-	if stop, err := l.landingNumbers(ctx, unit, mainAt, seen.snapshot.DefaultBranch, workflows); err != nil || stop {
+	if stop, err := l.landingNumbers(ctx, unit, mainAt, seen.snapshot.DefaultBranch); err != nil || stop {
 		return false, "", err
 	}
 	if _, set := l.b.Migrations[l.s.Repo]; set {
@@ -674,7 +674,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 				return err
 			}
 			if !current {
-				return errLandingWaits
+				return errMainMovedBeforeMerge
 			}
 			return readinessGuard(ctx)
 		}
@@ -727,7 +727,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		delete(l.b.sweep[l.s.Repo], m.Head)
 		_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
 		if errors.Is(err, errLandingWaits) {
-			return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", nil)
+			return false, "", l.revokeAfter(ctx, id, landingWaitReason(err), nil)
 		}
 		if err != nil {
 			return false, "", l.revokeAfter(ctx, id, "a merge-bot post failed before the merge", err)
@@ -738,10 +738,11 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	send := githubrate.WithCaller(ctx, GitHubCaller)
 	if err := guard(send); err != nil {
+		reason := landingWaitReason(err)
 		if errors.Is(err, errLandingWaits) {
 			err = nil
 		}
-		return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", err)
+		return false, "", l.revokeAfter(ctx, id, reason, err)
 	}
 	if stack {
 		return l.mergeStack(ctx, send, unit, id, mainAt, workflows)

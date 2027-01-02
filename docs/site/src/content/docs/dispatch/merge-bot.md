@@ -964,24 +964,31 @@ each unit not merged yet it:
    that the layer deletes, since a database that applied a number skips a new file of it, and the
    other files that the layer adds. A file's number is the first match of the pattern in its whole
    base name, where that match is not empty. Two files of one number are one migration only where
-   they are the `.up` and `.down` files of one name and extension, such as `x.up.sql` and
-   `x.down.sql`. A layer that adds a number that another migration holds leaves the landing as
+   they are the `.up` and `.down` files of one name and extension, or of one name with no other
+   extension, such as `x.up.sql` and `x.down.sql`, or `x.up` and `x.down`. A layer that adds a
+   number that another migration holds leaves the landing as
    `conflict`, with the layers above it as `layer_below_left`. Its departure names both files and
    says to take a new number, later groups leave its head out until the head changes, and the bot
    merges the others. Git merges two files of one number cleanly, because their paths differ, so
    only a test that compares migration numbers sees such a clash, and only among the commits it
    tested. The comparison also sees a member that merged earlier in the same landing and what the
    default branch holds at the merge. The bot waits up to 15 seconds for the answer, and never
-   into the last 30 seconds of the merge-window lease, which step 4 keeps for the merge. A worker
+   into the last 30 seconds of the merge-window lease, which step 4 keeps for the merge; with 30
+   seconds or less of the lease left, it asks nothing and logs `the landing waits for a new lease`. A worker
    error, no answer in time, an answer without the comparison and an answer that compared fewer
-   layers than the unit holds make the landing wait; a unit that git cannot merge stops the
+   layers than the unit holds make the landing wait, so a worker older than the bot keeps each
+   landing of the repository waiting; a unit that git cannot merge stops the
    landing. Where the default branch moved while the worker compared, the bot records no
-   departure and waits. After the comparison, before each success post and before the merge
+   departure. After the comparison, before each success post and before the merge
    request, the bot reads the default branch's head again, and then the facts of step 2; where the
-   head is no longer the compared commit, the bot posts no further success, resets the successes
-   it posted, and waits. GitHub's merge request pins only the head, so a commit that reaches the
-   default branch after that last read and before GitHub's squash is not compared; the bot then
-   finds the squash on another commit than the one it read and stops the landing (step 6).
+   head is no longer the compared commit, the bot posts no further success and resets the
+   successes it posted, with the reason `main moved before the merge`. In both cases the next
+   step reads the moved head at the start of this step: the landing stops, as for any moved
+   default branch, unless the head moved before the group's first merge to a commit that holds
+   the same tree, which the bot then compares again. GitHub's merge request pins only the head, so
+   a commit that reaches the default branch after that last read and before GitHub's squash is
+   not compared; the bot then finds the squash on another commit than the one it read and stops
+   the landing (step 6).
 4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
    step a minute after it starts, and a unit the bot does not start waits for the next step. A
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a
@@ -1106,7 +1113,8 @@ test. A merge at another head or on another parent does not count as the bot's.
 
 ### Stops and the `merge-bot` failure
 
-A changed head, state or base, a member read not ready, a moved default branch, GitHub's refusal
+A changed head, state or base, a member read not ready, a moved default branch, a unit that git
+cannot merge onto the default branch for the migration comparison of step 3, GitHub's refusal
 of a merge (a 4xx answer of GitHub that is not a rate limit or a 429) and a stack
 merge GitHub failed can each stop the landing. An answer the airlock proxy wrote itself is no
 refusal of GitHub, at any status: marked `Cipher-Proxy-Forwarded: false`, the merge call did not
