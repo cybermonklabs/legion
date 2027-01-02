@@ -224,7 +224,6 @@ a {
 }
 
 [data-list-row] {
-  --color-block-meta-ink: var(--color-ink-muted-strong);
   --color-ink-muted: var(--color-ink-muted-strong);
 }
 
