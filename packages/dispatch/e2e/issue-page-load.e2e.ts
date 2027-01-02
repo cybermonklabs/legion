@@ -394,15 +394,34 @@ test.describe("the one issue page's load time", () => {
             name: (tab.textContent ?? "").trim(),
             off:
               tab.closest("[inert]") !== null || !tab.checkVisibility({ visibilityProperty: true }),
+            place: Math.round(
+              tab.querySelector("[data-count-room], [data-tab-count]")?.getBoundingClientRect()
+                .width ?? 0
+            ),
             right: Math.round(tab.getBoundingClientRect().right),
             top: Math.round(tab.getBoundingClientRect().top),
+            width: Math.round(tab.getBoundingClientRect().width),
           }))
         );
         const more = await opened.page
           .getByTestId("issue-tabs")
           .locator("[data-tabs-menu]")
           .isVisible();
-        console.log(`room width=${width} more=${more} tabs=${JSON.stringify(row)}`);
+        const fit = await opened.page.evaluate(() => {
+          const list = document.querySelector('[data-testid="issue-tabs"] [role="tablist"]');
+          const box = list?.parentElement;
+          const gap = list === null ? 0 : Number.parseFloat(getComputedStyle(list).columnGap) || 0;
+          const tabs = list === null ? [] : [...list.querySelectorAll('[role="tab"]')];
+          const needed = tabs.reduce((sum, tab) => sum + tab.getBoundingClientRect().width, 0);
+          return {
+            box: Math.round(box?.getBoundingClientRect().width ?? 0),
+            list: Math.round(list?.getBoundingClientRect().width ?? 0),
+            needed: Math.round(needed + gap * Math.max(tabs.length - 1, 0)),
+          };
+        });
+        console.log(
+          `room width=${width} more=${more} fit=${JSON.stringify(fit)} tabs=${JSON.stringify(row)}`
+        );
         expect.soft(more, `at ${width} px the row draws no More menu`).toBe(false);
         expect
           .soft(
