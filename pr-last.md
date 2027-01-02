@@ -10,7 +10,14 @@
 - Two tests that delete a task from a plan (`composed_workflows_cancel_last_task_live_test.go`, `project_release_kind_live_test.go`) read the document's token first and send it, because `/api/v2` refuses such an edit without one.
 - The stand-ins for Dispatch in `dispatch_board_test.go` and `retained_relist_daemon_test.go` no longer answer `/api/v1`.
 - The test of an earlier release's key (`earlier_release_scratch_dispatch_test.go`) writes on `/api/v2` and then puts the kept key on the old route in Dispatch's database, where such a key still is.
-- No test is new or switched off, and no assertion is gone.
+- `composed_workflows_qualified_refs_live_test.go` reads the map at `/api/internal/issues/{key}/map`, because INFRA-10569 deletes both older addresses of the map.
+- No test is new or switched off. Only the checks in the next list are gone.
+
+**Checks that are gone, because the same check on `/api/v2` stands beside them:**
+
+- In `composed_workflows_qualified_refs_live_test.go`, four reads of `/api/v1`: `v1-steps` (`step-tasks` checks the same), `v1-issue-plan-needs` (`v2-issue-include-plan-needs`), `v1-target-plan-needed-by` (`v2-target-include-blocks`) and `v1-holder-children` (`v2-holder-include-children`).
+- The first pull request has the other ones: in `plan_task_size_helpers_test.go`, `check_states_live_ci_from_events_reads_test.go` and `issue_create_scope_live_test.go`, the same call went to `/api/v1` and to `/api/v2`, and the `/api/v2` call keeps its checks.
+- In `owner_steps_live_test.go`, `plan_roles_live_test.go` and `composed_workflows_live_test.go`, the repeated search for a document by its slug is now one helper, `documentWithSlug`, which fails as each of them did.
 
 **What still names `/api/v1`, and why:**
 

@@ -21,7 +21,7 @@
 - `dispatch_broker_live_test.go` gets only the helper `pathPastVersion`, which `issue_create_production_kind_live_test.go` calls.
 - The other changes of that range to 16 files come with the second pull request, because INFRA-10463's own pull request changes those files too.
 
-**Proven by:** every Bazel target that runs a changed test, and the live proofs of `scripts/e2e` that can run on a build machine. @@COUNT@@ One target and five live proofs fail for a cause that is not this change. They are listed below.
+**Proven by:** every Bazel target that runs a changed test, and the live proofs of `scripts/e2e` that can run on a build machine. At the head of this pull request, 182 of 183 targets pass. The live proofs ran with the code of both pull requests, as the table below shows. One target and @@NLIVE@@ live proofs fail for a cause that is not this change, and the list below names them.
 
 **Not proven:** these live proofs did not run, because each needs a kind cluster, Docker, a model or a script that the repository does not have: `first-message-pod-kind`, `issue-create-production-kind`, `issue-create-scope`, `project-release-kind`, `broker-boot-recovery`, `approved-version-news`, `goal-check-live` with a model, and `TestV34LegacyHandoffWorksAgainstNewDispatchLive`. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
 
@@ -40,8 +40,13 @@ Each command ran on the remote test runner at a pushed commit.
 
 | What | Commit | Result |
 |---|---|---|
-| Every target of a changed test, the `//scripts` proofs and `//:gazelle_test` | `@@HEAD@@` | @@COUNT2@@ |
+| Every target of a changed test, the `//scripts` proofs and `//:gazelle_test` | `a26e820c3b`, this pull request | 182 of 183 pass. The other one is `daemon_step_models_chain_test`. |
 | `go vet` of `internal/daemon`, with and without `-tags e2e`, and `gofmt -l` | the same | clean |
-@@LIVE@@
+| `handoff-records.sh` | `38d2c414aa`, an earlier state of both pull requests, merged into `main` `a779e9f5e1`. Its test file is the same today. | passes |
+| `late-completion.sh` | `2aaf30800f`, both pull requests | passes |
+| `plan-task-size.sh`, with the build of schema 18 as its oldest | the same | passes |
+| `check-states.sh` | the same, and `main` `454c76d704` | the same 39 rows on both, `named` is red |
+| `first-message-receipt.sh`, `first-message-phase.sh`, `first-message-scope.sh` | the same, and `main` `454c76d704` | fail on both, at the same lines |
+@@LEFTROW@@
 
 An earlier run on `main` `d61a40279a` failed in `//scripts:composed_workflows_test`, because Dispatch's migration `20270101135900` refused an older database. The same target fails there without this change. #22244 repaired it.
