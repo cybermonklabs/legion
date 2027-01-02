@@ -82,8 +82,27 @@ mkdir -p "$evidence" "$work/storage" "$work/github"
 database=kind-case-pg-$$
 children=()
 
-collect() {
+claude_logs() {
   local pod
+  [ "$program" = claude-code ] || return 0
+  for pod in $(kind_k_within 60 -n legion get pods -l legion.dev/project --field-selector=status.phase=Running -o name); do
+    # shellcheck disable=SC2016
+    kind_k_within 120 -n legion exec "$pod" -- sh -c '
+      homes=$(for role in /proc/[0-9]*; do
+        home=$(tr "\0" "\n" <"$role/environ" | sed -n "s/^CLAUDE_CONFIG_DIR=//p")
+        [ -z "$home" ] || [ ! -d "$role/root$home" ] || echo "$home $role/root"
+      done 2>/dev/null | sort -u -k 1,1)
+      [ -n "$homes" ] || exit 1
+      echo "$homes" | while read -r home root; do
+        ls -la "$root$home/claude-envoy" >&2
+        find "$root$home/debug" "$root$home/projects" "$root/home/legion/.cache/claude-cli-nodejs" -type f
+      done | tar -czf - -T -' >"$work/claude.tgz" 2>"$work/claude.err" || { [ ! -s "$work/claude.tgz" ] || sed 1q "$work/claude.err" >&2; continue; }
+    mv "$work/claude.tgz" "$evidence/claude-${pod##*/}.tgz"
+    mv "$work/claude.err" "$evidence/claude-${pod##*/}.txt"
+  done
+}
+
+collect() {
   {
     kind_k_within 60 get pods -A -o wide
     kind_k_within 60 get nodes -o wide
@@ -95,12 +114,7 @@ collect() {
   kind_k_within 60 -n legion logs deployment/legion-daemon --tail=-1 --previous >"$evidence/daemon-previous.log" 2>&1 || true
   kind_k_within 60 -n legion logs deployment/agent-staging --tail=-1 >"$evidence/agent-staging.log" 2>&1 || true
   kind_k_within 60 -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project >"$evidence/pods.log" 2>&1 || true
-  if [ "$program" = claude-code ]; then
-    for pod in $(kind_k_within 60 -n legion get pods -l legion.dev/project -o name); do
-      # shellcheck disable=SC2016
-      kind_k_within 120 -n legion exec "$pod" -- sh -c 'find /legion /home/legion /tmp -type f \( -path "*/mcp-logs-*" -o -path "*/claude/debug/*" -o -path "*/.claude/debug/*" -o -path "*/claude/projects/*" \) 2>/dev/null | tar -czf - -T - 2>/dev/null' >"$evidence/claude-${pod##*/}.tgz" 2>>"$evidence/claude-logs.err" || true
-    done
-  fi
+  claude_logs
   kind_k_within 60 -n kube-system logs deployment/coredns --tail=200 >"$evidence/dns.log" 2>&1 || true
   kind_broker_logs "$evidence/broker.log"
   if [ -s "$work/addresses.json" ]; then cp -r "$(jq -r .directory "$work/addresses.json")/logs" "$evidence/services" 2>/dev/null || true; fi
@@ -340,6 +354,10 @@ kind_k_within 620 -n legion rollout status deployment/legion-daemon --timeout=60
   fail "the daemon did not become ready within 600s"
 }
 note "the daemon is ready"
+if [ "$program" = claude-code ]; then
+  (while sleep 20; do claude_logs; done) >"$evidence/claude-logs.err" 2>&1 &
+  children+=("$!")
+fi
 
 export KUBECONFIG=$kind_kubeconfig
 export AGENT_STAGING=$root/scripts/e2e/agent-staging.ts AGENT_STAGING_CONTEXT=$kind_context AGENT_STAGING_NAMESPACE=legion \
