@@ -424,7 +424,7 @@ func (s *taskStart) tellLaunchEnd(ctx context.Context) (over bool, err error) {
 			return true, fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 		}
 	}
-	if s.byCommand = w.agentProgramRole != nil && w.agentProgramRole(s.role); !claim.IsBuiltin(s.role) {
+	if s.byCommand = w.agentProgramOf != nil && w.agentProgramOf(s.role) != ""; !claim.IsBuiltin(s.role) {
 		if s.byCommand, err = w.ranByCommand(ctx, launch); err != nil {
 			return true, err
 		}
