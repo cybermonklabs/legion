@@ -418,7 +418,7 @@ func (r *Reader) take(b *mailbox, copied native.RoleMailCopy) error {
 		if r.Waits != nil {
 			r.Waits()
 		}
-		r.took(b, copied)
+		r.took(b, copied, passed)
 		return nil
 	case err == nil:
 		if m.Item, err = roleframe.DecodeEnvelope([]byte(copied.Body)); err == nil {
@@ -435,7 +435,7 @@ func (r *Reader) take(b *mailbox, copied native.RoleMailCopy) error {
 		err := r.bounded(r.ctx, callWait, func(ctx context.Context) error { return r.host.Store(ctx, m) })
 		switch {
 		case err == nil:
-			r.took(b, copied)
+			r.took(b, copied, passed)
 			return nil
 		case !errors.Is(err, ErrTooLarge):
 			return fmt.Errorf("copy %s is not stored: %w", copied.Copy, err)
@@ -470,10 +470,12 @@ func (r *Reader) refuse(b *mailbox, ask native.RoleRefuseRequest) error {
 	return err
 }
 
-func (r *Reader) took(b *mailbox, copied native.RoleMailCopy) {
+func (r *Reader) took(b *mailbox, copied native.RoleMailCopy, passed uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	b.taken[copied.Copy] = true
+	if b.passed[copied.Copy] == passed {
+		b.taken[copied.Copy] = true
+	}
 }
 
 func (r *Reader) bounded(ctx context.Context, wait time.Duration, do func(context.Context) error) error {
