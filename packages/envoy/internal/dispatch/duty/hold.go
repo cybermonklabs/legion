@@ -24,7 +24,8 @@ const HoldReleasedChannel = "dispatch_duty_holds"
 // Holds is the slice of a connection pool a hold needs, named here so this package depends on no
 // store: *pgxpool.Pool and *store.Pool both satisfy it. Every statement a hold sends is one
 // statement in a transaction of its own, so a hold needs neither a connection of its own nor an
-// explicit transaction.
+// explicit transaction. Where QueryRow gets no connection, its error has to satisfy
+// pgconn.SafeToRetry, or TryHold takes the statement for one that was sent and lapses a row that is not there.
 type Holds interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -83,13 +84,13 @@ const (
 	// takeHold inserts the row, or takes it over when it has lapsed or records an earlier write of
 	// this holder's, in one statement, records the take's write id ($6, Hold.write), and answers one
 	// row: the holder and the expiry that the row recorded before, null where there was no row
-	// (Hold.Replaced). A live row of another holder leaves the statement answering no row, and so
-	// does a row whose token is not the take's when $5 (HoldOptions.CompareToken) is true. Two
-	// processes taking one name at once queue on the row: the second re-reads the first's row once
-	// it commits and finds it live. The insert reads its source from the count, so previous locks
-	// and reads the row before the insert writes it. A take that TryHold gave up on can reach the
-	// database after a later take of the same holder: its id is the older one (newWriteID), so it
-	// takes nothing while that later hold is live.
+	// (Hold.Replaced), and the take's time (Claim.StartedAt). A live row of another holder leaves the
+	// statement answering no row, and so does a row whose token is not the take's when $5
+	// (HoldOptions.CompareToken) is true. Two processes taking one name at once queue on the row: the
+	// second re-reads the first's row once it commits and finds it live. The insert reads its source
+	// from the count, so previous locks and reads the row before the insert writes it. A take that
+	// TryHold gave up on can reach the database after a later take of the same holder: its id is the
+	// older one (newWriteID), so it takes nothing while that later hold is live.
 	takeHold = `with previous as (select held.holder, held.expires_at from duty_holds held where held.name = $1 for update)
 		insert into duty_holds (name, holder, token, expires_at, token_write)
 		select $1, $2::uuid, $3::text, now() + make_interval(secs => $4), $6::uuid from (select count(*) from previous) counted
@@ -98,7 +99,7 @@ const (
 			where (duty_holds.expires_at <= now() or (duty_holds.holder = excluded.holder
 					and (duty_holds.token_write is null or duty_holds.token_write < excluded.token_write)))
 				and (not $5::boolean or duty_holds.token = excluded.token)
-		returning (select previous.holder from previous), (select previous.expires_at from previous)`
+		returning (select previous.holder from previous), (select previous.expires_at from previous), clock_timestamp()`
 	// renewHold extends the row only while it is this holder's and still live at the moment the
 	// statement reads it (clock_timestamp(), not now(), its transaction's start, which can come
 	// before a lapse the statement then finds committed): a renewal the hold gave up on that the
@@ -113,6 +114,7 @@ const (
 	// taken since is written all the same: its token is what the next holder reads.
 	setHoldToken = `update duty_holds set token = $3, token_write = $5
 		where name = $1 and holder = $2 and token_write = any($4::uuid[])`
+	deleteHold = `delete from duty_holds where name = $1 and holder = $2 and token_write <= $3 returning name`
 	// releaseHold deletes the row only while it is this holder's and records no write made after
 	// this hold's newest ($3, Hold.newest), and notifies only when it deleted one, in one statement
 	// and so in one transaction: a standby is woken exactly when the name is free, and never by a
@@ -122,8 +124,7 @@ const (
 	// the holder, given up on and run late, took once this hold had lapsed. A null token_write is
 	// <= no id, so its row is left alone: no row of this holder's has one, since each take records
 	// its id and a build from before the column takes under a holder of its own.
-	releaseHold = `with released as (
-			delete from duty_holds where name = $1 and holder = $2 and token_write <= $3 returning name)
+	releaseHold = `with released as (` + deleteHold + `)
 		select pg_notify('` + HoldReleasedChannel + `', split_part(name, ':', 1)) from released`
 	// lapseHold ends the row's hold now, keeping the row and its token, only while releaseHold would
 	// delete it, and notifies as releaseHold does. now() is this statement's transaction's start,
@@ -253,7 +254,7 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	defer done()
 	var previous *uuid.UUID
 	var expiresAt *time.Time
-	err := db.QueryRow(answering, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&previous, &expiresAt)
+	err := db.QueryRow(answering, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&previous, &expiresAt, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

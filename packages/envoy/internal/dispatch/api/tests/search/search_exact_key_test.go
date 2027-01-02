@@ -34,7 +34,7 @@ const (
 )
 
 var searchStepsOfAFullSearch = []string{
-	searchkit.SearchStepNumnodeForTest, searchkit.SearchStepMeaningSlotForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepEmbedWaitForTest, searchkit.SearchStepBM25ReadForTest,
+	searchkit.SearchStepNumnodeForTest, searchkit.SearchStepMeaningSlotForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepEmbedWait, searchkit.SearchStepBM25ReadForTest,
 	searchkit.SearchStepStatementForTest, searchkit.SearchStepKeywordFallbackForTest,
 }
 
@@ -113,7 +113,7 @@ func requireAnsweredByKeyAlone(t *testing.T, what string, answer issueKeyAnswer,
 	if answer.record.Total != nil {
 		recorded = *answer.record.Total
 	}
-	if answer.record.Shape != searchkit.SearchShapeIssueKey || answer.record.Status != core.SearchOutcomeOKForTest || recorded != total ||
+	if answer.record.Shape != searchkit.SearchShapeIssueKey || answer.record.Status != core.SearchOutcomeOK || recorded != total ||
 		!slices.Equal(answer.record.ResultIDs, ids) {
 		t.Errorf("%s records the shape %q, status %q, total %d and results %v; want %q, ok, %d and %v", what,
 			answer.record.Shape, answer.record.Status, recorded, answer.record.ResultIDs, searchkit.SearchShapeIssueKey, total, ids)
@@ -204,7 +204,7 @@ func TestASearchOfIssuesForAKeyThatNamesNoIssueAnswersNothing(t *testing.T) {
 	}
 }
 
-func TestASearchOfIssuesAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testing.T) {
+func TestASearchOfIssuesAtAPastTimeAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testing.T) {
 	t.Parallel()
 	w, named, _ := newIssueKeyWorld(t)
 	testserver.SeedMember(t, w.database, w.served.Deps, "bob", "full", "")
@@ -217,19 +217,18 @@ func TestASearchOfIssuesAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testi
 
 	absentForms := everyIssueKeyFormOf("INFRA-999")
 	for index, form := range everyIssueKeyFormOf(named) {
-		for when, asOf := range map[string][]string{"now": nil, "at a past time": {core.AsOfParameterForTest, cut.String()}} {
-			t.Run(form+" "+when, func(t *testing.T) {
-				reserved := searchForIssueKey(t, w, "bob", issueKeySearchPath, issuesAlone(form, asOf...))
-				absent := searchForIssueKey(t, w, "bob", issueKeySearchPath, issuesAlone(absentForms[index], asOf...))
-				requireAnsweredByKeyAlone(t, "the reserved "+form, reserved, 0)
-				requireAnsweredByKeyAlone(t, "the absent "+absentForms[index], absent, 0)
-				if !reflect.DeepEqual(reserved.whole, absent.whole) {
-					t.Errorf("the reserved %s answers %v, want what the absent %s answers, %v", form, reserved.whole, absentForms[index], absent.whole)
-				}
-				author := searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(form, asOf...))
-				requireAnsweredByKeyAlone(t, form+" as its author", author, 1, named)
-			})
-		}
+		t.Run(form, func(t *testing.T) {
+			pastIssues := func(key string) url.Values { return issuesAlone(key, core.AsOfParameterForTest, cut.String()) }
+			reserved := searchForIssueKey(t, w, "bob", issueKeySearchPath, pastIssues(form))
+			absent := searchForIssueKey(t, w, "bob", issueKeySearchPath, pastIssues(absentForms[index]))
+			requireAnsweredByKeyAlone(t, "the reserved "+form, reserved, 0)
+			requireAnsweredByKeyAlone(t, "the absent "+absentForms[index], absent, 0)
+			if !reflect.DeepEqual(reserved.whole, absent.whole) {
+				t.Errorf("the reserved %s answers %v, want what the absent %s answers, %v", form, reserved.whole, absentForms[index], absent.whole)
+			}
+			author := searchForIssueKey(t, w, "alice", issueKeySearchPath, pastIssues(form))
+			requireAnsweredByKeyAlone(t, form+" as its author", author, 1, named)
+		})
 	}
 }
 
@@ -447,7 +446,7 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 				apitest.DrainSearchItems(t, t.Context(), w.database)
 				alice := model.BrowserActor("alice")
 				ctx := core.WithRequestViewerForTest(t.Context(), alice)
-				parameters := searchkit.SearchParameters{Text: w.issue, Kinds: searchkit.SearchIssuesAloneForTest, Limit: searchkit.SearchDefaultLimitForTest,
+				parameters := searchkit.SearchParameters{Text: w.issue, Kinds: searchkit.SearchIssuesAloneForTest, Limit: searchkit.SearchDefaultLimit,
 					Viewer: apitest.EveryProjectViewer, Who: alice, Clock: fake, Deadline: fake.Now().Add(row.left)}
 				sent := func(sql string) string { return sql }
 				if name == "past text" {

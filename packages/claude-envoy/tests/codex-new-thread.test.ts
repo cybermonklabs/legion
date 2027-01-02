@@ -39,6 +39,7 @@ import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 const openConversation = codexConversations()
 const FIRST = "01a2b5d3-56bd-7681-b489-339810d0ce49"
 const NEXT = "01a2b5d3-56bd-7681-b489-339810d0ce50"
+const LAST = "01a2b5d3-56bd-7681-b489-339810d0ce51"
 const SEND = "019c0000-0000-7000-8000-000000000001"
 const ROLE = "team.keeper"
 
@@ -455,10 +456,17 @@ test("without a role, a notice that waits for the end of a turn stays with its o
     expect.stringContaining("messages may be missing"),
   ])
 
-  first.append(turnEnded)
+  expect(left[0]?.item.status).toBe(true)
+  first.append(toolResultRow("done"), turnEnded)
   await run.record(first)
-  expect(await shows(run, first)).toContain("messages may be missing")
-  expect(run.queuedRuns()).toBe(2)
+  await run.until("the original session to register again", () => run.subscribed(FIRST))
+  expect(run.queuedRuns()).toBe(1)
+  first.append(turnStarted, toolCallRow())
+  const context = await run.postToolUse()
+  expect(context).toContain("messages may be missing")
+  first.append(hookContextRow(context), toolResultRow("done"), turnEnded)
+  expect(await waitingItems(codexInboxDirectory(run.state, FIRST))).toHaveLength(0)
+  expect(run.queuedRuns()).toBe(1)
 })
 
 test("with a role, a card that waits in the queue of an interrupted thread stays there after a /new, and its copy does not show in the next session", async () => {
@@ -621,6 +629,39 @@ test("a role that the next session took on its own does not hide its mail for wh
   expect(await run.relayUntilTaken(toRole)).toBe("queued")
   expect(await shows(run, next)).toContain("to each session that follows")
 })
+
+test.each([
+  ["comes back with", "ends"],
+  ["comes back with", "is killed"],
+  ["goes to a third thread with", "ends"],
+] as const)(
+  "a role %s the person where the server of the thread that they leave %s before the next one starts",
+  async (way, how) => {
+    const run = openConversation(FIRST)
+    const first = run.rollout({ made: 1 })
+    await startWithRole(run, first)
+    await holdsRole(run, first)
+    const next = run.rollout({ thread: NEXT, made: 2 })
+    await run.record(next)
+    await holdsRole(run, next)
+    await run.until("the next thread's role record", () =>
+      existsSync(roleStateFile(run.state, NEXT)),
+    )
+    const { toRole } = directAndRole(run, "shown")
+    run.send(toRole)
+    expect(await shows(run, next)).toContain("shown, to the role")
+
+    await (how === "ends" ? run.end() : run.kill())
+    expect(await run.prompt(first, "user")).toBe(FIRST)
+    const isBack = way === "comes back with"
+    const current = isBack ? first : run.rollout({ thread: LAST, made: 3 })
+    if (!isBack) expect(await run.prompt(current, "user")).toBe(LAST)
+    await run.start(current)
+    await holdsRole(run, current)
+    expect(await run.relayUntilTaken(listenerCopy(toRole, current))).toBe("done")
+    expect(run.queuedRuns()).toBe(1)
+  },
+)
 
 const RELEASES = ["this release", "the release before it"] as const
 

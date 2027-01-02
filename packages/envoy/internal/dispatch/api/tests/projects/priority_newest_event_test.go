@@ -145,7 +145,7 @@ func seedNewestEventCorpus(t *testing.T) newestEventCorpus {
 		apitest.SeededProject(newestEventOtherProject, numbers[newestEventOtherProject], base),
 	})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, eventRows)
+	apitest.CopySeededEvents(t, database, eventRows)
 	apitest.CopySeededRows(t, database, "priority_nodes", apitest.SeededNodeColumns, nodes)
 	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
 	return corpus
@@ -209,7 +209,7 @@ func priorityReadNewestEvents(t *testing.T, database *store.Store, statement str
 func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 	t.Parallel()
 	corpus := seedNewestEventCorpus(t)
-	seedKeys, seedIDs := issuestest.PriorityCorpusSeed(t, corpus.database, corpus.priorities)
+	seedKeys, seedIDs := issuestest.ReadPriorityWalkStarts(t, corpus.database, corpus.priorities)
 	answered := make([]map[string]time.Time, 0, len(newestEventScopes))
 	for _, scope := range newestEventScopes {
 		want := newestEventTimes(t, corpus.database, mainPriorityNewestEventQuery, seedKeys, seedIDs, scope.projects)
@@ -230,7 +230,7 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 			t.Errorf("the newest event over %s answers\n%v\nwant main's\n%v", scope.name, got, want)
 		}
 
-		body, _, err := api.ServerReadPrioritiesForTest(corpus.served, context.Background(), scope.projects, false)
+		body, _, err := api.ServerReadPrioritiesForTest(corpus.served, context.Background(), nil, scope.projects, false)
 		if err != nil {
 			t.Fatalf("read the priorities over %s: %v", scope.name, err)
 		}
@@ -259,7 +259,7 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 	t.Parallel()
 	corpus := seedNewestEventCorpus(t)
 	apitest.SettleSpeedCorpus(t, corpus.database)
-	seedKeys, seedIDs := issuestest.PriorityCorpusSeed(t, corpus.database, corpus.priorities)
+	seedKeys, seedIDs := issuestest.ReadPriorityWalkStarts(t, corpus.database, corpus.priorities)
 	ctx := context.Background()
 	keys := explaintest.NewIndexKeys(corpus.database.Pool)
 	connection, err := corpus.database.Pool.Acquire(ctx)

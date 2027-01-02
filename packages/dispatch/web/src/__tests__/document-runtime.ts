@@ -11,6 +11,7 @@ import type {
   ReferenceInsertion,
   RetryPlace,
 } from "@legion/proof-editor";
+import { createDisplaySchema, type Schema } from "@legion/proof-editor/display";
 import { Awareness, Y } from "@legion/proof-editor/testing";
 import type {
   ConnectionCallbacks,
@@ -32,6 +33,8 @@ import type {
 } from "../features/doc/editor";
 import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
+
+const viewSchemas = new WeakMap<EditorOptions["blockSchema"], Promise<Schema>>();
 
 export interface FakeEditor {
   access: NonNullable<EditorOptions["access"]>;
@@ -147,6 +150,15 @@ export function fakeDocumentRuntime(
     return connection;
   };
   const createEditor: CreateEditor = async (root, options) => {
+    let viewSchema: Schema | undefined;
+    if (options.onConstructed === undefined || options.anchoredBlock !== undefined) {
+      let schema = viewSchemas.get(options.blockSchema);
+      if (schema === undefined) {
+        schema = createDisplaySchema({ blockSchema: options.blockSchema });
+        viewSchemas.set(options.blockSchema, schema);
+      }
+      viewSchema = await schema;
+    }
     root.style.setProperty("display", "none");
     for (const [name, value] of Object.entries(editorAttributes)) {
       root.setAttribute(name, value);
@@ -310,8 +322,13 @@ export function fakeDocumentRuntime(
         setProps(next: Record<string, unknown>) {
           Object.assign(editor.viewProps, next);
         },
+        someProp(name: string, read: (value: unknown) => unknown) {
+          const value = editor.viewProps[name];
+          return value === undefined ? undefined : read(value);
+        },
         state: {
           doc: { descendants() {} },
+          schema: viewSchema,
           selection: {
             get empty() {
               return editor.selectionEmpty;
@@ -343,6 +360,7 @@ export function fakeDocumentRuntime(
         if (heldSaves !== undefined) await heldSaves;
         await saved();
       },
+      closeLinkBox: () => {},
       returnCursor: handle.returnCursor,
       setAccess: (access) => handle.setAccess(access),
       view: handle.view,

@@ -529,7 +529,7 @@ func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 	}{
 		{"the record advertises the mode", "ses_record_steers", []string{"aside", "steer"}, http.StatusOK, ""},
 		{"the record advertises another mode", "ses_record_btw", []string{"btw"}, http.StatusForbidden,
-			"session ses_record_btw (a checked session) does not advertise steer"},
+			"session ses_record_btw does not advertise steer"},
 		{"the record carries no capabilities", "ses_record_silent", nil, http.StatusOK, ""},
 	} {
 		t.Run(each.name, func(t *testing.T) {
@@ -652,8 +652,8 @@ func requireNoWake(t *testing.T, reporter *wakeReporter, wakes *natsgo.Subscript
 	t.Helper()
 	forbidWake(t, wakes, kind, name)
 	awaitNoWakeInFlight(t, reporter)
-	marker, eventID := "ses_wake_marker_"+id.New(), id.New()
-	item, ok := wakeReportEnvelope(logging.NewWithWriter("test", io.Discard), wakeReport{Kind: wakeKindAgent, Session: marker, At: contracts.NowMillis()}, eventID, "legion.wake."+eventID)
+	marker := "ses_wake_marker_" + id.New()
+	item, ok := wakeReportEnvelope(logging.NewWithWriter("test", io.Discard), wakeReport{Kind: wakeKindAgent, Session: marker, At: contracts.NowMillis()}, freshWakeID())
 	if !ok {
 		t.Fatalf("build the marker wake report naming %s", marker)
 	}

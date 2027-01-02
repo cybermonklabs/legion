@@ -98,9 +98,9 @@ type Requester interface {
 }
 
 // JetStreamAPI supplies the leader reads and counter of the expected-empty guard. Indexed, where set,
-// is given the store and last number of each index in which LastValue or ReadSubject looks a subject up,
-// since their answer that the subject holds nothing is true of that store at that number alone. The ID
-// is empty where the stream names none.
+// is given the store and last number of each index in which LastValue, ReadSubject or ReadSubjectIndex
+// looks a subject up, since their answer that the subject holds nothing is true of that store at that
+// number alone. The ID is empty where the stream names none.
 type JetStreamAPI struct {
 	Requests   Requester
 	Prefix     string
@@ -252,7 +252,7 @@ func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("bus: read stream %s's index of %s: %w", r.stream, r.subject, err)
 		}
 		if r.api.Indexed != nil {
-			r.api.Indexed(StreamInfo{ID: info.Config.Metadata[StreamIDMetadataKey], Config: info.Config, State: info.State})
+			r.api.Indexed(info.StreamInfo())
 		}
 		return len(info.State.Subjects) > 0, nil
 	}

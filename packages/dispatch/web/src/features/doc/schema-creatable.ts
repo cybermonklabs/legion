@@ -1,6 +1,5 @@
+import type { BlockElementVersions, BlockSchema } from "@legion/contracts";
 import { UNCOUNTED_IMAGE_ATTRIBUTES } from "@legion/contracts/dispatch-api-constants";
-
-import type { BlockElementVersions, BlockSchema } from "../../api/types";
 
 export function schemaCreatable(schema: BlockSchema): number {
   let creatable = 0;

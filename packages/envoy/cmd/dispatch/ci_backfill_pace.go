@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-const backfillShare = 40
+const backfillPausedAt = 40
 
-const backfillPausedAt = 60
+const backfillNeededHeadsPausedAt = 50
 
 const backfillStreamCeiling = 55
 
@@ -65,38 +65,17 @@ func (w backfillWindow) String() string {
 	return fmt.Sprintf("%02d-%02d UTC", w.start, w.end)
 }
 
-type steadyHours map[string]int
-
-func (s steadyHours) String() string { return fmt.Sprint(map[string]int(s)) }
-
-func (s steadyHours) Set(value string) error {
-	owner, used, ok := strings.Cut(value, "=")
-	n, err := strconv.Atoi(used)
-	if !ok || strings.TrimSpace(owner) == "" || err != nil || n < 0 {
-		return fmt.Errorf("want <owner>=<core_used>, such as acme=5400, not %q", value)
-	}
-	owner = strings.ToLower(strings.TrimSpace(owner))
-	if _, given := s[owner]; given {
-		return fmt.Errorf("%s's reading is given twice", owner)
-	}
-	s[owner] = n
-	return nil
-}
-
 type backfillInstallation struct {
 	owner         string
-	reading       int
-	limit         int
-	allowance     int
-	refused       bool
-	heads, unread int
+	needed, later []backfillHead
+	unread        int
 
-	mu                       sync.Mutex
-	stop                     error
-	calls                    []time.Time
-	last                     time.Time
-	answeredLimit, remaining int
-	reset                    time.Time
+	mu               sync.Mutex
+	token            string
+	stop             error
+	last             time.Time
+	limit, remaining int
+	reset            time.Time
 }
 
 func (inst *backfillInstallation) stopped() error {
@@ -116,8 +95,15 @@ func (inst *backfillInstallation) halt(cause error) {
 func (inst *backfillInstallation) sent(at time.Time) {
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
-	inst.calls = append(inst.calls, at)
 	inst.last = at
+}
+
+func (inst *backfillInstallation) signed(req *http.Request) *http.Request {
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+inst.token)
+	return req
 }
 
 func (inst *backfillInstallation) observe(header http.Header) {
@@ -140,30 +126,18 @@ func (inst *backfillInstallation) observe(header http.Header) {
 	}
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
-	inst.answeredLimit, inst.remaining, inst.reset = limit, remaining, reset
+	inst.limit, inst.remaining, inst.reset = limit, remaining, reset
 }
 
-func (inst *backfillInstallation) due(now time.Time) time.Time {
+func (inst *backfillInstallation) due(now time.Time, pausedAt int) time.Time {
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
-	kept := inst.calls[:0]
-	for _, at := range inst.calls {
-		if at.Add(time.Hour).After(now) {
-			kept = append(kept, at)
-		}
-	}
-	inst.calls = kept
 	at := now
 	if !inst.last.IsZero() && inst.last.Add(time.Second).After(at) {
 		at = inst.last.Add(time.Second)
 	}
-	if inst.answeredLimit > 0 && inst.remaining*100 <= inst.answeredLimit*backfillPausedAt && inst.reset.After(at) {
+	if used := inst.limit - inst.remaining; used*100 >= inst.limit*pausedAt && inst.reset.After(at) {
 		at = inst.reset
-	}
-	if inst.allowance > 0 && len(inst.calls) >= inst.allowance {
-		if free := inst.calls[len(inst.calls)-inst.allowance].Add(time.Hour); free.After(at) {
-			at = free
-		}
 	}
 	return at
 }
@@ -185,7 +159,11 @@ func (p *backfillPace) open(ctx context.Context) error {
 	}
 }
 
-func (p *backfillPace) ready(ctx context.Context, inst *backfillInstallation) error {
+func (p *backfillPace) ready(ctx context.Context, inst *backfillInstallation, h backfillHead) error {
+	pausedAt := backfillPausedAt
+	if h.needed() {
+		pausedAt = backfillNeededHeadsPausedAt
+	}
 	for {
 		if err := inst.stopped(); err != nil {
 			return err
@@ -195,7 +173,7 @@ func (p *backfillPace) ready(ctx context.Context, inst *backfillInstallation) er
 		if !p.window.open(now) {
 			at = p.window.next(now)
 		} else {
-			at = inst.due(now)
+			at = inst.due(now, pausedAt)
 		}
 		if !at.After(now) {
 			return nil
@@ -219,16 +197,17 @@ type backfillWire struct {
 }
 
 func newBackfillWire(base http.RoundTripper, clk clock.Clock) *backfillWire {
-	if base == nil {
-		base = http.DefaultTransport.(*http.Transport).Clone()
-	}
 	return &backfillWire{base: base, clock: clk, tokens: map[string]*backfillInstallation{}}
 }
 
+// register has RoundTrip send token in place of each earlier one of inst.
 func (w *backfillWire) register(token string, inst *backfillInstallation) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.tokens[token] = inst
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	inst.token = token
 }
 
 func (w *backfillWire) lastCall() (time.Time, bool) {
@@ -254,8 +233,9 @@ func (w *backfillWire) RoundTrip(req *http.Request) (*http.Response, error) {
 	w.mu.Lock()
 	w.lastAt, w.anySent = at, true
 	w.mu.Unlock()
-	if inst != nil && !strings.HasSuffix(req.URL.Path, "/rate_limit") {
+	if inst != nil {
 		inst.sent(at)
+		req = inst.signed(req)
 	}
 	response, err := w.base.RoundTrip(req)
 	if inst != nil && err == nil {

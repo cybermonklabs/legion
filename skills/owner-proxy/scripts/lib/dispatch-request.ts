@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { approvalArrival } from "./approval-arrival.ts";
 import type { Kind } from "./config.ts";
 import {
+  askPath,
   type DispatchAskTarget,
   dispatchAskTarget,
   dispatchGet,
@@ -9,7 +10,6 @@ import {
   UnreadableDispatchFact,
 } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
-import { projectedApprovalRequest } from "./judge-request.ts";
 import { formatTimestampMicros, timestampMicros } from "./timestamp.ts";
 
 export type Revision = string | number | null | Record<string, unknown>;
@@ -104,21 +104,37 @@ function questionRevision(ask: Record<string, unknown>) {
   return { revision, arrived };
 }
 
-export async function describeDispatchItem(item: string, get = dispatchGet): Promise<DispatchItem> {
+function approvalRequest(
+  target: DispatchAskTarget,
+  document: unknown,
+  documents: DispatchItem["documents"],
+  get: typeof dispatchGet,
+  cut?: string
+) {
+  const scope = target.issue
+    ? (["issue", target.issue] as const)
+    : (["artifact", stringField(document, "id")] as const);
+  return approvalArrival(scope, target.id, documents, get, cut);
+}
+
+export async function describeDispatchItem(
+  item: string,
+  get = dispatchGet,
+  checkKind?: (kind: DispatchItem["kind"], project: string) => void
+): Promise<DispatchItem> {
   const target = dispatchAskTarget(item);
-  const { ask, document, envelope } = await readAsk(target, get);
-  if (ask.kind === "approval") {
+  const { ask, document } = await readAsk(target, get);
+  if (ask.kind !== "approval" && ask.kind !== "question")
+    throw new UnreadableDispatchFact("Dispatch did not return a question or approval request");
+  const kind = ask.kind === "approval" ? "approvals" : "questions";
+  checkKind?.(kind, target.project);
+  if (kind === "approvals") {
     const documents = listedDocuments(ask.approval);
-    const scope = target.issue
-      ? `/issues/${target.issue}`
-      : `/artifacts/${stringField(document, "id")}`;
-    const { arrived, request_seq } =
-      projectedApprovalRequest(envelope, ask.created_at) ??
-      (await approvalArrival(`/api/v2${scope}/events`, target.id, documents, get));
+    const { arrived, request_seq } = await approvalRequest(target, document, documents, get);
     return {
       ...target,
       item,
-      kind: "approvals",
+      kind,
       arrived,
       revision: approvalRevision(documents),
       request_seq,
@@ -126,13 +142,11 @@ export async function describeDispatchItem(item: string, get = dispatchGet): Pro
       evidence_at: arrived,
     };
   }
-  if (ask.kind !== "question")
-    throw new UnreadableDispatchFact("Dispatch did not return a question or approval request");
   const { arrived, revision } = questionRevision(ask);
   return {
     ...target,
     item,
-    kind: "questions",
+    kind,
     arrived,
     revision,
     documents: [],
@@ -147,21 +161,21 @@ export async function readDispatchAskAtArrival(
   get = dispatchGet
 ): Promise<Record<string, unknown>> {
   const documentCut = work.kind === "approvals" ? work.arrived : undefined;
-  const { ask, envelope } = await readAsk(work, get, documentCut, work.arrived);
-  const request =
-    work.kind === "approvals" && ask.kind === "approval"
-      ? projectedApprovalRequest(envelope, ask.created_at)
-      : undefined;
-  const matches =
-    work.kind === "approvals"
-      ? ask.kind === "approval" &&
-        isDeepStrictEqual(work.revision, approvalRevision(listedDocuments(ask.approval, true))) &&
-        (request === undefined || sameDispatchRevision(work, { ...work, ...request }))
-      : ask.kind === "question" &&
-        sameDispatchRevision(work, { ...work, ...questionRevision(ask) });
+  const { ask, document } = await readAsk(work, get, documentCut, work.arrived);
+  let matches = false;
+  if (work.kind === "approvals" && ask.kind === "approval" && work.request_seq !== undefined) {
+    const documents = listedDocuments(ask.approval, true);
+    const revision = approvalRevision(documents);
+    if (isDeepStrictEqual(work.revision, revision)) {
+      const request = await approvalRequest(work, document, documents, get, work.arrived);
+      matches = sameDispatchRevision(work, { ...work, ...request });
+    }
+  } else if (work.kind === "questions" && ask.kind === "question") {
+    matches = sameDispatchRevision(work, { ...work, ...questionRevision(ask) });
+  }
   if (!matches)
     throw new UnreadableDispatchFact(
-      `The dated Dispatch ask does not bind to the judgement revision at /api/v1/asks/${work.id} as of ${work.arrived}`
+      `The dated Dispatch ask does not bind to the judgement revision at ${askPath(work.id)} as of ${work.arrived}`
     );
   if (!stringField(ask, "question").trim()) {
     const kind = work.kind === "approvals" ? "approval" : "question";

@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Envelope,
@@ -340,7 +340,11 @@ export interface CardSession {
   send(
     label: string,
     message?: PersonMessage,
-    options?: { readonly mode?: "aside" | "steer"; readonly storedAt?: string }
+    options?: {
+      readonly isGivenAgain?: boolean;
+      readonly mode?: "aside" | "steer";
+      readonly storedAt?: string;
+    }
   ): Promise<string>;
   post(label: string, message?: PersonMessage): Promise<string>;
   issueMessage(
@@ -361,12 +365,13 @@ export interface CardSession {
   settled(): Promise<void>;
   cardEntries(): Promise<string[]>;
   journal(): Promise<JournalEntry[]>;
-  restart(): Promise<void>;
+  restart(signal?: NodeJS.Signals): Promise<void>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
   releaseStartup(): void;
   startupEnded(): string | undefined;
   setupHeld(): Promise<void>;
   releaseSetup(): void;
+  heartbeats(count: number): Promise<void>;
 }
 
 async function until<T>(
@@ -397,6 +402,10 @@ async function startSession(
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
     readonly showsSubagentNotices?: boolean;
+    readonly heartbeatMs?: number;
+    readonly skill?: { readonly name: string; readonly words: string };
+    readonly env?: Readonly<Record<string, string>>;
+    readonly extensions?: readonly string[];
   } = {}
 ): Promise<CardSession> {
   const {
@@ -563,6 +572,15 @@ async function startSession(
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
   await writeStandinProfile(home, base, config);
+  if (options.skill !== undefined) {
+    const { name, words } = options.skill;
+    const skill = path.join(home, ".omp", "agent", "skills", name);
+    await mkdir(skill, { recursive: true });
+    await writeFile(
+      path.join(skill, "SKILL.md"),
+      `---\nname: ${name}\ndescription: The skill of a case\n---\n\n${words}\n`
+    );
+  }
 
   const extensionsFor = async (): Promise<string[]> => {
     const loaded: string[] = [];
@@ -635,6 +653,7 @@ export default function (pi) {
       await writeFile(teller, subagentNoticeExtension(root, teller));
       loaded.push(teller);
     }
+    loaded.push(...(options.extensions ?? []));
     return loaded;
   };
 
@@ -652,12 +671,17 @@ export default function (pi) {
         home,
         workspace,
         sessions,
+        skills: options.skill !== undefined,
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: nats,
           DISPATCH_URL: base,
           DISPATCH_TOKEN,
           ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
+          ...(options.heartbeatMs === undefined
+            ? {}
+            : { ENVOY_HEARTBEAT_MS: String(options.heartbeatMs) }),
+          ...options.env,
         },
         args,
         onFrame: (frame) => {
@@ -815,12 +839,14 @@ export default function (pi) {
       expect(refusal instanceof errors.RequestError && refusal.isNoResponders()).toBe(true);
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
-      const { mode = "steer", storedAt } = sendOptions;
+      const { isGivenAgain = false, mode = "steer", storedAt } = sendOptions;
       sends.set(message.id, { body: message.body, mode });
       await relayFrame(
         `the session to take Send ${label}`,
         dispatchMessageEnvelope(sid, message.id, message.body, label, mode),
-        storedAt
+        storedAt,
+        stored(),
+        isGivenAgain ? listener : connection
       );
       await until(
         `Dispatch's accept of Send ${label}`,
@@ -963,9 +989,10 @@ export default function (pi) {
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line) as JournalEntry);
     },
-    async restart() {
+    async restart(signal) {
       const ending = live;
       live = undefined;
+      if (ending !== undefined && signal !== undefined) process.kill(ending.pid, signal);
       await ending?.end();
       const seen = registrations().length;
       await start(["--resume", await resumeId(sessions)]);
@@ -982,6 +1009,14 @@ export default function (pi) {
       );
     },
     releaseSetup,
+    async heartbeats(count) {
+      const due = registrations().length + count;
+      await until(
+        `${count} more heartbeats`,
+        () => (registrations().length >= due ? true : undefined),
+        closed
+      );
+    },
   };
   return session;
 }

@@ -8,17 +8,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func newStoredTextWorld(t *testing.T) *testserver.DriveWorld {
+func newStoredTextWorld(t *testing.T) *routedrives.DriveWorld {
 	t.Helper()
-	world := testserver.NewDriveRig(t)
+	world := routedrives.NewDriveRigServing(t, apptest.RegisterModules)
 	world.Seed(t)
 	world.SeedReportReads(t)
 	world.SeedWorkflowReads(t)
 	world.SeedWorkflowStoredTexts(t)
+	world.SeedPlanStoredTexts(t)
 	world.SeedStoredTexts(t)
 	run, err := api.ServerRecordGoingRequestForTest(world.Rig.Served, t.Context(), model.Actor{Kind: "user", ID: apitest.DrivePerson}, "",
 		"Which ledger does the **page** draw its rows from?")

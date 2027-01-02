@@ -71,19 +71,18 @@ function sourceReader(
     asOf,
     readDispatch: async (path: string, cutoff?: string) => {
       reads.push([path, cutoff]);
-      if (path === `/api/v1/asks/${askId}`) {
+      if (path === `/api/v2/asks/${askId}`) {
         return {
-          ask: {
-            id: askId,
-            issue_key: "BUILD-4",
-            artifact_id: null,
-            state: "answered",
-            asked_of: owner,
-            question: "Which queue can we use?",
-            options: [{ label: "Wait", description: "Run the drill before a switch." }],
-            answer: { user: owner, at: answeredAt, text, selected: ["Wait"], ...overrides.answer },
-            ...overrides.ask,
-          },
+          id: askId,
+          ref: askLink,
+          issue_key: "BUILD-4",
+          artifact_id: null,
+          state: "answered",
+          asked_of: owner,
+          question: "Which queue can we use?",
+          options: [{ label: "Wait", description: "Run the drill before a switch." }],
+          answer: { user: owner, at: answeredAt, text, selected: ["Wait"], ...overrides.answer },
+          ...overrides.ask,
         };
       }
       if (path === `/api/v2/comments/${commentId}`) {
@@ -100,7 +99,7 @@ test("the resolver binds one native owner revision for duplicate citations and i
   const result = await resolveInstructionDecisions(evidence, decisions, read);
   expect(result).toEqual([{ source: askLink, revision: expect.any(String) }]);
   expect(result[0]?.revision).toBeTruthy();
-  expect(reads).toEqual([[`/api/v1/asks/${askId}`, asOf]]);
+  expect(reads).toEqual([[`/api/v2/asks/${askId}`, asOf]]);
   expect(await rereadInstructionDecisions([askLink], read)).toEqual(result);
 
   const edited = sourceReader({ ask: { question: "Which queue can we use in staging?" } });
@@ -120,6 +119,108 @@ test.each([
   const { read } = sourceReader(overrides);
   await expect(resolveInstructionDecisions(evidence, decisions, read)).rejects.toThrow(askLink);
 });
+
+test.each([
+  {
+    name: "the question",
+    field: "question",
+    words: "the question of each ask whose wording a restore changed",
+  },
+  {
+    name: "the options",
+    field: "options",
+    words: "the options of each ask whose wording a restore changed",
+  },
+  {
+    name: "the anchor block ID",
+    field: "anchor.block_id",
+    words: "the block id of each anchor a backfill pinned with no event",
+  },
+  { name: "a matching offset", field: null, words: "the ids of ask options" },
+  { name: "a missing cutoff receipt", field: null, words: null, failure: "no cutoff receipt" },
+  {
+    name: "a cutoff one microsecond late",
+    field: null,
+    words: "nothing",
+    receiptAt: "2026-05-15T14:00:00.000001+02:00",
+    failure: "different cut",
+  },
+])(
+  "historical citation validates the Dispatch cutoff receipt with $name",
+  async ({ field, words, receiptAt = "2026-05-15T14:00:00.000000+02:00", failure }) => {
+    const directory = await mkdtemp(join(tmpdir(), "owner-proxy-citation-omissions-"));
+    try {
+      const log = join(directory, "dispatch-calls");
+      const path = `/api/v2/asks/${askId}?as_of=${encodeURIComponent(asOf)}`;
+      const body = {
+        id: askId,
+        ref: askLink,
+        issue_key: "BUILD-4",
+        artifact_id: null,
+        state: "answered",
+        question: field === "question" ? undefined : "Which queue can we use?",
+        options:
+          field === "options"
+            ? undefined
+            : [{ label: "Wait", description: "Run the drill first." }],
+        anchor: { version: 3, block_id: field === "anchor.block_id" ? undefined : commentId },
+        answer: { user: owner, at: answeredAt, text, selected: ["Wait"] },
+      };
+      await writeFile(
+        join(directory, "dispatch"),
+        `#!/bin/sh
+printf '%s\\n' "$@" >> '${log}'
+[ "$#" -eq 3 ] && [ "$1" = api ] && [ "$2" = --path ] && [ "$3" = '${path}' ] || exit 77
+printf '%s\\n' '${JSON.stringify(body)}'
+${words === null ? "" : `printf '%s\\n' "Left out at ${receiptAt}: ${words}" >&2`}
+`,
+        { mode: 0o700 }
+      );
+      const lib = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
+      const result = await runInPrivateJudgeWorker(
+        `
+import { resolveVerdictCitations } from ${JSON.stringify(new URL("judge-citation-reads.ts", lib).href)};
+import { dispatchGet } from ${JSON.stringify(new URL("dispatch-ask.ts", lib).href)};
+import { rereadInstructionDecisions } from ${JSON.stringify(new URL("judge-instruction-decisions.ts", lib).href)};
+import { UnreadableJudgeFact } from ${JSON.stringify(new URL("judge-read-failures.ts", lib).href)};
+const { asOf, askLink, decisions, evidence, owner, directory } = workerData;
+const config = { owner: { email: owner }, path: directory + "/config.json" };
+const work = {
+  item: "dispatch://BUILD-5/ask/44444444-4444-4444-8444-444444444444",
+  kind: "questions", project: "BUILD", mode: "shadow", revision: null, arrived: asOf,
+};
+const outcome = (promise) => promise.then(
+  (result) => ({ result }),
+  (error) => ({ unreadable: error instanceof UnreadableJudgeFact, message: error.message })
+);
+parentPort.postMessage({
+  citation: await outcome(resolveVerdictCitations(evidence, { asOf, records: decisions }, config, work)),
+  reread: await outcome(rereadInstructionDecisions([askLink], { ownerEmail: owner, readDispatch: dispatchGet, asOf })),
+});`,
+        privateJudgeEnvironment(directory, { DISPATCH_URL: "http://127.0.0.1:1" }),
+        { asOf, askLink, decisions, evidence, owner, directory }
+      );
+      const expected =
+        failure || field
+          ? {
+              unreadable: true,
+              message: expect.stringContaining(failure ?? `Dispatch left out ${field} at ${asOf}`),
+            }
+          : { result: [{ source: askLink, revision: expect.stringMatching(/^[0-9a-f]{64}$/) }] };
+      expect(result).toEqual({ citation: expected, reread: expected });
+      expect((await Bun.file(log).text()).trimEnd().split("\n")).toEqual([
+        "api",
+        "--path",
+        path,
+        "api",
+        "--path",
+        path,
+      ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+);
 
 test("a native comment edit supersedes the old revision even when the quoted line stays", async () => {
   const quote = "Keep nightly capacity on the old queue.";

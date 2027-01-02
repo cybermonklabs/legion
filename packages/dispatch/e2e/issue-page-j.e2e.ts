@@ -43,6 +43,7 @@ import {
 } from "./api";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
+import { readsBlocks } from "./document-reads";
 import { expectTimeout } from "./expect-timeout";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
@@ -134,6 +135,7 @@ import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
+import { pressChord } from "./keyboard";
 import { settledScrollTop } from "./mermaid-helpers";
 import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
@@ -677,8 +679,8 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
     await expect(presetCount(page, "conversation"), "Conversation drew a count").toHaveCount(0);
     await expect(
       contentsPane(page).locator(`[data-contents-entry="${message.id}"]`),
-      "the reader's message with no node under it is an entry of the Contents list"
-    ).toHaveCount(0);
+      "the reader's post is no entry of the Contents list"
+    ).toHaveCount(1);
     const firstRow = (await drawnRows(page)).find((row) => row.visible)?.id;
     expect(firstRow, "the outline draws no first row").toBeDefined();
     await nodeRows(page).first().focus();
@@ -1288,15 +1290,16 @@ test("a group of statements stands under its heading, at the same left edge, bes
     const { slug } = await getArtifact(seeded.specArtifactId);
     const from = blockNodeId(slug, OPEN_QUESTION_BLOCK_ID);
     const grouped = seeded.requirements.slice(0, 2);
-    await page.route(`**/api/v1/artifacts/${seeded.specArtifactId}/blocks`, async (route) => {
+    const blocksRead = (url: URL) => readsBlocks(url, seeded.specArtifactId);
+    await page.route(blocksRead, async (route) => {
       const answer = await route.fetch();
-      const blocks: { attributes?: object[]; id: string }[] = await answer.json();
-      for (const block of blocks) {
+      const document: { blocks: { attributes?: object[]; id: string }[] } = await answer.json();
+      for (const block of document.blocks) {
         if (!grouped.includes(block.id)) continue;
         const value = specBlockRef(seeded.key, OPEN_QUESTION_BLOCK_ID);
         block.attributes = [{ kind: "block[]", name: "from", value }];
       }
-      await route.fulfill({ json: blocks, response: answer });
+      await route.fulfill({ json: document, response: answer });
     });
     for (const width of [1280, 901, 900]) {
       await page.setViewportSize(viewportAt(width));
@@ -1799,8 +1802,7 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
     await expectIssuePageDrawn(page);
     await expectOpeningLanded(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     const statements = body.locator("[data-spec-tree] [data-spec-statement]");
     await expect
       .poll(
@@ -1921,12 +1923,10 @@ test("the Spec view opened at its address with its statements' reads refused put
 }) => {
   await phase(browser, seedNoChildren, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    const refused = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
     await page.route(
-      (url) => refused.has(url.pathname),
+      (url) =>
+        readsBlocks(url, seeded.specArtifactId) ||
+        url.pathname === `/api/v1/issues/${seeded.key}/coverage`,
       (route) =>
         route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 })
     );
@@ -1950,8 +1950,7 @@ test("a failed read's Retry says it is unavailable while its read is out, keeps 
 }) => {
   await phase(browser, seedNoChildren, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    const blocks = (url: URL) =>
-      url.pathname === `/api/v1/artifacts/${seeded.specArtifactId}/blocks`;
+    const blocks = (url: URL) => readsBlocks(url, seeded.specArtifactId);
     const refuse = (route: Route) =>
       route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 });
     await page.route(blocks, refuse);
@@ -2030,11 +2029,9 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     await expectOnScreen(statement, "the last statement's fragment");
 
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
-    const heldPaths = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
-    const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const heldRead = (url: URL): boolean =>
+      readsBlocks(url, seeded.specArtifactId) ||
+      url.pathname === `/api/v1/issues/${seeded.key}/coverage`;
     const held = Promise.withResolvers<void>();
     await page.route(heldRead, async (route) => {
       await held.promise;
@@ -2117,11 +2114,9 @@ test("at 390 px the row a key left the reader on during the Spec view's load sta
     const body = issuePage(page).locator("[data-spec-body]");
     const statements = body.locator("[data-spec-statement]");
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
-    const heldPaths = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
-    const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const heldRead = (url: URL): boolean =>
+      readsBlocks(url, seeded.specArtifactId) ||
+      url.pathname === `/api/v1/issues/${seeded.key}/coverage`;
     for (const key of ["End", "ArrowDown"] as const) {
       const keyHeld = Promise.withResolvers<void>();
       await page.route(heldRead, async (route) => {
@@ -2501,6 +2496,12 @@ test("by touch at 1280 px a tap under the words of How it gets done opens Plan, 
           threeThings(page).locator("[data-brief-counts]"),
           `the rows' counts are not as the case needs them ${where}`
         ).toHaveCount(arrived ? 2 : 0);
+        if (arrived) {
+          await expect(
+            threeThings(page).locator("li"),
+            `the three sentences above the rows are not drawn ${where}`
+          ).toHaveCount(3);
+        }
         const faults: string[] = [];
         for (const filter of ["plan", "verification"] as const) {
           faults.push(
@@ -2590,7 +2591,7 @@ test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ brows
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await outlineControl(page).click();
-    const list = outlineSheet(page).locator(":scope > div.overflow-y-auto");
+    const list = outlineSheet(page).locator(":scope > div > div.overflow-y-auto");
     await expect(list, "the Outline sheet's list box is not drawn").toBeVisible();
     await expect(
       list.getByTestId("issue-three-things"),

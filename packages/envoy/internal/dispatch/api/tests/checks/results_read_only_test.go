@@ -15,9 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -1318,7 +1319,7 @@ func newParityIdentity(t *testing.T, appKey string) *parityPair {
 	pair.github = parityScript{pair: pair}
 	pair.narrowed = ciphertokentest.NarrowedAnswers(t, pair.caller.Jkt, parityTestSession, time.Now().Add(apitest.PastTheRun).Unix())["machine-login"]
 	pair.writing = pair.narrowed
-	pair.writing.ProjectScope, pair.writing.Scope = ciphertoken.ProjectScopePerson, ""
+	pair.writing.ProjectScope, pair.writing.Scope = cipheroauth.ProjectScopePerson, ""
 	return pair
 }
 
@@ -1538,7 +1539,7 @@ func (s *parityStack) normalized(t *testing.T, body string) string {
 				switch member {
 				case "verification_artifact_id", "artifact_id", "check_artifact_id", "created_at", "event_seq":
 					value[member] = "cleared"
-				case "id":
+				case "id", "supersedes":
 					if id, isString := inner.(string); isString {
 						if index := slices.Index(s.ids, id); index >= 0 {
 							value[member] = fmt.Sprintf("result %d", index)

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
@@ -188,7 +188,7 @@ func TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnder256MiB(t *testing.T
 	restore := viewInPlace(t, store, "issue_intervals", claimsLinearFormer)
 	memory, err := readUnder(t, store, telemetrytest.Schema, refresh, limit)
 	t.Logf("control: the refresh's SELECT of the %d issues with the former events.issue_intervals: %d bytes at its peak, %v", issues, memory, err)
-	if !telemetry.IsCode(err, 241) {
+	if !eventstoreaccess.IsCode(err, 241) {
 		t.Errorf("control: the refresh's SELECT with the former events.issue_intervals under max_memory_usage %d answered %v, want its memory limit (code 241)", limit, err)
 	}
 	restore()

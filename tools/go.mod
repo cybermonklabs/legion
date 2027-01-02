@@ -17,7 +17,7 @@ require (
 	github.com/bazelbuild/bazel-gazelle v0.54.0 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
-	github.com/spf13/pflag v1.0.10 // indirect
+	github.com/spf13/pflag v1.1.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/telemetry v0.0.0-20261209163622-71384a4e5764 // indirect
@@ -29,7 +29,7 @@ replace github.com/sjawhar/envoy => ../packages/envoy
 
 // Keep this equal to the replace in packages/envoy/go.mod: the root go.work refuses conflicting
 // replacements of ygo, and a build with GOWORK=off reads only this one.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.37.1
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.43
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build
 // of this module with no workspace.

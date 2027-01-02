@@ -1,10 +1,9 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
-import { firstLineIn, type TreeRow } from "../assemble";
+import { chosenWords, firstLineIn, type TreeRow } from "../assemble";
 import { furtherSources, specGroups, stands } from "./tree-views";
 import {
-  Byline,
   COLUMNS_WIDE_FIRST,
   Empty,
   INLINE_LINK,
@@ -26,21 +25,23 @@ function askedOf(row: TreeRow, rows: ReadonlyMap<string, TreeRow>): TreeRow | un
 function Source({ row }: { readonly row: TreeRow }): ReactNode {
   const { tree } = useView();
   const asked = askedOf(row, tree.rows);
+  const said = <SaidWords quiet row={row} size="source" />;
+  if (asked === undefined) {
+    return (
+      <Item data-view-source={row.id} row={row}>
+        {said}
+      </Item>
+    );
+  }
   return (
-    <Item
-      data-view-source={row.id}
-      row={row.kind === "answer" && asked !== undefined ? asked : row}
-    >
-      {asked === undefined ? null : (
-        <div
-          className={`mb-1 text-xs ${stands(tree, asked) ? "text-page-quiet" : STRUCK}`}
-          data-view-asked={asked.id}
-        >
-          {firstLineIn(tree, asked, 200)}
-        </div>
-      )}
-      <SaidWords quiet row={row} size="source" />
-      <Byline row={row} />
+    <Item data-view-source={row.id} row={asked}>
+      <div
+        className={`mb-1 text-xs ${stands(tree, asked) ? "text-page-quiet" : STRUCK}`}
+        data-view-asked={asked.id}
+      >
+        {firstLineIn(tree, asked, 200)}
+      </div>
+      <Item row={row}>{said}</Item>
     </Item>
   );
 }
@@ -49,7 +50,7 @@ function Informed({ id }: { readonly id: string }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);
   if (row === undefined) return null;
-  const words = row.chosen.length > 0 ? row.chosen.join(", ") : firstLineIn(tree, row, 120);
+  const words = chosenWords(row) || firstLineIn(tree, row, 120);
   return (
     <div className="truncate text-xs text-page-quiet" data-view-informed={id}>
       <OpenLink className={INLINE_LINK} id={id} label={VIEW_WORDS.open(words)}>
@@ -80,17 +81,17 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
 }
 
 const BESIDE =
-  "min-w-0 pb-4 pl-6 @min-[960px]/view:col-start-2 @min-[960px]/view:row-start-[span_var(--source-lines)] @min-[960px]/view:pt-4 @min-[960px]/view:pl-0";
+  "flex min-w-0 flex-col gap-3 pb-4 pl-6 @min-[960px]/view:col-start-2 @min-[960px]/view:row-start-[span_var(--source-lines)] @min-[960px]/view:pt-4 @min-[960px]/view:pl-0";
 
 export function SpecView(): ReactNode {
   const { tree } = useView();
   const groups = specGroups(tree);
   if (groups.length === 0) return <Empty words={VIEW_WORDS.noRequirements} />;
-  const sourceKeys = occurrenceKeys(groups, (group) => group.source ?? "");
+  const sourceKeys = occurrenceKeys(groups, (group) => group.beside.join(" "));
   const parts: ReactNode[] = [];
   let rule = 1;
-  for (const [index, { requirements, source: sourceId }] of groups.entries()) {
-    const source = sourceId === null ? undefined : tree.rows.get(sourceId);
+  for (const [index, { beside, requirements }] of groups.entries()) {
+    const sources = beside.flatMap((id) => tree.rows.get(id) ?? []);
     const foot = rule + requirements.length + 1;
     if (index > 0) {
       parts.push(
@@ -103,7 +104,7 @@ export function SpecView(): ReactNode {
     }
     for (const [at, id] of requirements.entries()) {
       const above = at === 0 ? "pt-4" : "pt-3";
-      const below = source === undefined ? "pb-4" : "pb-2 @min-[960px]/view:pb-4";
+      const below = sources.length === 0 ? "pb-4" : "pb-2 @min-[960px]/view:pb-4";
       parts.push(
         <div
           className={`col-start-1 min-w-0 ${above} ${at === requirements.length - 1 ? below : ""}`}
@@ -114,7 +115,7 @@ export function SpecView(): ReactNode {
         </div>
       );
     }
-    if (source !== undefined) {
+    if (sources.length > 0) {
       parts.push(
         <div
           className={BESIDE}
@@ -126,7 +127,9 @@ export function SpecView(): ReactNode {
             } as CSSProperties
           }
         >
-          <Source row={source} />
+          {sources.map((source) => (
+            <Source key={source.id} row={source} />
+          ))}
         </div>
       );
     }

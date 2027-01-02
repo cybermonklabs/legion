@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Sight: routing.SightOpenOnly,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
 			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
@@ -36,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"withdrawn lists the attempts to that session whose withdrawal is recorded, in the order the session " +
 			"reported them and without duplicates. Dispatch skips malformed IDs, unknown messages and messages " +
 			"with no attempt to that session. Each new withdrawal marks the newest attempt to that session that " +
-			"existed when Stop was pressed, and appends one quiet message.withdrawn receipt. A retry made after " +
+			"existed when Stop was pressed, and appends one quiet comment.withdrawn receipt. A retry made after " +
 			"the press stays unmarked, for an answer in time and for a late one. The press time is the " +
 			"database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that " +
 			"read. When a stopped answer names a withdrawal and that read fails or does not end by the Stop's " +
@@ -51,15 +52,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"started. Shutdown cancels the late wait, a late withdrawal write and the registry lookup for a late " +
 			"reply. The withdrawal write has its own deadline, and Dispatch logs late replies apart from the " +
 			"HTTP result.",
-		Handler:     (&Server{Server: s}).createAgentInterrupt,
+		Recovery:    core.RecoverableWrite[core.InterruptRecovery]{Write: (&Server{Server: s}).createAgentInterrupt, Replay: (&Server{Server: s}).replayAgentInterrupt, KeepsAnswer: true}.On(s),
 		GoingExempt: "the stop belongs to the live view, not the command bar's graph operations",
-		Resource:    "interrupts", Kind: core.KindCollectionForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: agentInterruptInput{}},
+		Resource:    "interrupts", Kind: routing.KindCollection,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: agentInterruptInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: agentInterruptResponse{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},
 		},
-		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
+		Scope: routing.ScopeSession, SessionPath: "session_id",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.InterruptSessionNotUUID, Code: apicode.SessionIDInput},

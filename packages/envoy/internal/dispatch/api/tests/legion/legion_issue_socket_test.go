@@ -32,7 +32,7 @@ import (
 func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	apitest.SeedHubSettings(t, rig.Database)
+	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
 	subscribe := func(t *testing.T, sub, view string) *testserver.SocketClient {
 		t.Helper()
 		client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
@@ -48,8 +48,8 @@ func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T)
 		t.Run("an events view with "+issue.what+" starts the feed", func(t *testing.T) {
 			testserver.EventsStart(t, subscribe(t, "e", `{"kind":"events"`+issue.member+`}`), "e")
 		})
-		t.Run("a pipeline view with "+issue.what+" is answered its snapshot", func(t *testing.T) {
-			subscribe(t, "p", `{"kind":"pipeline"`+issue.member+`}`).Snapshot(t, "p")
+		t.Run("a legion view with "+issue.what+" is answered its snapshot", func(t *testing.T) {
+			subscribe(t, "b", `{"kind":"legion","project":"HUB"`+issue.member+`}`).Snapshot(t, "b")
 		})
 	}
 	for _, issue := range []struct{ what, member string }{
@@ -384,7 +384,7 @@ func TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent(t *testing.T) {
 		view  core.DeliveryLiveView
 		route string
 	}{
-		"one issue": {legionIssueSubscription("LIVE-1"), "/api/v1/issues/LIVE-1/legion"},
+		"one issue": {legionIssueSubscription("LIVE-1"), "/api/v2/issues/LIVE-1?include=legion"},
 		"the board": {testserver.LegionView("LIVE"), "/api/v1/projects/LIVE/legion/board"},
 	} {
 		t.Run(name, func(t *testing.T) {

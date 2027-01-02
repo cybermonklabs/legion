@@ -24,6 +24,7 @@ const (
 
 type followedWakeRig struct {
 	harness listenerDeliveryHarness
+	private *privateProjects
 	handler durableHandler
 	reports *natsgo.Subscription
 }
@@ -39,14 +40,25 @@ func startFollowedWakeRig(t *testing.T, harness listenerDeliveryHarness, known *
 	}
 	return followedWakeRig{
 		harness: harness,
+		private: private,
 		handler: jetStreamDeliveryHandler(wireTestRoleForwarder(t, cfg)),
 		reports: subscribeWakes(t, harness.client.Conn),
 	}
 }
 
+// requireWoken wants the wakes to name subject only where no daemon could learn of a private project by
+// it: the daemon that each of these sessions is of is unknown.
 func (r followedWakeRig) requireWoken(t *testing.T, subject string, woken ...string) {
 	t.Helper()
-	requireFollowedWakes(t, heardFollowedWakes(t, r.harness.client.Conn, r.reports), subject, woken...)
+	shown := subject
+	if r.private != nil {
+		private, known := r.private.current()
+		project, _, _ := contracts.SubjectProject(subject)
+		if !known || len(private) != 0 && (project == "" || project == contracts.NoProject || slices.Contains(private, project)) {
+			shown = ""
+		}
+	}
+	requireFollowedWakes(t, heardFollowedWakes(t, r.harness.client.Conn, r.reports), shown, woken...)
 }
 
 func (r followedWakeRig) hand(t *testing.T, subject string, data []byte, woken ...string) {
@@ -157,6 +169,31 @@ func TestAFollowedWakeAsksWhichProjectTheWholeMessageIsOf(t *testing.T) {
 	quoting := contracts.DispatchIssueSubject("PUB", "PUB-1", "issue.updated")
 	rig.hand(t, quoting, dispatchFrame(t, "issue.updated on PUB-1, blocked by PRIV-2 and PUB-3, under PRIV-9"), wakeMember, wakeOutsider)
 	rig.handEvent(t, followedTeamTopic, wakeMember, wakeOutsider)
+}
+
+func TestAFollowedWakeAsksTheLoginOfTheStoppedSession(t *testing.T) {
+	t.Parallel()
+	for name, private := range map[string]func(listenerDeliveryHarness) *privateProjects{
+		"no private list is read": func(listenerDeliveryHarness) *privateProjects { return nil },
+		"no project is private":   func(harness listenerDeliveryHarness) *privateProjects { return privateList(harness) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			rig := startFollowedWakeRig(t, harness, stoppedMemberAndOutsider(t, harness), private(harness))
+			for _, row := range []struct {
+				topic, list string
+				woken       []string
+			}{
+				{"notifications.team.asks-one-login", `["login:PRIV"]`, []string{wakeMember}},
+				{"notifications.team.asks-either-login", `["login:INFRA,PRIV"]`, []string{wakeMember, wakeOutsider}},
+				{"notifications.team.asks-another-login", `["login:CORE"]`, nil},
+				{"notifications.team.asks-no-login", `["login:"]`, nil},
+			} {
+				rig.hand(t, row.topic, protectedBy(t, dispatchComment(t, "PUB", "public", row.topic, row.topic), row.list), row.woken...)
+			}
+		})
+	}
 }
 
 func TestAnOldProjectCheckKeepsNoMembersWakeBack(t *testing.T) {

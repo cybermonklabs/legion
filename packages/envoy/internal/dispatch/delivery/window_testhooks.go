@@ -5,12 +5,14 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -20,19 +22,12 @@ import (
 type windowHooks struct {
 	waiting          func(at time.Time, ok bool)
 	waitingReadiness func()
-	fileChoosing     func()
 }
 
 func (h *windowHooks) passLoopHooks() duty.WokenHooks { return duty.WokenHooks{Waiting: h.waiting} }
 
 func (h *windowHooks) readinessLoopHooks() duty.WokenHooks {
 	return duty.WokenHooks{Idle: h.waitingReadiness}
-}
-
-func (h *windowHooks) runBeforeFileChoice() {
-	if h.fileChoosing != nil {
-		h.fileChoosing()
-	}
 }
 
 // WithClock sets the clock that the window's reads are timed by.
@@ -56,14 +51,34 @@ func (r *WindowReconcile) CaughtUp() *WindowReconcile {
 	return r.WithEventFeed(CaughtUpWindowEventFeed())
 }
 
-// RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
-// kinds pr, review, checks, merge_group and push. A head's active checks come from the selected
-// CI record. Intake uses applyWindow to record source facts and journal rows in one transaction.
-//
-// A pr event that applies, and every review the window records, touches the pull request's facts
-// row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
-// that began before it writes nothing over it (WindowReconcile). A row an event creates has its
-// state unread until an event or a read gives its draft flag: a review says nothing of it.
+// SweepGitHubReadinessForTest runs one GitHub readiness sweep.
+func (r *WindowReconcile) SweepGitHubReadinessForTest(ctx context.Context) error {
+	return r.sweepGitHubReadiness(ctx)
+}
+
+// ApplyWindowEnvelope applies envelope to the merge window's record of repos as the intake applies a
+// delivery it took from the bus (Intake.applyWindow), with no CI record and no GitHub reads: a
+// test's delivery of an event whose record needs neither, such as a ruleset's wake-up.
+func ApplyWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, envelope contracts.Envelope) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(envelope.Payload), &fields); err != nil {
+		return fmt.Errorf("%w: %w", errWindowMalformed, err)
+	}
+	in := &Intake{pool: pool, windowRepos: repos}
+	return in.applyWindow(ctx, &envelope, flatPayload(fields), fields)
+}
+
+// ReadWindow reads stored facts for the window without deriving eligibility, with the open merge
+// groups and the CI serving mode (WindowRead.EventCIEvidence). CI evidence is looked up by
+// repository, pull request and head. The selected raw projection is materialized before its
+// freshness check so malformed historical or unselected payloads cannot fail a current head's read.
+func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
+	return readWindow(ctx, q, windowPullRequests, repo, false)
+}
+
+// RecordWindowEnvelope records ordinary facts and invalidates observations in one transaction, read
+// at the time ctx carries (windowObservedAt). A repository outside repos records nothing. It does
+// not record a delivery or its journal entry.
 func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
 	if len(repos) == 0 {
 		return false, nil
@@ -72,13 +87,27 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
 		return false, err
 	}
+	p := flatPayload(fields)
+	repo, ok := windowRepoOf(repos, p["repo"])
+	if !ok {
+		return false, nil
+	}
 	var wrote bool
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		wrote, err = recordWindowFields(withWindowReadAt(ctx, windowObservedAt(ctx)), tx, repos, flatPayload(fields), fields)
+		wrote, err = recordWindowEventFacts(withWindowReadAt(ctx, windowObservedAt(ctx)), tx, windowSource{repo: repo, p: p, fields: fields})
 		return err
 	})
 	return wrote, err
+}
+
+func recordWindowEventFacts(ctx context.Context, tx pgx.Tx, source windowSource) (bool, error) {
+	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
+	wrote, err := recordWindowFields(ctx, tx, e)
+	if err != nil {
+		return false, err
+	}
+	return wrote, invalidateWindowReadiness(ctx, tx, source)
 }
 
 // RecordWindowEvents journals an envelope without writing facts or claiming delivery.
@@ -129,19 +158,29 @@ func (caughtUpWindowFeed) Consumer(context.Context) (WindowConsumer, error) {
 // that records each event itself and reconciles as production does, through Sweep.
 func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
 
+// RecordRepositoryBranchForTest records branch as repo's default branch, read at readAt, as the
+// repository branch pass does after GitHub answers it.
+func RecordRepositoryBranchForTest(ctx context.Context, pool *store.Pool, broker *events.Broker, repo, branch string, readAt time.Time) error {
+	return recordRepositoryBranch(ctx, pool, broker, repo, branch, readAt)
+}
+
 // RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is
-// due a read, or whose finished pull requests are still owed the answer of a changed default branch.
-// It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
-// last wait that it stores. A repository with no recorded id goes first until it fails, and then the
-// one that has waited longest. One whose read fails, or the write of what that read answered, waits
-// before its next read. A newer record of the branch by another process ends the wait of a failed
-// read, since the App then sees the repository, and leaves that of a failed write. Where the time of
-// the pass is over, only its first repository stores that wait: the end of the pass says nothing
-// about a later one, which keeps its place, so no repository can be the first of every pass and none
-// loses its turn to the ones before it.
+// due a read, and then over those whose finished pull requests are still owed the answer of a changed
+// default branch.
 //
-// The corrections that a repository still owes need no answer of GitHub, so neither a failed read nor
-// its wait holds them back. Where one of them fails, the next pass tries it again.
+// The reads last at most repositoryBranchReadsLimit, and at most repositoryBranchDelayLimit more for
+// the last wait that they store. A repository with no recorded id goes first until it fails, and then
+// the one that has waited longest. One whose read fails, or the write of what that read answered,
+// waits before its next read. A newer record of the branch by another process ends the wait of a
+// failed read, since the App then sees the repository, and leaves that of a failed write. Where the
+// time of the reads is over, only their first repository stores that wait: the end of that time says
+// nothing about a later one, which keeps its place, so no repository can be the first of every pass
+// and none loses its turn to the ones before it.
+//
+// The corrections need no answer of GitHub and have repositoryCorrectionsLimit of their own, so
+// neither a failed read, nor its wait, nor reads that use up their time hold them back. Where one of
+// them fails, the next pass tries it again, and their order is random so that failing ones cannot
+// keep the others out.
 func RefreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client) error {
 	return refreshRepositoryBranches(ctx, pool, broker, client, "")
 }

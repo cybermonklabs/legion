@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import type { ArtifactText } from "@legion/contracts";
 import { showUnsavedInput } from "@legion/proof-editor/editing-session";
 import { newFormKey, type PendingKey, type RowWriter } from "@legion/proof-editor/pending-rows";
 import * as pendingStore from "@legion/proof-editor/pending-store";
@@ -31,7 +32,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { tick } from "../../__tests__/fake-clock";
@@ -41,7 +41,6 @@ import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { DISPATCH_BUSY } from "../doc/DispatchBusy";
 import { createEditor } from "../doc/editor";
@@ -758,6 +757,36 @@ test("a refused edit and a whole copy of one client, which only this tab holds, 
   expect((await listKeptForInbox("alice")).documents.map((each) => each.artifactId)).not.toContain(
     artifactId
   );
+});
+
+test("a panel says both that Dispatch is busy and that stored edits may be missing", async () => {
+  const artifactId = documentId();
+  written.push(artifactId);
+  quietConsoleError();
+  const server = serverWith("shared", 100);
+  const update = changeOf(browserDoc(8301, server), (doc) => typeInto(doc, " typed"));
+  await keepInMemory(
+    artifactId,
+    [{ key: newFormKey(artifactId, 8301, 1), unwritten: true, update }],
+    0,
+    alice
+  );
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const failing = failEveryTransaction();
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+
+    act(() => transport.connections[0]?.callbacks.onBusy(true));
+
+    expect(within(panel).getByText(DISPATCH_BUSY)).toBeVisible();
+    expect(within(panel).getByText(STORAGE_FAILED)).toBeVisible();
+  } finally {
+    failing.mockRestore();
+    getArtifactText.mockRestore();
+  }
 });
 
 test("a read-only admission of the current document offers no Apply", async () => {

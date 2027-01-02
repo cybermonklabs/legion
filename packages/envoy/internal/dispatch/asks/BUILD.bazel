@@ -36,6 +36,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/agreements",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/events",
@@ -65,6 +66,8 @@ _ANSWER = [
 
 go_test(
     name = "asks_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "answer_act_test.go",
         "answer_event_test.go",
@@ -84,9 +87,9 @@ go_test(
         "-test.skip",
         anchored(_ANSWER),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/asks/asks_test.tsv",
     embed = [":asks"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/access",

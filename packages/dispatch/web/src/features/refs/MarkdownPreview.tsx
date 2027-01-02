@@ -1,16 +1,16 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
-import type { DisplayTree } from "../../api/types";
+import type { DecorateMarkdown } from "./markdown-anchors";
 import { markdownClassName, plainHeadlineText } from "./markdown-engine";
 import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
 import type { TaskCommentScope } from "./task-comments";
-import { isSessionMessage, type TextSource } from "./text-references";
+import { isSessionPost, type TextSource } from "./text-references";
 import { sameDisplayTree } from "./tree-fragment";
-import { type DecorateMarkdown, MarkdownPortals, useRenderedMarkdown } from "./useRenderedMarkdown";
+import { MarkdownPortals, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
 const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
@@ -115,7 +115,7 @@ export function MarkdownPreview({
     root,
     markdown,
     tree,
-    isSessionMessage(source) ? paintAgentInlineMarkdown : paintInlineMarkdown,
+    isSessionPost(source) ? paintAgentInlineMarkdown : paintInlineMarkdown,
     {
       pictures: "inline",
       decorate,

@@ -2,19 +2,17 @@ package visible
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"maps"
-	"reflect"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -43,6 +41,11 @@ func on(subject string, data []byte) Copy {
 
 func from(origin string, copied Copy) Copy {
 	copied.origin = origin
+	return copied
+}
+
+func originUnknown(copied Copy) Copy {
+	copied.OriginUnknown = true
 	return copied
 }
 
@@ -85,18 +88,61 @@ func plain(t *testing.T, subject, source string) Copy {
 	return on(subject, envelope(t, subject, source, "a text"))
 }
 
-func directMessage(t *testing.T, to string) []byte {
-	t.Helper()
-	return directDelivery(t, to, directMessageEvent(to))
+type dispatchFile struct {
+	Frames map[string]string         `json:"frames"`
+	Fields map[string]map[string]any `json:"fields"`
 }
 
-func directMessageEvent(to string) model.Event {
-	target, created := "session:"+to, time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
-	person := model.Actor{Kind: "user", ID: "alice"}
-	return model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{Message: model.Message{
-		ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", Author: person, Body: "Look at the build.", Target: &target,
-		CreatedAt: created, Deliveries: []model.MessageDelivery{},
-	}}}
+var readDispatchFile = sync.OnceValues(func() (file dispatchFile, err error) {
+	data, err := os.ReadFile("../../cmd/listener/testdata/dispatch-frames.json")
+	if err == nil {
+		err = json.Unmarshal(data, &file)
+	}
+	return file, err
+})
+
+func dispatchWrites(t *testing.T) dispatchFile {
+	t.Helper()
+	file, err := readDispatchFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+const (
+	answeringMessage = "a reply in the session's own conversation to a long message"
+	textLeftOut      = ", its text left out"
+)
+
+func dispatchPayload(t *testing.T, name, to string) string {
+	t.Helper()
+	frame, there := dispatchWrites(t).Frames[name]
+	if !there {
+		t.Fatalf("Dispatch's file holds no frame %q", name)
+	}
+	return strings.ReplaceAll(payloadOf(t, []byte(frame)), "ses_v", to)
+}
+
+func dispatchSend(t *testing.T, name, to string) []byte {
+	t.Helper()
+	return envelope(t, contracts.LegacyAgentSubject(to), "dispatch", dispatchPayload(t, name, to))
+}
+
+func directMessage(t *testing.T, to string) []byte {
+	t.Helper()
+	return dispatchSend(t, answeringMessage, to)
+}
+
+func directMessageEvent(t *testing.T, to string) string {
+	t.Helper()
+	var sent struct {
+		Event json.RawMessage `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(dispatchPayload(t, answeringMessage, to)), &sent); err != nil {
+		t.Fatal(err)
+	}
+	return string(sent.Event)
 }
 
 func directDelivery(t *testing.T, to string, event any) []byte {
@@ -104,15 +150,6 @@ func directDelivery(t *testing.T, to string, event any) []byte {
 	return envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, map[string]any{
 		"event": event, "delivery": map[string]any{"attempt": 1, "mode": "steer"},
 	}))
-}
-
-func smallCopy(t *testing.T, data []byte) []byte {
-	t.Helper()
-	var item contracts.Envelope
-	if err := json.Unmarshal(data, &item); err != nil {
-		t.Fatal(err)
-	}
-	return envelope(t, item.Topic, item.Source, model.StandInFrame(item.Payload))
 }
 
 func onDispatchForm(t *testing.T, project, session, payload string) Copy {
@@ -135,22 +172,12 @@ func payloadOf(t *testing.T, data []byte) string {
 
 func directPost(t *testing.T, to string, more map[string]any) []byte {
 	t.Helper()
-	const id = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
-	target, created := "session:"+to, time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
-	person := model.Actor{Kind: "user", ID: "alice"}
-	payload := map[string]any{
-		"id": id, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": to, "broadcast_id": nil,
-		"author": person, "body": "Look at the build.", "body_truncated": false, "reply_to": nil, "answers": nil, "ask_id": nil,
-		"thread_root_id": id, "created_at": created, "edited_at": nil, "deleted_at": nil, "deleted_by": nil,
-		"mentions":    []model.Mention{{Target: target, Delivery: "steer", SessionID: &to}},
-		"deliveries":  []model.CommentDelivery{{CommentID: id, Target: target, Attempt: 1, Delivery: "steer", SessionID: &to, State: "sent"}},
-		"reply_block": nil,
+	var sent map[string]map[string]any
+	if err := json.Unmarshal([]byte(dispatchPayload(t, "a direct post: the post that starts the session's conversation", to)), &sent); err != nil {
+		t.Fatal(err)
 	}
-	maps.Copy(payload, more)
-	event := model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: person, Notify: true, CreatedAt: created, Payload: payload}
-	return envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, map[string]any{
-		"event": event, "delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": target},
-	}))
+	maps.Copy(sent["event"]["payload"].(map[string]any), more)
+	return envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, sent))
 }
 
 func full(projects ...string) Reader {
@@ -169,7 +196,7 @@ func rightsUnread() Reader {
 
 func successor(projects ...string) Reader {
 	reader := full(projects...)
-	reader.Replaced = []string{replaced}
+	reader.Addressed, reader.Replaced = []string{replaced}, []string{replaced}
 	return reader
 }
 
@@ -228,7 +255,8 @@ func TestJudge(t *testing.T) {
 	scopeWithoutMail := full("INFRA")
 	scopeWithoutMail.ScopeOpensMail = false
 	limitedSuccessor := limited("INFRA")
-	limitedSuccessor.Replaced = []string{replaced}
+	limitedSuccessor.Addressed = []string{replaced}
+	handedOn := from(contracts.LegacyAgentSubject(other), on(contracts.LegacyAgentSubject(replaced), directMessage(t, other)))
 	limitedRightsUnread := limited("INFRA")
 	limitedRightsUnread.RightsKnown = false
 
@@ -260,9 +288,11 @@ func TestJudge(t *testing.T) {
 		{name: "direct-post-with-the-command-that-answers-it", reader: full("INFRA"), list: listed,
 			copied: on(ownSubject, directPost(t, reads, map[string]any{"reply_with": map[string]any{"command": "dispatch message"}})), want: Whole},
 		{name: "direct-message-with-its-text-left-out", reader: full("INFRA"), list: listed,
-			copied: on(ownSubject, smallCopy(t, directMessage(t, reads))), want: Whole},
+			copied: on(ownSubject, dispatchSend(t, "the small copy of a reply to a long message, which keeps its text", reads)), want: Whole},
 		{name: "direct-post-with-its-text-left-out", reader: full("INFRA"), list: listed,
-			copied: on(ownSubject, smallCopy(t, directPost(t, reads, nil))), want: Whole},
+			copied: on(ownSubject, dispatchSend(t, "a direct post: a reply that quotes a long block"+textLeftOut, reads)), want: Whole},
+		{name: "direct-post-with-a-part-of-its-own-left-out", reader: full("INFRA"), list: listed,
+			copied: on(ownSubject, dispatchSend(t, "a direct post: a suggestion of a long text"+textLeftOut, reads)), want: Whole},
 		{name: "direct-message-to-another-session", reader: full("INFRA"), list: listed,
 			copied: on(ownSubject, directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
 		{name: "direct-message-to-another-session-list-unread", reader: full("INFRA"), list: unlisted,
@@ -441,6 +471,22 @@ func TestJudge(t *testing.T) {
 			copied: on(contracts.LegacyAgentSubject(replaced), envelope(t, contracts.LegacyAgentSubject(replaced), "dispatch", issueEvent("PRIV", "issue.updated", nothing))), want: Withheld},
 		{name: "handed-on-direct-message", reader: full("INFRA"), list: listed,
 			copied: from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), want: Whole},
+		{name: "direct-message-handed-on-to-a-replaced-session", reader: successor("INFRA"), list: listed, copied: handedOn, want: Whole},
+		{name: "limited-direct-message-handed-on-to-a-replaced-session", reader: limitedSuccessor, list: listed, copied: handedOn, want: Whole},
+		{name: "direct-message-under-the-name-of-a-session-not-known", reader: successor("INFRA"), list: listed,
+			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+		{name: "limited-direct-message-under-the-name-of-a-session-not-known", reader: limitedSuccessor, list: listed,
+			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+
+		{name: "origin-unknown", reader: full("INFRA"), list: listed, copied: originUnknown(sent), want: Withheld},
+		{name: "origin-unknown-all-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: originUnknown(sent), want: Whole},
+		{name: "origin-unknown-no-project-private", reader: full("INFRA"), list: allPublic, copied: originUnknown(sent), want: Whole},
+		{name: "origin-unknown-limited", reader: limited("INFRA"), list: allPublic, copied: originUnknown(sent), want: Withheld},
+		{name: "origin-unknown-list-unread", reader: full("INFRA", "PRIV"), list: unlisted, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-list-partial", reader: full("INFRA", "PRIV"), list: partial, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-rights-unread", reader: rightsUnread(), list: listed, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-names-another-session", reader: full("INFRA", "PRIV"), list: listed,
+			copied: originUnknown(issueCopy(t, "INFRA", "comment.created", `{"id":"c1","body":"one","ask_sessions":["`+other+`"]}`)), want: Cut, keeps: "one", lacks: other},
 		{name: "instruction-to-the-replaced-session", reader: successor("INFRA"), list: listed, copied: instruction(replaced), want: AnotherSession},
 		{name: "instruction-to-the-replaced-session-handed-on", reader: successor("INFRA"), list: listed,
 			copied: from(instruction(replaced).frame.Subject(), sent), want: AnotherSession},
@@ -627,6 +673,13 @@ func TestRecordedVisibility(t *testing.T) {
 		{"limited-uncuttable-no-project-private", limited("INFRA"), allPublic, RecordedFacts{Projects: []string{"INFRA"}, MentionErr: roleframe.ErrAmbiguousKey}, Withheld, roleframe.ErrAmbiguousKey},
 		{"limited-project-unread", limited("INFRA"), allPublic, RecordedFacts{ProjectErr: roleframe.ErrUnreadable}, Withheld, roleframe.ErrUnreadable},
 		{"limited-uncuttable-list-unread", limited("INFRA"), PrivateList{}, RecordedFacts{OriginFamily: OtherOrigin, Projects: []string{"INFRA"}, MentionErr: roleframe.ErrAmbiguousKey}, Withheld, roleframe.ErrAmbiguousKey},
+		{"login-names-the-project", limited("INFRA"), allPublic, RecordedFacts{Login: "login:INFRA"}, Whole, nil},
+		{"login-names-another-project", full("PRIV"), allPublic, RecordedFacts{Login: "login:INFRA"}, Withheld, nil},
+		{"login-not-read", rightsUnread(), allPublic, RecordedFacts{Login: "login:INFRA"}, NotNow, nil},
+		{"no-login-may-have-it-login-not-read", rightsUnread(), allPublic, RecordedFacts{Login: "login:"}, Withheld, nil},
+		{"login-entry-in-no-known-form", full("INFRA"), allPublic, RecordedFacts{Login: "INFRA"}, Withheld, nil},
+		{"login-names-the-private-name-alone", full("PRIV"), listed, RecordedFacts{Private: &PrivateName{Project: "PRIV"}, Login: "login:INFRA"}, Withheld, nil},
+		{"login-names-the-private-name-and-the-project", full("INFRA", "PRIV"), listed, RecordedFacts{Private: &PrivateName{Project: "PRIV"}, Login: "login:INFRA"}, Whole, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -701,6 +754,10 @@ func TestRecordedFactsDoNotCarryAConditionalCutFailure(t *testing.T) {
 
 func TestDirectToRequiresTheReadersOwnLane(t *testing.T) {
 	t.Parallel()
+	underItsOwnTopic := func(subject string) Copy {
+		text := bytes.Replace(directMessage(t, other), []byte(contracts.LegacyAgentSubject(other)), []byte(subject), 1)
+		return from(contracts.LegacyAgentSubject(other), on(subject, text))
+	}
 	for _, row := range []struct {
 		name   string
 		reader Reader
@@ -715,6 +772,10 @@ func TestDirectToRequiresTheReadersOwnLane(t *testing.T) {
 		{"role", full(), on(roleLane, directMessage(t, reads)), false},
 		{"inherited-agent", successor(), on(contracts.LegacyAgentSubject(replaced), directMessage(t, replaced)), true},
 		{"handed-on", full(), from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), true},
+		{"handed-on-to-a-replaced-session", successor(), from(contracts.LegacyAgentSubject(other), on(contracts.LegacyAgentSubject(replaced), directMessage(t, other))), true},
+		{"under-the-name-of-a-session-not-known", successor(), on(contracts.LegacyAgentSubject(other), directMessage(t, other)), false},
+		{"first-name-on-a-longer-agent-subject", successor(), underItsOwnTopic(contracts.LegacyAgentSubject(replaced) + ".x"), false},
+		{"first-name-on-the-agent-subject-of-a-project", successor(), underItsOwnTopic(contracts.AgentSubject("INFRA", replaced)), false},
 		{"another-target", full(), on(ownSubject, directMessage(t, other)), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -800,11 +861,10 @@ func TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope(t *testing.T) {
 			if row.opens {
 				opened = Whole
 			}
-			var notStated Member
-			readerOf := func(member Member, projects ...string) Reader {
+			readerOf := func(member string, projects ...string) Reader {
 				rights := row.rights
-				rights.Projects = projects
-				return ReaderOf(reads, rights, member)
+				rights.Member, rights.Projects = member, projects
+				return ReaderOf(reads, rights)
 			}
 			for _, asked := range []struct {
 				what   string
@@ -812,10 +872,12 @@ func TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope(t *testing.T) {
 				copied Copy
 				want   Answer
 			}{
-				{"a public project", readerOf(FullMember, "INFRA"), pub, opened},
-				{"a public project, the member not stated", readerOf(notStated, "INFRA"), pub, Withheld},
-				{"a private project outside the rights", readerOf(FullMember, "INFRA"), priv, Withheld},
-				{"a private project of the rights", readerOf(FullMember, "INFRA", "PRIV"), priv, opened},
+				{"a public project", readerOf(native.TokenMemberFull, "INFRA"), pub, opened},
+				{"a public project, the member not stated", readerOf("", "INFRA"), pub, Withheld},
+				{"a public project, a limited member", readerOf(native.TokenMemberLimited, "INFRA"), pub, Withheld},
+				{"a public project of a limited member's rights", readerOf(native.TokenMemberLimited, "INFRA", "PUB"), pub, opened},
+				{"a private project outside the rights", readerOf(native.TokenMemberFull, "INFRA"), priv, Withheld},
+				{"a private project of the rights", readerOf(native.TokenMemberFull, "INFRA", "PRIV"), priv, opened},
 			} {
 				if got := Judge(asked.reader, private, asked.copied); got.Answer != asked.want {
 					t.Errorf("%s: answer %d, want %d", asked.what, got.Answer, asked.want)
@@ -853,6 +915,129 @@ func TestOneStoredCopyIsJudgedByTheRightsOfEachMoment(t *testing.T) {
 	}
 }
 
+func protectedBy(t *testing.T, data []byte, list string) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(data, &item); err != nil {
+		t.Fatal(err)
+	}
+	before, event, targeted := strings.Cut(item.Payload, `"event":{`)
+	if !targeted {
+		t.Fatalf("the payload %s holds no event beside a delivery", item.Payload)
+	}
+	return envelope(t, item.Topic, item.Source, before+`"event":{"`+contracts.ProtectedProjectsField+`":`+list+`,`+event)
+}
+
+func TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt(t *testing.T) {
+	t.Parallel()
+	private := PrivateList{State: ListWhole, Projects: []string{"HIDE", "PRIV", "SEAL"}}
+	nonePrivate := PrivateList{State: ListWhole}
+	unread := frameprojects.ErrProtectedProjectsUnread
+	const two, one, public, broken = `["HIDE","PRIV"]`, `["PRIV"]`, `["PUB"]`, `"HIDE"`
+	const login, loginOfTwo, nobody, loginAndHidden, brokenLogin = `["login:PUB"]`, `["login:OPEN,PUB"]`, `["login:"]`, `["PRIV","login:PUB"]`, `["login:pub"]`
+	for _, form := range []struct {
+		name string
+		data []byte
+	}{
+		{"message", directMessage(t, reads)},
+		{"post", directPost(t, reads, nil)},
+	} {
+		for _, row := range []struct {
+			name      string
+			reader    Reader
+			list      PrivateList
+			protected string
+			want      Answer
+			err       error
+		}{
+			{"no-list-to-an-agent-of-a-hidden-project", full("HIDE"), private, "", Whole, nil},
+			{"each-project-in-the-rights", full("HIDE", "PRIV"), private, two, Cut, nil},
+			{"only-the-first-in-the-rights", full("HIDE"), private, two, Withheld, nil},
+			{"only-the-second-in-the-rights", full("PRIV"), private, two, Withheld, nil},
+			{"one-project-that-is-not-in-the-rights", full("HIDE"), private, one, Withheld, nil},
+			{"a-project-that-is-not-private-yet", full("HIDE"), private, public, Cut, nil},
+			{"private-projects-not-read", full("HIDE"), listNotRead, two, NotNow, nil},
+			{"private-projects-not-read-each-in-the-rights", full("HIDE", "PRIV"), listNotRead, two, Cut, nil},
+			{"rights-not-read", rightsUnread(), private, two, NotNow, nil},
+			{"limited-each-project-in-the-rights", limited("HIDE", "PRIV"), private, two, Cut, nil},
+			{"limited-a-project-that-is-not-private-yet", limited("HIDE"), private, public, Withheld, nil},
+			{"unreadable-list", full("HIDE", "PRIV"), private, broken, Withheld, unread},
+			{"unreadable-list-every-private-project-in-the-rights", full("HIDE", "PRIV", "SEAL"), private, broken, Withheld, unread},
+			{"unreadable-list-while-no-project-is-private", full("HIDE"), PrivateList{State: ListWhole}, broken, Withheld, unread},
+			{"unreadable-list-rights-not-read", rightsUnread(), private, broken, Withheld, unread},
+			{"unreadable-list-limited", limited("HIDE", "PRIV", "SEAL"), private, broken, Withheld, unread},
+			{"unreadable-list-private-projects-not-read", full("HIDE", "PRIV", "SEAL"), listNotRead, broken, Withheld, unread},
+			{"login-names-the-project", full("PUB"), nonePrivate, login, Cut, nil},
+			{"login-names-the-project-private-projects-not-read", full("PUB"), listNotRead, login, Cut, nil},
+			{"login-names-the-project-limited", limited("PUB"), nonePrivate, login, Cut, nil},
+			{"login-names-another-project", full("OPEN"), nonePrivate, login, Withheld, nil},
+			{"login-names-another-project-limited", limited("OPEN"), nonePrivate, login, Withheld, nil},
+			{"login-names-no-project", full(), nonePrivate, login, Withheld, nil},
+			{"login-names-every-private-project-but-not-this-one", full("HIDE", "PRIV", "SEAL"), private, login, Withheld, nil},
+			{"login-not-read", rightsUnread(), nonePrivate, login, NotNow, nil},
+			{"login-names-one-of-two-projects", full("PUB"), nonePrivate, loginOfTwo, Cut, nil},
+			{"login-names-none-of-two-projects", full("HIDE"), nonePrivate, loginOfTwo, Withheld, nil},
+			{"no-login-may-have-it", full("HIDE", "OPEN", "PRIV", "PUB", "SEAL"), nonePrivate, nobody, Withheld, nil},
+			{"no-login-may-have-it-login-not-read", rightsUnread(), nonePrivate, nobody, Withheld, nil},
+			{"login-names-the-project-and-the-hidden-one", full("PRIV", "PUB"), private, loginAndHidden, Cut, nil},
+			{"login-names-the-project-but-not-the-hidden-one", full("PUB"), private, loginAndHidden, Withheld, nil},
+			{"login-names-the-hidden-project-alone", full("PRIV"), private, loginAndHidden, Withheld, nil},
+			{"unreadable-login-entry", full("PUB"), nonePrivate, brokenLogin, Withheld, unread},
+			{"unreadable-login-entry-login-not-read", rightsUnread(), nonePrivate, brokenLogin, Withheld, unread},
+		} {
+			t.Run(form.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				data := form.data
+				if row.protected != "" {
+					data = protectedBy(t, data, row.protected)
+				}
+				copied := on(ownSubject, data)
+				got := Judge(row.reader, row.list, copied)
+				requireShown(t, got, row.want, row.err, nil, []string{contracts.ProtectedProjectsField})
+				if got.Data != nil && !bytes.Equal(got.Data, form.data) {
+					t.Errorf("the text is %s, want the message without the list: %s", got.Data, form.data)
+				}
+				facts := RecordedFacts{OriginFamily: copied.OriginFamily(), Login: copied.Login}
+				facts.Projects, facts.ProjectErr = copied.ProjectFacts(row.reader)
+				want := row.want
+				if want == Cut {
+					want = Whole
+				}
+				if row.protected == broken || strings.Contains(row.protected, "login:") {
+					if answer, err := JudgeHandOff(reads, row.list, copied); answer != Withheld || !errors.Is(err, row.err) {
+						t.Errorf("a daemon in the session's place gets answer %d, error %v, want %d, %v", answer, err, Withheld, row.err)
+					}
+				}
+				if recorded, err := JudgeRecorded(row.reader, row.list, facts); recorded != want || !errors.Is(err, row.err) {
+					t.Errorf("the record %+v gives answer %d, error %v, want %d, %v", facts, recorded, err, want, row.err)
+				}
+			})
+		}
+	}
+}
+
+func TestEachHolderOfARoleIsJudgedByTheProjectsThatProtectItsCopy(t *testing.T) {
+	t.Parallel()
+	event := issueEvent("PUB", "comment.created", `{"id":"c1","body":"a plain reply"}`)
+	listing := strings.Replace(event, `{`, `{"`+contracts.ProtectedProjectsField+`":["PRIV"],`, 1)
+	copied := on(roleLane, envelope(t, roleLane, "dispatch", listing))
+	first := Judge(full("PUB", "PRIV"), privListed, copied)
+	requireShown(t, first, Cut, nil, []string{"a plain reply"}, []string{contracts.ProtectedProjectsField})
+	if want := envelope(t, roleLane, "dispatch", event); !bytes.Equal(first.Data, want) {
+		t.Errorf("the first holder gets %s, want %s", first.Data, want)
+	}
+	requireShown(t, Judge(full("PUB"), privListed, copied), Withheld, nil, nil, nil)
+	unread := on(roleLane, envelope(t, roleLane, "dispatch", strings.Replace(listing, `["PRIV"]`, `{"projects":["PRIV"]}`, 1)))
+	requireShown(t, Judge(full("PUB", "PRIV"), PrivateList{State: ListWhole}, unread), Withheld, frameprojects.ErrProtectedProjectsUnread, nil, nil)
+	asking := on(roleLane, envelope(t, roleLane, "dispatch", strings.Replace(listing, `["PRIV"]`, `["login:CORE,OPEN"]`, 1)))
+	requireShown(t, Judge(full("PUB", "OPEN"), PrivateList{State: ListWhole}, asking), Cut, nil, []string{"a plain reply"}, []string{contracts.ProtectedProjectsField})
+	requireShown(t, Judge(full("PUB"), PrivateList{State: ListWhole}, asking), Withheld, nil, nil, nil)
+	record := strings.Replace(recordEvent("PRIV", "PRIV-1", "plan.recorded", `{}`), `{`, `{"`+contracts.ProtectedProjectsField+`":["login:OPEN"],`, 1)
+	named := on(planOfPriv, envelope(t, contracts.PublicForm(planOfPriv), "dispatch", record))
+	requireShown(t, Judge(full("PRIV", "OPEN"), privListed, named), Cut, nil, nil, []string{contracts.ProtectedProjectsField})
+	requireShown(t, Judge(full("PRIV"), privListed, named), Withheld, nil, nil, nil)
+}
+
 func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 	t.Parallel()
 	private := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}
@@ -865,21 +1050,21 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 	}
 	for _, part := range []struct {
 		name     string
-		of       reflect.Type
+		of       string
 		accepted []string
 		standIn  []string
 		object   func(event map[string]any) map[string]any
 	}{
-		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys, nil, func(event map[string]any) map[string]any { return event }},
-		{"the message", reflect.TypeFor[model.MessageEventPayload](), directMessageKeys, []string{"payload_omitted"}, func(event map[string]any) map[string]any { return event["payload"].(map[string]any) }},
+		{"the event", "model.Event", directMessageEventKeys, []string{contracts.ProtectedProjectsField}, func(event map[string]any) map[string]any { return event }},
+		{"the message", "model.MessageEventPayload", directMessageKeys, []string{"payload_omitted"}, func(event map[string]any) map[string]any { return event["payload"].(map[string]any) }},
 	} {
-		written := jsonFieldsOf(part.of)
+		written := dispatchWrites(t).Fields[part.of]
 		if len(written) < 8 {
 			t.Fatalf("%s: read %d JSON keys of %s, too few to be the type's", part.name, len(written), part.of)
 		}
 		for key, empty := range written {
 			var event map[string]any
-			if err := json.Unmarshal([]byte(encoded(t, directMessageEvent(reads))), &event); err != nil {
+			if err := json.Unmarshal([]byte(directMessageEvent(t, reads)), &event); err != nil {
 				t.Fatal(err)
 			}
 			if object := part.object(event); object[key] == nil {
@@ -896,25 +1081,8 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		}
 		for _, key := range part.accepted {
 			if _, writes := written[key]; !writes && !slices.Contains(part.standIn, key) {
-				t.Errorf("%s: a direct message may hold the key %q, which neither %s nor model.StandInFrame writes", part.name, key, part.of)
+				t.Errorf("%s: a direct message may hold the key %q, which neither %s nor what Dispatch adds to a copy of it writes", part.name, key, part.of)
 			}
 		}
 	}
-}
-
-func jsonFieldsOf(of reflect.Type) map[string]any {
-	fields := map[string]any{}
-	for index := range of.NumField() {
-		field := of.Field(index)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		switch {
-		case name == "-":
-		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
-			maps.Copy(fields, jsonFieldsOf(field.Type))
-		case !field.IsExported():
-		default:
-			fields[cmp.Or(name, field.Name)] = reflect.Zero(field.Type).Interface()
-		}
-	}
-	return fields
 }

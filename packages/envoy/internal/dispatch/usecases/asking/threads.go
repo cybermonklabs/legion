@@ -14,14 +14,14 @@ import (
 )
 
 // Held queues the refusal of the issue or the document that a request names, where it is not there or
-// its caller may not see it.
-type Held func(b *store.ReadBatch) error
+// its caller may not see it. seen is given what the caller may see by the same snapshot.
+type Held func(b *store.ReadBatch, seen func(model.Viewer)) error
 
 // Check refuses what held refuses, in a round trip of its own, for a request that has another rule to
 // check before it reads the asks.
 func (a *Asks) Check(ctx context.Context, held Held) error {
 	alone := &store.ReadBatch{}
-	if err := held(alone); err != nil {
+	if err := held(alone, func(model.Viewer) {}); err != nil {
 		return err
 	}
 	return a.Reads.Send(ctx, alone)
@@ -57,18 +57,38 @@ type Shown struct {
 }
 
 // Show reads the asks of a case for reader, in tx, which writes nothing, or outside a transaction
-// where tx is nil. However many asks there are, each stage is one round trip: their rows, what hangs
-// on them, and what else the replies to them show.
+// where tx is nil: a list is then of one snapshot (asks.Reads.OverSnapshot). However many asks there
+// are, each stage is one round trip: their rows, what hangs on them, and what else the replies to them
+// show.
 func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
-	reads, first := a.Reads, show.first
 	if tx != nil {
-		reads = reads.InRead(tx)
+		return a.show(ctx, a.Reads.InRead(tx), reader, c, show)
 	}
+	if show.Held != nil {
+		c = c.Judged()
+	}
+	var shown Shown
+	err := againWithoutRefusedRoutes(func(withoutRoutes bool) error {
+		show.WithoutRoutes = withoutRoutes
+		return a.Reads.OverSnapshot(ctx, c, show.Threads, func(reads *asks.Reads) (err error) {
+			shown, err = a.show(ctx, reads, reader, c, show)
+			return err
+		})
+	})
+	if shown.Threads.endedTransaction() {
+		err = nil
+	}
+	return shown, err
+}
+
+func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
+	first := show.first
 	if first == nil {
 		first = &store.ReadBatch{}
 	}
+	var seen *model.Viewer
 	if show.Held != nil {
-		if err := show.Held(first); err != nil {
+		if err := show.Held(first, func(viewer model.Viewer) { seen = &viewer }); err != nil {
 			return Shown{}, err
 		}
 	}
@@ -91,8 +111,12 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 	if err != nil {
 		return Shown{}, err
 	}
-	if shown.Viewer != nil {
-		access.KeepReader(ctx, *shown.Viewer)
+	viewer := shown.Viewer
+	if viewer == nil {
+		viewer = seen
+	}
+	if viewer != nil {
+		access.KeepReader(ctx, *viewer)
 	}
 	if show.AskAt != nil {
 		for index, ask := range shown.Asks {
@@ -100,7 +124,7 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 		}
 	}
 	if shown.Threads != nil {
-		err = a.completeThreads(ctx, tx, Completing{Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
+		err = a.completeThreads(ctx, reads.Tx(), Completing{Who: reader.Who, Viewer: viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
 	}
 	return shown, err
 }
@@ -197,14 +221,14 @@ func (a *Asks) Snapshot(ctx context.Context, read func(tx store.Tx, withoutRoute
 // Completing says how the replies to asks are completed.
 type Completing struct {
 	Who model.Actor
-	// Viewer, where it is not nil, is the access that chose the asks. The replies are shown by it, and
-	// otherwise by what the request read of its caller.
+	// Viewer, where it is not nil, is the access that chose the asks, or that the request was judged
+	// by beside them. The replies are shown by it, and otherwise by what the request read of its caller.
 	Viewer *model.Viewer
 	// OfOne says that the replies are those to one ask. Then nothing is read where there is none. A
 	// list reads all the same, so that what it sends does not follow from what it holds.
 	OfOne bool
-	// Routed asks for the Routes of the asks' issues.
-	Routed bool
+	// Routed are the routes of the asks' issues whose holders the Routes of the answer know.
+	Routed []string
 	// At is the JSON pointer of each reply, by its number in Replies.All, for a read at a past time.
 	At    func(index int) string
 	Trees bool
@@ -213,7 +237,7 @@ type Completing struct {
 func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Completing, threads *Threads, show Showing) (err error) {
 	threads.of = threads.histories()
 	completing.At = func(int) string { return "" }
-	routed := false
+	var routed []string
 	if _, past := asof.CutFrom(ctx); past && show.ThreadAt != nil {
 		places := make([]string, len(threads.Replies.All))
 		for index, id := range threads.ids {
@@ -227,11 +251,15 @@ func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Comp
 		completing.At = func(index int) string { return places[index] }
 	} else if !past {
 		for _, history := range threads.of {
-			routed = routed || history.Route != nil
+			if history.Route != nil {
+				routed = append(routed, *history.Route)
+			}
 		}
 	}
 	complete := func(withoutRoutes bool) error {
-		completing.Routed = routed && !withoutRoutes
+		if completing.Routed = routed; withoutRoutes {
+			completing.Routed = nil
+		}
 		threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
 		return err
 	}

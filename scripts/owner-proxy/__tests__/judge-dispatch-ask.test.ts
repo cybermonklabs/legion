@@ -3,6 +3,11 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import {
+  decisionReadPath,
+  requiredDecisionRead,
+} from "../../../skills/owner-proxy/scripts/lib/decision-read-answer.ts";
+import * as dispatchAsks from "../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
 import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import { readJudgeFacts } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
@@ -26,9 +31,10 @@ const askId = "843b4aec-2804-42a5-9459-c60603000001";
 const artifact = "843b4aec-2804-42a5-9459-c60603000003";
 const slug = "notes-md";
 const at = "2026-04-01T01:00:00Z";
-const askPath = `/api/v1/asks/${askId}`;
+const askPath = `/api/v2/asks/${askId}`;
 const artifactPath = `/api/v1/artifacts/${artifact}`;
-const ask = { id: askId, kind: "question", created_at: at };
+const issueRef = `dispatch://${issue}/ask/${askId}`;
+const ask = { id: askId, kind: "question", created_at: at, ref: issueRef };
 
 const queuedConfig = JSON.stringify({
   owner: { email: "owner@example.org", github: "fixture-owner" },
@@ -98,7 +104,7 @@ const initialReadFixtures: InitialReadFixture[] = [
   { response: "printf '{}\\n'", state: "missing ask" },
   { response: "printf '{'", state: "malformed body", retry: true },
   {
-    response: `printf '%s\\n' '${JSON.stringify({ ask: { ...ask, id: artifact, issue_key: issue } })}'`,
+    response: `printf '%s\\n' '${JSON.stringify({ ...ask, id: artifact, issue_key: issue })}'`,
     state: "different ask",
     reasonText: "other than the requested item",
   },
@@ -205,7 +211,7 @@ test("binds an issue ask to the issue and its project", async () => {
   const ref = `dispatch://${issue}/ask/${askId}`;
   const get = async (path: string) => {
     expect(path).toBe(askPath);
-    return { ask: { ...ask, issue_key: issue } };
+    return { ...ask, issue_key: issue };
   };
   expect(dispatchAskTarget(ref)).toEqual({ issue, project, id: askId });
   expect(await describeDispatchItem(ref, get)).toMatchObject({ issue, project, item: ref });
@@ -221,17 +227,332 @@ test("binds an issue ask to the issue and its project", async () => {
   );
 });
 
+test("a single ask preserves its wire ref and accepts an unnamed recipient", async () => {
+  const body = { ...ask, issue_key: issue };
+  const result = await dispatchAsks.readAsk({ project, issue, id: askId }, async (path) => {
+    expect(path).toBe(`/api/v2/asks/${askId}`);
+    return body;
+  });
+  expect(result.ask.ref).toBe(`dispatch://${issue}/ask/${askId}`);
+  expect(result.envelope).toEqual(body);
+  expect(dispatchAsks.waitingOnPerson(result.ask)).toBeNull();
+  expect(dispatchAsks.waitingOnPerson({ ...body, waiting_on_person: "owner@example.org" })).toBe(
+    "owner@example.org"
+  );
+});
+
+test("a v1 ask wrapper is refused even when its nested ask has the expected ID", () => {
+  expect(() => dispatchAsks.matchingAsk({ ask }, askId, askPath)).toThrow(
+    dispatchAsks.UnreadableDispatchFact
+  );
+});
+
+const secondAsk = {
+  id: artifact,
+  ref: `dispatch://${project}/artifact/${slug}/ask/${artifact}`,
+  waiting_on_person: "owner@example.org",
+};
+
+test("reads two live v2 pages with overlap and keeps the second page's ref and recipient", async () => {
+  const boundaryId = "843b4aec-2804-42a5-9459-c60603000002";
+  const boundary = { id: boundaryId, ref: `dispatch://${issue}/ask/${boundaryId}` };
+  const earlier = Array.from({ length: 198 }, (_, index) => {
+    const id = `843b4aec-2804-42a5-9459-${(index + 10).toString(16).padStart(12, "0")}`;
+    return { id, ref: `dispatch://${issue}/ask/${id}` };
+  });
+  const offsets: number[] = [];
+  const list = await dispatchAsks.listOpenAsks(project, {
+    get: async (path) => {
+      const url = new URL(path, "http://dispatch.test");
+      expect(url.pathname).toBe("/api/v2/asks");
+      expect(url.searchParams.get("project")).toBe(project);
+      expect(url.searchParams.get("state")).toBe("open");
+      expect(url.searchParams.get("sort")).toBe("created_at");
+      expect(url.searchParams.get("limit")).toBe("200");
+      const offset = Number(url.searchParams.get("offset"));
+      offsets.push(offset);
+      if (offset === 0)
+        return { items: [ask, ...earlier, boundary], count: 201, offset, total: 201, limit: 200 };
+      if (offset === 199)
+        return { items: [boundary, secondAsk], count: 201, offset, total: 201, limit: 200 };
+      throw new Error(`Unexpected open ask offset ${offset}`);
+    },
+  });
+  expect(offsets).toEqual([0, 199]);
+  expect(list).toHaveLength(201);
+  expect(list[199]?.ref).toBe(`dispatch://${issue}/ask/${boundaryId}`);
+  expect(list[200]?.ref).toBe(`dispatch://${project}/artifact/${slug}/ask/${artifact}`);
+  expect(list[200]?.waiting_on_person).toBe("owner@example.org");
+});
+
+test.each([
+  { count: undefined },
+  { count: 0 },
+  { offset: undefined },
+  { total: undefined },
+  { limit: undefined },
+])("refuses an open v2 ask page with invalid paging metadata (%j)", async (invalid) => {
+  await expect(
+    dispatchAsks.listOpenAsks(project, {
+      get: async () => ({ items: [ask], count: 1, offset: 0, total: 1, limit: 200, ...invalid }),
+    })
+  ).rejects.toThrow("incomplete ask page");
+});
+
+test.each([false, true])(
+  "checks the live page boundary when membership changes (persistent: %s)",
+  async (persistent) => {
+    const thirdId = "843b4aec-2804-42a5-9459-c60603000002";
+    const thirdAsk = { id: thirdId, ref: `dispatch://${issue}/ask/${thirdId}` };
+    const offsets: number[] = [];
+    let scans = 0;
+    const result = dispatchAsks.listOpenAsks(project, {
+      get: async (path) => {
+        const offset = Number(new URL(path, "http://dispatch.test").searchParams.get("offset"));
+        offsets.push(offset);
+        if (offset === 0) scans++;
+        const moved = scans === 1 || persistent;
+        const firstPage = moved ? [ask, secondAsk] : [ask, thirdAsk];
+        const items = offset === 0 ? firstPage : [thirdAsk, secondAsk];
+        return {
+          count: 3,
+          total: 3,
+          offset,
+          limit: 2,
+          items,
+        };
+      },
+    });
+    if (persistent) {
+      await expect(result).rejects.toThrow(dispatchAsks.UnreadableDispatchFact);
+      expect(offsets).toEqual([0, 1, 0, 1, 0, 1]);
+    } else {
+      expect((await result).map(({ id }) => id)).toEqual([askId, thirdId, artifact]);
+      expect(offsets).toEqual([0, 1, 0, 1]);
+    }
+  }
+);
+
+test.each([
+  { name: "a different as_of", asOf: "2026-04-01T01:00:00.000001Z" },
+  { name: "no as_of", asOf: undefined },
+])("refuses a historical second page with $name", async ({ asOf }) => {
+  const calls: URL[] = [];
+  const result = dispatchAsks.listOpenAsks(project, {
+    at,
+    get: async (path) => {
+      const url = new URL(path, "http://dispatch.test");
+      calls.push(url);
+      return url.searchParams.get("offset") === "1"
+        ? { items: [secondAsk], count: 2, offset: 1, total: 2, limit: 1, as_of: asOf }
+        : {
+            items: [ask],
+            count: 2,
+            offset: 0,
+            total: 2,
+            limit: 1,
+            as_of: "2026-04-01T01:00:00.000000Z",
+          };
+    },
+  });
+  await expect(result).rejects.toThrow(dispatchAsks.UnreadableDispatchFact);
+  expect(calls.map((url) => url.searchParams.get("as_of"))).toEqual([at, at]);
+});
+
+test("a rejected past-time request never returns present-day asks or a partial list", async () => {
+  const calls: URL[] = [];
+  const result = dispatchAsks.listOpenAsks(project, {
+    at,
+    get: async (path) => {
+      const url = new URL(path, "http://dispatch.test");
+      calls.push(url);
+      if (!url.searchParams.has("as_of"))
+        return { items: [secondAsk], count: 1, offset: 0, total: 1, limit: 1 };
+      if (url.searchParams.get("offset") === "1") throw new Error("HTTP 400 QUERY_KEY_UNKNOWN");
+      return { items: [ask], count: 2, offset: 0, total: 2, limit: 1, as_of: at };
+    },
+  });
+  await expect(result).rejects.toThrow(dispatchAsks.UnreadableDispatchFact);
+  expect(calls.map((url) => url.searchParams.get("as_of"))).toEqual([at, at]);
+});
+
+test("the decision reader admits and tracks the exact v2 ask path", () => {
+  const canonical = dispatchAsks.askPath(askId);
+  const dated = decisionReadPath(`${canonical}?include=thread&as_of=override`, at);
+  expect(dated).toBe(`${askPath}?include=thread&as_of=${encodeURIComponent(at)}`);
+  expect(requiredDecisionRead(dated, new Set([canonical]))).toBe(true);
+  expect(requiredDecisionRead(dated, new Set([dispatchAsks.askPath(artifact)]))).toBe(false);
+  expect(
+    requiredDecisionRead(`/api/v2/issues/${issue}`, new Set([`/api/v1/issues/${issue}`]))
+  ).toBe(false);
+});
+
+test.each([
+  `/api/v1/asks/${askId}`,
+  "/api/v2/asks",
+  `/api/v2/asks/${askId}/state`,
+  `/api/v2/asks/other/../${askId}`,
+  `/api/v2/asks/${"a".repeat(36)}`,
+  `https://dispatch.test/api/v2/asks/${askId}`,
+])("the decision reader refuses unsupported ask route %s", (path) => {
+  expect(() => decisionReadPath(path, at)).toThrow("Use a Dispatch");
+});
+
+test("a dated single ask refused by Dispatch is never retried at the present", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-ask-past-"));
+  try {
+    const log = join(directory, "reads");
+    const dated = `${askPath}?as_of=${encodeURIComponent(at)}`;
+    await writeFile(
+      join(directory, "dispatch"),
+      `#!/bin/sh
+printf '%s\\n' "$3" >> '${log}'
+if [ "$3" = '${askPath}' ]; then
+  printf '%s\\n' '${JSON.stringify({ ...ask, issue_key: issue })}'
+  exit 0
+fi
+printf '%s\\n' 'QUERY_KEY_UNKNOWN: this route does not declare as_of'
+${httpError(400)}
+`,
+      { mode: 0o700 }
+    );
+    const result = await runInPrivateJudgeWorker<{ unreadable: boolean }>(
+      `
+import { readAsk, UnreadableDispatchFact } from ${JSON.stringify(join(lib, "dispatch-ask.ts"))};
+try {
+  await readAsk(workerData.target, undefined, undefined, workerData.at);
+  parentPort.postMessage({ unreadable: false });
+} catch (error) {
+  parentPort.postMessage({ unreadable: error instanceof UnreadableDispatchFact });
+}`,
+      privateJudgeEnvironment(directory),
+      { target: { project, issue, id: askId }, at }
+    );
+    expect(result.unreadable).toBe(true);
+    expect((await Bun.file(log).text()).trim().split("\n")).toEqual([dated]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  {
+    name: "names the recipient",
+    reader: "single",
+    notice: "the person an ask waits on by its project's default",
+    missing: "waiting_on_person",
+  },
+  {
+    name: "leaves the recipient unnamed",
+    reader: "single",
+    notice: "the revision of each ask's parts, the ids of ask options",
+    missing: null,
+  },
+  {
+    name: "names approval documents",
+    reader: "single",
+    notice: "the documents of each approval request",
+    missing: "approval.documents",
+  },
+  {
+    name: "names approval documents on the next page",
+    reader: "list",
+    notice: "the documents of each approval request",
+    missing: "approval.documents",
+  },
+  {
+    name: "names the recipient through the owner transport",
+    reader: "owner",
+    notice: "the person an ask waits on by its project's default",
+    missing: "waiting_on_person",
+  },
+])("historical ask notice $name", async ({ reader, notice, missing }) => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-ask-absent-"));
+  try {
+    const log = join(directory, "reads");
+    const body =
+      missing === "approval.documents"
+        ? { ...ask, issue_key: issue, kind: "approval", approval: { artifact_id: artifact } }
+        : { ...ask, issue_key: issue };
+    const secondPage = {
+      as_of: at,
+      items: [{ ...secondAsk, kind: body.kind }],
+      count: 2,
+      offset: 1,
+      total: 2,
+      limit: 1,
+    };
+    const firstPage = { as_of: at, items: [ask], count: 2, offset: 0, total: 2, limit: 1 };
+    await writeFile(
+      join(directory, "dispatch"),
+      `#!/bin/sh
+for path; do :; done
+printf '%s\\n' "$path" >> '${log}'
+case "$path" in
+  *'&offset=0') printf '%s\\n' '${JSON.stringify(firstPage)}'; exit 0 ;;
+  *'&offset=1') printf '%s\\n' '${JSON.stringify(secondPage)}' ;;
+  *) printf '%s\\n' '${JSON.stringify(body)}' ;;
+esac
+printf '%s\\n' "Left out at 2026-04-01T01:00:00.000000Z: ${notice}" >&2
+`,
+      { mode: 0o700 }
+    );
+    await writeFile(
+      join(directory, "agent-secrets"),
+      '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n',
+      { mode: 0o700 }
+    );
+    const result = await runInPrivateJudgeWorker<{
+      recipient?: string | null;
+      unreadable?: boolean;
+      reason?: string;
+    }>(
+      `
+import { dispatchGet, listOpenAsks, readAsk, UnreadableDispatchFact, waitingOnPerson } from ${JSON.stringify(join(lib, "dispatch-ask.ts"))};
+import { readAsDispatchOwner } from ${JSON.stringify(join(lib, "../kinds/dispatch/transport.ts"))};
+const { reader, target, at } = workerData;
+try {
+  if (reader === "list") {
+    await listOpenAsks(target.project, { get: dispatchGet, at });
+    parentPort.postMessage({});
+  } else {
+    const get = reader === "owner" ? (path, cut) => readAsDispatchOwner({
+      owner: { email: "owner@example.org" },
+      credentials: { dispatch: "FIXTURE_READER", grant_ttl: 60_000 },
+    }, path + "?as_of=" + encodeURIComponent(cut), cut) : dispatchGet;
+    const result = await readAsk(target, get, undefined, at);
+    parentPort.postMessage({ recipient: waitingOnPerson(result.ask) });
+  }
+} catch (error) {
+  parentPort.postMessage({ unreadable: error instanceof UnreadableDispatchFact, reason: error.message });
+}`,
+      privateJudgeEnvironment(directory, { DISPATCH_URL: "http://127.0.0.1:1" }),
+      { reader, target: { project, issue, id: askId }, at }
+    );
+    if (missing === null) expect(result).toEqual({ recipient: null });
+    else {
+      expect(result.unreadable).toBe(true);
+      expect(result.reason).toContain(missing);
+    }
+    const paths = (await Bun.file(log).text()).trim().split("\n");
+    expect(
+      paths.map((path) => new URL(path, "http://dispatch.test").searchParams.get("as_of"))
+    ).toEqual(reader === "list" ? [at, at] : [at]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("binds a project-document ask to the artifact ID or slug within its project", async () => {
   const get = async (path: string) => {
     switch (path) {
       case askPath:
         return {
-          ask: {
-            ...ask,
-            issue_key: null,
-            artifact_id: artifact,
-            question: "Publish these notes?",
-          },
+          ...ask,
+          issue_key: null,
+          artifact_id: artifact,
+          question: "Publish these notes?",
+          ref: `dispatch://${project}/artifact/${slug}/ask/${askId}`,
         };
       case artifactPath:
         return {
@@ -336,12 +657,10 @@ test.each([
   const get = async (path: string) => {
     if (path === askPath)
       return {
-        ask: {
-          ...ask,
-          issue_key: issue,
-          question,
-          options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
-        },
+        ...ask,
+        issue_key: issue,
+        question,
+        options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
       };
     if (path === `/api/v1/issues/${issue}`)
       return { key: issue, title: "Build selection", status: "active" };
@@ -368,12 +687,10 @@ test("refuses a dated question whose wording is absent from the historical respo
     expect(path).toBe(askPath);
     cuts.push(cut);
     return {
-      ask: {
-        ...ask,
-        issue_key: issue,
-        state: "answered",
-        ...(cut === undefined ? { question: "Later restored wording" } : {}),
-      },
+      ...ask,
+      issue_key: issue,
+      state: "answered",
+      ...(cut === undefined ? { question: "Later restored wording" } : {}),
     };
   };
   const work = await describeDispatchItem(ref, get);
@@ -419,7 +736,7 @@ test.each([
 ])("issue facts with $name cannot supply a guidance repository", async ({ key }) => {
   const issuePath = `/api/v1/issues/${issue}`;
   const read = async (path: string) => {
-    if (path === askPath) return { ask: { ...ask, issue_key: issue } };
+    if (path === askPath) return { ...ask, issue_key: issue };
     if (path === issuePath)
       return { key, title: "Unbound issue facts", resolved_repo: "unrelated/repo" };
     if (path === `${issuePath}/comments`) return [];
@@ -466,13 +783,11 @@ test.each([
     const get = async (path: string, cut?: string) => {
       if (path === askPath)
         return {
-          ask: {
-            ...ask,
-            issue_key: issue,
-            created_at: created,
-            edited_at: editedAt,
-            asked_of_at: askedOfAt,
-          },
+          ...ask,
+          issue_key: issue,
+          created_at: created,
+          edited_at: editedAt,
+          asked_of_at: askedOfAt,
         };
       if (path === `/api/v1/issues/${issue}`)
         return { key: issue, title: "Build selection", status: "active" };
@@ -544,13 +859,11 @@ test.each([
     const get = async (path: string, cut?: string) => {
       if (path === askPath)
         return {
-          ask: {
-            ...ask,
-            issue_key: issue,
-            created_at: microsecondCreation,
-            edited_at: editedAt,
-            asked_of_at: askedOfAt,
-          },
+          ...ask,
+          issue_key: issue,
+          created_at: microsecondCreation,
+          edited_at: editedAt,
+          asked_of_at: askedOfAt,
         };
       if (path === `/api/v1/issues/${issue}`)
         return { key: issue, title: "Build selection", status: "active" };

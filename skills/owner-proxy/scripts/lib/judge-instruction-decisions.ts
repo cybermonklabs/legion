@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { askPath, dispatchOmissions } from "./dispatch-ask.ts";
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { timestampMicros } from "./timestamp.ts";
@@ -27,6 +28,11 @@ const sourceRef = new RegExp(
 );
 const reviewRef = /^dispatch:\/\/([A-Z][A-Z0-9]*)(-\d+)?\/artifact\/([a-zA-Z0-9._-]+)@v([1-9]\d*)$/;
 const pageSize = 100;
+const requiredAskParts = [
+  ["question", "the question of each ask whose wording a restore changed"],
+  ["options", "the options of each ask whose wording a restore changed"],
+  ["anchor.block_id", "the block id of each anchor a backfill pinned with no event"],
+] as const;
 
 function unreadable(source: string, reason: string): UnreadableJudgeFact {
   return new UnreadableJudgeFact(`Cannot verify the cited decision at ${source}: ${reason}`);
@@ -210,13 +216,13 @@ async function nativeParts(
 ) {
   const review = reviewRef.exec(source);
   if (review) return reviewParts(review, source, read, cutoff);
-  const [, project, issueNumber, artifact, askPath, kind, id] = sourceRef.exec(source) ?? [];
-  if (!project || !kind || !id || (!issueNumber && !artifact) || (askPath && kind !== "comment"))
+  const [, project, issueNumber, artifact, parentAsk, kind, id] = sourceRef.exec(source) ?? [];
+  if (!project || !kind || !id || (!issueNumber && !artifact) || (parentAsk && kind !== "comment"))
     throw unreadable(source, "unsupported Dispatch reference");
-  const path = kind === "ask" ? `/api/v1/asks/${id}` : `/api/v2/comments/${id}`;
-  const answer = await read.readDispatch(path, read.asOf);
-  const row = asObject(kind === "ask" ? field(answer, "ask") : answer);
-  if (row?.id !== id || (askPath && row.ask_id !== askPath.slice("/ask/".length)))
+  const path = kind === "ask" ? askPath(id) : `/api/v2/comments/${id}`;
+  const body = await read.readDispatch(path, read.asOf);
+  const row = asObject(body);
+  if (row?.id !== id || (parentAsk && row.ask_id !== parentAsk.slice("/ask/".length)))
     throw unreadable(source, "the response has a different identity");
   await verifyAnchor(
     row,
@@ -224,9 +230,16 @@ async function nativeParts(
     source,
     read
   );
-  return kind === "ask"
-    ? answerParts(row, source, read, cutoff)
-    : commentParts(row, source, read, cutoff);
+  if (kind !== "ask") return commentParts(row, source, read, cutoff);
+  if (read.asOf !== undefined) {
+    const omitted = dispatchOmissions(body);
+    const required = requiredAskParts
+      .filter(([, words]) => omitted.includes(words))
+      .map(([field]) => field);
+    if (required.length)
+      throw unreadable(source, `Dispatch left out ${required.join(", ")} at ${read.asOf}`);
+  }
+  return answerParts(row, source, read, cutoff);
 }
 
 async function readSource(source: string, read: InstructionDecisionRead) {

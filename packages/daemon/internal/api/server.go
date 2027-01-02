@@ -52,15 +52,16 @@ type Options struct {
 	AwaitStream          func(ctx context.Context, token claim.Token)
 	PodUpdateRounds      func() PodUpdateRounds
 	RequestPodUpdate     func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	DeleteIssuePod       func(ctx context.Context, issue, end string) (pod string, err error)
 	BootTokens           *BootTokens
 	Project              string
 	DispatchProject      string
 	OperatorToken        string
 	StateToken           string
 	Controller           ControllerStore
+	ControllerLock       *sync.Mutex
 	Steps                []record.DesignStep
 	Deployment           plan.Deployment
-	ProductionCheckRole  *string
 	RepositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	ControllerRepository func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills     func() []RepositorySkillFile
@@ -98,6 +99,7 @@ type Options struct {
 	Record               record.Store
 	Dispatch             dispatch.Client
 	TakeTask             TaskTaker
+	DaemonURL            string
 	ClaimReady           func(c supervise.Claim)
 	ClaimRegistered      func(c supervise.Claim)
 	HandoffCompleted     func(issue, task string)
@@ -146,6 +148,7 @@ type server struct {
 	awaitStream          func(ctx context.Context, token claim.Token)
 	podUpdateRounds      func() PodUpdateRounds
 	requestPodUpdate     func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	deletePodOf          func(ctx context.Context, issue, end string) (pod string, err error)
 	bootTokens           *BootTokens
 	project              string
 	dispatchProject      string
@@ -156,7 +159,6 @@ type server struct {
 	controller           ControllerStore
 	steps                []record.DesignStep
 	deployment           plan.Deployment
-	productionCheckRole  *string
 	repositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile
@@ -167,7 +169,7 @@ type server struct {
 	backend              func(role claim.Role) runtime.Backend
 	agentRun             func(claim.Token, uint64) bool
 	agentOrders          AgentOrders
-	controllerMu         sync.Mutex
+	controllerMu         *sync.Mutex
 	tokens               appauth.Source
 	served               func(ghrepo.Repository) bool
 	renames              ghrepo.Renames
@@ -175,6 +177,7 @@ type server struct {
 	githubAPI            string
 	leakCheck            leakguard.Setting
 	grants               *credential.Grants
+	proofs               *agentProofs
 	releaser             store.TreeReleaser
 	trees                TreeLifecycles
 	experiments          []config.Experiment
@@ -256,13 +259,14 @@ func newServer(opts Options) *server {
 		awaitStream:          opts.AwaitStream,
 		podUpdateRounds:      opts.PodUpdateRounds,
 		requestPodUpdate:     opts.RequestPodUpdate,
+		deletePodOf:          opts.DeleteIssuePod,
 		bootTokens:           opts.BootTokens,
 		project:              opts.Project,
 		dispatchProject:      opts.DispatchProject,
 		controller:           opts.Controller,
+		controllerMu:         cmp.Or(opts.ControllerLock, new(sync.Mutex)),
 		steps:                opts.Steps,
 		deployment:           opts.Deployment,
-		productionCheckRole:  opts.ProductionCheckRole,
 		repositoryRoles:      opts.RepositoryRoles,
 		controllerRepository: opts.ControllerRepository,
 		controllerSkills:     opts.ControllerSkills,
@@ -285,6 +289,7 @@ func newServer(opts Options) *server {
 		source:               opts.ExperimentSource,
 		now:                  completion.now,
 		grants:               opts.Grants,
+		proofs:               newAgentProofs(opts.DaemonURL, completion.now),
 		pool:                 opts.Pool,
 		handlers:             opts.Handlers,
 		prepare:              opts.PrepareRepository,
@@ -390,6 +395,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
 		{"POST /legion/v1/reviews/submit", s.submitReview},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
+		{"POST " + issueRetryPath, s.retryIssues},
+		{"POST " + issuePodDeletePath, s.deleteIssuePod},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
 		{"POST " + cancelTurnPath, s.claimCancelTurn},
@@ -398,15 +405,15 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
 		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/gates/register", s.removedGateRoute},
-		{"POST /legion/v1/plans/register", s.registerPlan},
-		{"POST " + taskTakePath, s.takeTask},
+		{"POST /legion/v1/plans/register", s.byProof(s.registerPlan)},
+		{"POST " + taskTakePath, s.byProof(s.takeTask)},
 		{"POST /legion/v1/tasks/stop", s.removedTaskStopRoute},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
 		{"POST /legion/v1/stall/stopped", s.stallStopped},
 		{"POST /legion/v1/signoff", s.signOff},
-		{"POST /legion/v1/roots/close", s.closeRoot},
+		{"POST /legion/v1/roots/close", s.byProof(s.closeRoot)},
 		{"POST /legion/v1/defects/report", s.reportDefect},
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
@@ -442,6 +449,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
 		{"POST " + OperatorCheckRescheduleRoute, s.operator(s.operatorCheckReschedule)},
+		{"POST " + OperatorActorDeleteRoute, s.operator(s.operatorActorDelete)},
 
 		{"/", s.noRoute},
 	}

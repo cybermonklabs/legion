@@ -30,24 +30,6 @@ Run each command from `packages/envoy`, unless it names another directory.
   On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
   together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default.
 
-- To run a named Dispatch API test on the build service, send one Bazel label to the launcher:
-
-  ```sh
-  "$LEGION_REMOTE_TEST" --ref "$sha" --owner "$owner" --project "$project" \
-    --bazel //packages/envoy/internal/dispatch/api/tests/issues:issues_test \
-    --test-arg '-test.run=^TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader$'
-  ```
-
-  Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
-  Name the package that holds the test's file.
-  On `<subject>_test`, the name filter selects tests from the whole package, not just the first shard.
-  The target still applies its configured exclusions and starts its own PostgreSQL.
-  It can leave out a test that has a file of its name in the package's `no_database_tests/` or `test_membership/<group>/`:
-  send the label of that group's target instead, which `packages/envoy/internal/dispatch/api/tests/parts.bzl` names.
-  Most tests of the capability check in `rest` run in three such groups, because together with the package's other tests they fill `rest_test`'s limit.
-  A new test in one of the files below needs its empty file in that file's group, or it runs in `rest_test`:
-  `capability_matrix_posts` for `capability_matrix_{asks,comments,documents,messages}_test.go`, `capability_matrix_issues` for every other `capability_matrix_*_test.go`, and `capability_checks` for every other `capability_*_test.go` and `unreadable_states_test.go`.
-
 - An added, moved, deleted or edited Go file: `bazel run //:gazelle` from the repository root, then commit the `BUILD.bazel` files it writes.
 
 - A changed contract source in `packages/contracts`: `bun run gen:go` in `packages/contracts`, then commit the `*generated.go` files it writes.
@@ -68,6 +50,9 @@ Run each command from `packages/envoy`, unless it names another directory.
 
 - Open a copied bucket in tests with `bus.EnsureKeyValue` on a connection from `internal/bus/bustest`.
   See [Envoy's copied-bucket rules](ARCHITECTURE.md#invariants) and the [bucket command guide](infra/docs/buckets.md) for creation and recovery.
+
+- A program that stores messages in the log sends a new form of message name or text on a stack only once fan-out runs there with a release that reads that form.
+  Fan-out writes a gap instead of the copy for a message it cannot read, and never tries that message again.
 
 - See [The Dispatch server](ARCHITECTURE.md#the-dispatch-server) for listener reads, event locks and credential-bearing responses.
 
@@ -99,7 +84,6 @@ Run each command from `packages/envoy`, unless it names another directory.
     Otherwise it takes a block for removed once a later release stores the block's text as a range of its version (`ARCHITECTURE.md`, "Invariants").
 
   - A new comment, document block or block reference, or a change of what the graph says about one: does the same transaction write its node and its links?
-    Compare `QueueCommentRow` and `QueueCommentCreated` (`internal/dispatch/api/core/conversationkit/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/documents/artifacts.go`).
     Otherwise links show wrong data.
 
   - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`ParentStatusConflictOf`, or `createParentConflict` for a new issue, both in `internal/dispatch/api/issues/issuekit/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/issues/issuekit/issue_patch.go`)?
@@ -124,7 +108,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `Node` (`internal/dispatch/refs/graph.go`), which takes the reader.
 
   - Code behind the caller gate that acts for the request's caller: can it act for somebody whom the gate did not admit?
-    Compare `AdmittedCallerOf` (`internal/dispatch/api/core/route_callers.go`).
+    Compare `AdmittedCallerOf` (`internal/dispatch/api/core/sightkit/route_callers.go`).
 
   - A route that stores the text of a comment or a message: can the text hold an ask block, which shows a question that nobody can answer?
     Compare `BlockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/core/conversationkit/comment_create.go`).
@@ -142,7 +126,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `lockedComment` (`internal/dispatch/api/conversations/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
 
   - A route that writes and stands outside the API's route table (`internal/dispatch/api/routes_table.go`): can a repeat of its request do harm?
-    Compare `keyedWrites` (`internal/dispatch/api/usecases/request_keys.go`).
+    Compare `KeyedWrites` (`internal/dispatch/api/usecases/request_keys.go`).
 
   - A write that a route makes: can a repeat of the request make it twice and do harm?
     Compare `MarkRequestKeyCommitted` (`internal/dispatch/api/core/requestkit/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.

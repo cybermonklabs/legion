@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
@@ -27,10 +28,9 @@ const (
 )
 
 var (
-	owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d") +
-		` and not ` + model.LaterReleaseCommentAttemptSQL("d")
+	owedCommentAttempt       = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL("d")
 	supersededCommentAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL +
-		` and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` and not ` + model.LaterReleaseCommentAttemptSQL("d")
+		` and ` + model.MentionAttemptDeliveredLaterSQL("d")
 	commentAttemptMentionGone = `not exists (
 		select 1 from comment_mentions cm where cm.comment_id = d.comment_id and cm.target = d.target
 	)`
@@ -38,20 +38,24 @@ var (
 		select 1 from comments c
 		where c.id = d.comment_id and (
 			c.issue_key is not null
+			or c.direct_session_id is not null
 			or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
 		)
 	)`
 )
 
 func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
-	if s.Deps.Envoy == nil {
-		s.resumeStoppedDefinitions(ctx)
-		return nil
-	}
 	if !s.Detached.Begin(1) {
 		return nil
 	}
 	defer s.Detached.Done()
+	if err := core.RunSweep(ctx, "saved report notices", func() error { return legionkit.Of(s.Server).SettleReportNotices(ctx) }); err != nil {
+		return err
+	}
+	if s.Deps.Envoy == nil {
+		s.resumeStoppedDefinitions(ctx)
+		return nil
+	}
 	questions := &graph.Server{Server: s.Server}
 	if err := core.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {
 		return err
@@ -242,7 +246,6 @@ func (s *Server) SettleUndeliverableMention(ctx context.Context, undeliverable U
 		failed, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 			update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
 			where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
-			  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
 			  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 			returning `+inboxsql.CommentDeliveryColumns,
 			comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
@@ -275,7 +278,7 @@ func (s *Server) runDeliverySettlement(
 		return core.ErrSweepCutoff
 	}
 	return pool.InBackground(ctx, store.BackgroundStep{
-		Name: "delivery-sweep", Subject: commentID, Hold: -1,
+		Name: "delivery-sweep", Subject: commentID,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			return s.Deps.Events.LockOwners(ctx, tx, receipt)
 		},
@@ -311,17 +314,20 @@ func (t *settlementTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *settlementTx) before(ctx context.Context) error {
 	left := t.cutoff.At.Sub(t.cutoff.Clock.Now())
-	if left <= 0 || ctx.Err() != nil {
+	if left <= 0 {
 		return core.ErrSweepCutoff
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	ms := strconv.FormatInt(store.AtLeastMilliseconds(left), 10)
 	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
 		return err
 	}
-	if !t.cutoff.Clock.Now().Before(t.cutoff.At) || ctx.Err() != nil {
+	if !t.cutoff.Clock.Now().Before(t.cutoff.At) {
 		return core.ErrSweepCutoff
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (t *settlementTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {

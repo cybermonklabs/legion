@@ -1,4 +1,4 @@
-import type { NodeStateInput, PointerInput } from "../dispatch-api.generated";
+import type { PointerInput } from "../dispatch-api.generated";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MAX_ISSUE_COMPONENTS,
@@ -13,7 +13,6 @@ import {
   DISPATCH_BLOCK_UNITS,
   ISSUE_COMPONENTS_MODES,
   MAX_COMMENT_MENTIONS,
-  NODE_VISIBILITIES,
   PATH_KEEPS_BYTES,
   PRIORITY_SCHEDULING,
   PROJECT_KEY_PATTERN,
@@ -403,7 +402,7 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 
 const commentOwner = documentOwnerValidation(true);
 const COMMENT_OWNER_RULE =
-  "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+  "Use issue or a supported ref, unless session names the direct-post session or reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
 const COMMENT_UNDER_RULE =
   "under places the comment in its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
 const COMMENT_UNDER_EXCLUDES = [
@@ -422,11 +421,17 @@ const ASK_RESPONDS_TO_RULE =
   "responds_to places the ask beside an earlier ask or comment of its issue's conversation tree: name no project, artifact or anchor with it.";
 const COMMENT_RESPONDS_TO_RULE =
   "responds_to places the comment beside an earlier ask or comment of its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const ASK_REFUSAL_RULE =
+  "Give refusal (--refusal) only with force (--force): it names the refusal that you read before you ask again.";
 const AFTER_RULE =
   "after goes with under: it names the node right above the new place among the nodes right under under's node, or the under address itself for the first place.";
 
 function afterHasUnder(input: Readonly<Record<string, unknown>>): boolean {
   return input["after"] === undefined || input["under"] !== undefined;
+}
+
+function refusalHasForce(input: Readonly<Record<string, unknown>>): boolean {
+  return input["refusal"] === undefined || input["force"] === true;
 }
 
 function standsUnderAlone(
@@ -453,10 +458,11 @@ function askProblem(value: unknown): string | undefined {
       ASK_RESPONDS_TO_RULE,
     ],
     [afterHasUnder(value as Readonly<Record<string, unknown>>), AFTER_RULE],
+    [refusalHasForce(value as Readonly<Record<string, unknown>>), ASK_REFUSAL_RULE],
   ]);
 }
 
-const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE}`;
+const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE} ${ASK_REFUSAL_RULE}`;
 
 const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => askProblem(value) === undefined,
@@ -464,12 +470,23 @@ const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
   refusal: (value) => askProblem(value) ?? ASK_RULE,
 };
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
+const COMMENT_SESSION_RULE =
+  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to.";
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn. With responds_to, add under with the address of the ask that the row responds_to names stands under.";
 const COMMENT_UNDER_MESSAGE_RULE =
-  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions: drop mentions, and reach another party with a comment on the issue.";
+  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions and no delivery: drop them, and reach another party with a comment on the issue.";
 const COMMENT_AFTER_MESSAGE_RULE =
   "an under that names a message makes the comment a reply in that message's thread, which takes no after or responds_to: drop them.";
+
+const COMMENT_SESSION_EXCLUDES = [
+  ...COMMENT_BARE_REPLY_EXCLUDES,
+  "reply_to_ask",
+  "turn",
+  "under",
+  "after",
+  "responds_to",
+] as const;
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -510,14 +527,22 @@ export function isBareCommentReply(input: Readonly<Record<string, unknown>>): bo
 
 function commentProblem(value: unknown): string | undefined {
   const input = value as Readonly<Record<string, unknown>> & {
+    readonly session?: unknown;
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
+    readonly delivery?: unknown;
     readonly under?: unknown;
     readonly after?: unknown;
     readonly responds_to?: unknown;
   };
   const mention = mentionProblem(input.mentions);
+  if (input.session !== undefined) {
+    return brokenParts([
+      [COMMENT_SESSION_EXCLUDES.every((name) => input[name] === undefined), COMMENT_SESSION_RULE],
+      [mention === undefined, mention ?? ""],
+    ]);
+  }
   return brokenParts([
     [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
     [
@@ -531,8 +556,8 @@ function commentProblem(value: unknown): string | undefined {
     [
       typeof input.under !== "string" ||
         underMessage(input.under) === undefined ||
-        !Array.isArray(input.mentions) ||
-        input.mentions.length === 0,
+        (input.delivery === undefined &&
+          (!Array.isArray(input.mentions) || input.mentions.length === 0)),
       COMMENT_UNDER_MESSAGE_RULE,
     ],
     [afterHasUnder(input), AFTER_RULE],
@@ -546,7 +571,7 @@ function commentProblem(value: unknown): string | undefined {
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_SESSION_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -557,7 +582,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
+  "status done requires a nonblank reason. An ordinary close posts it as a comment before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
@@ -997,6 +1022,8 @@ const MESSAGE_ARGUMENT =
   "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
 
+const MESSAGE_IS_A_COMMENT = "Every message is stored as a comment with the same ID.";
+
 const ASK_BOUND_RULE =
   "The server limits the question and options together. Use dispatch limits to read the bound. Ask one thing and put the reasoning in the document.";
 
@@ -1253,7 +1280,7 @@ function resultProblem(value: unknown): string | undefined {
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
   "issue's Verification document. With project, it prints stored spec-file check results at " +
-  "the commit. Use reads to list the project's historical CI-results run receipts there.";
+  "the commit.";
 
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
@@ -1264,17 +1291,14 @@ function resultsProblem(value: unknown): string | undefined {
   if (project !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
-      return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
+      return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results or historical run receipts.`;
-    }
-    if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists historical CI-results run receipts and cannot be used with check (--check). Drop --check to read receipts or --reads to read that check's results.";
+      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results.`;
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "reads"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
@@ -1283,6 +1307,8 @@ function resultsProblem(value: unknown): string | undefined {
 export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not a passage";
 
 export const SEARCH_KIND_DEPTH = 100;
+
+export const SEARCH_RANKED_WORDS_MAX = 150;
 
 export const SEARCH_TOTAL_CAP = 1000;
 
@@ -1312,8 +1338,11 @@ const API_APPROVAL_CORRECTION_PATH =
 
 const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
 
-export function isSessionMoveAPIPath(path: string): boolean {
-  return path === SESSION_MOVE_API_PATH;
+const SESSION_MOVE_OF_SESSION = /^\/api\/internal\/session-moves\/[\w-]+$/;
+
+export function sessionMoveReservationMethod(path: string): "POST" | "PUT" | undefined {
+  if (path === SESSION_MOVE_API_PATH) return "POST";
+  return SESSION_MOVE_OF_SESSION.test(path) ? "PUT" : undefined;
 }
 
 export function isSessionMoveRoute(route: string): boolean {
@@ -1337,7 +1366,7 @@ export type DispatchKeyedCreateOutcome =
   | { readonly status: "refused"; readonly code: string };
 
 const API_PATH_RULE =
-  'path begins /api/v1 or /api/v2, or is /auth/whoami for a GET. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2, is /auth/whoami for a GET, or is /api/internal/session-moves/<session_id>, sent with method PUT alone. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1353,8 +1382,9 @@ function apiPathProblem(value: unknown): string | undefined {
   const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
   if (typeof path !== "string") return undefined;
   const named = JSON.stringify(path);
-  if (isSessionMoveAPIPath(path)) {
-    return method === "POST" ? undefined : `path ${named} requires method POST.`;
+  const reserves = sessionMoveReservationMethod(path);
+  if (reserves !== undefined) {
+    return method === reserves ? undefined : `path ${named} requires method ${reserves}.`;
   }
   const route = path.split("?", 1)[0] ?? "";
   if (API_APPROVAL_CORRECTION_PATH.test(path) && method !== "POST")
@@ -1437,25 +1467,7 @@ const BLOCK_INDEX_OWED_RULE =
   "Dispatch first checks document access and whether the command permits references from that issue or project. " +
   "If the newest version still needs indexing, a block reference without @vN can return BLOCK_INDEX_OWED, naming the document and version. " +
   "A visible decision or reading resolves if its state is not gone. Every other block ID returns BLOCK_INDEX_OWED, including hidden and unknown IDs. " +
-  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind. " +
-  "A write retried under the same Idempotency-Key returns the same refusal";
-
-const NODE_UNDER_ISSUE =
-  "the dispatch:// address of a node of the issue you may see: the issue itself " +
-  "(dispatch://KEY-1), a document (dispatch://KEY-1/spec) or one of its blocks " +
-  "(dispatch://KEY-1/spec#b-<id>), an ask, a comment or a message or one of their blocks, or a " +
-  "lens (dispatch://lens/<uuid>), a finding (dispatch://lens/<uuid>#b-<id>), a risk " +
-  "(dispatch://risk/<uuid>) or a constraint (dispatch://constraint/<uuid>) of the issue; any " +
-  "other node is 404 NOT_FOUND, but a block of a visible document of the issue whose block " +
-  "index is owed is 409 BLOCK_INDEX_OWED";
-
-const LENS_KIND_RULE =
-  "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
-  "botec (GET /api/v2/lens-kinds lists every kind); an id the catalogue " +
-  "does not hold is refused with 400 INVALID_POINTER";
-
-const REASONING_WRITE_RULE =
-  "The write adds no event and sends no notification. Readers see the change when they read the node. A refusal stores nothing.";
+  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind";
 
 export const POINTER_KINDS = [
   "has_kind",
@@ -1463,28 +1475,6 @@ export const POINTER_KINDS = [
   "constrained_by",
   "prevented_by",
 ] as const satisfies readonly PointerInput["kind"][];
-
-export const POINTER_ACTIONS = [
-  "append",
-  "retract",
-  "retarget",
-] as const satisfies readonly PointerInput["action"][];
-
-export const WRITABLE_NODE_STATES = [
-  "proposed",
-  "overtaken",
-  "live",
-  "gone",
-] as const satisfies readonly NodeStateInput["state"][];
-
-function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: string): E {
-  return z
-    .enum(NODE_VISIBILITIES)
-    .describe(
-      `Who ${what} for: project or author. Left out, it is the visibility of the node it is written under or on, and project where there is none; project under or on a node reserved for its author is refused with 400 VISIBILITY_WIDER_THAN_PARENT, naming both nodes. author keeps it to you alone and is refused with 403 AUTHOR_NAMES_NOBODY under the deployment's shared agent token, which proves no author.`
-    )
-    .optional();
-}
 
 const CONVERSATION_SOURCES =
   "an ask a person answered (dispatch://KEY/ask/<id>), a comment or message a person wrote, " +
@@ -1594,9 +1584,6 @@ function firstCheckArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<s
   );
 }
 
-const POINTER_FROM_RULE =
-  "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
-
 function configProblem(value: unknown): string | undefined {
   const input = value as {
     action?: unknown;
@@ -1651,9 +1638,7 @@ function configProblem(value: unknown): string | undefined {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       return "Expected a JSON object.";
     const fields: readonly string[] = entry.fields;
-    const strays = Object.keys(parsed).filter(
-      (key) => !fields.includes(key) && !entry.readOnlyFields.includes(key)
-    );
+    const strays = Object.keys(parsed).filter((key) => !fields.includes(key));
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (
@@ -1727,22 +1712,19 @@ export {
   ISSUE_UPDATE_RULE,
   imagesArgument,
   issueUpdateProblem,
-  LENS_KIND_RULE,
   lazyToolSpecs,
   MESSAGE_ARGUMENT,
+  MESSAGE_IS_A_COMMENT,
   mergeBotDayProblem,
   messageValidation,
-  NODE_UNDER_ISSUE,
   OWNER_REFERENCE,
   PLAN_TASK_WRITE_RULES,
-  POINTER_FROM_RULE,
   PRIORITY_SCHEDULING,
   preconditionArgument,
   projectKeyValidation,
   READ_MENTIONS_PAGE_LIMIT,
   READ_REFERENCE_DIRECTIONS,
   READ_VIEWS,
-  REASONING_WRITE_RULE,
   RELATED_CHECK_RESULT,
   RELEASE_ASK_OPTIONS,
   RESULT_CARRY_REASON,
@@ -1750,7 +1732,6 @@ export {
   RESULT_SHAPE_RULE,
   RESULTS_OWNER_RULE,
   readValidation,
-  reasoningVisibility,
   resultProblem,
   resultsProblem,
   reviewValidation,

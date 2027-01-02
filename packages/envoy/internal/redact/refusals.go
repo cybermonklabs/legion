@@ -64,6 +64,7 @@ var refusalTemplates = []string{
 	sessionHeld + ": a machine's own Google identity, which holds" + untilExpiry + ". Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`" + orOwnName,
 	sessionHeld + ": a machine's own Google identity, which holds" + untilExpiry + " and may not trade under it now" + ownName,
 	sessionHeld + ": a Kubernetes service account's pods, which hold" + untilExpiry + ownName,
+	sessionHeld + ": the instances of an OIDC issuer's workload account, which hold" + untilExpiry + ownName,
 	sessionHeld + ": a GitHub Actions workflow, which holds" + untilExpiry + ownName,
 	sessionHeld + ", which holds" + untilExpiry + ownName,
 	"The session name '{session}' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.",
@@ -138,6 +139,8 @@ var plainNames = regexp.MustCompile(`^[a-z0-9/_-]+(?:,[a-z0-9/_-]+)+$`)
 
 var uuidOrIPv4Host = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|^https?://[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]{1,5})?`)
 
+var clusterIssuer = regexp.MustCompile(`^https://container\.googleapis\.com/v1/projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/locations/[a-z][a-z0-9-]{0,28}[a-z0-9]/clusters/[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?[.,;)]*$`)
+
 func valueHoldsToken(value string) bool {
 	rest, digits := uuidOrIPv4Host.ReplaceAllString(value, ""), 0
 	for _, r := range rest {
@@ -145,7 +148,7 @@ func valueHoldsToken(value string) bool {
 			digits++
 		}
 	}
-	return digits > 8 || len(rest) > 100 || holdsToken(value)
+	return digits > 8 || (len(rest) > 100 && !clusterIssuer.MatchString(value)) || holdsToken(value)
 }
 
 func holdsToken(text string) bool {

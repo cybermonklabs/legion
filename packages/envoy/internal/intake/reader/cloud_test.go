@@ -3,6 +3,7 @@ package reader
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -22,6 +23,9 @@ type confirmCountingQueue struct {
 
 func (q confirmCountingQueue) Take(ctx context.Context, most int) ([]queue.Taken, error) {
 	batch, err := q.Queue.Take(ctx, most)
+	for ctx.Err() == nil && len(batch) == 0 && (err == nil || errors.Is(err, queue.ErrUnanswered)) {
+		batch, err = q.Queue.Take(ctx, most)
+	}
 	for i, item := range batch {
 		batch[i] = confirmCountingItem{Taken: item, confirmed: q.confirmed}
 	}

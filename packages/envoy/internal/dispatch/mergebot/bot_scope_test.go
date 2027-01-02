@@ -6,19 +6,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestMergeBotScope is c-bot-scope (INFRA-7964's Verification). The bot takes only pull requests
@@ -29,7 +22,7 @@ import (
 // The fork fact is GitHub's isCrossRepository. Where no read or event has given it, it counts as
 // in the repository, and such a pull request cannot be ready: an approval counts only where
 // WindowReconcile.writePull confirmed it (delivery/window_facts.go, unconfirmedReview), and that
-// transaction writes cross_repository from the same read (delivery/window_reconcile.go). A check
+// transaction writes cross_repository from the same read (delivery/window_pull_writes.go). A check
 // that only a group's run can prove has no result due at the head, so the issue's results list no
 // failing check (c-post-rule's group_only_not_due_at_head proves that reader); the build-service
 // tester takes the pull request on those results.
@@ -82,7 +75,9 @@ func TestMergeBotScope(t *testing.T) {
 		if g := mergebot.Build(in); !slices.Equal(botMembers(g), []int{1}) {
 			t.Fatalf("the group holds %v and leaves out\n%s\nwant #1", botMembers(g), leftOutText(g.LeftOut))
 		}
-		in.Results[1] = mergebot.IssueResults{Read: true, Failing: []string{"c-group-only"}}
+		failing := in.Results[1]
+		failing.Failing = []string{"c-group-only"}
+		in.Results[1] = failing
 		if g := mergebot.Build(in); len(g.Members) != 0 || len(g.LeftOut) != 1 || g.LeftOut[0].Reason != mergebot.LeftOutIssueResultsNotPassed {
 			t.Fatalf("control: the group holds %v and leaves out\n%s\nwant #1 left out as issue_results_not_passed", botMembers(g), leftOutText(g.LeftOut))
 		}
@@ -101,6 +96,9 @@ func forkLeftOut(t *testing.T, mode string) {
 	r := newStagingRig(t)
 	useIssueTeller(t, r)
 	r.b.Modes[stagingRepo] = mode
+	if mode == mergebot.ModeLand {
+		useBuildTesterForLanding(t, r)
+	}
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 4}
 	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 		return mergebot.IssueResults{Read: true}, nil
@@ -136,6 +134,9 @@ func forkLeftOut(t *testing.T, mode string) {
 	}
 
 	r.readiness.Snapshot.BaseSHA = "base-2"
+	for i := range r.readiness.Snapshot.PullRequests {
+		setStagingGitHubInputs(&r.readiness.Snapshot.PullRequests[i], "base-2")
+	}
 	second := recordBotGroup(t, r, mode)
 	if second.ID == first.ID || !slices.Equal(botMembers(second), []int{1}) || len(second.LeftOut) != 1 ||
 		second.LeftOut[0].Number != 2 || second.LeftOut[0].Head != fork.Head || second.LeftOut[0].Reason != mergebot.LeftOutFromFork {
@@ -156,12 +157,42 @@ func forkLeftOut(t *testing.T, mode string) {
 			t.Fatalf("staging %s holds #2 from a fork: %+v", s.ID, s.Members)
 		}
 	}
+	if mode == mergebot.ModeLand {
+		requireBuildJobsLeaveOutTheFork(t, r)
+	}
 	r.builder.mu.Lock()
 	defer r.builder.mu.Unlock()
 	for _, push := range r.builder.sent {
 		if slices.ContainsFunc(push.Members, func(m conflicts.StageMember) bool { return m.Number == 2 }) {
 			t.Fatalf("a staging push holds #2 from a fork: %+v", push)
 		}
+	}
+}
+
+func requireBuildJobsLeaveOutTheFork(t *testing.T, r *stagingRig) {
+	t.Helper()
+	var tested []int
+	for _, s := range r.all(t) {
+		for _, push := range s.Pushes {
+			events, err := r.s.BuildEvents(t.Context(), stagingRepo, s.ID, push.N)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range events {
+				if e.Kind != mergebot.BuildJobCreated {
+					continue
+				}
+				if ref, _ := mergebot.BuildPlanCheckoutForTest(t, r.b.BuildTester, e.Name); s.Tester != mergebot.TesterBuild || ref != s.SHA {
+					t.Fatalf("build Job %s of staging %+v checks out %q; want the staging's commit under the build tester", e.Name, s, ref)
+				}
+				for _, m := range s.Members {
+					tested = append(tested, m.Number)
+				}
+			}
+		}
+	}
+	if !slices.Contains(tested, 1) || slices.Contains(tested, 2) {
+		t.Fatalf("the build Jobs test the members %v; want #1 from the repository and never #2 from a fork; logs=%s", tested, r.logs.String())
 	}
 }
 
@@ -187,11 +218,7 @@ func useIssueTeller(t *testing.T, r *stagingRig) {
 			t.Fatal(err)
 		}
 	}
-	database := &store.Store{Pool: r.p}
-	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	r.b.Teller = delivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker})
+	startIssueTeller(t, r)
 }
 
 func forkStagingEndsUnpushed(t *testing.T, mode string) {
@@ -199,6 +226,10 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 	r := newStagingRig(t)
 	useIssueTeller(t, r)
 	r.b.Modes[stagingRepo] = mode
+	build := mode == mergebot.ModeLand
+	if build {
+		useBuildTesterForLanding(t, r)
+	}
 	if r.group.Mode != mode {
 		r.group.Mode = mode
 		r.recordGroup(t)
@@ -212,6 +243,9 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 	}
 	staging := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA,
 		Members: members, StartedMode: mode}
+	if build {
+		staging.Tester = mergebot.TesterBuild
+	}
 	if ok, err := r.s.StartStaging(t.Context(), staging, nil); err != nil || !ok {
 		t.Fatalf("start the staging = %t %v", ok, err)
 	}
@@ -229,6 +263,11 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 	r.builder.mu.Unlock()
 	if calls != 0 || pushes != 0 {
 		t.Fatalf("%s: the staging that holds #2 from a fork built %d times and pushed %d times; want neither", mode, calls, pushes)
+	}
+	if build {
+		if events, err := r.s.BuildEvents(t.Context(), stagingRepo, staging.ID, 1); err != nil || len(events) != 0 {
+			t.Fatalf("%s: the build staging that holds #2 from a fork journaled %+v, %v; want no build Job", mode, events, err)
+		}
 	}
 	ended, found, err := r.s.Staging(t.Context(), stagingRepo, staging.ID)
 	if err != nil || !found || ended.Verdict != mergebot.StagingNotReady {
@@ -252,14 +291,7 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 
 func recordBotGroup(t *testing.T, r *stagingRig, mode string) mergebot.Group {
 	t.Helper()
-	var now time.Time
-	if err := r.p.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
-		t.Fatal(err)
-	}
-	r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
-	r.readiness.Evaluation.Judgement = storetest.Judgement(t, r.p, now)
-	r.readiness.Evaluation.PassAt = now
-	r.recordWindowDecision(t, stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.readiness.Evaluation.Judgement)
+	r.judgeWindow(t)
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 	if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {
 		t.Fatalf("the bot recorded no group: logs=%s", r.logs.String())

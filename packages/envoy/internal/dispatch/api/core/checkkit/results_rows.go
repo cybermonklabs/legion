@@ -23,29 +23,55 @@ import (
 
 const CheckResultSelect = core.CheckResultColumnsBeforeObserved + `observed` + core.CheckResultColumnsAfterObserved
 
-func LoadCheckResults(ctx context.Context, q core.Queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
+// LoadCheckResults are the results of a document's checks by check, those that the request may not see included
+// (store.OwnerJudgesChecks). An answer leaves the hidden ones out.
+func LoadCheckResults(ctx context.Context, q store.Queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
 	return loadCheckResults(ctx, q, artifactID, CheckResultSelect)
 }
 
-func loadCheckResults(ctx context.Context, q core.Queryer, artifactID, selected string) (map[string][]displaymodel.CheckResult, error) {
-	rows, err := q.Query(ctx, selected+`
-		where check_artifact_id = $1::uuid
-		order by check_block_id, coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
-	`, artifactID)
+func loadCheckResults(ctx context.Context, q store.Queryer, artifactID, selected string) (results map[string][]displaymodel.CheckResult, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		results, err = readCheckResults(ctx, q, artifactID, selected)
+		return err
+	})
+	return results, err
+}
+
+// LoadResultsOfCheck are the results of one check, the newest first, those that the request may not see included
+// (store.OwnerJudgesChecks).
+func LoadResultsOfCheck(ctx context.Context, q store.Queryer, artifactID, blockID string) (results []displaymodel.CheckResult, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		results, err = collectCheckResults(ctx, q, artifactID, CheckResultSelect+`
+		where check_artifact_id = $1::uuid and check_block_id = $2
+		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, blockID)
+		return err
+	})
+	return results, err
+}
+
+func collectCheckResults(ctx context.Context, q store.Queryer, artifactID, query string, more ...any) ([]displaymodel.CheckResult, error) {
+	rows, err := q.Query(ctx, query, append([]any{artifactID}, more...)...)
 	if err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
-	defer rows.Close()
-	results := map[string][]displaymodel.CheckResult{}
-	for rows.Next() {
-		result, err := ScanCheckResult(rows)
-		if err != nil {
-			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
-		}
-		results[result.CheckBlockID] = append(results[result.CheckBlockID], result)
-	}
-	if err := rows.Err(); err != nil {
+	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (displaymodel.CheckResult, error) { return ScanCheckResult(row) })
+	if err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+	}
+	return results, nil
+}
+
+func readCheckResults(ctx context.Context, q store.Queryer, artifactID, selected string) (map[string][]displaymodel.CheckResult, error) {
+	every, err := collectCheckResults(ctx, q, artifactID, selected+`
+		where check_artifact_id = $1::uuid
+		order by check_block_id, coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
+	`)
+	if err != nil {
+		return nil, err
+	}
+	results := map[string][]displaymodel.CheckResult{}
+	for _, result := range every {
+		results[result.CheckBlockID] = append(results[result.CheckBlockID], result)
 	}
 	if err := annotateCIAttesters(ctx, q, results); err != nil {
 		return nil, err
@@ -65,14 +91,17 @@ func loadObserved(ctx context.Context, q core.Queryer, checks []displaymodel.Che
 	if len(recorded) == 0 {
 		return nil
 	}
-	rows, err := q.Query(ctx, `select id::text, observed from check_results where id = any($1::uuid[])`, slices.Collect(maps.Keys(recorded)))
-	if err != nil {
-		return fmt.Errorf("read the observed texts of %d results: %w", len(recorded), err)
-	}
-	var id, observed string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &observed}, func() error {
-		recorded[id].Observed = observed
-		return nil
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select id::text, observed from check_results where id = any($1::uuid[])`, slices.Collect(maps.Keys(recorded)))
+		if err != nil {
+			return err
+		}
+		var id, observed string
+		_, err = pgx.ForEachRow(rows, []any{&id, &observed}, func() error {
+			recorded[id].Observed = observed
+			return nil
+		})
+		return err
 	}); err != nil {
 		return fmt.Errorf("read the observed texts of %d results: %w", len(recorded), err)
 	}
@@ -89,7 +118,7 @@ func ScanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.Surface, &result.Run,
 		&result.Observed, &result.CommitSHA, &result.NegativeControl, &result.Failed, &result.Skipped,
 		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
-		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
+		&result.CreatedAt, &result.EventSeq, &result.CommitRepo, &result.CommitRepoID,
 		&recordedAt, &result.RunBranch, &result.CheckSubject, &result.CheckProgram,
 		&result.CarriedFrom, &result.CIAbsent, &result.CISuperseded, &result.CISupersedingRunID,
 		&result.RequestID, &result.AttemptID, &result.Ran,
@@ -137,7 +166,7 @@ const fallbackCommitScope = `check_artifact_id = $1::uuid and check_block_id = $
 const fallbackSupersessionScope = fallbackCommitScope +
 	` and (check_version = $5 or check_sha256 = $6 or check_version = any($7::integer[]))`
 
-func equivalentFallbackVersions(ctx context.Context, q core.Queryer, check *displaymodel.CheckBlock, repo, sha string) ([]int32, error) {
+func equivalentFallbackVersions(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, repo, sha string) ([]int32, error) {
 	rows, err := q.Query(ctx, `select distinct check_version, check_sha256 from check_results where `+fallbackCommitScope+`
 		and check_version <> $5 and check_sha256 <> $6`, check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256)
 	if err != nil {
@@ -165,21 +194,24 @@ func equivalentFallbackVersions(ctx context.Context, q core.Queryer, check *disp
 	return matching, nil
 }
 
-func ReadCISupersession(ctx context.Context, q core.Queryer, check *displaymodel.CheckBlock, repo, sha string) (ciSupersession, error) {
-	versions, err := equivalentFallbackVersions(ctx, q, check, repo, sha)
-	if err != nil {
-		return CiNeverSuperseded, err
-	}
+func ReadCISupersession(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, repo, sha string) (ciSupersession, error) {
 	var state int16
-	err = q.QueryRow(ctx, `select coalesce((
+	err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		versions, err := equivalentFallbackVersions(ctx, q, check, repo, sha)
+		if err != nil {
+			return err
+		}
+		err = q.QueryRow(ctx, `select coalesce((
 		select ci_superseded from check_results where `+fallbackSupersessionScope+`
 		order by ci_superseding_run_id desc, (ci_superseded = 2) desc, ci_superseded desc
 		limit 1), 0)`,
-		check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256, versions).Scan(&state)
-	if err != nil {
-		return CiNeverSuperseded, fmt.Errorf("read the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
-	}
-	return ciSupersession(state), nil
+			check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256, versions).Scan(&state)
+		if err != nil {
+			return fmt.Errorf("read the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
+		}
+		return nil
+	})
+	return ciSupersession(state), err
 }
 
 type ciSupersessionKey struct {
@@ -200,7 +232,7 @@ func (r *ciSupersessionReads) superseded(ctx context.Context, q core.Queryer, ch
 	}
 	if !r.loaded {
 		r.loaded = true
-		r.err = r.load(ctx, q)
+		r.err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error { return r.load(ctx, q) })
 	}
 	return r.marked[ciSupersessionKey{check.ArtifactID, check.BlockID, strings.ToLower(repo), sha}], r.err
 }
@@ -262,7 +294,7 @@ var fallbackMarkedVersionsSQL = `
 		on current_version.id is not null and current_text.artifact_id = marked.artifact
 			and current_text.block_id = marked.block and current_text.version = marked.version`
 
-func (r *ciSupersessionReads) load(ctx context.Context, q core.Queryer) error {
+func (r *ciSupersessionReads) load(ctx context.Context, q store.Queryer) error {
 	asks := r.asked()
 	if len(asks) == 0 {
 		return nil

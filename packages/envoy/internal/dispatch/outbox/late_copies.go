@@ -111,16 +111,18 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `
 		with published as materialized (
-			select e.id, e.published_destinations, e.refused_destinations
-			from events e
+			select e.id from event_delivery e
 			where e.id = any($1) and e.published_at is not null
-			order by e.id
-			for no key update
+			order by e.id offset 0
+		), locked as materialized (
+			select s.id, s.published_destinations, s.refused_destinations
+			from published p
+			cross join lateral event_delivery_lock(p.id) s
 		)
-		select k.id, p.id is null, p.published_destinations, array(select jsonb_object_keys(p.refused_destinations))
+		select k.id, l.id is null, l.published_destinations, array(select jsonb_object_keys(l.refused_destinations))
 		from unnest($1::bigint[]) as k(id)
-		left join published p on p.id = k.id
-		where p.id is not null or not exists (select from events e where e.id = k.id)
+		left join locked l on l.id = k.id
+		where l.id is not null or not exists (select from events e where e.id = k.id)
 	`, slices.Collect(maps.Keys(ofEvent)))
 	if err != nil {
 		return nil, err
@@ -165,22 +167,23 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 		return settled, nil
 	}
 	if _, err := tx.Exec(ctx, `
-		update events e set published_destinations = e.published_destinations || array(
-			select n.subject from unnest($1::bigint[], $2::text[]) as n(event, subject) where n.event = e.id order by n.subject
+		with named as materialized (
+			select n.event as id, array_agg(n.subject order by n.subject) as subjects
+			from unnest($1::bigint[], $2::text[]) as n(event, subject)
+			group by n.event
 		)
-		where e.id = any($1)
+		update event_delivery_state s set published_destinations = s.published_destinations || n.subjects
+		from named n
+		where s.id = n.id
 	`, named, subjects); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
-		select e.id, $1, r.session, r.reason, r.place, true, false, e.created_at, r.follows_thread
-		from unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::boolean[]) as r(event, session, reason, place, follows_thread)
-		join events e on e.id = r.event
-		where `+model.PersonWordsSQL("e")+`
-		order by e.id, r.session
-		on conflict (event_id, addressee_kind, md5(addressee)) do nothing
-	`, model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
+	if _, err := tx.Exec(ctx, insertRecipientRows(`(
+			select $1::text as kind, named.*
+			from unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::boolean[]) as named(id, addressee, reason, place, follows_thread)
+		) r
+		join events e on e.id = r.id
+		where `+model.PersonWordsSQL("e")+` or public.event_comment_id(e.type, e.payload) is not null`), model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
 		return nil, err
 	}
 	if len(delivered) != 0 {

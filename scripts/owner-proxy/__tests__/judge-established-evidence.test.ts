@@ -20,7 +20,7 @@ test("a live ask reads direct owner replies since opening without exposing the s
     owner,
     cutoff,
     async (path, at) => {
-      expect([path, at]).toEqual([`/api/v1/asks/${ask}`, cutoff]);
+      expect([path, at]).toEqual([`/api/v2/asks/${ask}?include=thread`, cutoff]);
       const reply = {
         id: "22222222-2222-4222-8222-222222222222",
         ask_id: ask,
@@ -29,28 +29,29 @@ test("a live ask reads direct owner replies since opening without exposing the s
         body: "Keep the old queue for this change.",
       };
       return {
-        ask: {
-          id: ask,
-          issue_key: "BUILD-7",
-          created_at: arrived,
-          question: "Sealed question",
-          options: [{ label: "Sealed label" }],
+        id: ask,
+        ref: item,
+        issue_key: "BUILD-7",
+        created_at: arrived,
+        question: "Sealed question",
+        options: [{ label: "Sealed label" }],
+        thread: {
+          replies: [
+            reply,
+            {
+              ...reply,
+              id: "33333333-3333-4333-8333-333333333333",
+              body: "Agent action",
+              author: { ...reply.author, act: { token_id: "proxy" } },
+            },
+            {
+              ...reply,
+              id: "44444444-4444-4444-8444-444444444444",
+              body: "Earlier thread",
+              created_at: before,
+            },
+          ],
         },
-        replies: [
-          reply,
-          {
-            ...reply,
-            id: "33333333-3333-4333-8333-333333333333",
-            body: "Agent action",
-            author: { ...reply.author, act: { token_id: "proxy" } },
-          },
-          {
-            ...reply,
-            id: "44444444-4444-4444-8444-444444444444",
-            body: "Earlier thread",
-            created_at: before,
-          },
-        ],
       };
     }
   );

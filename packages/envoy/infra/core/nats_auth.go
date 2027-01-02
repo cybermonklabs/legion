@@ -109,7 +109,14 @@ type Rules struct {
 // StaticPublishDeny adds denies after the held grants, so they apply in either render.
 //
 // LoginLevel is written in the login user's subscribe queue, server metadata and auth_users.
-// A server takes a new level when it starts. Nil omits the level. Set 0 to lower a hub's level.
+// A server takes a new level when it starts. Nil omits the level. Set 0 to lower a hub's level, and nil
+// only to take its first raise back (infra/docs/nats-hub.md, "The login level").
+//
+// LoginJudge lets the login user also subscribe in natslevel.JudgeQueue, so that a second program sees each
+// sign-in while the auth service answers it, and adds natslevel.JudgeName to auth_users. A server takes it
+// when it starts. On a hub without a LoginLevel it also narrows who may answer: only the queue envoy-auth is
+// left for that, so an auth service that subscribes in another queue, or in none, is locked out, and then
+// nobody gets in. Look on the running servers at its queue first (infra/docs/nats-hub.md, "The judge's queue").
 //
 // PrivateProjectsDaemon names the optional static daemon login alongside the callout service.
 // It retains its daemon permissions and reads all projects, including private projects.
@@ -126,6 +133,7 @@ type Authorization struct {
 	Held                  bool            `json:"-"`
 	StaticPublishDeny     []string        `json:"-"`
 	LoginLevel            *int            `json:"-"`
+	LoginJudge            bool            `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)

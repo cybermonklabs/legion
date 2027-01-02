@@ -200,7 +200,7 @@ export function renderAdvice(
   if (cadence !== undefined && opts.legionRunsIssue !== true) {
     const middle =
       cadence >= 6
-        ? "Stop posting here until a human replies. Their reply ends this: post then what you held back."
+        ? "Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back."
         : "Progress ledger or scratchpad? If so, stop.";
     const sent = cadence === SESSION_WRITES_SINCE_HUMAN_MAX ? `${cadence} or more` : `${cadence}`;
     lines.push(
@@ -243,14 +243,14 @@ export async function legionRunsPostedIssue(
 }
 
 async function legionLabelOnChain(client: DispatchClient, key: string): Promise<boolean> {
-  let issue = await client.getIssue(key);
+  let issue = await client.getIssue(key, []);
   const project = issue.project;
   const read = new Set<string>();
   while (!(issue.labels ?? []).some((label) => /^legion$/i.test(label))) {
     read.add(issue.key);
     const parent = issue.parent ?? null;
     if (parent === null || read.has(parent)) return false;
-    issue = await client.getIssue(parent);
+    issue = await client.getIssue(parent, []);
     if (issue.project !== project) return false;
   }
   return true;

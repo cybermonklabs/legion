@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -41,9 +42,9 @@ const (
 
 	presenceSubjects = "$KV." + native.PresenceBucket + "."
 
-	presenceUnwrittenLine = "listener could not write a session's presence record; if this lasts, check that the bucket exists and that this user may write it"
+	presenceUnwrittenLine = "listener does not know that a session's presence record is written; if this lasts, check that the bucket exists and that this user may write it"
 	presenceWritesLine    = "listener writes presence records again"
-	presenceUnstoppedLine = "listener could not delete a stopped process's presence record; the process reads as live until the record ages"
+	presenceUnstoppedLine = "listener does not know that a stopped process's presence record is deleted; while the record stands, the process reads as live until the record ages"
 )
 
 type presenceHookClock struct {
@@ -102,6 +103,11 @@ func (h *presenceHub) asListener() bus.ConnectOption {
 func (h *presenceHub) rig(t *testing.T, client *bus.Client, options []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessOn(t, client, sessionOptions...), h.AdminURL, h.URL(), nil, options)
+}
+
+func (h *presenceHub) edgeRig(t *testing.T, client *bus.Client, options []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigOnHarness(t, newEdgeListenerDeliveryHarnessOn(t, client, sessionOptions...), h.AdminURL, h.URL(), nil, options)
 }
 
 type presenceCase struct {
@@ -403,7 +409,7 @@ func presenceRowOutage(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	entries := &bucketWriteProbe{}
-	relay := relayRigOver(t, hub.rig(t, client, options, session.WithSessionBucketWrap(entries.wrap)), hub.AdminURL, relayPauseFirst, relayPauseMax, edge)
+	relay := relayRigOver(t, hub.edgeRig(t, client, options, session.WithSessionBucketWrap(entries.wrap)), hub.AdminURL, relayPauseFirst, relayPauseMax, edge)
 	rig := newEdgeRigServingOn(t, projects, relay)
 	records := presenceWithoutBucket(rig.sessionConsumerRig, hub.js)
 	records.makeBucket(t)
@@ -441,7 +447,7 @@ func presenceRowOutage(t *testing.T) {
 		}
 	}
 	unread := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects, newEdgeWithheldCounter(metrics.New()), logging.New("test"))
-	unread.client = &http.Client{Transport: edgeBrokerTransport(func(*http.Request) (*http.Response, error) { return nil, errors.New("the broker is down") })}
+	unread.client = &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) { return nil, errors.New("the broker is down") })}
 	rig.deps.repositories = unread
 	for _, c := range cases {
 		conflicts := entries.conflicts.Load()

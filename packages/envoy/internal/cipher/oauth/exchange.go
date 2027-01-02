@@ -60,7 +60,6 @@ const (
 type ExchangeConfig struct {
 	Registry           *identity.Registry
 	KeysWaitArm        oidc.WaitArm
-	ActorPilot         *exchange.ActorPilot
 	MachineCredentials MachineCredentials
 	PersonSignIns      PersonSignIns
 	Projects           projectaccess.Access
@@ -76,7 +75,7 @@ type ExchangeConfig struct {
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
 	// every registration is refused.
 	PaneRegistrars []identity.Account
-	// SessionMoveLegacyAccount is BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes
+	// SessionMoveLegacyAccount is BROKER_LEGACY_SESSION_MOVE_ACCOUNT: the bare Kubernetes
 	// service-account subject whose live session-name binding an attested person's pod may take,
 	// and whose keyed Envoy registration that pod's write token may name. "" moves nothing.
 	SessionMoveLegacyAccount string
@@ -390,22 +389,17 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 	decided := session.Decided
 	holder, err := p.holderKey(ctx, r, subjectTokenType, session, read)
-	if p.isPilotExchange(session.Principal, subjectTokenType) && (read || placeholderTrade) {
-		p.writeError(ctx, w, request, oauth2.ErrInvalidScope.WithHint("The actor pilot exchanges for its configured session access token only."))
-		return
-	}
-	if err != nil {
-		p.writeError(ctx, w, request, err)
-		return
-	}
-	binding, err := p.actorBootstrap(ctx, subjectTokenType, session, &decided)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
 	expectProjects(ctx, decided.Projects)
 	held := p.heldRefusal(ctx, decided.Person)
-	if err := p.projectAccess(ctx, subjectTokenType, session.Principal, decided); err != nil {
+	asking := ctx
+	if held == nil {
+		asking = projectaccess.OrKeptPublic(ctx)
+	}
+	if err := p.projectAccess(asking, subjectTokenType, session.Principal, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -453,15 +447,13 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
-	if err := p.holdAccess(txCtx, decided); err != nil {
+	if err := p.admitTrade(txCtx, subjectTokenType, session); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	if binding.ID != "" {
-		if binding, err = p.lockActorBinding(txCtx, binding.ID); err != nil {
-			p.writeError(ctx, w, request, err)
-			return
-		}
+	if err := p.holdAccess(txCtx, decided); err != nil {
+		p.writeError(ctx, w, request, err)
+		return
 	}
 	if subjectTokenType == tokenTypeAccessToken {
 		if err := p.liveCredential(txCtx, subjectClaims.CredentialID); err != nil {
@@ -482,7 +474,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	var credentialID string
 	var signIn SignInState
 	launcher := p.launcher(subjectTokenType)
-	if asked && launcher == identity.LauncherMachine && binding.ID == "" {
+	if asked && launcher == identity.LauncherMachine {
 		credentialID, credential, err = p.machineCredential(txCtx, r, subjectTokenType, session, &decided)
 		if err != nil {
 			p.writeError(ctx, w, request, err)
@@ -554,12 +546,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 		resp.SetExtra(oauthwire.ExtraProjectsRequired, true)
 	}
-	if binding.ID != "" {
-		if err := p.trackActorResponse(txCtx, binding, resp); err != nil {
-			p.writeError(ctx, w, request, err)
-			return
-		}
-	}
 	taken, fixed, err := p.claimSession(txCtx, session, decided, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
@@ -571,9 +557,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 	committed = true
 	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
-	if noWord != "" {
-		logNoWord(ctx, decided.Session, noWord)
-	}
+	logNoWord(ctx, decided.Session, noWord)
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
@@ -593,7 +577,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
 	}
-	if err := p.tellPath(ctx, request, resp, binding.ID != ""); err != nil {
+	if err := p.tellPath(ctx, request, resp); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -635,7 +619,8 @@ func (p *Provider) limitedSignIn(ctx context.Context, subjectTokenType string, d
 	return errors.Is(err, projectaccess.ErrListRequired) || errors.Is(err, projectaccess.ErrKeptLimited), nil
 }
 
-// holdAccess is the first statement of a trade's transaction (oauthstore.Store.HoldAccess).
+// holdAccess is the first statement of a trade's transaction after the lock of the ends
+// (oauthstore.Store.HoldAccess).
 func (p *Provider) holdAccess(tx context.Context, claims oauthwire.Claims) error {
 	err := p.store.HoldAccess(tx, claims)
 	if errors.Is(err, accesscount.ErrMoved) {
@@ -678,6 +663,9 @@ func logSessionClaim(name, principal, registrar, sandbox string, take oauthstore
 			"session", name, "holder", take.Holder, "principal", principal, "enrollment", take.Enrollment)
 	case take.HandedOver:
 		slog.Info("broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares",
+			"session", name, "from", take.From, "to", principal, "registrar", registrar)
+	case take.Moved && oauthstore.HeldByOIDCAccount(take.From) != oauthstore.HeldByOIDCAccount(principal):
+		slog.Info("broker: a registered instance took its session name from the account its registrar moved the session from",
 			"session", name, "from", take.From, "to", principal, "registrar", registrar)
 	case take.Moved:
 		slog.Info("broker: an attested person's pod took a legacy session name",
@@ -775,7 +763,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
 	}
-	session.RequestedProjects = projects
 	expectProjects(ctx, projects)
 	read := oauthstore.NarrowedRequest(request)
 	cut, err := readCut(form, read, request.GetRequestedAt())
@@ -791,6 +778,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		if claims, refused = p.paneDecision(ctx, request, session.GetDPoPJWKThumbprint(), projects); refused != nil {
 			return "", refused
 		}
+		session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	case tokenTypeAccessToken:
 		approver, _ := subjectToken["sub"].(string)
 		kind, refused := p.approverKind(ctx, approver)
@@ -811,16 +799,12 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 				err = p.audience(actorType, actor)
 			}
 		}
-		if p.exchange.ActorPilot != nil && tt.Actor != "" && actor["email"] == p.exchange.ActorPilot.Account {
-			return "", oauth2.ErrInvalidGrant.WithHint("The actor pilot account cannot sign a person in.")
+		if err == nil {
+			session.Origin, err = p.platformOrigin(subjectTokenType, subjectToken)
 		}
 		if err == nil {
-			asked := projects
-			if p.isPilotSubject(subjectTokenType, subjectToken) {
-				asked = nil
-			}
 			claims, err = provider.Decide(identity.Trade{
-				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: asked,
+				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: projects,
 				Context: ctx, Token: form.Get("subject_token"),
 			})
 		}
@@ -864,6 +848,12 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	}
 	if claims.PersonPod {
 		written.SandboxUID = claims.SandboxUID
+	}
+	// An OIDC issuer's token names the instance its session is registered for, which Dispatch
+	// holds the session's current workload to; a Kubernetes pod's uid is no workload Dispatch
+	// records, so the claim is that token type's alone.
+	if subjectTokenType == oauthwire.SubjectTokenTypeJWT {
+		written.Instance = claims.Instance
 	}
 	if claims.PersonPod && claims.SandboxUID != "" && !read && claims.Session == name {
 		written.PriorRegistration = movePriorRegistration(claims.PriorRegistrationAnnotation, p.exchange.SessionMoveLegacyAccount)
@@ -1177,7 +1167,7 @@ func (p *Provider) actingMachine(ctx context.Context, session *oauthstore.Exchan
 	}
 	until, err := p.heldUntil(ctx, machine.Decided.Person)
 	if err == nil {
-		err = p.projectAccess(ctx, oauthwire.SubjectTokenTypeGoogle, principal, machine.Decided)
+		err = p.projectAccess(projectaccess.OrKeptPublic(ctx), oauthwire.SubjectTokenTypeGoogle, principal, machine.Decided)
 	}
 	if err != nil {
 		if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
@@ -1220,7 +1210,12 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	}
 	if legacy := p.exchange.SessionMoveLegacyAccount; legacy != "" && decided.PersonPod && decided.SandboxUID != "" &&
 		decided.Person != "" && session.Principal == exchange.PersonPrincipal(decided.Person) {
-		claim.MoveFrom = p.exchange.Registry.PodPrincipal(legacy)
+		claim.MoveFrom, claim.LegacyMove = p.exchange.Registry.PodPrincipal(legacy), true
+	}
+	if claim.MoveFrom == "" && session.Instance != "" && !fixed {
+		if claim.MoveFrom, err = p.instanceMoveFrom(ctx, session.Principal, name); err != nil {
+			return take, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		}
 	}
 	take, err = p.store.BindExchangeSession(ctx, claim)
 	var held *oauthstore.SessionHeldError
@@ -1239,6 +1234,35 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 		return take, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	return take, fixed, nil
+}
+
+// instanceMoveFrom is the holder of the session name that a trade of principal, admitted by the
+// registration of its instance (registeredPodSession), takes the name from: the account of a
+// Kubernetes pod where principal is an OIDC workload's account, or the other way round, of the
+// same person and the same projects (exchange.Set.MappedProjects). The name's registrar moved the
+// session between the two when it registered it for principal's instance, and the registration
+// fenced the instance it left (oauthstore.Store.RegisterPodSession). "" for every other holder:
+// two accounts of one kind, or of another person or project, share no name this way.
+func (p *Provider) instanceMoveFrom(ctx context.Context, principal, name string) (string, error) {
+	holding, err := p.store.SessionHolder(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	from := holding.Holder
+	heldKind, _ := oauthstore.KindOf(from)
+	ownKind, _ := oauthstore.KindOf(principal)
+	if heldKind != oauthstore.KindPod || ownKind != oauthstore.KindPod || oauthstore.HeldByOIDCAccount(from) == oauthstore.HeldByOIDCAccount(principal) {
+		return "", nil
+	}
+	policy := p.exchange.Registry.Policy()
+	heldFor, heldProjects, heldListed := policy.MappedProjects(from)
+	person, projects, listed := policy.MappedProjects(principal)
+	slices.Sort(heldProjects)
+	slices.Sort(projects)
+	if !heldListed || !listed || fold.Login(heldFor) != fold.Login(person) || !slices.Equal(heldProjects, projects) || person == "" && len(projects) == 0 {
+		return "", nil
+	}
+	return from, nil
 }
 
 func heldNameHint(held *oauthstore.SessionHeldError, claimant, refusedActor string) string {
@@ -1262,6 +1286,9 @@ func heldNameHint(held *oauthstore.SessionHeldError, claimant, refusedActor stri
 		}
 		return fmt.Sprintf("The session name '%s' belongs to another identity: a machine's own Google identity, which holds it until %d days after the last token minted under it expires. Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`, or ask under a name of your own.", name, days)
 	case oauthstore.KindPod:
+		if oauthstore.HeldByOIDCAccount(held.Holder) {
+			return fmt.Sprintf("The session name '%s' belongs to another identity: the instances of an OIDC issuer's workload account, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", name, days)
+		}
 		return fmt.Sprintf("The session name '%s' belongs to another identity: a Kubernetes service account's pods, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", name, days)
 	case oauthstore.KindWorkflow:
 		return fmt.Sprintf("The session name '%s' belongs to another identity: a GitHub Actions workflow, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", name, days)
@@ -1401,7 +1428,7 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 		if errors.Is(err, ErrMachineKeyBindsReadToken) {
 			return "", MachineCredential{}, refusedGrant(causeKeyBindsReadToken, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err))
 		}
-		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return "", MachineCredential{}, refusedByEnd(err)
 	}
 	decided.CredentialID = id
 	return id, cred, nil
@@ -1435,7 +1462,7 @@ func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, se
 	case errors.Is(err, ErrSignInSubjectReplaced):
 		return SignInState{}, refusedGrant(causeSignInReplaced, oauth2.ErrInvalidGrant.WithHintf("The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", person).WithWrap(err).WithDebugError(err))
 	case errors.Is(err, ErrSignInRevoked):
-		return SignInState{}, refusedGrant(causeSignInRevoked, oauth2.ErrInvalidGrant.WithHintf("%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err))
+		return SignInState{}, refusedGrant(causeSignInRevoked, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err))
 	case errors.Is(err, ErrSignInMachineChanged):
 		return SignInState{}, refusedGrant(causeSignInMachineChanged, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err))
 	case errors.Is(err, ErrSignInSubjectChanged):
@@ -1633,6 +1660,12 @@ func expiryOf(token map[string]any) (time.Time, bool) {
 // Each WARN line names the principal, the pod, the session and the registrar that wrote the
 // registration, and the line of a name another daemon holds names the holder too; the operator
 // reads them and the pod does not.
+//
+// A trade of an OIDC workload, and a trade under a workload's registration, is held to the
+// account as well (otherAccountsRegistration): the name's registration must have verified the
+// trade's own account, and a workload's also its issuer and a key, or the trade is refused as no
+// registration is. The read locks the registration's row FOR SHARE, so a registration that moves
+// the session away from the instance waits for this trade and then ends its token.
 func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, name string) error {
 	if session.Instance == "" {
 		return nil
@@ -1668,8 +1701,10 @@ func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requ
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	if registered == "" {
-		return refusedGrant(causePodNotRegistered, oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered+":").
-			WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name))
+		return podNotRegistered(name)
+	}
+	if refused := p.otherAccountsRegistration(ctx, session, name, registered, keyBound); refused != nil {
+		return refused
 	}
 	session.Registrar = registered
 	if keyBound && session.IssueCreateEligible {
@@ -1678,15 +1713,57 @@ func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requ
 	return nil
 }
 
+func podNotRegistered(name string) error {
+	return refusedGrant(causePodNotRegistered, oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered+":").
+		WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name))
+}
+
+// otherAccountsRegistration refuses, as no registration (podNotRegistered), a trade under a
+// registration of another account, where the trade or the registration is an OIDC workload's: the
+// account the name's registration verified (oauthstore.PodEvidence) must be the trade's principal,
+// a workload's registration must have verified the issuer the trade's token names, and a
+// workload's trade needs a registration bound to its key. An instance claim is its issuer's to
+// sign, so without this a workload whose instance names a pod's uid would trade under that pod's
+// registration, and a pod under a workload's. A trade between two Kubernetes accounts is not
+// compared, as before OIDC issuers existed.
+func (p *Provider) otherAccountsRegistration(ctx context.Context, session *oauthstore.ExchangeSession, name, registrar string, keyBound bool) error {
+	evidence, _, err := p.store.ReadDelegationRegistration(ctx, name, registrar)
+	if err != nil {
+		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	workload := oauthstore.HeldByOIDCAccount(session.Principal)
+	if !workload && (evidence == nil || !oauthstore.OIDCWorkloadAccount(evidence.Account)) {
+		return nil
+	}
+	var account, verifiedIssuer string
+	if evidence != nil {
+		account, verifiedIssuer = evidence.Account, evidence.Issuer
+	}
+	issuer, _ := session.GetSubjectToken()["iss"].(string)
+	own := evidence != nil && p.exchange.Registry.PodPrincipal(account) == session.Principal
+	if own && (!workload || verifiedIssuer == issuer && keyBound) {
+		return nil
+	}
+	slog.Warn("broker: the token exchange refused a trade under a registration of another account, of another issuer or bound to no key",
+		"principal", session.Principal, "pod", session.Instance, "session", name, "registrar", registrar,
+		"registered_account", account, "registered_issuer", verifiedIssuer, "issuer", issuer, "key_bound", keyBound)
+	return podNotRegistered(name)
+}
+
+// audience refuses a subject token not minted for the audience its type takes from its issuer
+// (identity.TokenType.AudienceFor): the type's one audience, or, for a type whose issuers each
+// name their own, the audience of the issuer its iss names, and a token of no such issuer.
 func (p *Provider) audience(tt identity.TokenType, subjectToken map[string]any) error {
-	if hasAudience(subjectToken["aud"], tt.Audience) {
+	iss, _ := subjectToken["iss"].(string)
+	want := tt.AudienceFor(iss)
+	if want != "" && hasAudience(subjectToken["aud"], want) {
 		return nil
 	}
 	issuer := tt.Issuer
 	if len(tt.Issuers) > 0 {
-		issuer, _ = subjectToken["iss"].(string)
+		issuer = iss
 	}
-	return fmt.Errorf("the subject token was not minted for %s, which is the audience this broker accepts from %s", tt.Audience, issuer)
+	return fmt.Errorf("the subject token was not minted for %s, which is the audience this broker accepts from %s", want, issuer)
 }
 
 func hasAudience(claim any, want string) bool {

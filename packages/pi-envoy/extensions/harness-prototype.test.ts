@@ -11,9 +11,13 @@ import { type Arrival, createListenerModel } from "@legion/envoy-client/test/lis
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { hasUpdateAnswered, markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
+import {
+  recordEnvoySession,
+  resetEnvoySessionsForTests,
+  resolveEnvoySession,
+} from "../src/envoy-session";
 import type { EnvoyModule } from "../test/envoy-module";
-import { useExtensionHarness, useListenerRetryDelay } from "../test/extension-harness";
+import { rowShutdown, useExtensionHarness, useListenerRetryDelay } from "../test/extension-harness";
 import { standInFetch } from "../test/listener-stand-in";
 import {
   act,
@@ -108,6 +112,36 @@ describe("the process seam", () => {
       },
       two: untouched,
       outside: untouched,
+    });
+  });
+
+  test("a session recorded outside every process between the ends of two process scopes stays recorded, with the one resolver it opened, once the row has ended both", () => {
+    const globals = globalThis as unknown as Record<symbol, unknown>;
+    const resolverKey = Symbol.for("legion.pi-envoy.envoy-session.main-thread");
+    let resolver: unknown;
+    useSimProcesses(createListenerModel(), entry, { seed: 14 }).scheduler.uninstall();
+    rowShutdown(() => {
+      recordEnvoySession({
+        previousKey: undefined,
+        sessionFile: "/sessions/outside.jsonl",
+        sessionID: "ses_outside",
+        hostRoster: () => [],
+        owner: {},
+      });
+      resolver = globals[resolverKey];
+    });
+    useSimProcesses(createListenerModel(), entry, { seed: 15 }).scheduler.uninstall();
+    rowShutdown(async () => {
+      try {
+        expect({
+          child: await resolveEnvoySession("/sessions/outside/child.jsonl", "ses_child"),
+          opened: resolver !== undefined,
+          kept: globals[resolverKey] === resolver,
+          routed: Object.getOwnPropertyDescriptor(globalThis, resolverKey)?.get !== undefined,
+        }).toEqual({ child: "ses_outside", opened: true, kept: true, routed: false });
+      } finally {
+        resetEnvoySessionsForTests();
+      }
     });
   });
 
@@ -291,7 +325,7 @@ describe("a Pi instance in a simulated process", () => {
       entries: [],
     });
     try {
-      const isBeat = (what: string) => what.startsWith("context.setInterval");
+      const isBeat = (what: string) => what.startsWith("setInterval");
       const registered = listener.log().length;
       await scheduler.advance(DEFAULT_HEARTBEAT_MS - 1);
       const beforeTheInterval = await takeDueTimers(scheduler, "beat");
@@ -309,7 +343,7 @@ describe("a Pi instance in a simulated process", () => {
         registration: [["beat", "subscribe", 200]],
         beforeTheInterval: [],
         callsBefore: [],
-        atTheInterval: [`context.setInterval due at ${DEFAULT_HEARTBEAT_MS}`],
+        atTheInterval: [`setInterval due at ${DEFAULT_HEARTBEAT_MS}`],
         callsAfter: [["beat", "subscribe", 200]],
       });
     } finally {

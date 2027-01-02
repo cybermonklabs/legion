@@ -330,6 +330,7 @@ var probeWildcard = regexp.MustCompile(`\{([a-z_]+)(?:\.\.\.)?\}`)
 
 var stateProbeBodies = map[string]string{
 	"PUT /api/v2/asks/{id}/state":                          `{"state":"resolved"}`,
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state": `{"state":"accepted"}`,
 	"PUT /api/v2/comments/{id}/state":                      `{"state":"open"}`,
 	"PUT /api/v2/going-runs/{id}/state":                    `{"state":"stopped"}`,
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": `{"state":"accepted"}`,
@@ -381,7 +382,7 @@ func (rig *callerRig) routeTable(t *testing.T) map[string]string {
 	if len(v1.Routes) == 0 || len(v2.Items) == 0 {
 		t.Fatalf("the indexes list %d routes of /api/v1 and %d of /api/v2, want both versions' tables", len(v1.Routes), len(v2.Items))
 	}
-	maps.Copy(table, internalCalls(t, rig.mux))
+	maps.Copy(table, internalRows(t, rig.mux))
 	return table
 }
 

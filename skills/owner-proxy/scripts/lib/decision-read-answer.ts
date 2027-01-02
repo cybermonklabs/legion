@@ -1,4 +1,4 @@
-import { matchingAsk } from "./dispatch-ask.ts";
+import { askIdFromPath, issueAskFromPath, matchingAsk } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 
@@ -7,14 +7,23 @@ const issueKey = /^[A-Z][A-Z\d]*-\d+$/;
 const itemId = /^[a-f\d-]{36}$/;
 const askId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const resource =
-  /^\/(?:me\/(?:answers|reviews)|search(?:\/results)?|issues(?:\/[A-Z][A-Z\d]*-\d+(?:\/(?:asks|comments|artifacts(?:\/[a-zA-Z\d._-]+)?))?)?|asks\/[a-f\d-]{36}|comments\/[a-f\d-]{36}|artifacts\/[a-f\d-]{36}(?:\/comments|\/versions\/\d+)?)$/;
+  /^\/(?:me\/(?:answers|reviews)|search(?:\/results)?|issues(?:\/[A-Z][A-Z\d]*-\d+(?:\/(?:comments|artifacts(?:\/[a-zA-Z\d._-]+)?))?)?|comments\/[a-f\d-]{36}|artifacts\/[a-f\d-]{36}(?:\/comments|\/versions\/\d+)?)$/;
+
+export function issueAskList(url: URL): string | undefined {
+  if (url.pathname !== "/api/v2/asks") return issueAskFromPath(url.pathname);
+  const issues = url.searchParams.getAll("issue");
+  return issues.length === 1 && issueKey.test(issues[0]) ? issues[0] : undefined;
+}
 
 export function decisionReadPath(path: string, cut: string): string {
   const url = new URL(path, "http://localhost");
+  const requestedAsk = askIdFromPath(path.split(/[?#]/, 1)[0] ?? "");
   if (
-    !path.startsWith("/api/v1/") ||
+    !path.startsWith("/api/") ||
     url.origin !== "http://localhost" ||
-    !resource.test(url.pathname.slice("/api/v1".length))
+    (!requestedAsk &&
+      !issueAskList(url) &&
+      !(url.pathname.startsWith("/api/v1/") && resource.test(url.pathname.slice("/api/v1".length))))
   )
     throw new Error(
       "Use a Dispatch issue, ask, artifact, comment, search or decision history read"
@@ -33,7 +42,10 @@ export function decisionReadHistoryKey(path: string): string {
 }
 
 export function decisionReadAnswer(path: string, value: unknown): unknown {
-  const { pathname, searchParams } = new URL(path, "http://localhost");
+  const url = new URL(path, "http://localhost");
+  const { pathname, searchParams } = url;
+  const requestedAsk = askIdFromPath(pathname);
+  if (requestedAsk) return matchingAsk(value, requestedAsk, path);
   const [, , , resource, id, subresource, numberOrSlug] = pathname.split("/");
   const wrong = (fact: string): never => {
     throw new UnreadableJudgeFact(`Dispatch returned no matching ${fact} at ${path}`);
@@ -58,7 +70,7 @@ export function decisionReadAnswer(path: string, value: unknown): unknown {
   } else if (resource === "me") {
     list("rows");
   } else if (resource === "asks" && id) {
-    matchingAsk(value, id, path);
+    wrong("ask");
   } else if (resource === "comments" && id) {
     const comment = field(value, "comment");
     const ask = field(comment, "ask_id");
@@ -81,7 +93,7 @@ export function decisionReadAnswer(path: string, value: unknown): unknown {
       )
         wrong("issue artifact");
     } else {
-      const threaded = subresource !== "artifacts" && searchParams.get("order") === "activity";
+      const threaded = subresource === "comments" && searchParams.get("order") === "activity";
       const rows = list(threaded ? "threads" : undefined);
       if (subresource === "artifacts") {
         for (const row of rows) {
@@ -89,11 +101,6 @@ export function decisionReadAnswer(path: string, value: unknown): unknown {
           if (field(row, "issue_key") !== id) wrong("issue artifact");
         }
       }
-      if (
-        subresource === "asks" &&
-        rows.some((row) => field(threaded ? field(row, "ask") : row, "issue_key") !== id)
-      )
-        wrong("issue ask");
     }
   } else if (resource === "artifacts") {
     if (!subresource) {
@@ -112,14 +119,18 @@ export function decisionReadAnswer(path: string, value: unknown): unknown {
 }
 
 export function requiredDecisionRead(path: string, required: ReadonlySet<string>): boolean {
-  const { pathname } = new URL(path, "http://localhost");
+  const url = new URL(path, "http://localhost");
+  const { pathname } = url;
   if (pathname === identityPath || pathname.startsWith("/api/v1/me/")) return true;
+  if (askIdFromPath(pathname)) return required.has(pathname);
+  const askIssue = issueAskList(url);
+  if (askIssue) return required.has(`/api/v1/issues/${askIssue}`);
+  if (!pathname.startsWith("/api/v1/")) return false;
   const [, , , resource, id] = pathname.split("/");
   return Boolean(
     id &&
       ((resource === "issues" && issueKey.test(id)) ||
-        ((resource === "artifacts" || resource === "asks" || resource === "comments") &&
-          itemId.test(id))) &&
+        ((resource === "artifacts" || resource === "comments") && itemId.test(id))) &&
       required.has(`/api/v1/${resource}/${id}`)
   );
 }

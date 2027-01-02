@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const legionFenceRaiseMessage = "dispatch: a raise of a Legion fence"
@@ -26,15 +27,6 @@ func (s *Server) JudgedRaise(project, outcome string, attrs ...any) {
 	slog.Info(legionFenceRaiseMessage, append([]any{"project", project, "outcome", outcome}, attrs...)...)
 }
 
-// DaemonSessionProject is the project whose Legion daemon actor's credential proves the session
-// of, and whether it proves one.
-func DaemonSessionProject(actor model.Actor) (string, bool) {
-	if !CredentialProvesSession(actor) {
-		return "", false
-	}
-	return strings.CutPrefix(actor.ID, LegionDaemonSessionPrefix)
-}
-
 // DaemonWriteProject is the project whose Legion daemon writes with actor's credential, and whether
 // a daemon does: one whose session the credential proves, or one that its act names, which acts for
 // the session that the credential proves.
@@ -42,16 +34,10 @@ func DaemonWriteProject(actor model.Actor) (string, bool) {
 	if actor.Credential != nil && actor.Credential.Delegated {
 		return strings.CutPrefix(actor.Credential.ActingSession, LegionDaemonSessionPrefix)
 	}
-	return DaemonSessionProject(actor)
-}
-
-type FencedWriteKey struct{}
-
-type FencedWrite struct {
-	Project     string `json:"-" dispatch:"private"`
-	Epoch       int64  `json:"-" dispatch:"private"`
-	refused     atomic.Pointer[legion.StaleEpochError]
-	callerEnded atomic.Bool
+	if !CredentialProvesSession(actor) {
+		return "", false
+	}
+	return strings.CutPrefix(actor.ID, LegionDaemonSessionPrefix)
 }
 
 type staleEpochAnsweredKey struct{}
@@ -68,7 +54,7 @@ func WithStaleEpochAnswered(ctx context.Context) (_ context.Context, answered *a
 // marked as (WithFencedWrite), for FenceRefusal. Work that outlives the request can call it.
 func KeepFenceRefusal(ctx context.Context, refused *legion.StaleEpochError) {
 	if write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite); ok {
-		write.refused.CompareAndSwap(nil, refused)
+		write.Refused.CompareAndSwap(nil, refused)
 	}
 }
 
@@ -79,8 +65,8 @@ func KeepFenceRefusal(ctx context.Context, refused *legion.StaleEpochError) {
 // it first. It is nil too from the moment that the write's credential is found to have ended
 // (ForgetEndedCaller): that refusal then answers the write, and says nothing of a project's fence.
 func FenceRefusal(ctx context.Context) error {
-	if write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite); ok && !write.callerEnded.Load() {
-		if refused := write.refused.Load(); refused != nil {
+	if write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite); ok && !write.CallerEnded.Load() {
+		if refused := write.Refused.Load(); refused != nil {
 			return refused
 		}
 	}
@@ -96,15 +82,9 @@ func WithFenceRefusalSoFar(ctx context.Context) context.Context {
 		return ctx
 	}
 	decided := &FencedWrite{Project: write.Project, Epoch: write.Epoch}
-	decided.refused.Store(write.refused.Load())
-	decided.callerEnded.Store(write.callerEnded.Load())
+	decided.Refused.Store(write.Refused.Load())
+	decided.CallerEnded.Store(write.CallerEnded.Load())
 	return context.WithValue(ctx, FencedWriteKey{}, decided)
-}
-
-func forgetFenceRefusal(ctx context.Context) {
-	if write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite); ok {
-		write.callerEnded.Store(true)
-	}
 }
 
 func staleAtOwnEpoch(r *http.Request, stale *legion.StaleEpochError) bool {
@@ -140,11 +120,11 @@ func staleTransactionMessage(stale error) string {
 }
 
 func refusesFenceRaiser(_ *Server, r *http.Request, actor model.Actor, _ bool) bool {
-	daemon := LegionDaemonSessionPrefix + r.PathValue(CallerKindFactsOf(CallerFenceRaiserForAPI).Path)
+	daemon := LegionDaemonSessionPrefix + r.PathValue(CallerKindFactsOf(routing.CallerFenceRaiser).Path)
 	return !CredentialProvesSession(actor) || !OwnDaemonCaller(actor, daemon)
 }
 
-func (s *Server) refuseFenceRaiser(w http.ResponseWriter, r *http.Request, rule CallerRule) {
+func (s *Server) refuseFenceRaiser(w http.ResponseWriter, r *http.Request, rule routing.Caller) {
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return

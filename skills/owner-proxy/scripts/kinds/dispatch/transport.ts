@@ -1,6 +1,7 @@
 import { dispatchApiHttpFailure } from "../../lib/command-answers.ts";
 import { captureCommand } from "../../lib/commands.ts";
 import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
+import { requireHistoricalAskFields } from "../../lib/dispatch-ask.ts";
 import { JudgeReadHttpAnswer, requireDispatchReadAnswer } from "../../lib/judge-read-failures.ts";
 
 export type DispatchRead = (
@@ -98,6 +99,7 @@ export const readAsDispatchOwner: DispatchRead = async (config, path, asOf, onOb
   if (asOf && (!cut || !Number.isFinite(Date.parse(cut)) || cutKey(cut) !== cutKey(asOf))) {
     return undefined;
   }
+  requireHistoricalAskFields(path, result.stderr);
   const receipt = /^Dispatch response time: (\S+)\r?$/m.exec(result.stderr)?.[1] ?? cut;
   if (onObservedAt && receipt && Number.isFinite(Date.parse(receipt))) onObservedAt(receipt);
   return body;

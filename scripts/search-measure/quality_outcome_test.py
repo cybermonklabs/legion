@@ -1,11 +1,8 @@
 """Check production credential refusal and search pacing."""
 
-import io
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
-from http.server import HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,12 +10,11 @@ from unittest.mock import patch
 from dispatch_read import SEARCH_USER_AGENT
 from quality_judge_test import SET_MODEL, publish_prompt
 from quality_run import MODES, RunRefused, read_saved_run, write_saved_run
-from quality_run_test import SearchHandler, write_rows
-from quality_score_test import answer, request
+from quality_run_test import search_server, write_rows
+from quality_score_test import answer, request, run_main
 from quality_set import REFERENCE_SET_ISSUE
 from quality_set_test import ISSUE, ITEM, agent, context, data, header, person, sourced
-from score_set import main
-from stand_in_dispatch import V2Reads, file_path, file_row, serving
+from stand_in_dispatch import V2Reads, file_path, file_row
 
 CUT = "2026-11-23T21:57:00+01:00"
 
@@ -37,11 +33,7 @@ class OutcomeTest(unittest.TestCase):
         self.client = V2Reads()
 
     def invoke(self, args, expected=0):
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(args)
-        self.assertEqual(status, expected, err.getvalue())
-        return out.getvalue(), err.getvalue()
+        return run_main(self, args, expected)
 
     def test_production_refuses_bad_gateway_settings_before_search_or_write(self):
         slug = "set-v1-jsonl-gz"
@@ -122,11 +114,8 @@ class OutcomeTest(unittest.TestCase):
         publish_prompt(self.client.routes, self.client.routes[self.artifacts])
         baseline = self.directory / "one.gz"
         write_rows(baseline, *(baseline_row(qid, mode, good) for mode in MODES))
-        server = HTTPServer(("127.0.0.1", 0), SearchHandler)
-        server.requests = []
-        server.answers = [(200, {"items": [{"kind": "issue", "id": "ACME-1"}], "rerank_fallback": "timed_out"})
-                          for _ in MODES]
-        serving(self, server)
+        fallback = {"items": [{"kind": "issue", "id": "ACME-1"}], "rerank_fallback": "timed_out"}
+        server = search_server(self, [(200, fallback) for _ in MODES])
 
         bearer = self.directory / "bearer"
         bearer.write_text("stand-in-token\n", encoding="utf-8")

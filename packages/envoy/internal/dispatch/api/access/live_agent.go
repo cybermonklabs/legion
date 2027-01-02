@@ -33,10 +33,6 @@ func (s *Server) StartAgentView(ctx context.Context, stream core.LiveStreamer, s
 			model.ScopePerson+" scope, which watching an agent's conversation requires")
 		return nil, &refusal
 	}
-	if view.Window != nil || view.Query != nil || view.At != nil {
-		refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "an agent view names its kind and its session_id and nothing else")
-		return nil, &refusal
-	}
 	raw := ""
 	if view.SessionID != nil {
 		raw = *view.SessionID
@@ -137,7 +133,7 @@ func (s *Server) readsSessionContent(ctx context.Context, viewer model.Viewer, s
 		return true, nil
 	}
 	defer core.AuthTimeOf(ctx).Span()()
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionContentClause("$1::text", "$2"),
+	err = s.StoreOf(ctx).Pool.QueryRow(ctx, `select `+access.SessionContentClause("$1::text", "$2"),
 		sessionID, access.VisibilityArgument(viewer)).Scan(&seen)
 	return seen, err
 }
@@ -145,7 +141,6 @@ func (s *Server) readsSessionContent(ctx context.Context, viewer model.Viewer, s
 func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStreamer, sub, sessionID string) string {
 	source := s.Deps.AgentStream
 	queue := newAgentStreamQueue()
-	lost := source.Disconnected()
 	dropped := make(chan struct{})
 	var droppedOnce sync.Once
 	unsubscribe, err := source.Subscribe(sessionID, func(frame agentstream.Frame) {
@@ -161,6 +156,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 	var stopRelayOnce sync.Once
 	stopRelay := func() { stopRelayOnce.Do(unsubscribe) }
 	defer stopRelay()
+	lost := source.Disconnected(sessionID)
 	if err := source.Watch(sessionID); err != nil {
 		stopRelay()
 		return s.agentViewFailed(ctx, "tell the session a viewer is attached", err)

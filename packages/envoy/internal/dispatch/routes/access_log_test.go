@@ -3,11 +3,13 @@ package routes
 import (
 	"cmp"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,6 +155,27 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 }
 
 //nolint:paralleltest // captureAccessLog replaces the default logger and accesslog output.
+func TestASourceMapsLineNamesItsRouteAndNoFile(t *testing.T) {
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.AssetStore = &fakeAssetStore{assets: map[string]string{"source-maps/index-a1b2c3.js.map": "{}"}}
+	})
+	logged := captureAccessLog(t)
+	for _, tc := range []struct{ login, file, status, kind string }{
+		{"sami@d.example", "index-a1b2c3.js.map", "200", "user"},
+		{"sami@d.example", "index-ffffff.js.map", "404", "user"},
+		{"", "index-a1b2c3.js.map", "401", "anonymous"},
+	} {
+		before := len(accesslogtest.Lines(logged.String()))
+		serveAs(handler, tc.login, http.MethodGet, "/assets/"+tc.file)
+		lines := accesslogtest.Lines(logged.String())[before:]
+		if len(lines) != 1 {
+			t.Fatalf("GET /assets/%s as %q wrote %d access-log lines, want one", tc.file, tc.login, len(lines))
+		}
+		carries(t, lines[0], "route=/assets/{chunk}.js.map", "path=/assets/{chunk}.js.map", "status="+tc.status, "caller_kind="+tc.kind)
+	}
+}
+
+//nolint:paralleltest // captureAccessLog replaces the default logger and accesslog output.
 func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 	const planted, id = "quillwort-plan", "5d1c1f1e-7c55-4c31-9d1c-0c1a2b3c4d5e"
 	values := map[string]string{
@@ -175,18 +198,20 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		handler.ServeHTTP(httptest.NewRecorder(), request)
 	}
 	placeholder := regexp.MustCompile(`\{([a-z_]+)\}`)
+	fill := func(pattern string) (address string, held bool) {
+		return placeholder.ReplaceAllStringFunc(pattern, func(name string) string {
+			value, known := values[strings.Trim(name, "{}")]
+			held = held || !known
+			return cmp.Or(value, planted)
+		}), held
+	}
 	slugs := 0
 	for _, route := range api.DeclaredRoutes() {
 		served := strings.HasPrefix(route.Pattern, "/api/") || strings.HasPrefix(route.Pattern, "/ws/")
 		if testHook := strings.Contains(route.Pattern, "/_test/"); !served || testHook {
 			continue
 		}
-		held := false
-		address := placeholder.ReplaceAllStringFunc(route.Pattern, func(name string) string {
-			value, known := values[strings.Trim(name, "{}")]
-			held = held || !known
-			return cmp.Or(value, planted)
-		})
+		address, held := fill(route.Pattern)
 		if !held {
 			continue
 		}
@@ -224,6 +249,24 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 			continue
 		}
 		carries(t, want.lines[0], want.path)
+	}
+	named := 0
+	for _, route := range slices.Sorted(maps.Keys(EndedV2Routes)) {
+		method, pattern, _ := strings.Cut(route, " ")
+		address, held := fill(pattern)
+		if held {
+			named++
+		}
+		before := len(routeLines(logged, unmatchedRoute))
+		send(method, address, "", false)
+		if lines := routeLines(logged, unmatchedRoute)[before:]; len(lines) != 1 {
+			t.Errorf("%s %s, which ended, wrote %d lines, want 1", method, address, len(lines))
+		} else {
+			carries(t, lines[0], "path="+strings.ReplaceAll(address, planted, "{name}"))
+		}
+	}
+	if named == 0 {
+		t.Error("no address that ended holds a name")
 	}
 	if !strings.Contains(logged.String(), "page=/issues/ACME-1/artifact/{name}") {
 		t.Error("the CSP report of the page wrote no line with the page's form")

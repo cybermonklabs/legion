@@ -61,6 +61,16 @@
       },
       "type": "array"
     },
+    "lifecycle": {
+      "$ref": "#/components/schemas/TaskLifecycle"
+    },
+    "merge_binding_refusals": {
+      "description": "Refusals for this issue's open pull requests with two confirmed task bindings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "open": {
       "type": "boolean"
     },
@@ -93,7 +103,7 @@
     "plan": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/PlanRecord"
+          "$ref": "#/components/schemas/PlanRecordWithTrees"
         },
         {
           "type": "null"

@@ -1,11 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -274,7 +274,7 @@
- 	case req.copy.Kind == native.SessionLiveGap:
- 		return r.isGap() && own
- 	case removal:
--		return r.number() > req.message.Seq
-+		return r.number() >= req.message.Seq
+@@ -407,7 +407,7 @@
+ 	own := r.Header.MessageID == req.copy.MessageID
+ 	switch {
+ 	case req.isRemoval():
+-		return r.isRemoval() && own
++		return r.isRemoval() && own || r.stay() == req.stay() && r.number() == req.message.Seq
+ 	case r.isGap():
+ 		return r.stay() == req.stay() && (own || req.isMessage() && r.reaches(req.message))
  	}
- 	return r.number() >= req.message.Seq
- }

@@ -1,18 +1,23 @@
+import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
-import type { Actor, IssueSummary, UpdateIssueInput } from "../../api/types";
+import { carriesEveryLabel } from "../../components/list/label-match";
 import type { LayoutColumns } from "../../components/table-layout";
+import { inWindow, readWindow } from "../../lib/closed-window";
+import {
+  type IssueStatus,
+  issueStatuses,
+  openIssueStatuses,
+  statusText,
+} from "../../lib/issue-status";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
-import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
 
 export interface Item {
   readonly issue: IssueSummary;
   readonly queue?: number;
-  readonly epic: string;
-  readonly epicKey?: string;
   readonly author: string;
   readonly claimedBy: string;
   readonly claimFree: boolean;
@@ -47,7 +52,8 @@ export type ColumnFilterSpec =
       readonly always?: readonly string[];
       readonly normalize?: (value: string) => string;
     }
-  | { readonly kind: "text"; readonly value: (item: Item) => string };
+  | { readonly kind: "text"; readonly value: (item: Item) => string }
+  | { readonly kind: "range"; readonly at: (item: Item) => string | null };
 
 export type ColumnId =
   | "select"
@@ -55,8 +61,8 @@ export type ColumnId =
   | "queue"
   | "key"
   | "title"
+  | "closed"
   | "status"
-  | "epic"
   | "assignee"
   | "author"
   | "labels"
@@ -145,6 +151,12 @@ export const COLUMNS: readonly ColumnSpec[] = [
     filter: { kind: "text", value: (item) => item.issue.title },
   },
   {
+    id: "closed",
+    size: 120,
+    min: 108,
+    filter: { kind: "range", at: (item) => item.issue.closed_at },
+  },
+  {
     id: "status",
     size: 148,
     min: 148,
@@ -158,7 +170,6 @@ export const COLUMNS: readonly ColumnSpec[] = [
       always: issueStatuses,
     },
   },
-  { id: "epic", size: 220, min: 116, filter: one((item) => item.epic) },
   {
     id: "assignee",
     size: 180,
@@ -224,6 +235,7 @@ const groupable: readonly string[] = COLUMNS.filter(
   (column) => column.filter?.kind === "picks" && column.filter.group !== undefined
 ).map((column) => column.id);
 export const canGroupBy = (id: string) => groupable.includes(id);
+const agentColumns: readonly string[] = ["author", "claim"] satisfies ColumnId[];
 export const COLUMN_MIN: Readonly<Partial<Record<string, number>>> = Object.fromEntries(
   COLUMNS.map((column) => [column.id, column.min])
 );
@@ -237,10 +249,10 @@ const phoneMin = (id: ColumnId): number => COMPACT_COLUMN_MIN[id] ?? COLUMN_MIN[
 export const ISSUE_TABLE_COLUMNS: LayoutColumns = {
   ids: COLUMNS.map((column) => column.id),
   rowAttribute: ISSUE_ROW_ATTRIBUTE,
-  hiddenByDefault: { updated: false } satisfies Partial<Record<ColumnId, boolean>>,
+  hiddenByDefault: { closed: false, updated: false } satisfies Partial<Record<ColumnId, boolean>>,
   sizes: Object.fromEntries(COLUMNS.map((column) => [column.id, column.size])),
   minimums: COLUMN_MIN,
-  fits: { key: { phoneOnly: true } },
+  fits: { key: {} },
   pins: {
     wide: { columns: COLUMNS.filter((column) => column.pinned).map(({ id }) => id), share: 0.6 },
     phone: {
@@ -267,6 +279,20 @@ export const defaultView: View = {
 };
 export const SERVER_ORDER: SortingState = [];
 
+export function usesAgentNames(
+  { filters, grouping, search, sorting }: View,
+  openFilter: string | undefined
+): boolean {
+  return (
+    search.trim() !== "" ||
+    [
+      ...[...filters, ...sorting].map(({ id }) => id),
+      ...grouping,
+      ...(openFilter === undefined ? [] : [openFilter]),
+    ].some((id) => agentColumns.includes(id))
+  );
+}
+
 export const ISSUE_QUERY_COLUMNS = ["status", "key", "title", "priority", "asks"] as const;
 
 export interface IssueQueryStart {
@@ -287,24 +313,15 @@ export function issueQueryStart(query: IssueListQuery): IssueQueryStart {
 export const ISSUE_ROWS_WAIT = "once every issue is in";
 const sortText = (sorting: SortingState) =>
   sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
-const hasLabel = (issue: Pick<IssueSummary, "labels">, label: string) =>
-  (issue.labels ?? []).some((value) => value.toLowerCase() === label);
 export const isQueued = (issue: Pick<IssueSummary, "status" | "labels">) =>
-  issue.status === "todo" && hasLabel(issue, "legion");
-export const isEpic = (issue: Pick<IssueSummary, "parent" | "labels" | "status">) =>
-  issue.parent === null && hasLabel(issue, "epic") && issue.status !== "done";
-export type EpicAncestor = Pick<IssueSummary, "key" | "parent" | "status" | "labels" | "title">;
+  issue.status === "todo" && (issue.labels ?? []).some((label) => label.toLowerCase() === "legion");
 export function buildItems(
   issues: readonly IssueSummary[],
   label: (actor: Actor) => string,
-  ancestors: readonly EpicAncestor[] = [],
   isFree: (issue: IssueSummary) => boolean = (issue) => issue.claim === null
 ): Item[] {
-  const byKey = new Map<string, EpicAncestor>(
-    [...ancestors, ...issues].map((issue) => [issue.key, issue])
-  );
   const queue = issues
-    .filter((issue) => !isEpic(issue) && isQueued(issue))
+    .filter(isQueued)
     .sort((a, b) =>
       a.rank < b.rank
         ? -1
@@ -314,32 +331,17 @@ export function buildItems(
     );
   const positions = new Map(queue.map((issue, index) => [issue.key, index + 1]));
   return issues.map((issue) => {
-    let root: EpicAncestor | undefined = issue;
-    const seen = new Set<string>();
-    while (root?.parent && !seen.has(root.key)) {
-      seen.add(root.key);
-      root = byKey.get(root.parent);
-    }
-    const epic = root && isEpic(root) ? root : undefined;
     const author = issue.created_by ? label(issue.created_by) : "Unknown";
     const claimedBy = issue.claim ? label(issue.claim.actor) : NOBODY_FACET;
-    const epicName = epic
-      ? `${epic.key} · ${epic.title}`
-      : root === undefined || root.parent !== null
-        ? "Unknown epic"
-        : "No epic";
     return {
       issue,
       queue: positions.get(issue.key),
-      epic: epicName,
-      epicKey: epic?.key,
       author,
       claimedBy,
       claimFree: isFree(issue),
       search: [
         issue.key,
         issue.title,
-        epicName,
         issue.assignee ?? "",
         author,
         claimedBy,
@@ -349,23 +351,6 @@ export function buildItems(
   });
 }
 
-export function mergeMembers(issues: readonly IssueSummary[], source: string): string[] {
-  const byKey = new Map(issues.map((issue) => [issue.key, issue]));
-  return issues
-    .filter((issue) => {
-      if (issue.status === "done" || issue.key === source) return false;
-      let parent = issue.parent;
-      const seen = new Set<string>();
-      while (parent !== null && parent !== source && !seen.has(parent)) {
-        seen.add(parent);
-        const intermediate = byKey.get(parent);
-        if (intermediate?.status !== "done") return false;
-        parent = intermediate.parent;
-      }
-      return parent === source;
-    })
-    .map((issue) => issue.key);
-}
 function withinOneEdit(a: string, b: string): boolean {
   if (Math.abs(a.length - b.length) > 1) return false;
   let i = 0,
@@ -414,15 +399,15 @@ export function matchesFilters(item: Item, filters: ColumnFiltersState, except?:
     const filter = columnFilterSpec(id);
     if (filter?.kind === "text")
       return filter.value(item).toLowerCase().includes(String(value).toLowerCase());
+    if (filter?.kind === "range")
+      return inWindow(filter.at(item), readWindow(String(value), Date.now()));
     if (!Array.isArray(value) || value.length === 0) return true;
     return filter?.kind === "picks" && filter.match === "all"
-      ? value.every((picked: string) =>
-          facets(item, id).some((entry) => entry.toLowerCase() === picked.toLowerCase())
-        )
+      ? carriesEveryLabel(facets(item, id), value)
       : facets(item, id).some((entry) => value.includes(entry));
   });
 }
-const EMPTY_GROUPS: readonly string[] = ["No epic", "Unknown epic", NOBODY_FACET, "Unassigned"];
+const EMPTY_GROUPS: readonly string[] = [NOBODY_FACET, "Unassigned"];
 export function compareGroups(id: string, a: string, b: string): number {
   const filter = columnFilterSpec(id);
   if (filter?.kind !== "picks" || filter.group === undefined) return 0;
@@ -527,7 +512,7 @@ export function readUrl(
           {
             id,
             value:
-              filter?.kind === "text"
+              filter?.kind === "text" || filter?.kind === "range"
                 ? params.get(param)
                 : params
                     .getAll(param)

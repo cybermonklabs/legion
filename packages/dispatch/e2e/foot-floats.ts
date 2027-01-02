@@ -1,6 +1,7 @@
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 
-import { createIssue, createProject, patchIssue } from "./api";
+import { createIssue, createProject, seedQueued } from "./api";
+import { untilTheShellListens } from "./keyboard";
 import { pendingWrites } from "./keyed-writes";
 import { expect, type Locator, type Page } from "./test";
 
@@ -21,6 +22,12 @@ export async function serveNextBuild(page: Page): Promise<void> {
   );
 }
 
+export async function offerReload(page: Page): Promise<void> {
+  await untilTheShellListens(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(updateBanner(page)).toBeVisible();
+}
+
 export async function refuseChanges(page: Page, refusedKey: string): Promise<void> {
   await page.route(`**/api/v1/issues/${refusedKey}`, async (route) => {
     if (route.request().method() === "PATCH")
@@ -34,14 +41,22 @@ export async function routeFloats(page: Page, refusedKey: string): Promise<void>
   await serveNextBuild(page);
 }
 
-export async function openWithFloats(page: Page, refusedKey: string, path: string): Promise<void> {
-  await page.goto("/projects/CORE/issues");
-  await page.getByRole("checkbox", { name: `Select ${refusedKey}`, exact: true }).check();
+export async function refuseStartNext(page: Page, refusedKey: string): Promise<void> {
+  const mark = page.getByRole("checkbox", { name: `Select ${refusedKey}`, exact: true });
+  await mark.check();
   await page
-    .getByRole("toolbar")
-    .getByRole("button", { name: "Take out of epic" })
+    .getByRole("toolbar", { name: "Selected issues" })
+    .getByRole("button", { name: "Start next" })
     .click({ timeout: 5_000 });
   await expect(pendingWrites(page)).toContainText(refusedKey);
+  const interrupted = page.getByRole("region", { name: "Interrupted table action" });
+  await interrupted.getByRole("button", { name: "Dismiss" }).click({ timeout: 5_000 });
+  await expect(interrupted).toHaveCount(0);
+}
+
+export async function openWithFloats(page: Page, refusedKey: string, path: string): Promise<void> {
+  await page.goto("/projects/CORE/issues");
+  await refuseStartNext(page, refusedKey);
   await reloadWithBanner(page, refusedKey, path);
 }
 
@@ -51,8 +66,7 @@ export async function reloadWithBanner(
   path: string
 ): Promise<void> {
   await page.goto(path);
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(updateBanner(page)).toBeVisible();
+  await offerReload(page);
   await expect(pendingWrites(page)).toContainText(refusedKey);
 }
 
@@ -70,20 +84,16 @@ export async function discardPending(page: Page): Promise<void> {
 
 export async function seedRefusedMove() {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  return createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
+  await seedQueued("CORE", "First in the queue");
+  return seedQueued("CORE", "Refused move");
 }
 
 export async function seedRefusedMoves(count: number) {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
-  await patchIssue(epic.key, { labels: ["epic"] });
+  await seedQueued("CORE", "First in the queue");
   const moves = [];
   for (let index = 1; index <= count; index += 1) {
-    moves.push(
-      await createIssue({ project: "CORE", parent: epic.key, title: `Refused move ${index}` })
-    );
+    moves.push(await seedQueued("CORE", `Refused move ${index}`));
   }
   return moves;
 }
@@ -96,12 +106,9 @@ export async function openWithRefusedMoves(
   for (const key of refusedKeys) await refuseChanges(page, key);
   await page.goto("/projects/CORE/issues");
   for (const key of refusedKeys) {
-    await page.getByRole("checkbox", { name: `Select ${key}`, exact: true }).check();
+    await refuseStartNext(page, key);
+    await page.getByRole("checkbox", { name: `Select ${key}`, exact: true }).uncheck();
   }
-  await page
-    .getByRole("toolbar")
-    .getByRole("button", { name: "Take out of epic" })
-    .click({ timeout: 5_000 });
   const rows = pendingWrites(page).locator("[data-pending-write]");
   await expect(rows).toHaveCount(refusedKeys.length);
   await page.goto(path);

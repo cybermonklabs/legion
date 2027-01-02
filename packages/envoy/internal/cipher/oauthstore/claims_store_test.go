@@ -46,7 +46,6 @@ func claimsCases(credential string) []claimsCase {
 			Introspectors: []string{"kubernetes:system:serviceaccount:example-ns:example-dispatch", "kubernetes:system:serviceaccount:example-ns:example-listener"},
 			Path:          "native", PathProblem: "program_too_old", Programs: []string{"legacy"},
 			PersonSignInID: "33333333-4444-4555-8666-777777777777", Registration: `["pod","pod-uid-1","implementer-g1"]`,
-			BindingID: "44444444-5555-4666-8777-888888888888",
 		},
 	}, {
 		name: "claims held empty",
@@ -428,12 +427,12 @@ func revokeSignIn(t *testing.T, ctx context.Context, pool *pgxpool.Pool, person,
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	revoked, ended, err := brokerstore.RevokePersonSignInTx(ctx, tx, id, person)
-	if err != nil || revoked != thumbprint {
-		t.Fatalf("RevokePersonSignInTx = %q, %d, %v; want the sign-in's key revoked", revoked, ended, err)
+	revoked, err := brokerstore.RevokePersonSignInTx(ctx, tx, id, person)
+	if err != nil || revoked.Thumbprint != thumbprint || !revoked.Ended {
+		t.Fatalf("RevokePersonSignInTx = %+v, %v; want the sign-in's key revoked", revoked, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return ended
+	return revoked.Tokens
 }

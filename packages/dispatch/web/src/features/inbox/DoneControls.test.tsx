@@ -1,10 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { MyAgreementRow, MyAnswerRow } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { lateEndings } from "../../__tests__/late-endings";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { seedChunk } from "../../__tests__/registry-states";
 import { answerAgreements } from "../../__tests__/send-answers";
@@ -12,10 +13,10 @@ import { ApiError, api } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { myAgreementsQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { MyAgreementRow, MyAnswerRow } from "../../api/types";
 import { namesValues } from "../refs/agent-registry";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import {
   DoneActLine,
   DoneActWords,
@@ -188,6 +189,22 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
   expect(agree()).toHaveAttribute("aria-pressed", "false");
   expect(agree().textContent).toBe("Agree");
 });
+
+test.each(lateEndings)(
+  "an Agree mark %s says that it may have been saved",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    answerAgreements().mockRejectedValue(stopped);
+    renderLine(answeredAsk([answerEntry({ event_id: 101 })]));
+    await user.click(screen.getByRole("button", { name: "Agree" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      stoppedWriteNote("the Agree mark", "saved", {
+        anew: "Pressing it again sends a new mark.",
+        stopped,
+      })
+    );
+  }
+);
 
 test("Agree holds its press while the reads of the marks have not answered", async () => {
   const user = userEvent.setup();
@@ -669,7 +686,7 @@ test.each<[string, Partial<MyAnswerRow>]>([
 
 test.each<[string, Partial<MyAnswerRow>, string | undefined, boolean]>([
   ["a current answer to an answered question", {}, undefined, true],
-  ["an approval", { ask_kind: "approval" }, "An approval can't be changed", true],
+  ["an approval", { ask_kind: "approval" }, "An approval request's answer can't be changed", true],
   ["a closed question", { ask_state: "resolved" }, "Closed, so it can't be changed", true],
   ["a question open again", { ask_state: "open" }, "Open again: answer it from the Inbox", true],
   ["an answer replaced since", { current: false }, "Changed since", false],

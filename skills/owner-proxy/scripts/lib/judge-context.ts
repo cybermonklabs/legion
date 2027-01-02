@@ -6,7 +6,7 @@ import {
   type DecisionQualification,
   qualifiedDecisionEvidence,
 } from "./decision-read-qualification.ts";
-import { dispatchGet, readAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
+import { askPath, dispatchGet, readAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
@@ -101,7 +101,7 @@ export async function decisionContext(
   const required = new Set<string>();
   if (work.issue) required.add(`/api/v1/issues/${work.issue}`);
   if (dispatchItem) {
-    required.add(`/api/v1/asks/${dispatchItem.id}`);
+    required.add(askPath(dispatchItem.id));
     for (const document of dispatchItem.documents)
       required.add(`/api/v1/artifacts/${document.artifact_id}`);
   }

@@ -9,9 +9,9 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/dispatchsettings/settingstest"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
 )
 
 const (
@@ -314,7 +314,7 @@ func TestDispatchTakesMergeGroupCancelsTheBootTakes(t *testing.T) {
 
 func TestDispatchMergeGroupCancelRepositoryRule(t *testing.T) {
 	t.Parallel()
-	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
+	settingstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
 		args := dispatchArgs()
 		setMergeGroupCancel(args)
 		args.MergeGroupCancels = []string{repo + "/ci.yaml"}

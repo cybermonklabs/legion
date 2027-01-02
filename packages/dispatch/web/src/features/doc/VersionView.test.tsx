@@ -1,18 +1,20 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { AuthenticatedUser, DisplayTree } from "@legion/contracts";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
+import { fileVersion } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { issueSummary } from "../../__tests__/issue-picks";
 import { answerRequests } from "../../__tests__/network";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
-import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FORMS, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
@@ -35,6 +37,7 @@ function createQueryClient(): QueryClient {
 const signedIn: AuthenticatedUser = { event_head: "7", kind: "user", login: "alice" };
 
 function renderVersionView({
+  address = "/",
   changeBaseline,
   createEditor,
   definePlace,
@@ -43,6 +46,7 @@ function renderVersionView({
   markdownTree,
   whoAmI = signedIn,
 }: {
+  address?: string;
   changeBaseline?: ChangeBaseline;
   createEditor?: (inner: CreateEditor) => CreateEditor;
   definePlace?: DefinitionPlace;
@@ -72,7 +76,7 @@ function renderVersionView({
     summary: null,
   });
   const tree = (shown: { by: string; id: string; quote: string } | undefined) => (
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={runtime.runtime}>
           <VersionView
@@ -323,6 +327,68 @@ test("VersionView reveals the editor's root once the past version is drawn", asy
     view.unmount();
   }
 });
+
+for (const cameBack of [false, true]) {
+  test(`VersionView ${cameBack ? "leaves the reader where they came back to, not at" : "goes to"} the block its address names`, async () => {
+    jest.useFakeTimers();
+    const leave = cameBack ? comeBackFromAnotherPage() : undefined;
+    const { editors, view } = renderVersionView({
+      address: "/#b-block-1",
+      highlight: undefined,
+      markdown: "Read the past specification",
+    });
+    try {
+      await waitFor(() => expect(editors[0]?.revealed).toBe(true));
+      await tick(20);
+      expect(editors[0]?.focusedBlocks.includes("block-1")).toBe(!cameBack);
+    } finally {
+      realClock();
+      view.unmount();
+      leave?.();
+    }
+  });
+}
+
+for (const [name, stored, unread] of [
+  [
+    "a text's version is drawn from",
+    () => ({
+      markdown: "Read the past specification",
+      markdown_tree: treeOf("Read the past specification"),
+    }),
+    0,
+  ],
+  ["a file's version says that it cannot be drawn after", () => ({}), 1],
+] as const) {
+  test(`${name} one read, which asks for the version with its text`, async () => {
+    const asked: string[] = [];
+    const text = stored();
+    answerRequests(
+      http.get("/api/v2/artifacts/:id", ({ request }) => {
+        const { pathname, search } = new URL(request.url);
+        asked.push(`${pathname}${search}`);
+        return Response.json({ id: "artifact-1", ...text, selected_version: fileVersion(1) });
+      })
+    );
+    const { editors, queryClient, view } = renderVersionView({
+      highlight: undefined,
+      markdown: "The text before the read",
+    });
+    const key = ["artifact", "artifact-1", "version", 1];
+    try {
+      await waitFor(() => expect(editors).toHaveLength(1));
+      await act(() => queryClient.resetQueries({ exact: true, queryKey: key }));
+      expect(asked).toEqual(["/api/v2/artifacts/artifact-1?include=text&version=1"]);
+      await waitFor(() =>
+        expect(view.queryAllByText("Could not load this document version.")).toHaveLength(unread)
+      );
+      expect(view.queryAllByLabelText("Document version 1")).toHaveLength(1 - unread);
+      expect(queryClient.getQueryData<object>(key)).toEqual({ ...fileVersion(1), ...text });
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 for (const { error, refused } of [
   { error: new ApiError(403, { error: "You no longer see this document." }), refused: true },

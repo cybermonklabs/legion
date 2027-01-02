@@ -84,9 +84,12 @@ function declaredFunction(name: string): Declared {
   );
 }
 
-function inPackage(name: string, declared: Declared): Declared {
-  return (files) =>
-    declared(files.filter(({ code }) => new RegExp(`^package ${name}\\b`, "m").test(code)));
+/** The packages whose declarations api/core gives a name: its own, and those of the packages below it. */
+const CORE_PACKAGES = ["core", "wirekit"];
+
+function inPackage(names: string | readonly string[], declared: Declared): Declared {
+  const held = new RegExp(`^package (?:${[names].flat().join("|")})\\b`, "m");
+  return (files) => declared(files.filter(({ code }) => held.test(code)));
 }
 
 function declaredMember(owner: string, field: string): Declared {
@@ -455,11 +458,14 @@ function inputSignatures(names: readonly string[]): Record<string, RegExp> {
   return Object.fromEntries(names.map((name) => [name, new RegExp(`^type ${name} struct\\s*\\{`)]));
 }
 
-function inputsOfPackage(name: string, inputs: readonly string[]): Record<string, Declared> {
+function inputsOfPackage(
+  names: string | readonly string[],
+  inputs: readonly string[]
+): Record<string, Declared> {
   return Object.fromEntries(
     Object.entries(inputDeclarations(inputs)).map(([input, declared]) => [
       input,
-      inPackage(name, declared),
+      inPackage(names, declared),
     ])
   );
 }
@@ -550,10 +556,10 @@ const SPLIT_KITS_GLUE = {
   placed: "internal/dispatch/api/documents/skill_scenarios_blocks.go",
   declarations: {
     "server.*core.Server": inPackage("api", embeddedCoreServer),
-    WriteHandlerError: inPackage("core", writeCoreHandlerError),
-    DecodeJSON: inPackage("core", declaredFunction("DecodeJSON")),
-    DecodeJSONBody: inPackage("core", declaredFunction("DecodeJSONBody")),
-    ...inputsOfPackage("core", [
+    WriteHandlerError: inPackage(CORE_PACKAGES, writeCoreHandlerError),
+    DecodeJSON: inPackage(CORE_PACKAGES, declaredFunction("DecodeJSON")),
+    DecodeJSONBody: inPackage(CORE_PACKAGES, declaredFunction("DecodeJSONBody")),
+    ...inputsOfPackage(CORE_PACKAGES, [
       "UpdateIssueInput",
       "ActorInput",
       "CreateMessageInput",
@@ -614,7 +620,7 @@ const SPLIT_KITS_GLUE = {
         readPreparedArtifactUpload:
           /^func \(\w+ \*Server\) readPreparedArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*documentkit\.ArtifactUploadPreparation\) \(documentkit\.ArtifactUploadInput, bool\)/,
         FileUnderRoleNameRefusal:
-          /^func FileUnderRoleNameRefusal\(\w+ core\.ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error/,
+          /^func FileUnderRoleNameRefusal\(\w+ (?:core|sightkit)\.ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error/,
         createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error/,
         blankWriteToADocumentThatExists:
           /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error/,
@@ -828,6 +834,43 @@ export const PREPARED_UPLOAD_GLUE = {
   refusal: namedRefusal("prepared-upload glue"),
 } as const satisfies Glue;
 
+export const UPLOAD_RECOVERY_GLUE = {
+  reads: "api/core",
+  placed: "internal/dispatch/api/skill_scenarios_upload_recovery.go",
+  declarations: { UploadArtifactFor: declaredFunction("Server.UploadArtifactFor") },
+  forms: {
+    withRecovery: {
+      source: "dispatch-blocks-api-with-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ ArtifactTarget, \w+ RecoveryHandle\[UploadRecovery\]\)/,
+      },
+    },
+    withoutRecovery: {
+      source: "dispatch-blocks-api-without-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ ArtifactTarget\)/,
+      },
+    },
+    kitsWithRecovery: {
+      source: "dispatch-blocks-api-kits-with-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ (?:core|sightkit)\.ArtifactTarget, \w+ core\.RecoveryHandle\[(?:core|wirekit)\.UploadRecovery\]\)/,
+      },
+    },
+    kitsWithoutRecovery: {
+      source: "dispatch-blocks-api-kits-without-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ (?:core|sightkit)\.ArtifactTarget\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("upload-recovery glue"),
+} as const satisfies Glue;
+
 export const BLOCK_ID_GLUE = {
   reads: "pmdoc",
   placed: "internal/dispatch/pmdoc/skill_scenarios_block_ids.go",
@@ -878,6 +921,14 @@ export const COVERAGE_GLUE = {
     "EditOutcome.UnguardedBlocks": declaredMember("EditOutcome", "UnguardedBlocks"),
   },
   forms: {
+    hashedOnDemand: {
+      source: "dispatch-blocks-docs-with-coverage-on-demand.go",
+      declares: {
+        requirePreconditionCoverage:
+          /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ stillWorking\) \(\w+ \[\]model\.EditBlockPrecondition, \w+ error\)/,
+        "EditOutcome.UnguardedBlocks": /^UnguardedBlocks\s+\[\]model\.EditBlockPrecondition\b/,
+      },
+    },
     working: {
       source: "dispatch-blocks-docs-with-working-coverage.go",
       declares: {
@@ -912,6 +963,51 @@ export const COVERAGE_GLUE = {
   refusal: namedRefusal("coverage glue"),
 } as const satisfies Glue;
 
+export const MARK_QUOTE_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_mark_quote.go",
+  declarations: { markQuoteInTxn: declaredFunction("markQuoteInTxn") },
+  forms: {
+    near: {
+      source: "dispatch-blocks-docs-with-near-mark.go",
+      declares: {
+        markQuoteInTxn:
+          /^func markQuoteInTxn\(\w+ \*crdt\.Transaction, \w+ \*crdt\.YXmlFragment, \w+ \*pmdoc\.Node, \w+ string, \w+, \w+ \*int, \w+ MarkSpec\) \(pmdoc\.Range, error\)/,
+      },
+    },
+    occurrenceOnly: {
+      source: "dispatch-blocks-docs-without-near-mark.go",
+      declares: {
+        markQuoteInTxn:
+          /^func markQuoteInTxn\(\w+ \*crdt\.Transaction, \w+ \*crdt\.YXmlFragment, \w+ \*pmdoc\.Node, \w+ string, \w+ \*int, \w+ MarkSpec\) \(pmdoc\.Range, error\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("mark-quote glue"),
+} as const satisfies Glue;
+
+export const REMOVAL_RULE_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_removal_rule.go",
+  declarations: {
+    refuseUnquotedRemoval: declaredFunction("refuseUnquotedRemoval"),
+    applyJudgedBatch: declaredFunction("applyJudgedBatch"),
+  },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-docs-with-removal-rule.go",
+      declares: {
+        refuseUnquotedRemoval:
+          /^func refuseUnquotedRemoval\(\w+ \*pmdoc\.Node\) operationValidator\b/,
+        applyJudgedBatch:
+          /^func applyJudgedBatch\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+, \w+ operationValidator, \w+ stillWorking\) \(editBatch, error\)/,
+      },
+    },
+    undeclared: { source: "dispatch-blocks-docs-without-removal-rule.go", declares: {} },
+  },
+  refusal: namedRefusal("removal-rule glue"),
+} as const satisfies Glue;
+
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
 type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
@@ -923,9 +1019,12 @@ type AskRouteGlue = SourceOf<typeof ASK_ROUTE_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type AdmittedCallerGlue = SourceOf<typeof ADMITTED_CALLER_GLUE>;
 type PreparedUploadGlue = SourceOf<typeof PREPARED_UPLOAD_GLUE>;
+type UploadRecoveryGlue = SourceOf<typeof UPLOAD_RECOVERY_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
+type MarkQuoteGlue = SourceOf<typeof MARK_QUOTE_GLUE>;
+type RemovalRuleGlue = SourceOf<typeof REMOVAL_RULE_GLUE>;
 
 export function writtenAskGlue(
   module: string,
@@ -1015,6 +1114,14 @@ export function preparedUploadGlue(
   return formSource(PREPARED_UPLOAD_GLUE, module, commit, api);
 }
 
+export function uploadRecoveryGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = [...goSources(coreApiPackage(module)), ...kitSources(module)]
+): UploadRecoveryGlue {
+  return formSource(UPLOAD_RECOVERY_GLUE, module, commit, api);
+}
+
 export function blockIdGlue(
   module: string,
   commit: string,
@@ -1039,6 +1146,22 @@ export function coverageGlue(
   return formSource(COVERAGE_GLUE, module, commit, docs);
 }
 
+export function markQuoteGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): MarkQuoteGlue {
+  return formSource(MARK_QUOTE_GLUE, module, commit, docs);
+}
+
+export function removalRuleGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): RemovalRuleGlue {
+  return formSource(REMOVAL_RULE_GLUE, module, commit, docs);
+}
+
 const CHOSEN_GLUES: readonly Glue[] = [
   HANDLER_ERROR_GLUE,
   SPLIT_ROOT_GLUE,
@@ -1057,9 +1180,12 @@ const CHOSEN_GLUES: readonly Glue[] = [
   DOCUMENT_TEXT_GLUE,
   ADMITTED_CALLER_GLUE,
   PREPARED_UPLOAD_GLUE,
+  UPLOAD_RECOVERY_GLUE,
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
+  MARK_QUOTE_GLUE,
+  REMOVAL_RULE_GLUE,
 ];
 
 export type ParserBuildForms = {
@@ -1081,9 +1207,12 @@ export type ParserBuildForms = {
   documentTextGlue: DocumentTextGlue;
   admittedCallerGlue: AdmittedCallerGlue | null;
   preparedUploadGlue: PreparedUploadGlue | null;
+  uploadRecoveryGlue: UploadRecoveryGlue | null;
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
+  markQuoteGlue: MarkQuoteGlue;
+  removalRuleGlue: RemovalRuleGlue;
 };
 
 export type ParserBuildSelection = {
@@ -1135,9 +1264,12 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
           : documentTextGlue(module, commit, api),
       admittedCallerGlue: split ? null : admittedCallerGlue(module, commit, api),
       preparedUploadGlue: split ? null : preparedUploadGlue(module, commit, api),
+      uploadRecoveryGlue: split ? uploadRecoveryGlue(module, commit, api) : null,
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
+      markQuoteGlue: markQuoteGlue(module, commit, code.docs),
+      removalRuleGlue: removalRuleGlue(module, commit, code.docs),
     },
     declares,
   };
@@ -1197,9 +1329,14 @@ export function parserOverlay(
     ...(forms.preparedUploadGlue === null
       ? []
       : [placed(PREPARED_UPLOAD_GLUE.placed, forms.preparedUploadGlue)]),
+    ...(forms.uploadRecoveryGlue === null
+      ? []
+      : [placed(UPLOAD_RECOVERY_GLUE.placed, forms.uploadRecoveryGlue)]),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
+    placed(MARK_QUOTE_GLUE.placed, forms.markQuoteGlue),
+    placed(REMOVAL_RULE_GLUE.placed, forms.removalRuleGlue),
   ]);
   const templates = path.resolve(import.meta.dir, "../../../envoy");
   if (existsSync(templates) && realpathSync(module) === realpathSync(templates)) return sources;
@@ -1282,6 +1419,7 @@ function coreApiPackage(module: string): string {
 /** The packages under api/ that hold what the glue reads of a split API, beside the api package. */
 export const SPLIT_API_PACKAGES = [
   "core",
+  "core/wirekit",
   "core/documentkit",
   "documents",
   "graph",

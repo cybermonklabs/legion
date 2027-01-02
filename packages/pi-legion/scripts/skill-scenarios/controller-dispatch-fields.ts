@@ -37,7 +37,7 @@ function importedAttempt(attempt: string): (readonly [fields: string, reason: st
     [under(attempt, "launches.[].agent_key model role type"), "agent, model and role selectors"],
     [under(attempt, "launches.[].session report.session"), "attribution or recipients"],
     [under(`${attempt}.report.write_recipients.items.[]`, RECIPIENT_MEMBERS), "write recipients"],
-    [under(attempt, "started_at"), "timestamps and cursors"],
+    [under(attempt, "report.received_at started_at"), "timestamps and cursors"],
   ];
 }
 
@@ -56,9 +56,10 @@ const BODY = exclusions(
     "references to other records",
   ],
   [
-    "anchor.artifact anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
+    "anchor.artifact anchor.block_range.block_id anchor.block_range.quote anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
     "existing text and positions used to address a passage",
   ],
+  ["anchor.source_snapshot", "encoded document state at selection"],
   [
     "branch commit default_repository end_commit external external_links.[].kind external_links.[].url program repo repos.[] run_branch screenshots.[] start_commit url",
     "references to code, deployments or attachments",
@@ -111,6 +112,15 @@ const UPLOAD_FORM = exclusions(
 const SCOPED_BODY = [
   {
     match: routes([
+      ["POST", "/api/v1/artifacts/{id}/asks"],
+      ["POST", "/api/v1/issues/{key}/asks"],
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+    ]),
+    fields: exclusions(["comparison", "references to other records"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/issues"],
       ["PATCH", "/api/v1/issues/{key}"],
       ["POST", "/api/v2/issues"],
@@ -120,6 +130,18 @@ const SCOPED_BODY = [
       "due_date",
       "calendar date (YYYY-MM-DD) or null, not person-written prose",
     ]),
+  },
+  {
+    match: routes([["PATCH", "/api/v2/issues/{key}"]]),
+    fields: exclusions(
+      ["milestones.map_key.due_date", "calendar date (YYYY-MM-DD) or null"],
+      ["milestones.map_key.expected_at", "RFC 3339 time or null"],
+      [
+        "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
+        "references to other records",
+      ],
+      ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
+    ),
   },
   {
     match: routes([["POST", "/api/v2/asks/{id}/approval-review-corrections"]]),
@@ -155,6 +177,7 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["agent_key role_type", "agent and role selectors"],
       ["repository revision", "references to code, deployments or attachments"],
+      ["worker_key_thumbprint", "the broker-confirmed process key fingerprint"],
       ["task_text.plan_id", "the ID of the plan the task text was written from"],
       [
         "task_text.review_base task_text.review_comparison.base task_text.review_comparison.head task_text.review_comparison.merge_base task_text.review_comparison.previous task_text.review_comparison.repository",
@@ -178,6 +201,7 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
       ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
+      ["saved_at", "timestamps and cursors"],
       [
         "pull_request.merge_commit pull_request.repository",
         "references to code, deployments or attachments",
@@ -189,10 +213,6 @@ const SCOPED_BODY = [
     match: routes([
       ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
-      [
-        "PUT",
-        "/api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-      ],
       [
         "PUT",
         "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
@@ -222,7 +242,7 @@ const SCOPED_BODY = [
         "references to other records",
       ],
       [
-        "production_check_role tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
+        "tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
         "agent, model and role selectors",
       ],
       ["plan_group tasks.[].workspace", "state or routing tags"],
@@ -249,7 +269,6 @@ const SCOPED_BODY = [
         "state or routing tags",
       ],
       ["notices.[].owed_at waits.[].wake_at", "timestamps and cursors"],
-      ["plan.production_check_role", "agent, model and role selectors"],
       [under("plan.tasks.[]", "agent model role type"), "agent, model and role selectors"],
       [
         under(
@@ -285,7 +304,11 @@ const SCOPED_BODY = [
       [under("task_wait", "attempt binding_id task_key team_run"), "references to other records"],
       ["task_wait.session", "attribution or recipients"],
       ["deadline task_wait.wake_at", "timestamps and cursors"],
-      ["disposition", "state or routing tags (received or superseded)"]
+      ["disposition", "state or routing tags (received or superseded)"],
+      [
+        "task_wait.end_reason",
+        "state or routing tags (deadline, matched, interrupted or agent_ended)",
+      ]
     ),
   },
   {
@@ -299,7 +322,20 @@ const SCOPED_BODY = [
         "capability.repository dependency_inputs.[].repository dependency_inputs.[].revision",
         "references to code, deployments or attachments",
       ],
-      ["capability.role", "agent, model and role selectors"]
+      ["capability.role", "agent, model and role selectors"],
+      [
+        under("retry", "attempt findings.[] inputs.[].attempt receipt"),
+        "references to other records",
+      ],
+      [
+        under("retry.round", "failed.[] id inputs.[] members.[] released.[] reports.[]"),
+        "references to other records",
+      ],
+      [
+        under("retry.ci.[]", "check head repository"),
+        "references to code, deployments or attachments",
+      ],
+      ["retry.ci.[].result", "state or routing tags (the recorded result of a check)"]
     ),
   },
   {
@@ -308,7 +344,10 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/issues/{key}/tasks/{task}/release/close"],
     ]),
     fields: exclusions(
-      ["attempt ended.[].attempt ended.[].binding_id release_id", "references to other records"],
+      [
+        "attempt ended.[].attempt ended.[].binding_id hand_back.attempt hand_back.binding_id release_id",
+        "references to other records",
+      ],
       ["ended.[].result", "state or routing tags (checkout_mismatch)"]
     ),
   },
@@ -348,10 +387,7 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/status-writes"],
-      ["POST", "/api/v2/issues/{key}/status-writes"],
-    ]),
+    match: routes([["POST", "/api/v2/issues/{key}/status-writes"]]),
     fields: exclusions([
       "write_id",
       "the marked status write's machine UUID, not person-written prose",
@@ -361,6 +397,7 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+      ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
@@ -381,14 +418,17 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/deploys"],
-      ["POST", "/api/v2/deploys"],
-    ]),
-    fields: exclusions([
-      "config_fingerprint image_digest",
-      "the deployed build's image and configuration identifiers",
-    ]),
+    match: routes([["POST", "/api/v2/deploys"]]),
+    fields: exclusions(
+      [
+        "config_fingerprint image_digest",
+        "the deployed build's image and configuration identifiers",
+      ],
+      [
+        "apply_receipt.adopts apply_receipt.archive_digest apply_receipt.origin_repository_id apply_receipt.record_key apply_receipt.run_attempt apply_receipt.run_id",
+        "the Apply receipt's workflow run identifiers, record key, archive digest and adopted deploy id, not person-written prose",
+      ]
+    ),
   },
   {
     match: routes([["PATCH", "/api/v2/me/marks"]]),
@@ -426,10 +466,7 @@ const SCOPED_BODY = [
     fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/lenses"],
-      ["POST", "/api/v2/issues/{key}/lenses"],
-    ]),
+    match: routes([["POST", "/api/v2/issues/{key}/lenses"]]),
     fields: exclusions(["on triggered_by", "references to other records"]),
   },
   {
@@ -454,7 +491,10 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/markdown/round-trip"],
       ["POST", "/api/v2/markdown-round-trips"],
     ]),
-    fields: exclusions(["markdown", "read-only markdown preview"]),
+    fields: exclusions(
+      ["markdown", "read-only markdown preview"],
+      ["file", "read-only markdown file preview"]
+    ),
   },
   {
     match: routes([
@@ -515,14 +555,6 @@ const SCOPED_BODY = [
     fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
   },
   {
-    match: routes([["POST", "/api/v2/me/capability-checks"]]),
-    fields: exclusions(["command", "the command a read-only capability check judges"]),
-    maps: exclusions([
-      "targets policy",
-      "the targets and arguments of the call a read-only capability check judges; it stores and shows nothing",
-    ]),
-  },
-  {
     match: routes([
       ["PUT", "/api/v1/settings/new-issue"],
       ["PUT", "/api/v2/settings/new-issue"],
@@ -566,6 +598,20 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/_test/writes/slow"],
     ]),
     fields: exclusions(["method path", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/writes/_test/conflicts"],
+      ["POST", "/api/v2/_test/writes/conflicts"],
+    ]),
+    fields: exclusions(["method path place sqlstate statement", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/_test/recovery-holds"],
+      ["POST", "/api/v2/_test/artifacts/recovery-holds"],
+    ]),
+    fields: exclusions(["artifact_id", "test-only control input"]),
   },
   {
     match: routes([
@@ -625,6 +671,24 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["PATCH", "/api/v2/issues/{key}"]]),
+    fields: exclusions(
+      [
+        "check_in.session_id",
+        "attribution or recipients (the agent session that the check-in reminds)",
+      ],
+      [
+        "check_in.thread_id",
+        "references to other records (a comment of the thread the check-in takes)",
+      ],
+      ["check_in.state", "state or routing tags (active or paused)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/check-in/reminders"]]),
+    fields: exclusions(["check_in_id", "references to other records (the check-in that is due)"]),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
     fields: exclusions(
       [
@@ -661,6 +725,10 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["PATCH", "/api/v2/agents/{session_id}"]]),
+    fields: exclusions(["held_messages.reason", "state or routing tags (record_unsaved)"]),
+  },
+  {
     match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
     fields: exclusions(["reason", "state or routing tags (empty, stopped or superseded)"]),
   },
@@ -695,6 +763,7 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+      ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions([
       "first_handling",
@@ -713,10 +782,7 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([
-      ["PUT", "/api/v1/projects/{key}/privacy-state/acks/{store}"],
-      ["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"],
-    ]),
+    match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
     fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
 ];
@@ -727,12 +793,23 @@ const SCOPED_QUERY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/reply"],
       ["POST", "/api/v2/messages/{id}/replies"],
+      ["POST", "/api/v1/comments/{id}/reply"],
+      ["POST", "/api/v2/comments/{id}/replies"],
+      ["POST", "/api/v1/comments/{id}/direct-replies"],
+      ["POST", "/api/v2/comments/{id}/direct-replies"],
     ]),
     fields: exclusions(["follow_up", "reply routing flag"]),
   },
   {
     match: routes([["POST", "/api/v2/projects/{key}/related-searches"]]),
     fields: exclusions(["include", "read-only search selector"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+    ]),
+    fields: exclusions(["dry_run", "the flag that compares a question and opens none"]),
   },
   {
     match: routes([
@@ -747,6 +824,10 @@ const SCOPED_QUERY = [
   {
     match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
     fields: exclusions(["report_write_route", "the fixed durable report route selector"]),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/tasks/{task}/take"]]),
+    fields: exclusions(["return", "the flag that takes returned work again (true)"]),
   },
   {
     match: routes([["DELETE", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
@@ -795,9 +876,8 @@ export function dispatchTextExclusion(
     }
   }
   const mapValue = field.replace(/\.[^.]+$/, ".*");
-  for (const { match, fields, maps } of SCOPED_BODY) {
-    const reason =
-      fields.get(field) ?? fields.get(mapValue) ?? maps?.get(field.split(".", 1)[0] ?? field);
+  for (const { match, fields } of SCOPED_BODY) {
+    const reason = fields.get(field) ?? fields.get(mapValue);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }

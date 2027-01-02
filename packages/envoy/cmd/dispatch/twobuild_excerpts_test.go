@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -19,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -30,12 +28,6 @@ import (
 )
 
 const (
-	excerptLeaseNamespace   int32 = 0x4C4F4F50
-	previousRefsFormsLease        = "refs-forms-result"
-	storeRefsFormsLease           = "refs-forms-store"
-	decisionsRefsFormsLease       = "refs-forms-decisions"
-	legacyRefsFormsLease          = "refs-forms"
-
 	excerptLeaseRan = "dispatch duty: leased pass ran"
 
 	excerptItemsOverBlockBound = 2_000
@@ -138,18 +130,6 @@ func (s *excerptSide) startIndexDrain(t *testing.T, release func(), sameSource b
 	s.launch(t)
 }
 
-func (s *excerptSide) rebuildRefsCommand(t *testing.T) *exec.Cmd {
-	t.Helper()
-	home := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), s.binary.path, "rebuild-refs")
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
-		"DATABASE_URL=" + s.databaseURL, "DISPATCH_SERVER_URL=" + referenceServerURL,
-	}
-	return cmd
-}
-
 func hasTable(t *testing.T, database *store.Store, table string) bool {
 	t.Helper()
 	var exists bool
@@ -158,26 +138,6 @@ func hasTable(t *testing.T, database *store.Store, table string) bool {
 	}
 	return exists
 }
-
-type processOutputs []*dispatchProcess
-
-func (o processOutputs) String() string {
-	var out strings.Builder
-	for i, p := range o {
-		if p == nil {
-			continue
-		}
-		if i > 0 {
-			out.WriteString("\n---\n")
-		}
-		out.WriteString(p.Output.String())
-	}
-	return out.String()
-}
-
-const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
-
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
@@ -211,47 +171,6 @@ func wakeTwoBuildBlockIndexUntil(t *testing.T, database *store.Store, what strin
 		}
 		return read()
 	})
-}
-
-func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("%s: acquire a connection to hold worker leases: %v", label, err)
-	}
-	var taken []string
-	defer func() {
-		if len(taken) == len(leases) {
-			return
-		}
-		if len(taken) == 0 {
-			conn.Release()
-			return
-		}
-		_ = duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, taken)
-	}()
-	for _, name := range leases {
-		testwait.Until(t, fmt.Sprintf("%s: the %q lease to come free", label, name), func() (withOutput[string], bool) {
-			var held bool
-			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-				excerptLeaseNamespace, name).Scan(&held); err != nil {
-				t.Fatalf("%s: take the %q lease: %v", label, name, err)
-			}
-			return readWith("pg_try_advisory_lock answered false: another session holds it", processOutputs(processes)), held
-		})
-		taken = append(taken, name)
-	}
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			if err := duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, leases); err != nil {
-				t.Errorf("%s: free held worker leases: %v", label, err)
-			}
-		})
-	}
-	t.Cleanup(release)
-	return release
 }
 
 func waitForExcerptSettlement(t *testing.T, label string, database *store.Store, docIDs []string, processes ...*dispatchProcess) {
@@ -504,9 +423,11 @@ func withHiddenDocuments(t *testing.T, citingRefKey string, fn func(), dbs ...*s
 	}
 	setVisibility := func(visibility string) {
 		t.Helper()
-		for _, db := range dbs {
-			setDocumentVisibility(t, db, citingRefKey, visibility)
+		steps := make([]func(), len(dbs))
+		for i, db := range dbs {
+			steps[i] = func() { setDocumentVisibility(t, db, citingRefKey, visibility) }
 		}
+		together(t, steps...)
 	}
 	setVisibility(graphstore.VisibilityAuthor)
 	defer setVisibility(graphstore.VisibilityProject)
@@ -648,9 +569,22 @@ func compareAcrossSides(t *testing.T, prev, curr *excerptSide, check crossSideCh
 	}
 	query := url.Values{"to": {check.toRef}, "kind": {"mentions"}}
 	withHiddenDocuments(t, check.citingRefKey, func() {
-		for _, login := range []string{dispatchTestLogin, excerptHiddenReader} {
-			prevAns := readBothReferencesRoutes(t, check.stage+" / "+prev.name, prev.process, login, query)
-			currAns := readBothReferencesRoutes(t, check.stage+" / "+curr.name, curr.process, login, query)
+		logins := [...]string{dispatchTestLogin, excerptHiddenReader}
+		var prevAnswers, currAnswers [len(logins)]twoBuildRouteAnswer
+		var reads []func()
+		for i, login := range logins {
+			reads = append(reads,
+				func() {
+					prevAnswers[i] = readBothReferencesRoutes(t, check.stage+" / "+prev.name, prev.process, login, query)
+				},
+				func() {
+					currAnswers[i] = readBothReferencesRoutes(t, check.stage+" / "+curr.name, curr.process, login, query)
+				},
+			)
+		}
+		together(t, reads...)
+		for i, login := range logins {
+			prevAns, currAns := prevAnswers[i], currAnswers[i]
 			if prevAns.Status != currAns.Status || prevAns.Status != wantStatus {
 				t.Fatalf("%s (%s): status prev=%d curr=%d, want %d",
 					check.stage, login, prevAns.Status, currAns.Status, wantStatus)
@@ -693,8 +627,10 @@ func compareAcrossSides(t *testing.T, prev, curr *excerptSide, check crossSideCh
 					prevBlocks, currBlocks = check.readBlocks()
 					return
 				}
-				prevBlocks, _ = readDocumentBlocks(t, prev.process, check.prevDocID)
-				currBlocks, _ = readDocumentBlocks(t, curr.process, check.currDocID)
+				together(t,
+					func() { prevBlocks, _ = readDocumentBlocks(t, prev.process, check.prevDocID) },
+					func() { currBlocks, _ = readDocumentBlocks(t, curr.process, check.currDocID) },
+				)
 			}
 			for i := range prevAns.Edges {
 				pe, ce := prevAns.Edges[i], currAns.Edges[i]
@@ -921,6 +857,22 @@ func largeListTail(items int) string {
 	return b.String()
 }
 
+func together(t *testing.T, steps ...func()) {
+	t.Helper()
+	returned := make([]bool, len(steps))
+	var running sync.WaitGroup
+	for i, step := range steps {
+		running.Go(func() {
+			step()
+			returned[i] = true
+		})
+	}
+	running.Wait()
+	if slices.Contains(returned, false) {
+		t.FailNow()
+	}
+}
+
 func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
 	t.Helper()
 	prev.launch(t)
@@ -931,66 +883,59 @@ func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
 
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
+	storetest.SkipWithoutDatabase(t)
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
 
-	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
-	curr := newExcerptSide(t, "current build", currBinary, "")
 	dispatchSlots.reserve(t, 2)
+	var prev, curr *excerptSide
+	together(t,
+		func() {
+			prev = newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
+		},
+		func() { curr = newExcerptSide(t, "current build", currBinary, "") },
+	)
+	onBoth := func(act func(side *excerptSide)) {
+		t.Helper()
+		together(t, func() { act(prev) }, func() { act(curr) })
+	}
 	startExcerptPair(t, prev, curr)
 	previousCanWake, _ := listsSetting(t, prev.binary.path, blockIndexWakeSetting)
 
 	targetProject := uniqueProjectKey(t, "EXT")
 	holderProject := uniqueProjectKey(t, "EXH")
-	for _, side := range []*excerptSide{prev, curr} {
+	onBoth(func(side *excerptSide) {
 		side.process.createProject(t, targetProject, "Excerpt targets")
 		side.process.createProject(t, holderProject, "Excerpt holders")
-	}
-	holderPrev := createExcerptIssue(t, prev.process, holderProject, "Citing documents holder")
-	holderCurr := createExcerptIssue(t, curr.process, holderProject, "Citing documents holder")
-	if holderPrev != holderCurr {
-		t.Fatalf("holder issue key differs across databases: prev=%q curr=%q", holderPrev, holderCurr)
-	}
-	holderKey := holderPrev
-
-	postBoth := func(prevPath, currPath, prevBody, currBody string) (httpAnswer, httpAnswer) {
+	})
+	issueOnBoth := func(project, title string) string {
 		t.Helper()
-		var pending sync.WaitGroup
-		var prevAnswer httpAnswer
-		var prevErr error
-		pending.Go(func() {
-			prevAnswer, prevErr = prev.process.trySend(http.MethodPost, prevPath, prevBody, asUser(dispatchTestLogin))
-		})
-		currAnswer, currErr := curr.process.trySend(http.MethodPost, currPath, currBody, asUser(dispatchTestLogin))
-		pending.Wait()
-		if prevErr != nil || currErr != nil {
-			t.Fatalf("post to both: %s %s: %v; %s %s: %v", prev.name, prevPath, prevErr, curr.name, currPath, currErr)
+		var prevKey, currKey string
+		together(t,
+			func() { prevKey = createExcerptIssue(t, prev.process, project, title) },
+			func() { currKey = createExcerptIssue(t, curr.process, project, title) },
+		)
+		if prevKey != currKey {
+			t.Fatalf("issue %q key differs across databases: prev=%q curr=%q", title, prevKey, currKey)
 		}
-		return prevAnswer, currAnswer
+		return prevKey
 	}
-	uploadBoth := func(name, markdown string) (uploadedExcerptDoc, uploadedExcerptDoc) {
+	holderKey := issueOnBoth(holderProject, "Citing documents holder")
+	uploadOnBoth := func(name, markdown string) (prevDoc, currDoc uploadedExcerptDoc) {
 		t.Helper()
-		path := "/api/v1/issues/" + holderKey + "/artifacts"
-		prevBody := excerptUploadBody(t, prev.process, path, name, markdown)
-		currBody := excerptUploadBody(t, curr.process, path, name, markdown)
-		prevAnswer, currAnswer := postBoth(path, path, prevBody, currBody)
-		return decodeExcerptUpload(t, holderKey, name, prevAnswer), decodeExcerptUpload(t, holderKey, name, currAnswer)
-	}
-	editBoth := func(prevID, currID string, ops []map[string]any, summary string) {
-		t.Helper()
-		body := jsonBody(t, map[string]any{"ops": ops, "summary": summary})
-		prevAnswer, currAnswer := postBoth("/api/v1/artifacts/"+prevID+"/edits", "/api/v1/artifacts/"+currID+"/edits", body, body)
-		if prevAnswer.status != http.StatusOK || currAnswer.status != http.StatusOK {
-			t.Fatalf("%s: edit %s on %s: %s; edit %s on %s: %s", summary, prevID, prev.name, prevAnswer, currID, curr.name, currAnswer)
-		}
-		decodeExcerptEdit(t, prevID, summary, prevAnswer.body)
-		decodeExcerptEdit(t, currID, summary, currAnswer.body)
+		together(t,
+			func() { prevDoc = uploadExcerptDoc(t, prev.process, holderKey, name, markdown) },
+			func() { currDoc = uploadExcerptDoc(t, curr.process, holderKey, name, markdown) },
+		)
+		return prevDoc, currDoc
 	}
 	blocksFor := func(prevID, currID string) func() (map[string]orderedBlock, map[string]orderedBlock) {
-		return sync.OnceValues(func() (map[string]orderedBlock, map[string]orderedBlock) {
-			prevBlocks, _ := readDocumentBlocks(t, prev.process, prevID)
-			currBlocks, _ := readDocumentBlocks(t, curr.process, currID)
+		return sync.OnceValues(func() (prevBlocks, currBlocks map[string]orderedBlock) {
+			together(t,
+				func() { prevBlocks, _ = readDocumentBlocks(t, prev.process, prevID) },
+				func() { currBlocks, _ = readDocumentBlocks(t, curr.process, currID) },
+			)
 			return prevBlocks, currBlocks
 		})
 	}
@@ -999,13 +944,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	newTarget := func(label string) string {
 		t.Helper()
 		targetCount++
-		title := fmt.Sprintf("Target %d %s", targetCount, label)
-		kp := createExcerptIssue(t, prev.process, targetProject, title)
-		kc := createExcerptIssue(t, curr.process, targetProject, title)
-		if kp != kc {
-			t.Fatalf("target %q key differs across databases: prev=%q curr=%q", label, kp, kc)
-		}
-		return kp
+		return issueOnBoth(targetProject, fmt.Sprintf("Target %d %s", targetCount, label))
 	}
 
 	tUnmentioned := newTarget("unmentioned")
@@ -1020,7 +959,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	smallRef := "dispatch://" + tSmall
 	smallText1 := "The plan lives in " + smallRef + " today."
 	smallText3 := "The plan now lives in " + smallRef + " tomorrow."
-	notesPrev, notesCurr := uploadBoth("notes.md", "# Notes\n\n"+smallText1+"\n\nAn uncited paragraph.\n")
+	notesPrev, notesCurr := uploadOnBoth("notes.md", "# Notes\n\n"+smallText1+"\n\nAn uncited paragraph.\n")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "recorded mention (v1)",
 		toRef:           smallRef,
@@ -1034,7 +973,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: smallText1,
 	})
 
-	uploadBoth("notes.md", "# Notes\n\n"+smallText1+"\n\nAnother uncited paragraph.\n")
+	uploadOnBoth("notes.md", "# Notes\n\n"+smallText1+"\n\nAnother uncited paragraph.\n")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "version changing no excerpt (v2)",
 		toRef:           smallRef,
@@ -1054,7 +993,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		t.Fatalf("current build notes.md v2 freshness = %v, want 2", fresh)
 	}
 
-	uploadBoth("notes.md", "# Notes\n\n"+smallText3+"\n\nAnother uncited paragraph.\n")
+	uploadOnBoth("notes.md", "# Notes\n\n"+smallText3+"\n\nAnother uncited paragraph.\n")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "version changing excerpt (v3)",
 		toRef:           smallRef,
@@ -1073,7 +1012,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	readyMarkdown := "# Notes\n\n" + smallText3 + "\n\nAnother uncited paragraph.\n\n" + addedText + "\n"
 	releaseReadyPrev := holdExcerptWorkerLeases(t, prev.name, prev.database, prev.process)
 	releaseReadyCurr := holdExcerptWorkerLeases(t, curr.name, curr.database, curr.process)
-	uploadBoth("notes.md", readyMarkdown)
+	uploadOnBoth("notes.md", readyMarkdown)
 	for _, side := range []struct {
 		side *excerptSide
 		doc  uploadedExcerptDoc
@@ -1125,7 +1064,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	tUnrendered := newTarget("unrendered")
 	unrenderedRef := "dispatch://" + tUnrendered
 	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
-	samePrev, sameCurr := uploadBoth("same.md", "# Same\n\n"+unrenderedText+"\n")
+	samePrev, sameCurr := uploadOnBoth("same.md", "# Same\n\n"+unrenderedText+"\n")
 	var sameMarkdownPrev, sameMarkdownCurr string
 	if err := prev.database.Pool.QueryRow(ctx,
 		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 1`, samePrev.ID).Scan(&sameMarkdownPrev); err != nil {
@@ -1138,7 +1077,20 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	releasePrev := holdExcerptWorkerLeases(t, prev.name, prev.database, prev.process)
 	releaseCurr := holdExcerptWorkerLeases(t, curr.name, curr.database, curr.process)
-	heavyPrev, heavyCurr := uploadBoth("heavy.md", heavyMarkdown)
+	settleBoth := func(prevIDs, currIDs []string) {
+		t.Helper()
+		together(t,
+			func() {
+				prev.releaseForIndex(t, releasePrev, previousCanWake)
+				waitForExcerptSettlement(t, prev.name, prev.database, prevIDs, prev.process)
+			},
+			func() {
+				releaseCurr()
+				waitForExcerptSettlement(t, curr.name, curr.database, currIDs, curr.process)
+			},
+		)
+	}
+	heavyPrev, heavyCurr := uploadOnBoth("heavy.md", heavyMarkdown)
 	for _, s := range []struct {
 		side *excerptSide
 		doc  uploadedExcerptDoc
@@ -1207,10 +1159,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: "same.md",
 	})
 
-	releaseCurr()
-	prev.releaseForIndex(t, releasePrev, previousCanWake)
-	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, prev.process)
-	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID}, curr.process)
+	settleBoth([]string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID})
 	heavyV1Blocks := blocksFor(heavyPrev.ID, heavyCurr.ID)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload after drains (keep)",
@@ -1253,7 +1202,14 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	})
 
 	largeEditOps := []map[string]any{{"op": "replace", "find": "Initial passage", "with": "Edited passage"}}
-	editBoth(heavyPrev.ID, heavyCurr.ID, largeEditOps, "Edit one cited paragraph of a large document")
+	together(t,
+		func() {
+			editExcerptDoc(t, prev.process, heavyPrev.ID, largeEditOps, "Edit one cited paragraph of a large document")
+		},
+		func() {
+			editExcerptDoc(t, curr.process, heavyCurr.ID, largeEditOps, "Edit one cited paragraph of a large document")
+		},
+	)
 	for _, side := range []*excerptSide{prev, curr} {
 		withOwed := hasTable(t, side.database, "reference_excerpt_owed")
 		if drifted, err := driftedExcerptsOn(t, side.database, withOwed, 50); err != nil || len(drifted) != 0 {
@@ -1300,7 +1256,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	futureKey := fmt.Sprintf("%s-%d", targetProject, targetCount+1)
 	rebuiltRef := "dispatch://" + futureKey
 	rebuiltText := "Track " + futureKey + " closely."
-	rebuiltPrev, rebuiltCurr := uploadBoth("rebuilt.md", "# Rebuilt\n\n"+rebuiltText+"\n")
+	rebuiltPrev, rebuiltCurr := uploadOnBoth("rebuilt.md", "# Rebuilt\n\n"+rebuiltText+"\n")
 	for _, s := range []struct {
 		side *excerptSide
 		doc  uploadedExcerptDoc
@@ -1315,26 +1271,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	if createdFuture != futureKey {
 		t.Fatalf("created future target key = %q, want %q", createdFuture, futureKey)
 	}
-	prevRebuild := prev.rebuildRefsCommand(t)
-	currRebuild := curr.rebuildRefsCommand(t)
-	prevRebuildFile := openTwoBuildCommand(t, prev.binary, prevRebuild)
-	currRebuildFile := openTwoBuildCommand(t, curr.binary, currRebuild)
-	var rebuilding sync.WaitGroup
-	var prevRebuildOutput []byte
-	var prevRebuildErr error
-	rebuilding.Go(func() {
-		prevRebuildOutput, prevRebuildErr = prevRebuild.CombinedOutput()
+	onBoth(func(side *excerptSide) {
+		t.Logf("%s rebuild-refs: %s", side.name, strings.TrimSpace(runRebuildRefs(t, side.binary, side.databaseURL)))
 	})
-	currRebuildOutput, currRebuildErr := currRebuild.CombinedOutput()
-	rebuilding.Wait()
-	recordTwoBuildCommand(t, prev.binary, prevRebuildFile, prevRebuild)
-	recordTwoBuildCommand(t, curr.binary, currRebuildFile, currRebuild)
-	if prevRebuildErr != nil || currRebuildErr != nil {
-		t.Fatalf("rebuild-refs: %s: %v\n%s\n%s: %v\n%s",
-			prev.name, prevRebuildErr, prevRebuildOutput, curr.name, currRebuildErr, currRebuildOutput)
-	}
-	t.Logf("previous rebuild-refs: %s", strings.TrimSpace(string(prevRebuildOutput)))
-	t.Logf("current rebuild-refs: %s", strings.TrimSpace(string(currRebuildOutput)))
 	for _, s := range []struct {
 		side *excerptSide
 		doc  uploadedExcerptDoc
@@ -1355,10 +1294,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "rebuilt.md",
 	})
-	releaseCurr()
-	prev.releaseForIndex(t, releasePrev, previousCanWake)
-	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, prev.process)
-	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID}, curr.process)
+	settleBoth([]string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID})
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "rebuilt mention after drains",
 		toRef:           rebuiltRef,
@@ -1373,14 +1309,14 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	})
 
 	citedMarkdown1 := "# Cited\n\n:::callout{#cited-passage kind=\"note\" title=\"\"}\nThe cited passage.\n:::\n\nKeep this passage.\n"
-	citedPrev, citedCurr := uploadBoth("cited.md", citedMarkdown1)
+	citedPrev, citedCurr := uploadOnBoth("cited.md", citedMarkdown1)
 	if citedPrev.Slug != citedCurr.Slug || citedPrev.RefKey != citedCurr.RefKey {
 		t.Fatalf("cited.md identity differs across databases: prev=(%q,%q) curr=(%q,%q)",
 			citedPrev.Slug, citedPrev.RefKey, citedCurr.Slug, citedCurr.RefKey)
 	}
 	targetBlockRef := refs.BlockRef("dispatch://"+holderKey+"/artifact/"+citedCurr.Slug, "cited-passage")
 	citingText := "Referencing " + targetBlockRef + " directly."
-	citingPrev, citingCurr := uploadBoth("citing.md", "# Citing\n\n"+citingText+"\n")
+	citingPrev, citingCurr := uploadOnBoth("citing.md", "# Citing\n\n"+citingText+"\n")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "target block before deletion",
 		toRef:           targetBlockRef,
@@ -1393,7 +1329,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: citingText,
 	})
-	uploadBoth("cited.md", "# Cited\n\nKeep this passage.\n")
+	uploadOnBoth("cited.md", "# Cited\n\nKeep this passage.\n")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:        "deleted target block (unpinned 404)",
 		toRef:        targetBlockRef,
@@ -1420,7 +1356,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	behindRef := "dispatch://" + tBehind
 	behindOld := "The older plan is " + behindRef + "."
 	behindNew := "The newer plan is " + behindRef + "."
-	behindPrev, behindCurr := uploadBoth("behind.md", "# Behind\n\n"+behindOld+"\n")
+	behindPrev, behindCurr := uploadOnBoth("behind.md", "# Behind\n\n"+behindOld+"\n")
 
 	behindV1RowPrev, okPrev := readStoredExcerptRow(t, prev.name, prev.database, behindPrev.ID, "issue", tBehind)
 	behindV1RowCurr, okCurr := readStoredExcerptRow(t, curr.name, curr.database, behindCurr.ID, "issue", tBehind)
@@ -1432,7 +1368,10 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	}
 
 	behindOps := []map[string]any{{"op": "replace", "find": "older", "with": "newer"}}
-	editBoth(behindPrev.ID, behindCurr.ID, behindOps, "Advance behind.md to version 2")
+	together(t,
+		func() { editExcerptDoc(t, prev.process, behindPrev.ID, behindOps, "Advance behind.md to version 2") },
+		func() { editExcerptDoc(t, curr.process, behindCurr.ID, behindOps, "Advance behind.md to version 2") },
+	)
 
 	rewindBehind := func(side *excerptSide, docID string, v1Row storedExcerptRow) {
 		t.Helper()
@@ -1539,8 +1478,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	clearBackoffAndNotify(t, prev.name, prev.database, behindPrev.ID)
 	clearBackoffAndNotify(t, curr.name, curr.database, behindCurr.ID)
-	waitForExcerptSettlement(t, prev.name, prev.database, nil, prev.process)
-	waitForExcerptSettlement(t, curr.name, curr.database, nil, curr.process)
+	onBoth(func(side *excerptSide) {
+		waitForExcerptSettlement(t, side.name, side.database, nil, side.process)
+	})
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after reconciliation",

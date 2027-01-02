@@ -1,13 +1,12 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import type { CommentWithTrees, DispatchEvent, UserIssueState, UserState } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { CommentWithTrees, DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { IssueReadMark } from "./IssueReadMark";
 
 afterEach(() => {

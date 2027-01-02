@@ -140,6 +140,38 @@ func TestARefusalsLimitsOnEachSide(t *testing.T) {
 	}
 }
 
+func TestAnAudienceRefusalPrintsAClustersIssuerAndNoCredential(t *testing.T) {
+	const (
+		refused  = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the subject token was not minted for legion-broker-exchange, which is the audience this broker accepts from "
+		issuer   = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
+		longest  = "https://container.googleapis.com/v1/projects/example-project-aaaaaaaaaaaaaa/locations/example-location-bbbbbbbbbbbbb/clusters/example-cluster-cccccccccccccccccccccccc"
+		unsigned = "eyJhbGciOiJcdTAwNmVvbmUifQ.e30."
+	)
+	jwt := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"demo"}`)) + "."
+	for refusal, prints := range map[string]bool{
+		refused + issuer + ".":   true,
+		refused + longest + ".":  true,
+		refused + longest + "c.": false,
+		refused + strings.Replace(issuer, "https://", "https://demouser7q:demopass9z@", 1) + ".": false,
+		refused + issuer + "?access_token=demo7q.":                                               false,
+		refused + issuer + "/" + jwt + ".":                                                       false,
+		refused + strings.Replace(issuer, "example-cluster", "cluster-123456789", 1) + ".":       false,
+		refused + issuer + ". Bearer demo7q":                                                     false,
+		refused + issuer + ". Basic ZGVtbzpkZW1v":                                                false,
+		refused + issuer + ". " + jwt:                                                            false,
+		refused + "https://" + strings.Repeat("issuer.", 11) + "test/" + unsigned + ".":          false,
+		refused + strings.Replace(issuer, "example-cluster", strings.Repeat("k", 40), 1) + ".":   false,
+	} {
+		printed := Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_request", ErrorDescription: refusal}, "http://127.0.0.1:1").Error()
+		switch {
+		case prints && (Description(refusal) != refusal || !strings.Contains(printed, refusal)):
+			t.Errorf("the refusal prints %q, want the code and the description %q", printed, refusal)
+		case !prints && (Description(refusal) != descriptionNotPrinted || printed != `oauth2: "invalid_request" `+descriptionNotPrinted):
+			t.Errorf("the refusal prints %q, want the code alone for the description %q", printed, refusal)
+		}
+	}
+}
+
 var brokerRefusals = []string{
 	"no entry lists the account this token names",
 	"the proof's iat is outside the broker's skew window",
@@ -148,7 +180,7 @@ var brokerRefusals = []string{
 	"The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server.",
 	"The authorization server encountered an unexpected condition that prevented it from fulfilling the request.",
 	"The requested scope is invalid, unknown, or malformed.",
-	"ada@example.test revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.",
+	"ada@example.test's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.",
 	"ada@example.test's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.",
 	"ada@example.test's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.",
 	"The token names a project its person cannot see: OPS.",
@@ -160,6 +192,7 @@ var brokerRefusals = []string{
 	"The session name '0190aaaa-demo' belongs to another identity: a machine's own Google identity, which holds it until 30 days after the last token minted under it expires. Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`, or ask under a name of your own.",
 	"The session name '0190aaaa-demo' belongs to another identity: a machine's own Google identity, which holds it until 30 days after the last token minted under it expires and may not trade under it now. Ask under a name of your own.",
 	"The session name '0190aaaa-demo' belongs to another identity: a Kubernetes service account's pods, which hold it until 30 days after the last token minted under it expires. Ask under a name of your own.",
+	"The session name '0190aaaa-demo' belongs to another identity: the instances of an OIDC issuer's workload account, which hold it until 30 days after the last token minted under it expires. Ask under a name of your own.",
 	"The session name '0190aaaa-demo' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last 30 days. Ask under a name of your own.",
 	"No registration says this pod may write under the session name '0190aaaa-demo'. A pod writes under a session name its deployment registered for it.",
 	"Refused: this pod's registration for session '0190aaaa-demo' is bound to another key; a role trades only for its own session.",

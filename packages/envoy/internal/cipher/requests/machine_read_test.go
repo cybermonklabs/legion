@@ -112,8 +112,8 @@ func TestEachSlotOfAPodSignsItsOwnRecordAndListsItsOwnGrant(t *testing.T) {
 // that shape instead of relying on the cost-based switch. enable_seqscan = off then makes a
 // sequential scan of any table the statement touches the planner's last resort rather than an
 // ordinary choice it might make anyway for a near-empty table: with both set, this test fails the
-// moment an index path a statement depends on stops applying — credential_requests_approver
-// (migration 0011) for the approver filter, credential_request_decision (migration 0005) for the
+// moment an index path a statement depends on stops applying — credential_requests_page
+// (migration 0088) for the approver filter, credential_request_decision (migration 0005) for the
 // terminal-event reads, or credential_request_dismissals' primary key (migration 0033) for the
 // expired rows' NOT EXISTS.
 // If this test fails because it is brittle, delete it.

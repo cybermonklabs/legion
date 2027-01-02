@@ -11,16 +11,27 @@ import (
 
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
-// The subjects of an operator's two calls to the catch-up service.
+// The subjects of an operator's three calls to the catch-up service.
 const (
 	CatchupOperatorReportSubject    = CatchupPrefix + "report.operator"
 	CatchupOperatorGiveAgainSubject = CatchupPrefix + "give_again.operator"
+	CatchupOperatorSetPlaceSubject  = CatchupPrefix + "set_place.operator"
 )
 
 func ValidSubjectToken(token string) bool {
 	return token != "" && utf8.ValidString(token) && !strings.ContainsFunc(token, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
 	})
+}
+
+// RefusedSubjectPart returns the first part of subject between two dots that ValidSubjectToken refuses.
+func RefusedSubjectPart(subject string) (part string, refused bool) {
+	for part := range strings.SplitSeq(subject, ".") {
+		if !ValidSubjectToken(part) {
+			return part, true
+		}
+	}
+	return "", false
 }
 
 // ValidRole reports whether role is one subject token of at most RoleMaxBytes bytes, a role that
@@ -77,13 +88,14 @@ func SessionMailboxSubject(sid, ctx string) (string, error) {
 	return underContext(SessionMailboxPrefix, sid, ctx)
 }
 
-func parseSessionMailbox(subject string) (sid, ctx string, ok bool) {
+// ParseSessionMailbox reads the session and the context of a subject in a session's mailbox.
+func ParseSessionMailbox(subject string) (session, contextID string, ok bool) {
 	rest, found := strings.CutPrefix(subject, SessionMailboxPrefix)
 	if !found {
 		return "", "", false
 	}
-	sid, ctx, found = strings.Cut(rest, ".")
-	return sid, ctx, found && ValidNativeSessionID(sid) && ValidContextID(ctx)
+	session, contextID, found = strings.Cut(rest, ".")
+	return session, contextID, found && ValidNativeSessionID(session) && ValidContextID(contextID)
 }
 
 func underRole(prefix, project, role string) (string, error) {

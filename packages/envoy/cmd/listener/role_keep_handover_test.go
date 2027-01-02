@@ -432,8 +432,10 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 }
 
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	if walk, walked := walkKeptRoles(ctx, cfg, sweep); walk != nil {
-		sweepWalkedRoles(ctx, cfg, sweep, walk, walked)
+	pass := *sweep
+	if walk, walked := walkKeptRoles(ctx, cfg, &pass); walk != nil {
+		sweepWalkedRoles(ctx, cfg, &pass, walk, walked)
+		*sweep = pass
 	}
 }
 
@@ -449,6 +451,14 @@ func sweepOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 func sweepAgain(t *testing.T, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	t.Helper()
 	sweepPassEnded(testwait.Context(t), cfg, sweep)
+}
+
+func sweepUntil(t *testing.T, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep, what string, done func() bool) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		sweepAgain(t, cfg, sweep)
+		return done()
+	})
 }
 
 func sweepPassEnded(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
@@ -473,7 +483,11 @@ func sweptRoleWakes(t *testing.T, client *bus.Client, role string) []contracts.E
 		if err := json.Unmarshal(stored.Data, &item); err != nil {
 			t.Fatalf("decode the wake report stored at %d: %v", stored.Sequence, err)
 		}
-		if strings.HasPrefix(item.DedupeKey, "legion.wake.role."+role+".") {
+		var report wakeReport
+		if err := json.Unmarshal([]byte(item.Payload), &report); err != nil {
+			t.Fatalf("decode the payload of the wake report stored at %d: %v", stored.Sequence, err)
+		}
+		if report.Role == role && item.DedupeKey == wakeKey(role, time.UnixMilli(report.At)) {
 			found = append(found, item)
 		}
 	}

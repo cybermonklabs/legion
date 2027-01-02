@@ -354,7 +354,11 @@ func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 		{"* beside an ETag", []string{`"1", *`}},
 	} {
 		step := "PUT with " + missing.name
-		requireBodyRefusal(t, step, apitest.PutCommentBody(t, handler, comment.ID, missing.ifMatch, map[string]any{"body": "Words read nowhere."}), apicode.PreconditionRequired)
+		refused := apitest.PutCommentBody(t, handler, comment.ID, missing.ifMatch, map[string]any{"body": "Words read nowhere."})
+		text := requireBodyRefusal(t, step, refused, apicode.PreconditionRequired)
+		if refused.Code != http.StatusPreconditionRequired || !strings.HasPrefix(text, "an edit of a comment's body requires If-Match: ") {
+			t.Fatalf("%s: status %d, error %q, want 428 and the words that name the operation", step, refused.Code, text)
+		}
 		if after := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
 			t.Fatalf("%s left the comment at\n\t%s\nwant it as it was:\n\t%s", step, after, before)
 		}
@@ -510,7 +514,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				if err := database.Pool.QueryRow(ctx, `
 					select count(*) from pg_stat_activity
 					where datname = current_database() and `+lockwaittest.Waiting+` and query = $1
-				`, conversations.ItemBlockRowsQueriesForTest[refs.ItemComment]).Scan(&waiting); err != nil {
+				`, conversations.ItemBlockRowsQueryForTest).Scan(&waiting); err != nil {
 					t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 				}
 				return waiting, waiting > 0

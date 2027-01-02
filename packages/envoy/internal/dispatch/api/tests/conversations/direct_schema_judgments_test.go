@@ -30,15 +30,15 @@ const newlyWaitingAsk = ":::ask{#q-install}\nA newly waiting question.\n:::\n"
 func TestANoticeCommentAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 	waiting := pmdoctest.BothWaitingSchema("poll")
 	pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
-	rig := newNoticeReceiverRig(t)
-	before := rig.fingerprint()
+	rig := testserver.NewNoticeReceiverRig(t)
+	before := rig.Fingerprint()
 	checks := apitest.InstallAtDirectCommit(t, waiting)
-	response := rig.Send("notice-daemon", "", rig.input(newlyWaitingAsk+"\n<!-- legion-outbox:7 -->"))
-	requireNoticeAnswer(t, response, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
+	response := rig.Send("notice-daemon", "", rig.Input(newlyWaitingAsk+"\n<!-- legion-outbox:7 -->"))
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
 	if checks.Load() == 0 {
 		t.Fatal("the notice reached no commit, so no install overtook it")
 	}
-	if after := rig.fingerprint(); after != before {
+	if after := rig.Fingerprint(); after != before {
 		t.Fatalf("the refused notice changed the stored rows from %s to %s", before, after)
 	}
 }
@@ -76,7 +76,7 @@ func TestAMessageRefusalAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 				t.Fatalf("the message was judged %d times, want 2", attempts)
 			}
 			var stored int
-			if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from messages where body like '%A newly waiting question.%'`).Scan(&stored); err != nil {
+			if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from comments where body like '%A newly waiting question.%'`).Scan(&stored); err != nil {
 				t.Fatal(err)
 			}
 			if stored != 1 {
@@ -86,7 +86,7 @@ func TestAMessageRefusalAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			refused := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, path, input, "alice")
-			requireNoticeAnswer(t, refused, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
+			apitest.RequireRefused(t, refused, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
 			apitest.Carries(t, apitest.OneAccessLogLine(t, logged, 1), "status=400", "code=DECISION_BLOCK_IN_BODY")
 		})
 	}
@@ -205,7 +205,7 @@ func TestAnUnkeyedWriteItsClientClosedIsLoggedAs499(t *testing.T) {
 		t.Errorf("a write its client closed wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))
 	}
 	var stored int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from messages where issue_key = $1`, issue.Key).Scan(&stored); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, issue.Key).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != 0 {

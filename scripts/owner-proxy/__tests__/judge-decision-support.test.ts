@@ -11,9 +11,19 @@ import {
   runInPrivateJudgeWorker,
 } from "./fixtures/private-judge-environment.ts";
 
+const fixtureCutoffNotice = `
+function askCutoffNotice(path) {
+  const url = new URL(path, "http://localhost");
+  const cut = url.searchParams.get("as_of");
+  return cut && url.pathname.startsWith("/api/v2/asks/") ? "Left out at " + cut + ": nothing\\n" : "";
+}
+`;
+
 const fixtureTransport = `
 import { appendFileSync } from "node:fs";
 import { join as fixturePath } from "node:path";
+
+${fixtureCutoffNotice}
 
 function jsonOutput(value) {
   return { stdout: JSON.stringify(value) + "\\n" };
@@ -299,16 +309,15 @@ test.each([
             },
             [`/api/v1/artifacts/${artifactId}/versions/1`]: { number: 1 },
           }),
-      [`/api/v1/asks/${askId}`]: {
-        ask: {
-          id: askId,
-          issue_key: fixture.issue,
-          artifact_id: artifactId,
-          kind: "question",
-          created_at: "2026-01-02T00:00:00Z",
-          question: marker,
-          options: [{ label: "One", description: marker }],
-        },
+      [`/api/v2/asks/${askId}`]: {
+        id: askId,
+        ref: `dispatch://${fixture.scope}/ask/${askId}`,
+        issue_key: fixture.issue,
+        artifact_id: artifactId,
+        kind: "question",
+        created_at: "2026-01-02T00:00:00Z",
+        question: marker,
+        options: [{ label: "One", description: marker }],
       },
     };
     try {
@@ -326,7 +335,7 @@ function sealedDispatchAnswer(path) {
   if (url.pathname === "/api/v1/me/answers") return { answers: [] };
   if (url.pathname === "/api/v1/me/reviews") return { reviews: [] };
   if (Object.hasOwn(routes, url.pathname) &&
-      (!url.pathname.startsWith("/api/v1/asks/") || !asOf ||
+      (!url.pathname.startsWith("/api/v2/asks/") || !asOf ||
         asOf === "2026-01-02T00:00:00Z" || asOf === "2026-01-02T00:00:00.000000Z")) {
     const value = routes[url.pathname];
     if (asOf !== "2026-01-01T23:59:59.999999Z") {
@@ -345,10 +354,12 @@ function sealedDispatchAnswer(path) {
           join(directory, "dispatch"),
           `#!${process.execPath}
 import { appendFileSync } from "node:fs";
+${fixtureCutoffNotice}
 ${routes}
 const args = Bun.argv.slice(2);
 const path = args[0] === "whoami" ? "/api/v1/whoami" : args[args.indexOf("--path") + 1];
 console.log(JSON.stringify(sealedDispatchAnswer(path)));
+process.stderr.write(askCutoffNotice(path));
 `,
           { mode: 0o700 }
         );
@@ -359,7 +370,7 @@ console.log(JSON.stringify(sealedDispatchAnswer(path)));
       import { describeDispatchItem, dispatchArgument, dispatchFacts } from ${JSON.stringify(join(lib, "judge-packet.ts"))};
       const realReader = ${Boolean(readerModel)};
       installFixtureTransport({
-        dispatch: (path) => jsonOutput(sealedDispatchAnswer(path)),
+        dispatch: (path) => ({ ...jsonOutput(sealedDispatchAnswer(path)), stderr: askCutoffNotice(path) }),
         realReader,
         reply: realReader ? undefined : async ({ message, cwd, tools }) => {
           const input = JSON.parse(message);
@@ -439,6 +450,92 @@ test("decision history uses until and historical source reads use as_of", () => 
   expect(search).toBe("/api/v1/search?q=migration&as_of=2026-01-01T23%3A59%3A59.999Z");
 });
 
+test("the decision tool passes dated v2 omissions and withholds its own ask and stale reads", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-decision-omissions-"));
+  try {
+    const priorId = "01333333-1111-4222-8333-444444444444";
+    const ownId = "01222222-1111-4222-8333-444444444444";
+    const owner = "owner@example.test";
+    const cutoff = "2026-01-02T00:00:00Z";
+    const encodedCut = encodeURIComponent(cutoff);
+    const priorRoute = `/api/v2/asks/${priorId}?as_of=${encodedCut}`;
+    const ownRoute = `/api/v2/asks/${ownId}?include=thread&as_of=${encodedCut}`;
+    const staleRoute = `/api/v2/asks/${priorId}?include=thread&as_of=${encodedCut}`;
+    const prior = {
+      id: priorId,
+      ref: priorAnswer.link,
+      issue_key: "TEST-7",
+      question: "Which queue?",
+    };
+    const notice = "the options of each ask whose wording a restore changed";
+    const lib = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
+    const result = await runInPrivateJudgeWorker(
+      `${fixtureTransport}
+import { decisionContext } from ${JSON.stringify(new URL("judge-context.ts", lib).href)};
+import { askPath } from ${JSON.stringify(new URL("dispatch-ask.ts", lib).href)};
+const { priorId, ownId, owner, cutoff, directory, routes, prior, notice } = workerData;
+const calls = [];
+const visible = {};
+const ownRef = "dispatch://TEST-42/ask/" + ownId;
+installFixtureTransport({
+  dispatch(path) {
+    calls.push(path);
+    const stderr = "Left out at 2026-01-02T00:00:00.000000Z: " + notice + "\\nunrelated stderr\\n";
+    if (path === routes.prior) return { ...jsonOutput(prior), stderr };
+    if (path === routes.own)
+      return {
+        ...jsonOutput({ id: ownId, ref: ownRef, issue_key: "TEST-42",
+          answer: { user: owner, text: "The judged ask's answer is private" } }),
+        stderr,
+      };
+    if (path === routes.stale)
+      return {
+        ...jsonOutput({ ...prior, question: "This question is from a different cutoff" }),
+        stderr: "Left out at 2026-01-02T00:00:00.000001Z: " + notice + "\\n",
+      };
+    throw new Error("Unexpected Dispatch route: " + path);
+  },
+  async reply({ tools }) {
+    const tool = tools.get("decision_dispatch_read");
+    const read = async (path) => JSON.parse((await tool.execute("read", { path })).content[0].text);
+    visible.prior = await read(askPath(priorId) + "?as_of=override");
+    visible.own = await read(askPath(ownId) + "?include=thread");
+    visible.stale = await read(askPath(priorId) + "?include=thread").then(
+      (value) => value, (error) => error.message
+    );
+    return "[]";
+  },
+});
+const work = { id: ownId, item: ownRef, issue: "TEST-42", project: "TEST", kind: "approvals",
+  revision: null, arrived: cutoff, documents: [] };
+await decisionContext(work, { subject: "Which queue?", evidence: [] }, owner, directory,
+  { directory, asOf: cutoff, model: "test-model", timeoutMs: 4_000 });
+parentPort.postMessage({ calls, visible });`,
+      privateJudgeEnvironment(directory, { OWNER_PROXY_OMP: join(directory, "omp") }),
+      {
+        priorId,
+        ownId,
+        owner,
+        cutoff,
+        directory,
+        routes: { prior: priorRoute, own: ownRoute, stale: staleRoute },
+        prior,
+        notice,
+      }
+    );
+    expect(result).toEqual({
+      calls: [priorRoute, ownRoute, staleRoute],
+      visible: {
+        prior: { evidence: prior, left_out: [notice] },
+        own: { withheld: true },
+        stale: `Dispatch reported omissions at a different cut for ${staleRoute}`,
+      },
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 const decisionReadCases = [
   { name: "failed question lookup retries", at: "issue", response: 503, unreadable: false },
   { name: "blank question lookup is final", at: "issue", response: "blank", unreadable: true },
@@ -478,6 +575,12 @@ const decisionReadCases = [
     name: "wrong direct reader ask is final",
     at: "reader-ask",
     response: "mismatch",
+    unreadable: true,
+  },
+  {
+    name: "missing required own ask is final",
+    at: "reader-ask",
+    response: 404,
     unreadable: true,
   },
   {
@@ -572,8 +675,8 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
     const id = "01222222-1111-4222-8333-444444444444";
     const artifact = "deploy-notes";
     const artifactId = "01111111-1111-4222-8333-444444444444";
-    const askPath = `/api/v1/asks/${id}?as_of=${encodeURIComponent(arrived)}`;
-    const ownAskResource = `/api/v1/asks/${id}`;
+    const askPath = `/api/v2/asks/${id}?as_of=${encodeURIComponent(arrived)}`;
+    const ownAskResource = `/api/v2/asks/${id}`;
     const ownAskPath = `${ownAskResource}?as_of=${cut}`;
     const artifactPath = `/api/v1/artifacts/${artifactId}?as_of=${cut}`;
     const commentId = "01222222-1111-4222-8333-999999999999";
@@ -581,7 +684,7 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
     const searchPath = `/api/v1/search?q=prior&as_of=${cut}`;
     const commentPath = `/api/v1/comments/${commentId}?as_of=${cut}`;
     const priorId = "01333333-1111-4222-8333-444444444444";
-    const priorAskPath = `/api/v1/asks/${priorId}?as_of=${cut}`;
+    const priorAskPath = `/api/v2/asks/${priorId}?as_of=${cut}`;
     const commentsResource = "/api/v1/issues/TEST-42/comments";
     const commentThreadPage = fixture.response === "empty-thread-page";
     const commentsQuery = commentThreadPage ? "?order=activity" : "";
@@ -631,8 +734,12 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
               : "TEST-42",
         title: fixture.response === "blank" ? "  " : "Queue selection",
       },
-      [askPath]: { ask: { id, issue_key: null, artifact_id: artifactId } },
-      [ownAskPath]: { ask: { id: priorId, issue_key: "TEST-42" } },
+      [askPath]: { id, ref: work.item, issue_key: null, artifact_id: artifactId },
+      [ownAskPath]: {
+        id: priorId,
+        ref: `dispatch://TEST-42/ask/${priorId}`,
+        issue_key: "TEST-42",
+      },
       [artifactPath]: {
         id: artifactId,
         issue_key: null,
@@ -643,17 +750,18 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
       [searchPath]: { results: [{ kind: "comment", id: commentId, snippet: "Precedent" }] },
       [commentPath]: { comment: { id: commentId, ask_id: null } },
       [priorAskPath]: {
-        ask: {
-          id: fixture.response === "mismatch" ? id : priorId,
-          issue_key: documentAnswer ? null : "TEST-7",
-          artifact_id: documentAnswer ? artifactId : null,
-          question: "Which migration would you compare?",
-          answer: {
-            user: owner.email,
-            at: priorAnswer.date,
-            selected: [],
-            text: fixture.response === "blank-answer" ? " " : priorAnswer.quotes[0],
-          },
+        id: fixture.response === "mismatch" ? id : priorId,
+        ref: documentAnswer
+          ? `dispatch://TEST/artifact/${artifact}/ask/${priorId}`
+          : priorAnswer.link,
+        issue_key: documentAnswer ? null : "TEST-7",
+        artifact_id: documentAnswer ? artifactId : null,
+        question: "Which migration would you compare?",
+        answer: {
+          user: owner.email,
+          at: priorAnswer.date,
+          selected: [],
+          text: fixture.response === "blank-answer" ? " " : priorAnswer.quotes[0],
         },
       },
       [commentsPath]: commentThreadPage ? { threads: [], before: null, remaining: 0 } : {},
@@ -748,7 +856,7 @@ installFixtureTransport({
       return { stdout: "{\\n" };
     if (path === ${JSON.stringify(missingIssuePath)})
       return { code: 1, stderr: "dispatch: status: 404\\n" };
-    if (Object.hasOwn(routes, path)) return jsonOutput(routes[path]);
+    if (Object.hasOwn(routes, path)) return { ...jsonOutput(routes[path]), stderr: askCutoffNotice(path) };
     return { code: 2, stderr: "Unexpected Dispatch route " + path + "\\n" };
   },
   async reply({ id, tools }) {
@@ -862,6 +970,7 @@ parentPort.postMessage(await read());
       }
       return;
     }
+    expect(firstRead.value).toBeUndefined();
     expect(firstRead.error).toEqual(expect.any(String));
     expect(await receipt.json()).toEqual({
       reason: firstRead.error,
@@ -872,6 +981,8 @@ parentPort.postMessage(await read());
     else if (fixture.at === "model")
       expect(firstRead.error).toContain("Could not complete the decision support reader");
     else expect(firstRead.error).toContain(failedPath.split("?")[0]);
+    if (fixture.at === "reader-ask" && fixture.response === 404)
+      expect(firstRead.error).toContain(`Dispatch answered 404 for ${ownAskPath}`);
     if (
       fixture.response === 503 ||
       fixture.response === 401 ||

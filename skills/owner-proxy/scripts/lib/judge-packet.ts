@@ -1,5 +1,5 @@
 import { withoutAskBlocks } from "./decision-read-evidence.ts";
-import { dispatchGet, readAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
+import { askPath, dispatchGet, readAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
 import {
   type DispatchItem,
   decisionEvidenceCut,
@@ -68,10 +68,9 @@ export async function dispatchFacts(
       : DISPATCH_QUESTION_SUBJECT;
   const evidence: JudgeFacts["evidence"] = [];
   try {
-    const ownAsk = `/api/v1/asks/${work.id}`;
+    const ownAsk = askPath(work.id);
     const read = savedAsk
-      ? (path: string, at?: string) =>
-          path === ownAsk ? Promise.resolve({ ask: savedAsk }) : get(path, at)
+      ? (path: string, at?: string) => (path === ownAsk ? Promise.resolve(savedAsk) : get(path, at))
       : get;
     const { ask, document } = await readAsk(work, read, documentCut, work.arrived);
     const scope = work.issue ?? work.project;

@@ -81,6 +81,17 @@ path = pathlib.Path(args[args.index("--path") + 1])
 '''
 
 
+def stand_in_environment(directory, url):
+    """The environment of a command run against the stand-in Dispatch at url, whose `dispatch` command keeps each
+    artifact it is given in directory."""
+    executable = directory / "dispatch"
+    executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
+    executable.chmod(0o700)
+    return {**os.environ, "DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": "", "DISPATCH_TOKEN": "stand-in-dispatch",
+            "DISPATCH_BIN": str(executable), "ARTIFACTS": str(directory), "TMPDIR": str(directory),
+            "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+
+
 def publish_prompt(routes, listed, markdown=PROMPT, name="judge-prompt.md", doc_id="parcel-rubric"):
     """List a judge prompt document in listed and serve its markdown from routes; the path it is read at."""
     listed.append({"kind": "doc", "name": name, "id": doc_id})
@@ -102,9 +113,6 @@ class JudgeTest(unittest.TestCase):
         self.script = deque()
         self.invalid_requests = []
         self.reply = lambda payload: '```json\n{"score": 2}\n```'
-        executable = self.directory / "dispatch"
-        executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
-        executable.chmod(0o700)
         self.routes = {f"/api/v2/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
         self.documents = []
         publish_prompt(self.routes, self.documents)
@@ -150,10 +158,7 @@ class JudgeTest(unittest.TestCase):
 
         server = serving(self, ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         self.url = f"http://127.0.0.1:{server.server_port}"
-        self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
-                    "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),
-                    "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory), "NO_PROXY": "127.0.0.1",
-                    "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url}
+        self.env = stand_in_environment(self.directory, self.url) | {"ANTHROPIC_BASE_URL": self.url}
 
     def set_bytes(self):
         rows = [agent(qid, pool={ITEM: 1 if qid == "A002" else 3}, opened=[ITEM])
@@ -480,6 +485,30 @@ class JudgeTest(unittest.TestCase):
                               [("A001", ITEM, 3, second), ("A001", EXTRA_A, 0, second), ("A002", ITEM, 3, second)])
         self.assertEqual(sum(call["model"] == second for call in self.calls), 3)
         self.assertEqual(len(self.judgment_writes()), 2)
+
+    def test_a_tuning_score_sends_no_held_out_text_to_either_judge(self):
+        model, second, held_text = "openai/gpt-4", "cohere/parcel-judge", "held out parcel"
+        held_item, held_hit = "issue:ACME-14", "issue:ACME-13"
+        contents = data(agent("A001", pool={ITEM: 3}, opened=[ITEM], unreadable=[]),
+                        agent(self.held_id, text=held_text, pool={held_item: 3}, opened=[held_item], unreadable=[]))
+        self.put("set-v1.jsonl.gz", contents)
+        self.put("judge2-sample-v1.jsonl", json_lines(*(
+            {"pair": f"{qid}|{key}", "model": OTHER_MODEL, "score": 3}
+            for qid, key in (("A001", ITEM), (self.held_id, held_item)))))
+        baseline = self.directory / "baseline.gz"
+        write_rows(baseline, *(
+            {"id": qid, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4, "degraded": None,
+             "results": [[key, key[6:]]]}
+            for mode in ("full", "keywords_only") for qid, key in (("A001", EXTRA_A), (self.held_id, held_hit))
+        ))
+        out, _ = self.score("--half", "tuning", "--judge-model", model, "--second-judge", second,
+                            "--baseline", str(baseline), line=answer(self.held_id, EXTRA_B))
+        asked = [(call["model"], call["messages"][1]["content"]) for call in self.calls]
+        self.assertNotIn(held_text, str(asked))
+        query, prompt = read_set(contents, ISSUE).queries[0], JudgePrompt.parse(PROMPT)
+        self.assertCountEqual(asked, [(judge, prompt.fill(query, f"Issue ACME-{number} [todo]: Parcel {number}"))
+                                      for judge, number in ((model, 1), (model, 2), (second, 1))])
+        self.assertIn("3 judge calls; 0 unjudged pairs", out)
 
     def test_new_judge_grades_raw_baseline_hits_but_only_scored_trial_hits(self):
         excluded = "issue:ACME-4"

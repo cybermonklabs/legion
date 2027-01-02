@@ -1,9 +1,11 @@
+import type { HandoffSummary } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { Artifact, HandoffSummary } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
+import { KEEPS_DETAILS_ATTRIBUTE } from "../../hooks/useCloseOnLink";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import {
   pageHairBg,
   pageKindTag,
@@ -21,17 +23,13 @@ import {
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
-import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/Margin";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
-import { buildReferencePath, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { Identifier, RunAgent, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
@@ -196,17 +194,13 @@ export function Entry({
         <span className="min-w-40 flex-1 break-words" data-node-words="">
           {head}
           {}
-          {entry.event.type === "artifact.created" ||
-          entry.event.type === "artifact.renamed" ||
-          entry.event.type === "artifact.restored" ? (
-            <DocumentLine artifact={entry.event.payload.artifact} description={entry.description} />
-          ) : entry.event.type === "comment.delivery" ? (
-            <MentionDeliveryLine
+          {entry.block === undefined ? (
+            <ActivityLine
               description={entry.description}
-              reached={entry.event.payload.session_id}
+              event={entry.event}
+              issueKey={issueKey}
+              linkClassName={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
             />
-          ) : entry.block === undefined ? (
-            <ActivityLine description={entry.description} event={entry.event} issueKey={issueKey} />
           ) : (
             <BlockLine block={entry.block} description={entry.description} />
           )}
@@ -466,65 +460,6 @@ function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
         </RunField>
       ) : null}
     </dl>
-  );
-}
-
-function DocumentLine({
-  artifact,
-  description,
-}: {
-  artifact: Pick<
-    Artifact,
-    "issue_key" | "kind" | "name" | "primary" | "project" | "session_id" | "slug"
-  >;
-  description: readonly SentencePart[];
-}): ReactNode {
-  const name = artifact.name;
-  const linked = description.findIndex((part) => typeof part === "string" && part.includes(name));
-  return (
-    <span>
-      <SentenceParts parts={description}>
-        {(part, index) => {
-          if (index !== linked) return part;
-          const at = part.lastIndexOf(name);
-          return (
-            <>
-              {part.slice(0, at)}
-              <Link
-                className={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
-                to={buildReferencePath(documentRoute(artifact))}
-              >
-                {name}
-              </Link>
-              {part.slice(at + name.length)}
-            </>
-          );
-        }}
-      </SentenceParts>
-    </span>
-  );
-}
-
-function MentionDeliveryLine({
-  description,
-  reached,
-}: {
-  description: readonly SentencePart[];
-  reached: string | null;
-}): ReactNode {
-  return (
-    <span>
-      {description.map((part, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
-        <Fragment key={index}>
-          {typeof part === "object" && "sessionId" in part ? (
-            <DeliveryRecipient reached={reached} recipient={part} />
-          ) : (
-            <SentenceParts parts={[part]} />
-          )}
-        </Fragment>
-      ))}
-    </span>
   );
 }
 

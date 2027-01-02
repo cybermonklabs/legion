@@ -197,7 +197,8 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		  from comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
-			key: "c.id", keyType: "uuid",
+			filter: `(c.issue_key is not null or c.artifact_id is not null)`,
+			key:    "c.id", keyType: "uuid",
 		},
 		{
 			kind: "ask",
@@ -212,24 +213,16 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
 			key: "k.id", keyType: "uuid",
 		},
-		{
-			kind: "message",
-			selected: `
-		select m.id::text, i.project_key, m.issue_key, m.author::text,
-		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
-		       '', '',
-		       search_text(m.body),
-		       search_vector('', search_text(m.body))::text
-		  from messages m
-		  join issues i on i.key = m.issue_key`,
-			key: "m.id", keyType: "uuid",
-		},
 	})
 }
 
 var (
 	searchItemSources     = newSearchItemSources(versions.HeadForm)
 	baseSearchItemSources = newSearchItemSources(versions.BaseForm)
+
+	commentSearchItemSource = searchItemSources[slices.IndexFunc(searchItemSources, func(source searchItemSource) bool {
+		return source.kind == "comment"
+	})]
 )
 
 func searchItemSourcesOf(form versions.Form) []searchItemSource {
@@ -381,7 +374,7 @@ type bm25CountsFillBatchResult struct {
 
 // ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
 // table or function a statement uses missing, on the three statements that pass through
-// ProgressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
+// ProgressRowGone, and the fill then stops for good (api's ProgressRowGone). They are the read of
 // done (BM25CountsFillDone), the reopen (ReopenStaleBM25CountsFill), which calls
 // search_items_bm25_fingerprint and search_items_bm25_config and reads search_items_bm25_terms,
 // and the read of the batch's cursor in search_items_bm25_terms_fill (fillBM25CountsBatch), all from

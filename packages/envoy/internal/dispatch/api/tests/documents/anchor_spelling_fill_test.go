@@ -22,7 +22,7 @@ func TestAnAnchorAfterTheSpellingFillStaysOnItsText(t *testing.T) {
 		runAnchorSpellingFill(t, rig)
 		requireCanonicalAnchorSpelling(t, rig, "after the fill", "comments", comment.ID)
 
-		rig.Edit(t, "delete the anchored block", map[string]any{"op": "delete", "block": held})
+		rig.EditFrom(t, "delete the anchored block", apitest.UploadBase(t, rig.Handler, rig.Spec), map[string]any{"op": "delete", "block": held})
 		stood := apitest.Placement{Quote: "beta", Orphaned: true}
 		rig.RequireComment(t, "after the anchored block was deleted", comment.ID, stood)
 		rig.RequireCleared(t, "after the anchored block was deleted", "comments", comment.ID, held)
@@ -42,14 +42,14 @@ func TestAnAnchorAfterTheSpellingFillStaysOnItsText(t *testing.T) {
 		runAnchorSpellingFill(t, rig)
 		requireCanonicalAnchorSpelling(t, rig, "after the fill", "asks", ask.ID)
 
-		rig.Edit(t, "delete the resolved ask's block", map[string]any{"op": "delete", "block": held})
-		rig.RequireAsk(t, "after the resolved ask's block was deleted", ask.ID, apitest.Placement{Quote: "beta"})
+		rig.EditFrom(t, "delete the resolved ask's block", apitest.UploadBase(t, rig.Handler, rig.Spec), map[string]any{"op": "delete", "block": held})
+		rig.RequireAsk(t, "after the resolved ask's block was deleted", ask.ID, apitest.Placement{Quote: "beta", Orphaned: true})
 		rig.RequireCleared(t, "after the resolved ask's block was deleted", "asks", ask.ID, held)
 
 		rig.Edit(t, "write a callout under the deleted block's id",
 			map[string]any{"op": "insert", "markdown": apitest.CalloutHolding(held, "beta"), "after": "end"})
 		rig.RequireAsk(t, "after a callout was written under the resolved ask's block id", ask.ID,
-			apitest.Placement{Quote: "beta"})
+			apitest.Placement{Quote: "beta", Orphaned: true})
 	})
 }
 

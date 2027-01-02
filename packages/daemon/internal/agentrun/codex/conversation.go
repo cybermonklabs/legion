@@ -3,6 +3,7 @@ package codex
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
@@ -31,7 +33,9 @@ type row struct {
 			Kinds []string `json:"content_item_kinds"`
 		} `json:"internal_chat_message_metadata_passthrough"`
 		Item struct {
-			ID string `json:"id"`
+			ID      string            `json:"id"`
+			Client  string            `json:"client_id"`
+			Content []json.RawMessage `json:"content"`
 		} `json:"item"`
 	} `json:"payload"`
 }
@@ -45,42 +49,48 @@ type part struct {
 	Text string `json:"text"`
 }
 
-// Shows reads each file of the conversation, because Codex begins a new one when a message is taken back.
-func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
+// Shows reads each file of the conversation, because Codex begins a new one when a message is taken back. Codex
+// writes two rows for a message, and only the second one has the ID under which it came.
+func (c *Codex) Shows(id string, sent []string) (agentrun.Shown, error) {
 	files, err := c.files(id)
-	kinds := marks
-	if sought.Seen {
-		kinds = append(slices.Clone(marks), after...)
-	}
-	var places []agentrun.Place
-	for _, file := range files {
-		if err != nil {
-			break
-		}
-		seen, asked, newest := len(places), 0, false
-		_, err = rows.Read(file, 0, kinds, func(line row) bool {
+	var shown agentrun.Shown
+	for i := 0; i < len(files) && err == nil; i++ {
+		here, asked, from := false, false, int64(0)
+		var there []string
+		visit := func(line row) bool {
+			item := line.Payload.Item
+			if item.Client != "" {
+				there = append(there, item.Client)
+			}
 			switch {
-			case line.is(sought):
-				places, newest = append(places, line.place(sought)), true
-			case newest && line.Payload.Item.ID != "":
-				places[len(places)-1].Message, newest = line.Payload.Item.ID, false
-			case line.isMessage():
-				newest = false
+			case slices.Contains(sent, item.Client):
+				here, asked = true, false
+				shown = agentrun.Shown{ID: item.Client, Message: item.ID, Blocks: len(item.Content)}
 			case line.answers():
-				asked = len(places)
+				asked = here
 			case line.starts(), line.Type == "compacted":
-				asked = 0
+				asked = false
 			case line.goesOn():
-				seen = max(seen, asked)
+				shown.Read = shown.Read || asked
 			}
 			return true
-		})
-		if sought.Seen {
-			places = places[:seen]
+		}
+		from, err = rows.Read(files[i], 0, marks, func(line row) bool { return visit(line) && !here })
+		if err == nil && here {
+			_, err = rows.Read(files[i], from, append(slices.Clone(marks), after...), visit)
+		}
+		if err == nil && here {
+			err = c.disk.Keep(files[i], shown.ID, slices.Values(there))
 		}
 	}
-	return places, err
+	if err != nil {
+		return agentrun.Shown{}, err
+	}
+	return shown, nil
 }
+
+// Size is the number of the blocks: the adapter makes one of each.
+func (*Codex) Size(blocks []acp.ContentBlock) int { return len(blocks) }
 
 func (r row) answers() bool { return r.Type == "token_usage_record" }
 
@@ -93,8 +103,7 @@ func (r row) goesOn() bool {
 func (r row) seen() bool { return r.answers() || r.Payload.Type == "turn_aborted" }
 
 // Place looks only into the newest file and after its last compaction. The model can still see an older
-// message, and the runner then gives it the whole message again. When Codex sends the conversation again,
-// it names a message by the ID of the item in the row after the message's own.
+// message, and the runner then gives it the whole message again.
 func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error) {
 	files, err := c.files(id)
 	if err != nil || len(files) == 0 {
@@ -106,9 +115,7 @@ func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error)
 		case line.Type == "compacted":
 			place = agentrun.Place{}
 		case line.is(sought):
-			place = line.place(sought)
-		case place.Row != "" && place.Message == "" && place.Later == 0 && line.Payload.Item.ID != "":
-			place.Message = line.Payload.Item.ID
+			place = agentrun.Place{Row: line.Payload.ID}
 		case place.Row != "" && line.isMessage():
 			place.Later++
 		}
@@ -117,8 +124,16 @@ func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error)
 	return place, err
 }
 
-func (c *Codex) files(id string) ([]string, error) {
-	paths := []string{filepath.Join(c.settings.Home, "sessions")}
+func (c *Codex) files(id string) ([]string, error) { return Files(c.settings.Home, id) }
+
+const sessionsDir = "sessions"
+
+// Files are the files of a conversation in the home of a Codex, the oldest first.
+func Files(home, id string) ([]string, error) {
+	if !claudelaunch.IsSessionID(id) {
+		return nil, fmt.Errorf("%q is no ID of a Codex conversation", id)
+	}
+	paths := []string{filepath.Join(home, sessionsDir)}
 	for range []string{"year", "month", "day", "file"} {
 		var below []string
 		for _, path := range paths {
@@ -135,10 +150,15 @@ func (c *Codex) files(id string) ([]string, error) {
 		}
 		paths = below
 	}
-	return slices.DeleteFunc(paths, func(path string) bool {
-		name := filepath.Base(path)
-		return !strings.HasPrefix(name, "rollout-") || !strings.Contains(name, "-"+id) || !strings.HasSuffix(name, ".jsonl")
-	}), nil
+	return slices.DeleteFunc(paths, func(path string) bool { return !Keeps(home, path, id) }), nil
+}
+
+// Keeps says whether a Codex with this home keeps the conversation in a file of this path.
+func Keeps(home, path, id string) bool {
+	below, inside := strings.CutPrefix(path, filepath.Join(home, sessionsDir)+"/")
+	name := filepath.Base(path)
+	return inside && filepath.Clean(path) == path && strings.Count(below, "/") == 3 &&
+		strings.HasPrefix(name, "rollout-") && strings.Contains(name, "-"+id) && strings.HasSuffix(name, ".jsonl")
 }
 
 func (r row) isMessage() bool {
@@ -163,30 +183,9 @@ func (r row) is(sought agentrun.Sought) bool {
 		return false
 	case sought.ID != "":
 		return r.Payload.ID == sought.ID
-	case !sought.At(r.Timestamp):
-		return false
 	}
-	want, held := written(sought.Blocks), r.content()
-	return begins(held, want, sought.More) || r.noted() && begins(held[1:], want, sought.More)
-}
-
-func (r row) noted() bool {
-	return len(r.Payload.Content) > 0 && strings.HasPrefix(r.Payload.Content[0].Text, agentrun.StoppedNote)
-}
-
-func (r row) place(sought agentrun.Sought) agentrun.Place {
-	place, want := agentrun.Place{Row: r.Payload.ID}, written(sought.Blocks)
-	if len(want) > 0 && len(r.Payload.Content) > len(want) {
-		place.Blocks = len(want)
-		if r.noted() && !begins(r.content(), want, true) {
-			place.Block = 1
-		}
-	}
-	return place
-}
-
-func begins(held, want []part, more bool) bool {
-	return len(want) > 0 && (len(held) == len(want) || more && len(held) > len(want)) && slices.Equal(held[:len(want)], want)
+	want := written(sought.Blocks)
+	return len(want) > 0 && sought.At(r.Timestamp) && slices.Equal(r.content(), want)
 }
 
 func (c *Codex) heard(agent string) map[string]bool {
@@ -252,7 +251,7 @@ func (c *Codex) heard(agent string) map[string]bool {
 					scripts[cell[1]] = calls[row.Call]
 					break
 				}
-				answers = append(answers, answer{calls[row.Call], line.Timestamp, all(process, said), strings.Contains(said, "Process exited with code")})
+				answers = append(answers, answer{calls[row.Call], line.Timestamp, all(process, said), strings.Contains(said, "Process exited with code"), succeeds.MatchString(said), stops.MatchString(said)})
 			}
 			return true
 		})
@@ -292,6 +291,8 @@ type answer struct {
 	at      time.Time
 	running []string
 	exited  bool
+	whole   bool
+	stopped bool
 }
 
 func (a answer) tells(id string, e end) bool {
@@ -302,7 +303,8 @@ func (a answer) tells(id string, e end) bool {
 	case a.script.IsZero():
 		return a.id == id || asked && a.exited
 	default:
-		return !a.at.Before(e.ended) && (asked || a.script.Equal(e.script))
+		own := a.script.Equal(e.script)
+		return !a.at.Before(e.ended) && (a.whole && (asked || own) || a.stopped && own)
 	}
 }
 
@@ -399,5 +401,7 @@ var (
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
 	runsOn   = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script running with cell ID ([\w:.-]+)`)
+	succeeds = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script completed`)
+	stops    = regexp.MustCompile(`^"(?:Wall time: [\d.]+ seconds\\n)?aborted by user`)
 	waits    = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
 )

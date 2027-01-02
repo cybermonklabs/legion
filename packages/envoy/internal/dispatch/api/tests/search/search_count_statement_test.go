@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func presentPageStatement(parameters searchkit.SearchParametersForTest, meaning bool) string {
+func presentPageStatement(parameters searchkit.SearchParameters, meaning bool) string {
 	statements := searchkit.SearchParametersStatementsForTest(parameters)
 	several, until := searchkit.SearchParametersProjectScopeForTest(parameters) == searchkit.SearchSeveralProjectsForTest, (*searchkit.SearchParametersUntilForTest(&parameters)) != nil
 	if !meaning {
@@ -53,7 +53,7 @@ func presentPageStatement(parameters searchkit.SearchParametersForTest, meaning 
 	return statement
 }
 
-func presentPageArguments(ctx context.Context, parameters searchkit.SearchParametersForTest, meaning bool) []any {
+func presentPageArguments(ctx context.Context, parameters searchkit.SearchParameters, meaning bool) []any {
 	if meaning {
 		return searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "count-statement-test")
 	}
@@ -78,20 +78,26 @@ func (h *pageStatementWrite) armed() bool {
 	return h.write != nil
 }
 
+type pageStatementWriteKey struct{}
+
 func (h *pageStatementWrite) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	h.mu.Lock()
-	var write func()
-	if h.write != nil && data.SQL == h.page {
-		write, h.write = h.write, nil
+	defer h.mu.Unlock()
+	return context.WithValue(ctx, pageStatementWriteKey{}, h.write != nil && data.SQL == h.page)
+}
+
+func (h *pageStatementWrite) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if page, _ := ctx.Value(pageStatementWriteKey{}).(bool); !page {
+		return
 	}
+	h.mu.Lock()
+	write := h.write
+	h.write = nil
 	h.mu.Unlock()
 	if write != nil {
 		write()
 	}
-	return ctx
 }
-
-func (h *pageStatementWrite) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func searchResultIDs(response displaymodel.SearchResponse) []string {
 	ids := make([]string, len(response.Results))
@@ -101,16 +107,16 @@ func searchResultIDs(response displaymodel.SearchResponse) []string {
 	return ids
 }
 
-// A search of the present reads its capped count and its page statement in one snapshot: its
+// A search of the present reads its page statement and its capped count in one snapshot: its
 // transaction is REPEATABLE READ (beginSearchScan), so a write committed in another connection
-// between the count statement and the page statement changes neither the total nor the page, which
-// both answer the snapshot's search, the one answered before the write. The write hides one of
-// SCOPE's comments, a hit of the search, as the page statement starts (pageStatementWrite). The
-// same steps the runner takes (readBM25, countBM25, the page statement) run once more in a
-// transaction of the test's own under REPEATABLE READ, which must agree, and under READ COMMITTED,
-// the control, where the page statement sees the write and the count did not: the total counts the
-// hidden comment and the page and its reach do not hold it. Each run hides another comment, and a
-// search after it no longer finds that comment, so each write committed.
+// after the page statement and before the count changes neither the page nor the total, which both
+// answer the snapshot's search, the one answered before the write. The write hides one of SCOPE's
+// comments, a hit of the search, as the page statement ends (pageStatementWrite). The steps
+// readBM25, the page statement and countBM25, in this order, run once more in a transaction of the
+// test's own under REPEATABLE READ, which must agree, and under READ COMMITTED, the control, where
+// the count sees the write and the page did not: the page and its reach hold the hidden comment and
+// the total does not count it. Each run hides another comment, and a search after it no longer finds
+// that comment, so each write committed.
 func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	t.Parallel()
 	hook := &pageStatementWrite{}
@@ -125,12 +131,12 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	ctx := context.Background()
 	apitest.DrainSearchItems(t, ctx, database)
 	runner := testserver.DirectServer(deps)
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	page := searchkit.SearchStatementsKeywordForTest(searchkit.SearchParametersStatementsForTest(parameters))
 	search := func(t *testing.T) displaymodel.SearchResponse {
 		t.Helper()
-		response, err := api.ServerRunKeywordSearchForTest(runner, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), parameters, searchkit.SearchStatementBoundForTest)
+		response, err := api.ServerRunKeywordSearchForTest(runner, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), parameters, searchkit.SearchStatementBoundForAPI)
 		if err != nil {
 			t.Fatalf("run the search: %v", err)
 		}
@@ -144,17 +150,16 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 				t.Fatalf("begin the transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			if _, err := tx.Exec(ctx, strings.Join(searchkit.SearchScanSettingsForTest(searchkit.SearchParametersReadScanForTest(parameters, (*searchkit.SearchKeywordScanForTest)), searchkit.SearchStatementBoundForTest), "; ")); err != nil {
+			if _, err := tx.Exec(ctx, strings.Join(searchkit.SearchScanSettingsForTest(searchkit.SearchParametersReadScanForTest(parameters, (*searchkit.SearchKeywordScanForTest)), searchkit.SearchStatementBoundForAPI), "; ")); err != nil {
 				t.Fatalf("set the search's settings: %v", err)
 			}
-			read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForTest)
+			read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForAPI)
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}
-			if read, err = searchkit.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
-				t.Fatalf("run the capped count: %v", err)
-			}
-			rows, err := tx.Query(ctx, page, searchkit.SearchBM25StatementArgumentsForTest(searchkit.SearchQueryArgumentsForTest(ctx, parameters), read, true)...)
+			uncounted := read
+			*searchkit.SearchBM25ReadMatchedForTest(&uncounted) = new(int64)
+			rows, err := tx.Query(ctx, page, searchkit.SearchBM25StatementArgumentsForTest(searchkit.SearchQueryArgumentsForTest(ctx, parameters), uncounted, true)...)
 			if err != nil {
 				t.Fatalf("run the page statement: %v", err)
 			}
@@ -162,6 +167,10 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the page statement: %v", err)
 			}
+			if read, err = searchkit.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
+				t.Fatalf("run the capped count: %v", err)
+			}
+			response.Total += int(**searchkit.SearchBM25ReadMatchedForTest(&read))
 			return response
 		}
 	}
@@ -187,7 +196,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			})
 			got := run.search(t)
 			if hook.armed() {
-				t.Fatal("the page statement never started, so the write never ran")
+				t.Fatal("the page statement never ended, so the write never ran")
 			}
 			if written != nil {
 				t.Fatalf("hide %s: %v", hidden, written)
@@ -198,12 +207,12 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			same := got.Total == snapshot.Total && got.Reachable == snapshot.Reachable &&
 				slices.Equal(searchResultIDs(got), searchResultIDs(snapshot))
 			if run.agrees && !same {
-				t.Errorf("with %s hidden between the count and the page the search answers total %d, reach %d, %v; want the snapshot's total %d, reach %d, %v",
+				t.Errorf("with %s hidden as the page statement ends the search answers total %d, reach %d, %v; want the snapshot's total %d, reach %d, %v",
 					hidden, got.Total, got.Reachable, searchResultIDs(got), snapshot.Total, snapshot.Reachable, searchResultIDs(snapshot))
 			}
-			if !run.agrees && (got.Total != snapshot.Total || got.Reachable != snapshot.Reachable-1 || slices.Contains(searchResultIDs(got), hidden)) {
-				t.Errorf("under READ COMMITTED the search answers total %d, reach %d, %v; want the count's total %d beside a page and reach of %d without %s",
-					got.Total, got.Reachable, searchResultIDs(got), snapshot.Total, snapshot.Reachable-1, hidden)
+			if !run.agrees && (got.Total != snapshot.Total-1 || got.Reachable != snapshot.Reachable || !slices.Contains(searchResultIDs(got), hidden)) {
+				t.Errorf("under READ COMMITTED the search answers total %d, reach %d, %v; want the count's total %d beside a page and reach of %d with %s",
+					got.Total, got.Reachable, searchResultIDs(got), snapshot.Total-1, snapshot.Reachable, hidden)
 			}
 		})
 	}
@@ -220,7 +229,7 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	served := testserver.DirectServer(deps)
-	oneProject := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "ORRERY", Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	oneProject := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "ORRERY", Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer})
 	cut := apitest.DatabaseCut(t, database)
 	atCut := oneProject
 	(*searchkit.SearchParametersVersionsForTest(&atCut)) = &store.TextVersions{Cut: cut.Time()}
@@ -231,17 +240,17 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 		readOnly  string
 	}{
 		{"keyword search of the present", func() (pgx.Tx, error) {
-			return api.ServerBeginKeywordReadForTest(served, ctx, oneProject, searchkit.SearchStatementBoundForTest)
+			return api.ServerBeginKeywordReadForTest(served, ctx, oneProject, searchkit.SearchStatementBoundForAPI)
 		}, "repeatable read", "on"},
 		{"meaning search of the present", func() (pgx.Tx, error) {
-			return api.ServerBeginMeaningReadForTest(served, ctx, oneProject, searchkit.SearchStatementBoundForTest)
+			return api.ServerBeginMeaningReadForTest(served, ctx, oneProject, searchkit.SearchStatementBoundForAPI)
 		}, "repeatable read", "on"},
 		{"related-item check", func() (pgx.Tx, error) { return api.ServerBeginMeaningScanForTest(served, ctx) }, "repeatable read", "on"},
 		{"keyword search at a cut", func() (pgx.Tx, error) {
-			return api.ServerBeginKeywordReadForTest(served, asof.WithCut(ctx, cut), atCut, searchkit.SearchStatementBoundForTest)
+			return api.ServerBeginKeywordReadForTest(served, asof.WithCut(ctx, cut), atCut, searchkit.SearchStatementBoundForAPI)
 		}, "repeatable read", "on"},
 		{"meaning search at a cut", func() (pgx.Tx, error) {
-			return api.ServerBeginMeaningReadForTest(served, asof.WithCut(ctx, cut), atCut, searchkit.SearchStatementBoundForTest)
+			return api.ServerBeginMeaningReadForTest(served, asof.WithCut(ctx, cut), atCut, searchkit.SearchStatementBoundForAPI)
 		}, "repeatable read", "on"},
 		{"control: a transaction with no options", func() (pgx.Tx, error) { return database.Pool.Begin(ctx) }, "read committed", "off"},
 	} {
@@ -279,7 +288,7 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	}
 }
 
-func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest) searchkit.SearchBM25ReadForTest {
+func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters) searchkit.SearchBM25ReadForTest {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)

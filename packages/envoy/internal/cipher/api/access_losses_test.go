@@ -68,6 +68,7 @@ func (l *lossTokens) token(t *testing.T, name, scope string, claims oauthwire.Cl
 		t.Fatal(err)
 	}
 	session := oauthstore.NewExchangeSession()
+	session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	session.SetClaims(claims)
 	session.SetDPoPJWKThumbprint("thumbprint-of-" + name)
 	session.SetExpiresAt(oauth2.AccessToken, time.Now().Add(time.Hour))
@@ -117,6 +118,14 @@ func (l *lossTokens) toCut(t *testing.T, loss string) []string {
 
 func newLoss(person, project string) wire.AccessLoss {
 	return wire.AccessLoss{ID: uuid.NewString(), Person: person, Project: project, RecordedAt: time.Now()}
+}
+
+// loses stores loss as the copy of the broker does that Dispatch tells of it.
+func (ts *testServer) loses(t *testing.T, loss wire.AccessLoss) {
+	t.Helper()
+	if err := oauthstore.New(ts.Store.Pool).EndLost(context.WithoutCancel(t.Context()), []wire.AccessLoss{loss}); err != nil {
+		t.Errorf("EndLost at the other copy: %v", err)
+	}
 }
 
 func without(names []string, gone ...string) []string {
@@ -369,7 +378,7 @@ func TestLossesAndSignInsNeverBlockEachOther(t *testing.T) {
 		from oauth_access_tokens, generate_series(1, 400) i where request_id = $1`, model, adaBoxOne, credential)
 	enders := map[string]func(pgx.Tx) error{
 		"a revoked sign-in": func(tx pgx.Tx) error {
-			_, _, err := store.RevokePersonSignInTx(ctx, tx, signIn, signInAda)
+			_, err := store.RevokePersonSignInTx(ctx, tx, signIn, signInAda)
 			return err
 		},
 		"a revoked machine login": func(tx pgx.Tx) error {

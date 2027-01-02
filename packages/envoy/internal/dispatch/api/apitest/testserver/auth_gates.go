@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,7 +54,7 @@ var UnmarkedGates = []string{
 	"select exists (select from projects p where p.key = any($1::text[])",
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",
 	"select " + access.SessionOfAnotherPersonSQL("$1", "$2"),
-	issues.GoneNodeUnderIssueQueryForTest,
+	nodes.GoneNodeUnderIssueQueryForTest,
 	core.ProjectNamedPeopleSQLForTest,
 	core.OwnedPodSessionsStatementForTest,
 	"select team_project, coalesce(task->>'team_issue', '')",
@@ -220,7 +220,14 @@ func (g *GateReads) watched(by string, handler http.HandlerFunc) http.HandlerFun
 func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
-		route.Handler = g.watched("its handler", route.Handler)
+		if !route.HasCases() {
+			route.Handler = g.watched("its handler", route.Handler)
+		}
+		route.Entries = slices.Clone(route.Entries)
+		for index := range route.Entries {
+			entry := &route.Entries[index].Route
+			entry.Handler = g.watched("its handler", entry.Handler)
+		}
 		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 	}
 	return g.watched("a layer of its route", mux.ServeHTTP)
@@ -272,7 +279,7 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 	follow := apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, "")
 	follow.AddCookie(w.AliceCookie)
 	return []apitest.GateRow{
-		{What: "a person's read of the GitHub account their sign-in linked", Gate: "core.TimePrincipal", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's read of the GitHub account their sign-in linked", Gate: "sightkit.TimePrincipal", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/me/github-account", nil, "")
 		}},
 		{What: "a person's read of a run's plan", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
@@ -285,13 +292,13 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
 			return response
 		}},
-		{What: "the same approval, sent again", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: approve},
+		{What: "the same approval, sent again", Gate: "going.(*Server).ownGoingRun", Status: http.StatusOK, Send: approve},
 		{What: "what its rows name, read again", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: approve},
 		{What: "their sign-in, read again", Gate: "going.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
-		{What: "a person's stream of a run's events", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's stream of a run's events", Gate: "going.(*Server).ownGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, "")
 		}},
-		{What: "a person's start of a run, sent again", Gate: "going.(*Server).RequireStartedRun", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's start of a run, sent again", Gate: "going.(*Server).ownGoingRun", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
 			again := start()
 			if !apitest.Replayed(again) {
 				t.Errorf("the start sent again is not the kept answer: %s", again.Body.String())

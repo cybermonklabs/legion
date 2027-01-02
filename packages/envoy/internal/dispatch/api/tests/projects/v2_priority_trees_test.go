@@ -16,7 +16,7 @@ func TestAV2PriorityListCarriesEachDescriptionsTree(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	written := strings.Repeat("*a ", 4_000) + "b" + strings.Repeat(" c*", 4_000)
-	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	priorityTreesRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "nested-deep", "title": "Nested deep", "description": written}, http.StatusCreated)
 
 	requireTextTree(t, "the /api/v2 listing",

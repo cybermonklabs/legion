@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, canReadAgain } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ConversationPage } from "./conversation-wire";
 import { KEY, samplePage } from "./tree-fixtures";
@@ -12,6 +12,7 @@ import { useConversationHere } from "./tree-here";
 import {
   CURSOR_RESTARTS,
   readWholeTree,
+  treeReadError,
   treeRetry,
   useConversationTree,
 } from "./useConversationTree";
@@ -63,15 +64,20 @@ test("a refused cursor reads the tree again from the first page, and answers eve
 test("a cursor refused on every read gives up after the last restart and answers the refusal", async () => {
   const cursors = serve((cursor) => (cursor === null ? first : refused()));
   const read = readWholeTree("CORE-1", new AbortController().signal);
-  await expect(read).rejects.toMatchObject({ code: "INVALID_QUERY", status: 400 });
+  const refusal = await read.catch((error: Error) => error);
+  expect(refusal).toMatchObject({ code: "INVALID_QUERY", status: 400 });
+  expect(canReadAgain(treeReadError(refusal as Error)), "a read from the first page can help").toBe(
+    true
+  );
   expect(cursors).toHaveLength(2 * (CURSOR_RESTARTS + 1));
 });
 
 test("a refusal of the first page is answered at once", async () => {
   const cursors = serve(() => refused());
-  await expect(readWholeTree("CORE-1", new AbortController().signal)).rejects.toMatchObject({
-    status: 400,
-  });
+  const read = readWholeTree("CORE-1", new AbortController().signal);
+  const refusal = await read.catch((error: Error) => error);
+  expect(refusal).toMatchObject({ status: 400 });
+  expect(canReadAgain(treeReadError(refusal as Error))).toBe(false);
   expect(cursors).toEqual([null]);
 });
 
@@ -126,3 +132,34 @@ for (const kind of ["first", "later"] as const) {
     }
   });
 }
+
+test("a first read of the tree that failed keeps its error while Retry's read is out, and drops it once that read answers", async () => {
+  let failing = true;
+  const answer = Promise.withResolvers<void>();
+  const get = spyOn(api, "get").mockImplementation((async () => {
+    if (failing) throw new ApiError(502, { code: "BAD_GATEWAY" });
+    await answer.promise;
+    return { ...samplePage(), cursor: null };
+  }) as never);
+  restore = () => get.mockRestore();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
+  const wrapper = ({ children }: { readonly children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const { result, unmount } = renderHook(() => useConversationTree(KEY, true), { wrapper });
+  try {
+    await waitFor(() => expect(result.current.error).not.toBeNull());
+    const failedWith = result.current.error;
+    failing = false;
+    act(() => result.current.retry());
+    await waitFor(() => expect(result.current.retrying).toBe(true));
+    expect(result.current.error, "the error left while Retry's read is out").toBe(failedWith);
+    expect(result.current.first).toBeUndefined();
+
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(result.current.first).toBeDefined());
+    expect(result.current.error).toBeNull();
+  } finally {
+    unmount();
+    client.clear();
+  }
+});

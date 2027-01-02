@@ -5,13 +5,15 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"sync"
+	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/catchup/oldmail"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/presence"
@@ -20,6 +22,8 @@ import (
 const (
 	dutyRenewal = "renewal"
 	dutyLists   = stores.DutyLists
+	dutyLooks   = "looks"
+	dutyBacklog = "backlog"
 )
 
 func (s *Service) keepDuties(ctx context.Context) {
@@ -30,9 +34,9 @@ func (s *Service) keepDuties(ctx context.Context) {
 		Logger: s.logger,
 		Places: s.requestPlaces,
 		Holder: hex.EncodeToString(holder),
-		Hold: func() (*nats.Conn, func()) {
+		Hold: func() (stores.Conns, func()) {
 			p, release := s.hold()
-			return p.store.Conn, release
+			return p.conns(), release
 		},
 		Holds: func(name string, held bool) {
 			holds := 0.0
@@ -51,31 +55,72 @@ func (s *Service) keepDuties(ctx context.Context) {
 	}
 	serving := func(ctx context.Context) error { return s.standing().serving(ctx) }
 	var kept sync.WaitGroup
-	kept.Go(func() { s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen)) })
+	kept.Go(func() {
+		s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen, s.calls.NamesStand))
+	})
 	kept.Go(func() { s.keepDuty(ctx, settings, dutyLists, duties.Comparison(s.clock, s.keeper, serving)) })
+	kept.Go(func() { s.keepDuty(ctx, settings, dutyLooks, duties.Looks(s.clock, s.calls.GoThrough, serving)) })
+	if s.settings.OldMailBytes != 0 {
+		kept.Go(func() { s.keepDuty(ctx, settings, dutyBacklog, s.readOldMail) })
+	} else {
+		s.logger.Info("catch-up reads no old mail in this replica, since " + oldMailMemorySetting + " is not set")
+	}
 	kept.Go(func() { s.wanted.Renew(ctx, settings, s.keeper, s.seen) })
 	kept.Wait()
 }
 
+func (s *Service) readOldMail(ctx context.Context, _ func() (*stores.Store, error), _ *duties.Held) error {
+	p, release := s.hold()
+	defer release()
+	stop, err := s.takesHandedOn(p)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	return s.old.Read(ctx, p.conns())
+}
+
+func (s *Service) oldMailSilent(err error) {
+	s.series.cases.Inc(string(oldmail.ReaderSilent))
+	s.sayAtTimes(string(oldmail.ReaderSilent), "catch-up has found what an operator has to know", "case", string(oldmail.ReaderSilent), "error", err)
+}
+
 func (s *Service) seen(ctx context.Context, sid string) (lists.Attendance, error) {
+	heard, known, err := s.heard(ctx, sid)
+	if err != nil {
+		return lists.Attendance{}, err
+	}
+	return lists.Attendance{Present: heard.StateAt(s.clock.Now()) == session.Live || !known, Last: heard.Last}, nil
+}
+
+func (s *Service) seenOf(ctx context.Context, sid string) (mailrules.PresenceFacts, time.Time) {
+	heard, known, err := s.heard(ctx, sid)
+	if err != nil {
+		return mailrules.PresenceFacts{Unread: true}, time.Time{}
+	}
+	return presenceFacts(heard, known, s.clock.Now()), heard.Last
+}
+
+func presenceFacts(heard presence.Seen, absenceKnown bool, now time.Time) mailrules.PresenceFacts {
+	live := heard.StateAt(now) == session.Live
+	return mailrules.PresenceFacts{Live: live, Unread: !live && !absenceKnown}
+}
+
+func (s *Service) heard(ctx context.Context, sid string) (heard presence.Seen, absenceKnown bool, err error) {
 	p, release := s.hold()
 	defer release()
 	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, storeTimeout)
 	defer cancel()
 	js, err := jetstream.New(p.store.Conn)
 	if err != nil {
-		return lists.Attendance{}, err
+		return heard, false, err
 	}
 	service, err := s.lastServiceRecord(ctx, p.store.Conn)
 	if err != nil {
-		return lists.Attendance{}, err
+		return heard, false, err
 	}
-	heard, err := stores.Request(ctx, p.store.Conn, s.requestPlaces, stores.Duties, func() (presence.Seen, error) {
+	heard, err = stores.Request(ctx, p.store.Conn, s.requestPlaces, stores.Duties, func() (presence.Seen, error) {
 		return presence.ReadSeen(ctx, js, sid)
 	})
-	if err != nil {
-		return lists.Attendance{}, err
-	}
-	now := s.clock.Now()
-	return lists.Attendance{Present: heard.StateAt(now) == session.Live || !service.AbsenceKnown(now), Last: heard.Last}, nil
+	return heard, err == nil && service.AbsenceKnown(s.clock.Now()), err
 }

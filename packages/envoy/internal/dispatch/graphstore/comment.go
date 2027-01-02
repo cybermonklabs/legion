@@ -15,11 +15,14 @@ const (
 
 func CommentFacts(tuples []Tuple, id string, author model.Actor, at time.Time, event int64, anchor, owner, project string, parties []string) (Node, []Tuple) {
 	node := Node{
-		Kind: KindComment, ID: id, Supertag: KindComment,
+		Type: TypeComment, ID: id,
 		Visibility: VisibilityProject, State: StateLive, Project: project, Parties: parties,
 		MadeAt: at, MadeBy: author, SourceEvent: event, Restates: true,
 	}
-	for _, relation := range [...]struct{ kind, address string }{{TupleAnchoredTo, anchor}, {TupleOwnedBy, owner}} {
+	for _, relation := range [...]struct {
+		kind    LinkKind
+		address string
+	}{{LinkAnchoredTo, anchor}, {LinkOwnedBy, owner}} {
 		if relation.address == "" {
 			continue
 		}

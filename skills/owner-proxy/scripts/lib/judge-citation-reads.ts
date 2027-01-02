@@ -3,6 +3,7 @@ import { rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { type CommandResult, captureCommand, dispatchApiAnswer } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
+import { askIdFromPath, dispatchReadBody } from "./dispatch-ask.ts";
 import { asObject, field, stringField } from "./json.ts";
 import { githubRepositoryFromOrigin } from "./judge-architecture.ts";
 import { gitObject } from "./judge-architecture-source.ts";
@@ -225,6 +226,7 @@ export function instructionDecisionRead(config: ProxyConfig, work: JudgeWork, as
           const result = await captureCommand(["dispatch", "api", "--path", target], {
             timeoutMs: 30_000,
           });
+          if (cut && askIdFromPath(path)) return dispatchReadBody(target, result);
           const body = requireDispatchReadAnswer(
             path,
             dispatchApiAnswer(result.code, result.stdout, result.stderr)

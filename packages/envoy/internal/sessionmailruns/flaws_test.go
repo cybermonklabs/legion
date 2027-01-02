@@ -359,6 +359,7 @@ const (
 	repeatsASignInWithinItsWait            = "repeats its sign-in before the wait is over that an older try of it has heard"
 	repeatsAListWithinItsWait              = "repeats an open list before its named wait is over because a sign-in is owed"
 	cutsAHeardWaitShort                    = "cuts a wait short that it had heard before a sign-in was owed"
+	givesAListFiveSeconds                  = "sends a list again after five seconds, while the service may still be at work on it"
 	leavesOutTheNewestWait                 = "signs in at once when an older try of the list hears of a wait, and leaves out the one that the newest try has heard"
 	savesWaitingListsTogether              = "saves all lists together that wait for a save"
 	tellsALossThatIsOver                   = "tells a topic as taken off that the last list of a save has again"
@@ -735,6 +736,7 @@ var flaws = []flaw{
 	{name: repeatsAListWithinItsWait, statement: "waits", says: "before its time", script: "the first try of a list is answered after the sign-in is owed", call: "list 2", fault: "answer_unavailable"},
 	{name: leavesOutTheNewestWait, statement: "waits", says: "before its time", script: "the newest try of a list hears of a wait, and an older one of a longer wait"},
 	{name: cutsAHeardWaitShort, statement: "waits", says: "before its time", script: "an older try of a list hears of a wait, and then a sign-in is owed"},
+	{name: givesAListFiveSeconds, statement: "one at a time", says: "has no answer", script: "the service is away"},
 	{name: holdsLaterReadsForALateWait, statement: "read", says: "has heard of 42", script: "a long wait comes late, and an own try goes after it"},
 	{name: passesOverALossBehindAnOwnEnd, statement: "told", says: "as taken off, want map[", script: "a topic is lost again behind a slow save", call: "list 4", fault: "answer_lost"},
 	{name: tellsALossThatIsOver, statement: "told", says: "as taken off, want map[]", script: "a topic is followed, ended and followed again behind a slow save", call: "list 4", fault: "answer_lost"},

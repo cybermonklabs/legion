@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -27,6 +29,10 @@ import (
 
 const sideQuestionPoll = 250 * time.Millisecond
 
+// sideQuestionWaitLine is what a run logs, at INFO, right before it waits for its side question to
+// settle (awaitSideQuestionSettled).
+const sideQuestionWaitLine = "dispatch: a rewrite waits for its side question before it writes its outcome"
+
 type AskRewriteRun struct {
 	asking.Run
 	model   reviewer.Model
@@ -34,8 +40,8 @@ type AskRewriteRun struct {
 }
 
 type waitingSideQuestion struct {
-	message, question string
-	deadline          time.Time
+	post, question string
+	deadline       time.Time
 }
 
 var (
@@ -44,9 +50,9 @@ var (
 	rewriteApprovalRefusal = apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed}
 )
 
-func (s *Server) recordRewriteRequest(person model.Actor, project, route string) {
+func (s *Server) recordRewriteRequest(person model.Actor, project, method, route string) {
 	event := store.WritingCheckEvent{
-		Route: route, Method: http.MethodPost, ActorKind: person.Kind, ActorID: person.ID,
+		Route: route, Method: method, ActorKind: person.Kind, ActorID: person.ID,
 		Outcome: store.WritingCheckRewriteRequested, Reader: person.ID, Project: project,
 	}
 	if person.Act != nil {
@@ -71,7 +77,8 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 		return run.Rewriting.Beat(ctx, s.Deps.Store.Pool)
 	})
 	defer stopBeat()
-	deadline := s.Clock().Now().Add(core.SideQuestionWait)
+	began := s.Clock().Now()
+	deadline := began.Add(core.SideQuestionWait)
 	var (
 		outcome = "failed"
 		calls   []reviewer.Call
@@ -110,7 +117,7 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 	asking := conversationkit.Of(s.Server).PostContext()
 	waiting, stopWaiting := context.WithCancel(asking)
 	defer stopWaiting()
-	answers := s.AskRewriteSideQuestion(asking, waiting, run, subject, deadline)
+	answers, settled := s.AskRewriteSideQuestion(asking, waiting, run, subject, deadline)
 	rd := s.Deps.RewriteDefine
 	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.Config.Rules, record, reviewer.Answer{}, run.Instructions, func(text reviewer.Text) {
 		drafts.put(ctx, text)
@@ -120,6 +127,7 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 	}
 	calls = rewritten.Calls
 	s.recordAskRewriteCalls(ctx, run, calls)
+	s.awaitSideQuestionSettled(ctx, run, settled, began)
 	if reason, ended := rewriteTrouble(run, rewritten, err); reason != "" {
 		outcome = ended
 		s.failAskRewrite(ctx, run, reason)
@@ -164,7 +172,7 @@ func (s *Server) refineAskRewrite(ctx context.Context, run AskRewriteRun, applie
 	if reason == "" {
 		edit := model.AskRewriteEdit{
 			By: model.RewriteByPerson, AskedBy: run.By, Reason: run.Instructions, Kept: keepNames(refine.Kept),
-			AgentAnswer: true, QuestionMessage: side.message, Original: &applied.original,
+			AgentAnswer: true, QuestionMessage: side.post, Original: &applied.original,
 		}
 		written, reason, err = s.applyAskRewriteRefine(ctx, run, applied, refine.Text, edit)
 	}
@@ -221,53 +229,139 @@ func (s *Server) recordAskRewriteCalls(ctx context.Context, run AskRewriteRun, c
 }
 
 type SideAnswer struct {
-	answer  reviewer.Answer
-	message string
+	answer reviewer.Answer
+	post   string
 }
 
-func (s *Server) AskRewriteSideQuestion(ctx, waiting context.Context, run AskRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan SideAnswer {
-	answers := make(chan SideAnswer, 1)
+// awaitSideQuestionSettled waits, before the run writes its outcome, until its side question has
+// settled (AskRewriteSideQuestion). The row leaves rewriting as the run writes its outcome, its
+// rewrite or its failure, and a press that then found no question named on it would start a run
+// that asks the session a second one. While the run waits, its row reads rewriting and its
+// heartbeat goes on, so a press gets the run's state and starts nothing. The failures before the
+// model call need no wait: they come before the question can go out, and a question the run joins
+// is named on its row from its start. A run that must wait logs one line right before it waits,
+// and none where the question has settled. The wait ends at the run's bound, began plus
+// AskRewriteBound, or with ctx; the run then writes its outcome, and a question stored after that
+// rolls back (asks.Rewriting.QueueQuestion), so no second one goes out for it.
+func (s *Server) awaitSideQuestionSettled(ctx context.Context, run AskRewriteRun, settled <-chan struct{}, began time.Time) {
+	select {
+	case <-settled:
+		return
+	default:
+	}
+	s.Log().Info(sideQuestionWaitLine, "ask", run.AskID, "run", run.Rewriting.Run)
+	bound := s.Clock().NewTimerAt(began.Add(core.AskRewriteBound()))
+	defer bound.Stop()
+	select {
+	case <-settled:
+	case <-bound.C():
+		s.Log().Warn("dispatch: a rewrite writes its outcome before its side question settled: its bound passed",
+			"ask", run.AskID, "run", run.Rewriting.Run)
+	case <-ctx.Done():
+	}
+}
+
+// AskRewriteSideQuestion asks the asking session the run's one side question where it takes one
+// now (SideQuestionSession), on a goroutine of its own, so the run calls the model without waiting
+// for the listener's answer or the session's. A run that joins an earlier run's question still
+// waiting (AskRewriteRun.waiting), which its row names from its start, sends none and waits for the
+// answer to that one. It returns the channel its one SideAnswer comes on, the zero SideAnswer where
+// no question goes out, and the channel it closes once the question has settled: stored, with the
+// run's row naming it, or none going out. Where that is known without a call, for a question the
+// run joins and for a writer no side question can reach (SideQuestionReachable), it closes that
+// channel before it returns, so whether the run waits for it never turns on when a goroutine runs;
+// else the goroutine closes it at the post's commit, or once it knows no question is stored.
+func (s *Server) AskRewriteSideQuestion(ctx, waiting context.Context, run AskRewriteRun, subject reviewer.Subject, deadline time.Time) (<-chan SideAnswer, <-chan struct{}) {
+	answers, settled := make(chan SideAnswer, 1), make(chan struct{})
+	settle := sync.OnceFunc(func() { close(settled) })
+	sends := run.waiting == nil && conversationkit.Of(s.Server).SideQuestionReachable(subject.Writer)
+	if !sends {
+		settle()
+	}
 	if !s.Detached.Go(func() {
+		defer settle()
 		switch {
 		case run.waiting != nil:
 			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
-		case conversationkit.Of(s.Server).SideQuestionSession(ctx, subject.Writer):
-			answers <- s.sendRewriteSideQuestion(ctx, waiting, run, subject, deadline)
+		case sends && conversationkit.Of(s.Server).SideQuestionSession(ctx, subject.Writer):
+			answers <- s.sendRewriteSideQuestion(ctx, waiting, run, subject, deadline, settle)
 		default:
 			answers <- SideAnswer{}
 		}
 	}) {
+		settle()
 		answers <- SideAnswer{}
 	}
-	return answers
+	return answers, settled
 }
 
-func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRewriteRun, subject reviewer.Subject, deadline time.Time) SideAnswer {
+// sendRewriteSideQuestion sends the run's side question and waits for its answer. It calls stored
+// once the transaction that stores the post has committed, before the post's event goes out. The
+// run's row names the question in that transaction (asks.Rewriting.QueueQuestion), so a press that
+// can find the question stored finds it waiting too and asks no second one; where the run no longer
+// holds its row rewriting, the post rolls back and no session is asked for this run.
+func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRewriteRun, subject reviewer.Subject, deadline time.Time, stored func()) SideAnswer {
 	question, err := reviewer.RewriteQuestion(conversationkit.Of(s.Server).AskAddress(ctx, run.AskID), subject.Text)
 	if err != nil {
 		s.Log().Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return SideAnswer{}
 	}
-	message, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.Message, error) {
-		target, delivery := "session:"+subject.Writer, "btw"
-		input := core.CreateMessageInput{Body: question, Target: &target, Delivery: &delivery}
-		if _, err := conversationkit.ValidateCreateMessage(&input); err != nil {
-			return model.Message{}, err
-		}
-		input.RecordWith = run.Rewriting.QueueQuestion
-		message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, input, delivery, false, conversationkit.ReviewerActor)
-		return message, err
+	post, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (string, error) {
+		return s.postRewriteSideQuestion(ctx, run, subject.Writer, question, stored)
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, asks.ErrRunEnded):
+		s.Log().Info("dispatch: a rewrite's side question was not stored: its run had ended", "ask", run.AskID, "run", run.Rewriting.Run)
+		return SideAnswer{}
+	case err != nil:
 		s.Log().Warn("dispatch: send a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return SideAnswer{}
 	}
-	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{message: message.ID, question: question, deadline: deadline})
+	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{post: post, question: question, deadline: deadline})
+}
+
+func (s *Server) postRewriteSideQuestion(ctx context.Context, run AskRewriteRun, writer, question string, stored func()) (string, error) {
+	question = lineending.ToLF(question)
+	if err := core.BlockBoundError(itemblocks.Check("body", question)); err != nil {
+		return "", err
+	}
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, ledger := s.Deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	var (
+		attempt model.CommentDelivery
+		intents []string
+	)
+	post, created, err := conversationkit.Of(s.Server).QueueDirectPost(ctx, tx, ledger, core.OwnDirectPost{
+		Session: writer, Body: question, Delivery: "btw", Author: conversationkit.ReviewerActor.After(run.By),
+	}, &attempt, &intents)
+	if err != nil {
+		return "", err
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		run.Rewriting.QueueQuestion(b, post.ID)
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	if err := s.Hooks.RunBeforeCommentCommit(ctx, ledger, tx, post.ID, &intents); err != nil {
+		return "", err
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		return "", err
+	}
+	stored()
+	s.Publish(ctx, core.AppendedEvents(created)...)
+	return post.ID, nil
 }
 
 func (s *Server) awaitRewriteAnswer(waiting context.Context, writer string, asked waitingSideQuestion) SideAnswer {
-	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.message, writer, asked.deadline)}
-	return SideAnswer{answer: answer, message: asked.message}
+	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.post, writer, asked.deadline)}
+	return SideAnswer{answer: answer, post: asked.post}
 }
 
 func (s *Server) awaitSideAnswer(ctx context.Context, id, session string, deadline time.Time) string {
@@ -278,16 +372,16 @@ func (s *Server) awaitSideAnswer(ctx context.Context, id, session string, deadli
 		)
 		err := s.Deps.Store.Pool.QueryRow(ctx, `
 			select
-				coalesce((select body from messages
-					where in_reply_to = $1::uuid and author->>'kind' = 'session' and author->>'id' = $2
+				coalesce((select body from comments
+					where reply_to = $1::uuid and author->>'kind' = 'session' and author->>'id' = $2
 					order by created_at, id limit 1), ''),
-				coalesce((select bool_and(state = 'failed') from message_deliveries where message_id = $1::uuid), false)`,
+				coalesce((select bool_and(state = 'failed') from comment_deliveries where comment_id = $1::uuid), false)`,
 			id, session).Scan(&body, &failed)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return ""
 		case err != nil:
-			slog.Warn("dispatch: read the answer to a side question", append([]any{"message_id", id}, apirefusal.LogFields(err)...)...)
+			slog.Warn("dispatch: read the answer to a side question", append([]any{"post", id}, apirefusal.LogFields(err)...)...)
 			return ""
 		case body != "":
 			return body
@@ -365,12 +459,15 @@ func (s *Server) writeRunRewrite(ctx context.Context, run AskRewriteRun, rewrite
 	judge func(ask asks.Ask, state string) error, keep func(*store.WriteBatch, time.Time)) (AskRewriteWrite, string, error) {
 	rewritten, at, err := conversationkit.Of(s.Server).AskUses().RewordInRun(ctx, asking.RunEdit{
 		Run: run.Rewriting, Edit: rewriteEdit(rewrite, record), Judge: judge, Record: keep,
-	}, conversationkit.ReviewerActor)
+	}, conversationkit.ReviewerActor.After(run.By))
 	var notTaken rewriteNotTaken
 	var refused *asking.EditRefused
 	switch {
 	case errors.As(err, &notTaken):
 		return AskRewriteWrite{}, string(notTaken), nil
+	case errors.Is(err, asks.ErrRunEnded):
+		// The run's heartbeat lapsed between its judge and its write (asks.Rewriting.QueueRewritten).
+		return AskRewriteWrite{}, "", nil
 	case errors.As(err, &refused):
 		if reason := s.AskRewriteRefusal(refused.Err); reason != "" {
 			return AskRewriteWrite{}, reason, nil
@@ -379,7 +476,7 @@ func (s *Server) writeRunRewrite(ctx context.Context, run AskRewriteRun, rewrite
 	case err != nil:
 		return AskRewriteWrite{}, "", err
 	}
-	s.Publish(ctx, rewritten.Events...)
+	s.PublishAt(ctx, rewritten.CommittedAt, rewritten.Events...)
 	previous := rewritten.Previous
 	original := rewritten.Original
 	texts := texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options)
@@ -434,10 +531,10 @@ func (s *Server) AskRewriteRefusal(err error) string {
 }
 
 func (s *Server) failAskRewrite(ctx context.Context, run AskRewriteRun, reason string) {
-	events, err := conversationkit.Of(s.Server).AskUses().FailRun(ctx, run.Run, reason, conversationkit.ReviewerActor)
+	events, committed, err := conversationkit.Of(s.Server).AskUses().FailRun(ctx, run.Run, reason, conversationkit.ReviewerActor.After(run.By))
 	if err != nil {
 		slog.Warn("dispatch: record a failed rewrite", append([]any{"ask", run.AskID, "reason", reason}, apirefusal.LogFields(err)...)...)
 		return
 	}
-	s.Publish(ctx, events...)
+	s.PublishAt(ctx, committed, events...)
 }

@@ -1,4 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import type { ApproverGrantResp } from "@legion/contracts";
+import type { LauncherCredentialResp } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,7 +9,6 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
-import type { ApproverGrantResp, LauncherCredentialResp } from "../../api/types";
 import { GrantsSection } from "./GrantsSection";
 import { MachineLoginPage } from "./MachineLoginPage";
 import { MachineLoginsSection } from "./MachineLoginsSection";
@@ -107,7 +108,7 @@ test("an expired login whose sessions still run is listed and marked so, and Rev
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const marked = await section.findByText("expired, sessions still running");
     const staleRow = marked.closest("tr") as HTMLElement;
     expect(within(staleRow).getByText("devbox.example.com")).toBeDefined();
@@ -164,7 +165,7 @@ test("revoking a machine login refreshes Live grants", async () => {
     );
     const liveGrants = within(await screen.findByRole("region", { name: "Live grants" }));
     expect(await liveGrants.findByText("WORKER_TOKEN")).toBeDefined();
-    const section = within(screen.getByRole("region", { name: "Machine logins" }));
+    const section = within(screen.getByRole("region", { name: "Live logins" }));
 
     await user.click(await section.findByRole("button", { name: "Revoke" }));
     await waitFor(() =>
@@ -195,7 +196,7 @@ test("the machine-login page lists the viewer's machine logins, and Revoke ends 
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const devboxRow = (await section.findByText("devbox.example.com")).closest("tr");
     expect(devboxRow).not.toBeNull();
     expect(section.getByText("laptop.example.com")).toBeDefined();
@@ -240,7 +241,7 @@ test("a service's login someone else approved is listed by its service and its a
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const daemonRow = (await section.findByText("legion-daemon on cluster.example.com")).closest(
       "tr"
     );
@@ -280,7 +281,7 @@ test("a service's login from a broker that sends no subject is shown as one a pe
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const row = (await section.findByText("legion-daemon on cluster.example.com")).closest("tr");
     expect(within(row as HTMLElement).getByText("bob@example.com")).toBeDefined();
     expect(section.queryByText(/undefined/)).not.toBeInTheDocument();
@@ -312,7 +313,7 @@ test("a service's token login names its ServiceAccount, and its Revoke says what
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const row = (
       await section.findByText("legion-daemon on legion-system/legion-daemon-legion")
     ).closest("tr");
@@ -355,7 +356,7 @@ test("a person's pod login reads as the viewer's own pod, and its Revoke says th
 
   try {
     renderPage();
-    const region = await screen.findByRole("region", { name: "Machine logins" });
+    const region = await screen.findByRole("region", { name: "Live logins" });
     const section = within(region);
     for (const pod of [adaPod, adaRolePod]) {
       const podRow = (await section.findByText(`${pod.host} (your pod)`)).closest(
@@ -408,7 +409,7 @@ test("two logins of one service on one host are told apart by their credential i
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     expect(await section.findAllByText("legion-daemon on cluster.example.com")).toHaveLength(2);
     const copyRow = section.getByText("cred-copy").closest("tr") as HTMLElement;
     expect(within(copyRow).getByText("mallory@example.com")).toBeDefined();
@@ -460,7 +461,7 @@ test("a machine login approved on the page joins the list", async () => {
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     expect(await section.findByText("No live machine logins.")).toBeDefined();
 
     await user.click(screen.getByLabelText("Code shown on the machine"));
@@ -488,7 +489,7 @@ test("a Dispatch sign-in is marked with its approved scopes, an unknown one as i
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const row = (await section.findByText("Dispatch sign-in: Act as you")).closest("tr");
     expect(within(row as HTMLElement).getByText("devbox.example.com")).toBeDefined();
     const newer = section.getByText("Dispatch sign-in: Act as you, triage").closest("tr");
@@ -506,7 +507,7 @@ test("the list says who may revoke a login and what a revoke ends, beside what a
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     for (const words of [
       "A pod logs in as you when the broker lets it act for you: the broker maps the pod's Kubernetes account to you, or the pod runs in the namespace of a role you hold and its owner label names you.",
       "Only you may revoke the logins of your machines and your pods, and your Dispatch sign-ins.",
@@ -541,7 +542,7 @@ test("a Dispatch sign-in's row names its reason, and its Revoke asks about the s
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
+    const section = within(await screen.findByRole("region", { name: "Live logins" }));
     const row = (await section.findByText("the release tool")).closest("tr") as HTMLElement;
     expect(within(row).getByText("Dispatch sign-in: Act as you")).toBeDefined();
     await user.click(within(row).getByRole("button", { name: "Revoke" }));

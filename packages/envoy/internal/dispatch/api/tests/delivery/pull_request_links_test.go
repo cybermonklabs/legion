@@ -30,13 +30,7 @@ func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			database := storetest.Open(t)
-			seed, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = seed.Rollback(ctx) }()
-			for _, statement := range []string{
-				`set local session_replication_role = replica`,
+			storetest.PastTheTriggers(t, database, "seed the links",
 				`alter table issue_external_links set (autovacuum_enabled = off)`,
 				`insert into projects (key, name, default_assignee, owner, visibility) values ('ACME', 'Acme', 'alice', 'alice', 'private')
 					on conflict (key) do update set owner = excluded.owner, visibility = excluded.visibility`,
@@ -45,15 +39,7 @@ func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 				fmt.Sprintf(`insert into issue_external_links (issue_key, url, kind)
 					select 'ACME-1', 'https://github.com/' || (array['acme/web/pull/', 'acme/web/issues/', 'acme/web.git/pull/', 'acme/web.git/issues/'])[1 + n %% 4]
 						|| n || '#issuecomment-' || n, 'url'
-					from generate_series(1, %d) n`, stored.links),
-			} {
-				if _, err := seed.Exec(ctx, statement); err != nil {
-					t.Fatalf("%s: %v", statement, err)
-				}
-			}
-			if err := seed.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
+					from generate_series(1, %d) n`, stored.links))
 
 			var searches []explaintest.Statement
 			for _, count := range stored.asked {
@@ -67,7 +53,7 @@ func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 				}
 				defer func() { _ = read.Rollback(ctx) }()
 				recorded := &explaintest.RecordedTx{Tx: read}
-				sights, err := core.PullRequestSights(ctx, recorded, model.Viewer{Person: "outside@d.example", Open: true, AnyPrivate: true}, "Acme/Web", asked)
+				sights, err := core.RepositoryPullRequestSights(ctx, recorded, model.Viewer{Person: "outside@d.example", Open: true, AnyPrivate: true}, "Acme/Web", asked)
 				if err != nil {
 					t.Fatal(err)
 				}

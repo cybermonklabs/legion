@@ -54,7 +54,7 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 		routes = append(routes, slices.Concat(index.Routes, index.Items)...)
 	}
 	for _, spec := range []string{
-		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami", "POST /api/v2/rum/forward",
+		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami", "POST /api/v2/rum/forward", "POST /api/internal/rum/forward",
 		"GET /api/github/rest/", "GET /auth/_dev/signin",
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
 		"GET /api/v1/artifacts/{id}/_test/ask-attributes",
@@ -274,7 +274,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 
 	nc := testnats.Connect(t, natsURL)
 	t.Cleanup(nc.Close)
-	subject := contracts.DispatchIssueTopicPrefix + project + "-2.issue.created"
+	subject := contracts.DispatchIssueSubject(project, project+"-2", "issue.created")
 	sub, err := nc.SubscribeSync(subject)
 	if err != nil {
 		t.Fatal(err)
@@ -352,6 +352,43 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	if duplicate, _, err := sub.Pending(); err != nil || duplicate != 0 {
 		t.Fatalf("the post-kill subscriber has %d additional messages (error %v)", duplicate, err)
 	}
+}
+
+// A direct post that an `api` process takes while no process holds the outbox is stored with its
+// attempt pending and sent by nobody. The `worker` that then takes the outbox sends it, once and
+// under the attempt's own key.
+func TestADirectPostWaitsForTheWorkerThatHoldsTheOutbox(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	database := storetest.Open(t)
+	_, natsURL := multiprocessNATS(t)
+	listener := startFakeListener(t, resumeSession)
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey, Env: listener.processEnv()}
+	serving := startTaggedRole(t, database, "direct-post-api", "api", options)
+	serving.waitHealthy(t)
+
+	var post struct {
+		ID string `json:"id"`
+	}
+	answer := serving.call(t, http.MethodPost, "/api/v2/agents/"+resumeSession.SessionID+"/comments",
+		`{"body":"Written while no worker runs.","delivery":"steer"}`, http.StatusCreated)
+	if err := json.Unmarshal(answer, &post); err != nil || post.ID == "" {
+		t.Fatalf("read the direct post's id: %v: %s", err, answer)
+	}
+	delivery := commentDelivery("the direct post",
+		model.CommentMentionIdempotencyKey(post.ID, "session:"+resumeSession.SessionID, "steer", 1))
+	states, sends := delivery.attempts(t, database), listener.sendsUnder(delivery.key)
+	if !slices.Equal(states, []string{"1:pending"}) || len(sends) != 0 {
+		t.Fatalf("with no worker, the direct post reads %v and the listener answered %+v; want attempt 1 pending and no send", states, sends)
+	}
+
+	worker := startTaggedRole(t, database, "direct-post-worker", "worker", options)
+	worker.waitHealthy(t)
+	holder := roleLogFields(t, worker, "dispatch outbox: took the publisher hold")["instance"]
+	testwait.Eventually(t, "the worker's live outbox hold", func() bool {
+		return workerHoldIs(t, database, outboxPublisherHold, holder)
+	})
+	requireDeliveredOnce(t, &dispatchPair{database: database, a: serving, b: worker}, listener, relayWait, delivery)
 }
 
 type splitRolePoll struct {

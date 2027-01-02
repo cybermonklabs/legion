@@ -35,13 +35,15 @@ const gapText = "The notification stream no longer holds some messages published
 // message why it never goes in, and answers false when the program ends before that. Reply answers a frame with one
 // of the bus.RelayReply words. Names is the file in which the names of the messages stay, or empty.
 type MailConfig struct {
-	Session  string
-	Names    string
-	Put      func(m Message, settled func(refused string))
-	Refused  func(e listenerwire.Envelope, reason string) bool
-	Reply    func(subject, word string)
-	Pictures func(text string) []acp.ContentBlock
-	Log      *slog.Logger
+	Session    string
+	Names      string
+	Put        func(m Message, settled func(refused string))
+	Refused    func(e listenerwire.Envelope, reason string) bool
+	Reply      func(subject, word string)
+	Pictures   func(text string) []acp.ContentBlock
+	Unfollowed func(topics []string)
+	EveryEvent bool
+	Log        *slog.Logger
 }
 
 // Mail takes the messages that Envoy's listener sends to the agent's session, and confirms each one
@@ -61,6 +63,55 @@ type Mail struct {
 	follows   []string
 	confirmed []listenerwire.GapKey
 	sentGap   *listenerwire.GapKey
+	recent    []*Received
+}
+
+// Received is a message as the agent's inbox shows it.
+type Received struct {
+	ID    string `json:"id"`
+	At    string `json:"at"`
+	From  string `json:"from"`
+	Topic string `json:"topic"`
+	Text  string `json:"text"`
+	State string `json:"state"`
+}
+
+// Recent answers the newest messages of this process, the newest first.
+func (m *Mail) Recent(most int) []Received {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []Received{}
+	for _, each := range m.recent[:min(most, len(m.recent))] {
+		out = append(out, *each)
+	}
+	return out
+}
+
+func (m *Mail) received(d *delivery, message Message) {
+	m.forget(message.ID)
+	one := &Received{
+		ID: message.ID, At: time.UnixMilli(d.envelope.IssuedAt).UTC().Format(time.RFC3339), From: firstOf(message.Writer, d.envelope.Source),
+		Topic: d.topic, Text: message.Blocks[0].Text.Text, State: "waiting",
+	}
+	m.recent = slices.Insert(m.recent, 0, one)
+	m.recent = m.recent[:min(recentMost, len(m.recent))]
+}
+
+func (m *Mail) forget(id string) {
+	m.recent = slices.DeleteFunc(m.recent, func(each *Received) bool { return each.ID == id })
+}
+
+func (m *Mail) settled(id, refused string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if refused != "" && refused != "taken_back" {
+		m.forget(id)
+	}
+	for _, each := range m.recent {
+		if each.ID == id {
+			each.State = "saved"
+		}
+	}
 }
 
 type delivery struct {
@@ -155,16 +206,19 @@ func (m *Mail) take(d *delivery, data []byte) {
 	e := d.envelope
 	if e.Source == sourceDispatch {
 		d.event = readDispatchEvent(e.Payload)
-		if d.event.notFor(m.cfg.Session, d.topic) {
+		if !m.cfg.EveryEvent && d.event.notFor(m.cfg.Session, d.topic) {
 			m.close(d)
 			return
+		}
+		if d.event.Type == "subscription.removed" && d.event.Payload.SessionID == m.cfg.Session {
+			m.cfg.Unfollowed(d.event.Payload.Topics)
 		}
 		if d.event.personsMessage() {
 			m.fromPerson(d)
 			return
 		}
 	}
-	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic))}
+	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
 	switch {
 	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
 		message.Writer = legionacp.ActorLegion
@@ -175,7 +229,10 @@ func (m *Mail) take(d *delivery, data []byte) {
 }
 
 func (m *Mail) put(d *delivery, message Message) {
+	message.Key, message.Role = d.envelope.DedupeKey, roleOf(d.envelope)
+	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
+		m.settled(message.ID, refused)
 		if e := d.envelope; refused != "" && refused != "taken_back" {
 			if fromAgent(e) {
 				go func() {
@@ -193,6 +250,18 @@ func (m *Mail) put(d *delivery, message Message) {
 		defer m.mu.Unlock()
 		m.close(d)
 	})
+}
+
+func roleOf(e listenerwire.Envelope) string {
+	role := e.Role
+	if topic, ok := strings.CutPrefix(e.Topic, contracts.RoleTopicPrefix); ok {
+		role = topic
+	}
+	if role == "" {
+		return ""
+	}
+	claim, _ := contracts.RoleClaimOf(role)
+	return claim.Key
 }
 
 func (m *Mail) close(d *delivery) {

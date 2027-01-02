@@ -36,3 +36,17 @@ export const LegionCancelTurnResponse = /* @__PURE__ */ lazySchema("LegionCancel
     cancelled: z.boolean(),
   })
 );
+
+export const LegionIssueRetryResponse = /* @__PURE__ */ lazySchema("LegionIssueRetryResponse", () =>
+  z.object({
+    issues: z.array(z.string()),
+  })
+);
+
+export const LegionPodDeleteResponse = /* @__PURE__ */ lazySchema("LegionPodDeleteResponse", () =>
+  z.object({
+    pod: z.string(),
+    triesGoOn: z.boolean(),
+    paused: z.boolean(),
+  })
+);

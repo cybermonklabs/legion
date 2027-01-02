@@ -66,7 +66,7 @@ func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller cor
 	}
 	callerProject := caller.CallerProject
 	if core.ProjectKeyPattern.MatchString(input.Project) {
-		if err := core.RequireCreateProject(ctx, q, caller.Caller, callerProject, input.Project); err != nil {
+		if err := core.RequireCreateProject(ctx, q, caller, input.Project); err != nil {
 			return IssueCreate{}, err
 		}
 	}
@@ -127,7 +127,7 @@ func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller cor
 	if create.repo, _, err = core.ParseIssueRepo(input.Repo, "repo", apicode.InvalidIssue); err != nil {
 		return IssueCreate{}, err
 	}
-	if create.dueDate, _, err = parseIssueDueDate(input.DueDate); err != nil {
+	if create.dueDate, _, err = ParseIssueDueDate(input.DueDate); err != nil {
 		return IssueCreate{}, err
 	}
 	return create, nil

@@ -528,7 +528,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			}
 			testwait.Eventually(t, "the listener's copy of the record to hold the open set", func() bool {
 				record, _ := rig.deps.known.Get(rig.sessionID)
-				return expiryPending(record.Expiry, nil)
+				return record.Expiry.PendingBeside(nil)
 			})
 			if row.before {
 				sleep(t)
@@ -578,13 +578,23 @@ func TestTheListenersMarkIsNoLaterThanItsReadOfTheStream(t *testing.T) {
 	last := rig.store(t, rig.inbox())
 	rig.setClock(rig.now().Add(walkedAge))
 	began := fake.Now()
-	var sleep sync.Once
-	probe.set(func() { probe.after = func(observedBucketWrite) { sleep.Do(func() { fake.Advance(slept) }) } })
+	var asleep atomic.Bool
+	awake := make(chan struct{})
+	probe.set(func() {
+		probe.after = func(observedBucketWrite) {
+			if asleep.CompareAndSwap(false, true) {
+				defer close(awake)
+				fake.Advance(slept)
+			}
+		}
+	})
 	_, err := rig.movePlace(testwait.Context(t), began)
 	probe.set(func() { probe.after = nil })
-	if fake.Now().Sub(began) < slept {
+	if !asleep.Load() {
 		t.Fatalf("UNKNOWN: the walk wrote nothing (%v), so the machine did not sleep in it", err)
 	}
+	// The sleep ends the write's own time first, so the walk can return while the clock is still on its way.
+	testwait.Receive(t, "the sleep inside the write to end", awake)
 	if young := rig.relays.expiryYoung(rig.streamID(t), expiryOld(fake.Now(), 72*time.Hour)); young != 0 {
 		t.Fatalf("the listener read the stream's last message at %d, and the machine slept for %s before the cycle ended: each message after %d counts as young, want no mark", last, slept, young)
 	}

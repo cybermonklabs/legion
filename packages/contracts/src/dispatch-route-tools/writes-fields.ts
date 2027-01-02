@@ -148,6 +148,10 @@ export const issueFieldWrites = ({
         priority: 1,
         before: "DSP-2",
       },
+      dryRunHelp:
+        "Validate the arguments and print them as JSON without updating the issue. " +
+        "If --label breaks a label limit, the dry run reads the issue, since the issue's own imported repository label is exempt. " +
+        "If it cannot read the issue, it refuses any other label over a limit, and passes with a warning if that exemption could cover the rest.",
       description:
         "Update at least one field on an issue. Change blockers with dispatch issue blocker add or dispatch issue blocker remove. " +
         "Legion's daemon records ordinary progress. To stop a local team and keep its plan tasks, a person or the proven project controller can move its issue to backlog. " +
@@ -155,7 +159,7 @@ export const issueFieldWrites = ({
         "Closing withdraws open asks. Reopening restores eligible withdrawn asks. Check the open asks after reopening. " +
         "If a document is deleted, its ask blocks and requests to approve it stay resolved. An ordinary ask that quotes the deleted document can still reopen. " +
         "If an approval request fails the spec check, its resolution records the findings. The issue still reopens. " +
-        "Catalogue calls do not post a close-reason message. Use the CLI to close with a reason, move by before or after, or merge or remove external links. " +
+        "Catalogue calls do not post a close-reason comment. Use the CLI to close with a reason, move by before or after, or merge or remove external links. " +
         "A fold records the reason on the cancelled child's close event. Use folded_into to name the carrier and expected_sequence to bind the original child revision. " +
         "An ended close (ended true, with status done, reason and expected_sequence) sends one reasoned close request to POST /api/v2/issues/{key}/close. " +
         "Use it only for work that was abandoned or superseded, and say so in the reason; delivered work whose checks fail or have not run needs a fix, not an ended close. " +
@@ -198,7 +202,7 @@ export const issueFieldWrites = ({
           .string()
           .describe(
             "With status done, give a nonblank reason. Omit reason with other statuses. A fold records its reason on the close event; an ended close sends it as the reason of its close request. " +
-              "For an ordinary close, the CLI first sends the close as a dry run, with any link, repository or parent change of the call, then posts the reason, then tries the close. " +
+              "For an ordinary close, the CLI first sends the close as a dry run, with any link, repository or parent change of the call, then posts the reason as a comment, then tries the close. " +
               "It posts nothing if the issue is already closed on the first read or the dry run refuses the close. " +
               "If the dry run returns PARENT_STATUS_CONFLICT, the CLI still posts the reason and attempts the close. " +
               "After a failed close, read the issue. If done, stop. If open, fix the refusal. Cite an already posted note in the new reason. " +
@@ -257,9 +261,11 @@ export const issueFieldWrites = ({
           )
           .optional(),
         labels: z
-          .array(z.string({ min: 1, max: ISSUE_LABEL_MAX }), { max: MAX_ISSUE_LABELS })
+          .array(z.string({ min: 1 }))
           .describe(
-            `Replace the label set. Supply at most ${MAX_ISSUE_LABELS} labels, each up to ${ISSUE_LABEL_MAX} UTF-16 units. Use labels or labels_add, not both.`
+            `Replace the label set. Supply at most ${MAX_ISSUE_LABELS} labels, each up to ${ISSUE_LABEL_MAX} UTF-16 units. ` +
+              "The issue's own imported repository label is exempt from both limits when you send it back, but not in a row of a Going plan. " +
+              "Use labels or labels_add, not both."
           )
           .optional(),
         labels_add: z
@@ -389,7 +395,7 @@ export const issueFieldWrites = ({
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all blockers, the keys added, and the keys already present. " +
         `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers that you can see. ` +
-        "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
+        "On ISSUE_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +
         "To replace a blocker, add the new one before running dispatch issue blocker remove. If the cap prevents the addition, keep the old link.",
