@@ -110,6 +110,7 @@ go_test(
         "program_topics_live_test.go",
         "read_live_test.go",
         "read_test.go",
+        "reader_killed_live_test.go",
         "real_fanout_rig_test.go",
         "receipt_live_test.go",
         "record_live_test.go",
@@ -246,6 +247,7 @@ _LIVE_PARTS = {
     "orders_lists": ["TestTheOrdersOfListsThatTheLibraryKnows"],
     "orders_mail": ["TestTheOrdersOfMailThatTheLibraryKnows"],
     "program_topics": ["TestSettingsCloseATopicAtTheNextHeartbeat"],
+    "reader_killed": ["TestEachSessionGetsItsOldMailThoughTheReaderIsKilled"],
     "receipt": [
         "TestARefusalTellsTheSender",
         "TestAReceiptAboveTheNewestCopyIsRefused",
