@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	binenc "encoding/binary"
 	"fmt"
 	"io"
@@ -252,6 +253,10 @@ func TestOneBinaryDefaultAndSplit(t *testing.T) {
 				_, err := r.log.ResolveExecutor(r.ctx, executorID)
 				return err == nil || auditProcessFiles(t, gateway.pid())[filepath.Join(r.recordDir, ".lock")]
 			})
+			if auditOwnsListener(t, gateway.pid(), r.gatewayAddr) &&
+				auditProcessFiles(t, gateway.pid())[filepath.Join(r.recordDir, ".lock")] && r.auditOwnsWake(gateway.pid()) {
+				t.Fatal("the split commands ran in one process")
+			}
 		}
 		c := r.dial()
 		sid := r.session(c)
@@ -303,9 +308,52 @@ func auditOwnsListener(t *testing.T, pid int, addr string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hexPort := fmt.Sprintf(":%04X", n)
+	return auditOwnsSocket(t, pid, func(local, _, state string) bool {
+		return strings.HasSuffix(local, hexPort) && state == "0A"
+	})
+}
+
+func (r *rig) auditOwnsWake(pid int) bool {
+	r.t.Helper()
+	server, err := url.Parse(r.dsn)
+	if err != nil {
+		r.t.Fatal("invalid test database URL")
+	}
+	serverPort, err := strconv.Atoi(server.Port())
+	if err != nil {
+		r.t.Fatal("the test database URL names no port")
+	}
+	conn, err := pgxConnect(r.ctx, r.dsn)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer conn.Close(context.WithoutCancel(r.ctx))
+	clients := testwait.Until(r.t, "the driver's LISTEN connection", func() ([]int32, bool) {
+		var ports []int32
+		if err := conn.QueryRow(r.ctx, `select coalesce(array_agg(client_port), '{}') from pg_stat_activity
+			where datname = current_database() and application_name = $1 and client_port is not null`,
+			"legion-harness listen wake").Scan(&ports); err != nil {
+			r.t.Fatal(err)
+		}
+		return ports, len(ports) > 0
+	})
+	serverHex := fmt.Sprintf(":%04X", serverPort)
+	for _, client := range clients {
+		clientHex := fmt.Sprintf(":%04X", client)
+		if auditOwnsSocket(r.t, pid, func(local, remote, state string) bool {
+			return strings.HasSuffix(local, clientHex) && strings.HasSuffix(remote, serverHex) && state == "01"
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+func auditOwnsSocket(t *testing.T, pid int, matches func(local, remote, state string) bool) bool {
+	t.Helper()
 	base := fmt.Sprintf("/proc/%d", pid)
 	sockets := auditProcessFiles(t, pid)
-	hexPort := fmt.Sprintf(":%04X", n)
 	for _, table := range []string{"tcp", "tcp6"} {
 		data, err := os.ReadFile(filepath.Join(base, "net", table))
 		if os.IsNotExist(err) && table == "tcp6" {
@@ -316,7 +364,7 @@ func auditOwnsListener(t *testing.T, pid int, addr string) bool {
 		}
 		for _, line := range strings.Split(string(data), "\n") {
 			f := strings.Fields(line)
-			if len(f) > 9 && strings.HasSuffix(f[1], hexPort) && f[3] == "0A" && sockets["socket:["+f[9]+"]"] {
+			if len(f) > 9 && matches(f[1], f[2], f[3]) && sockets["socket:["+f[9]+"]"] {
 				return true
 			}
 		}
