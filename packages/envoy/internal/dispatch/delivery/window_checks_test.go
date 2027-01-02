@@ -1035,4 +1035,18 @@ func TestWindowSnapshotBoundsSettlementWork(t *testing.T) {
 		t.Fatalf("snapshot read %d open heads and handled %.0f rows, want at most %d:\n%s", count, work, count*100, explaintest.Outline(t, plan))
 	}
 	t.Logf("snapshot read %d open heads and handled %.0f plan rows", count, work)
+	contextPlans := 0
+	for _, node := range nodes {
+		if node.SubplanName != "CTE repository_evidence" {
+			continue
+		}
+		contextPlans++
+		if node.Loops != 1 || node.Rows != 1 {
+			t.Fatalf("repository evidence produced %.0f rows in %.0f loops, want one row once", node.Rows, node.Loops)
+		}
+	}
+	if contextPlans != 1 {
+		t.Fatalf("snapshot used %d repository evidence materializations for %d open heads; want one", contextPlans, count)
+	}
+	t.Logf("snapshot materialized repository evidence once for %d open heads", count)
 }
