@@ -311,12 +311,15 @@ for (const [view, widths] of [
   }) => {
     await page.setViewportSize({ height: 900, width: 1440 });
     await openView(page, view);
+    const keyLines = async () => (await drawnRows(page))[0]?.keyLines;
     for (const width of widths) {
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await expect.poll(keyLines, "the key before the table is narrowed").toBe(1);
       await page.setViewportSize({ height: 900, width });
       const title = page.locator("tr[data-issue-row] [data-issue-link]").first();
       const box = page.getByTestId("issues-table-scroll");
       const left = async () => (await title.boundingBox())?.x;
-      await expect.poll(async () => (await drawnRows(page))[0]?.keyLines).toBe(2);
+      await expect.poll(keyLines).toBe(2);
       const before = await left();
       await box.evaluate((node) => node.scrollTo({ left: 200 }));
       expect.soft(await left(), `Title's place at ${width} px`).toBe(before);
