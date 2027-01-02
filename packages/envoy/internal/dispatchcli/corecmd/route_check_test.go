@@ -3,7 +3,6 @@ package corecmd
 import (
 	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -34,8 +33,8 @@ func TestRouteCheckComparesServedRoutes(t *testing.T) {
 			}
 			x := routeCheckTestExec()
 			err := runRouteCheck(context.Background(), x, func() []tools.Declaration { return declared })
-			if !slices.Equal(x.Names(), []string{"openapi_public", "openapi_internal"}) || len(x.RawCalls) != 0 {
-				t.Errorf("steps = %v, raw calls = %d", x.Names(), len(x.RawCalls))
+			if !slices.Equal(x.DocumentReads, []tools.Document{tools.Public, tools.Internal}) || len(x.Calls) != 0 || len(x.RawCalls) != 0 || x.SessionReads != 0 {
+				t.Errorf("document reads = %v, steps = %v, raw calls = %d, identity reads = %d", x.DocumentReads, x.Names(), len(x.RawCalls), x.SessionReads)
 			}
 			if len(tc.want) != 0 {
 				assertRouteCheckFailure(t, x, err, tc.want...)
@@ -43,6 +42,10 @@ func TestRouteCheckComparesServedRoutes(t *testing.T) {
 			}
 			if err != nil || len(x.Printed) != 1 || x.Printed[0].Kind != clikit.Check || !strings.Contains(string(x.Printed[0].Body), `"passed":true`) {
 				t.Fatalf("error = %v, output = %#v", err, x.Printed)
+			}
+			if !strings.Contains(x.Printed[0].Text, "GET /api/v1/old") || !strings.Contains(x.Printed[0].Text, "unlisted") ||
+				!strings.Contains(string(x.Printed[0].Body), "GET /api/v1/old") {
+				t.Errorf("the unlisted route disappeared from the report: %#v", x.Printed[0])
 			}
 		})
 	}
@@ -58,7 +61,7 @@ func TestRouteCheckRefusesEmptyCatalogue(t *testing.T) {
 func TestRouteCheckCannotPassWithMissingInternalDocument(t *testing.T) {
 	t.Parallel()
 	x := routeCheckTestExec()
-	x.Replies["openapi_internal"] = []cmdtest.Reply{{Err: errors.New("404 NO_ROUTE")}}
+	delete(x.Documents, tools.Internal)
 	err := runRouteCheck(context.Background(), x, routeCheckTestCatalogue)
 	assertRouteCheckFailure(t, x, err, "/api/internal/openapi")
 }
@@ -88,12 +91,16 @@ func routeCheckTestCatalogue() []tools.Declaration {
 			Name: "read", Role: tools.Main,
 			Route: tools.Route{Method: "GET", Path: "/api/internal/agents/{session_id}/task", Document: tools.Internal, QueryKeys: []string{"reported"}},
 		}}},
+		{Tool: "dispatch_old", Steps: []tools.Step{{
+			Name: "read", Role: tools.Main,
+			Route: tools.Route{Method: "GET", Path: "/api/v1/old", Document: tools.Unlisted},
+		}}},
 	}
 }
 
 func routeCheckTestExec() *cmdtest.Exec {
-	return &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
-		"openapi_public": {{Status: http.StatusOK, Body: []byte(`{
+	return &cmdtest.Exec{Documents: map[tools.Document][]byte{
+		tools.Public: []byte(`{
 		  "openapi":"3.1.0",
 		  "info":{"title":"Public","version":"test"},
 		  "paths": {
@@ -101,14 +108,14 @@ func routeCheckTestExec() *cmdtest.Exec {
 		    "/api/v2/openapi": {"get":{"responses":{"200":{"description":"OK"}}}}
 		  },
 		  "components":{"schemas":{"Update":{"type":"object","properties":{"state":{"type":"string"},"reason":{"type":"string"},"other":{"type":"object","properties":{"nested_only":{"type":"string"}}}}}}}
-		}`)}},
-		"openapi_internal": {{Status: http.StatusOK, Body: []byte(`{
+		}`),
+		tools.Internal: []byte(`{
 		  "openapi":"3.1.0",
 		  "info":{"title":"Internal","version":"test"},
 		  "paths":{
 		    "/api/internal/agents/{session_id}/task":{"get":{"parameters":[{"in":"query","name":"reported","schema":{"type":"array","items":{"type":"string"}}},{"in":"header","name":"cursor","schema":{"type":"string"}}],"responses":{"200":{"description":"OK"}}}},
 		    "/api/internal/openapi":{"get":{"responses":{"200":{"description":"OK"}}}}
 		  }
-		}`)}},
+		}`),
 	}}
 }
