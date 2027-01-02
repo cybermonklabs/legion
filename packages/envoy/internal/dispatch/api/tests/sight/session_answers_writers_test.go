@@ -232,6 +232,39 @@ type writersRigOptions struct {
 	atSend      bool
 }
 
+func (options writersRigOptions) serverOptions(envoyURL string) testserver.TestServerOptions {
+	return testserver.TestServerOptions{
+		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
+		RecipientsByLookup: options.atSend,
+	}
+}
+
+const writersIssueTitle = "Session answers"
+
+type writersIssueSeed struct {
+	database, issue, document string
+}
+
+func newWritersIssueSeed(t *testing.T) writersIssueSeed {
+	t.Helper()
+	listener := newWritersListener(t, apitest.AnswersSession, apitest.AnswersOther)
+	database := storetest.Open(t)
+	defer database.Pool.Close()
+	options := (writersRigOptions{}).serverOptions(listener.url)
+	options.Store, options.LeavesOwedSettlements = database, true
+	handler, _, served, stop := testserver.NewStoppableTestServer(t, options)
+	defer stop()
+	issue := apitest.CreateInteractionIssue(t, handler, "ANS", writersIssueTitle, "The issue's spec.")
+	if mark := api.ServerBootMarkForTest(served); mark != nil {
+		testwait.Receive(t, "the answers fixture server's boot mark", mark)
+	}
+	stop()
+	if t.Failed() {
+		t.FailNow()
+	}
+	return writersIssueSeed{database.Pool.Config().ConnConfig.Database, issue.Key, issue.PrimaryArtifactID}
+}
+
 // writersRig drives one session's writers and reads its answers as each reader: read is each
 // reader's last full read, and client the list a client holds that took its first full read and
 // has applied each after read since, with the cursor of the last (chained: no after read starts
@@ -252,7 +285,7 @@ type writersPost struct {
 	kind, id string
 }
 
-func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
+func (seed writersIssueSeed) newRig(t *testing.T, options writersRigOptions) *writersRig {
 	t.Helper()
 	rig := &writersRig{
 		clock: cmp.Or[clock.Clock](options.clock, clock.Real()), session: cmp.Or(options.session, apitest.AnswersSession),
@@ -267,14 +300,19 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 		rig.listener = newWritersListener(t, rig.session, apitest.AnswersOther)
 		envoyURL = rig.listener.url
 	}
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
-		RecipientsByLookup: options.atSend,
-	})
-	const title = "Session answers"
-	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
-	rig.AnswersFixture = &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, Title: title}
-	rig.document = issue.PrimaryArtifactID
+	server := options.serverOptions(envoyURL)
+	issue, document := seed.issue, seed.document
+	if options.clock == nil && options.agentStream == nil && options.envoyURL == "" && options.session == "" && !options.atSend {
+		server.Store = storetest.OpenSnapshot(t, seed.database)
+		server.LeavesOwedSettlements = true
+	}
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, server)
+	if server.Store == nil {
+		created := apitest.CreateInteractionIssue(t, handler, "ANS", writersIssueTitle, "The issue's spec.")
+		issue, document = created.Key, created.PrimaryArtifactID
+	}
+	rig.AnswersFixture = &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue, Title: writersIssueTitle}
+	rig.document = document
 	rig.rebase(t)
 	return rig
 }
@@ -1019,7 +1057,8 @@ type answersWriterRow struct {
 	run  func(t *testing.T)
 }
 
-func relaySettlementRows() []answersWriterRow {
+func (seed writersIssueSeed) relaySettlementRows() []answersWriterRow {
+	newWritersRig := seed.newRig
 	outcomes := []struct {
 		mode, state string
 	}{{sendTaken, model.DeliveryStateSent}, {sendStored, model.DeliveryStateQueued}, {sendRefused, model.DeliveryStateFailed}}
@@ -1063,17 +1102,18 @@ func relaySettlementRows() []answersWriterRow {
 	return rows
 }
 
-func perKindRows(name string, run func(t *testing.T, rig *writersRig, kind string)) []answersWriterRow {
+func (seed writersIssueSeed) perKindRows(name string, run func(t *testing.T, rig *writersRig, kind string)) []answersWriterRow {
 	var rows []answersWriterRow
 	for _, kind := range []string{model.SessionAnswerKindComment, model.SessionAnswerKindMessage} {
 		rows = append(rows, answersWriterRow{name: name + ", " + kind, run: func(t *testing.T) {
-			run(t, newWritersRig(t, writersRigOptions{}), kind)
+			run(t, seed.newRig(t, writersRigOptions{}), kind)
 		}})
 	}
 	return rows
 }
 
-func attemptChangeRows() []answersWriterRow {
+func (seed writersIssueSeed) attemptChangeRows() []answersWriterRow {
+	perKindRows := seed.perKindRows
 	var rows []answersWriterRow
 	rows = append(rows, perKindRows("the deletion of a post whose delivery is pending, then the relay", func(t *testing.T, rig *writersRig, kind string) {
 		post := rig.pendingPost(t, kind)
@@ -1296,7 +1336,8 @@ func requireReplied(t *testing.T, session string, answer *httptest.ResponseRecor
 	}
 }
 
-func directMessageRows() []answersWriterRow {
+func (seed writersIssueSeed) directMessageRows() []answersWriterRow {
+	newWritersRig := seed.newRig
 	var rows []answersWriterRow
 	for recorded, atSend := range map[string]bool{"commit": false, "send": true} {
 		rows = append(rows, answersWriterRow{name: "direct messages between the reads, with recipients recorded at the " + recorded, run: func(t *testing.T) {
@@ -1313,7 +1354,8 @@ func directMessageRows() []answersWriterRow {
 	return rows
 }
 
-func otherWriterRows() []answersWriterRow {
+func (seed writersIssueSeed) otherWriterRows() []answersWriterRow {
+	newWritersRig := seed.newRig
 	return []answersWriterRow{
 		{name: "the relay's 24-hour stop, on the clock the relay reads", run: func(t *testing.T) {
 			fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
@@ -2181,14 +2223,16 @@ func otherWriterRows() []answersWriterRow {
 // its readers. The relay's settlements and the changes of an attempt have a test of their own, below.
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 	t.Parallel()
-	eachWriterKeepsAfterReadsWhole(t, slices.Concat(directMessageRows(), otherWriterRows()))
+	seed := newWritersIssueSeed(t)
+	eachWriterKeepsAfterReadsWhole(t, slices.Concat(seed.directMessageRows(), seed.otherWriterRows()))
 }
 
 // TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges holds the
 // relay's settlements and each later change of an attempt to the same three invariants.
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges(t *testing.T) {
 	t.Parallel()
-	eachWriterKeepsAfterReadsWhole(t, slices.Concat(relaySettlementRows(), attemptChangeRows()))
+	seed := newWritersIssueSeed(t)
+	eachWriterKeepsAfterReadsWhole(t, slices.Concat(seed.relaySettlementRows(), seed.attemptChangeRows()))
 }
 
 func eachWriterKeepsAfterReadsWhole(t *testing.T, rows []answersWriterRow) {

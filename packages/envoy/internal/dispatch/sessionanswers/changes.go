@@ -123,17 +123,16 @@ func fromMicroseconds(us int64) time.Time {
 // The times are of events on an issue or a file alone (readableEvent). Whether an unsent event is a
 // person's of the five types is a column of unsent and not a test of its read: as a test it implies
 // the predicate of events_person_words_with_declines, and the planner can then read that index whole.
-var positionQuery = `
-	with ` + access.LimitedPeopleCTE + `
-	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored)
+var positionBounds = `
 	from (select 1) one
 	left join lateral (
 		select e.id, e.created_at from events e where e.id <= $1 order by e.id desc limit 1
 	) p on true
 	cross join lateral (
 		select greatest($2::timestamptz, p.created_at - ` + fmt.Sprintf("interval '%d seconds'", int64(Window/time.Second)) + `) as event_from
-	) f
-	left join lateral (
+	) f`
+
+var positionQueue = `
 		with unsent as materialized (
 			select e.created_at, e.issue_key, e.artifact_id, e.project_key, e.type, e.actor, e.caused_by, e.payload, (` + personWords + `) as person_words
 			from event_delivery_outstanding q
@@ -142,14 +141,9 @@ var positionQuery = `
 			) e
 			where q.id <= $1 and e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
 			  and e.id <= $1
-		)
-		select e.created_at as unpublished
-		from (select * from unsent where person_words order by created_at offset 0) e
-		where ` + readableEvent("$3") + `
-		order by e.created_at limit 1
-	) u on true
-	cross join lateral (
-		select min(e.created_at) as uncaught
+		)`
+
+var positionUncaughtFilter = `
 		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
 		join event_delivery_published d on (d.published_at, d.id) > (k.published_at, k.event_id)
 		cross join lateral (
@@ -158,10 +152,9 @@ var positionQuery = `
 		where ` + personWords + `
 		  and d.published_at is not null and e.id <= $1
 		  and d.published_at >= f.event_from and e.created_at >= f.event_from
-		  and ` + readableEvent("$3") + `
-	) c
-	left join lateral (
-		select e.created_at as uncursored
+		  `
+
+var positionUncursoredFilter = `
 		from event_delivery_published d
 		cross join lateral (
 			select e.* from event_delivery e where e.id = d.id offset 0
@@ -169,9 +162,93 @@ var positionQuery = `
 		where not exists (select from event_recipients_catch_up)
 		  and ` + personWords + `
 		  and d.published_at is not null and e.id <= $1
-		  and d.created_at >= f.event_from and ` + readableEvent("$3") + `
+		  and d.created_at >= f.event_from `
+
+var positionUnpublished = `
+	left join lateral (` + positionQueue + `
+		select e.created_at as unpublished
+		from (select * from unsent where person_words order by created_at offset 0) e
+		where ` + readableEvent("$3") + `
+		order by e.created_at limit 1
+	) u on true`
+
+var positionUncaught = `
+	cross join lateral (
+		select min(e.created_at) as uncaught` + positionUncaughtFilter + `and ` + readableEvent("$3") + `
+	) c`
+
+var positionUncursored = `
+	left join lateral (
+		select e.created_at as uncursored` + positionUncursoredFilter + `and ` + readableEvent("$3") + `
 		order by d.created_at limit 1
 	) n on true`
+
+var unpublishedExists = `` + positionQueue + `
+		select from unsent where person_words`
+
+var uncaughtExists = `
+		select
+		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
+		cross join lateral (
+			select d.id from event_delivery_published d
+			where (d.published_at, d.id) > (k.published_at, k.event_id)
+			  and d.published_at is not null and d.published_at >= f.event_from
+			order by d.published_at, d.id offset 0
+		) d
+		cross join lateral (
+			select e.* from event_delivery e where e.id = d.id offset 0
+		) e
+		where ` + personWords + ` and e.id <= $1 and e.created_at >= f.event_from`
+
+var uncursoredExists = `
+		select from (
+			select d.created_at` + positionUncursoredFilter + `
+			order by d.created_at limit 1
+		) candidate`
+
+type positionBranch struct {
+	value, join, exists string
+}
+
+var positionBranches = [...]positionBranch{
+	{"u.unpublished", positionUnpublished, unpublishedExists},
+	{"c.uncaught", positionUncaught, uncaughtExists},
+	{"n.uncursored", positionUncursored, uncursoredExists},
+}
+
+var positionCandidates = positionSelection(false, 0)
+var positionQueries = func() [1 << len(positionBranches)]string {
+	var queries [1 << len(positionBranches)]string
+	for mask := 1; mask < len(queries); mask++ {
+		queries[mask] = positionSelection(true, mask)
+	}
+	return queries
+}()
+var positionQuery = positionQueries[len(positionQueries)-1]
+
+func positionSelection(readVisibility bool, mask int) string {
+	var fields, joins []string
+	var prefix string
+	if readVisibility {
+		prefix = "\n\twith " + access.LimitedPeopleCTE
+	}
+	for i, branch := range positionBranches {
+		switch {
+		case !readVisibility:
+			fields = append(fields, "exists ("+branch.exists+")")
+		case mask&(1<<i) != 0:
+			fields = append(fields, branch.value)
+			joins = append(joins, branch.join)
+		default:
+			fields = append(fields, "null::timestamptz")
+		}
+	}
+	selection := strings.Join(fields, ", ")
+	if readVisibility {
+		selection = "least(" + selection + ")"
+	}
+	return prefix + "\n\tselect coalesce(p.id, 0), p.created_at, " + selection + positionBounds + strings.Join(joins, "")
+}
 
 // readableEvent is the SQL predicate, on the event e, that e has an owner whose posts the viewer
 // viewer may read, as the list judges a post (readablePost): the viewer sees the project of e's
@@ -198,9 +275,36 @@ func readableEvent(viewer string) string {
 // a full read's own start: an after read lists an item from that window whatever start the read
 // that took its cursor named. An after read takes its next position in its own snapshot (Changes).
 func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64, floor time.Time) (Position, error) {
+	return scanPosition(db.QueryRow(ctx, positionQuery, horizon, floor, access.VisibilityArgument(viewer)), horizon)
+}
+
+// The existence check and the visibility read see the same repeatable-read snapshot.
+func positionInSnapshot(ctx context.Context, tx pgx.Tx, viewer model.Viewer, horizon int64, floor time.Time) (Position, error) {
+	var position Position
+	var createdAt *time.Time
+	var present [len(positionBranches)]bool
+	if err := tx.QueryRow(ctx, positionCandidates, horizon, floor).Scan(&position.ID, &createdAt, &present[0], &present[1], &present[2]); err != nil {
+		return Position{}, fmt.Errorf("read the answers position candidates at event %d: %w", horizon, err)
+	}
+	var mask int
+	for i, found := range present {
+		if found {
+			mask |= 1 << i
+		}
+	}
+	if mask != 0 {
+		return scanPosition(tx.QueryRow(ctx, positionQueries[mask], horizon, floor, access.VisibilityArgument(viewer)), horizon)
+	}
+	if createdAt != nil {
+		position.CreatedAt = createdAt.UTC()
+	}
+	return position, nil
+}
+
+func scanPosition(row pgx.Row, horizon int64) (Position, error) {
 	var position Position
 	var createdAt, unsettled *time.Time
-	if err := db.QueryRow(ctx, positionQuery, horizon, floor, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled); err != nil {
+	if err := row.Scan(&position.ID, &createdAt, &unsettled); err != nil {
 		return Position{}, fmt.Errorf("read the answers position at event %d: %w", horizon, err)
 	}
 	if createdAt != nil {
@@ -506,7 +610,7 @@ func Changes(
 		} else if gained {
 			return fmt.Errorf("%w: the reader gained a project after event %d", ErrCursorStale, after.ID)
 		}
-		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
+		if change.Next, err = positionInSnapshot(ctx, tx, viewer, upTo, floor); err != nil {
 			return err
 		}
 		unseen := hidden
