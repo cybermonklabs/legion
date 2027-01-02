@@ -5,11 +5,16 @@
 -- request of a fork's parent is keyed under the parent while its head is the fork's commit
 -- (pull_request_heads.head_repo, 20270101233006, or read_via on a row the release before wrote), so
 -- the fork's record at that head was never listed. askable and quiet_heads each list both keys of a
--- head from one scan of pull_request_heads, unnest(array[lower(h.repo),
--- lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]), and the union keeps one
--- row where the two keys are the same. A reader's head_sha filter still goes into each arm, so one
--- head's read finds its rows by pull_request_heads_commit and pull_request_former_heads_head. One arm
--- for each key made a reader plan about 1.6 times as long as the view of 20261230123000, because the
+-- head from one scan of pull_request_heads, unnest(array[lower(h.repo), lower(coalesce(nullif(
+-- h.head_repo, ''), nullif(h.read_via, ''), h.repo))]), and the union keeps one row where the two
+-- keys are the same. The second key is the body of pull_request_head_repository (20270101233006)
+-- written out, so a change of that function must change this view too. The planner expands each
+-- call of a function again at each use of a CTE, and with the calls the read of a group of commits
+-- (look, internal/dispatch/cievents/repair_looks.go) failed its 300 ms bound in 22 of 360 passes
+-- against 9 on main (TestASlowReadOfTheNeedsStopsNothingElseInAPass, the two at once in each pass).
+-- A reader's head_sha filter still goes into each arm, so one head's read finds its rows by
+-- pull_request_heads_commit and pull_request_former_heads_head. One arm for each key made a reader
+-- plan about 1.6 times as long as the view of 20261230123000, because the
 -- planner plans these CTEs again at each of their uses, and a read with a 300 ms bound then failed
 -- (TestASlowReadOfTheNeedsStopsNothingElseInAPass). quiet_heads reads its unnest through a subquery
 -- of its own: a set-returning function in one arm of a union keeps a filter on that column out of
@@ -44,19 +49,19 @@ set local lock_timeout = '3s';
 
 create or replace view ci_repair_needs with (security_invoker = on) as
 with askable as not materialized (
-    select unnest(array[lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]) as repo, h.head_sha
+    select unnest(array[lower(h.repo), lower(coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), h.repo))]) as repo, h.head_sha
     from pull_request_heads h
     where h.state = 'open'
         or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
     union
-    select unnest(array[lower(f.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]), f.head_sha
+    select unnest(array[lower(f.repo), lower(coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), h.repo))]), f.head_sha
     from pull_request_former_heads f
     join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
 ),
 quiet_heads as not materialized (
     select q.repo, q.head_sha from (
         select k.repo, k.head_sha from (
-            select unnest(array[lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]) as repo, h.head_sha
+            select unnest(array[lower(h.repo), lower(coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), h.repo))]) as repo, h.head_sha
             from pull_request_heads h
             where h.state = 'open'
                 or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
@@ -72,7 +77,7 @@ quiet_heads as not materialized (
     where not exists (
         select 1 from pull_request_former_heads f
         join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
-        where (lower(f.repo) = q.repo or lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) = q.repo) and f.head_sha = q.head_sha)
+        where (lower(f.repo) = q.repo or lower(coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), h.repo)) = q.repo) and f.head_sha = q.head_sha)
 ),
 held_runs as not materialized (
     select r.check_run_id, r.repository_id, r.repo, r.head_sha, r.name, r.app_id, r.app_slug,
