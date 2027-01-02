@@ -1,7 +1,9 @@
 package aws_test
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -37,6 +39,7 @@ const (
 
 type hubServiceRow struct {
 	typ, name, program, tokenSetting string
+	live, secondAudience             string
 	args                             any
 	settle                           time.Duration
 	natsURLs                         func(environ []string) ([]string, error)
@@ -99,6 +102,18 @@ func hubServices() map[string]hubServiceRow {
 				return values.NATSURLs, err
 			},
 		},
+		"login": {
+			typ: loginType, name: "login", program: "envoy-login", tokenSetting: "NATS_SERVICE_TOKEN_FILE", settle: 30 * time.Second,
+			live: "/livez", secondAudience: "fixture-sign-in",
+			args: loginArgs(),
+			natsURLs: func(environ []string) ([]string, error) {
+				i := slices.IndexFunc(environ, func(setting string) bool { return strings.HasPrefix(setting, "BROKER_NATS_URLS=") })
+				if i < 0 {
+					return nil, errors.New("the login has no BROKER_NATS_URLS")
+				}
+				return strings.Split(strings.TrimPrefix(environ[i], "BROKER_NATS_URLS="), ","), nil
+			},
+		},
 	}
 }
 
@@ -152,7 +167,11 @@ func TestAServiceOfTheHubSignsInAsItsOwnTaskRole(t *testing.T) {
 
 			mint := children[row.name+"-task-mint-role-tokens"]
 			require.Equal(t, task.RPC.GetPropertyDependencies()["taskRoleArn"].GetUrns(), mint.RPC.GetPropertyDependencies()["role"].GetUrns())
-			require.Contains(t, mint.Inputs["policy"].StringValue(), `"sts:IdentityTokenAudience": ["fixture-nats-login"]`)
+			audiences := `"fixture-nats-login"`
+			if row.secondAudience != "" {
+				audiences += `, "` + row.secondAudience + `"`
+			}
+			require.Contains(t, mint.Inputs["policy"].StringValue(), `"sts:IdentityTokenAudience": [`+audiences+`]`)
 			requireWaitsFor(t, children, row.name+"-task", row.name+"-task-mint-role-tokens")
 			require.Contains(t, inputsOf(t, children, row.name+"-no-running-task")["alarmActions"], resp.State.Get("alarmTopicArn").AsString())
 		})
@@ -209,8 +228,14 @@ func TestANewTaskOfTheHubCountsOnceItHasStayedReady(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			var ready atomic.Bool
 			program := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/readyz" && !ready.Load() {
-					w.WriteHeader(http.StatusServiceUnavailable)
+				switch r.URL.Path {
+				case cmp.Or(row.live, "/healthz"):
+				case "/readyz":
+					if !ready.Load() {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+				default:
+					w.WriteHeader(http.StatusNotFound)
 				}
 			}))
 			t.Cleanup(program.Close)

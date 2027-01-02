@@ -29,6 +29,7 @@ func New() (p.Provider, error) {
 			infer.ComponentF(aws.NewEventStore),
 			infer.ComponentF(aws.NewRoleService),
 			infer.ComponentF(aws.NewFanout),
+			infer.ComponentF(aws.NewEnvoyLogin),
 			infer.ComponentF(aws.NewReadService),
 			infer.ComponentF(gcp.NewNatsHub),
 			infer.ComponentF(gcp.NewClusteredNatsHub),
