@@ -873,17 +873,54 @@ Until then it cuts there over the connections that it has.
 The hub's `authorization` timeout has to stay at 2 seconds or less, the server's default and what the render leaves.
 A sign-in can take twice that time, and the cut waits 5 seconds after it finds an end for a sign-in that was judged just before it.
 
+### The ends at a sign-in service
+
+Three settings have the broker also read the signed list of what has ended at a sign-in service.
+It then cuts the connections of each record on that list within 10 seconds, as above, and refuses the record's next sign-in.
+No release has a client for such a service yet, so the broker refuses to start with these settings.
+Without them it reads no list, and no sign-in rests on one.
+They are set together or not at all, and only with `BROKER_NATS_SERVER_NAMES`:
+
+- `BROKER_NATS_SIGNIN_LIST_URL`, the `http` or `https` address of the service.
+
+- `BROKER_NATS_SIGNIN_LIST_SOURCE`, the name that the service signs its list with.
+  It stays the same when the service is restored.
+
+- `BROKER_NATS_SIGNIN_LIST_KEYS`, each key that may sign the list, as `<key id>=<public key>`, parted by commas or spaces.
+  The public key is the unpadded base64url of an Ed25519 key's 32 bytes.
+
+With them, `broker_nats_callout_decisions_total` has two more reasons for a refusal:
+
+- `signin_ended`: the list has ended the token of the session, its credential, its sign-in, its registration or its person, or the account of the service.
+
+- `signin_list_not_current`: no session gets in, since the service has not confirmed the list for ten minutes, or since the list does not go on from where the broker had applied it.
+  The broker then reads the whole list by itself and lets sessions in with the confirmation after that.
+  Services sign in all the same.
+
+A session that gets in is out again ten minutes after the last confirmation at the latest.
+
+Three series tell how the list is read:
+
+- `broker_nats_signin_list_confirmed_timestamp_seconds` is the time of the request that the service last confirmed.
+  Alert where it is a minute old.
+
+- `broker_nats_signin_list_breaks_total` counts the times that the list did not go on.
+  The log then says why.
+  Where it says that the list has lost entries, no session gets in until the service begins a new history: find out whether it was restored from a backup.
+
+- `broker_nats_signin_list_unknown_ends_total` counts ends of a kind that this release does not know.
+  Their connections stay, and the list counts as not confirmed from then on, so deploy a release that knows the kind within ten minutes.
+
 ### The login's own database
 
 The auth service decides a login at the hub by tables of its own: the row of the writer hold with
 its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
 list of projects of each session on `native`, the key of the connections' labels, and the ended pods,
 accounts, paths, tokens, credentials and bindings whose connections are cut.
-Four more tables stand beside them, and nothing uses them yet.
+Two more tables stand beside them, and nothing uses them yet.
 `login_database` has one row with the id of the database, and each new database gets an id of its own.
 `login_contacts` is for the addresses at which a copy of the login has asked the broker.
-`signin_list_positions` is for how far the login has applied the list of ends that a sign-in service signs.
-`signin_list_ends` is for each record that such a list has ended, for good.
+With [the list of a sign-in service](#the-ends-at-a-sign-in-service), `signin_list_positions` holds how far the login has applied it, and `signin_list_ends` each record that it has ended, for good.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that all these tables stand in.
 Unset, they stand in the broker's own database, and rows that are there stay.
 
@@ -893,7 +930,7 @@ Unset, they stand in the broker's own database, and rows that are there stay.
   since Postgres reads `Login` as `login`. The broker makes the tables at its start, so its user
   needs the right to create tables there. The startup message of each connection names
   `search_path`, `default_transaction_isolation` and `idle_in_transaction_session_timeout`, the last
-  with a minute unless the URL sets another time. The two pools that serve logins also name
+  with a minute unless the URL sets another time. The pools that serve logins also name
   `enable_seqscan`, with `off`. A pooler on the way has to pass all four.
 - **A pooler that refuses `enable_seqscan`** lets no session in at the hub, and with
   `BROKER_NATS_HOLD_READ=true` nobody but the operator. The start still logs `the NATS login's database`

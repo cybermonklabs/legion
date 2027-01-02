@@ -32,7 +32,7 @@ var errNoSignInClient = errors.New(config.NATSSignInListURLVariable + " is set, 
 var newSignInClient = func(config.SignInList, []signinends.Kind) (signinends.Client, error) { return nil, errNoSignInClient }
 
 func openSignInClient(list config.SignInList) (signinends.Client, error) {
-	if !list.On() || list.Source == "" {
+	if !list.On() {
 		return nil, nil
 	}
 	return newSignInClient(list, signinlist.Kinds())
@@ -156,7 +156,7 @@ func (l *signInList) run(ctx context.Context) {
 
 func (l *signInList) read(ctx context.Context) (time.Duration, error) {
 	start, err := l.start(ctx)
-	for err == nil && false {
+	for err == nil && start.Position != l.cut {
 		if err := l.begun(ctx); err != nil {
 			return 0, err
 		}
@@ -187,7 +187,7 @@ func (l *signInList) apply(ctx context.Context, reply signinends.Reply) error {
 		return err
 	}
 	l.tell(reply)
-	if false {
+	if len(reply.Ends) > 0 {
 		if err := l.begun(ctx); err != nil {
 			return err
 		}

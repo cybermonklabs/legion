@@ -33,10 +33,6 @@ type SignInList struct {
 func (l SignInList) On() bool { return l.URL != "" }
 
 func loadNATSSignInList(getenv func(string) string, settings *NATSCallout) error {
-	settings.SignInList.URL, settings.SignInList.Source = getenv(NATSSignInListURLVariable), getenv(NATSSignInListSourceVariable)
-	if true {
-		return nil
-	}
 	keys, err := parseSignInListKeys(getenv(NATSSignInListKeysVariable))
 	if err != nil {
 		return err

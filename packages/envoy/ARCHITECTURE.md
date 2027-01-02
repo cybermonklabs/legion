@@ -5825,8 +5825,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A new question about either has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
-  Four more tables stand with them, and nothing uses them yet: `login_database` holds an id that tells one database from another, and `login_contacts` is for the addresses at which a copy of the login has asked the broker.
-  `signin_list_positions` is for how far the login has applied the list of ends that a sign-in service signs, and `signin_list_ends` is for each record that such a list has ended.
+  Two more tables stand with them, and nothing uses them yet: `login_database` holds an id that tells one database from another, and `login_contacts` is for the addresses at which a copy of the login has asked the broker.
+  `signin_list_positions` holds how far the login has applied the list of ends that a sign-in service signs, and `signin_list_ends` holds each record that such a list has ended (`internal/cipher/signinlist`).
   All of them leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.
@@ -5838,6 +5838,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`, and `BROKER_NATIVE_NATS_SERVER_NAMES` for a second set): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, a token, a credential or a person's sign-in that is revoked, a machine login that a new one replaces included, and the tokens of the instances that a session's move left.
   A connection on servers where no look asks ([Two sets of servers](infra/docs/nats-hub.md#two-sets-of-servers)) stays until its login ends, 15 minutes at most.
   A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
+  So does each record that the list of a sign-in service ends, where the login reads one (below).
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
   A token and a credential get their row from the next look, since they stand in the broker's own database and the rows in the login's.
   The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
@@ -5873,6 +5874,29 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The HTTP routes of the operator and of the move tool ask the same, and answer 503 where it cannot be read.
   A broker pod that is known to have ended gets no login by `connection-cut` either, and another process cuts the one that it has.
   A pod ends for ever, since Kubernetes goes on giving it new tokens, and a Google account up to a time; a Kubernetes account does not end, since its good pods would stay out with the bad one.
+
+- With `BROKER_NATS_SIGNIN_LIST_URL` the login also reads the signed list of what has ended at a sign-in service, and cuts the connections of it in the same way.
+  The package `signinends` reads the list, for each program that lets agents in by that service's word.
+  It imports nothing of the login, keeps no state and reads no clock, and it hands each checked reply over once and whole.
+  The service's client is not in this module yet, so `signinends/client.go` has its shapes, and the client takes their place in that file alone.
+  Until then no release can read a list, and the broker refuses to start with the address.
+  One transaction stores the ends of a reply, their rows for the cut, the new position and the time of the request by the database's clock (`internal/cipher/signinlist`).
+  It stores them only while the stored position is still the one that the request named, so of several processes one stores a reply and the others drop it.
+  The next request tells the service that the ends so far are applied, so it goes out only once a look has begun to close their connections.
+  Each process waits so for the ends that another one stored too, and its next look begins at once.
+  A hub of which no server can be reached therefore stops the requests of that process.
+  A list that does not go on from the stored position lets no session in until the process has read the whole list and what follows on it, and a further reply has confirmed that.
+  That stop is stored, so it outlives a restart.
+  A list that has lost entries in one and the same history stays stopped until the service begins a new history.
+  A reply that also has ends of an unknown kind has the known ones applied, and neither the position nor the time of the last confirmation moves.
+  An end is for good: its row stays when the service begins a new history.
+
+- A session's sign-in also rests on that list, where the login reads one.
+  It is refused where the list has ended a record of it, where that cannot be read, during a stop, and ten minutes after the request of the last confirmation, less two seconds.
+  The login of a session that gets in ends with those ten minutes at the latest, so a session that nobody can end any more does not stay.
+  A service signs in by a platform's token, so it is refused where the list has ended its account, and does not need a confirmation.
+  The end of a binding on that list finds no connection, since no connection has a label for its binding.
+  The end of a registration finds one only where the service writes the registration's ID as the token's record has it.
 
 - `internal/cipher/closer` finds the hub's connections of a record that has ended, by the labels that the auth service gave them, and has their servers end them.
   Each set of servers has a closer of its own, since no server of one set passes a question on to the other.

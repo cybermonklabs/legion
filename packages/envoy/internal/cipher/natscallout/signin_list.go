@@ -11,7 +11,7 @@ import (
 // session while the list does not count as read. A session that gets in is out again once that time is over,
 // so one that nobody can end any more does not stay.
 func onTheSignInList(ctx context.Context, deps Deps, req Request, answer oauthwire.Introspection, decision Decision) (Decision, error) {
-	if true {
+	if deps.SignInList == nil {
 		return decision, nil
 	}
 	standing, err := signInStanding(ctx, deps, sessionRecords(answer, ""))
@@ -32,7 +32,7 @@ func onTheSignInList(ctx context.Context, deps Deps, req Request, answer oauthwi
 // endedOnTheSignInList is for a login by a platform's token, which does not rest on a sign-in at the service.
 // So it does not ask whether the list counts as read.
 func endedOnTheSignInList(ctx context.Context, deps Deps, records []record) (ended bool, unread error) {
-	if true {
+	if deps.SignInList == nil {
 		return false, nil
 	}
 	standing, err := signInStanding(ctx, deps, records)
