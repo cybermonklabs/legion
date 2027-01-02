@@ -159,7 +159,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 
 func membersLeftOutAtACut(routes []core.ApiRoute) map[rawFieldKeyOf]bool {
 	members := map[rawFieldKeyOf]bool{}
-	for route := range core.AnsweringRoutes(routes) {
+	for _, route := range routes {
 		if !route.Decoded() || route.Read.AsOf != routing.AsOfAnswers {
 			continue
 		}
@@ -752,11 +752,7 @@ func (e *openAPIEmitter) operation(route core.ApiRoute) (*openapi31.Operation, e
 	operation.WithID(routing.OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 	facts := routeFactsOf(route)
-	extensions := Extensions(mountedPolicy(route), facts)
-	if route.HasCases() {
-		extensions = caseExtensions(route, extensions)
-	}
-	operation.WithMapOfAnything(extensions)
+	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
 	if route.AtInternal() {
 		operation.WithMapOfAnythingItem("x-programs", route.Internal.Programs)
 	}
@@ -1324,19 +1320,9 @@ func openAPIQueryScalarSchema(field routing.QueryField) map[string]any {
 func (e *openAPIEmitter) requestBody(shape core.RouteShape, name string, writesContent bool) (*openapi31.RequestBody, error) {
 	if !shape.HasRequestBody() {
 		return nil, fmt.Errorf("%s has no body to leave out: OptionalRequest is read only for a "+
-			"row with a Request, a Multipart or an OpaqueRequest", name)
+			"row with a Request or a Multipart", name)
 	}
 	body := &openapi31.RequestBody{Content: map[string]openapi31.MediaType{}}
-	if shape.OpaqueRequest != "" {
-		if shape.Request != nil {
-			return nil, fmt.Errorf("%s names both a request type and OpaqueRequest", name)
-		}
-		body.WithDescription(shape.OpaqueRequest)
-		body.Content["application/json"] = openapi31.MediaType{
-			Schema: map[string]any{"type": "object", "additionalProperties": map[string]any{}},
-		}
-		return body, nil
-	}
 	if shape.Request != nil {
 		schema, err := e.schema(shape.Request)
 		if err != nil {

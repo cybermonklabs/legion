@@ -168,9 +168,8 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 					send(who, w.method, w.pattern, absent[:8], w.body, ""), post[:8], absent[:8])
 			}
 		}
-		visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, otherMessageRoute)
-		table := testserver.ServedRoutes(rig.Served)
-		for _, route := range core.RoutesAndEntries(table) {
+		visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, otherMessageRoute)
+		for _, route := range testserver.ServedRoutes(rig.Served) {
 			if !otherMessageRoute(route) {
 				continue
 			}
@@ -178,13 +177,9 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			if route.Method != http.MethodGet {
 				body = map[string]any{}
 			}
-			answer := func(who caller, id string) *httptest.ResponseRecorder {
-				asked := testserver.AtPublicAddress(t, table, route, strings.NewReplacer("{id}", id, "{attempt}", "1", "{block_id}", "b-1").Replace(route.Pattern), body)
-				fields, _ := asked.Body.(map[string]any)
-				return send(who, asked.Method, asked.Target, id, fields, "")
-			}
 			for _, who := range callers {
-				requireSame(phase+": "+who.name+", "+route.Method+" "+route.Pattern, answer(who, post), answer(who, absent), post, absent)
+				requireSame(phase+": "+who.name+", "+route.Method+" "+route.Pattern, send(who, route.Method, route.Pattern, post, body, ""),
+					send(who, route.Method, route.Pattern, absent, body, ""), post, absent)
 			}
 			visits.Add(route)
 		}
@@ -396,7 +391,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		}
 	}
 	renamed := 0
-	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(rig.Served)) {
+	for _, route := range testserver.ServedRoutes(rig.Served) {
 		if !route.SendsOnLaterPost {
 			continue
 		}

@@ -509,7 +509,7 @@ func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without
 		Actor: model.Actor{Kind: "user", ID: apitest.UnlistedPerson, Credential: core.PersonCredentialForTest, Proven: true}})
 	answer := func(layers []api.RouteLayerForTest) *httptest.ResponseRecorder {
 		mux := http.NewServeMux()
-		for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
+		for _, route := range api.ServerRoutesForTest(rig.Served) {
 			if route.Method != http.MethodGet {
 				continue
 			}
