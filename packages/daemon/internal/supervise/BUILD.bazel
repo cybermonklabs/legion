@@ -252,6 +252,7 @@ go_test(
         "stream_rig_test.go",
         "table_test.go",
         "takeback_restart_test.go",
+        "task_claim_idle_report_test.go",
         "task_confirmed_test.go",
         "task_readmission_test.go",
         "task_retry_checks_test.go",
