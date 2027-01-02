@@ -3,10 +3,10 @@ import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 
 import { HOUR, wallClock } from "../plan-filter/gantt-time";
 import type { MilestoneForecast } from "./milestone-forecast";
+import { milestonePieces } from "./milestone-pieces";
 import { forecasts } from "./timeline-arithmetic";
 import { hoursFromNow, TIMELINE_NOW as NOW, timelineRun, timelineTask } from "./timeline-fixture";
 import { milestoneItems, milestoneLateness } from "./timeline-milestone-rows";
-import { milestonePieces } from "./timeline-milestones";
 
 const UTC = wallClock("UTC");
 const DAYS = {
@@ -92,12 +92,12 @@ test("a certain forecast later than the due day is red and likely late; an uncer
   expect(drawn({ due_date: AHEAD, expected_at: hoursFromNow(30) }, sure)).toEqual([
     `Due ${AHEAD}.`,
     ` Expected ${DAYS.day(NOW + 30 * HOUR)}.`,
-    `[failed:At the speed so far: ${weekday(AT_LATER)}.]`,
+    `[failed:At the speed so far: ${DAYS.day(AT_LATER)}.]`,
   ]);
   expect(milestoneLateness(itemOf({ due_date: AHEAD }, sure), NOW)).toBe("likely_late");
   const unsure: MilestoneForecast = { at: AT_LATER, late: false };
   expect(drawn({ due_date: AHEAD }, unsure).at(-1)).toBe(
-    ` At the speed so far: ${weekday(AT_LATER)}.`
+    ` At the speed so far: ${DAYS.day(AT_LATER)}.`
   );
   expect(milestoneLateness(itemOf({ due_date: AHEAD }, unsure), NOW)).toBeUndefined();
   expect(drawn({ due_date: AHEAD }, { missing: "1 linked issue unavailable" }).at(-1)).toBe(
@@ -132,15 +132,7 @@ test("the state comes first, then the due day, the owner's day and the forecast;
     "[blocked:Keys.]",
     `[failed:Late: due ${PAST}.]`,
     `[failed:Expected ${DAYS.day(AT_LATER)}.]`,
-    `[failed:At the speed so far: ${weekday(AT_LATER + 24 * HOUR)}.]`,
+    `[failed:At the speed so far: ${DAYS.day(AT_LATER + 24 * HOUR)}.]`,
   ]);
   expect(milestoneLateness(itemOf(extra, sure), NOW)).toBe("late");
 });
-
-function weekday(at: number): string {
-  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", weekday: "short" })
-    .formatToParts(at)
-    .filter((part) => part.type !== "literal")
-    .map((part) => part.value)
-    .join(" ");
-}

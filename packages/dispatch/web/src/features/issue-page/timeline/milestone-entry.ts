@@ -12,6 +12,7 @@ export {
   milestoneForecastWords,
   useMilestoneForecasts,
 } from "./milestone-forecast";
+export { type MilestoneDays, milestonePieces, pieceLook } from "./milestone-pieces";
 export { type MilestoneSign, SignGlyph, signLook } from "./milestone-sign";
 export { daysLate } from "./milestone-standing";
 export { countedRuns, forecasts, isChild, type Span, timelineTasks } from "./timeline-arithmetic";
@@ -22,4 +23,3 @@ export {
   milestoneItems,
   milestoneLateness,
 } from "./timeline-milestone-rows";
-export { type MilestoneDays, milestonePieces, pieceLook } from "./timeline-milestones";

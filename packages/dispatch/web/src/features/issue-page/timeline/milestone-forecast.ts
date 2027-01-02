@@ -303,20 +303,23 @@ export function milestoneForecasts(
 
 export function milestoneForecastWords(
   forecast: MilestoneForecast | undefined,
-  timeZone?: string
+  dayOf?: string | ((at: number) => string)
 ): string | undefined {
   if (forecast === undefined) return undefined;
   if ("missing" in forecast) return `No forecast: ${forecast.missing}`;
-  const day = new Intl.DateTimeFormat("en-GB", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    timeZone,
-  })
-    .formatToParts(forecast.at)
-    .filter((part) => part.type !== "literal")
-    .map((part) => part.value)
-    .join(" ");
+  const day =
+    typeof dayOf === "function"
+      ? dayOf(forecast.at)
+      : new Intl.DateTimeFormat("en-GB", {
+          weekday: "short",
+          day: "numeric",
+          month: "short",
+          timeZone: dayOf,
+        })
+          .formatToParts(forecast.at)
+          .filter((part) => part.type !== "literal")
+          .map((part) => part.value)
+          .join(" ");
   return `At the speed so far: ${day}${forecast.sooner === true ? " or sooner" : ""}`;
 }
 
