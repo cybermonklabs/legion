@@ -1,8 +1,7 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import type { IssueSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the scroll of the list, which user-event has no form for.
-import { act, fireEvent, type RenderResult, render, screen, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useRef, useState } from "react";
@@ -16,6 +15,7 @@ import { answerRequests } from "../../__tests__/network";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import { routeUrl } from "../../api/paths";
+import { APP_QUERY_DEFAULTS } from "../../api/query-client";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { AgentIssuePicker } from "./AgentMessageComposer";
 
@@ -49,7 +49,7 @@ function serve(rows: readonly IssueSummary[]) {
   const service = {
     answered,
     asked,
-    fails: false,
+    refuses: (_query: Asked): boolean => false,
     hold: (_query: Asked): Promise<void> | undefined => undefined,
     rows,
   };
@@ -59,7 +59,7 @@ function serve(rows: readonly IssueSummary[]) {
       asked.push(query);
       await service.hold(query);
       answered.push(query);
-      return service.fails
+      return service.refuses(query)
         ? Response.json({ error: "refused" }, { status: 400 })
         : Response.json(issueListAnswer(service.rows, request.url));
     })
@@ -137,7 +137,7 @@ function scrollTo(panel: HTMLElement, below: number): void {
     scrollHeight: { configurable: true, value: 1_286 },
     scrollTop: { configurable: true, value: 1_000 - below, writable: true },
   });
-  fireEvent.scroll(panel);
+  act(() => void panel.dispatchEvent(new Event("scroll")));
 }
 
 test.each([
@@ -229,20 +229,78 @@ test("the rows held after a scroll are read again in one request", async () => {
   }
 });
 
-test("picking an issue from an older list keeps the newer answer that it closed", async () => {
+test.each(["came before", "comes after"])(
+  "picking an issue from an older list that %s the answer that it closed keeps it closed",
+  async (order) => {
+    const service = serve(many);
+    const user = userEvent.setup();
+    const client = pickerClient();
+    const view = renderPicker({ client, initial: "CORE-3" });
+    const older = Promise.withResolvers<void>();
+    try {
+      const { trigger } = await openPicker(user);
+      await firstPageShown();
+      service.rows = withChange("CORE-3", { last_seq: 9, status: "done" });
+      service.hold = ({ key }) => (key === undefined ? older.promise : undefined);
+      act(() => void client.invalidateQueries({ queryKey: ["agents", "issue-picker"] }));
+      await waitFor(() => expect(shown()).toContain("CORE-3 (closed)"));
+      if (order === "comes after") {
+        service.rows = many;
+        older.resolve();
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+      }
+      await user.click(optionNamed("CORE-3 (closed)"));
+      expect(trigger).toHaveTextContent("Issue: CORE-3 (closed)");
+    } finally {
+      older.resolve();
+      view.unmount();
+    }
+  }
+);
+
+test("an issue picked from an older list after its own read found nothing is read again at the next opening", async () => {
   const service = serve(many);
   const user = userEvent.setup();
   const client = pickerClient();
+  client.setDefaultOptions({ queries: APP_QUERY_DEFAULTS });
   const view = renderPicker({ client, initial: "CORE-3" });
   try {
     const { trigger } = await openPicker(user);
     await firstPageShown();
-    service.rows = withChange("CORE-3", { last_seq: 9, status: "done" });
+    service.rows = many.filter(({ key }) => key !== "CORE-3");
     service.hold = ({ key }) => (key === undefined ? new Promise<void>(() => {}) : undefined);
     act(() => void client.invalidateQueries({ queryKey: ["agents", "issue-picker"] }));
     await waitFor(() => expect(shown()).toContain("CORE-3 (closed)"));
     await user.click(optionNamed("CORE-3 (closed)"));
-    expect(trigger).toHaveTextContent("Issue: CORE-3 (closed)");
+    const asked = service.asked.length;
+    await openPicker(user);
+    expect(service.asked.slice(asked)).toContainEqual({
+      key: "CORE-3",
+      limit: "1",
+      sort: "status",
+    });
+    await waitFor(() => expect(trigger).toHaveTextContent("Issue: CORE-3 (closed)"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a chosen issue that cannot be read says so beside the title that it had", async () => {
+  const service = serve(many);
+  const user = userEvent.setup();
+  const client = pickerClient();
+  const view = renderPicker({ client, initial: "CORE-110" });
+  try {
+    const { panel } = await openPicker(user);
+    await waitFor(() => expect(shown()).toContain(ROLLOUT));
+    expect(panel).not.toHaveTextContent("Could not read CORE-110.");
+    service.refuses = ({ key }) => key !== undefined;
+    await act(async () => client.invalidateQueries({ queryKey: ["agents", "issue-picker"] }));
+    await waitFor(() => expect(panel).toHaveTextContent("Could not read CORE-110."));
+    expect(shown()).toContain(ROLLOUT);
+    service.refuses = () => false;
+    await act(async () => client.invalidateQueries({ queryKey: ["agents", "issue-picker"] }));
+    await waitFor(() => expect(panel).not.toHaveTextContent("Could not read CORE-110."));
   } finally {
     view.unmount();
   }
@@ -400,12 +458,7 @@ test("an open chosen issue that no page read so far holds is not called closed, 
     expect(trigger).not.toHaveTextContent("(closed)");
     expect(service.asked).toHaveLength(2);
     expect(service.asked).toContainEqual(FIRST_PAGE);
-    expect(service.asked).toContainEqual({
-      key: "CORE-110",
-      limit: "1",
-      open: "true",
-      sort: "status",
-    });
+    expect(service.asked).toContainEqual({ key: "CORE-110", limit: "1", sort: "status" });
 
     chosen.resolve();
     await waitFor(() => expect(shown()).toEqual(pinned(ROLLOUT)));
@@ -446,8 +499,11 @@ test("a closed chosen issue is called closed by its own answer, before the list 
   }
 });
 
-test("an issue that opened again is not called closed once it is picked from the list", async () => {
-  const service = serve(withChange("CORE-3", { status: "done" }));
+test.each([
+  ["opened again", withChange("CORE-3", { status: "done" })],
+  ["can be read again", many.filter(({ key }) => key !== "CORE-3")],
+])("an issue that %s is not called closed once it is picked from the list", async (_, before) => {
+  const service = serve(before);
   const user = userEvent.setup();
   const view = renderPicker({ initial: "CORE-3" });
   try {
@@ -486,7 +542,7 @@ test("the list says that it loads, that nothing matches and that it could not be
     expect(service.answered.at(-1)).toEqual({ ...FIRST_PAGE, q: "nothing has this" });
     expect(shown()).toEqual([]);
 
-    service.fails = true;
+    service.refuses = () => true;
     await user.paste(" nor this");
     await waitFor(() => expect(panel).toHaveTextContent(FAILED));
     expect(panel).not.toHaveTextContent(NO_MATCH);
@@ -503,13 +559,13 @@ test("a next page that cannot be read leaves the rows and says so, and a scroll 
   try {
     const { panel } = await openPicker(user);
     await firstPageShown();
-    service.fails = true;
+    service.refuses = () => true;
     scrollTo(panel, 4);
     await waitFor(() => expect(panel).toHaveTextContent(FAILED));
     expect(shown()).toHaveLength(51);
     expect(service.asked).toHaveLength(2);
 
-    service.fails = false;
+    service.refuses = () => false;
     scrollTo(panel, 4);
     await waitFor(() => expect(shown()).toHaveLength(101));
     expect(panel).not.toHaveTextContent(FAILED);

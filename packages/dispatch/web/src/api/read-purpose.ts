@@ -64,12 +64,12 @@ function usesClaimedStart({ claimedAt = [] }: ReadContext): boolean {
   return false;
 }
 
-export function claimAhead(context: ReadContext): Promise<void> | undefined {
+export function claimAhead(context: ReadContext, signal?: AbortSignal): Promise<void> | undefined {
   const budget = backgroundBudget();
   if (budget === undefined || context.purpose !== "background") return undefined;
   let ready = Promise.resolve();
   if (!usesClaimedStart(context)) {
-    ready = (context.ahead ?? ready).then(() => claimStart(budget, context));
+    ready = (context.ahead ?? ready).then(() => claimStart(budget, context, signal));
     context.ahead = ready.catch(() => undefined);
   }
   return ready.then(() => {

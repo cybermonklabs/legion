@@ -1,19 +1,29 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { DispatchEvent, IssueSummary } from "@legion/contracts";
-import { type QueryKey, QueryObserver, type QueryObserverOptions } from "@tanstack/react-query";
+import {
+  QueryClientProvider,
+  type QueryKey,
+  QueryObserver,
+  type QueryObserverOptions,
+} from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 
 import { issueListAnswer } from "../__tests__/issue-list-answers";
 import { issueSummary } from "../__tests__/issue-picks";
+import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import { inIssueListOrder } from "../lib/issue-order";
 import { api } from "./client";
+import { useEventFeed } from "./event-feed";
 import { eventRefreshTargets } from "./event-refresh";
 import { everyIssue, type IssueFilters } from "./issue-pages";
 import { documentIssueQuery } from "./issue-query";
+import { liveSocketFor } from "./live-socket";
 import { routeUrl } from "./paths";
 import { advancesIssuesQuery, projectIssuesQuery } from "./queries";
 import { DispatchQueryClient } from "./query-client";
 import { refreshQueries, trackQueryFetches, WHOLE_REREAD_INTERVAL_MS } from "./query-refresh";
-import { backgroundRead, claimAhead, limitBackgroundReads } from "./read-purpose";
+import { backgroundRead, claimAhead, limitBackgroundReads, readingAs } from "./read-purpose";
 
 const PRIORITY = "faster-pages";
 
@@ -268,6 +278,86 @@ test("a change during a whole read shows before it lands, and is read again afte
   expect(wholes).toHaveLength(2);
 });
 
+function waitingFeed(client: DispatchQueryClient): (event: DispatchEvent) => void {
+  const sockets = installFakeLiveSockets();
+  client.setQueryData(["whoami"], { event_head: "5", kind: "user", login: "alice" });
+  const feed = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  const socket = sockets.latest();
+  stops.push(() => {
+    feed.unmount();
+    liveSocketFor(client).close();
+    sockets.restore();
+  });
+  const connect = () => {
+    act(() => socket.open());
+    const { resume, sub } = socket.subscribed("events");
+    expect(resume).toEqual({ since: "5" });
+    act(() => socket.receive({ type: "events_start", sub, since: "5", replay_complete: true }));
+  };
+  return (event) => {
+    if (socket.readyState === 0) connect();
+    const { sub } = socket.subscribed("events");
+    act(() => socket.receive({ type: "event", sub, id: "6", event: { ...event, id: 6, seq: 6 } }));
+  };
+}
+
+const oneChange = {
+  closes: () => {
+    write("CORE-100", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
+    return issueEvent("CORE-100", ["status", "closed_at"]);
+  },
+  opens: () => {
+    server = [...server, numbered(601, { status: "in_progress" })];
+    return issueEvent("CORE-601", [], { type: "issue.created" });
+  },
+};
+const oneChangeReads = [
+  ["closes", "the first load"],
+  ["closes", "a later read that a person waits for"],
+  ["closes", "a later read in the background"],
+  ["opens", "the first load"],
+  ["opens", "a later read that a person waits for"],
+  ["opens", "a later read in the background"],
+] as const;
+
+test.each(oneChangeReads)(
+  "one issue that %s during %s is right in the list 1.5 seconds after its event, whenever it comes",
+  async (change, during) => {
+    spyOn(api, "listIssues").mockRestore();
+    const query = projectIssuesQuery("CORE", [], true);
+    for (const after of [200, 600, 1_000, 1_150]) {
+      server = rowsTo(600).map((row, index) => ({
+        ...row,
+        status: index < 300 ? "todo" : "in_progress",
+      }));
+      const client = pageClient();
+      const hear = waitingFeed(client);
+      namedMs = 400;
+      const stop = show(client, query);
+      if (during !== "the first load") {
+        await advance(5_000, 50);
+        expect(shown(client, query.queryKey)).toHaveLength(600);
+        const again = () => void client.refetchQueries({ exact: true, queryKey: query.queryKey });
+        if (during === "a later read in the background") readingAs(backgroundRead(), again);
+        else again();
+      }
+      await advance(after);
+      expect(client.isFetching({ exact: true, queryKey: query.queryKey })).toBe(1);
+      hear(oneChange[change]());
+      for (const wait of [1_500, 3_500]) {
+        await advance(wait);
+        expect(shown(client, query.queryKey)).toEqual(freshList({ open: true, project: ["CORE"] }));
+      }
+      expect(client.isFetching()).toBe(0);
+      stop();
+    }
+  },
+  30_000
+);
+
 test("an ordinary invalidation during a named read still gets a whole read", async () => {
   server = rowsTo(5);
   const client = pageClient();
@@ -450,7 +540,13 @@ test("a priority's list shows a new title, claim, assignee or label beside anoth
   const list = advancesIssuesQuery({ advances: PRIORITY });
   show(client, list);
   await advance(1_500);
-  for (const change of [{ title: "Renamed" }, { assignee: "bob" }, { labels: ["legion"] }]) {
+  const claim = { actor: { id: "bob", kind: "user" }, at: "2026-09-10T00:00:00Z" } as const;
+  for (const change of [
+    { title: "Renamed" },
+    { claim },
+    { assignee: "bob" },
+    { labels: ["legion"] },
+  ]) {
     write("CORE-1", change);
     write("CORE-2", { rank: `U0000${Object.keys(change)[0]}` });
     tell(client, issueEvent("CORE-1", Object.keys(change)), issueEvent("CORE-2", ["rank"]));
@@ -459,6 +555,27 @@ test("a priority's list shows a new title, claim, assignee or label beside anoth
   }
   expect(wholes).toHaveLength(1);
 });
+
+test.each(["access_group.changed", "project.access_changed"] as const)(
+  "a priority's list takes the issues of a project that the reader gets with %s, and drops those of a lost one",
+  async (type) => {
+    const advances = [{ id: PRIORITY, inherited: false }];
+    const held = numbered(1, { advances });
+    const lost = numbered(2, { advances, key: "LOST-2" });
+    const got = numbered(3, { advances, key: "GOT-3" });
+    server = [held, lost];
+    const client = pageClient();
+    const list = advancesIssuesQuery({ advances: PRIORITY });
+    show(client, list);
+    await advance(1_500);
+    expect(shown(client, list.queryKey)).toEqual([held, lost]);
+    server = [held, got];
+    tell(client, { ...issueEvent("", []), issue_key: null, payload: {}, type } as DispatchEvent);
+    expect(shown(client, list.queryKey)).toEqual([]);
+    await advance(1_500);
+    expect(shown(client, list.queryKey)).toEqual([held, got]);
+  }
+);
 
 test("a failed read of named rows is made good by the next whole read, with no event after it", async () => {
   server = rowsTo(3);
@@ -514,20 +631,20 @@ test("one change a second for two minutes shows each within 1.5 seconds and read
         ancestors: "parent" in fields ? ["CORE-30"] : [],
       })
     );
-    await advance(1_000, 50);
+    await advance(1_000, 125);
   }
   expect(wholes).toHaveLength(3);
   for (const [index, at] of wholes.slice(1).entries()) {
     expect(at - (wholes[index] ?? 0)).toBeGreaterThanOrEqual(WHOLE_REREAD_INTERVAL_MS);
   }
-  await advance(3_000, 50);
+  await advance(3_000, 125);
 
   expect(wholes).toHaveLength(3);
   expect(shown(client)).toEqual(freshList({ project: ["CORE"] }));
   expect(waiting.size).toBe(0);
   expect(delays).toHaveLength(124);
   expect(Math.max(...delays)).toBeLessThanOrEqual(1_500);
-}, 60_000);
+});
 
 test("a deleted priority reaches every cached shape of issue rows that names it", () => {
   const client = pageClient();
@@ -580,6 +697,43 @@ test("the pages of one background walk ask the budget for one start at a time", 
   }
   await Promise.all(pages);
   expect(walk.claimedAt).toHaveLength(3);
+});
+
+test("a background list that is cancelled asks the budget for no start of the pages it gave up", async () => {
+  const asked: ReturnType<typeof Promise.withResolvers<number>>[] = [];
+  limitBackgroundReads({
+    claim: (_costs, signal) => {
+      if (signal?.aborted === true) return Promise.reject(signal.reason);
+      const start = Promise.withResolvers<number>();
+      asked.push(start);
+      signal?.addEventListener("abort", () => start.reject(signal.reason));
+      return start.promise;
+    },
+  });
+  server = rowsTo(600);
+  const cancelled = new AbortController();
+  const list = readingAs(backgroundRead(), () =>
+    everyIssue(
+      {
+        first: (query, signal) => api.listIssuePage(query, { signal }),
+        next: (address, signal) => api.nextIssuePage(address, { signal }),
+      },
+      { open: true },
+      { signal: cancelled.signal }
+    )
+  );
+  const ended = list.then(String, String);
+  await settle();
+  asked[0]?.resolve(1);
+  await advance(100);
+  expect(asked).toHaveLength(2);
+  cancelled.abort(new Error("left the page"));
+  expect(await ended).toBe("Error: left the page");
+  for (let turn = 0; turn < 10; turn += 1) {
+    for (const start of asked) start.resolve(1);
+    await settle();
+  }
+  expect(asked).toHaveLength(2);
 });
 
 const inPriority = [{ id: PRIORITY, inherited: false }];
@@ -669,11 +823,14 @@ test.each(readInPages)(
     }
     await advance(500);
     write("CORE-300", { status: "in_progress" });
-    write("CORE-301", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
-    const events = [
-      issueEvent("CORE-300", ["status"]),
-      issueEvent("CORE-301", ["status", "closed_at"], { type: "issue.closed" }),
-    ];
+    const events = [issueEvent("CORE-300", ["status"])];
+    if (filters.open === true || filters.status !== undefined) {
+      write("CORE-301", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
+      events.push(issueEvent("CORE-301", ["status", "closed_at"], { type: "issue.closed" }));
+    } else {
+      server = [...server, numbered(601)];
+      events.push(issueEvent("CORE-601", [], { type: "issue.created" }));
+    }
     if (told === "during") tell(client, ...events);
     await advance(300);
     gate.resolve();

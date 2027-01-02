@@ -338,7 +338,7 @@ function useIssueChoices(open: boolean, issueKey: string) {
     enabled: open && issueKey !== "",
     queryFn: async ({ signal }) => {
       const page = await api.listIssuePage(
-        { key: [issueKey], open: true, sort: "status", limit: 1 },
+        { key: [issueKey], sort: "status", limit: 1 },
         { signal }
       );
       return page.items?.[0] ?? null;
@@ -349,7 +349,7 @@ function useIssueChoices(open: boolean, issueKey: string) {
     () => new Map((list.data?.pages ?? []).flatMap(rowsIn).map((issue) => [issue.key, issue])),
     [list.data]
   );
-  const closed = chosen.data === null;
+  const closed = chosen.data === null || chosen.data?.status === "done";
   const labelOf = (key: string): string => {
     if (key === "") return "No issue";
     if (key === issueKey && closed) return `${key} (closed)`;
@@ -373,7 +373,11 @@ function useIssueChoices(open: boolean, issueKey: string) {
   return {
     answer: list.data,
     chosenLabel: issueKey === "" || closed ? labelOf(issueKey) : issueKey,
-    isError: list.isError,
+    error: list.isError
+      ? "Could not load issues."
+      : chosen.isError
+        ? `Could not read ${issueKey}.`
+        : null,
     labelOf,
     onScrollEnd:
       !waits && list.hasNextPage && !list.isFetchingNextPage ? () => setAtEnd(true) : undefined,
@@ -381,13 +385,11 @@ function useIssueChoices(open: boolean, issueKey: string) {
     pick: (key: string) => {
       const issue = rows.get(key);
       if (issue === undefined) return;
-      const held = queryClient.getQueryState<IssueSummary | null>(chosenIssueKey(key));
-      const heldIsNewer =
-        held?.data == null
-          ? held !== undefined && held.dataUpdatedAt > list.dataUpdatedAt
-          : held.data.last_seq > issue.last_seq;
-      if (heldIsNewer) return;
-      queryClient.setQueryData(chosenIssueKey(key), issue, { updatedAt: list.dataUpdatedAt });
+      const held = queryClient.getQueryData<IssueSummary | null>(chosenIssueKey(key));
+      if (held != null && held.last_seq > issue.last_seq) return;
+      queryClient.setQueryData(chosenIssueKey(key), issue, {
+        updatedAt: held === null ? 0 : list.dataUpdatedAt,
+      });
     },
     reading: list.isPending || waits || readsOn || list.isFetchingNextPage,
     search: (words: string) => {
@@ -440,7 +442,7 @@ export function AgentIssuePicker({
     <MultiSelect
       disabled={sending}
       emptyMessage="No issue matches that."
-      error={issues.isError ? "Could not load issues." : null}
+      error={issues.error}
       focusOnOpen={issues.answer !== undefined}
       label="Issue"
       loadingMessage={issues.reading ? "Loading issues…" : undefined}

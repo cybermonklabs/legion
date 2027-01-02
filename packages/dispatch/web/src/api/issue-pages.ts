@@ -60,7 +60,7 @@ export async function everyIssue(
 
   const read = async (ask: () => Promise<IssuePage>): Promise<IssuePage> => {
     try {
-      await claimAhead(context);
+      await claimAhead(context, ends);
       const withPageSlot = context.purpose === "background" ? backgroundPageSlot : personsPageSlot;
       const page = await withPageSlot(async () => {
         try {
@@ -102,7 +102,7 @@ export async function everyIssue(
           met ||= seen.has(key);
           seen.add(key);
         }
-        met ||= page.next === null || seen.size >= first.total;
+        met ||= page.next === null;
         const coming = out * MAX_ISSUE_PAGE_LIMIT;
         if (met || page.next === null || (out > 0 && seen.size + coming >= first.total)) return;
         out += 1;
