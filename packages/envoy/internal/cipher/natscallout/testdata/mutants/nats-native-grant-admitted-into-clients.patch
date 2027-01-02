@@ -1,0 +1,26 @@
+# nats-native-grant-admitted-into-clients: a session on native is admitted into CLIENTS on a hub that names a step.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients/first-hold
+# must fail: TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients/containment
+# must fail: TestNoAdmittedKindPublishesACatchupSession/first-hold
+# must fail: TestNoAdmittedKindPublishesACatchupSession/containment
+# must fail: TestServersOfTwoStepsAreEachAnsweredByTheirOwn
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -13,7 +13,6 @@
+ 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/natsgrant"
+-	"github.com/sjawhar/envoy/natslayout"
+ )
+ 
+ // The hold gate's readReserve keeps both times free after its question to Dispatch.
+@@ -124,8 +123,6 @@
+ 		return today, nil
+ 	case deps.NativeGrant == nil:
+ 		return unknown(errors.New("natscallout: this release has no rights for a session on the path native"))
+-	case account == natslayout.ClientsAccount:
+-		return unknown(errors.New("natscallout: the hub's layout step places a session on the path native in " + account))
+ 	}
+ 	contextID, err := valid.contextID()
+ 	if err != nil {

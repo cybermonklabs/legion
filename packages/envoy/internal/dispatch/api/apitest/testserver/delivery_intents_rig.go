@@ -37,15 +37,11 @@ func RunRelayBeside(t *testing.T, served *api.ServerForTest) *apitest.RecordingO
 
 func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher) {
 	t.Helper()
-	runRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
+	RunRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
 // RunRelayBesideUntil starts a relay on the test server and passes its stop function to atEnd.
 func RunRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
-	runRelayBesideUntil(served, publisher, atEnd)
-}
-
-func runRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
 	_, admitted := publisher.(AdmittedOutboxPublisher)
 	deps := outbox.Deps{
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
@@ -100,7 +96,7 @@ func ReadDeliveryIntents(ctx context.Context, db core.QueryerForTest, where stri
 		var intent model.DeliveryIntent
 		err := row.Scan(&intent.ID, &intent.PostKind, &intent.PostID, &intent.Target, &intent.Attempt, &intent.EventID,
 			&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery, &intent.ConnectedOnly,
-			&intent.DedupeID, &intent.State, &intent.AttemptCount, &intent.NextAttemptAt, &intent.ClaimedAt,
+			&intent.ControllerBound, &intent.DedupeID, &intent.State, &intent.AttemptCount, &intent.NextAttemptAt, &intent.ClaimedAt,
 			&intent.FirstTriedAt, &intent.LastError, &intent.CreatedAt, &intent.SettledAt)
 		return intent, err
 	})

@@ -14,6 +14,9 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -120,6 +123,78 @@ func TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter(t *testing.T
 			t.Fatalf("a send a route answered 503 = %v after %d tries, want ErrUnavailable after one", err, len(presented))
 		}
 	})
+}
+
+// TestACallWhoseCallerLeavesBetweenItsTriesWarnsOfNothing ends the caller while its call waits for the next try, and
+// while it waits for the token. A list says that its caller left. A send never reads as one that may have landed.
+func TestACallWhoseCallerLeavesBetweenItsTriesWarnsOfNothing(t *testing.T) {
+	listener := httptest.NewServer(http.HandlerFunc((&uncheckedListener{unchecked: 1 << 30, body: uncheckedIdentityAnswer}).serve))
+	t.Cleanup(listener.Close)
+	minting, release := make(chan struct{}, 8), make(chan struct{})
+	metadata := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		minting <- struct{}{}
+		<-release
+	}))
+	t.Cleanup(metadata.Close)
+	t.Cleanup(func() { close(release) })
+	t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
+	path, _ := identityTokenFile(t)
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for _, wait := range []struct {
+		name     string
+		identity Option
+		reached  func(*testing.T, *clocktest.Fake)
+	}{
+		{"the pause after an unchecked identity", WithAccountTokenFile(path), func(t *testing.T, fake *clocktest.Fake) {
+			t.Helper()
+			fake.AwaitArmedAt(t, "the pause before the next try", start.Add(time.Second))
+		}},
+		{"the wait for the Google identity token", WithGoogleIdentity("envoy-listener"), func(t *testing.T, _ *clocktest.Fake) {
+			t.Helper()
+			testwait.Receive(t, "the mint to reach the metadata server", minting)
+		}},
+	} {
+		for _, call := range []struct {
+			name string
+			list bool
+			make func(context.Context, *Client) error
+		}{
+			{"the list of agents", true, func(ctx context.Context, client *Client) error {
+				_, err := client.Sessions(ctx)
+				return err
+			}},
+			{"the list of subscribers", true, func(ctx context.Context, client *Client) error {
+				_, err := client.ListInterests(ctx, "")
+				return err
+			}},
+			{"a send", false, func(ctx context.Context, client *Client) error {
+				_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "example-role"})
+				return err
+			}},
+		} {
+			t.Run(call.name+", "+wait.name, func(t *testing.T) {
+				fake := clocktest.New(start)
+				var logs logtest.Buffer
+				client := New(listener.URL, wait.identity, WithToken("shared"), WithClock(fake), withLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+				ctx, leave := context.WithCancel(t.Context())
+				defer leave()
+				ended := make(chan error, 1)
+				go func() { ended <- call.make(ctx, client) }()
+				wait.reached(t, fake)
+				leave()
+				err := testwait.Receive(t, "the call to end", ended)
+				if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrReceiptTimeout) {
+					t.Errorf("the call ends with %v, want ErrUnavailable and no ErrReceiptTimeout", err)
+				}
+				if call.list && !errors.Is(err, context.Canceled) {
+					t.Errorf("the list ends with %v, want it to say that its caller left", err)
+				}
+				if logs.String() != "" {
+					t.Errorf("the caller's leaving was logged:\n%s", logs.String())
+				}
+			})
+		}
+	}
 }
 
 func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {

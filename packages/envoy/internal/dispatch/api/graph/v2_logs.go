@@ -28,9 +28,9 @@ type referencesV2Query struct {
 }
 
 type referencesV2 struct {
-	Node                          core.GraphNodeRead `json:"node"`
-	UnknownKinds                  []string           `json:"unknown_kinds,omitempty"`
-	core.Page[core.GraphEdgeRead] `dispatch:"private"`
+	Node                     GraphNodeRead `json:"node"`
+	UnknownKinds             []string      `json:"unknown_kinds,omitempty"`
+	core.Page[GraphEdgeRead] `dispatch:"private"`
 }
 
 func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +56,7 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	edges := answer.Edges
 	if positions.Before != nil {
-		edges = slices.DeleteFunc(edges, func(edge core.GraphEdgeRead) bool {
+		edges = slices.DeleteFunc(edges, func(edge GraphEdgeRead) bool {
 			return edge.SourceSeq == nil || *edge.SourceSeq >= *positions.Before
 		})
 	}
@@ -64,12 +64,12 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(edges, query.PageQuery)})
 }
 
-func sortReferenceEdges(edges []core.GraphEdgeRead, sort core.QuerySort) {
+func sortReferenceEdges(edges []GraphEdgeRead, sort core.QuerySort) {
 	switch {
 	case sort.Field == "created_at" && !sort.Descending:
 		slices.Reverse(edges)
 	case sort.Field == "source_seq":
-		slices.SortStableFunc(edges, func(left, right core.GraphEdgeRead) int {
+		slices.SortStableFunc(edges, func(left, right GraphEdgeRead) int {
 			switch {
 			case left.SourceSeq == nil || right.SourceSeq == nil:
 				return core.BoolOrder(left.SourceSeq == nil, right.SourceSeq == nil)

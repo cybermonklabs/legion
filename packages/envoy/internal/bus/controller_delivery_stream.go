@@ -52,7 +52,7 @@ func (c *Client) ensureControllerDeliveryStream(ctx context.Context, conn *nats.
 	if MetadataGeneration(metadata, streamGenerationKey) > streamConfigGeneration {
 		return fmt.Errorf("a newer deployment must enable allow_atomic on %s", Stream)
 	}
-	metadata = stampGeneration(OwnMetadata(metadata, 1))
+	metadata = OwnMetadata(metadata, 1)
 	metadata[controllerDeliveryAtomicMetadata] = "1"
 	config["metadata"], err = json.Marshal(metadata)
 	if err != nil {

@@ -542,7 +542,7 @@ func TestAnExpiredCopyWhosePayloadDoesNotDecodeReachesTheNextHolder(t *testing.T
 	event := appendEvent(t, rig.database, rig.broker, model.HandoffRecorded.New(model.Event{IssueKey: new("TT-1")},
 		model.Actor{Kind: "user", ID: "alice"}, model.HandoffRecordedEventPayload{HandoffID: "h-1", Phase: "implement", Version: 1}))
 	logs := &logtest.Buffer{}
-	deps := rig.withIssueMessages(t, rig.deps())
+	deps := rig.withIssueMessages(t, rig.guardedDeps(t, nil))
 	deps.Logger = slog.New(slog.NewTextHandler(logs, nil))
 	outbox := holding(t, deps)
 	outbox.scan(ctx, unfenced{})

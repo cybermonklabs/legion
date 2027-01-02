@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -31,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
-		Refusals: core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal,
+		Refusals: MessageWriteRefusals(documentkit.IssueMissingRefusal, core.OwnerBusyRefusal, RecoveryUnreadableRefusal,
 			apicode.Refusal{Condition: apicode.SearchIntakeDestinationMoved, Code: apicode.PreconditionFailed},
 			apicode.Refusal{Condition: apicode.SearchIntakeReaderUnavailable, Code: apicode.EnvoyUnavailable}),
 	}

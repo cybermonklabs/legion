@@ -1022,6 +1022,106 @@ test.each([
   expect(sent).toEqual([sent[0], sent[0]]);
 });
 
+test("a tester that gives a verdict gets Dispatch's notice in the tool's answer", async () => {
+  const { ops } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000154";
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000155",
+    issue: "LEGION-208",
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    summary: "Tests failed.",
+    verdict: "fail",
+    body: IMPLEMENTED,
+    status: "accepted",
+    notice: "Dispatch did not use your verdict; the recorded checks decide.",
+  };
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), (async () =>
+        Response.json(receipt)) as unknown as typeof fetch),
+  } satisfies PhaseOpRuntime;
+  await expect(
+    executePhaseOp(bound, {
+      op: "handoff_complete",
+      summary: receipt.summary,
+      verdict: "fail",
+      report: IMPLEMENTED,
+      task_report: {
+        run,
+        launch: 3,
+        binding_id: "00000000-0000-4000-8000-000000000156",
+        phase: "testing",
+        report_write_route: "reports",
+      },
+    })
+  ).resolves.toEqual(receipt);
+});
+
+// v-testing-no-single-verdict: a tester's bound report needs no verdict. The installed tool sends one
+// without a verdict, names the failed task the tester chose, and after a lost answer sends the same
+// bytes again. Control: restore a verdict requirement in the tool, and the report is refused before
+// any request or carries a verdict.
+test("a tester's bound report omits the verdict and retries the same request after a lost answer", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-0000000001e1";
+  const binding = "00000000-0000-4000-8000-0000000001e2";
+  const receipt = {
+    id: "00000000-0000-4000-8000-0000000001e3",
+    issue: "LEGION-208",
+    run,
+    launch: 2,
+    session: ops.claim.sessionID,
+    summary: "Ran the checks.",
+    failed_tasks: ["left"],
+    body: IMPLEMENTED,
+    status: "accepted",
+  };
+  const sent: string[] = [];
+  const dispatchFetch = (async (_input, init) => {
+    sent.push(typeof init?.body === "string" ? init.body : "");
+    if (sent.length === 1) throw new Error("connection lost");
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), dispatchFetch),
+  } satisfies PhaseOpRuntime;
+  const input = {
+    op: "handoff_complete",
+    summary: receipt.summary,
+    report: IMPLEMENTED,
+    failed_tasks: ["left"],
+    task_report: {
+      run,
+      launch: 2,
+      binding_id: binding,
+      phase: "testing",
+      report_write_route: "reports",
+    },
+  };
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(
+    "Dispatch did not confirm the task report."
+  );
+  await expect(executePhaseOp(bound, input)).resolves.toEqual(receipt);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(sent[0]);
+  const wire = JSON.parse(sent[0] ?? "") as Record<string, unknown>;
+  expect(wire).not.toHaveProperty("verdict");
+  expect(wire).toMatchObject({
+    launch: 2,
+    binding_id: binding,
+    summary: receipt.summary,
+    failed_tasks: ["left"],
+  });
+  expect(routes).toEqual([]);
+});
+
 test("a bound report can be repeated unchanged after a lost answer without contacting the daemon", async () => {
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const run = "00000000-0000-4000-8000-000000000007";
@@ -2972,8 +3072,8 @@ test("a rated completion whose record does not say its claim serves a retro take
   }
 });
 
-test("the check's last look asks for no wake: a pending there is posted without one", async () => {
-  const { ops, posted } = closedRuntime(implementer, checkRecord({ last: true }));
+test("a pending check report asks for no wake: it is posted without one", async () => {
+  const { ops, posted } = closedRuntime(implementer, checkRecord());
   await expect(
     executePhaseOp(ops, {
       op: "handoff_complete",

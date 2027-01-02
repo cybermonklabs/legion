@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -21,6 +22,11 @@ import (
 
 // If this test fails because it is brittle, delete it.
 func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
+	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aReasoningNodeNamesTheSessionItsBodyNamesAsItsWriterOn)
+}
+
+func aReasoningNodeNamesTheSessionItsBodyNamesAsItsWriterOn(t *testing.T, routes apitest.NodeRoutes) {
 	t.Parallel()
 	ctx := context.Background()
 	issuer := apitest.NewServiceTokenIssuer(t)
@@ -37,13 +43,13 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 	post := func(token, session, path string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		body["actor"] = map[string]any{"kind": "session", "id": session}
-		response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, body, token)
+		response := apitest.AgentRequest(t, handler, http.MethodPost, routes.Under(issue.Key, path), body, token)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("POST %s as session %s: status=%d body=%s", path, session, response.Code, response.Body.String())
 		}
 		return response
 	}
-	requireAuthor := func(t *testing.T, what string, author *core.ReasoningAuthorForTest, session string) {
+	requireAuthor := func(t *testing.T, what string, author *graphkit.ReasoningAuthorForTest, session string) {
 		t.Helper()
 		switch {
 		case session == "" && author != nil:
@@ -133,11 +139,7 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 			if lens.Visibility != graphstore.VisibilityProject {
 				t.Errorf("%s reads the shared bearer's pre-mortem at visibility %q, want project", name, lens.Visibility)
 			}
-			response := request("/api/v1/issues/" + issue.Key + "/constraints")
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s's read of the constraints: status=%d body=%s", name, response.Code, response.Body.String())
-			}
-			listed := apitest.DecodeBody[issues.IssueConstraintsForTest](t, response).Constraints
+			listed := testserver.ConstraintsOf(t, routes, issue.Key, request(routes.Constraints(issue.Key)))
 			if len(listed) != 1 || listed[0].ID != constraint.ID {
 				t.Fatalf("%s lists the constraints %+v, want the shared bearer's", name, listed)
 			}

@@ -83,6 +83,8 @@ type listenerDeps struct {
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
+	probeRequest                 coreRequest
+	lookupLaneWarnings           *lookupLaneWarnings
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {
@@ -155,21 +157,15 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
 	return func(id string) int64 {
 		entry, _ := sessions.Get(id)
-		return lastSeenOf(sessions, id, entry)
+		return lastSeenOf(sessions, nil, id, entry)
 	}
 }
 
 func knownTouchSessions(sessions *session.SessionRegistry, machineID string) session.KnownSessionTouches {
 	return session.KnownSessionTouches{
-		Sessions: func() []session.ListedSession {
+		Sessions: func() []session.ListEntry {
 			entries, _ := sessions.List(session.IncludeUnresponsive())
-			var listed []session.ListedSession
-			for _, entry := range entries {
-				if entry.MachineID == machineID {
-					listed = append(listed, session.ListedSession{SessionID: entry.SessionID, UpdatedAt: entry.UpdatedAt})
-				}
-			}
-			return listed
+			return slices.DeleteFunc(entries, func(entry session.ListEntry) bool { return entry.MachineID != machineID })
 		},
 		Ready: sessions.WaitForCompleteRead,
 	}
@@ -464,7 +460,7 @@ func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStr
 
 type webhookRoute struct {
 	path    string
-	handler func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver, func(context.Context, string) (bool, error), ...webhook.GitHubOption) http.Handler
+	handler func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver, func(context.Context, string) (bool, error), *webhook.RepeatGuard, ...webhook.GitHubOption) http.Handler
 }
 
 const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
@@ -473,18 +469,19 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 	bodies := bodybudget.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
-		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), copyOpts ...webhook.GitHubOption) http.Handler {
+		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), guard *webhook.RepeatGuard, copyOpts ...webhook.GitHubOption) http.Handler {
 			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies,
 				append([]webhook.GitHubOption{
 					webhook.WithCILane(lane, ciLane), webhook.WithStatusApp(github.MergeWindowAppID),
 					webhook.WithMergeState(mergeState), webhook.WithCISessionFollowers(followers),
+					webhook.WithGitHubRepeatGuard(guard),
 					webhook.WithBodies(github.Bodies), webhook.WithRepositoryCache(github.RepositoryCache), webhook.WithCICopySizeHistogram(copySizes),
 				}, copyOpts...)...)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
-		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ webhook.CILane, _ *cistore.Store, _ webhook.MergeStateObserver, _ func(context.Context, string) (bool, error), _ ...webhook.GitHubOption) http.Handler {
-			return webhook.SlackHandler(slack.Secret, publisher, bodies, opts...)
+		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ webhook.CILane, _ *cistore.Store, _ webhook.MergeStateObserver, _ func(context.Context, string) (bool, error), guard *webhook.RepeatGuard, _ ...webhook.GitHubOption) http.Handler {
+			return webhook.SlackHandler(slack.Secret, publisher, bodies, append(slices.Clip(opts), webhook.WithSlackRepeatGuard(guard))...)
 		}})
 	}
 	return routes
@@ -492,9 +489,9 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 
 func ciCopiesLine(github *webhook.GitHubWebhook) (string, []slog.Attr) {
 	if !github.CICopies {
-		return webhook.CICopiesEnvVar + " unset: no CI delivery is published whole on GitHub's lane", nil
+		return webhook.CICopiesEnvVar + " unset: no copy of a CI delivery is published on GitHub's lane", nil
 	}
-	line := webhook.CICopiesEnvVar + "=on: each CI delivery is also published whole on GitHub's lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"
+	line := webhook.CICopiesEnvVar + "=on: a copy of each CI delivery, the fields Dispatch reads, is also published on GitHub's lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"
 	if app := github.MergeWindowAppID; app != "" {
 		return line + "; a status only when the merge window's App, status_app_id, delivered it", []slog.Attr{slog.String("status_app_id", app)}
 	}
@@ -515,10 +512,10 @@ const listenerIdleTimeout = 650 * time.Second
 
 // openWebhooks opens each webhook route behind checkRefusalCodes, which judges every 503 the route
 // writes, however it writes it.
-func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), copyOpts ...webhook.GitHubOption) {
+func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), guard *webhook.RepeatGuard, copyOpts ...webhook.GitHubOption) {
 	routes := refusalCheckedRoutes{http.NewServeMux()}
 	for _, hook := range hooks {
-		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState, followers, copyOpts...))
+		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState, followers, guard, copyOpts...))
 	}
 	gate.open(routes.mux)
 }
@@ -552,6 +549,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 		bus.WithStreamMessageTTL(cfg.NotificationsAllowMsgTTL),
 		bus.WithInterestRetention(cfg.InterestRetention),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...),
+		bus.WithKeptSearchesInTurn(),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
 		bus.WithConsumerNames(cfg.ConsumerNames),
@@ -718,8 +716,9 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 var processStart = time.Now()
 
 func main() {
+	log.SetOutput(logging.MaskText(os.Stderr))
 	if len(os.Args) > 1 && os.Args[1] == historicalMailInventoryCommand {
-		exitListener(runHistoricalMailInventory(os.Args[2:], os.Stdout, os.Stderr))
+		exitListener(runHistoricalMailInventory(os.Args[2:], os.Stdout, log.Writer()))
 	}
 	instance, err := listenerInstance()
 	if err != nil {
@@ -728,7 +727,7 @@ func main() {
 	lines := eventline.Start(eventline.Listener, instance, listenerEventLineOptions()...)
 	observeEventLogStart(os.LookupEnv)
 	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
-		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
+		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, log.Writer()))
 	}
 
 	dialOptions := slices.Clip(listenerDialOptions())
@@ -854,6 +853,13 @@ func main() {
 	webhookCfg, err := webhook.LoadWebhookConfig()
 	if err != nil {
 		fatalListener(err)
+	}
+	intakeCfg, err := readIntakeSettings(os.LookupEnv)
+	if err != nil {
+		fatalListener(err)
+	}
+	if intakeCfg.enabled() && webhookCfg.GitHub == nil && webhookCfg.Slack == nil {
+		fatalListener("cloud intake requires an enabled webhook route")
 	}
 	logger.Info(webhook.DescribeBodyBudget(webhookCfg.BodyBudget))
 	if github := webhookCfg.GitHub; github != nil && !github.RepositoryRenames.IsZero() {
@@ -1084,7 +1090,7 @@ func main() {
 		line, attributes := ciCopiesLine(webhookCfg.GitHub)
 		logger.Info(line, attributes...)
 		if webhookCfg.GitHub.Bodies {
-			logger.Info(webhook.BodiesEnvVar + "=on: pull request, review and push envelopes carry a GitHub body projection (github_body), or a marker (github_body_omitted) if it does not fit")
+			logger.Info(webhook.BodiesEnvVar + "=on: pull request, review, push, issue, comment and sub-issue envelopes carry a GitHub body projection (github_body), or a marker (github_body_omitted) if it does not fit or lacks a field its readers need")
 		} else {
 			logger.Info(webhook.BodiesEnvVar + " unset: GitHub body projections are disabled")
 		}
@@ -1111,17 +1117,22 @@ func main() {
 			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
+			Client:      client,
 			Log:         logger.Slog(),
 		}
 		if github := webhookCfg.GitHub; github != nil && github.MergeStateForm {
 			mergeState.Forms = client
 		}
-		mergeStateReady = newMergeStateReadiness()
+		mergeStateReady = newMergeStateReadiness(intakeCfg.enabled())
 		mergeStateObserver = mergeStateReady
+	}
+	var webhookRepeats *webhook.RepeatGuard
+	if intakeCfg.enabled() {
+		webhookRepeats = openIntakeRepeatGuard(starting, client, cfg.NATSReplicas, logger.Slog())
 	}
 	copiesEnabled := webhookCfg.GitHub != nil && webhookCfg.GitHub.CICopies
 	if !copiesEnabled {
-		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, nil)
+		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, nil, webhookRepeats)
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
 
@@ -1143,6 +1154,9 @@ func main() {
 			registryOptions = append(registryOptions, store.WithEdgeControllerClaimAuthority(cfg.MachineID))
 		}
 	}
+	if deliveryLease != nil {
+		registryOptions = append(registryOptions, store.WithSharedRenewalFailures(consumer))
+	}
 	registry := openStartStore(client, logger, grantName(edge), "interest registry", []string{bus.InterestBucket, bus.RoleClaimBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*store.Registry, error) {
 		return openExisting(awaitBuckets, func() (*store.Registry, error) {
 			return store.Open(starting, conn, registryOptions...)
@@ -1161,7 +1175,7 @@ func main() {
 		epoch := openCICopyEpoch(starting, client, logger, copyStaleAnswers)
 		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, func(ctx context.Context, subject string) (bool, error) {
 			return registry.CaughtUpInterest(ctx, subject, renames.FormerTopic(subject))
-		}, webhook.WithCICopies(true, epoch.Load, epoch.Read))
+		}, webhookRepeats, webhook.WithCICopies(true, epoch.Load, epoch.Read))
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
 
@@ -1394,9 +1408,7 @@ func main() {
 		client.Connection().Close()
 		reports.leave(1)
 	}
-	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
-	asked, unread := ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
-	durableCancel()
+	asked, unread := ensureClickHouseDurable(context.Background(), logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
 	if asked || unread {
 		client.HoldRetention()
 	}
@@ -1446,10 +1458,10 @@ func main() {
 		}()
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			"1 while the listener holds no list of private projects it may act on - no read has answered yet, a refused read, a bucket missing or unfinished after this listener read a finished list or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on",
+			"1 while this listener has never read a finished list of private projects, because the bucket does not exist or Dispatch's writer has not finished it, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on",
 			private.absent)
 	}
 	parts := listenerParts{
@@ -1529,6 +1541,7 @@ func main() {
 		privateProjects:         private,
 		presence:                &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
 		repositoryWarnings:      &repositoryWarningCache{},
+		lookupLaneWarnings:      &lookupLaneWarnings{},
 		registrationBudget:      storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
@@ -1551,7 +1564,8 @@ func main() {
 		ciDebounce:                   ciDebounce,
 		ciLegacyHeld:                 ciLegacyHeld,
 	}
-	var kvLoopsDone []<-chan struct{}
+	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, deliveryConfig, roleWakeInterval,
+		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
 	}
@@ -1574,6 +1588,9 @@ func main() {
 		}()
 		kvLoopsDone = append(kvLoopsDone, done)
 		loops.mergeState = mergeStateReady
+	}
+	if err := parts.startIntakeReader(stopping, intakeCfg, webhookGate, webhookCfg, met, logger.Slog()); err != nil {
+		fatalListener(err)
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 	if endpointsOn {
@@ -1725,6 +1742,8 @@ type listenerParts struct {
 	caches       []listenerCache
 	known        *session.KnownSessions
 	stopPasses   func()
+	stopIntake   context.CancelFunc
+	intakeDone   <-chan struct{}
 	reports      *reportKeeper
 	records      *censusRecords
 	rewrites     *sessionRewrites
@@ -1773,6 +1792,9 @@ func fatalListener(v ...any) {
 }
 
 func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
+	if parts.stopIntake != nil {
+		parts.stopIntake()
+	}
 	if loops.stop != nil {
 		loops.stop()
 	}
@@ -1817,6 +1839,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	observeBeforeKVLoopsWait()
 	if loops.beforeKVLoopsWait != nil {
 		loops.beforeKVLoopsWait()
+	}
+	if parts.intakeDone != nil && !closedWithin(shutdownCtx, parts.intakeDone) {
+		logger.Warn("intake reader still running at shutdown")
 	}
 	for _, done := range loops.kvLoopsDone {
 		if !closedWithin(shutdownCtx, done) {

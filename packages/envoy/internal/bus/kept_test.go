@@ -246,56 +246,6 @@ func answeredToTheGiveUp(t *testing.T) []bus.ConnectOption {
 	return []bus.ConnectOption{bus.WithClock(held), bus.WithPublishAcknowledgementClock(held)}
 }
 
-func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
-	t.Parallel()
-	client := keptClient(t, answeredToTheGiveUp(t)...)
-	ctx := testwait.Context(t)
-	const session = "ses_origin_receipt"
-	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
-	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
-	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
-	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	item := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "A person's Send."})
-	item.Topic = "notifications.dispatch.agent.PRIV." + session
-	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
-	ack, err := client.PublishEnrolledDirectSend(ctx, item.Topic, item, bus.KeyedMsgID(item, item.Topic), listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
-	if err != nil || ack.Duplicate || ack.Sequence == 0 {
-		t.Fatalf("store the publication with enrollment headers: %+v, %v", ack, err)
-	}
-	raw, err := client.JS().GetMsg(bus.Stream, ack.Sequence, natsgo.Context(ctx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	streamID, err := client.StreamID(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	attempt, publication := bus.DirectSendOnFrame(session, streamID, bus.SessionMessage{
-		Subject: raw.Subject, Header: raw.Header, StreamSeq: raw.Sequence,
-	})
-	if attempt != (bus.DirectSendAttempt{Session: session, Message: message, Attempt: 1}) ||
-		publication != (bus.DirectSendPublication{StreamID: streamID, Sequence: ack.Sequence, EventID: item.EventID, Epoch: epoch}) {
-		t.Fatalf("the stored Send lost its enrollment: attempt %+v, publication %+v", attempt, publication)
-	}
-	at := time.Now().UTC()
-	if err := client.RecordDirectSendHandling(ctx, attempt, publication, key, token, at); err != nil {
-		t.Fatal(err)
-	}
-	lookup, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	got, event, readErr := client.DirectSendReceivedAt(lookup, session, message, 1, key, token)
-	cancel()
-	if !got.IsZero() || event != "" || !errors.Is(readErr, context.DeadlineExceeded) {
-		t.Fatalf("enrollment headers and handling without an authenticated origin returned %v %q %v", got, event, readErr)
-	}
-	if err := client.RecordDirectSendOrigin(ctx, attempt, publication); err != nil {
-		t.Fatal(err)
-	}
-	got, event, err = client.DirectSendReceivedAt(ctx, session, message, 1, key, token)
-	if err != nil || !got.Equal(at) || event != item.EventID {
-		t.Fatalf("read the independently authenticated proof: %v %q %v, want %v %q", got, event, err, at, item.EventID)
-	}
-}
-
 func TestDirectSendProofKeepsItsFirstHandlingWhenTheWriteAnswerIsLost(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

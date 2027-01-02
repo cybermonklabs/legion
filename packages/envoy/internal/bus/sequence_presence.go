@@ -287,7 +287,7 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 		return sequenceSnapshot{}, response.Error
 	}
 	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != stream {
-		return sequenceSnapshot{}, errors.New("detailed stream info has an unexpected type or stream name")
+		return sequenceSnapshot{}, fmt.Errorf("%w: detailed stream info has an unexpected type or stream name", ErrOtherAnswer)
 	}
 	if err := answeredByLeader(response.Cluster, response.Config.Replicas); err != nil {
 		return sequenceSnapshot{}, err

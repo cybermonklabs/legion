@@ -562,7 +562,7 @@ func timeAPassOverStoredEvents(t *testing.T) {
 		}},
 	)
 
-	rig.deps.Store, rig.deps.Publisher = database, &recordingPublisher{}
+	rig.deps.Store, rig.deps.Publisher, rig.deps.ControllerDeliveryGate = database, &recordingPublisher{}, true
 	outbox := holding(t, rig.deps)
 	pending, stopped, _, err := readBatch(ctx, rig.deps, outbox.instance)
 	if err != nil || stopped || len(pending) != len(written) {
@@ -884,7 +884,7 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	rig := newTimedRig(clocktest.New(created.Add(time.Hour)))
 	rig.deps.Store = database
 	found := &lookups{eventIntents: map[int64][]eventIntent{}}
-	if err := loadEventIntents(ctx, database.Pool, []int64{event.ID}, found); err != nil {
+	if err := loadEventIntents(ctx, database.Pool, nil, []int64{event.ID}, found); err != nil {
 		t.Fatalf("load the event's intents: %v", err)
 	}
 	due, err := New(rig.deps).loadDuePassIntents(ctx, false, nil)

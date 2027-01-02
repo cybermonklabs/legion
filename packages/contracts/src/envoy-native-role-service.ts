@@ -1,7 +1,6 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { decodeEnvelope } from "./envelope";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
-import { MARK_PROJECTS_MAX } from "./envoy-native-marks";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import { ROLE_HOLDER_STATES, type RoleHolderState } from "./envoy-native-roles";
 import {
@@ -32,6 +31,7 @@ export const ROLE_SERVICE_REQUEST_MAX_BYTES = 1048576;
 export const ROLE_SERVICE_ANSWER_MAX_BYTES = 16384;
 export const ROLE_SERVICE_TEXT_MAX_BYTES = 4096;
 export const ROLE_AUTHORITY_MAX_BYTES = 16384;
+export const ROLE_SEND_PROJECTS_MAX = 64;
 export const ROLE_UNAVAILABLE_RETRY_MS = 1000;
 /** How long the role service waits for a listener's answer to a send: the listener's longest answer, 8
  *  seconds, and one for the two hops. A caller of the role service waits longer than this. */
@@ -130,7 +130,7 @@ export interface RoleServiceCaller {
  * role service, which takes a second text under one id for a repeat.
  *
  * `projects` is every project that the message names, sorted by their bytes, each once, at most
- * `MARK_PROJECTS_MAX`. It is no right: the caller's rights are in `authority` alone.
+ * `ROLE_SEND_PROJECTS_MAX`. It is no right: the caller's rights are in `authority` alone.
  *
  * `envelope` is the message, its bytes carried unchanged. The stored message keeps its `event_id` for
  * a caller of kind `dispatch` alone; for every other caller the listener makes one, and the answer
@@ -522,7 +522,7 @@ export function decodeRoleSendRequest(body: string | Uint8Array): RoleSendReques
     publication_id: r.text("publication_id", ROLE_SERVICE_TEXT_MAX_BYTES, true),
     role,
     project,
-    projects: readProjectKeys(r, MARK_PROJECTS_MAX),
+    projects: readProjectKeys(r, ROLE_SEND_PROJECTS_MAX),
     envelope,
     delivery_mode: r.oneOf("delivery_mode", ROLE_DELIVERY_MODES),
     authority,

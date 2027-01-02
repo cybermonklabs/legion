@@ -138,7 +138,7 @@ func newRoomRig(t *testing.T, path roomPath, form subjectnames.SessionCopyForm) 
 	t.Helper()
 	rig := newRoleRig(t)
 	seedIssue(t, rig.database, "T-1", nil)
-	deps := rig.withIssueMessages(t, rig.deps())
+	deps := rig.withIssueMessages(t, rig.guardedDeps(t, nil))
 	deps.SessionCopyForm = form
 	return &roomRig{roleRig: rig, outbox: holding(t, deps), path: path, form: form, writer: model.Actor{Kind: "user", ID: "alice"}}
 }
@@ -353,7 +353,7 @@ func handsOverInTheRoomItLeft(t *testing.T, form subjectnames.SessionCopyForm) {
 	if err != nil {
 		t.Fatalf("build the event's envelope: %v", err)
 	}
-	item.Topic = subjectnamestest.RoleTopic(role)
+	item.Topic, item.ControllerDelivery = subjectnamestest.RoleTopic(role), contracts.ControllerDeliveryRoutine
 	encoded, err := json.Marshal(item)
 	if err != nil {
 		t.Fatalf("encode the event's envelope: %v", err)
@@ -366,13 +366,14 @@ func handsOverInTheRoomItLeft(t *testing.T, form subjectnames.SessionCopyForm) {
 	if item, err = envelope(body(atRoom), "", nil); err != nil {
 		t.Fatalf("build the event's envelope: %v", err)
 	}
-	item.Topic = subjectnamestest.RoleTopic(role)
+	item.Topic, item.ControllerDelivery = subjectnamestest.RoleTopic(role), contracts.ControllerDeliveryRoutine
 	publisher := claimedUnderTheKeep(rig.client, func() {
 		if err := rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true}); err != nil {
 			t.Errorf("claim %s under the keep: %v", role, err)
 		}
 	})
-	deps := rig.publisherOn(publisher)
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
 	deps.SessionCopyForm = form
 	keep := &roleForward{project: "TT", keptFor: role, resolvedAt: deps.now()}
 	if err := <-keep.send(t.Context(), deps, publisher.WindowUntil(nil), item, newKeptHandovers()); err != nil {

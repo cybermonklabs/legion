@@ -24,16 +24,18 @@ func TestAListenersRenderedGrantStoresAndReadsItsNotice(t *testing.T) {
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	}})
-	admin := relayRigClient(t, server.AdminURL)
+	provisionOriginSizeNoticeStream(t, server.AdminURL)
+	admin := relayRigClient(t, server.AdminURL, originSizeAdmissionOptions()...)
 	addStreamSubject(t, admin.JS(), native.NoticePrefix+">")
-	writer, err := bus.Connect([]string{server.URL()}, bus.WithName("notice-writer"), bus.WithCredential(testnats.SeedOption(t, seed), nil))
+	writer, err := bus.Connect([]string{server.URL()}, append([]bus.ConnectOption{bus.WithName("notice-writer"), bus.WithCredential(testnats.SeedOption(t, seed), nil)}, originSizeAdmissionOptions()...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(writer.Close)
-	rig := newHourRigOn(t, server.AdminURL)
+	rig := newHourRigOn(t, server.AdminURL, originSizeAdmissionOptions()...)
 	cfg := rig.listeners[0].cfg
 	cfg.client, cfg.publishDeadLetter = writer, writer.PublishOwnNotice
+	enableOriginSizeNoticeAdmission(t, &cfg, admin)
 	item := listenerCopy("notice-grant", "ses_notice_grant", "the message")
 	ended := endedOriginCopy{path: originCopyLane, role: "notice-grant", origin: item.Topic, item: item, refusal: errors.New("too large")}
 	if err := ended.end(t.Context(), cfg); err != nil {

@@ -412,6 +412,7 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 					forward := row.forward
 					forward.resolvedAt = time.Now()
 					batch := []*batchEvent{{pendingEvent: pendingEvent{event: event, owner: "T-1", due: true}, item: item,
@@ -419,7 +420,7 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 					if row.mentioned {
 						batch = append(batch, &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: 62}, owner: "T-1", due: true},
 							delivered: recordedSet{}, destinationsOf: []destination{{subject: intentSubject(mentionID),
-								intent: &model.DeliveryIntent{ID: mentionID, Target: "role:" + role, Addressee: role, DedupeID: mentionID}}}})
+								intent: &model.DeliveryIntent{ID: mentionID, Target: "role:" + role, Addressee: role, DedupeID: mentionID, ControllerDelivery: contracts.ControllerDeliveryDeliberate}}}})
 					}
 					var keys []string
 					for _, sending := range batch {

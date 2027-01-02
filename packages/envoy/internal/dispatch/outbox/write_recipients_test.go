@@ -158,7 +158,7 @@ func privateChildFactWaitsForArchitect(t *testing.T, next string, vacant bool) {
 	}
 	fact := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("TT-1"), Type: contracts.DispatchChildStatus, Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{contracts.DispatchChildKeyField: "PRIV-1", "from": "todo", "to": "in_progress"},
+		Payload: model.ChildStatusEventPayload{ChildKey: "PRIV-1", From: "todo", To: "in_progress"},
 	})
 	expanded := false
 	deps := rig.guardedDeps(t, nil)
@@ -241,7 +241,7 @@ func TestAPrivateChildFactKeepsItsOrdinaryRoleRoute(t *testing.T) {
 	}
 	fact := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new("TT-1"), Type: contracts.DispatchChildStatus, Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{contracts.DispatchChildKeyField: "PRIV-1", "from": "in_progress", "to": "done"},
+		Payload: model.ChildStatusEventPayload{ChildKey: "PRIV-1", From: "in_progress", To: "done"},
 	})
 	holding(t, rig.guardedDeps(t, nil)).scan(ctx, unfenced{})
 	if got := recv.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(fact.ID) {
@@ -272,7 +272,7 @@ func TestATopLevelWorkCommentReachesItsArchitectWithoutAPrimaryDocument(t *testi
 	post := seedThreadComment(t, rig.database, "TT-1", "", author, nil)
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new("TT-1"), Type: "comment.created", Actor: author, Notify: true,
-		Payload: map[string]any{"id": post, "body": "The repaired pipeline reached staging."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: post, Body: "The repaired pipeline reached staging."}},
 	})
 
 	deps := rig.guardedDeps(t, map[string]string{feedRole: feedHolder})
@@ -320,7 +320,7 @@ func TestATopLevelWorkCommentWaitsForANonControllerArchitect(t *testing.T) {
 	post := seedThreadComment(t, rig.database, issue, "", alice, nil)
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(issue), Type: "comment.created", Actor: alice, Notify: true,
-		Payload: map[string]any{"id": post, "body": "The repaired pipeline reached staging."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: post, Body: "The repaired pipeline reached staging."}},
 	})
 
 	outbox.scan(ctx, unfenced{})
@@ -339,7 +339,7 @@ func TestATopLevelWorkCommentWaitsForANonControllerArchitect(t *testing.T) {
 	root := seedThreadComment(t, rig.database, issue, "", model.Actor{Kind: "session", ID: feedHolder}, nil)
 	reply := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(issue), Type: "comment.created", Actor: alice, Notify: true,
-		Payload: map[string]any{"id": seedThreadComment(t, rig.database, issue, "", alice, &root), "reply_to": root},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: seedThreadComment(t, rig.database, issue, "", alice, &root), ReplyTo: &root}},
 	})
 	mention := createdID(t, "explicit mention", dispatchAs(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "Can you confirm receipt?", "mentions": []map[string]any{{"target": "session:" + feedHolder}}}))
@@ -389,7 +389,7 @@ func TestAWorkReplyReachesItsArchitectWhenTheOldRouteNamesAController(t *testing
 	reply := seedThreadComment(t, rig.database, issue, "", author, &root)
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(issue), Type: "comment.created", Actor: author, Notify: true,
-		Payload: map[string]any{"id": reply, "reply_to": root, "body": "The pipeline finished staging."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: reply, ReplyTo: &root, Body: "The pipeline finished staging."}},
 	})
 
 	holding(t, rig.guardedDeps(t, map[string]string{feedRole: feedHolder})).scan(ctx, unfenced{})
@@ -424,7 +424,7 @@ func TestAReplyStillReachesItsAuthorWhoClaimsControllerJustBeforePublish(t *test
 	reply := seedMessage(t, rig.database, issue, person, "Here is the answer", &parent)
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(issue), Type: "message.created", Actor: person, Notify: true,
-		Payload: map[string]any{"id": reply, "in_reply_to": parent},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: reply, InReplyTo: &parent}},
 	})
 	deps := rig.deps()
 	claimed := false
@@ -456,7 +456,7 @@ func TestAnAgentCommentAnswerReachesItsAuthorWhoClaimsTheFirstControllerRoleBefo
 	reply := seedComment(t, rig.database, issue, answerer, "The change can ship.", &question)
 	answer := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(issue), Type: "comment.answered", Actor: answerer, Notify: false,
-		Payload: map[string]any{"id": reply, "reply_to": question, "answers": question, "body": "The change can ship."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: reply, ReplyTo: &question, Answers: &question, Body: "The change can ship."}},
 	})
 	deps := rig.deps()
 	selected, err := SelectWriteDestinations(ctx, t.Context, deps, []int64{answer.ID})
@@ -539,7 +539,7 @@ func addressedAnswerSurvivesControllerRelease(t *testing.T, inAsk bool) {
 	question := seedComment(t, rig.database, issue, author, "May the change ship?", nil)
 	reply := seedComment(t, rig.database, issue, answerer, "The change may ship.", &question)
 	kind := "comment.answered"
-	payload := map[string]any{"id": reply, "reply_to": question, "answers": question, "body": "The change may ship."}
+	payload := model.CommentEventPayload{Comment: model.Comment{ID: reply, ReplyTo: &question, Answers: &question, Body: "The change may ship."}}
 	if inAsk {
 		ask := seedAsk(t, rig.database, issue, model.Actor{Kind: "user", ID: "alice"}, "What can ship?")
 		seedFollower(t, rig.database, ask, feedHolder)
@@ -550,8 +550,7 @@ func addressedAnswerSurvivesControllerRelease(t *testing.T, inAsk bool) {
 			t.Fatalf("record the two comments in the ask thread: %v", err)
 		}
 		kind = "comment.created"
-		delete(payload, "reply_to")
-		payload["ask_id"] = ask
+		payload.ReplyTo, payload.AskID = nil, &ask
 	}
 	answer := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(issue), Type: kind, Actor: answerer, Notify: false, Payload: payload,
@@ -718,7 +717,7 @@ func TestAutomaticFactsWaitForANonControllerArchitect(t *testing.T) {
 				t.Fatal(err)
 			}
 			author := model.Actor{Kind: "user", ID: "alice"}
-			var payload map[string]any
+			var payload any
 			if tc.kind == contracts.DispatchChildStatus {
 				if _, err := rig.database.Pool.Exec(ctx, `insert into issues
 					(key, project_key, number, title, created_by, rank, parent_key)
@@ -726,9 +725,9 @@ func TestAutomaticFactsWaitForANonControllerArchitect(t *testing.T) {
 					issue); err != nil {
 					t.Fatal(err)
 				}
-				payload = map[string]any{contracts.DispatchChildKeyField: "TT-2", "from": "todo", "to": "in_progress"}
+				payload = model.ChildStatusEventPayload{ChildKey: "TT-2", From: "todo", To: "in_progress"}
 			} else {
-				payload = map[string]any{"artifact_id": seedDocument(t, rig.database, new(issue), "notes", author)}
+				payload = model.ArtifactHumanEditedEventPayload{ArtifactID: seedDocument(t, rig.database, new(issue), "notes", author)}
 			}
 			event := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new(issue), Type: tc.kind, Actor: author, Notify: true, Payload: payload,
@@ -826,11 +825,11 @@ func TestAFailedRecipientLookupLeavesAnotherOwnersRouteAvailable(t *testing.T) {
 	}{
 		{"carried approval", "select answer.id", model.Event{
 			ID: 1, IssueKey: new("TT-1"), Actor: alice, Type: "ask.answered", Notify: true,
-			Payload: map[string]any{"id": ask, "kind": "approval", "named_targets": []any{"session:explicit-answer-party"}},
+			Payload: answeredPayload(model.Ask{ID: ask, Kind: "approval"}, "session:explicit-answer-party"),
 		}},
 		{"private project", "from projects where key = any", model.Event{
 			ID: 2, IssueKey: new("TT-1"), Actor: alice, Type: contracts.DispatchChildStatus, Notify: true,
-			Payload: map[string]any{contracts.DispatchChildKeyField: "PRIV-1"},
+			Payload: model.ChildStatusEventPayload{ChildKey: "PRIV-1"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -844,7 +843,7 @@ func TestAFailedRecipientLookupLeavesAnotherOwnersRouteAvailable(t *testing.T) {
 				_, _ = eventDestinations(item, want)
 			}
 			if tc.name == "carried approval" {
-				read, err := loadLookups(ctx, database.Pool, want)
+				read, err := loadLookups(ctx, database.Pool, nil, want)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -857,7 +856,7 @@ func TestAFailedRecipientLookupLeavesAnotherOwnersRouteAvailable(t *testing.T) {
 			}
 			fault := errors.New("one recipient statement refused")
 			db := &refusedRecipientQuery{Queryer: database.Pool, part: tc.queryPart, err: fault}
-			found, err := loadLookups(ctx, db, want)
+			found, err := loadLookups(ctx, db, nil, want)
 			if err != nil || db.hits != 1 {
 				t.Fatalf("batch lookup hit the planted fault %d times and returned %v, want the other reads retained", db.hits, err)
 			}

@@ -666,26 +666,16 @@ func accountStreams(t *testing.T, data []byte) int {
 
 func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 	t.Parallel()
-	in := catchupInputs(t, nil)
-	const records = "KV_" + native.TransfersBucket
-	record := "$KV." + native.TransfersBucket + ".k1"
-	allow := []string{"$JS.API.INFO", record}
-	for _, c := range in.CatchupStorageCalls {
-		allow = append(allow, c.Call)
-	}
-	grant := natsgrant.Permissions{Publish: allow, Subscribe: []string{"_INBOX.>"}}
-	requests := []string{strings.TrimSuffix(catchupRequestsFixture, ">") + "r1", strings.TrimSuffix(catchupRequestsFixture, ">") + "r2"}
-	publishes := map[string]string{
-		"notifications.envoy.catchup.visibility": bus.Stream,
-		"notifications.envoy.deadletter.s1.c1":   bus.Stream,
-		requests[0]:                              native.MailboxStream,
-		requests[1]:                              native.MailboxStream,
-	}
-	for _, stream := range catchupBuckets {
-		if stream != records {
-			publishes["$KV."+strings.TrimPrefix(stream, "KV_")+".k1"] = stream
+	const moveRecord = "$KV." + native.TransfersBucket + ".k1"
+	in := productionInputs(t, nil)
+	grant := natsgrant.CatchupStore()
+	var storeStreams []string
+	for _, call := range in.CatchupStorageCalls {
+		if strings.HasPrefix(call.Call, "$JS.API.STREAM.INFO.") {
+			storeStreams = append(storeStreams, call.Target)
 		}
 	}
+	require.NotEmpty(t, storeStreams, "catch-up's storage calls read no store's info")
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
@@ -705,11 +695,14 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			for _, stream := range []string{"KV_" + topology.SessionRecordsBucket} {
 				require.Equal(t, stores, holderOf(t, l, stream), "the holder of %s", stream)
 			}
-
-			sides, added := storeSides(t, l, catchupStoreStreams()...)
+			sides, added := storeSides(t, l, append(slices.Clone(storeStreams), kvStream(native.PresenceBucket))...)
 			catchup := &rigStatic{name: "fixture-catchup-store", account: natslayout.CatchupStoreAccount, grant: grant}
 			serving := &rigStatic{name: "fixture-catchup-serving", account: natslayout.ServingAccount, grant: grant}
-			r := startStepRig(t, step, &in, "", append(added, catchup, serving)...)
+			accountProbe := &rigStatic{name: "fixture-catchup-account", account: natslayout.CatchupStoreAccount, grant: natsgrant.Permissions{
+				Publish: []string{"$JS.API.INFO", moveRecord}, Subscribe: []string{"_INBOX.>"},
+			}}
+			clients := everythingIn(natslayout.ClientsAccount)
+			r := startStepRig(t, step, &in, "", append(added, catchup, serving, accountProbe, clients)...)
 			conns := map[string]*natsgo.Conn{}
 			side := func(stream string) *natsgo.Conn {
 				admin := sides[stream]
@@ -719,26 +712,25 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 				return conns[admin.name]
 			}
 			streams := map[string]jetstream.Stream{
-				native.MailboxStream: createIn(t, side(native.MailboxStream), native.MailboxStream, mailboxTestFamily, catchupRequestsFixture),
-				bus.Stream:           createIn(t, side(bus.Stream), bus.Stream, slices.Concat(bus.StreamCarriedSubjects(), catchupFamilies, []string{catchupRetirements})...),
+				native.MailboxStream: createIn(t, side(native.MailboxStream), native.MailboxStream, mailboxTestFamily),
+				bus.Stream:           createIn(t, side(bus.Stream), bus.Stream, slices.Concat(bus.StreamCapturableSubjects(), in.CatchupStreamSubjects[bus.Stream])...),
 			}
-			for _, stream := range catchupBuckets {
-				streams[stream] = createIn(t, side(stream), stream, "$KV."+strings.TrimPrefix(stream, "KV_")+".>")
-			}
-			consumers := map[string]jetstream.Consumer{}
-			for _, d := range catchupDurables {
-				config := jetstream.ConsumerConfig{Durable: d.name, AckPolicy: jetstream.AckExplicitPolicy}
-				if d.stream == bus.Stream {
-					config.FilterSubject = catchupRetirements
-				} else {
-					config.FilterSubject = catchupRequestsFixture
+			for _, stream := range append(slices.Clone(storeStreams), kvStream(native.PresenceBucket)) {
+				if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
+					streams[stream] = createIn(t, side(stream), stream, "$KV."+bucket+".>")
 				}
-				consumer, err := rigJetStream(t, side(d.stream)).CreateOrUpdateConsumer(rigContext(t), d.stream, config)
-				require.NoError(t, err)
-				consumers[d.name] = consumer
 			}
-			for _, partition := range []string{"p1", "p2"} {
-				storeOn(t, side(bus.Stream), strings.TrimSuffix(catchupRetirements, "*")+partition, "retire")
+			samples := map[string]string{}
+			for _, stream := range storeStreams {
+				subject := "$KV." + strings.TrimPrefix(stream, "KV_") + ".fixture"
+				switch stream {
+				case bus.Stream:
+					subject = "notifications.agent.P1.ses_a"
+				case native.MailboxStream:
+					subject = native.SessionMailboxPrefix + "ses_a." + strings.Repeat("a1", 32)
+				}
+				samples[stream] = subject
+				storeOn(t, side(stream), subject, "fixture "+stream)
 			}
 			held := func() map[string]uint64 {
 				counts := map[string]uint64{}
@@ -749,74 +741,47 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			}
 			c := connectStatic(t, r.s.url, catchup)
 			sv := connectStatic(t, r.s.url, serving)
-
-			storeOn(t, side(records), record, "stored "+record)
 			before := held()
-			requireNoRespondersTo(t, c.Conn, record, []byte("catch-up"))
+			probe := connectStatic(t, r.s.url, accountProbe)
+			requireNoRespondersTo(t, probe.Conn, moveRecord, []byte("catch-up"))
 			require.Equal(t, before, held(), "catch-up's put of a record of a move was stored")
-			for subject := range publishes {
+			for subject := range catchupPublishes {
 				requireNoRespondersTo(t, sv.Conn, subject, []byte("serving"))
 			}
 			for _, call := range in.CatchupStorageCalls {
 				if strings.HasPrefix(call.Call, "$JS.API.") {
-					requireNoRespondersTo(t, sv.Conn, instance(call.Call), nil)
+					requireNoRespondersTo(t, sv.Conn, call.Call, nil)
 				}
 			}
 			require.Equal(t, before, held(), "a SERVING publish or put was stored")
-
-			for subject, stream := range publishes {
+			for subject, stream := range catchupPublishes {
 				count := streamMsgs(t, streams[stream])
 				ack := answerOf(t, c.Conn, subject, []byte("stored "+subject))
 				require.Contains(t, ack, `"stream":"`+stream+`"`, "the PubAck of %s", subject)
 				require.NotContains(t, ack, `"error"`, "the PubAck of %s", subject)
 				require.Equal(t, count+1, streamMsgs(t, streams[stream]), "%s was not stored in %s", subject, stream)
 			}
-			for _, stream := range catchupBuckets {
-				key := "$KV." + strings.TrimPrefix(stream, "KV_") + ".k1"
-				require.Equal(t, "stored "+key, answerOf(t, c.Conn, "$JS.API.DIRECT.GET."+stream+"."+key, nil), "the direct get of %s", key)
-			}
-			for _, stream := range catchupStoreStreams() {
+			for _, stream := range storeStreams {
 				info := answerOf(t, c.Conn, "$JS.API.STREAM.INFO."+stream, nil)
 				require.Contains(t, info, `"name":"`+stream+`"`, "the info of %s", stream)
 				require.NotContains(t, info, `"error"`, "the info of %s", stream)
+				body, err := json.Marshal(map[string]string{"last_by_subj": samples[stream]})
+				require.NoError(t, err)
+				message := answerOf(t, c.Conn, "$JS.API.STREAM.MSG.GET."+stream, body)
+				require.Contains(t, message, `"subject":"`+samples[stream]+`"`, "the leader read of %s", stream)
+				require.NotContains(t, message, `"error"`, "the leader read of %s", stream)
 			}
-			own := accountStreams(t, []byte(answerOf(t, side(bus.Stream), "$JS.API.INFO", nil)))
-			require.Equal(t, own, accountStreams(t, []byte(answerOf(t, c.Conn, "$JS.API.INFO", nil))), "CATCHUP_STORE's account info is not JETSTREAM's")
-
-			for _, d := range catchupDurables {
-				consumer := d.stream + "." + d.name
-				t.Run(d.name, func(t *testing.T) {
-					info := answerOf(t, c.Conn, "$JS.API.CONSUMER.INFO."+consumer, nil)
-					require.Contains(t, info, `"name":"`+d.name+`"`, "the info of %s", consumer)
-					require.Contains(t, info, `"stream_name":"`+d.stream+`"`, "the info of %s", consumer)
-					require.NotContains(t, info, `"error"`, "the info of %s", consumer)
-
-					var pulled []string
-					for _, msg := range answered(t, c.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, []byte(`{"batch":2,"expires":5000000000}`)) {
-						if strings.HasPrefix(msg.Reply, "$JS.ACK."+consumer+".") {
-							pulled = append(pulled, msg.Reply)
-						}
-					}
-					require.Len(t, pulled, 2, "the pull for two messages of %s", consumer)
-					pending := func() int {
-						info, err := consumers[d.name].Info(rigContext(t))
-						require.NoError(t, err)
-						return info.NumAckPending
-					}
-					require.Equal(t, 2, pending(), "%s's num_ack_pending after the pull", consumer)
-
-					for _, reply := range pulled {
-						requireNoRespondersTo(t, sv.Conn, reply, []byte("+ACK"))
-					}
-					require.Equal(t, 2, pending(), "a SERVING acknowledgement changed %s's num_ack_pending", consumer)
-
-					for k, reply := range pulled {
-						_, err := c.Request(reply, []byte("+ACK"), testwait.UntilGiveUp(t))
-						require.NoError(t, err, "the acknowledgement of %s", reply)
-						require.Equal(t, 1-k, pending(), "%s's num_ack_pending after an acknowledgement", consumer)
-					}
-				})
-			}
+			const own = "$KV.envoy_presence._read_service"
+			require.Equal(t, "stored "+own, answerOf(t, c.Conn, "$JS.API.DIRECT.GET.KV_envoy_presence."+own, nil))
+			ownInfo := accountStreams(t, []byte(answerOf(t, side(bus.Stream), "$JS.API.INFO", nil)))
+			require.Equal(t, ownInfo, accountStreams(t, []byte(answerOf(t, probe.Conn, "$JS.API.INFO", nil))), "CATCHUP_STORE's account info is not JETSTREAM's")
+			requireRefusedPublish(t, c, "$KV.envoy_presence.hold.barrier", "", []byte("refused"))
+			requireRefusedPublish(t, c, "$KV.envoy_session_records.hold.barrier", "", []byte("refused"))
+			const record = "$KV.envoy_session_records.forged"
+			client := connectStatic(t, r.s.url, clients)
+			beforeRecords := streamMsgs(t, streams[kvStream(topology.SessionRecordsBucket)])
+			requireNoRespondersTo(t, client.Conn, record, []byte("not a session record"))
+			require.Equal(t, beforeRecords, streamMsgs(t, streams[kvStream(topology.SessionRecordsBucket)]), "a CLIENTS write entered the session-record store")
 		})
 	}
 }

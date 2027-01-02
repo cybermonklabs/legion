@@ -5,9 +5,9 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -483,8 +483,8 @@
- 	for _, subject := range bus.StreamCarriedSubjects() {
+@@ -531,9 +531,9 @@
  		switch subject {
+ 		case bus.PrivateLegionWakeSubjects():
  		case bus.KeptTopicPrefix + ">":
  			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">",
 -				bus.ControllerDeliveryPermits+">", bus.ControllerDeliveryDuplicates+">", bus.UnseenSessionSubject)
@@ -15,3 +15,4 @@
  		case contracts.LegionNoticeTopicPrefix + ">":
  			families = append(families,
  				bus.LegionWakeTopic,
+ 				contracts.LegionWakeSubject("*"),

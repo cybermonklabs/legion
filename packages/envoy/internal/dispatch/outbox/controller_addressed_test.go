@@ -49,49 +49,53 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 	doc := seedDocument(t, rig.database, new(issue), "notes", controller, []model.Actor{controller, agent})
 
 	outbox := holding(t, rig.guardedDeps(t, map[string]string{feedRole: feedHolder}))
+	agentTarget, controllerTarget := "session:"+agent.ID, "session:"+feedHolder
+	carried := model.Ask{ID: controllerAsk, Kind: "approval", Answer: &model.AskAnswer{Text: new("A carried review")}}
 	for _, tc := range []struct {
 		name, kind string
 		actor      model.Actor
 		notify     bool
-		payload    map[string]any
+		payload    any
 		copies     int
 	}{
-		{"issue route", "comment.created", person, true, nil, 0},
-		{"document credit", "artifact.human_edited", person, true, map[string]any{"artifact_id": doc}, 0},
-		{"unsubscribe request", "subscription.remove_requested", person, true, map[string]any{
-			"session_id": feedHolder, "topics": []any{"notifications.dispatch.issue.TT-1.>"},
+		{"issue route", "comment.created", person, true, model.CommentEventPayload{}, 0},
+		{"document credit", "artifact.human_edited", person, true, model.ArtifactHumanEditedEventPayload{ArtifactID: doc}, 0},
+		{"unsubscribe request", "subscription.remove_requested", person, true, model.SubscriptionRemovedEventPayload{
+			SessionID: feedHolder, Topics: []string{"notifications.dispatch.issue.TT-1.>"},
 		}, 1},
-		{"followed answer", "ask.answered", person, true, map[string]any{"id": followedAsk}, 0},
-		{"restored answer", "ask.answered", person, false, map[string]any{"id": controllerAsk, "restored": true}, 0},
-		{"carried approval", "ask.answered", person, true, map[string]any{"id": controllerAsk, "kind": "approval", "answer": map[string]any{"text": "A carried review"}}, 0},
-		{"a later genuine approval", "ask.answered", person, true, map[string]any{"id": controllerAsk, "kind": "approval", "answer": map[string]any{"text": "A carried review"}}, 1},
-		{"real answer", "ask.answered", person, true, map[string]any{"id": controllerAsk}, 1},
-		{"agent ask reply", "comment.created", agent, false, map[string]any{"ask_id": controllerAsk}, 1},
-		{"agent named answer", "ask.answered", agent, false, map[string]any{"id": followedAsk, "named_targets": []string{"role:" + feedRole}}, 1},
-		{"agent named role and session once", "ask.answered", agent, false, map[string]any{"id": followedAsk, "named_targets": []string{"role:" + feedRole, "session:" + feedHolder}}, 1},
-		{"person thread reply", "comment.created", person, true, map[string]any{"reply_to": root}, 1},
-		{"agent thread reply", "comment.created", agent, false, map[string]any{"reply_to": root}, 1},
-		{"answer to a specific comment", "comment.created", agent, false, map[string]any{"reply_to": unrelatedRoot, "answers": answered}, 1},
-		{"exact comment reply after unfollow", "comment.created", person, true, map[string]any{"reply_to": leftRoot, "answers": leftAnswer}, 1},
-		{"incidental reply after unfollow", "comment.created", person, true, map[string]any{"reply_to": leftRoot}, 0},
-		{"agent reply in a controller message thread", "message.created", agent, false, map[string]any{"in_reply_to": messageReply}, 1},
-		{"exact message reply with inherited target", "message.answered", person, false, map[string]any{
-			"in_reply_to": rootMessage, "target": "session:" + agent.ID, "thread_target": "session:" + agent.ID, "inherited_target": true,
+		{"followed answer", "ask.answered", person, true, answeredPayload(model.Ask{ID: followedAsk}), 0},
+		{"restored answer", "ask.answered", person, false, model.AskAnsweredEventPayload{
+			AskEventPayload: model.AskEventPayload{Ask: model.Ask{ID: controllerAsk}, Restored: true},
+		}, 0},
+		{"carried approval", "ask.answered", person, true, answeredPayload(carried), 0},
+		{"a later genuine approval", "ask.answered", person, true, answeredPayload(carried), 1},
+		{"real answer", "ask.answered", person, true, answeredPayload(model.Ask{ID: controllerAsk}), 1},
+		{"agent ask reply", "comment.created", agent, false, model.CommentEventPayload{Comment: model.Comment{AskID: &controllerAsk}}, 1},
+		{"agent named answer", "ask.answered", agent, false, answeredPayload(model.Ask{ID: followedAsk}, "role:"+feedRole), 1},
+		{"agent named role and session once", "ask.answered", agent, false, answeredPayload(model.Ask{ID: followedAsk}, "role:"+feedRole, "session:"+feedHolder), 1},
+		{"person thread reply", "comment.created", person, true, model.CommentEventPayload{Comment: model.Comment{ReplyTo: &root}}, 1},
+		{"agent thread reply", "comment.created", agent, false, model.CommentEventPayload{Comment: model.Comment{ReplyTo: &root}}, 1},
+		{"answer to a specific comment", "comment.created", agent, false, model.CommentEventPayload{Comment: model.Comment{ReplyTo: &unrelatedRoot, Answers: &answered}}, 1},
+		{"exact comment reply after unfollow", "comment.created", person, true, model.CommentEventPayload{Comment: model.Comment{ReplyTo: &leftRoot, Answers: &leftAnswer}}, 1},
+		{"incidental reply after unfollow", "comment.created", person, true, model.CommentEventPayload{Comment: model.Comment{ReplyTo: &leftRoot}}, 0},
+		{"agent reply in a controller message thread", "message.created", agent, false, model.MessageEventPayload{Message: model.Message{InReplyTo: &messageReply}}, 1},
+		{"exact message reply with inherited target", "message.answered", person, false, model.MessageEventPayload{
+			Message: model.Message{InReplyTo: &rootMessage, Target: &agentTarget}, ThreadTarget: agentTarget, InheritedTarget: true,
 		}, 1},
-		{"message reply with a receipt for its controller author", "message.answered", person, false, map[string]any{
-			"id": deliveredReply, "in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
+		{"message reply with a receipt for its controller author", "message.answered", person, false, model.MessageEventPayload{
+			Message: model.Message{ID: deliveredReply, InReplyTo: &rootMessage, Target: &controllerTarget}, ThreadTarget: controllerTarget,
 		}, 0},
-		{"legacy message reply already delivered to its controller author", "message.answered", person, false, map[string]any{
-			"id": legacyDeliveredReply, "in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
+		{"legacy message reply already delivered to its controller author", "message.answered", person, false, model.MessageEventPayload{
+			Message: model.Message{ID: legacyDeliveredReply, InReplyTo: &rootMessage, Target: &controllerTarget}, ThreadTarget: controllerTarget,
 		}, 0},
-		{"message reply targeting its controller author without a receipt", "message.answered", person, false, map[string]any{
-			"in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
+		{"message reply targeting its controller author without a receipt", "message.answered", person, false, model.MessageEventPayload{
+			Message: model.Message{InReplyTo: &rootMessage, Target: &controllerTarget}, ThreadTarget: controllerTarget,
 		}, 1},
-		{"targeted message reply does not copy incidental thread root", "message.answered", person, false, map[string]any{
-			"in_reply_to": messageReply, "target": "session:" + agent.ID, "thread_target": "session:" + agent.ID, "inherited_target": true,
+		{"targeted message reply does not copy incidental thread root", "message.answered", person, false, model.MessageEventPayload{
+			Message: model.Message{InReplyTo: &messageReply, Target: &agentTarget}, ThreadTarget: agentTarget, InheritedTarget: true,
 		}, 0},
-		{"another reply in a thread the controller joined", "comment.created", person, true, map[string]any{"reply_to": unrelatedRoot}, 0},
-		{"claim change", "issue.released", person, false, map[string]any{"previous_claim": map[string]any{"actor": controller}}, 0},
+		{"another reply in a thread the controller joined", "comment.created", person, true, model.CommentEventPayload{Comment: model.Comment{ReplyTo: &unrelatedRoot}}, 0},
+		{"claim change", "issue.released", person, false, model.IssueClaimEventPayload{Previous: &model.IssueClaim{Actor: controller}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := model.Event{
@@ -109,7 +113,7 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 			} else {
 				event = appendEvent(t, rig.database, rig.broker, answer)
 			}
-			if id := tc.payload["id"]; id == deliveredReply || id == legacyDeliveredReply {
+			if reply, _ := tc.payload.(model.MessageEventPayload); reply.ID == deliveredReply || reply.ID == legacyDeliveredReply {
 				if _, err := rig.database.Pool.Exec(t.Context(), `
 					with receipt as (
 						insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
@@ -120,7 +124,7 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 					select 'message', message_id, 'session:' || $2, attempt, $3, $4, $2, 'direct', 'aside', message_id::text || ':aside', 'sent', now()
 					from receipt
 					where $5
-				`, id, feedHolder, event.ID, event.Seq, id == deliveredReply); err != nil {
+				`, reply.ID, feedHolder, event.ID, event.Seq, reply.ID == deliveredReply); err != nil {
 					t.Fatal(err)
 				}
 				selected, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
@@ -173,18 +177,18 @@ func TestAControllerCopyOfAReplyInItsOwnThreadSaysItFollowsTheThread(t *testing.
 		name    string
 		actor   model.Actor
 		notify  bool
-		payload map[string]any
+		comment model.Comment
 		copies  int
 		follows bool
 	}{
-		{"person reply in its own thread", person, true, map[string]any{"reply_to": root}, 1, true},
-		{"agent reply in its own thread", agent, false, map[string]any{"reply_to": root}, 1, true},
-		{"answer to its comment in another thread", agent, false, map[string]any{"reply_to": otherRoot, "answers": answered}, 1, false},
-		{"reply in its own thread after it left", person, true, map[string]any{"reply_to": leftRoot}, 0, false},
+		{"person reply in its own thread", person, true, model.Comment{ReplyTo: &root}, 1, true},
+		{"agent reply in its own thread", agent, false, model.Comment{ReplyTo: &root}, 1, true},
+		{"answer to its comment in another thread", agent, false, model.Comment{ReplyTo: &otherRoot, Answers: &answered}, 1, false},
+		{"reply in its own thread after it left", person, true, model.Comment{ReplyTo: &leftRoot}, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			event := appendEvent(t, rig.database, rig.broker, model.Event{
-				IssueKey: new(issue), Type: "comment.created", Actor: tc.actor, Notify: tc.notify, Payload: tc.payload,
+				IssueKey: new(issue), Type: "comment.created", Actor: tc.actor, Notify: tc.notify, Payload: model.CommentEventPayload{Comment: tc.comment},
 			})
 			outbox.scan(t.Context(), unfenced{})
 			if publishedAt(t, rig.database, event.ID) == nil {
@@ -433,7 +437,7 @@ func TestAControllerReplyWaitsForTheLegacyWritersPendingAttempt(t *testing.T) {
 		values ($1, 1, 'aside', $2, 'pending', '{"kind":"user","id":"alice"}', now())`, reply, feedHolder)
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(issue), Type: "message.answered", Actor: alice,
-		Payload: map[string]any{"id": reply, "in_reply_to": parent, "target": target, "thread_target": target},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: reply, InReplyTo: &parent, Target: new(target)}, ThreadTarget: target},
 	})
 	deps := rig.deps()
 	outbox := holding(t, deps)
@@ -527,7 +531,7 @@ func TestControllerAnswerRetryKeepsTheOtherAddress(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new(issue), Type: "ask.answered", Actor: person,
-				Payload: map[string]any{"id": ask, "named_targets": []string{"role:" + feedRole, "session:" + feedHolder}},
+				Payload: answeredPayload(model.Ask{ID: ask}, "role:"+feedRole, "session:"+feedHolder),
 			})
 			if _, err := rig.database.Pool.Exec(t.Context(), `
 				update events set published_destinations = coalesce($2::text[], '{}'),

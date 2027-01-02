@@ -221,6 +221,16 @@ func serveExpiryPermitAuthority(t *testing.T, ctx context.Context, client *bus.C
 			if err = json.Unmarshal(body, &request); err == nil {
 				err = gate.FinishReservation(ctx, request.Permit, request.Result)
 			}
+		case bus.ControllerDeliveryBatchReserveOperation:
+			var request bus.ControllerDeliveryBatchReserveRequest
+			if err = json.Unmarshal(body, &request); err == nil {
+				value, err = gate.ReserveBatch(ctx, request.Reservations)
+			}
+		case bus.ControllerDeliveryBatchFinishOperation:
+			var request bus.ControllerDeliveryBatchFinishRequest
+			if err = json.Unmarshal(body, &request); err == nil {
+				err = gate.FinishBatch(ctx, request.Results)
+			}
 		default:
 			err = fmt.Errorf("unexpected delivery operation %s", operation)
 		}

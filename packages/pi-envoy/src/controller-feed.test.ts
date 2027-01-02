@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { CONTROLLER_FEED_WRITTEN_ENTRY, readWrittenControllerFeeds } from "./controller-feed";
+import {
+  CONTROLLER_FEED_WRITTEN_ENTRY,
+  readControllerFeed,
+  readWrittenControllerFeeds,
+} from "./controller-feed";
 
 const SESSION = "ses_controller";
 const DIGEST = "a".repeat(64);
@@ -85,4 +89,32 @@ test("a malformed written controller feed entry is skipped", () => {
       SESSION
     )
   ).toEqual(new Set());
+});
+
+test("a controller feed is read on either form of its own role topic, and on no other role's", () => {
+  const onTopic = (topic: string) =>
+    readControllerFeed({
+      event_id: "dispatch-41",
+      source: "dispatch",
+      source_event_id: "41",
+      topic,
+      dedupe_key: "dispatch-41",
+      issued_at: 1,
+      payload_summary: "TT controller feed",
+      payload: JSON.stringify({
+        id: 41,
+        type: "controller.feed",
+        project: "TT",
+        actor: { kind: "system", id: "controller-feed" },
+        payload: { project: "TT", changes: [{ kind: "created" }], text: "TT-1 was created" },
+      }),
+    });
+  const role = "legion-tt-controller";
+  expect(onTopic(`notifications.role.${role}`)).toEqual({ role });
+  expect(onTopic(`notifications.role.TT.${role}`)).toEqual({ role });
+  expect(onTopic(`notifications.role.OTHER.${role}`)).toBe("invalid");
+  expect(onTopic(`notifications.role._.${role}`)).toBe("invalid");
+  expect(onTopic("notifications.role.legion-other-controller")).toBe("invalid");
+  expect(onTopic("notifications.role.TT.legion-tt-architect")).toBeUndefined();
+  expect(onTopic("notifications.dispatch.project.TT.controller.feed")).toBeUndefined();
 });

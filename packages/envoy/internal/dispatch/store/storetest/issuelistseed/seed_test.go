@@ -681,6 +681,9 @@ func holdsItsAccessTree(t *testing.T, profile Profile, issues, private int) {
 	if eventless := checkEvents(t, database, projects); eventless != 1 {
 		t.Errorf("%d issues have no event, want one", eventless)
 	}
+	if public := number(t, database, "the eventless issue in the public project", `select count(*) from issues where key = $1 and project_key = $2`, corpus.Eventless, corpus.PublicProject); public != 1 {
+		t.Errorf("%s is not an issue of %s, so not every reader can see that it has no event", corpus.Eventless, corpus.PublicProject)
+	}
 	if events := number(t, database, "the eventless issue's events", `select count(*) from events where issue_key = $1`, corpus.Eventless); events != 0 {
 		t.Errorf("%s has %d events, want none", corpus.Eventless, events)
 	}
@@ -785,11 +788,12 @@ func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree, 939)
 }
 
-// Production's seed fills the same three tables the same way. Tenth is its shape at a tenth of its
-// size, with 25 projects and parents in other projects.
-func TestATenthSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+// Production's seed fills the same three tables the same way. Sized is its shape at a size that
+// takes three batches, with 25 projects and parents in other projects.
+func TestASizedSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
-	seedInBatchesLeavesWhatItsTriggersWrite(t, Tenth, tenthIssues)
+	const issues = 2*derivedBatch + derivedBatch/2
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Sized(issues), issues)
 }
 
 func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issues int) {
@@ -811,6 +815,9 @@ func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issu
 		started := time.Now()
 		if _, err := seed(t.Context(), database.Pool, profile, l); err != nil {
 			t.Fatal(err)
+		}
+		if l.derivedInBatches != inBatches {
+			t.Fatalf("the seed of %s filled its derived tables in batches %t, want %t", profile, l.derivedInBatches, inBatches)
 		}
 		t.Logf("seeded %s, in batches %t, in %s", profile, inBatches, time.Since(started).Round(time.Millisecond))
 		lines := func(query string) []string {
@@ -851,6 +858,11 @@ func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issu
 	if len(triggered.resolved) != issues || len(triggered.members) == 0 || len(triggered.titles) == 0 {
 		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and some",
 			len(triggered.resolved), len(triggered.members), len(triggered.titles), issues)
+	}
+	for _, trigger := range derivedTriggers {
+		if want := trigger.table + " " + trigger.name + " O"; !slices.Contains(triggered.triggers, want) {
+			t.Errorf("the schema has no trigger %q, which a seed in batches turns off", want)
+		}
 	}
 	for _, kept := range []struct {
 		what      string
@@ -922,5 +934,53 @@ func TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable(t *testing.T) {
 	}
 	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
 		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
+	}
+}
+
+// The same harness seeds beside a server whose schema can predate the triggers of a controller's
+// feeds (20261231044551). A seed in batches turns off the triggers that such a schema has.
+func TestASeedInBatchesLandsOnASchemaWithoutTheFeedTriggers(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		drop trigger events_controller_feed on events;
+		drop trigger events_controller_feed_lock on events`); err != nil {
+		t.Fatalf("drop the triggers of the feeds: %v", err)
+	}
+	corpus, err := Seed(t.Context(), database.Pool, AccessTree)
+	if err != nil {
+		t.Fatalf("seed AccessTree on a schema without the triggers of the feeds: %v", err)
+	}
+	if resolved := number(t, database, "the resolved issues", `select count(*) from issue_resolved`); resolved == 0 || resolved != corpus.Issues {
+		t.Errorf("%d issues are resolved, the corpus says %d", resolved, corpus.Issues)
+	}
+}
+
+// A schema from before issue_resolved_recompute (20261205103100) has no function that fills
+// issue_resolved. A seed fills none of the three derived tables in batches there and leaves every
+// trigger on, so those that the schema has write priority_members and session_titles.
+func TestASeedInBatchesKeepsTheTriggersOnWithoutIssueResolvedRecompute(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		drop function issues_issue_resolved() cascade;
+		drop function issue_components_issue_resolved() cascade;
+		drop function issue_resolved_recompute(text[], boolean)`); err != nil {
+		t.Fatalf("drop issue_resolved_recompute and the triggers that call it: %v", err)
+	}
+	corpus, err := Seed(t.Context(), database.Pool, Scale(120))
+	if err != nil {
+		t.Fatalf("seed Scale(120) on a schema without issue_resolved_recompute: %v", err)
+	}
+	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
+		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
+	}
+	for _, table := range []string{"priority_members", "session_titles"} {
+		if number(t, database, table, `select count(*) from `+table) == 0 {
+			t.Errorf("no trigger wrote a row of %s", table)
+		}
+	}
+	if off := number(t, database, "the triggers off", `select count(*) from pg_trigger where not tgisinternal and tgenabled = 'D'`); off != 0 {
+		t.Errorf("the seed left %d triggers off", off)
 	}
 }

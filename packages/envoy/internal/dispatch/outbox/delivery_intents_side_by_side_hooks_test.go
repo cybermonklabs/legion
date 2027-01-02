@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -238,7 +239,7 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 	// The stand-in knows no session s-gone - its registry answers 404, no live session - and
 	// names it r-gone's holder, live.
 	listener := newStandInListener(t, nil, map[string]string{role: session})
-	queued := api.NewAgentPublishRecorder()
+	queued := conversations.NewAgentPublishRecorder()
 	rig := newRelayRig(t, listener, func(input *api.DepsInput) {
 		input.AgentPublisher = queued
 

@@ -26,7 +26,7 @@ func TestTwoSessionsCopiesOfAnEventDifferOnlyInTheirTopic(t *testing.T) {
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: id, IssueKey: new("T-1"), Author: alice, Body: "a comment"}},
 	})
 	publisher := &recordingPublisher{}
-	holding(t, Deps{Store: database, Publisher: publisher, Broker: broker}).scan(ctx, unfenced{})
+	holding(t, Deps{Store: database, Publisher: publisher, Broker: broker, ControllerDeliveryGate: true}).scan(ctx, unfenced{})
 	copies := map[string]contracts.Envelope{}
 	for _, item := range publisher.all() {
 		copies[item.Topic] = item

@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -411,6 +410,7 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				}
 				requireStatus(t, answer, want, "cleanup with unread registration authority")
 				if asked.entryUnread {
+					requirePrivateListOutage(t, answer, "cleanup with neither the list nor the entry read")
 					lines := linesIn(rig.harness.logs.String(), "listener could read neither which projects are private nor who may register the session", map[string]any{"level": "WARN"})
 					if len(lines) != 1 || !unopened && !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "known leader read failed") || !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "session leader read failed") {
 						t.Errorf("the outage logged %v, want one line that names both failed reads", lines)
@@ -568,12 +568,8 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 func TestAnUnknownReplyQuoteWaitsForTheOriginalProjectCheck(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	payload := comment("PUB-1", "public reply")
-	payload.ReplyBlock = &model.ReplyBlock{
-		Node: "comment/11111111-1111-4111-8111-111111111111#quoted", BlockID: "quoted",
-		Text: "private quote", Quote: new("private quote"),
-	}
-	data := routineCopy(t, routed(t, issueEvent("PUB", "comment.created", payload), contracts.LegacyAgentSubject(privOwner), ""))
+	data := routineCopy(t, dispatchEventFrame(t, "PUB", "comment.created", json.RawMessage(
+		`{"id":"c-1","body":"public reply","reply_block":{"node":"comment/11111111-1111-4111-8111-111111111111#quoted","block_id":"quoted","text":"private quote","quote":"private quote"}}`), contracts.LegacyAgentSubject(privOwner), ""))
 	if strings.Contains(string(data), "reply_block_projects") {
 		t.Fatal("the legacy reply unexpectedly names its quote's projects")
 	}

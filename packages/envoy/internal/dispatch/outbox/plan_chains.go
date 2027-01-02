@@ -86,10 +86,11 @@ func planChains(events []*batchEvent) []*chain {
 			if len(event.held) > held {
 				continue
 			}
-			keyed := byOwner[event.owner][key]
+			chained := dest.chainKey(event)
+			keyed := byOwner[event.owner][chained]
 			if keyed == nil {
 				keyed = &chain{owner: event.owner}
-				byOwner[event.owner][key] = keyed
+				byOwner[event.owner][chained] = keyed
 				chains = append(chains, keyed)
 			}
 			send := &chainSend{event: event, dest: dest}

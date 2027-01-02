@@ -90,10 +90,14 @@
       "$JS.API.STREAM.UPDATE.KV_envoy_listener",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-__MACHINE_ID__",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-__MACHINE_ID__.*",
+      "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.standby.listener-__MACHINE_ID__.*",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-__MACHINE_ID__.*.*",
+      "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.renewal.listener-__MACHINE_ID__.*",
       "$KV.envoy_listener.lease.listener-__MACHINE_ID__",
       "$KV.envoy_listener.handback.listener-__MACHINE_ID__.*",
+      "$KV.envoy_listener.standby.listener-__MACHINE_ID__.*",
       "$KV.envoy_listener.delivery.listener-__MACHINE_ID__.*.*",
+      "$KV.envoy_listener.renewal.listener-__MACHINE_ID__.*",
       "$JS.API.STREAM.INFO.KV_envoy_refusals",
       "$JS.API.STREAM.CREATE.KV_envoy_refusals",
       "$JS.API.STREAM.UPDATE.KV_envoy_refusals",
@@ -136,18 +140,15 @@
       "$KV.envoy_presence.*.*",
       "envoy.private.direct_send.origin.*.*.*",
       "envoy.private.direct_send.handled.*.*.*.*.*.*",
-<<<<<<< HEAD
+      "$JS.API.STREAM.INFO.KV_envoy_transfers",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+      "envoy.roles.v1.successors.listener.__MACHINE_ID__",
       "envoy.dispatch.marked-expiry.v1",
       "envoy.controller-feed.receipt.>",
       "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
       "envoy.dispatch.controller-delivery.*",
       "envoy.dispatch.edge-controller-claim-reply.>",
       "envoy.controller-feed.intake-answers.>"
-=======
-      "$JS.API.STREAM.INFO.KV_envoy_transfers",
-      "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
-      "envoy.roles.v1.successors.listener.__MACHINE_ID__"
->>>>>>> e7843d88ed864bc96efd9ce0ca99d3059b100bc8
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -164,11 +165,6 @@
       "notifications.role.> envoy-roles",
       "_INBOX_envoy._session_access.>",
       "_INBOX_envoy._privacy_answer.>",
-<<<<<<< HEAD
-      "envoy.dispatch.controller-delivery-reply.*",
-      "envoy.dispatch.edge-controller-claim.*.* dispatch-edge-controller-claim",
-      "envoy.controller-feed.intake.*.* controller-feed-intake"
-=======
       "_INBOX_envoy._transfers.>",
       "_INBOX_envoy._waiting_items.>",
       "envoy.waiting.edge.*.v1 envoy-waiting-edge",
@@ -181,8 +177,10 @@
       "_INBOX_envoy.listener.__MACHINE_ID__.rolesuccession.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.store.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.presence.>",
-      "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>"
->>>>>>> e7843d88ed864bc96efd9ce0ca99d3059b100bc8
+      "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>",
+      "envoy.dispatch.controller-delivery-reply.*",
+      "envoy.dispatch.edge-controller-claim.*.* dispatch-edge-controller-claim",
+      "envoy.controller-feed.intake.*.* controller-feed-intake"
     ],
     "deny": [
       "notifications.ci.>"

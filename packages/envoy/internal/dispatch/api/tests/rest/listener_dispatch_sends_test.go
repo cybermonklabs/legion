@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -120,9 +121,9 @@ type dispatchSendRig struct {
 	dispatch http.Handler
 }
 
-func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput)) *dispatchSendRig {
+func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput), options ...listenerservertest.Option) *dispatchSendRig {
 	t.Helper()
-	server := listenerservertest.Start(t)
+	server := listenerservertest.Start(t, options...)
 	sends := &sendWatch{}
 	front := httptest.NewServer(sends.Wrap(t, server.URL))
 	testcleanup.Add(t, front.Close)
@@ -242,10 +243,11 @@ func (rig *dispatchSendRig) AsSession(t *testing.T, method, target string, body 
 	return rig.Request(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
 }
 
-func (rig *dispatchSendRig) asSessionKeyed(t *testing.T, method, target, key string, body any) *httptest.ResponseRecorder {
+func (rig *dispatchSendRig) asSessionKeyed(t *testing.T, method, target, key string, body any, prefer ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := rigRequest(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	request.Header["Prefer"] = prefer
 	recorder := httptest.NewRecorder()
 	rig.dispatch.ServeHTTP(recorder, request)
 	return recorder
@@ -467,9 +469,9 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the listener's answer %s: %v", stalledReadAnswer, err)
 	}
-	if after, err := time.ParseDuration(answer.AnsweredAfter); err != nil || after <= 0 || after >= min(dispatchenvoy.CallWindow, core.BroadcastResolveTimeoutForTest) {
+	if after, err := time.ParseDuration(answer.AnsweredAfter); err != nil || after <= 0 || after >= min(dispatchenvoy.CallWindow, conversationkit.BroadcastResolveTimeoutForTest) {
 		t.Fatalf("the listener answers a stalled read after %q (%v), want sooner than Dispatch's window of a call, %s, and of a broadcast's reads, %s",
-			answer.AnsweredAfter, err, dispatchenvoy.CallWindow, core.BroadcastResolveTimeoutForTest)
+			answer.AnsweredAfter, err, dispatchenvoy.CallWindow, conversationkit.BroadcastResolveTimeoutForTest)
 	}
 	var beside struct {
 		sync.Mutex
@@ -497,7 +499,7 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte("dispatch-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's account token: %v", err)
 	}
-	published := api.NewAgentPublishRecorder()
+	published := conversations.NewAgentPublishRecorder()
 	rig.dispatch = rig.dispatchMux(t, fake, func(input *api.DepsInput) {
 		input.EnvoyAccountTokenFile, input.AgentPublisher = tokenFile, published
 	})
@@ -960,7 +962,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		}
 	})
 
-	t.Run("(8b) an unclaimed role's message remains pending after an hour and records failure at the duplicate window", func(t *testing.T) {
+	t.Run("(8b) R's claim is gone before the send arrives and no session takes R: each try of the relay inside the hour sends again and keeps the attempt pending, and the first send past the hour settles it failed with the listener's reason", func(t *testing.T) {
 		t.Parallel()
 		rig, key := routeRig(t)
 		const role = "route-released-unclaimed"
@@ -972,23 +974,19 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		if state, failure := rig.attemptOf(t, message); state != "pending" || failure != nil {
 			t.Fatalf("the attempt is %s (error %v) after a try inside the hour, want pending", state, failure)
 		}
-		requireEachNotKept(t, rig.resumeAfter(t, message, 61*time.Minute, false), role)
-		if state, failure := rig.attemptOf(t, message); state != "pending" || failure != nil {
-			t.Fatalf("the attempt is %s (error %v) after a refused try outside the hour, want pending", state, failure)
-		}
-		rig.resumeAfter(t, message, 73*time.Hour, true)
+		requireEachNotKept(t, rig.resumeAfter(t, message, 61*time.Minute, true), role)
 		state, failure := rig.attemptOf(t, message)
-		if state != "failed" || failure == nil || !strings.Contains(*failure, "72 hours") {
-			t.Fatalf("the attempt is %s (error %v) after the duplicate window, want a recorded expiry", state, failure)
+		if state != "failed" || failure == nil || !strings.Contains(*failure, "nothing was kept, because the send names no source_session") {
+			t.Fatalf("the attempt is %s (error %v) after a try past the hour, want failed naming why nothing was kept", state, failure)
 		}
 	})
 
 	t.Run("(8c) an off-route comment mention survives a holder gap or fails at its bound", func(t *testing.T) {
 		t.Parallel()
 		for _, recoverHolder := range []bool{true, false} {
-			name := "the holder returns at hour 26"
+			name := "the holder returns inside the hour"
 			if !recoverHolder {
-				name = "no holder returns before the duplicate window ends"
+				name = "no holder returns inside the hour"
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -1018,9 +1016,9 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 				if got := backedOff.attempt; got.State != "pending" || got.Error != nil || backedOff.tries < 1 || !backedOff.claimed {
 					t.Fatalf("after the refusal: %s; want the original attempt pending under the relay's claim, its try backed off", backedOff)
 				}
-				age := 73 * time.Hour
+				age := 61 * time.Minute
 				if recoverHolder {
-					age = 26 * time.Hour
+					age = 2 * time.Minute
 				}
 				if _, err := rig.database.Pool.Exec(t.Context(), `
 					update comment_deliveries set created_at = now() - make_interval(secs => $3)
@@ -1037,9 +1035,9 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 					}
 					return
 				}
-				failed := rig.awaitTry(t, "the relay to settle the mention after its duplicate window", mentionTry, settled, comment.ID, "role:"+role)
-				if got := failed.attempt; got.State != "failed" || got.Error == nil || !strings.Contains(*got.Error, "72 hours") {
-					t.Fatalf("after the duplicate window: %s; want a recorded expiry", failed)
+				failed := rig.awaitTry(t, "the relay to settle the mention past the hour", mentionTry, settled, comment.ID, "role:"+role)
+				if got := failed.attempt; got.State != "failed" || got.Error == nil || !strings.Contains(*got.Error, "nothing was kept, because the send names no source_session") {
+					t.Fatalf("after the hour: %s; want failed with the listener's reason", failed)
 				}
 			})
 		}
@@ -1117,12 +1115,20 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	t.Parallel()
 	t.Run("direct Send becomes one user turn after a minute", func(t *testing.T) {
 		t.Parallel()
-		testDelayedDirectSend(t, false)
+		testDelayedDirectSend(t, delayedDirectSend{})
 	})
 	t.Run("direct Send can be accepted before the attempt settles", func(t *testing.T) {
 		t.Parallel()
-		testDelayedDirectSend(t, true)
+		testDelayedDirectSend(t, delayedDirectSend{holdSettlement: true})
 	})
+	t.Run("direct Send becomes one user turn though the listener stores its first handling late", func(t *testing.T) {
+		t.Parallel()
+		testDelayedDirectSend(t, delayedDirectSend{storeHandlingLate: true})
+	})
+}
+
+type delayedDirectSend struct {
+	holdSettlement, storeHandlingLate bool
 }
 
 // heldToTheGiveUp is a held clock that moves past every bound armed on it when the test gives up,
@@ -1160,7 +1166,7 @@ func heldToTheGiveUp(t *testing.T) *clocktest.Fake {
 	return fake
 }
 
-func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
+func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	t.Helper()
 	const sessionID = "s1"
 	const body = "Take this as my next turn."
@@ -1209,7 +1215,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 		enrolled.Lock()
 		enrolled.send, enrolled.request = stored, send
 		enrolled.Unlock()
-		if holdSettlement {
+		if row.holdSettlement {
 			publication <- item.EventID
 			select {
 			case <-settle:
@@ -1239,7 +1245,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	message := decodeRigBody[model.Message](t, created)
 	wantState := "sent"
 	var envelopeID string
-	if holdSettlement {
+	if row.holdSettlement {
 		wantState = "pending"
 		envelopeID = testwait.Receive(t, "the listener to store and enroll the Send", publication)
 	} else {
@@ -1259,10 +1265,10 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	`, message.ID, sessionID, (time.Minute + time.Second).Milliseconds(), wantState).Scan(&settledEnvelopeID); err != nil {
 		t.Fatalf("age the pinned Send attempt: %v", err)
 	}
-	if !holdSettlement && settledEnvelopeID != nil {
+	if !row.holdSettlement && settledEnvelopeID != nil {
 		envelopeID = *settledEnvelopeID
 	}
-	if envelopeID == "" || holdSettlement && settledEnvelopeID != nil {
+	if envelopeID == "" || row.holdSettlement && settledEnvelopeID != nil {
 		t.Fatalf("publication ID = %q, stored settlement ID = %v, attempt state = %s", envelopeID, settledEnvelopeID, wantState)
 	}
 
@@ -1330,12 +1336,34 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	}
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const token = "BCDEFGHIJKLMNOPQRSTUVWXYZ2"
-	if err := sends.RecordHandling(ctx, stored, key, token, time.Now()); err != nil {
-		t.Fatalf("record the session's first handling of the Send: %v", err)
+	storeHandling := func() {
+		t.Helper()
+		if err := sends.RecordHandling(ctx, stored, key, token, time.Now()); err != nil {
+			t.Fatalf("record the session's first handling of the Send: %v", err)
+		}
 	}
-	accepted := dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
-		"actor": actor["actor"], "first_handling": token,
-	})
+	var prefer []string
+	if row.storeHandlingLate {
+		prefer = []string{"wait=10"}
+	} else {
+		storeHandling()
+	}
+	looked := looks.Load()
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answers <- dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
+			"actor": actor["actor"], "first_handling": token,
+		}, prefer...)
+	}()
+	if row.storeHandlingLate {
+		testwait.UntilBeforeAnswer(t, "Dispatch looked for the first handling again after an answer that there is none", "the accept", answers, func() (string, bool) {
+			seen := looks.Load() - looked
+			return fmt.Sprintf("%d reads", seen), seen >= 2
+		})
+		accepts.Advance(conversations.DirectSendReceiptWait)
+		storeHandling()
+	}
+	accepted := testwait.Receive(t, "Dispatch to answer the accept", answers)
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the delayed Send: got %d %s, want 200 user_turn; body=%s",
 			accepted.Code, decodeRigBody[refusal](t, accepted).Code, accepted.Body.String())

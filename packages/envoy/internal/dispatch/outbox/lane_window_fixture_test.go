@@ -761,6 +761,9 @@ func (s *laneScene) assertStored(t *testing.T, written []model.Event, holder str
 	t.Helper()
 	if holder == "" {
 		s.assertStoredOn(t, written, laneSubjects()...)
+		if _, all := streamOrder(t, s.conn); firstDescent(all) >= 0 {
+			t.Fatalf("the stream holds the lane's events in the order %v, want both sends of each event before the next event's", all)
+		}
 		return
 	}
 	want := make([]int64, len(written))

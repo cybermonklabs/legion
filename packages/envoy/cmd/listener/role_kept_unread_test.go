@@ -82,14 +82,19 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 		return func(_ *testing.T, rig *passRig, reads *bustest.UnreadableReads) {
 			var lost atomic.Bool
 			delivery := *rig.deps.delivery
-			publish := delivery.publishAutomaticEnvelope
-			delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
-				ack, err := publish(ctx, session, subject, item, msgID, keep)
+			forward := delivery.forwardRole
+			delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+				wait, err := forward(ctx, subject, item, msgID, timeout, keep)
 				if err != nil || lost.Swap(true) {
-					return ack, err
+					return wait, err
 				}
-				reads.Fail(bustest.LastRead, unreadable, -1)
-				return bus.StoredAck{}, errPassAckLost
+				return func() (bus.StoredAck, error) {
+					if _, err := wait(); err != nil {
+						return bus.StoredAck{}, err
+					}
+					reads.Fail(bustest.LastRead, unreadable, -1)
+					return bus.StoredAck{}, errPassAckLost
+				}, nil
 			}
 			rig.deps.delivery = &delivery
 		}
@@ -128,6 +133,7 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
 			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
 			item := passEvent(passRole)
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 			everything := rig.holderReads(t)
 			rig.claimed(t, passHolder, passRole, "INFRA")
 			rig.send(t, passOf(t, passDispatch(), item)).require(t, "the event, for a live holder", http.StatusOK)
@@ -150,6 +156,72 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 			rig.one(t, contracts.LegacyAgentSubject(passHolder))
 		})
 	}
+}
+
+func TestAKeptRoutineEventThatMayBeStoredAlreadyIsParkedAndReachesItsHolderOnce(t *testing.T) {
+	t.Parallel()
+	losesTheForwardAndThen := func(unreadable string) func(*testing.T, *passRig, *bustest.UnreadableReads) {
+		return func(_ *testing.T, rig *passRig, reads *bustest.UnreadableReads) {
+			var lost atomic.Bool
+			delivery := *rig.deps.delivery
+			publish := delivery.publishAutomaticEnvelope
+			delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+				ack, err := publish(ctx, session, subject, item, msgID, keep)
+				if err != nil || lost.Swap(true) {
+					return ack, err
+				}
+				reads.Fail(bustest.LastRead, unreadable, -1)
+				return bus.StoredAck{}, errPassAckLost
+			}
+			rig.deps.delivery = &delivery
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		damage func(t *testing.T, rig *passRig, reads *bustest.UnreadableReads)
+	}{
+		{"the forward that NATS names as stored cannot be read", func(t *testing.T, rig *passRig, reads *bustest.UnreadableReads) {
+			agent := contracts.LegacyAgentSubject(passHolder)
+			reads.Damage(agent, rig.stored(t, agent)[0].Sequence)
+		}},
+		{"the forward's answer is lost, and then the lane cannot be read", losesTheForwardAndThen(bus.KeptRoleSubject(passRole))},
+		{"the forward's answer is lost, and then the lane's cursor cannot be read", losesTheForwardAndThen(bus.KeptRoleCursorSubject(passRole))},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+			item := passEvent(passRole)
+			everything := rig.holderReads(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.send(t, passOf(t, passDispatch(), item)).require(t, "the event, for a live holder", http.StatusOK)
+			everything()
+			rig.released(t, passHolder, passRole)
+			rig.forgetsItsForwards(t)
+			readable := rig.deps.delivery
+			row.damage(t, rig, reads)
+			claim := rig.claimedBeforeTheKeep(t, func() { awaitKeptHandoversIdle(t, rig.deps.delivery, passRole) })
+			answered := rig.start(t, passOf(t, passDispatch(), item))
+			claim()
+			receivePassed(t, "the event again", answered).require(t, "the event again", http.StatusAccepted)
+			requireRefusedRead(t, reads)
+			rig.deps.delivery = readable
+			reads.Heal()
+			rig.awaitLaneDrained(t)
+			rig.awaitParkedLaneDrained(t)
+			rig.send(t, passOf(t, passDispatch(), item)).requireOwnRepeat(t, "the event once more", item.EventID)
+			rig.one(t, contracts.LegacyAgentSubject(passHolder))
+		})
+	}
+}
+
+func (r *passRig) awaitParkedLaneDrained(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the role's lane of parked routine copies to be drained", func() bool {
+		head, err := readKeptLaneHead(testwait.Context(t), r.harness.client, keptLane{role: passRole, ordinaryOnly: true})
+		return err == nil && head.last != 0 && !head.left
+	})
+	awaitKeptHandoversIdle(t, r.deps.delivery, passRole)
 }
 
 func TestALaneThatADrainCannotReadWhileTheRetryWalksIsReadAgain(t *testing.T) {
@@ -178,4 +250,29 @@ func TestALaneThatADrainCannotReadWhileTheRetryWalksIsReadAgain(t *testing.T) {
 	pause("a retry of the lane that the second drain could not read")
 	clk.Advance(roleKeepDrainRetryPause)
 	awaitKeptHandoversIdle(t, &cfg, d.role)
+}
+
+func TestALaneThatTheSweepCannotReadIsReadAgainHoweverFarItsCopiesLie(t *testing.T) {
+	t.Parallel()
+	d := newUnreadableDrain(t, "unread-far")
+	later := listenerTestEnvelope(contracts.RoleTopicPrefix+d.role, "unread-far-later."+id.New())
+	if _, err := keepRoleMessage(d.cfg, d.role, later, bus.Keep{}); err != nil {
+		t.Fatalf("keep a second copy on role %s's lane: %v", d.role, err)
+	}
+	clk := clocktest.New(time.Now())
+	cfg := d.cfg
+	cfg.clock, cfg.keptSearchMax, cfg.sweeping = clocktest.TimeoutsAtGiveUp(t, clk), 1, true
+	startWalksThatOnlyClaimsWake(t, cfg)
+
+	endKeptRoleDrain(cfg, d.role, &keptRoleDrainError{lanes: []keptLaneFailure{{err: errors.New("this lane cannot be read"), unread: true}}})
+	clk.AwaitArmedAt(t, "the retry's pause", clk.Now().Add(roleKeepDrainRetryPause))
+	clk.Advance(roleKeepDrainRetryPause)
+	awaitKeptHandoversIdle(t, &cfg, d.role)
+
+	if len(d.forwards) != 2 {
+		t.Fatalf("the retry forwarded %d copies, want both", len(d.forwards))
+	}
+	if first, second := <-d.forwards, <-d.forwards; first != d.item.EventID || second != later.EventID {
+		t.Fatalf("the retry forwarded %s and then %s, want %s and then %s", first, second, d.item.EventID, later.EventID)
+	}
 }

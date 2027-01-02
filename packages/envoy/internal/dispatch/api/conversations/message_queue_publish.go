@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -22,7 +23,7 @@ func (s *Server) mayQueueForUnknownSession(
 	if s.Deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
 		return false
 	}
-	route, err := model.ParseRoute(core.MessageTarget(message.Target))
+	route, err := model.ParseRoute(conversationkit.MessageTarget(message.Target))
 	return err == nil && route.Kind == "session" && route.ID == pending.resolved.attemptSessionID
 }
 

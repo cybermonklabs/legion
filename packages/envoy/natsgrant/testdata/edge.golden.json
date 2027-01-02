@@ -86,7 +86,6 @@
     "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
     "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
     "$KV.envoy_session_consumers.*",
-    "$KV.envoy_session_consumers.durable.listener-m",
     "dispatch.session-access.edge.m.v1",
     "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
     "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
@@ -105,12 +104,9 @@
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.m.>",
     "_INBOX_envoy._session_access_edge.m.>",
-<<<<<<< HEAD
+    "_INBOX_envoy._waiting_edge.m.>",
     "envoy.dispatch.edge-controller-claim-reply.m.*",
     "envoy.controller-feed.intake-answers.m.*"
-=======
-    "_INBOX_envoy._waiting_edge.m.>"
->>>>>>> e7843d88ed864bc96efd9ce0ca99d3059b100bc8
   ],
   "publish_deny": [
     "notifications.dispatch.>",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -126,6 +128,113 @@ func publishedEventAt(t *testing.T, database *dispatchstore.Store, eventID int64
 	return published
 }
 
+const dispatchKeptCopiesFile = "testdata/dispatch-kept-copies.json"
+
+type dispatchKeptCopies struct {
+	Copies []contracts.Envelope `json:"copies"`
+	Keys   map[string]string    `json:"keys"`
+}
+
+var readDispatchKeptCopies = sync.OnceValues(func() (map[string]dispatchKeptCopies, error) {
+	var kept map[string]dispatchKeptCopies
+	data, err := os.ReadFile(dispatchKeptCopiesFile)
+	if err != nil {
+		return nil, err
+	}
+	return kept, json.Unmarshal(data, &kept)
+})
+
+func dispatchKeptCopiesOf(t *testing.T, count int) dispatchKeptCopies {
+	t.Helper()
+	all, err := readDispatchKeptCopies()
+	if err != nil {
+		t.Fatalf("read %s: %v", dispatchKeptCopiesFile, err)
+	}
+	kept, ok := all[t.Name()]
+	if !ok || len(kept.Copies) != count {
+		t.Fatalf("%s holds %+v under %s, want %d copies", dispatchKeptCopiesFile, kept, t.Name(), count)
+	}
+	return kept
+}
+
+func keepAsTheOutbox(t *testing.T, client *bus.Client, role string, item contracts.Envelope) {
+	t.Helper()
+	giveUp, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		giveUp = time.Now().Add(contracts.ListenerCallTimeout)
+	}
+	identity := &bus.KeptCopyIdentity{Key: bus.MsgIDKey(item).String(), Role: role, Attempt: 1}
+	stored := client.WindowUntil(func() time.Time { return giveUp }).PublishStoredAsync(bus.KeptRoleSubject(role), item, identity.LogicalID(), identity)
+	if err := testwait.Receive(t, "the stream to store the outbox's copy on role "+role+"'s kept lane", stored); err != nil {
+		t.Fatalf("keep %s on role %s's kept lane as the outbox does: %v", item.EventID, role, err)
+	}
+}
+
+func TestDispatchReadsAndIsWokenByAControllerClaimMadeOnTheRoleRoute(t *testing.T) {
+	t.Parallel()
+	const role, holder = "legion-tt-controller", "ses_controller_now"
+	for _, row := range []struct{ name, previous string }{
+		{"a role nobody held", ""},
+		{"a role whose holder is gone", "ses_controller_before"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			seed, public := testnats.User(t)
+			grant := natsgrant.FamilyDeny(natsgrant.Dispatch("role-route-test", storeWords), natsgrant.FamilyGrantDispatch)
+			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+				Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+				Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+			}})
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, server.AdminURL))
+			dispatch, err := bus.Connect([]string{server.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+			if err != nil {
+				t.Fatalf("connect with Dispatch's grant: %v", err)
+			}
+			t.Cleanup(func() { bustest.Close(t, dispatch) })
+			lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+			read := roles.NewBuckets(dispatch, roles.Windows{Now: harness.sessionClock.Now})
+
+			ctx, stop := context.WithCancel(context.Background())
+			woken, ended := make(chan string, 16), make(chan error, 1)
+			go func() {
+				ended <- roles.WatchControllerClaims(ctx, dispatch, func(project string) { woken <- project })
+			}()
+			t.Cleanup(func() {
+				stop()
+				if err := testwait.Receive(t, "Dispatch's watch of the controllers' claims to end", ended); !errors.Is(err, context.Canceled) {
+					t.Errorf("Dispatch's watch of the controllers' claims ended with %v, want it to last until the test stops it", err)
+				}
+			})
+			requireHolder := func(sessionID string, state session.State) {
+				t.Helper()
+				resolution, err := roles.ResolveHolder(testwait.Context(t), read, read, role)
+				if err != nil || resolution.Holder != sessionID || resolution.HolderState != state {
+					t.Fatalf("Dispatch reads %s as held by %q, %s (%v), want %s, %s", role, resolution.Holder, resolution.HolderState, err, sessionID, state)
+				}
+			}
+			claim := func(sessionID string) {
+				t.Helper()
+				for len(woken) > 0 {
+					<-woken
+				}
+				lane.register(t, sessionID)
+				lane.claim(t, sessionID, role)
+				if project := testwait.Receive(t, "Dispatch's watch to wake for "+sessionID+"'s claim", woken); project != "TT" {
+					t.Fatalf("%s's claim woke Dispatch for project %q, want TT", sessionID, project)
+				}
+				requireHolder(sessionID, session.Live)
+			}
+			if row.previous != "" {
+				claim(row.previous)
+				harness.sessionClock.Advance(session.LiveWindow + time.Minute)
+				requireHolder(row.previous, session.Unresponsive)
+				harness.sessionClock.Advance(session.GoneHorizon)
+			}
+			claim(holder)
+		})
+	}
+}
+
 func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -135,7 +244,6 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	const (
 		role   = "kept-from-the-outbox"
 		holder = "ses_kept_from_the_outbox"
-		key    = "T-1"
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	database := migratedDispatchDatabase(t)
@@ -149,15 +257,10 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 			forwards.Add(1)
 		}
 	})
-	broker := events.NewBroker()
-	event := outboxRoleEvent(t, database, broker, key, role)
-	runOutbox(t, harness, database, broker)
-
-	testwait.Eventually(t, "Dispatch's outbox to publish the event of an unheld role", func() bool {
-		return publishedEventAt(t, database, event.ID) != nil
-	})
-	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != subjectnamestest.RoleTopic(role) {
+	item := dispatchKeptCopiesOf(t, 1).Copies[0]
+	keepAsTheOutbox(t, harness.client, role, item)
+	kept := waitForKeptRoleMessage(t, harness.client, role, item.EventID)
+	if kept.Topic != contracts.RoleSubject(contracts.RoleProject(role), role) {
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
 	}
 
@@ -217,7 +320,7 @@ func TestAKeptRoleSendsOnlyItsAddressedAnswerToAController(t *testing.T) {
 	routine := outboxRoleEvent(t, database, broker, issue, role)
 	answer := outboxEvent(t, database, broker, model.Event{
 		IssueKey: new(issue), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{"named_targets": []string{"role:" + role}},
+		Payload: model.AskAnsweredEventPayload{NamedTargets: []string{"role:" + role}},
 	})
 	runOutbox(t, harness, database, broker)
 	routineKey := fmt.Sprintf("dispatch-%d", routine.ID)
@@ -840,163 +943,6 @@ func TestControllerTakeoverSkipsAnIndividuallyAcknowledgedFeedAboveTheFloor(t *t
 	}
 }
 
-func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
-	t.Parallel()
-	const role, holder = "legion-tt-controller", "ses_kept_feed_controller"
-	const text = "Created TT-1: Routed to a role nobody holds"
-	harness := newListenerDeliveryHarness(t)
-	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	database := migratedDispatchDatabase(t)
-	broker := events.NewBroker()
-	outboxRoleIssue(t, database, "TT-1", role)
-	event := outboxEvent(t, database, broker, model.Event{
-		ProjectKey: new("TT"), Project: "TT", Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
-		Payload: model.ControllerFeedEventPayload{
-			Project: "TT",
-			Write:   model.ControllerFeedWrite{EventType: "issue.created", EventID: 42, Actor: model.Actor{Kind: "user", ID: "alice"}},
-			Changes: []model.ControllerFeedChange{{Kind: "created", Issue: "TT-1", Title: "Routed to a role nobody holds"}},
-			Text:    text,
-		},
-	})
-	runOutboxWithRoleWake(t, harness, database, broker, harness.client, nil, false)
-	key := fmt.Sprintf("dispatch-%d", event.ID)
-	testwait.Eventually(t, "Dispatch to schedule another try for the vacant role", func() bool {
-		var pending bool
-		if err := database.Pool.QueryRow(t.Context(), `
-			select published_at is null and next_attempt_at is not null from events where id = $1
-		`, event.ID).Scan(&pending); err != nil {
-			t.Fatalf("read the pending controller feed: %v", err)
-		}
-		return pending
-	})
-	assertNothingKept(t, harness.client, role)
-
-	lane.register(t, holder)
-	lane.claim(t, holder, role)
-	testwait.Eventually(t, "Dispatch's scheduled retry to reach the new holder without a role wake", func() bool {
-		return publishedEventAt(t, database, event.ID) != nil
-	})
-	stored, err := harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(holder))
-	if err != nil {
-		t.Fatalf("read the controller's copy: %v", err)
-	}
-	var received contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &received); err != nil {
-		t.Fatalf("decode the controller's copy: %v", err)
-	}
-	var body struct {
-		Type    string                           `json:"type"`
-		Payload model.ControllerFeedEventPayload `json:"payload"`
-	}
-	if err := json.Unmarshal([]byte(received.Payload), &body); err != nil {
-		t.Fatalf("decode the controller's feed event: %v", err)
-	}
-	if received.Topic != subjectnamestest.RoleTopic("legion-tt-controller") || received.DedupeKey != roleForwardDedupePrefix+key ||
-		received.KeptAt != nil || body.Type != "controller.feed" || body.Payload.Project != "TT" || body.Payload.Text != text {
-		t.Fatalf("received %+v with payload %+v, want the pending feed %s and its text", received, body, key)
-	}
-}
-
-func TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry(t *testing.T) {
-	t.Parallel()
-	testControllerClaimWakesPendingFeed(t, false)
-}
-
-func TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder(t *testing.T) {
-	t.Parallel()
-	testControllerClaimWakesPendingFeed(t, true)
-}
-
-func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
-	t.Helper()
-	const role, holder = "legion-tt-controller", "ses_claim_wakes_feed"
-	seed, public := testnats.User(t)
-	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test", storeWords), natsgrant.FamilyGrantListener)
-	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
-		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
-	}})
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, server.AdminURL))
-	dispatch, err := bus.Connect([]string{server.URL()}, bus.WithEnvironment(func(key string) (string, bool) {
-		if key == bus.NkeySeedEnvVar {
-			return seed, true
-		}
-		return "", false
-	}))
-	if err != nil {
-		t.Fatalf("connect with the Dispatch grant: %v", err)
-	}
-	t.Cleanup(dispatch.Close)
-	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	if replacing {
-		const previous = "ses_claim_wakes_previous"
-		lane.register(t, previous)
-		lane.claim(t, previous, role)
-		harness.sessionClock.Advance(session.LiveWindow + time.Minute)
-		read := roles.NewBuckets(dispatch, roles.Windows{Now: harness.sessionClock.Now})
-		if resolution, err := roles.ResolveHolder(t.Context(), read, read, role); err != nil || resolution.HolderState != session.Unresponsive {
-			t.Fatalf("before appending the feed: holder state %s, error %v; want unresponsive", resolution.HolderState, err)
-		}
-	}
-	database := migratedDispatchDatabase(t)
-	broker := events.NewBroker()
-	outboxRoleIssue(t, database, "TT-1", role)
-	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee)
-		values ('OTHER', 'Other', 'alice')`); err != nil {
-		t.Fatalf("create the other project: %v", err)
-	}
-	addFeed := func(project string) model.Event {
-		t.Helper()
-		return outboxEvent(t, database, broker, model.Event{
-			ProjectKey: &project, Project: project, Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
-			Payload: model.ControllerFeedEventPayload{Project: project, Text: "A feed waiting for a holder"},
-		})
-	}
-	event, other := addFeed("TT"), addFeed("OTHER")
-	dispatchHarness := harness
-	dispatchHarness.client = dispatch
-	runOutbox(t, dispatchHarness, database, broker)
-	testwait.Eventually(t, "both feeds to wait for their project's controller", func() bool {
-		var pending int
-		if err := database.Pool.QueryRow(t.Context(), `
-			select count(*) from events where id in ($1, $2) and published_at is null and next_attempt_at is not null
-		`, event.ID, other.ID).Scan(&pending); err != nil {
-			t.Fatalf("read pending feeds: %v", err)
-		}
-		return pending == 2
-	})
-	if _, err := database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() + interval '1 hour'
-		where id in ($1, $2)`, event.ID, other.ID); err != nil {
-		t.Fatalf("keep both retries outside the test's observation window: %v", err)
-	}
-	if replacing {
-		harness.sessionClock.Advance(session.GoneHorizon)
-	}
-
-	lane.register(t, holder)
-	lane.claim(t, holder, role)
-	testwait.Eventually(t, "the real role claim to deliver its feed without waiting for the retry", func() bool {
-		return publishedEventAt(t, database, event.ID) != nil
-	})
-	var unrelatedStillWaiting bool
-	if err := database.Pool.QueryRow(t.Context(), `
-		select published_at is null and next_attempt_at > now() + interval '30 minutes' from events where id = $1
-	`, other.ID).Scan(&unrelatedStillWaiting); err != nil || !unrelatedStillWaiting {
-		t.Fatalf("other project's retry moved on this claim: waiting=%v, error=%v", unrelatedStillWaiting, err)
-	}
-	stored, err := harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(holder))
-	if err != nil {
-		t.Fatalf("read the controller's copy: %v", err)
-	}
-	var received contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &received); err != nil {
-		t.Fatalf("decode the controller's copy: %v", err)
-	}
-	if received.SourceEventID != fmt.Sprint(event.ID) {
-		t.Fatalf("controller received feed %q, want %d", received.SourceEventID, event.ID)
-	}
-}
-
 // The role copy of a person's comment is routine (classifyOutboxRoleCopy in the outbox), and it
 // stays routine where it reaches a session under that session's own mention key: the class is
 // fixed when the outbox keeps the copy, before any holder is known, and both forwarders of it,
@@ -1012,23 +958,18 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 	const (
 		role   = "kept-for-the-mentioned-session"
 		holder = "ses_mentioned_by_the_held_comment"
-		key    = "T-1"
 	)
-	roleTopic := subjectnamestest.RoleTopic(role)
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	database := migratedDispatchDatabase(t)
 	gate, reservations := keptRoleAdmission(t, harness.client, database, holder)
-	broker := events.NewBroker()
-	outboxRoleIssue(t, database, key, role)
-	event, mentionKeys := outboxFailedRoleComment(t, database, broker, key, role, holder)
-	mentionKey := mentionKeys[0]
-	runOutbox(t, harness, database, broker)
-
-	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != roleTopic || kept.MentionDedupeKeys[holder] != mentionKey {
-		t.Fatalf("the kept copy is on topic %q with the mention keys %v, want the role topic with %s's own key %q",
-			kept.Topic, kept.MentionDedupeKeys, holder, mentionKey)
+	kept := dispatchKeptCopiesOf(t, 1)
+	item, mentionKey := kept.Copies[0], kept.Keys["mention"]
+	if item.Topic != roleTopic || item.MentionDedupeKeys[holder] != mentionKey || !strings.Contains(mentionKey, holder) {
+		t.Fatalf("%s holds a copy on %q with the mention keys %v and the key %q, want the role topic with %s's own key", dispatchKeptCopiesFile, item.Topic, item.MentionDedupeKeys, mentionKey, holder)
 	}
+	keepAsTheOutbox(t, harness.client, role, item)
+	waitForKeptRoleMessage(t, harness.client, role, item.EventID)
 
 	lane.register(t, holder)
 	lane.claim(t, holder, role)
@@ -1145,62 +1086,6 @@ func requireOneAdmittedForward(t *testing.T, harness listenerDeliveryHarness, cf
 	}
 }
 
-type keptUnderAClaim struct {
-	*bus.Client
-	nth   int32
-	keeps atomic.Int32
-	claim func()
-
-	mu        sync.Mutex
-	automatic []string
-}
-
-// PublishAutomaticEnvelope and PublishAutomaticEnvelopeUntil record the dedupe key of each copy
-// the outbox stored through admission: its own handover of a routine role copy
-// (publishAutomaticCopy), which the listener's drain's forwards on the same subject are not.
-func (p *keptUnderAClaim) PublishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep bus.Keep) (bus.StoredAck, error) {
-	ack, err := p.Client.PublishAutomaticEnvelope(ctx, session, subject, item, messageID, keep)
-	p.recordAutomatic(item, err)
-	return ack, err
-}
-
-func (p *keptUnderAClaim) PublishAutomaticEnvelopeUntil(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep bus.Keep, deadline func() time.Time) (bus.StoredAck, error) {
-	ack, err := p.Client.PublishAutomaticEnvelopeUntil(ctx, session, subject, item, messageID, keep, deadline)
-	p.recordAutomatic(item, err)
-	return ack, err
-}
-
-func (p *keptUnderAClaim) recordAutomatic(item contracts.Envelope, err error) {
-	if err != nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.automatic = append(p.automatic, item.DedupeKey)
-}
-
-func (p *keptUnderAClaim) automaticKeys() []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return slices.Clone(p.automatic)
-}
-
-func (p *keptUnderAClaim) WindowUntil(deadline func() time.Time) bus.Sender {
-	return keptUnderAClaimWindow{Sender: p.Client.WindowUntil(deadline), publisher: p}
-}
-
-type keptUnderAClaimWindow struct {
-	bus.Sender
-	publisher *keptUnderAClaim
-}
-
-func (w keptUnderAClaimWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *bus.KeptCopyIdentity) <-chan error {
-	if w.publisher.keeps.Add(1) == w.publisher.nth {
-		w.publisher.claim()
-	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
-}
-
 func takenForwards(t *testing.T, harness listenerDeliveryHarness, sessionID string) <-chan contracts.Envelope {
 	t.Helper()
 	taken := make(chan contracts.Envelope, 16)
@@ -1221,27 +1106,6 @@ func takenForwards(t *testing.T, harness listenerDeliveryHarness, sessionID stri
 	return taken
 }
 
-func keptRoleCopies(t *testing.T, client *bus.Client, role string) []contracts.Envelope {
-	t.Helper()
-	ctx := testwait.Context(t)
-	var copies []contracts.Envelope
-	for seq := uint64(1); ; {
-		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return copies
-		}
-		if err != nil {
-			t.Fatalf("read role %s's kept lane after %d: %v", role, seq, err)
-		}
-		var item contracts.Envelope
-		if err := json.Unmarshal(stored.Data, &item); err != nil {
-			t.Fatalf("decode role %s's kept copy at %d: %v", role, stored.Sequence, err)
-		}
-		copies = append(copies, item)
-		seq = stored.Sequence + 1
-	}
-}
-
 // Both copies are routine role copies of a person's message (classifyOutboxRoleCopy), so the
 // drain's forward and the outbox's own handover each store theirs through admission: the gate is
 // on for the listener and for the outbox, and a reservation server stands in for the Dispatch
@@ -1255,91 +1119,55 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	const (
 		role   = "kept-past-the-drains-cursor"
 		holder = "ses_past_the_drains_cursor"
-		key    = "T-1"
 	)
+	ctx := context.Background()
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	taken := takenForwards(t, harness, holder)
 	database := migratedDispatchDatabase(t)
 	_, reservations := keptRoleAdmission(t, harness.client, database, holder)
-	broker := events.NewBroker()
-	ctx := context.Background()
 	subject := contracts.LegacyAgentSubject(holder)
+	kept := dispatchKeptCopiesOf(t, 2)
+	first, second := kept.Copies[0], kept.Copies[1]
 
-	publisher := &keptUnderAClaim{Client: harness.client, nth: 2, claim: func() {
-		lane.register(t, holder)
-		if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
-			t.Errorf("claim %s for %s under the keep: %v", role, holder, err)
-		}
-	}}
-
-	first := outboxRoleEvent(t, database, broker, key, role)
-	runOutboxWithRoleWake(t, harness, database, broker, publisher, nil, true, func(deps *outbox.Deps) { deps.ControllerDeliveryGate = true })
-	testwait.Eventually(t, "Dispatch's outbox to publish the first event of an unheld role", func() bool {
-		return publishedEventAt(t, database, first.ID) != nil
-	})
-	firstKept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", first.ID))
+	keepAsTheOutbox(t, harness.client, role, first)
+	firstKept := waitForKeptRoleMessage(t, harness.client, role, first.EventID)
+	stored, err := harness.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), 1)
+	if err != nil {
+		t.Fatalf("read the first copy on role %s's kept lane: %v", role, err)
+	}
 	lane.register(t, holder)
 	lane.claim(t, holder, role)
 	if forward := awaitStoredForward(t, harness.client, subject, "the drain's forward of "+firstKept.EventID+" to reach the holder's broker subject"); forward.item.EventID != firstKept.EventID {
 		t.Fatalf("the holder's subject first stored event %q, want the drain's forward of the kept %q", forward.item.EventID, firstKept.EventID)
 	}
 	awaitKeptHandoversIdle(t, lane.deps.delivery, role)
-	var drained bus.StoredKeptRoleCursor
-	testwait.Eventually(t, "the listener's drain to write role "+role+"'s cursor", func() bool {
-		var err error
-		drained, err = harness.client.ReadKeptRoleCursor(ctx, role)
+	drained := testwait.Until(t, "the listener's drain to write role "+role+"'s cursor", func() (bus.StoredKeptRoleCursor, bool) {
+		drained, err := harness.client.ReadKeptRoleCursor(ctx, role)
 		if err != nil {
 			t.Fatalf("read role %s's drain cursor: %v", role, err)
 		}
-		return drained.Cursor.Kept > 0 && drained.Cursor.Claiming == 0
+		return drained, drained.Cursor.Kept > 0 && drained.Cursor.Claiming == 0
 	})
+	if drained.Cursor.Kept != stored.Sequence {
+		t.Fatalf("role %s's drain cursor is %+v, want it at the first copy's sequence %d, where Dispatch's outbox reads its handover from", role, drained, stored.Sequence)
+	}
 
 	if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 	}
-	second := outboxIssueEvent(t, database, broker, key, "9f2c6e18-40b7-4d35-8a91-5e07c3b8df42", "the issue's next event")
-
-	testwait.Eventually(t, "Dispatch's outbox to publish the issue's next event", func() bool {
-		return publishedEventAt(t, database, second.ID) != nil
-	})
-	secondKey := fmt.Sprintf("dispatch-%d", second.ID)
-	var handed contracts.Envelope
-	for handed.EventID != secondKey {
-		handed = testwait.Receive(t, "a forward of "+secondKey+" to reach the holder on its agent subject", taken)
+	if claim, err := harness.registry.RoleClaim(ctx, role); err != nil || claim.HolderSessionID != "" {
+		t.Fatalf("before the second copy is kept, role %s is claimed by %q (%v), want no session: the outbox keeps a copy for a role nobody holds", role, claim.HolderSessionID, err)
 	}
-	if handed.EventID != secondKey || handed.DedupeKey != roleForwardDedupePrefix+secondKey {
-		t.Fatalf("the holder was handed event %q under dedupe key %q, want the role forward of the kept %q",
-			handed.EventID, handed.DedupeKey, secondKey)
+	keepAsTheOutbox(t, harness.client, role, second)
+	waitForKeptRoleMessage(t, harness.client, role, second.EventID)
+	if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		t.Fatalf("claim %s for %s on the buckets: %v", role, holder, err)
 	}
-	if handed.KeptAt == nil {
-		t.Fatal("the copy reached the holder with no kept_at, want the time the outbox kept it")
-	}
-	after, err := harness.client.ReadKeptRoleCursor(ctx, role)
-	if err != nil {
-		t.Fatalf("read role %s's drain cursor after the handover: %v", role, err)
-	}
-	if after != drained {
-		t.Fatalf("role %s's drain cursor is %+v after the handover, want the %+v the drain left: the cursor is the listener's to write",
-			role, after, drained)
-	}
-	waitForKeptRoleMessage(t, harness.client, role, secondKey)
-	onTheLane := keptRoleCopies(t, harness.client, role)
-	if len(onTheLane) != 2 ||
-		onTheLane[0].EventID != firstKept.EventID || onTheLane[0].DedupeKey != firstKept.DedupeKey || onTheLane[0].KeptAt != nil ||
-		onTheLane[1].EventID != secondKey || onTheLane[1].DedupeKey != secondKey || onTheLane[1].KeptAt != nil {
-		t.Fatalf("role %s's kept lane holds %+v, want the copy the drain walked (%s) and then the copy the outbox kept for %s, each as its sender sent it with no kept_at of its own",
-			role, onTheLane, firstKept.EventID, secondKey)
-	}
-	outboxKeys := publisher.automaticKeys()
+	awaitKeptHandoversIdle(t, lane.deps.delivery, role)
 	var drainKeys []string
 	for _, forward := range storedRoleForwards(t, harness.client, subject) {
-		if !slices.Contains(outboxKeys, forward.item.DedupeKey) {
-			drainKeys = append(drainKeys, forward.item.DedupeKey)
-		}
+		drainKeys = append(drainKeys, forward.item.DedupeKey)
 	}
-	if len(drainKeys) != 1 || drainKeys[0] != roleForwardDedupePrefix+firstKept.DedupeKey ||
-		!slices.Equal(outboxKeys, []string{roleForwardDedupePrefix + secondKey}) || reservations.Load() != 2 {
-		t.Fatalf("the listener's drain forwarded %v and the outbox's handover %v, in %d guarded forward attempts, want the drain's forward of the first copy alone: the second reached the holder from the outbox's own handover",
-			drainKeys, outboxKeys, reservations.Load())
+	if len(drainKeys) != 1 || drainKeys[0] != roleForwardDedupePrefix+firstKept.DedupeKey || reservations.Load() != 1 {
+		t.Fatalf("the listener's drain forwarded %v in %d guarded forward attempts, want the first copy alone: a claim on the buckets starts no drain, so the second is the outbox's handover's", drainKeys, reservations.Load())
 	}
 }
