@@ -13,11 +13,11 @@ go_library(
     name = "plainwords",
     srcs = ["plainwords.go"],
     embedsrcs = [
-        "skill/SKILL.md",
         "skill/references/editing.md",
         "skill/references/patterns.md",
         "skill/references/presentation.md",
         "skill/references/terminology.md",
+        "skill/rules.md",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -27,5 +27,6 @@ go_test(
     name = "plainwords_test",
     srcs = ["plainwords_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/writingcheck/plainwords/plainwords_test.tsv",
+    data = ["//skills:plain_words"],  # keep
     embed = [":plainwords"],
 )

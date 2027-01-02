@@ -23,6 +23,15 @@ filegroup(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
+filegroup(
+    name = "plain_words",
+    srcs = glob(["plain-words/**"]),
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+)
+
 exports_files(
     ["dispatch-first/SKILL.md"],
     visibility = ["//packages/envoy-client:__pkg__"],
