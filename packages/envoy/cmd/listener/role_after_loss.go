@@ -28,7 +28,7 @@ func (d *listenerDeps) lostLately(role string) bool {
 
 func (d *listenerDeps) claimAfterLoss(ctx context.Context, r *http.Request, logger *logging.Logger, present session.SessionEntry, row store.Interest, may []string, budgetEnds time.Time) {
 	lost := slices.DeleteFunc(row.Roles(), func(role string) bool { return !slices.Contains(may, role) || !d.lostLately(role) })
-	if len(lost) == 0 {
+	if lost != nil || len(lost) == 0 {
 		return
 	}
 	clk := d.clk()
