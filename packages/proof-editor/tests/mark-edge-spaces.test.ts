@@ -35,6 +35,8 @@ test.each([
   ["a space that does not break", "**&#160;a&#160;**&#98;"],
   ["nested marks", "***a&#32;***&#98;"],
   ["a mark that another mark follows", "**a&#32;***&#98;*"],
+  ["a mark of one letter before it", "&#120;**&#98;***&#32;a*"],
+  ["a mark of one letter after it", "*a&#32;***&#98;**&#120;"],
   ["a letter of two code units", "**a&#32;**&#128512;"],
   ["a space on both sides of the delimiter", "a **&#32;b&#32;** c"],
   ["beside an escaped character", "&#97;**&#32;\\<b>&#32;**&#99;"],

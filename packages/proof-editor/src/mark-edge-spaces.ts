@@ -42,13 +42,21 @@ const hasRunThatEnds = (leaf: Leaf | undefined, neighbour: Leaf | undefined) => 
   return innermost !== undefined && !neighbour?.runs.includes(innermost);
 };
 
-function markEdges(left: Leaf | undefined, right: Leaf | undefined) {
+function spell(leaf: Leaf | undefined, edge: "first" | "last", character: string) {
+  if (leaf === undefined || !hasReference(character)) return;
+  leaf[edge] = true;
+  if (character === leaf.node.value) leaf.first = leaf.last = true;
+}
+
+function spellBoundary(left: Leaf | undefined, right: Leaf | undefined) {
   const before = lastCharacter(textOf(left));
   const after = firstCharacter(textOf(right));
-  const spaceEnds = hasRunThatEnds(left, right) && isSpace(before);
-  const spaceStarts = hasRunThatEnds(right, left) && isSpace(after);
-  if (left && hasReference(before)) left.last ||= spaceEnds || (spaceStarts && isLetter(before));
-  if (right && hasReference(after)) right.first ||= spaceStarts || (spaceEnds && isLetter(after));
+  const ends = hasRunThatEnds(left, right);
+  const starts = hasRunThatEnds(right, left);
+  if (ends && isSpace(before)) spell(left, "last", before);
+  if (starts && isSpace(after)) spell(right, "first", after);
+  if (ends && left?.last && isLetter(after)) spell(right, "first", after);
+  if (starts && right?.first && isLetter(before)) spell(left, "last", before);
 }
 
 const reference = (value: string): TreeNode => ({ type: "characterReference", value });
@@ -71,7 +79,10 @@ export function spellMarkEdges(parent: TreeNode): void {
   if (parent.children === undefined) return;
   const leaves: Leaf[] = [];
   collectLeaves(parent.children, [], leaves);
-  for (let index = 0; index <= leaves.length; index++) markEdges(leaves[index - 1], leaves[index]);
+  for (let index = 0; index <= leaves.length; index++)
+    spellBoundary(leaves[index - 1], leaves[index]);
+  for (let index = leaves.length; index >= 0; index--)
+    spellBoundary(leaves[index - 1], leaves[index]);
 
   const spelled = new Map<TreeNode, TreeNode[]>();
   const changed = new Set<TreeNode>();
