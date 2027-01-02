@@ -57,6 +57,9 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
+- `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
+  It fails when there is none.
+
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
   A role without a launch in Dispatch, such as the architect, gets it in the session that the daemon has for it.
