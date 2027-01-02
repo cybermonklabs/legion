@@ -89,12 +89,15 @@ pub fn set(opens: Opens) {
 pub fn apart<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
     let why = match OPENS.get() {
         Opens::Here => return read(),
-        Opens::NotOpen => "it was told so".to_owned(),
+        Opens::NotOpen => "it was told that there is no other way".to_owned(),
+        // The companion is another thread, with other handles.
+        Opens::Apart if path.starts_with("/proc/thread-self") => "the path names the thread that asks".to_owned(),
         Opens::Apart => {
             let mut read = Some(read);
             let found = COMPANION.with_borrow_mut(|companion| {
                 if companion.as_ref().is_none_or(|one| one.as_ref().is_ok_and(|one| !one.0.is_of_this_process())) {
-                    *companion = Some(Lent::get().map_err(|error| error.to_string()));
+                    let why = |error| format!("the system gives no thread a table of open files of its own: {error}");
+                    *companion = Some(Lent::get().map_err(why));
                 }
                 match companion.as_ref() {
                     Some(Ok(companion)) => Ok(companion.0.run(read.take())),
@@ -114,8 +117,7 @@ pub fn apart<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) 
 
 fn if_not_open<T>(path: &Path, why: &str, read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     if is_open_here(path)? {
-        let what = "is open in the process that asks, and was not read, since that process would lose its locks on it. \
-                    The system gives no thread a table of open files of its own";
+        let what = "is open in the process that asks, and was not read, since that process would lose its locks on it";
         return Err(io::Error::new(ErrorKind::ResourceBusy, format!("{what}: {why}")));
     }
     read()

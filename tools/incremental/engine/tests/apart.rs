@@ -375,6 +375,24 @@ fn threads_one_after_the_other_have_one_reader() {
     assert!(is_locked(&host));
 }
 
+/// The thread that reads for another one has other handles, and the kernel says other things of it. So what names the thread that
+/// asks is read there, and a file that is open there has no answer instead of none being there.
+#[test]
+fn what_names_the_thread_that_asks_is_not_read_by_another_one() {
+    let _alone = alone();
+    in_a_new_thread(|| {
+        let (_scratch, host) = with_a_database();
+        lock(&host, libc::F_WRLCK);
+        let read = |path: &str| apart::apart(Path::new(path), || fs::read_to_string(path));
+        let number = |stat: String| stat.split(' ').next().unwrap().to_owned();
+        let me = number(fs::read_to_string("/proc/thread-self/stat").unwrap());
+        assert_eq!(number(read("/proc/thread-self/stat").unwrap()), me);
+        let open = read(&format!("/proc/thread-self/fd/{}", host.as_raw_fd())).unwrap_err();
+        assert_eq!(open.kind(), std::io::ErrorKind::ResourceBusy, "{open}");
+        assert!(is_locked(&host));
+    });
+}
+
 /// Where the system gives a thread no table of its own, the unit runs each time, and it says why.
 #[test]
 fn without_a_table_of_its_own_a_file_that_is_open_has_no_answer() {
