@@ -1,6 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { agentStreamControlSubject } from "@legion/contracts";
-import { until } from "@legion/test-fixtures/wait";
 import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { REVIEWER, SESSION, TESTER } from "../../test/native/hub-bench";
 import { StandInRoleService } from "../../test/native/hub-service";
@@ -63,7 +62,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")(
 
       hub.latePage();
       const mail = hub.session({ process: "process-2", start: hub.saved(before) });
-      await until("the first messages", () => hub.given.length >= 60);
+      await hub.until("the first messages", () => hub.given.length >= 60);
       hub.store(20);
       await hub.allConfirmed();
       const [, second] = hub.callers;
@@ -81,10 +80,13 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")(
       service.service.plan("receipt", { request: "lost" });
       const beforeLost = service.service.asked.length;
       hub.store(1);
-      await until("the receipt that is not taken", () => service.calls("receipt", beforeLost)[0]);
+      await hub.until(
+        "the receipt that is not taken",
+        () => service.calls("receipt", beforeLost)[0]
+      );
       hub.isHolding = () => true;
       hub.store(2);
-      await until("two open copies", () => hub.open.size === 2);
+      await hub.until("two open copies", () => hub.open.size === 2);
       const connection = hub.sessions.at(-1);
       const stopped = connection?.getServer();
       hub.latePage();
@@ -103,7 +105,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")(
 
       hub.isHolding = () => true;
       hub.store(1);
-      await until("an open copy", () => hub.open.size === 1);
+      await hub.until("an open copy", () => hub.open.size === 1);
       hub.latePage();
       service.holdFanout(true);
       hub.store(1);
@@ -111,7 +113,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")(
       hub.answerAll();
       const underLater = () =>
         service.service.asked.filter((call) => call.connection === hub.callers[2]);
-      await until(
+      await hub.until(
         "the first page under the new rights",
         () => underLater().find(({ verb }) => verb === "mail")?.answers[0]
       );
@@ -165,12 +167,14 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")(
       const mail = hub.session({ start: { changes: [follow("a", TOPIC)] } });
       await mail.ready;
       mail.change([follow("b", OTHER_TOPIC)]);
-      await until("the second topic", () =>
+      await hub.until("the second topic", () =>
         hub.news.some(({ answered }) => answered.includes("b"))
       );
       expect(hub.service.service.list(SESSION)?.topics).toEqual([TOPIC, OTHER_TOPIC]);
       mail.change([{ id: "c", topic: TOPIC, kind: "unfollow" }]);
-      await until("the end of it", () => hub.news.some(({ answered }) => answered.includes("c")));
+      await hub.until("the end of it", () =>
+        hub.news.some(({ answered }) => answered.includes("c"))
+      );
       expect(hub.service.service.list(SESSION)?.topics).toEqual([OTHER_TOPIC]);
       expect(hub.news.flatMap(({ answered }) => answered)).toEqual(["a", "b", "c"]);
       hub.store(1);
@@ -188,7 +192,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")(
       await mail.ready;
       hub.isHolding = () => true;
       hub.store(HOST_CALLS_MAX + 4);
-      await until("16 open calls", () => hub.open.size === HOST_CALLS_MAX);
+      await hub.until("16 open calls", () => hub.open.size === HOST_CALLS_MAX);
       const view = await hub.dial(2, "operator", `_INBOX.view.${SESSION}`);
       const answer = await view.request(agentStreamControlSubject(SESSION), "stop");
       expect(answer.string()).toBe("stopped");
@@ -205,16 +209,16 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")(
       await mail.ready;
       service.service.plan("receipt", { answer: "lost" });
       hub.store(1);
-      await until("the receipt without an answer", () => service.calls("receipt")[0]);
+      await hub.until("the receipt without an answer", () => service.calls("receipt")[0]);
       hub.isHolding = () => true;
       hub.store(2);
-      await until("two open calls", () => hub.open.size === 2);
+      await hub.until("two open calls", () => hub.open.size === 2);
       const ended = mail.end();
       hub.answerAll();
       expect(await ended).toEqual({ handled: [] });
       expect(service.isAllConfirmed()).toBe(true);
       expect(service.service.list(SESSION)).toBeUndefined();
-      await until("the connection to close", () => hub.sessions[0]?.isClosed());
+      await hub.until("the connection to close", () => hub.sessions[0]?.isClosed());
       mail.change([follow("b", OTHER_TOPIC)]);
       expect(mail.sendFrame(FRAME)).toBe(false);
       await hub.operator.flush();
@@ -238,12 +242,12 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")(
           hub
             .refusals()
             .filter((line) => line.includes(`catchup.v1.heartbeat.`) && line.includes(name));
-        await until("a second try", () => refusedBeats().length >= 2);
+        await hub.until("a second try", () => refusedBeats().length >= 2);
         const [first = 0, again = 0] = refusedBeats().map((line) =>
           Date.parse(`${line.match(/\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d\.\d{3}/)?.[0]}Z`)
         );
         expect(again - first).toBeGreaterThan(500);
-        const [said, refused] = await until("a word for each refused subject", () => {
+        const [said, refused] = await hub.until("a word for each refused subject", () => {
           const subjects = hub
             .refusals()
             .map((line) => line.match(/(Publish|Subscription).*"([^"]+)"/)?.[0]);
@@ -275,7 +279,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")(
         hub.store(1);
       }
       await hub.allConfirmed();
-      await until("each receipt of the role", () => roles.waiting() === 0);
+      await hub.until("each receipt of the role", () => roles.waiting() === 0);
       expect(hub.given.filter((text) => text.startsWith("role"))).toEqual(role);
       expect(hub.given.filter((text) => !text.startsWith("role"))).toEqual(hub.stored);
       expect(await mail.holder(TESTER)).not.toBe("not-known");

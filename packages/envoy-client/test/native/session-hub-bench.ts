@@ -4,7 +4,7 @@ import {
   type EnvoyPresence,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { until } from "@legion/test-fixtures/wait";
+import { type Truthy, until } from "@legion/test-fixtures/wait";
 import { JetStreamApiError, jetstreamManager } from "@nats-io/jetstream";
 import { type NatsConnection, TimeoutError } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
@@ -260,10 +260,44 @@ export class SessionHub {
   }
 
   allConfirmed(): Promise<unknown> {
-    return until("each receipt", () => {
+    return this.until("each receipt", () => {
       this.expectQuiet();
       return this.service.isAllConfirmed();
     });
+  }
+
+  /** The `until` of a test that uses this hub: a fault of the service ends it at once, and its error says what the hub saw. */
+  until<T>(what: string, probe: () => T | PromiseLike<T>): Promise<Truthy<Awaited<T>>> {
+    return until(what, () => {
+      expect(this.service.faults).toEqual([]);
+      return probe();
+    }).catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`${reason}\n${this.#seen()}`, { cause: error });
+    });
+  }
+
+  #seen(): string {
+    const since = (at: number) => `${Math.round(at - this.startedAt)} ms`;
+    const calls = this.service.service.asked.map(({ verb, at, answers }) => {
+      const answered = answers.map((answer) => since(answer.at)).join(" and ");
+      return `${verb} at ${since(at)}, answered ${answered || "never"}`;
+    });
+    const { stored, given, open, notices, logged } = this;
+    return Bun.inspect(
+      {
+        now: since(Date.now()),
+        stored,
+        given,
+        open: [...open.keys()],
+        calls,
+        faults: this.service.faults,
+        notices,
+        logged,
+        mail: this.#mail?.status(),
+      },
+      { depth: 5 }
+    );
   }
 
   signInWith(rights: CanonicalScope): void {
