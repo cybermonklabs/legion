@@ -64,25 +64,28 @@ func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
 
 type listsInputs struct {
 	serversInputs
-	clones, ids, copies, steps           places
-	readies                              places
-	firstAt, secondBy, until             string
-	plan                                 struct{ firstAt, secondBy, until time.Time }
-	record, load                         string
-	attend, cluster                      string
-	runs, half                           int
-	idle, calm, warm, hour, five         time.Duration
-	indexed                              time.Duration
-	list, write, writing, ready          time.Duration
-	processors                           float64
-	head                                 string
-	pages, skip, masked, trial           bool
-	first, goOn, giveUp, close, noLimits bool
-	expected                             Expected
-	line                                 string
-	logs, minutes                        places
-	stored                               places
-	answers                              string
+	clones, ids, copies, steps                  places
+	readies                                     places
+	firstAt, secondBy, until                    string
+	plan                                        struct{ firstAt, secondBy, until time.Time }
+	record, load                                string
+	attend, cluster                             string
+	runs, half                                  int
+	idle, calm, warm, hour, five                time.Duration
+	indexed                                     time.Duration
+	list, write, writing, ready                 time.Duration
+	processors                                  float64
+	head                                        string
+	pages, skip, masked, trial                  bool
+	first, goOn, giveUp, close, noLimits, apart bool
+	own                                         bool
+	three                                       string
+	enough                                      time.Duration
+	expected                                    Expected
+	line                                        string
+	logs, minutes                               places
+	stored                                      places
+	answers                                     string
 }
 
 func (in *listsInputs) flags(fs *flag.FlagSet) {
@@ -106,6 +109,10 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.Var(&in.stored, "judge-stored", "judge hours that stand in the record of a half once more, and do nothing else: given two times as <record>=<build>, first for the hours that count as those of the original build and then for those of the head; with -every-limit-missed by what one request takes")
 	fs.StringVar(&in.answers, "answers", "", "a directory with what people decide about the clones, such as a mounted ConfigMap, which the run reads again every ten minutes where it waits for an answer: one-time with <table>_repair=wait or <table>_repair=beside in each line, and repair-1.sql, repair-2.sql and so on, each with its SHA-256 in repair-<n>.sha256, whose first line is -- rows <schema>.<table>=<number> and so on; and confirmed with <family or route>=<dispatch://... of a comment or an answer> in each line, for one that touches no table of ours")
 	fs.IntVar(&in.half, "half", 0, "1 or 2 for that half alone; 0 for both")
+	fs.BoolVar(&in.apart, "other-half-beside", false, "with -half, another run measures the other half at the same time on its own clone: each stores its own half alone, and the second one takes the items of the first and waits for its end before it judges")
+	fs.StringVar(&in.three, "part-three-alone", "", "run part 3 alone, without a load, on the one clone: deletion compares the build graph with the build deletes, and builds any two builds under these two names, of which the later one may lack an index")
+	fs.BoolVar(&in.own, "own-short-answers", false, "with -part-three-alone, an earlier run of these programs made the short answers that the clone holds, so they may stay")
+	fs.DurationVar(&in.enough, "enough-within", 0, "where the first hour of the head that counts keeps each limit, wait so long for the file enough in -answers, which says that the processors keep theirs: then the other two hours do not run")
 	fs.BoolVar(&in.first, "first-counts", false, "with -half 2, the first half has a result elsewhere, so the second one leaves out what the first has measured")
 	fs.BoolVar(&in.noLimits, "every-limit-missed", false, "judge as if the original build missed every limit, so that what one request takes of the database decides each number")
 	fs.BoolVar(&in.goOn, "faults-go-on", false, "for a trial on made-up rows: store what the comparison of the rows with the graph finds on the copy and go on, and wait for nothing that a build does once for its release")
@@ -175,8 +182,27 @@ func (in *listsInputs) checked() error {
 	if in.ranged < 1 {
 		return Refuse("-event-range is at least 1")
 	}
+	switch Word(in.three) {
+	case "":
+		if in.own {
+			return Refuse("-own-short-answers needs -part-three-alone")
+		}
+	case ThreeDeletes, ThreeBuilds:
+		if in.cluster != "" || in.load != "" || in.skip || in.first || in.apart || in.half == 1 || Build(in.head) != Graph {
+			return Refuse("-part-three-alone takes no cluster, no load and no other part")
+		}
+		in.half = 2
+	default:
+		return Refuse("-part-three-alone is deletion or builds")
+	}
+	if in.enough > 0 && in.answers == "" {
+		return Refuse("-enough-within needs -answers")
+	}
 	if in.first && in.half != 2 {
 		return Refuse("-first-counts needs -half 2")
+	}
+	if in.apart && (in.half == 0 || in.first) {
+		return Refuse("-other-half-beside needs -half, and no -first-counts")
 	}
 	if in.giveUp && in.half == 0 {
 		return Refuse("-give-up needs -half")
@@ -244,6 +270,9 @@ func (in *serversInputs) restored() (*Restored, error) {
 }
 
 func (in *listsInputs) needed(given func(Build) bool) []Build {
+	if in.three != "" {
+		return []Build{Graph, Deletes}
+	}
 	needed := []Build{Original}
 	if in.half == 1 {
 		return needed
@@ -389,6 +418,9 @@ func (in *listsInputs) here(log *Log) (*Here, error) {
 			return nil, Refuse("a -clone-file holds no address of a database")
 		}
 		if in.masked {
+			if in.three != "" {
+				here.Expected.Logs = SilentServer
+			}
 			if err := encrypted(clone.Config); err != nil {
 				return nil, err
 			}
@@ -418,6 +450,9 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Range: in.ranged, Whole: in.masked && !in.trial, Indexed: in.indexed, CloseRepair: in.close, Warm: in.warm, Hourly: in.hour,
 		LoadWithin: in.ready, Runs: in.runs, Deferred: in.deferred, Looks: workerLooks, StillPublic: also.StillPublic, Family: also.Family, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
 		Awaited: [2]Awaited{{From: in.plan.firstAt}, {From: in.plan.secondBy, By: in.plan.until}},
+	}
+	if in.apart {
+		there.Apart = in.half
 	}
 	if !in.plan.secondBy.IsZero() {
 		there.Awaited[0].By = in.plan.secondBy.Add(-between)
@@ -530,9 +565,6 @@ func (in *listsInputs) processorsLater(log *Log) error {
 		case v.Pass || result == "fail":
 		case v.By == NoProcessors:
 			result = "no result for the CPU"
-		case v.Open && result != "pass":
-		case v.Open:
-			result = v.By
 		default:
 			result = "fail"
 		}
@@ -584,8 +616,8 @@ func (in *listsInputs) options(expected map[Word]float64) Options {
 	return Options{
 		Runs: [2]Word{Word(in.line + "1"), Word(in.line + "2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
 		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, NoLimits: in.noLimits, Expected: expected,
-		FirstCounts: in.first, SecondBy: in.plan.secondBy, FaultsGoOn: in.goOn, GiveUp: in.giveUp, Beat: beatEvery,
-		Trial: in.trial, WholeLoad: in.masked && !in.trial, OfATrial: in.ofATrial(),
+		FirstCounts: in.first, Apart: in.apart, SecondBy: in.plan.secondBy, FaultsGoOn: in.goOn || in.three != "", GiveUp: in.giveUp, Beat: beatEvery,
+		Trial: in.trial, WholeLoad: in.masked && !in.trial && in.three == "", OfATrial: in.ofATrial(), Three: Word(in.three), OwnAnswers: in.own, EnoughWithin: in.enough,
 	}
 }
 

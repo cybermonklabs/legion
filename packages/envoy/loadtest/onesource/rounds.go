@@ -18,12 +18,13 @@ const (
 // writes. Against is what an earlier pass found: an item that is clearly dearer now runs in more rounds, and
 // with Either one that is clearly cheaper too. Sets runs each round with a kept set of statistics, and AtStart
 // asks for the plans that the statistics of the clone's start would give. Answers is how many short answers the pass that ends overdue ones
-// has to find, as many as it found with the build before.
+// has to find, as many as it found with the build before. Stored is how many short answers have to stand before the pass begins.
 type Pass struct {
 	Only    []Word `json:"only,omitempty"`
 	Against []Item `json:"against,omitempty"`
 	Either  bool   `json:"either,omitempty"`
 	Answers int64  `json:"answers,omitempty"`
+	Stored  int64  `json:"stored,omitempty"`
 	Sets    bool   `json:"sets,omitempty"`
 	AtStart bool   `json:"at_start,omitempty"`
 }

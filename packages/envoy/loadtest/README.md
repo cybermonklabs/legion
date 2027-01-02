@@ -973,6 +973,16 @@ What stands behind the script's name goes to the program.
 
 `bridge` is a build between `original` and `before`, for a `before` that no longer holds the migrations of `main` that `original` lacks: each copy meets it on its way, its worker builds the indexes that it owes, and nobody measures it.
 `middle` is such a build between `fill` and `graph`: the next rollout waits until its worker has copied the old messages.
+`-half` with `-other-half-beside` is for two runs at one time, each with a half and a clone of its own.
+Each one stores its own half alone.
+The second one takes the items that the first one chose before it measures anything, and waits for the end of the first one before it judges part 2.
+
+`-part-three-alone` runs part 3 on one copy, without a load and without part 2.
+`deletion` compares `graph` with `deletes`, which may lack no index that a plan of `graph` uses.
+`builds` compares any two builds under these two names, of which the later one may lack an index.
+`-own-short-answers` takes a copy on which an earlier run of these programs made short answers.
+`onesource/on_clone.sh` runs it on a masked copy with `PROGRAM=one-source-lists`.
+
 `-rights-file` with `-rights-sha256` names a file with one `revoke` or `grant` on a function in each line, for a copy that came from a restore without rights.
 The run carries out each line before its first server and passes over a function that is not there.
 It ends where another line fails, and where everybody may still run a function that the file closes.
@@ -1127,7 +1137,7 @@ A server also deletes or folds rows once they are old enough, and the two copies
 So the run counts the rows that are due for each such job before its first server starts, at the start of each hour, and after the last one.
 Each hour counts in any case, and nobody waits for a job.
 The result names each of the three hours after which a job of the copy's own rows had less to do than before it, and each in which a server counted the search again.
-Where there is one, of either build, a person decides about the processors of the database.
+Where there is one, the hour gives no value for the processors of the original build, and it counts as it is for the later one.
 Where the original build has no whole hour for them, the later build passes if it keeps both limits in three whole hours of its own.
 A minute of the later build that is missing is never a pass.
 Judged are each family of routes, each route that more than a thousand requests a day ask for, and the list of the questions that a session follows, which no route gives.
@@ -1171,10 +1181,13 @@ Each answer is a file of it, and none of them has to be there:
 
 - `one-time` says in each line, as `<table>_repair=wait` or `<table>_repair=beside`, what to do about work that a build does once for its release, beside its own load and never beside the other build's.
   Before the first measurement of each build the run names the tables whose rows wait for such work.
-  It waits for an answer, or for the end of the work, for two hours, and then measures beside it and says so.
+  It waits up to two hours for the end of the work of a table with `wait`, measures beside any other, and says so.
 
 - `confirmed` says in each line, as `<family or route>=<dispatch://... of a comment or an answer>`, that a person knows that this family or route touches no table that this issue changes, and where they said so.
   It counts only for one that no request in the hour and no request alone could judge.
+
+- `enough` holds the name of the first counted hour of the later build, `graph-1`, once somebody has read that the processors of the database keep their two limits in it.
+  With `-enough-within` the run waits so long for the file where that hour keeps each of its own limits, and then the other two hours do not run.
 
 On a server whose files the login may read, the result also holds the time that PostgreSQL's own processes used in an hour of each build, over the time of a fixed calculation on the same machine.
 `-every-limit-missed` judges as if the original build missed every limit, so that what one request takes decides each number.
@@ -1186,7 +1199,8 @@ It gives each background pass's share of the processors for both builds, which n
 Where the original build misses such a limit, the later build may be at most a tenth above it.
 An hour that lacks a minute gives no value.
 The median comes from the three hours of a build, and from two whole ones the worse for the later build counts; with fewer the call ends with `no result for the CPU`, which is not a pass.
-Where old work of the servers ran in one of the hours, the call gives the values and ends with 4, since a person decides.
+An hour of the original build in which old work of the servers ran gives no value either, and one of the later build counts as it is.
+Where the log says that the first hour of the later build was enough, that one hour has to keep both limits.
 A minute that was read later comes in with one more `-clone-minutes` for the same half.
 `loadgen cloudsql-cpu` writes such a file from Google's monitoring.
 

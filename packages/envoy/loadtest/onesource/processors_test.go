@@ -74,9 +74,46 @@ func minutesFor(t *testing.T, half, out string, used func(name string, minute in
 	return raw
 }
 
+func TestTheProcessorsOfTheOneHourThatIsEnoughHaveToKeepTheirLimits(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name            string
+		share           float64
+		gap             bool
+		p95, max, whole bool
+	}{{"it keeps both", 0.4, false, true, true, true}, {"it is over one", 0.7, false, false, true, true}, {"it is over both", 0.9, false, false, false, true}, {"a minute is missing", 0.4, true, false, false, false}} {
+		w, options := newWorld(), usual()
+		options.Answers, options.EnoughWithin = answered(onesource.Answers{Enough: "graph-1"}), time.Minute
+		out := w.passes(t, options)
+		used := func(hour string, minute int) (float64, bool) {
+			if strings.HasPrefix(hour, "graph") {
+				return c.share, !c.gap || minute != 7
+			}
+			return 0.99, true
+		}
+		var halves [2]onesource.Minutes
+		for i, half := range []string{"first", "second"} {
+			minutes, err := onesource.ReadMinutes(minutesFor(t, half, out, used))
+			if err != nil {
+				t.Fatal(err)
+			}
+			halves[i] = minutes
+		}
+		got, err := onesource.JudgeProcessors(onesource.NewLog(io.Discard, time.Now), [][]byte{[]byte(out)}, halves[0], halves[1])
+		if err != nil || len(got) != 2 {
+			t.Fatalf("%s: %v, %+v", c.name, err, got)
+		}
+		for i, want := range []bool{c.p95, c.max} {
+			if got[i].Pass != want || (got[i].By == "against its limit") != c.whole {
+				t.Errorf("%s: %+v; want pass %v", c.name, got[i], want)
+			}
+		}
+	}
+}
+
 func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testing.T) {
 	t.Parallel()
-	const byLimit, byOriginal, noResult, oldWork = "against its limit", "a tenth over the original build's", "under two of the three hours", "old work of the servers ran in a counted hour: a person decides"
+	const byLimit, byOriginal, noResult = "against its limit", "a tenth over the original build's", "under two of the three hours"
 	each := func(build string, shares ...float64) map[string]float64 {
 		all := map[string]float64{}
 		for i, share := range shares {
@@ -114,8 +151,11 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 		{name: "a minute is missing in two of the original build's hours and in one of the head's, which keeps both limits in the other two", gaps: []string{"original-1", "original-3", "graph-2"}, by: noResult},
 		{name: "a minute is missing in two of the original build's hours, and the head is over the p95 in one of its own", shares: each("graph", 0.7), gaps: []string{"original-1", "original-3"}, max: true, by: noResult},
 		{name: "old work in the hour that warms the memory", recounts: map[string]float64{"graph-warm": 1, "original-warm": 1}, p95: true, max: true, by: byLimit},
-		{name: "old work in an hour of the head", recounts: map[string]float64{"graph-2": 1}, by: oldWork},
-		{name: "old work in an hour of the original build, and the head misses the p95", recounts: map[string]float64{"original-3": 1}, shares: each("graph", 0.7, 0.7, 0.7), by: oldWork},
+		{name: "old work in an hour of the head", recounts: map[string]float64{"graph-2": 1}, p95: true, max: true, by: byLimit},
+		{name: "old work in two hours of the head, which are over the p95", recounts: map[string]float64{"graph-1": 1, "graph-2": 1}, shares: each("graph", 0.7, 0.7), max: true, by: byLimit},
+		{name: "old work in an hour of the original build, and the head misses the p95", recounts: map[string]float64{"original-3": 1}, shares: each("graph", 0.7, 0.7, 0.7), max: true, by: byLimit},
+		{name: "old work in an hour of the original build, which is over the p95 in it alone", recounts: map[string]float64{"original-3": 1}, shares: both(each("original", 0.66, 0.72, 0.4), each("graph", 0.72, 0.72, 0.72)), p95: true, max: true, by: byOriginal},
+		{name: "old work in two hours of the original build, and the head misses the p95", recounts: map[string]float64{"original-2": 1, "original-3": 1}, shares: each("graph", 0.7, 0.7, 0.7), max: true, by: noResult},
 		{name: "old work in an hour, and minutes are missing in two hours", recounts: map[string]float64{"graph-2": 1}, gaps: []string{"graph-1", "graph-3"}, by: noResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,8 +224,6 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 				want, status = "pass", 0
 			case tc.by == noResult:
 				want, status = "no result for the CPU", onesource.NotJudged
-			case tc.by == oldWork:
-				want, status = oldWork, onesource.NotJudged
 			}
 			if result != want || unmet.Status != status {
 				t.Errorf("the result is %q with the status %d; want %q with %d", result, unmet.Status, want, status)

@@ -911,7 +911,9 @@ func TestACloneWhoseWorkersStillOweItWorkIsNotMeasured(t *testing.T) {
 		{"nothing is owed", "update search_upkeep_state set activated_at = now(); update event_delivery_rollout set seeded = true", true, ""},
 	} {
 		mustExec(t, db, one.sql)
-		c.Whole = one.whole
+		if c.Whole = one.whole; c.Down(t.Context()) != nil {
+			t.Fatal("the servers of the last try do not go")
+		}
 		if err := c.Serve(t.Context(), onesource.Original); (err == nil) != (one.wants == "") || err != nil && !strings.Contains(err.Error(), one.wants) {
 			t.Errorf("%s: the server serves with %v; want %q", one.name, err, one.wants)
 		}
@@ -955,10 +957,13 @@ func TestTheDatabaseIsThereAgainOnceItsPodIsAnotherOne(t *testing.T) {
 func TestOneSecretForBothHalvesIsOneClone(t *testing.T) {
 	t.Parallel()
 	c := inCluster(t)
-	c.write(t, "secret/second-clone", secretOf(t, c.database, ""))
-	if _, err := c.Clone(t.Context(), 1, ""); !errors.Is(err, onesource.ErrGone) {
-		t.Errorf("once the second clone is there the first one counts as %v", err)
+	if err := os.Remove(filepath.Join(c.dir, "secret/first-clone")); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := c.Clone(t.Context(), 1, ""); !errors.Is(err, onesource.ErrGone) {
+		t.Errorf("with the second clone alone the first one counts as %v", err)
+	}
+	c.write(t, "secret/first-clone", secretOf(t, c.database, ""))
 	c.Secrets[1] = c.Secrets[0]
 	for half := 1; half <= 2; half++ {
 		if clone, err := c.Clone(t.Context(), half, ""); err != nil || clone.Name != "a-clone" {

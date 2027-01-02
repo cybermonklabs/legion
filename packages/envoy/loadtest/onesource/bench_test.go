@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -274,11 +275,29 @@ func TestAListThatNeverLeavesTheMemoryEndsTheRun(t *testing.T) {
 	t.Parallel()
 	bench, _ := opened(t, 1000)
 	_, err := bench.See(context.Background(), []onesource.Asked{notes("notes")})
-	if err == nil || !strings.HasPrefix(err.Error(), "the notes: the server answered from its memory") {
+	if err == nil || err.Error() != "the notes: #1: a plan reads at most 0 of the 9999 rows of the answer: the server answered from its memory after each restart" {
 		t.Errorf("the run ends with %v", err)
 	}
 	if _, err := bench.See(context.Background(), []onesource.Asked{notes("")}); err != nil {
 		t.Errorf("a list that the server does not keep: %v", err)
+	}
+}
+
+func TestAPlanWithWorkersReadsAsManyRowsAsItsAnswerHas(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		rows, loops float64
+		answer      float64
+		whole       bool
+	}{{638.33, 3, 1915, true}, {638, 3, 1915, false}, {1915, 1, 1915, true}, {1914, 1, 1915, false}, {1914, 0, 1915, false}} {
+		raw := fmt.Sprintf(`[{"Query Identifier": 7, "Plan": {"Node Type": "Gather", "Actual Rows": 1915.00, "Actual Loops": 1, "Plans": [{"Node Type": "Seq Scan", "Relation Name": "comments", "Actual Rows": %.2f, "Actual Loops": %.0f}]}}]`, c.rows, c.loops)
+		plan, err := onesource.ReadPlan([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if most := onesource.MostRows(plan, "comments"); (most >= c.answer) != c.whole {
+			t.Errorf("%.2f rows in %.0f loops count as %.2f; want all %.0f of the answer: %v", c.rows, c.loops, most, c.answer, c.whole)
+		}
 	}
 }
 

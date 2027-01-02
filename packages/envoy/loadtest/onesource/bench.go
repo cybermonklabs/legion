@@ -3,6 +3,7 @@ package onesource
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -67,6 +68,9 @@ type Seen struct {
 	Sent  []Sent
 	Plans map[string]Plan
 	Calls map[string]float64
+
+	rows int64
+	most float64
 }
 
 // Asked is one item of one list.
@@ -79,7 +83,7 @@ type Asked struct {
 // request can be answered from the server's memory, which would hide what the list costs the
 // database.
 func (b *Bench) See(ctx context.Context, asked []Asked) (map[string]Seen, error) {
-	seen := map[string]Seen{}
+	seen, last := map[string]Seen{}, map[string]Seen{}
 	for range restarts {
 		if err := b.Restart(ctx); err != nil {
 			return nil, Fail("a server that holds no answer", err)
@@ -92,7 +96,7 @@ func (b *Bench) See(ctx context.Context, asked []Asked) (map[string]Seen, error)
 			if err != nil {
 				return nil, Fail(one.List.Name, err)
 			}
-			if whole {
+			if last[one.key()] = got; whole {
 				seen[one.key()] = got
 			}
 		}
@@ -102,7 +106,8 @@ func (b *Bench) See(ctx context.Context, asked []Asked) (map[string]Seen, error)
 	}
 	for _, one := range asked {
 		if _, known := seen[one.key()]; !known {
-			return nil, Fail(one.List.Name, Refuse(keptInMemory))
+			got := last[one.key()]
+			return nil, Fail(one.List.Name, Fail(Word(fmt.Sprintf("%s: a plan reads at most %.0f of the %d rows of the answer", one.Target.Place, got.most, got.rows)), Refuse(keptInMemory)))
 		}
 	}
 	return seen, nil
@@ -164,8 +169,12 @@ func (b *Bench) seeOnce(ctx context.Context, one Asked) (seen Seen, whole bool, 
 		return Seen{}, false, err
 	}
 	if table := one.List.Kept; table != "" {
-		if !slices.ContainsFunc(explained, func(e Explained) bool { return e.Plan.mostRows(table) >= float64(max(1, rows)) }) {
-			return Seen{}, false, nil
+		var most float64
+		for _, e := range explained {
+			most = max(most, e.Plan.mostRows(table))
+		}
+		if most < float64(max(1, rows)) {
+			return Seen{rows: rows, most: most}, false, nil
 		}
 	}
 	if len(explained) == 0 {
@@ -186,9 +195,13 @@ func (b *Bench) own(sent []Sent) []Sent {
 	return slices.DeleteFunc(sent, func(s Sent) bool { return b.idle[s.text] })
 }
 
+const roundedRows = 0.005
+
 func (n Node) mostRows(table string) (most float64) {
 	if n.Table == table {
-		most = n.Rows * max(1, n.Loops)
+		if most = n.Rows; n.Loops > 1 {
+			most = (n.Rows + roundedRows) * n.Loops
+		}
 	}
 	for _, child := range n.Children {
 		most = max(most, child.mostRows(table))

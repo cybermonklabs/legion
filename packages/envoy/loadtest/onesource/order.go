@@ -187,6 +187,7 @@ type Half struct {
 	Tables   map[string]TableRows `json:"changed_before_its_first_server,omitempty"`
 	After    bool                 `json:"after_the_first_half_on_one_clone,omitempty"`
 	Left     map[string]TableRows `json:"what_the_first_half_left,omitempty"`
+	Enough   bool                 `json:"the_first_hour_is_enough,omitempty"`
 	Repairs  []Repaired           `json:"repairs,omitempty"`
 	Faults   map[string]int64     `json:"faults,omitempty"`
 	Beside   map[Build][]string   `json:"beside,omitempty"`
@@ -237,6 +238,9 @@ func (h *Half) counted(build Build) (hours []Hour) {
 			hours = append(hours, hour)
 		}
 	}
+	if h.Enough && len(hours) == 1 {
+		hours = slices.Repeat(hours, countedRuns)
+	}
 	return hours
 }
 
@@ -259,7 +263,11 @@ type Options struct {
 	Builds       Builds
 
 	FirstCounts, FaultsGoOn bool
-	Anew                    bool
+	Anew, Apart             bool
+	OwnAnswers              bool
+
+	Three        Word
+	EnoughWithin time.Duration
 
 	Trial, WholeLoad bool
 	OfATrial         []string
@@ -283,7 +291,7 @@ func (o Options) wanted(n int) []string {
 	for _, one := range []struct {
 		is   bool
 		name string
-	}{{o.WholeLoad, "the load of R1"}, {o.Trial, "a trial"}, {n == 2 && o.SkipDeletion, "no part 3"}} {
+	}{{o.WholeLoad, "the load of R1"}, {o.Trial, "a trial"}, {n == 2 && o.SkipDeletion, "no part 3"}, {o.Three != "", "part 3 alone: " + string(o.Three)}} {
 		if one.is {
 			all = append(all, one.name)
 		}
@@ -291,13 +299,23 @@ func (o Options) wanted(n int) []string {
 	return all
 }
 
+// The two comparisons of part 3 alone: the head that deletes with the one before it, and any two builds, of
+// which the later one may lack an index that the earlier one uses.
 const (
-	hoursByPlan  = 21.0
-	hoursAtMost  = 26.0
-	between      = 2 * time.Hour
-	troubleHours = 2 * time.Hour
-	lookAgain    = 10 * time.Minute
-	retries      = 2
+	ThreeDeletes Word = "deletion"
+	ThreeBuilds  Word = "builds"
+
+	storedAnswers = 50
+)
+
+const (
+	hoursByPlan   = 21.0
+	hoursAtMost   = 26.0
+	between       = 2 * time.Hour
+	troubleHours  = 2 * time.Hour
+	lookAgain     = 10 * time.Minute
+	lookForEnough = 30 * time.Second
+	retries       = 2
 )
 
 const (
@@ -355,6 +373,7 @@ type run struct {
 	now     func() time.Time
 	options Options
 	record  Record
+	other   *Half
 
 	fresh, again, dropped bool
 	begun                 string
@@ -377,6 +396,9 @@ func Run(ctx context.Context, log *Log, rig Rig, keeper Keeper, now func() time.
 	if r.record, err = keeper.Read(ctx); err != nil {
 		return Fail("the stored result", err)
 	}
+	if options.Apart {
+		r.apart()
+	}
 	for _, build := range slices.Sorted(maps.Keys(options.Builds)) {
 		log.Say("a build of this run", Name("build", Word(build)), ID("commit", options.Builds[build]))
 	}
@@ -397,6 +419,66 @@ func Run(ctx context.Context, log *Log, rig Rig, keeper Keeper, now func() time.
 		return Refuse("the first half has no result that counts")
 	}
 	return nil
+}
+
+func (r *run) apart() {
+	other := 2 - r.options.Half
+	r.other, r.record[other] = r.record[other], nil
+}
+
+func (r *run) first() *Half {
+	if r.options.Apart && r.options.Half == 2 {
+		return r.other
+	}
+	return r.record[0]
+}
+
+func (r *run) awaits(ctx context.Context, what Word, good func(*Half) bool) error {
+	for told := (time.Time{}); ; {
+		record, err := r.keeper.Read(ctx)
+		if err != nil {
+			return Fail("the record of the other half", err)
+		}
+		if r.other = record[0]; r.other != nil && r.other.Clone.Copy == r.record[1].Clone.Copy && (good(r.other) || r.other.Ended != nil) {
+			return r.alike()
+		}
+		if r.used() > r.allowed() {
+			return stop{error: Refuse("the other half did not come so far within the hours of this clone")}
+		}
+		if told.IsZero() || r.now().Sub(told) >= lookAgain {
+			r.log.Say("this half waits for the other one", Name("for", what))
+			told = r.now()
+		}
+		if err := r.wait(ctx, lookForClone); err != nil {
+			return err
+		}
+	}
+}
+
+func (r *run) itemsOfFirst(ctx context.Context, h *Half) error {
+	if !r.options.Apart {
+		return nil
+	}
+	return r.step(ctx, 2, h, stepBefore, "the items of the first half", func() error {
+		if err := r.awaits(ctx, "its items", func(first *Half) bool { return first.Picks != nil }); err != nil {
+			return err
+		}
+		if r.other.Picks == nil {
+			return stop{error: Refuse("the other half ended before it chose its items")}
+		}
+		h.Picks = r.other.Picks
+		r.rig.Use(h.Picks)
+		return nil
+	})
+}
+
+func (r *run) endOfFirst(ctx context.Context, h *Half) error {
+	if !r.options.Apart {
+		return nil
+	}
+	return r.step(ctx, 2, h, stepHead, "the end of the first half", func() error {
+		return r.awaits(ctx, "its end", func(*Half) bool { return false })
+	})
 }
 
 func (r *run) giveUp(ctx context.Context, n int) (err error) {
@@ -600,8 +682,10 @@ func (r *run) goOn(ctx context.Context, n int) error {
 		return stop{error: err}
 	}
 	r.log.Say("the clone", Count("half", n), Name("clone", nameOf(clone.Name)), ID("copy", clone.Copy), Name("machine", nameOf(clone.Machine)), At("copy_ready", clone.Ready), At("seen", h.Seen))
-	if err := r.alike(n); err != nil {
-		return err
+	if n == 2 && !r.options.Apart {
+		if err := r.alike(); err != nil {
+			return err
+		}
 	}
 	if !h.Served {
 		if err := r.rig.Stands(ctx, n); err != nil {
@@ -637,14 +721,13 @@ func (r *run) ofThisCopy(ctx context.Context, n int, copied string) (*Half, erro
 	return r.record[n-1], nil
 }
 
-func (r *run) firstCounts() bool { return r.options.FirstCounts || r.record[0].counts() }
+func (r *run) firstCounts() bool {
+	return r.options.FirstCounts || r.options.Apart || r.first().counts()
+}
 
-func (r *run) alike(n int) error {
-	first := r.record[0]
-	if n == 1 || !first.counts() {
-		return nil
-	}
-	if first.Builds[Original] != r.options.Builds[Original] {
+func (r *run) alike() error {
+	first := r.first()
+	if (first.counts() || r.options.Apart) && first.Builds[Original] != r.options.Builds[Original] {
 		return stop{error: Refuse("the first half measured another original build than the one of this half")}
 	}
 	return nil
@@ -654,7 +737,7 @@ func (r *run) measure(ctx context.Context, n int, h *Half) error {
 	if err := r.fair(ctx, n); err != nil {
 		return err
 	}
-	original := n == 1 || !r.firstCounts()
+	original := r.options.Three == "" && (n == 1 || !r.firstCounts())
 	picks := h.Picks
 	if picks == nil && n == 2 && r.record[0].counts() {
 		picks = r.record[0].Picks
@@ -665,7 +748,9 @@ func (r *run) measure(ctx context.Context, n int, h *Half) error {
 	}
 	if !h.Served {
 		if h.Serving == "" {
-			h.Serving = Original
+			if h.Serving = Original; r.options.Three != "" {
+				h.Serving = r.head()
+			}
 			if err := r.save(ctx); err != nil {
 				return err
 			}
@@ -700,8 +785,11 @@ func (r *run) measure(ctx context.Context, n int, h *Half) error {
 			return err
 		}
 	}
-	if n == 1 {
+	switch {
+	case n == 1:
 		return nil
+	case r.options.Three != "":
+		return r.threeAlone(ctx, h)
 	}
 	return r.ours(ctx, h)
 }
@@ -757,6 +845,7 @@ func (r *run) ours(ctx context.Context, h *Half) error {
 				return err
 			})
 		},
+		func() error { return r.itemsOfFirst(ctx, h) },
 		func() error { return r.fresher(ctx, h, stepBefore, BeforeThem, true) },
 		func() error { return r.alone(ctx, 2, h, stepBefore, BeforeThem, aloneOf(BeforeThem), "") },
 		func() error { return r.roll(ctx, h, stepFill, Fill) },
@@ -776,6 +865,7 @@ func (r *run) ours(ctx context.Context, h *Half) error {
 		},
 		func() error { return r.alone(ctx, 2, h, stepGraph, head, aloneOf(head), "") },
 		func() error { return r.loads(ctx, 2, h, stepHead, head) },
+		func() error { return r.endOfFirst(ctx, h) },
 		func() error {
 			return r.step(ctx, 2, h, stepHead, "judge part 2", func() error { r.judgeTwo(h); return nil })
 		},
@@ -783,6 +873,24 @@ func (r *run) ours(ctx context.Context, h *Half) error {
 		func() error { return r.control(ctx, h) },
 	}
 	for _, do := range steps {
+		if err := do(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *run) threeAlone(ctx context.Context, h *Half) error {
+	head := r.head()
+	if h.Result == nil {
+		h.Result = &Result{PartThree: "it did not run", Control: "it did not run", Runs: math.MaxInt}
+	}
+	for _, do := range []func() error{
+		func() error { return r.fresher(ctx, h, stepGraph, head, true) },
+		func() error { return r.alone(ctx, 2, h, stepGraph, head, aloneOf(head), "") },
+		func() error { return r.partThree(ctx, h) },
+		func() error { return r.control(ctx, h) },
+	} {
 		if err := do(); err != nil {
 			return err
 		}
@@ -957,6 +1065,9 @@ func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Buil
 		if build == Deletes {
 			pass.Answers = answersIn(h.Items[against])
 		}
+		if r.options.Three != "" {
+			pass.Stored = storedAnswers
+		}
 		if pass.Sets {
 			if err := r.sets(ctx, h, name); err != nil {
 				return err
@@ -1064,6 +1175,11 @@ func numbersOf(items []Item) []Item {
 func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Build) error {
 	for place := range countedRuns + 1 {
 		name := loadOf(build, place)
+		if enough, err := r.enough(ctx, h, build, place); err != nil {
+			return err
+		} else if enough {
+			break
+		}
 		if err := r.step(ctx, n, h, letter, name, func() error {
 			left := countedRuns + 1 - place
 			if err := r.serving(ctx, h); err != nil {
@@ -1127,8 +1243,44 @@ func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Buil
 	if n == 1 {
 		half = firstHalf
 	}
+	if h.Enough {
+		r.log.Say(oneHourIsEnough, Name("half", half), Name("build", Word(build)))
+	}
 	r.log.counted(half, h.Clone.Name, h.counted(build))
 	return nil
+}
+
+func (r *run) enough(ctx context.Context, h *Half, build Build, place int) (bool, error) {
+	first := loadOf(build, 1)
+	hour, there := h.Loads[first]
+	switch {
+	case h.Enough:
+		return true, nil
+	case build != r.head() || place != 2 || !there || r.options.EnoughWithin == 0:
+		return false, nil
+	case len(hour.Missed()) > 0:
+		r.log.Say("the first hour that counts misses a limit, so the other two run", Name("hour", Word(first)), Count("missed", len(hour.Missed())))
+		return false, nil
+	}
+	r.log.Say("the first hour that counts keeps each limit, so the other two are not needed once somebody says that the processors keep theirs", Name("hour", Word(first)), Millis("waits", r.options.EnoughWithin))
+	for until := r.now().Add(r.options.EnoughWithin); ; {
+		answers, err := r.answers()
+		if err != nil {
+			r.log.Say("the answers of the run cannot be read", Failure("why", err))
+		}
+		if err == nil && answers.Enough == first {
+			h.Enough = true
+			r.log.Say("somebody says that the first hour that counts is enough", Name("hour", Word(first)))
+			return true, r.save(ctx)
+		}
+		if !r.now().Before(until) {
+			r.log.Say("nobody has said so, so the other two run", Name("hour", Word(first)))
+			return false, nil
+		}
+		if err := r.wait(ctx, lookForEnough); err != nil {
+			return false, err
+		}
+	}
 }
 
 func (r *run) broke(ctx context.Context, h *Half, name string, one Tried, hour Hour) error {

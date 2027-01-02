@@ -429,6 +429,13 @@ func (s *Station) calm() *Machine {
 
 func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) (items []Item, err error) {
 	o.Machine = s.calm()
+	if pass.Stored > 0 {
+		stored, err := o.holding(ctx, pass.Stored)
+		if err != nil {
+			return nil, Fail("the short answers that have to stand", err)
+		}
+		s.Log.Say("the short answers that stand while this build is measured", Name("build", Word(build)), Count("many", stored))
+	}
 	can, without := s.comparable(pass.Only...)
 	asked, err := o.withRuns(ctx, can)
 	if err != nil {
@@ -668,7 +675,8 @@ func (o *opened) holding(ctx context.Context, answers int64) (stand int64, err e
 			return 0, err
 		}
 	}
-	return stand, count()
+	err = count()
+	return stand, err
 }
 
 const goingTries = 5

@@ -166,7 +166,7 @@ func (r *Result) background(original, head *Half, ours Build) {
 func (r *run) sayBackground(result *Result) {
 	for _, hour := range slices.Sorted(maps.Keys(result.Old)) {
 		for _, job := range result.Old[hour] {
-			r.log.Say("old work of the servers ran in a counted hour, so a person decides about its processors", Name("hour", Word(hour)), Name("job", Word(job)))
+			r.log.Say("old work of the servers ran in a counted hour, which gives no value for the processors of the original build and counts for the head", Name("hour", Word(hour)), Name("job", Word(job)))
 		}
 	}
 }

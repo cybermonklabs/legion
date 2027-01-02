@@ -1,6 +1,7 @@
 package onesource
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -172,7 +173,8 @@ func (r *Result) judge(options Options, head Build) {
 			r.Exit = status
 		}
 	}
-	if !r.PartTwoPassed {
+	alone := options.Three != ""
+	if !alone && !r.PartTwoPassed {
 		status := NotJudged
 		if failed(r.PartTwo) || len(r.Broke) > 0 {
 			status = PartFailed
@@ -194,11 +196,11 @@ func (r *Result) judge(options Options, head Build) {
 	case r.PartThree != partMeasured && !options.SkipDeletion:
 		add(NotJudged, "part 3 did not run")
 	}
-	if !r.ControlTwo {
+	if !alone && !r.ControlTwo {
 		add(NotJudged, "no list went over its limit without its indexes, so part 2 does not count")
 		r.PartTwoPassed = false
 	}
-	if !r.ControlThree && r.PartThree == partMeasured {
+	if !r.ControlThree && (alone || r.PartThree == partMeasured) {
 		add(NotJudged, "part 3 did not name a list without its indexes, so it does not count")
 		r.PartThreePassed = false
 	}
@@ -251,6 +253,9 @@ func (r *Result) lacks(all ...[]Item) {
 		if item.None == "" {
 			continue
 		}
+		if r.Without == nil {
+			r.Without = map[string]Word{}
+		}
 		r.Without[item.Subject] = item.None
 	}
 	for i, v := range r.PartTwo {
@@ -287,8 +292,8 @@ func (r *Result) holds(all ...[]Item) {
 
 func (r *run) judgeTwo(h *Half) {
 	first := h
-	if r.record[0].counts() {
-		first = r.record[0]
+	if r.first().counts() {
+		first = r.first()
 	}
 	head := r.head()
 	original, ours := first.counted(Original), h.counted(head)
@@ -484,7 +489,10 @@ func (r *run) judgeThree(h *Half) {
 	result.lacks(before, after)
 	result.Changed = append(result.Changed, h.Waits[Deletes].Changed...)
 	result.GoneIndexes = lacking(h.Indexes[string(head)], h.Indexes[string(Deletes)])
-	result.GoneInPlans = usedIndexes(result.GoneIndexes, h.counted(head), slices.Concat(h.Items[aloneOf(head)], before))
+	inPlans := usedIndexes(result.GoneIndexes, h.counted(head), slices.Concat(h.Items[aloneOf(head)], before))
+	if r.options.Three != ThreeBuilds {
+		result.GoneInPlans = inPlans
+	}
 	found := Compare(result.same(before), result.same(after))
 	result.Losses, result.Longer, result.LeftOut = found.Losses, found.Longer, found.LeftOut
 	earlier := h.Items[aloneOf(head)]
@@ -502,7 +510,7 @@ func (r *run) judgeThree(h *Half) {
 	result.holds(before, after)
 	result.Runs = min(runs, result.Runs)
 	result.PartThreePassed = found.Compared > 0 && len(alone) == 0 && len(result.Losses) == 0 && len(result.Longer) == 0 && len(result.LeftOut) == 0 && len(result.GoneInPlans) == 0
-	r.log.Say("part 3 counts only where part 2 passed, by the processors too", Yes("part_two_passed", result.PartTwoPassed), Count("compared", found.Compared), Count("losses", len(result.Losses)), Count("longer_outside_their_statements", len(result.Longer)),
+	r.log.Say("part 3 counts only where part 2 passed, by the processors too", Name("part_three_alone", cmp.Or(r.options.Three, "no")), Yes("part_two_passed", result.PartTwoPassed), Count("compared", found.Compared), Count("losses", len(result.Losses)), Count("longer_outside_their_statements", len(result.Longer)),
 		Count("left_out", len(result.LeftOut)), Yes("pass", result.PartThreePassed))
 	for _, loss := range result.Losses {
 		r.sayLoss("part 3 names an item", loss)
@@ -531,7 +539,7 @@ func (r *run) judgeThree(h *Half) {
 		r.log.Say("the largest issue that is open and that everybody sees", ID("issue", largest.Issue), Count("comments", largest.Comments), Count("questions", largest.Questions))
 	}
 	for _, index := range result.GoneIndexes {
-		r.log.Say("the deletion removes an index", Name("index", Word(index)), Yes("in_a_plan_of_part_two", slices.Contains(result.GoneInPlans, index)))
+		r.log.Say("the later build lacks an index of the earlier one", Name("index", Word(index)), Yes("in_a_plan_of_the_earlier_one", slices.Contains(inPlans, index)))
 	}
 }
 
@@ -592,7 +600,7 @@ func (r *run) control(ctx context.Context, h *Half) error {
 		return err
 	}
 	found := r.withoutThem(h)
-	if !found.missed {
+	if !found.missed && r.options.Three == "" {
 		if err := r.step(ctx, 2, h, stepControl, controlHour, func() error {
 			for try := 1; try <= retries; try++ {
 				if err := drop(); err != nil {
@@ -645,7 +653,8 @@ func (r *run) withoutThem(h *Half) (found without) {
 	reference, now := of(h.Items[aloneOf(h.Serving)]), of(h.Items[withoutAlone])
 	comparison := Compare(reference, now)
 	found.losses, found.compared = comparison.Losses, comparison.Compared
-	found.missed, found.measured = r.options.JudgeByPages && len(found.losses) > 0, len(now) > 0
+	byPages := r.options.JudgeByPages || r.options.Three != ""
+	found.missed, found.measured = byPages && len(found.losses) > 0, len(now) > 0
 	over := func(item Item) bool { return item.Request > item.Limit }
 	for _, item := range now {
 		found.missed = found.missed || over(item) && slices.ContainsFunc(reference, func(was Item) bool { return was.Item == item.Item && !over(was) })
@@ -791,7 +800,7 @@ func workedIn(hours []Hour) (used Used, known bool) {
 }
 
 func (r *run) originalHalf() Word {
-	if r.record[0].counts() {
+	if r.first().counts() {
 		return firstHalf
 	}
 	return secondHalf

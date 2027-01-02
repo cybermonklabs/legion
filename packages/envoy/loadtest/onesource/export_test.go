@@ -465,3 +465,6 @@ func ThereOf(args ...string) (*There, error) {
 	}
 	return in.there(nil, nil, Also{})
 }
+
+// MostRows gives the most rows of a table that one step of a plan reads.
+func MostRows(plan Plan, table string) float64 { return plan.mostRows(table) }

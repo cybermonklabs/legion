@@ -180,6 +180,8 @@ type hourLine struct {
 	Old          bool      `json:"old_work"`
 	Head         Build     `json:"head"`
 	OriginalHalf Word      `json:"original_half"`
+
+	enough map[string]bool
 }
 
 func eachLine(logs [][]byte, do func(hourLine)) error {
@@ -200,7 +202,7 @@ func eachLine(logs [][]byte, do func(hourLine)) error {
 }
 
 func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
-	hours := map[string]Hour{}
+	hours, enough := map[string]Hour{}, map[string]bool{}
 	var needs *hourLine
 	err := eachLine(logs, func(line hourLine) {
 		switch line.What {
@@ -210,6 +212,8 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 				hour.old = []string{"named in the log"}
 			}
 			hours[placeOf(line.Half, line.Build, line.Place)] = hour
+		case oneHourIsEnough:
+			enough[placeOf(line.Half, line.Build, 0)] = true
 		case processorsLater:
 			needs = &line
 		}
@@ -220,6 +224,7 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 	if needs == nil || needs.Head == "" || needs.Head == Original || needs.OriginalHalf == "" {
 		return nil, nil, Refuse("no log says what the reading of the processors needs, so part 2 has not come to its end")
 	}
+	needs.enough = enough
 	return hours, needs, nil
 }
 
@@ -251,19 +256,21 @@ func brokenIn(line hourLine) string {
 // NoProcessors says that too few hours have each minute of the processors, which is neither a pass nor a miss.
 const NoProcessors Word = "under two of the three hours have each minute of the processors"
 
-const byOldWork Word = "old work of the servers ran in a counted hour: a person decides"
+const oneHourIsEnough Word = "the first hour of this build that counts is enough, so the other two did not run"
 
 // JudgeProcessors judges the database's processors in the runs of part 2. logs are the logs of the
 // halves, and first and second the minutes of the two clones. An hour with a missing minute gives no
-// value. Of two hours the one counts that is worse for the head, and one alone gives no result. With
+// value. Of two hours the one counts that is worse for the head, and one alone gives no result, unless the
+// log says that the first hour of the head is enough: then it has to keep both limits. With
 // under two hours of the original build, the head passes where it keeps the limit in three whole hours.
-// Where old work of the servers ran in an hour of either build, a person decides.
+// An hour of the original build in which old work of the servers ran gives no value, and one of the head
+// counts as it is.
 func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict, error) {
 	hours, needs, err := hoursOf(logs)
 	if err != nil {
 		return nil, err
 	}
-	incomplete, old := 0, false
+	incomplete := 0
 	of := func(half Word, build Build) (out []Hour, err error) {
 		minutes := second
 		if half == firstHalf {
@@ -271,6 +278,9 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 		}
 		for place := 1; place <= countedRuns; place++ {
 			hour, known := hours[placeOf(half, build, place)]
+			if needs.enough[placeOf(half, build, 0)] && place > 1 {
+				break
+			}
 			if !known || hour.Broken != "" {
 				return nil, Refuse("the logs lack an hour that counts")
 			}
@@ -278,9 +288,10 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 				return nil, Refuse("the minutes are those of another clone than the hours of the log")
 			}
 			log.gaps(half, Word(build), place, hour.use(minutes.All))
-			if old = old || len(hour.old) > 0; hour.holes {
+			if hour.holes {
 				incomplete++
 			}
+			hour.holes = hour.holes || build == Original && len(hour.old) > 0
 			out = append(out, hour)
 		}
 		return out, nil
@@ -299,13 +310,14 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 		after, measured := ofTwoOrThree(head, n.Name, slices.Max)
 		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: NoProcessors, IncompleteHours: incomplete}
 		switch {
+		case len(head) == 1:
+			if value, whole := head[0].value(n.Name); whole {
+				v.By, v.Head, v.Pass = byLimit, value, value <= n.Limit
+			}
 		case measured && known && (after <= n.Limit || before <= n.Limit), eachKeeps(head, n):
 			v.By, v.Pass = byLimit, after <= n.Limit
 		case measured && known:
 			v.By, v.Pass = byProcessors, after <= (1+tenth)*before
-		}
-		if old && v.By != NoProcessors {
-			v.By, v.Pass, v.Open = byOldWork, false, true
 		}
 		verdicts = append(verdicts, v)
 	}

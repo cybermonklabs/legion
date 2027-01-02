@@ -149,10 +149,13 @@ func (c InConfigMap) Aside(ctx context.Context, half int, copied string) error {
 	return c.remove(ctx, name, of)
 }
 
-// Beat writes the time into both ConfigMaps, as a field of its own.
+// Beat writes the time into the ConfigMaps of the run's own halves, as a field of its own.
 func (c InConfigMap) Beat(ctx context.Context, at time.Time) error {
 	field := fmt.Sprintf(`{"data":{%q:%q}}`, beatField, at.UTC().Format(time.RFC3339))
-	for _, name := range c.Results {
+	for i, name := range c.Results {
+		if c.Apart != 0 && c.Apart != i+1 {
+			continue
+		}
 		if _, err := c.got(ctx, "patch", "configmap", name, "--type", "merge", "-p", field); err != nil && !notThere(err) {
 			return Fail("the ConfigMap of the result", err)
 		}

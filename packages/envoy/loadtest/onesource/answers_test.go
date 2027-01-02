@@ -28,6 +28,7 @@ func TestTheAnswersAreTheFilesOfADirectory(t *testing.T) {
 		{"nobody has answered", nil, nil, map[string]onesource.Word{}, ""},
 		{"each answer", map[string]string{"one-time": "a_repair=wait\nb_repair=beside\n", "repair-1.sql": first, "repair-1.sha256": sum(first) + "  a file\n", "repair-2.sql": second, "repair-2.sha256": sum(second)},
 			[]string{first, second}, both, ""},
+		{"an hour that is none", map[string]string{"enough": "graph-1 a-planted-word"}, nil, nil, "not the name of an hour"},
 		{"a queue", map[string]string{"one-time": "a-planted-word_owed=wait"}, nil, nil, "a line of one-time"},
 		{"another word", map[string]string{"one-time": "a_repair=close"}, nil, nil, "a line of one-time"},
 		{"a confirmation without its place", map[string]string{"confirmed": "a-planted-word=yes"}, nil, nil, "a line of confirmed"},
@@ -53,6 +54,17 @@ func TestTheAnswersAreTheFilesOfADirectory(t *testing.T) {
 		if err != nil || !slices.Equal(got.Repairs, c.repairs) || !maps.Equal(got.OneTime, c.oneTime) {
 			t.Errorf("%s: %+v, %v", c.name, got, err)
 		}
+	}
+}
+
+func TestTheAnswersNameTheHourThatIsEnough(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "enough"), []byte("graph-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := onesource.AnswersIn(dir); err != nil || got.Enough != "graph-1" {
+		t.Errorf("enough is %q, %v", got.Enough, err)
 	}
 }
 

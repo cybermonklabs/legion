@@ -130,7 +130,7 @@ func TestOldWorkOfTheServersInACountedHourIsNamed(t *testing.T) {
 		}
 		for hour, jobs := range c.old {
 			build, place, _ := strings.Cut(hour, "-")
-			line := `"what":"old work of the servers ran in a counted hour, so a person decides about its processors","hour":"` + hour + `","job":"` + jobs[0] + `"`
+			line := `"what":"old work of the servers ran in a counted hour, which gives no value for the processors of the original build and counts for the head","hour":"` + hour + `","job":"` + jobs[0] + `"`
 			if !slices.Equal(result.Old[hour], jobs) || !strings.Contains(out, line) || !strings.Contains(out, `"build":"`+build+`","place":`+place+`,`) {
 				t.Errorf("%s: the hour %s has the old work %q; want %q, in the log too", name, hour, result.Old[hour], jobs)
 			}

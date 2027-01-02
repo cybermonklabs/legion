@@ -17,11 +17,13 @@ import (
 // Answers is what people decide about the clones while a run goes on. Repairs are the files that repair
 // rows of a clone, in their order. OneTime says for a table of what a build does once for its release
 // whether its first measurement waits for the end of that or runs beside it. Confirmed gives for a family
-// or a route that touches no table of ours the place where a person has said so.
+// or a route that touches no table of ours the place where a person has said so. Enough names the first hour
+// of the head that counts once somebody has read that the database's processors keep their limits in it.
 type Answers struct {
 	Repairs   []string
 	OneTime   map[string]Word
 	Confirmed map[string]string
+	Enough    string
 }
 
 // The two answers of OneTime.
@@ -36,12 +38,15 @@ func (u unanswered) Unwrap() error { return u.error }
 
 var confirmedLine = regexp.MustCompile(`\A(.+)=(dispatch://[A-Z][A-Z0-9]*-[0-9]+/(?:comment|ask)/[0-9a-f-]{36})\z`)
 
+var hourName = regexp.MustCompile(`\A[a-z]+-[0-9]\z`)
+
 var oneTimeLine = regexp.MustCompile(`\A([a-z0-9_]+` + onceTable + `)=(wait|beside)\z`)
 
 // AnswersIn reads the answers from a directory, such as a mounted ConfigMap, whose changes reach a pod
 // that runs. one-time has <table>=wait or <table>=beside in each line. repair-1.sql, repair-2.sql and so
 // on are the files that repair rows, each with its SHA-256 in a file of that name with .sha256. confirmed
-// has <family or route>=<dispatch://... of the comment or the answer that says so> in each line.
+// has <family or route>=<dispatch://... of the comment or the answer that says so> in each line. enough has the
+// name of an hour.
 func AnswersIn(dir string) (Answers, error) {
 	const step = "the answers of the run"
 	said := Answers{OneTime: map[string]Word{}, Confirmed: map[string]string{}}
@@ -68,6 +73,12 @@ func AnswersIn(dir string) (Answers, error) {
 			return said, Refuse("a line of confirmed is not <family or route>=<dispatch://... of a comment or an answer>")
 		}
 		said.Confirmed[one[1]] = one[2]
+	}
+	if lines, err = os.ReadFile(filepath.Join(dir, "enough")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return said, Fail(step, err)
+	}
+	if said.Enough = strings.TrimSpace(string(lines)); said.Enough != "" && !hourName.MatchString(said.Enough) {
+		return said, Refuse("enough is not the name of an hour, such as graph-1")
 	}
 	all, err := filepath.Glob(filepath.Join(dir, "repair-*.sql"))
 	if err != nil {
@@ -168,7 +179,7 @@ func (r *run) ofTheCopy(ctx context.Context, n int, h *Half) error {
 		h.Going = &going
 	}
 	r.log.Say("the short answers that the copy held before our first server", Count("rows", *h.Going))
-	if *h.Going != 0 && !h.After {
+	if *h.Going != 0 && !h.After && !r.options.OwnAnswers {
 		return stop{Refuse("the copy holds short answers, whose nodes the scrub did not change with them"), true}
 	}
 	if _, done := h.Faults[ofTheClone]; !done {
@@ -207,7 +218,7 @@ func (r *run) behind(ctx context.Context, n int, h *Half, letter Word, build Bui
 			for _, one := range tables {
 				once, answer := strings.HasSuffix(one.Table, onceTable), answers.OneTime[one.Table]
 				if once {
-					open, holds = append(open, one.Table), holds || answer != BesideIt
+					open, holds = append(open, one.Table), holds || answer == WaitForIt
 				}
 				r.log.Say("rows wait for a build's own work before its first measurement", Name("build", Word(build)), Name("table", Word(one.Table)), Count("rows", one.Rows), Yes("it_does_this_once", once), Name("answer", cmp.Or(answer, "none")))
 			}

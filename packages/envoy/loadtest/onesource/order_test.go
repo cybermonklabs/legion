@@ -699,7 +699,8 @@ func TestTheDatabaseStartsAnewBeforeEachBuildThatIsMeasured(t *testing.T) {
 			before = append(before, strings.Join(slices.Concat(w.acts[max(i-2, 0):i], w.acts[i+1:i+3]), ", "))
 		}
 	}
-	want := []string{"faults, vacuum, serve original, alone original", "vacuum, down, serve before, alone before", "vacuum, down, serve graph, alone graph"}
+	want := []string{"faults, vacuum, serve original, alone original", "vacuum, down, serve before, alone before", "vacuum, down, serve graph, alone graph",
+		"vacuum, down, serve graph, alone graph", "vacuum, down, serve deletes, alone deletes"}
 	if !slices.Equal(before, want) {
 		t.Errorf("around each new start of the database run %q; want %q", before, want)
 	}
@@ -730,6 +731,72 @@ func TestAFirstHalfThatStandsElsewhereIsNotMeasuredAgain(t *testing.T) {
 	w.passes(t, options)
 	if got := w.loadsRun("original"); len(got) != 0 || w.exit != onesource.NotJudged {
 		t.Errorf("the original build ran %q and the run ends with %d; want no run and an end that says so", got, w.exit)
+	}
+}
+
+type fromAnotherRun struct {
+	*world
+	firsts []*onesource.Half
+	reads  int
+}
+
+func (f *fromAnotherRun) Read(ctx context.Context) (onesource.Record, error) {
+	record, err := f.world.Read(ctx)
+	record[0] = f.firsts[min(f.reads, len(f.firsts)-1)]
+	f.reads++
+	return record, err
+}
+
+func TestTwoRunsMeasureTheTwoHalvesAtOneTime(t *testing.T) {
+	t.Parallel()
+	one, options := newWorld(), usual()
+	options.Half, options.Apart = 1, true
+	later := lostHalf(one.now)
+	one.kept[1] = later
+	one.passes(t, options)
+	if first := one.kept[0]; first.Ended == nil || first.Picks == nil || one.kept[1] != nil {
+		t.Fatalf("the first half is %+v, and it stores the other one too: %v", first, one.kept[1] != nil)
+	}
+	goesOn := *one.kept[0]
+	goesOn.Ended, goesOn.Loads = nil, nil
+	chooses, copied := goesOn, goesOn
+	chooses.Picks = nil
+	copied.Clone.Copy = otherCopy
+	options.Half = 2
+	for _, c := range []struct {
+		name   string
+		firsts []*onesource.Half
+		says   string
+	}{
+		{"the first half begins later and ends later", []*onesource.Half{nil, nil, &copied, &chooses, &goesOn, &goesOn, one.kept[0]}, ""},
+		{"the first half has ended already", []*onesource.Half{one.kept[0]}, ""},
+		{"the first half never begins", []*onesource.Half{nil}, "the other half did not come so far"},
+		{"the first half fails before it has its items", []*onesource.Half{nil, lostHalf(one.now)}, "the other half ended before it chose its items"},
+	} {
+		w := newWorld()
+		f := &fromAnotherRun{world: w, firsts: c.firsts}
+		clock := func() time.Time { return w.now }
+		options.Pause = func(_ context.Context, long time.Duration) error {
+			w.now = w.now.Add(long)
+			return nil
+		}
+		err := onesource.Run(t.Context(), onesource.NewLog(io.Discard, clock), w, f, clock, options)
+		if got := w.loadsRun("original"); len(got) != 0 {
+			t.Errorf("%s: the second half measures the original build too: %q", c.name, got)
+		}
+		if c.says != "" {
+			if err == nil || !strings.Contains(err.Error(), c.says) || slices.Contains(w.acts, "alone before") {
+				t.Errorf("%s: the run ends with %v after %q; want %q", c.name, err, w.acts, c.says)
+			}
+			continue
+		}
+		if err != nil || w.exit != 0 || w.kept[0] != nil {
+			t.Errorf("%s: the run ends with %v and %d, and stores the other half too: %v", c.name, err, w.exit, w.kept[0] != nil)
+			continue
+		}
+		if result := w.result(); !result.PartTwoPassed || result.PartTwo[0].Original != one.kept[0].Loads["original-1"].Numbers[0].Value || w.kept[1].Picks.Salt != one.kept[0].Picks.Salt {
+			t.Errorf("%s: part 2 is %+v with the items %+v; want the hours and the items of the first half", c.name, result.PartTwo[0], w.kept[1].Picks)
+		}
 	}
 }
 
@@ -899,10 +966,10 @@ func TestABuildIsMeasuredOnceSomebodyHasSpokenOfWhatItDoesOnce(t *testing.T) {
 	}{
 		"only a queue has rows":              {always(queue)[:1], answered(onesource.Answers{}), false, 0, nil},
 		"somebody has said beside":           {always(queue, once)[:1], answered(says(onesource.BesideIt)), false, 0, []string{"a_repair"}},
-		"somebody says beside later":         {always(once)[:3], answered(onesource.Answers{}, onesource.Answers{}, onesource.Answers{}, says(onesource.BesideIt)), false, 20, []string{"a_repair"}},
+		"somebody says beside later":         {always(once)[:3], answered(says(onesource.WaitForIt), says(onesource.WaitForIt), says(onesource.WaitForIt), says(onesource.BesideIt)), false, 20, []string{"a_repair"}},
 		"it waits for the end":               {append(always(queue, once)[:2], []onesource.Waiting{queue}), answered(says(onesource.WaitForIt)), false, 20, nil},
 		"the end does not come in two hours": {always(once), answered(says(onesource.WaitForIt)), false, 110, []string{"a_repair"}},
-		"nobody answers in two hours":        {always(once), answered(onesource.Answers{}), false, 110, []string{"a_repair"}},
+		"nobody has named it":                {always(once)[:1], answered(onesource.Answers{}), false, 0, []string{"a_repair"}},
 		"a trial waits for nobody":           {always(once)[:1], answered(onesource.Answers{}), true, 0, []string{"a_repair"}},
 	} {
 		w, options := newWorld(), usual()
@@ -1661,6 +1728,94 @@ func TestTheLoadOfTheControlIsShorterThanAnHour(t *testing.T) {
 		if got := onesource.LongFor(c.name, c.hour); got != c.want {
 			t.Errorf("the load %s of %s lasts %s; want %s", c.name, c.hour, got, c.want)
 		}
+	}
+}
+
+func TestPartThreeAloneMeasuresTwoBuildsWithoutALoad(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name           string
+		three          onesource.Word
+		uses           []string
+		dearer         float64
+		going          int64
+		own            bool
+		exit, in, gone int
+	}{
+		{name: "the deletion", three: onesource.ThreeDeletes, gone: 1},
+		{name: "the deletion takes an index of a plan", three: onesource.ThreeDeletes, uses: []string{"asks_closed_at"}, exit: 3, in: 1, gone: 1},
+		{name: "the later of two builds lacks an index of a plan", three: onesource.ThreeBuilds, uses: []string{"asks_closed_at"}, gone: 1},
+		{name: "the later build reads more", three: onesource.ThreeBuilds, dearer: 1.3, exit: 3, gone: 1},
+		{name: "short answers that an earlier run made", three: onesource.ThreeBuilds, going: 9, own: true, gone: 1},
+	} {
+		w, options := newWorld(), usual()
+		options.Half, options.Three, options.FaultsGoOn, options.OwnAnswers = 2, c.three, true, c.own
+		w.uses, w.going = c.uses, c.going
+		if c.dearer > 0 {
+			w.cost[onesource.Deletes] = c.dearer * 2
+		}
+		out := w.passes(t, options)
+		result := w.result()
+		if w.exit != c.exit || result.PartThreePassed != (c.exit == 0) || !result.ControlThree || len(result.GoneInPlans) != c.in || len(result.GoneIndexes) != c.gone {
+			t.Errorf("%s: it ends with %d, part 3 passed %v, its control found them %v, gone %q, in a plan %q:\n%s", c.name, w.exit, result.PartThreePassed, result.ControlThree, result.GoneIndexes, result.GoneInPlans, out)
+		}
+		wantActs(t, w.acts, join([]string{"rights", "clone 2", "faults", "vacuum", "anew", "serve graph", "alone graph"}, three, last)...)
+		for n, pass := range w.held {
+			if pass.Stored != 50 {
+				t.Errorf("%s: pass %d begins with %d short answers", c.name, n+1, pass.Stored)
+			}
+		}
+	}
+	w, options := newWorld(), usual()
+	options.Half, options.Three, options.FaultsGoOn = 2, onesource.ThreeBuilds, true
+	w.blunt = true
+	if w.passes(t, options); w.exit == 0 || w.result().ControlThree {
+		t.Errorf("a control that finds nothing ends with %d", w.exit)
+	}
+}
+
+func TestTheFirstCountedHourIsEnoughOnceTheProcessorsKeepTheirLimits(t *testing.T) {
+	t.Parallel()
+	enough := onesource.Answers{Enough: "graph-1"}
+	for _, c := range []struct {
+		name    string
+		answers func() (onesource.Answers, error)
+		within  time.Duration
+		missed  bool
+		hours   int
+		minutes int
+	}{
+		{"somebody says so at once", answered(enough), 15 * time.Minute, false, 2, 0},
+		{"somebody says so later", answered(onesource.Answers{}, onesource.Answers{}, onesource.Answers{}, onesource.Answers{}, enough), 15 * time.Minute, false, 2, 1},
+		{"nobody says so", answered(onesource.Answers{}), 15 * time.Minute, false, 4, 15},
+		{"somebody names another hour", answered(onesource.Answers{Enough: "graph-2"}), 15 * time.Minute, false, 4, 15},
+		{"the hour misses a limit", answered(enough), 15 * time.Minute, true, 4, 0},
+		{"nobody waits for it", answered(enough), 0, false, 4, 0},
+	} {
+		w, options := newWorld(), usual()
+		options.Answers, options.EnoughWithin = c.answers, c.within
+		if c.missed {
+			w.loads["graph-1"] = 400
+		}
+		out := w.passes(t, options)
+		result := w.result()
+		if hours := len(w.loadsRun("graph")); hours != c.hours || w.kept[1].Enough != (c.hours == 2) || !result.PartTwoPassed || w.exit != 0 {
+			t.Errorf("%s: the head has %d hours, enough %v, part 2 passed %v and the end %d:\n%s", c.name, hours, w.kept[1].Enough, result.PartTwoPassed, w.exit, out)
+		}
+		if hours := len(w.loadsRun("original")); hours != 4 {
+			t.Errorf("%s: the original build has %d hours", c.name, hours)
+		}
+	}
+	w, options := newWorld(), usual()
+	options.Answers, options.EnoughWithin = answered(enough), time.Minute
+	w.dies = "load graph graph-2-try1"
+	w.loads["graph-1"] = 400
+	if _, _, lost := w.run(t, options); !lost {
+		t.Fatal("the pod stands")
+	}
+	w.passes(t, options)
+	if w.kept[1].Enough {
+		t.Error("an hour that misses a limit is enough after a new start")
 	}
 }
 

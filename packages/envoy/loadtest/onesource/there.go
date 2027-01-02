@@ -89,6 +89,7 @@ type There struct {
 	Settled      time.Duration
 	Indexed      time.Duration
 	CloseRepair  bool
+	Apart        int
 	Range        int64
 	Whole        bool
 	Upkept       time.Duration
@@ -226,7 +227,7 @@ func notThere(err error) bool {
 
 // Rights writes, reads and deletes a ConfigMap and asks for both Secrets, which need not be there yet.
 func (t *There) Rights(ctx context.Context) error {
-	name := t.Results[0] + "-try"
+	name := t.Results[max(t.Apart, 1)-1] + "-try"
 	if err := t.put(ctx, name, map[string][]byte{"record": []byte("tried")}); err != nil {
 		return Fail("writing a ConfigMap", err)
 	}
@@ -278,7 +279,7 @@ func (t *There) Clone(ctx context.Context, half int, seen string) (Cloned, error
 		if seen != "" {
 			return Cloned{}, ErrGone
 		}
-		if half == 1 && t.Secrets[0] != t.Secrets[1] {
+		if half == 1 && t.Apart == 0 && t.Secrets[0] != t.Secrets[1] {
 			_, err := t.got(ctx, "get", "secret", t.Secrets[1], "-o", "name")
 			if err == nil {
 				return Cloned{}, ErrGone
