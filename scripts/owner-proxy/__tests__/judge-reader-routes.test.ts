@@ -30,11 +30,15 @@ const configuredSpec = {
 };
 const unapprovedSpec = "01333333-1111-4222-8333-555555555555";
 
+type DispatchReply =
+  | { body: unknown; wire?: { path: string; stderr: string } }
+  | { status: number };
+
 async function fixture<T>(
   operation: (options: {
     read: (
       path: string,
-      answer: { body: unknown } | { status: number },
+      answer: DispatchReply,
       cut?: string,
       expectSourceRead?: boolean
     ) => Promise<{
@@ -98,7 +102,7 @@ async function fixture<T>(
     const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
     async function read(
       path: string,
-      answer: { body: unknown } | { status: number },
+      answer: DispatchReply,
       cut = firstCut,
       expectSourceRead = true
     ) {
@@ -106,13 +110,16 @@ async function fixture<T>(
       await rm(readTrace, { force: true });
       const [route, query] = path.split("?");
       const cutoff = route.startsWith("/api/v1/me/") ? "until" : "as_of";
-      const expected = `${route}?${query ? `${query}&` : ""}${cutoff}=${encodeURIComponent(cut)}`;
+      const wire = "body" in answer ? answer.wire : undefined;
+      const expected =
+        wire?.path ?? `${route}?${query ? `${query}&` : ""}${cutoff}=${encodeURIComponent(cut)}`;
       await writeFile(
         command,
         `#!/bin/sh
 printf '%s\\n' "$3" > ${quote(readTrace)}
 [ "$1" = api ] && [ "$2" = --path ] && [ "$3" = ${quote(expected)} ] || exit 93
 ${"body" in answer ? `printf '%s\\n' ${quote(JSON.stringify(answer.body))}` : `printf 'dispatch: status: %s\\n' ${answer.status} >&2\nexit 1`}
+${wire ? `printf '%s\\n' ${quote(wire.stderr)} >&2` : ""}
 `,
         { mode: 0o700 }
       );
@@ -218,11 +225,6 @@ const routes = [
     broken: { id: artifact, issue_key: "TEST-42", slug: "other-md" },
     good: { id: artifact, issue_key: "TEST-42", slug: "spec-md" },
   },
-  {
-    path: `${issue}/asks`,
-    broken: [{ id: ask, issue_key: "TEST-43" }],
-    good: [{ id: ask, issue_key: "TEST-42" }],
-  },
   { path: "/api/v1/me/answers", broken: { answers: [] }, good: { rows: [] } },
   { path: "/api/v1/me/reviews", broken: { reviews: [] }, good: { rows: [] } },
 ];
@@ -239,6 +241,40 @@ test.each(routes)(
     });
   }
 );
+
+test("required issue ask history rejects an ask from another issue and accepts the matching page", async () => {
+  await fixture(async ({ read }) => {
+    const path = "/api/v2/issues/TEST-42/asks";
+    const wire = {
+      path: "/api/v2/issues/TEST-42/asks?state=all&limit=200&as_of=2026-01-02T00%3A01%3A00Z&offset=0",
+      stderr: `Left out at ${firstCut}: nothing`,
+    };
+    const page = { total: 1, limit: 200, offset: 0 };
+    const wrong = { id: other, ref: `dispatch://TEST-43/ask/${other}`, issue_key: "TEST-43" };
+    const matching = { id: other, ref: `dispatch://TEST-42/ask/${other}`, issue_key: "TEST-42" };
+
+    expect(await read(path, { body: { ...page, items: [wrong] }, wire })).toEqual({
+      value: {
+        status: "unknown",
+        reason: `Dispatch returned an unreadable or repeated ask at ${wire.path}`,
+      },
+      receipt: undefined,
+    });
+    expect(await read(path, { body: { ...page, items: [matching] }, wire })).toEqual({
+      value: { items: [matching], total: 1, as_of: firstCut },
+      receipt: undefined,
+    });
+  });
+});
+
+test("the decision reader refuses the retired v1 issue ask path before calling Dispatch", async () => {
+  await fixture(async ({ read }) => {
+    expect(await read(`${issue}/asks`, { body: [] }, firstCut, false)).toEqual({
+      error: "Use a Dispatch issue, ask, artifact, comment, search or decision history read",
+      receipt: undefined,
+    });
+  });
+});
 
 const savedInstructions = {
   spec_artifacts: [artifact, unapprovedSpec],
