@@ -114,7 +114,7 @@ func predictedFinalizationOwners(ctx context.Context, tx pgx.Tx, head PullReques
 	if err != nil || len(finalized) == 0 {
 		return nil, err
 	}
-	finalized, _, err = predictedEligibilityNotices(ctx, tx, finalized)
+	_, _, err = predictedEligibilityNotices(ctx, tx, finalized)
 	return finalizedEventOwners(finalized), err
 }
 
