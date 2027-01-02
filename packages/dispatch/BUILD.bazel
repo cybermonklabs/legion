@@ -1565,7 +1565,7 @@ _BROWSER_GROUPS = [
         "mode": "real",
         "number": 1001 + index,
         "seconds": group["seconds"],
-        "size": group.get("size", "medium"),
+        "size": "enormous" if index == 78 else group.get("size", "medium"),
         "specs": [
             spec
             for spec in _REAL_BROWSER_SPECS
