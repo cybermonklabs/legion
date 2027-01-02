@@ -266,6 +266,17 @@ func TestSandboxTaskAttemptKeepsItsWorkspaceAcrossAnUpgrade(t *testing.T) {
 				open := func(ctx context.Context, method string) error {
 					calls := r.rt.CallsOf(method)
 					spec := calls[len(calls)-1].Spec
+					const pod = "kept-pod"
+					loc := runtime.Locator{
+						Claim: spec.Claim, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
+						Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "issue-sandbox", PodUID: pod,
+							Container: runtime.IssuePodContainer, Generation: spec.Generation},
+					}
+					if spec.PrepareTaskPodStart != nil {
+						if err := spec.PrepareTaskPodStart(ctx, loc); err != nil {
+							return errors.Join(runtime.ErrTaskPreparation, err)
+						}
+					}
 					dir := layout.Issue
 					if task := spec.TaskWorktree; task != nil {
 						copy, err := workspace.ProvisionPodTaskAt(ctx, run, dir, "main", task.Name, task.Revision, workspace.GitOrigin{},
@@ -276,12 +287,7 @@ func TestSandboxTaskAttemptKeepsItsWorkspaceAcrossAnUpgrade(t *testing.T) {
 						dir = copy.Dir
 					}
 					started = append(started, dir)
-					const pod = "kept-pod"
-					result := fake.SpawnResult{Locator: runtime.Locator{
-						Claim: spec.Claim, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
-						Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "issue-sandbox", PodUID: pod,
-							Container: runtime.IssuePodContainer, Generation: spec.Generation},
-					}}
+					result := fake.SpawnResult{Locator: loc}
 					if method == "Spawn" {
 						r.rt.ScriptSpawn(result)
 					} else {
@@ -520,8 +526,8 @@ func TestANativeTaskRelaunchesAfterItsRecoveryReplacementIsStoppedBeforeItBinds(
 			"want the generation %d that write took, no process and no runtime call",
 			c.Generation, c.Locator, f.starts()-starts, f.writes.wrote)
 	}
-	if !errors.Is(err, runtime.ErrProjectReleased) {
-		t.Fatalf("launch three stopped while its launch write is in flight: %v, want %v", err, runtime.ErrProjectReleased)
+	if !errors.Is(err, errTaskLaunchHeld) || errors.Is(err, runtime.ErrProjectReleased) {
+		t.Fatalf("launch three stopped while its launch write is in flight: %v, want the issue stop's own error, not %v", err, runtime.ErrProjectReleased)
 	}
 	reserved := f.latest()
 	if reserved.Launch != 3 || reserved.ProcessGeneration != 0 || reserved.ProcessLocator != nil || reserved.Session != "" ||

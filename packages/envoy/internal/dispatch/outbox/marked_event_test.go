@@ -173,7 +173,6 @@ func TestAnUndecodedEventReachesItsRecordedRecipients(t *testing.T) {
 				t.Fatalf("scan the batch: %v", err)
 			}
 			want := []string{
-				contracts.LegacyDispatchIssueSubject("T-1", written.kind),
 				contracts.DispatchIssueSubject("TT", "T-1", written.kind),
 				contracts.LegacyAgentSubject(written.reached),
 			}
@@ -762,7 +761,6 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 	role := randRole(model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1)
 	roleSubject := subjectnamestest.RoleTopic(role)
 	owners := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
 		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
 	}
 	seedIssue(t, database, "T-1", new("role:"+role))
@@ -871,7 +869,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 					})
 				} else if index == 0 {
 					want = append(want, storetest.RecipientRow{
-						Kind: "session", Addressee: laneReader, Reason: "route", Place: 3, PersonWords: true,
+						Kind: "session", Addressee: laneReader, Reason: "route", Place: 2, PersonWords: true,
 					})
 				}
 				if !slices.Equal(rows[event.ID], want) {
@@ -910,7 +908,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 			rows = storetest.ReadRecipientRows(t, scene.database, ids)
 			for index, event := range written {
 				want := storetest.RecipientRow{
-					Kind: "session", Addressee: laneReader, Reason: "route", Place: 3, PersonWords: true,
+					Kind: "session", Addressee: laneReader, Reason: "route", Place: 2, PersonWords: true,
 				}
 				if marked {
 					want.Place, want.AtCommit = 1, true
@@ -950,8 +948,8 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 }
 
 func routeRow(role string) storetest.RecipientRow {
-	const placeAfterTheOwnersTwoTopics = 3
-	return storetest.RecipientRow{Kind: "role", Addressee: role, Reason: "route", Place: placeAfterTheOwnersTwoTopics}
+	const placeAfterTheOwnersTopic = 2
+	return storetest.RecipientRow{Kind: "role", Addressee: role, Reason: "route", Place: placeAfterTheOwnersTopic}
 }
 
 func requireRows(t *testing.T, database *store.Store, event int64, what string, want ...storetest.RecipientRow) {

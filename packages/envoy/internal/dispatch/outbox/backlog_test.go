@@ -136,29 +136,26 @@ func TestTheBacklogIsTheSameBeforeAndAfterTheFirstRecord(t *testing.T) {
 			want: map[string]int64{sendRoleForward: 1},
 		},
 	} {
-		for _, mode := range deliveryWriteModes() {
-			t.Run(tc.name+"/"+mode, func(t *testing.T) {
-				t.Parallel()
-				database := storetest.Open(t)
-				deliveryWriteActivate(t, database, mode)
-				deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{failures: 1 << 30}, Broker: events.NewBroker()})
-				if tc.claims != nil {
-					deps.RoleClaims = tc.claims
-				}
-				written := tc.seed(t, database)
-				_, _, version := deliveryRecord(t, database, written[0].ID)
-				requireUnsent(t, deps, "before any batch", tc.want)
-				owed, attempts, after := deliveryRecord(t, database, written[0].ID)
-				if !slices.Equal(owed, []string{"<null>"}) || attempts != 0 || after != version {
-					t.Fatalf("the read left the first event owing %v after %d attempts (version %s, was %s), want its row untouched", owed, attempts, after, version)
-				}
-				holding(t, deps).scan(t.Context(), unfenced{})
-				if owed, _, _ := deliveryRecord(t, database, written[0].ID); slices.Equal(owed, []string{"<null>"}) {
-					t.Fatal("control: the batch recorded nothing the first event owes")
-				}
-				requireUnsent(t, deps, "after a batch that reached nothing", tc.want)
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{failures: 1 << 30}, Broker: events.NewBroker()})
+			if tc.claims != nil {
+				deps.RoleClaims = tc.claims
+			}
+			written := tc.seed(t, database)
+			_, _, version := deliveryRecord(t, database, written[0].ID)
+			requireUnsent(t, deps, "before any batch", tc.want)
+			owed, attempts, after := deliveryRecord(t, database, written[0].ID)
+			if !slices.Equal(owed, []string{"<null>"}) || attempts != 0 || after != version {
+				t.Fatalf("the read left the first event owing %v after %d attempts (version %s, was %s), want its row untouched", owed, attempts, after, version)
+			}
+			holding(t, deps).scan(t.Context(), unfenced{})
+			if owed, _, _ := deliveryRecord(t, database, written[0].ID); slices.Equal(owed, []string{"<null>"}) {
+				t.Fatal("control: the batch recorded nothing the first event owes")
+			}
+			requireUnsent(t, deps, "after a batch that reached nothing", tc.want)
+		})
 	}
 }
 
@@ -282,40 +279,37 @@ func TestTheBacklogReadsNoStaleRecord(t *testing.T) {
 		{"an event whose write recorded its recipients", true, "s1"},
 		{"an event an older build wrote", false, "s2"},
 	} {
-		for _, mode := range deliveryWriteModes() {
-			t.Run(tc.name+"/"+mode, func(t *testing.T) {
-				t.Parallel()
-				database := storetest.Open(t)
-				deliveryWriteActivate(t, database, mode)
-				seedIssue(t, database, "T-1", new("session:s1"))
-				seedSecondIssue(t, database, "T-9")
-				broker := events.NewBroker()
-				if tc.marked {
-					broker.RecordRecipients()
-				}
-				event := appendEvent(t, database, broker, model.Event{
-					IssueKey: new("T-1"), Type: "issue.updated", Actor: backlogAlice, Payload: model.IssueEventPayload{Changed: []string{"status"}},
-				})
-				deps := withHeldRoles(Deps{Store: database, Broker: events.NewBroker(), Publisher: &recordingPublisher{failures: 1 << 30}})
-				holding(t, deps).scan(t.Context(), unfenced{})
-				requireUnsent(t, deps, "after the record", map[string]int64{sendOwnerTopic: 1, sendSession: 1})
-				recorded, _, _ := deliveryRecord(t, database, event.ID)
-				if _, err := database.Pool.Exec(t.Context(), `update issues set parent_key = 'T-9', route = 'session:s2' where key = 'T-1'`); err != nil {
-					t.Fatalf("move T-1's parent and route: %v", err)
-				}
-				if owed, _, _ := deliveryRecord(t, database, event.ID); !slices.Equal(owed, recorded) {
-					t.Fatalf("control: the record moved from %v to %v with the issue", recorded, owed)
-				}
-				requireUnsent(t, deps, "after the issue's parent and route moved", map[string]int64{sendOwnerTopic: 1, sendTaskDependency: 1, sendSession: 1})
-				oldest, err := OldestOwed(t.Context(), deps)
-				if err != nil {
-					t.Fatalf("read the oldest owed: %v", err)
-				}
-				if want := (OwedDestination{Kind: sendSession, Key: contracts.LegacyAgentSubject(tc.session)}); !slices.Contains(oldest.Destinations, want) {
-					t.Fatalf("the event owes %+v, want %+v among them", oldest.Destinations, want)
-				}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", new("session:s1"))
+			seedSecondIssue(t, database, "T-9")
+			broker := events.NewBroker()
+			if tc.marked {
+				broker.RecordRecipients()
+			}
+			event := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "issue.updated", Actor: backlogAlice, Payload: model.IssueEventPayload{Changed: []string{"status"}},
 			})
-		}
+			deps := withHeldRoles(Deps{Store: database, Broker: events.NewBroker(), Publisher: &recordingPublisher{failures: 1 << 30}})
+			holding(t, deps).scan(t.Context(), unfenced{})
+			requireUnsent(t, deps, "after the record", map[string]int64{sendOwnerTopic: 1, sendSession: 1})
+			recorded, _, _ := deliveryRecord(t, database, event.ID)
+			if _, err := database.Pool.Exec(t.Context(), `update issues set parent_key = 'T-9', route = 'session:s2' where key = 'T-1'`); err != nil {
+				t.Fatalf("move T-1's parent and route: %v", err)
+			}
+			if owed, _, _ := deliveryRecord(t, database, event.ID); !slices.Equal(owed, recorded) {
+				t.Fatalf("control: the record moved from %v to %v with the issue", recorded, owed)
+			}
+			requireUnsent(t, deps, "after the issue's parent and route moved", map[string]int64{sendOwnerTopic: 1, sendTaskDependency: 1, sendSession: 1})
+			oldest, err := OldestOwed(t.Context(), deps)
+			if err != nil {
+				t.Fatalf("read the oldest owed: %v", err)
+			}
+			if want := (OwedDestination{Kind: sendSession, Key: contracts.LegacyAgentSubject(tc.session)}); !slices.Contains(oldest.Destinations, want) {
+				t.Fatalf("the event owes %+v, want %+v among them", oldest.Destinations, want)
+			}
+		})
 	}
 }
 
@@ -561,19 +555,7 @@ func TestTheBacklogServesAnAgeToItsFraction(t *testing.T) {
 // has the age of its own oldest.
 func TestTheBacklogCountsUnreadableEventsAndExpiredCopies(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireUnreadableEventsAndExpiredCopiesCounted(t, mode)
-		})
-	}
-}
-
-func requireUnreadableEventsAndExpiredCopiesCounted(t *testing.T, mode string) {
-	t.Helper()
 	database := storetest.Open(t)
-	deliveryWriteActivate(t, database, mode)
-	delivery := deliveryWriteRelation(mode)
 	seedIssue(t, database, "T-1", nil)
 	lastUnreadable := messagesOn(t, database, "T-1", 5)[1].ID
 	read, registry := servedBacklog(ampleBudget)
@@ -583,8 +565,8 @@ func requireUnreadableEventsAndExpiredCopiesCounted(t *testing.T, mode string) {
 		args      []any
 	}{
 		{"date the first two events", `update events set created_at = $2 where id <= $1`, []any{lastUnreadable, at.Add(-20 * time.Second)}},
-		{"make the first two events unreadable", `update ` + delivery + ` set published_destinations = array[null]::text[] where id <= $1`, []any{lastUnreadable}},
-		{"publish the other three", `update ` + delivery + ` set published_at = now() where id > $1`, []any{lastUnreadable}},
+		{"make the first two events unreadable", `update event_delivery_state set published_destinations = array[null]::text[] where id <= $1`, []any{lastUnreadable}},
+		{"publish the other three", `update event_delivery_state set published_at = now() where id > $1`, []any{lastUnreadable}},
 		{"expire two roles' copies of each of the three", `
 			insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, received_at)
 			select id, role, 1, 1, 'key', now(), now(), $2 from events, unnest(array['reviewer', 'tester']) role where id > $1`,
@@ -612,18 +594,7 @@ func requireUnreadableEventsAndExpiredCopiesCounted(t *testing.T, mode string) {
 // up serves nothing.
 func TestTheBacklogOnMetricsRisesAndDrains(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireBacklogOnMetricsRisesAndDrains(t, mode)
-		})
-	}
-}
-
-func requireBacklogOnMetricsRisesAndDrains(t *testing.T, mode string) {
-	t.Helper()
 	database := storetest.Open(t)
-	deliveryWriteActivate(t, database, mode)
 	seedIssue(t, database, "T-1", new("session:s1"))
 	fake := clocktest.New(databaseNow(t, database))
 	publisher := &recordingPublisher{failTopic: contracts.LegacyAgentSubject("s1")}
@@ -710,7 +681,7 @@ func TestRoundTripsAreTimedByDestinationKind(t *testing.T) {
 }
 
 // BenchmarkTheBacklogReadOf100000Events times whole reads of 100,000 unsent events on 100 issues,
-// each owed to its owner's topics and a session, and one read of the oldest, and logs the plan of
+// each owed to its owner's topic and a session, and one read of the oldest, and logs the plan of
 // the count's query: once with every event's recipients recorded by its write, and once with none
 // recorded. It is the least such a read costs, with the database beside it and no other lookup.
 func BenchmarkTheBacklogReadOf100000Events(b *testing.B) {

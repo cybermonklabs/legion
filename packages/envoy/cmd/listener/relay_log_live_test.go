@@ -422,7 +422,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	if fourthEnd["cause"] != "binding_lost" {
 		t.Errorf("the fourth session's old relay ended %v, want binding_lost", fourthEnd)
 	}
-	if err := publisher.JS().DeleteConsumer(bus.Stream, durable, natsgo.Context(testwait.Context(t))); err != nil {
+	if err := deleteStoredConsumer(t, publisher.Conn, durable); err != nil {
 		t.Fatalf("delete D's durable: %v", err)
 	}
 	heal()

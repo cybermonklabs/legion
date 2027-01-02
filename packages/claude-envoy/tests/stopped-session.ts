@@ -18,9 +18,11 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import {
   MOD_MIN_CLAUDE_VERSION,
+  MOD_PLUGIN_NAME,
   type ModCallArguments,
   type ModRowAttribution,
   type ModRowAttributionAnswer,
+  type ModTurnReason,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -44,6 +46,7 @@ import {
 import { withHostFileLock } from "../src/host-file-records"
 import { createInboxNotifier } from "../src/legion-inbox"
 import { createModSeat } from "../src/mod-holder"
+import { ModRequestLateError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import type { NativeSessionOptions } from "../src/native-channel"
 import { NO_CONNECTION } from "../src/native-stream"
@@ -60,6 +63,7 @@ import {
 } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { wholeLines } from "./whole-lines"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
 export const MESSAGE = "44444444-4444-4444-8444-444444444444"
@@ -84,10 +88,12 @@ export type Harness =
   | "wrote it as a step began"
   | "wrote it as a step began and has not named its row"
   | "wrote it behind a busy reply"
+  | "answers its write late"
+  | "fails its write"
 
-const running = new Set<{ readonly kill: () => Promise<void> }>()
+const running = new Map<{ readonly kill: () => Promise<void> }, ReturnType<typeof storeCalls>>()
 afterEach(async () => {
-  for (const process of running) await process.kill()
+  for (const process of [...running.keys()].reverse()) await process.kill()
 })
 
 const directories = temporaryDirectories("stopped-session")
@@ -150,17 +156,16 @@ export class Machine {
 
   async row(session: string, uuid: string, content: unknown): Promise<void> {
     const path = this.transcript(session)
-    const last = (await readFile(path, "utf8")).trimEnd().split("\n").at(-1) ?? ""
-    const parentUuid = last === "" ? null : (JSON.parse(last) as { readonly uuid: string }).uuid
+    const last = (await wholeLines(path)).at(-1)
+    const parentUuid =
+      last === undefined ? null : (JSON.parse(last) as { readonly uuid: string }).uuid
     const message = { role: "user", content }
     const row = { type: "user", sessionId: session, uuid, parentUuid, message }
     await appendFile(path, `${JSON.stringify(row)}\n`)
   }
 
   async texts(session = SESSION): Promise<readonly string[]> {
-    return (await readFile(this.transcript(session), "utf8"))
-      .split("\n")
-      .filter((line) => line !== "")
+    return (await wholeLines(this.transcript(session)))
       .map((line) => JSON.parse(line) as { readonly message: { readonly content: unknown } })
       .map(({ message }) => claudeRowText(message.content))
   }
@@ -307,9 +312,13 @@ interface Claude {
   readonly link?: BridgeLink
   readonly mod?: ModSession
   readonly startTurn: () => string
-  readonly endTurn: () => Promise<void>
+  readonly endTurn: (reason?: ModTurnReason) => Promise<void>
   readonly escapeAsAStepBegins?: () => Promise<void>
   readonly changeMod?: () => void
+  readonly passModTime?: () => void
+  readonly reachLimit?: () => void
+  readonly reachOpenLimits?: () => void
+  readonly answersLate?: () => void
   readonly writeLostRow: () => Promise<void>
   readonly nextPlugin?: (around: Around) => Claude
   readonly refreshStopState?: () => void
@@ -328,6 +337,9 @@ interface Around {
   readonly handOver: () => Promise<void> | undefined
   readonly lineHeld: (text: string) => Promise<void>
   readonly losesTakeBack: () => boolean
+  readonly savesPrompts: () => boolean
+  readonly claudeVersion: string
+  readonly lateRowMs: number | undefined
   readonly dispatch: NonNullable<ChannelSessionOptions["dispatch"]>
   readonly ran: string[]
   readonly prompts: string[]
@@ -357,6 +369,7 @@ const routing =
       tell,
       ...(records === undefined ? {} : { records }),
       ...(inbox === undefined ? {} : { inbox }),
+      ...(around.lateRowMs === undefined ? {} : { lateRowMs: around.lateRowMs }),
       refreshSettings: () => undefined,
       effortPicked: () => undefined,
       warn: () => undefined,
@@ -561,6 +574,30 @@ function terminal(around: Around): Claude {
   let entering: Promise<Entered> = Promise.resolve("nothing")
   const prompted = Promise.withResolvers<Entered>()
   let isOnItsWay = false
+  const sleeping: (() => void)[] = []
+  const limits = new Set<() => Promise<void>>()
+  const late = Promise.withResolvers<void>()
+  const savePrompt = async (text: string): Promise<void> => {
+    const content = [{ type: "text", text }]
+    const claim = writer.claimRow(content)
+    if (claim === undefined) throw new Error("the mod waits for no row with these words")
+    const uuid = crypto.randomUUID()
+    const row = { uuid, door: "prompt" } as const
+    const named = claim.name?.token
+    if (named !== undefined) {
+      await session.attributeRow({ ...row, token: named, submitted: true, phase: "before-next" })
+    }
+    await machine.row(identity.id, uuid, content)
+    writer.rowStored(claim, uuid)
+    session.observe({
+      ...row,
+      kind: "append",
+      at: Date.now(),
+      origin: { kind: "plugin", name: MOD_PLUGIN_NAME, asUser: true },
+      message: { type: "user", role: "user", content },
+      ...claim.stamp,
+    })
+  }
   const engine: WriterHost = {
     async append({ message }) {
       if (around.refusesStopNote() && claudeRowText(message.content).startsWith(STOP_NOTE)) {
@@ -569,6 +606,11 @@ function terminal(around: Around): Claude {
       await around.lineHeld(claudeRowText(message.content))
       const harness = around.harness()
       if (harness === "refuses its row") return { deny: "Claude Code refused the row" }
+      if (harness === "fails its write") throw new Error("the session is busy")
+      if (harness === "answers its write late") {
+        takenAs = harness
+        await late.promise
+      }
       const uuid = crypto.randomUUID()
       if (harness === "left its row out") takenAs = harness
       else if (harness === "took it and lost its row") lost = { uuid, content: message.content }
@@ -578,6 +620,12 @@ function terminal(around: Around): Claude {
     async submit({ text }) {
       around.prompts.push(text)
       prompted.resolve("a prompt that waits")
+      const isLate = around.harness() === "answers its write late"
+      if (isLate) {
+        takenAs = around.harness()
+        await late.promise
+      }
+      if (isLate || around.savesPrompts()) await savePrompt(text)
       return { text }
     },
     rowStands: async (uuid) =>
@@ -609,10 +657,10 @@ function terminal(around: Around): Claude {
   }
   const newWriter = () =>
     createMessageWriter({
-      claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
+      claudeVersion: () => around.claudeVersion,
       engine: () => engine,
       send: (event) => session.observe(event),
-      sleep: () => Promise.withResolvers<void>().promise,
+      sleep: () => new Promise((resolve) => sleeping.push(resolve)),
       sessionId: () => identity.id,
       isSessionOver: async () => false,
       attribute,
@@ -663,7 +711,15 @@ function terminal(around: Around): Claude {
                 ({ deny }) => (deny === undefined ? "written" : "refused"),
                 () => "failed",
               )
-              return await answered
+              const limit = Promise.withResolvers<never>()
+              const reach = async (): Promise<void> => {
+                if ((await options?.isStillAtWork?.()) === true) return
+                limit.reject(new ModRequestLateError("the mod did not answer in time"))
+              }
+              limits.add(reach)
+              return await Promise.race([answered, limit.promise]).finally(() =>
+                limits.delete(reach),
+              )
             }
             case "model.fork":
               return await forkAnswer(machine, args)
@@ -746,12 +802,12 @@ function terminal(around: Around): Claude {
       session.observe({ kind: "turn-start", turnId: turn })
       return turn
     },
-    async endTurn() {
+    async endTurn(reason: ModTurnReason = "answer") {
       if (turn === undefined) throw new Error("the terminal runs no turn")
       const turnId = turn
       turn = undefined
-      await writer.turnEnded(turnId, "answer")
-      session.observe({ kind: "turn-complete", turnId, stopReason: "answer" })
+      await writer.turnEnded(turnId, reason)
+      session.observe({ kind: "turn-complete", turnId, stopReason: reason })
       writer.pointAtTurnEnd(turnId)
     },
     async escapeAsAStepBegins() {
@@ -766,6 +822,18 @@ function terminal(around: Around): Claude {
       writer = newWriter()
       seat.givesUp()
     },
+    passModTime() {
+      for (const wake of sleeping.splice(0)) wake()
+    },
+    reachLimit() {
+      const [oldest] = limits
+      if (oldest === undefined) throw new Error("the mod has no open message request")
+      void oldest()
+    },
+    reachOpenLimits() {
+      for (const reach of limits) void reach()
+    },
+    answersLate: () => late.resolve(),
     async writeLostRow() {
       if (lost === undefined) throw new Error("the terminal lost no row")
       await machine.row(identity.id, lost.uuid, lost.content)
@@ -781,6 +849,8 @@ export async function claudeProcess(
   options: {
     readonly heartbeatMs?: number
     readonly command?: () => Promise<string>
+    readonly claudeVersion?: string
+    readonly lateRowMs?: number
     readonly clockOffset?: () => number
     readonly keepsRecords?: boolean
     readonly plugin?: Claude["nextPlugin"]
@@ -793,6 +863,7 @@ export async function claudeProcess(
   let atStop: () => Promise<void> = async () => undefined
   let handOver: PromiseWithResolvers<void> | undefined
   let losesTakeBack = false
+  let savesPrompts = false
   let lineHeld: (text: string) => Promise<void> = async () => undefined
   const { dispatch } = machine
   const token = fixtureSecret("dsp")
@@ -827,6 +898,9 @@ export async function claudeProcess(
     handOver: () => handOver?.promise,
     lineHeld: (text) => lineHeld(text),
     losesTakeBack: () => losesTakeBack,
+    savesPrompts: () => savesPrompts,
+    claudeVersion: options.claudeVersion ?? MOD_MIN_CLAUDE_VERSION,
+    lateRowMs: options.lateRowMs,
     dispatch: (ms) =>
       userTurnDispatchClient(
         identity,
@@ -849,6 +923,8 @@ export async function claudeProcess(
   let refusesRegistrations = false
   let refusesOpening = false
   let refusedOpenings = 0
+  let refusedRegistrations = 0
+  let acceptedAfterRefusal = 0
   let openingHeld: () => Promise<void> = async () => undefined
   let lockTried: () => void = () => undefined
   const shared = {
@@ -862,7 +938,11 @@ export async function claudeProcess(
     heartbeatMs: options.heartbeatMs ?? 60_000,
     client: recordingClient([], {
       async subscribe({ sessionID }) {
-        if (!refusesRegistrations) return noInterest(sessionID)
+        if (!refusesRegistrations) {
+          if (refusedRegistrations > 0) acceptedAfterRefusal += 1
+          return noInterest(sessionID)
+        }
+        refusedRegistrations += 1
         throw new EnvoyApiError({
           method: "POST",
           url: "http://listener/v1/interests/subscribe",
@@ -946,6 +1026,24 @@ export async function claudeProcess(
     changeMod(): void {
       if (claude.changeMod === undefined) throw new Error("only a terminal has a mod")
       claude.changeMod()
+    },
+    passModTime(): void {
+      if (claude.passModTime === undefined) throw new Error("only a terminal has a mod")
+      claude.passModTime()
+    },
+    reachLimit(): void {
+      if (claude.reachLimit === undefined) throw new Error("only a terminal has a mod")
+      claude.reachLimit()
+    },
+    reachOpenLimits(): void {
+      claude.reachOpenLimits?.()
+    },
+    answersLate(): void {
+      if (claude.answersLate === undefined) throw new Error("only a terminal has a mod")
+      claude.answersLate()
+    },
+    savePrompts(): void {
+      savesPrompts = true
     },
     writeLostRow: claude.writeLostRow,
     get link(): BridgeLink {
@@ -1064,6 +1162,12 @@ export async function claudeProcess(
     refuseRegistrations(refused: boolean) {
       refusesRegistrations = refused
     },
+    get registrationRefusals() {
+      return refusedRegistrations
+    },
+    get registrationRecoveries() {
+      return acceptedAfterRefusal
+    },
     startTurn() {
       turn = claude.startTurn()
     },
@@ -1085,6 +1189,7 @@ export async function claudeProcess(
     },
     nextPlugin: claude.nextPlugin,
     async kill(part: Part = "the process"): Promise<void> {
+      const stores = [...running.values()]
       if (!running.delete(live)) return
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
@@ -1095,16 +1200,18 @@ export async function claudeProcess(
         const ending = session.shutdown().finally(() => {
           hasEnded = true
         })
-        await turnsUntil("the killed process to end", () => hasEnded, {
-          each: store.passTime(100),
-        })
+        await turnsUntil(
+          "the killed process to end, with no call of a store left on the fake clock",
+          () => hasEnded && stores.every(({ areOver }) => areOver()),
+          { each: store.passTime(100) },
+        )
         await ending
       } finally {
         jest.useRealTimers()
       }
     },
   }
-  running.add(live)
+  running.set(live, store)
   return live
 }
 

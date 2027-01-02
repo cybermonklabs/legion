@@ -46,32 +46,6 @@ func newDependencyResultsReader(q store.Queryer) *dependencyResultsReader {
 	}
 }
 
-// UnresolvedAdmissionBlockers keeps legacy issue closure compatible before task plans are selected.
-func (w *TaskWorkflow) UnresolvedAdmissionBlockers(ctx context.Context, q store.Queryer) ([]string, error) {
-	reader := newDependencyResultsReader(q)
-	reader.workflows[w.Issue] = w
-	var held []string
-	for _, issue := range w.blockedBy {
-		if !w.Plan.TaskForm() {
-			source, err := reader.workflow(ctx, issue)
-			if err != nil {
-				return nil, err
-			}
-			if source != nil && !source.Open && !source.Plan.TaskForm() {
-				continue
-			}
-		}
-		delivered, err := reader.issueDelivery(ctx, issue)
-		if err != nil {
-			return nil, err
-		}
-		if len(delivered) == 0 {
-			held = append(held, issue)
-		}
-	}
-	return held, nil
-}
-
 type dependencyVisibilityKey struct{}
 
 // WithDependencyVisibility scopes result reads to the projects the caller may access.
@@ -348,10 +322,12 @@ func (r *dependencyResultsReader) legacyReportBasis(ctx context.Context, workflo
 			select distinct on (accepted.payload->>'receipt') accepted.payload->>'receipt',
 			       basis.blockers @> to_jsonb($3::text[]) and basis.blockers <@ to_jsonb($3::text[]),
 			       exists (
-					select 1 from events changed
-					where (changed.issue_key = $1 and changed.seq > accepted.seq and changed.payload->'changed' ? 'blocked_by')
-					   or (changed.id > accepted.id and basis.blockers ? changed.issue_key
-					       and changed.type = 'issue.updated' and changed.payload->'changed' ? 'closed_at')
+					select from events moved
+					where moved.issue_key = $1 and moved.seq > accepted.seq and moved.payload->'changed' ? 'blocked_by'
+			       ) or exists (
+					select from events reopened
+					where reopened.issue_key = any(array(select jsonb_array_elements_text(basis.blockers)))
+					  and reopened.id > accepted.id and reopened.type = 'issue.updated' and reopened.payload->'changed' ? 'closed_at'
 			       )
 			from events accepted
 			join lateral (
@@ -480,7 +456,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 	var delivered []TaskDependencyResult
 	if workflow.Plan.TaskForm() {
 		for _, task := range workflow.Plan.Tasks {
-			if !workflow.Plan.SeparatelyMerges(task) {
+			if !workflow.EffectiveSeparatelyMerges(task) {
 				continue
 			}
 			attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
@@ -519,7 +495,7 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 	reader.workflows[w.Issue] = w
 	for _, task := range w.Plan.Tasks {
 		slot := w.Slot(task.TaskKey())
-		if slot == nil || slot.Cancelled || !w.Plan.SeparatelyMerges(task) {
+		if slot == nil || slot.Cancelled || !w.EffectiveSeparatelyMerges(task) {
 			continue
 		}
 		slot.DeliveryReady = new(false)
@@ -668,7 +644,7 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
 		result.Repository = strings.ToLower(launch.Placement.Repository)
 	}
-	if needsDelivery && workflow.Plan.SeparatelyMerges(*task) {
+	if needsDelivery && workflow.sourceSeparatelyMerges(*task) {
 		pull, err := r.taskDeliveryPull(ctx, workflow, attempt)
 		if err != nil || pull == nil {
 			return nil, err
@@ -687,6 +663,9 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 		return nil, nil
 	}
 	if !attempt.Delivered {
+		if workflow.InputsHeld(attempt.TaskKey, "", []AttemptInput{{Attempt: attempt.ID}}) {
+			return nil, nil
+		}
 		stands, err := r.attemptInputsStand(ctx, workflow, attempt)
 		if err != nil || !stands {
 			return nil, err

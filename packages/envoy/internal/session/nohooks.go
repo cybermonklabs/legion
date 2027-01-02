@@ -3,12 +3,9 @@
 package session
 
 import (
-	"context"
 	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 type knownHooks struct{}
@@ -19,19 +16,20 @@ func (knownHooks) repairEnded(error) {}
 
 type registrationWriteFault struct{}
 
-func (*registrationWriteFault) met(context.Context, *Admission, string, []byte) error { return nil }
+func (*registrationWriteFault) aroundWrite(_ *Admission, _ string, write recordWrite) recordWrite {
+	return write
+}
 
 type storedByWriterSeam struct{}
 
-func (*storedByWriterSeam) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
-	stored, read, found, err := readEntryFromLeader(ctx, kv, sessionID)
-	return stored, read.Revision, found, err
+func (*storedByWriterSeam) afterLeaderRead(_ string, stored SessionEntry, found bool, err error) (SessionEntry, bool, error) {
+	return stored, found, err
 }
 
-func (*storedByWriterSeam) storedByWriter(ctx context.Context, r *SessionRegistry, sessionID string) (SessionEntry, bool, error) {
-	return r.readStoredByWriter(ctx, sessionID)
+func (*storedByWriterSeam) aroundStoredByWriter(_ string, read storedByWriterRead) storedByWriterRead {
+	return read
 }
 
 type seenRecordBound struct{}
 
-func (seenRecordBound) budget() time.Duration { return lastSeenRecordBudget }
+func (seenRecordBound) aroundBudget(budget time.Duration) time.Duration { return budget }

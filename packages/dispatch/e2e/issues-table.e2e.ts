@@ -35,8 +35,11 @@ import {
   filterPicker,
   listOf,
   listTrigger,
+  openDisplayChoices,
   openDisplayMenu,
+  openFilterPanel,
   pickFromList,
+  shutDisplayMenu,
 } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import {
@@ -83,6 +86,7 @@ import {
 } from "./pick-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
+import { closeControlPanel } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -97,17 +101,19 @@ test("the project List's View menu offers every grouping, and each one bands the
   const table = page.getByRole("table", { name: "Project issues table" });
   await page.goto("/projects/CORE/issues");
   await expect(table.locator(`[data-issue-row="${issue.key}"]`)).toBeVisible();
-  const groupings = (await openDisplayMenu(page))
-    .getByRole("radiogroup", { exact: true, name: "Group by" })
-    .locator('input[type="radio"]');
-  await expect(groupings).toHaveCount(8);
-  expect(
-    await groupings.evaluateAll((inputs) =>
-      inputs.map((input) => (input as HTMLInputElement).value)
-    ),
-    "the View menu's Group by choices"
-  ).toEqual(["", "priority", "status", "assignee", "author", "claim", "created", "updated"]);
-  await page.keyboard.press("Escape");
+  const menu = await openDisplayMenu(page);
+  await openDisplayChoices(menu, "Group by");
+  const offered = ["", "priority", "status", "assignee", "author", "claim", "created", "updated"];
+  await expect(
+    page.getByRole("listbox", { name: "Group by options" }).getByRole("option")
+  ).toHaveCount(offered.length);
+  for (const grouping of offered) {
+    await expect(
+      displayChoice(menu, "Group by", grouping),
+      `the View menu's Group by does not offer "${grouping}"`
+    ).toHaveCount(1);
+  }
+  await shutDisplayMenu(page);
   const headings: readonly [string, string][] = [
     ["priority", "No priority"],
     ["status", "Todo"],
@@ -123,11 +129,8 @@ test("the project List's View menu offers every grouping, and each one bands the
       table.getByRole("button", { name: new RegExp(`^(?:Collapse|Expand) ${heading}, 1 issue$`) }),
       `?group=${grouping} bands the issue under its heading`
     ).toBeVisible();
-    await expect(
-      displayChoice(await openDisplayMenu(page), "Group by", grouping),
-      `?group=${grouping} is the View menu's ticked grouping`
-    ).toBeChecked();
-    await page.keyboard.press("Escape");
+    await expectDisplayChosen(await openDisplayMenu(page), "Group by", grouping);
+    await shutDisplayMenu(page);
   }
 });
 
@@ -179,11 +182,11 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await page.getByRole("option", { name: /^frontend,/ }).click();
     await page.keyboard.press("Escape");
     await expect(page.getByText("Backend unrelated", { exact: true })).toHaveCount(0);
-    await expect(page.getByText("30 of 31 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 30", exact: true })).toBeVisible();
 
     const search = page.getByRole("searchbox", { name: "Search issues" });
     await search.fill("searchble work");
-    await expect(page.getByText("30 of 31 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 30", exact: true })).toBeVisible();
     await search.fill("searchble impossible");
     await expect(page.getByText("No issues match these filters.")).toBeVisible();
     await search.fill("searchble work");
@@ -267,8 +270,9 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     );
     await page.getByRole("button", { name: "Board", exact: true }).click();
     await expect(
-      controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" })
-    ).toBeVisible();
+      (await openFilterPanel(page)).getByRole("button", { name: "Filter by label" })
+    ).toHaveText("Labelsfrontend");
+    await closeControlPanel(page);
     await page.getByRole("button", { name: "List", exact: true }).click();
     await expect(filterPicker(page, "Labels")).toHaveAttribute(
       "aria-label",
@@ -893,7 +897,7 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     const page = await context.newPage();
     await page.setViewportSize({ width: 1000, height: 800 });
     await page.goto("/projects/CORE/issues?sort=title&size=250");
-    await expect(page.getByText("80 of 80 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 80", exact: true })).toBeVisible();
     const scroller = page.getByTestId("issues-table-scroll");
     const original = await scroller.elementHandle();
     await scroller.evaluate((element) => {
@@ -913,7 +917,7 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     if (!anchor?.key) throw new Error("No visible issue could be anchored after scrolling");
     expect(await scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
     await createIssue({ project: "CORE", title: "A newly inserted issue" });
-    await expect(page.getByText("81 of 81 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 81", exact: true })).toBeVisible();
     expect(await original?.evaluate((element) => element.isConnected)).toBe(true);
     expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     await expect
@@ -1097,7 +1101,7 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     await chooseDisplay(page, "Group by", "status");
     await page.keyboard.press("Escape");
     await expect(headings).toHaveAccessibleName("Collapse Triage, 2 issues");
-    await expect(page.getByText("2 of 2 issues in 1 group", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 2", exact: true })).toBeVisible();
     await page.setViewportSize({ width: 900, height: 400 });
     await page.getByTestId("issues-table-pager").scrollIntoViewIfNeeded();
     const pager = await page.getByTestId("issues-table-pager").boundingBox();
@@ -1612,6 +1616,7 @@ test("an address that groups, sorts or filters by epic opens the list under its 
     await expect(columns.getByRole("checkbox", { name: /epic/i })).toHaveCount(0);
     await page.keyboard.press("Escape");
     const menu = await openDisplayMenu(page);
+    await openDisplayChoices(menu, "Group by");
     await expect(displayChoice(menu, "Group by", "assignee")).toHaveCount(1);
     await expect(displayChoice(menu, "Group by", "epic")).toHaveCount(0);
   } finally {
@@ -1621,14 +1626,27 @@ test("an address that groups, sorts or filters by epic opens the list under its 
 
 // SLOW(>=2s): a project seeded and its page loaded for one key press.
 // If this test fails because it is brittle, delete it.
-test("Escape closes a panel after a click on its own text", async ({ browser }) => {
+test("Escape closes a panel after a click on its own surface", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.goto("/projects/CORE/issues");
     const menu = await openDisplayMenu(page);
-    await menu.getByText("Group by", { exact: true }).click();
+    const spot = await menu.evaluate((panel) => {
+      const box = panel.getBoundingClientRect();
+      for (let y = box.top + 1; y < box.bottom; y += 2) {
+        for (let x = box.left + 1; x < box.right; x += 2) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit === null || !panel.contains(hit)) continue;
+          if (hit.closest("button, a[href], input, [role='option']") !== null) continue;
+          return { x: x - box.left, y: y - box.top };
+        }
+      }
+      return null;
+    });
+    if (spot === null) throw new Error("the View panel has no surface of its own to click");
+    await menu.click({ position: spot });
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await expect(await displayTrigger(page)).toBeFocused();

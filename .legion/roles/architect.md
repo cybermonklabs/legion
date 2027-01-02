@@ -27,7 +27,8 @@
   Exclude `ci-ok`.
   When the CI check has `when="before_merge"`, also exclude test jobs and test legs (for example, `test-arm64 (3)`).
 
-  - A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed.
+  - On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
+    It runs no other test that the change reaches, so a green run does not show that those pass, whatever their size.
     No pull request label changes these filters.
 
   - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.

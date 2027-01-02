@@ -89,7 +89,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 	rig.claim(t, stalledRole, stalledHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.narrowAgentCapture(t)
 	silent := rig.receiver(t, stalledHolder)
-	topic := subscribe(t, rig.conn, "notifications.dispatch.issue.*.message.created")
+	topic := subscribe(t, rig.conn, "notifications.dispatch.issue.*.*.message.created")
 
 	deps := rig.deps()
 	deps.Listen = rig.database.Pool.Listener
@@ -130,7 +130,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 func backOffIn(t *testing.T, database *store.Store, id int64, attempts int, wait time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		update events set attempt_count = $2, next_attempt_at = now() + ($3 * interval '1 millisecond') where id = $1
+		update event_delivery_state set attempt_count = $2, next_attempt_at = now() + ($3 * interval '1 millisecond') where id = $1
 	`, id, attempts, wait.Milliseconds()); err != nil {
 		t.Fatalf("back event %d off: %v", id, err)
 	}
@@ -141,7 +141,7 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	const (
 		stalledRole, stalledHolder = "stalled-reviewer", "ses_never_acknowledged"
 		attempts                   = 6
-		issueTopic                 = "notifications.dispatch.issue.T-1.message.created"
+		issueTopic                 = "notifications.dispatch.issue.TT.T-1.message.created"
 	)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ack, timers := clocktest.New(time.Time{}), clocktest.New(time.Time{})
@@ -313,7 +313,8 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	writer := model.Actor{Kind: "session", ID: "writer"}
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
+	route := "session:router"
+	seedIssue(t, database, "T-1", &route)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('T-2', 'TT', 2, 'The denied issue', '{"kind":"user","id":"alice"}', 'V')
@@ -337,20 +338,22 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	})
 
 	publisher := &answeringTopics{answers: map[string]error{
-		contracts.DispatchIssueSubject("TT", "T-1", "message.created"): fmt.Errorf("bus: %w", envoybustest.ErrUnavailable),
-		contracts.LegacyAgentSubject("writer"):                         fmt.Errorf("bus: %w", envoybustest.ErrPublishDenied),
+		contracts.LegacyAgentSubject("router"): fmt.Errorf("bus: %w", envoybustest.ErrUnavailable),
+		contracts.LegacyAgentSubject("writer"): fmt.Errorf("bus: %w", envoybustest.ErrPublishDenied),
 	}}
 	deps := Deps{Store: database, Publisher: publisher}
 	holder := holding(t, deps).instance
-	before := eventUpdates(t, database)
+	statesBefore, eventRowsBefore := deliveryUpdates(t, database)
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
 
-	if written := eventUpdates(t, database) - before; written != 3 {
-		t.Fatalf("the batch updated events %d times for its 3 events, want one write each; the outbox logged:\n%s", written, logged.String())
+	states, eventRows := deliveryUpdates(t, database)
+	if recorded, rewritten := states-statesBefore, eventRows-eventRowsBefore; recorded != 3 || rewritten != 0 {
+		t.Fatalf("the batch updated event_delivery_state %d times and events %d times for its 3 events, want one record each and no write of an event; the outbox logged:\n%s",
+			recorded, rewritten, logged.String())
 	}
-	reached := []string{contracts.LegacyDispatchIssueSubject("T-2", denied.Type), contracts.DispatchIssueSubject("TT", "T-2", denied.Type)}
+	reached := []string{contracts.DispatchIssueSubject("TT", "T-2", denied.Type)}
 	attempts, failure, destinations := eventState(t, database, denied.ID)
 	if attempts != 1 || failure == nil || !strings.Contains(*failure, envoybustest.ErrPublishDenied.Error()) || !slices.Equal(destinations, reached) {
 		t.Fatalf("event %d has attempt_count %d, publish_error %s and published_destinations %v, want the one attempt its denial counts, naming the denial, with %v reached",
@@ -359,7 +362,7 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	if row := readEventRow(t, database, denied.ID); row.publishedAt != nil || row.nextAttempt == nil {
 		t.Fatalf("event %d has published_at %v and next_attempt_at %v, want it backed off", denied.ID, row.publishedAt, row.nextAttempt)
 	}
-	reached = []string{contracts.LegacyDispatchIssueSubject("T-1", unreachable.Type)}
+	reached = []string{contracts.DispatchIssueSubject("TT", "T-1", unreachable.Type)}
 	attempts, failure, destinations = eventState(t, database, unreachable.ID)
 	if row := readEventRow(t, database, unreachable.ID); attempts != 0 || failure != nil || !slices.Equal(destinations, reached) || row.publishedAt != nil || row.nextAttempt != nil {
 		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_destinations %v, published_at %v and next_attempt_at %v, want it released with no attempt counted and %v reached",

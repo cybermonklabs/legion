@@ -81,14 +81,6 @@ var (
 		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt",
 		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList",
 	}
-	cutReadsCorpusUsers = []string{
-		"TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail",
-		"TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound",
-		"TestASearchAtACutWalksNoVectorIndex",
-		"TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape",
-		"TestTheComparisonOfOneProjectReadsNoTextOfAnother",
-		"TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject",
-	}
 	hiddenRowsBaseUsers = []string{
 		"TestAHiddenProjectMovesNoCheckOfAListedProject",
 		"TestHiddenRowsMadeReadableAppearInTheReadersAnswers",
@@ -165,13 +157,10 @@ func besideTemplates() []storetest.Filled {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	cutReads := filledInMain(func(t testing.TB) storetest.Filled {
-		return cutReadsCorpusFilled(t, cutReadsCounts, cutReadsCorpusOptions{})
-	})
 	hiddenRows := filledInMain(hiddenRowsBaseFilled)
 	hiddenRowsVector := filledInMain(func(t testing.TB) storetest.Filled { return hiddenRowsVectorBaseFilled(t, hiddenRows) })
 	searchResults := filledInMain(searchResultsFilled)
-	return selectedTemplates([]madeTemplate{{cutReads, cutReadsCorpusUsers}, {hiddenRows, hiddenRowsBaseUsers}, {hiddenRowsVector, hiddenRowsVectorUsers}, {searchResults, searchResultsUsers}})
+	return selectedTemplates([]madeTemplate{{hiddenRows, hiddenRowsBaseUsers}, {hiddenRowsVector, hiddenRowsVectorUsers}, {searchResults, searchResultsUsers}})
 }
 
 func selectedTemplates(templates []madeTemplate) []storetest.Filled {

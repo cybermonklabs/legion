@@ -171,13 +171,17 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Members: map[string]Member{
 				"artifact": {To: "anchor.artifact", Joins: true},
 				"project":  pathNamed, "ref": pathNamed, "images": noPictures,
+				"refusal": {To: "comparison"},
 			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/asks",
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
-			Members:   map[string]Member{"project": pathNamed, "ref": pathNamed, "images": noPictures},
+			Members: map[string]Member{
+				"project": pathNamed, "ref": pathNamed, "images": noPictures,
+				"refusal": {To: "comparison"},
+			},
 		},
 	},
 	"dispatch_edit_ask": {{
@@ -275,6 +279,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 				"project":      pathNamed,
 				"reason":       {Unsent: "a record carries no reason: the tool's reason is its retract's"},
 				"carried_from": {Unsent: "only the dedicated carry route takes a source commit"},
+				"role":         {Unsent: "Dispatch records the role the session holds on the issue, and refuses a result that names one"},
 			},
 		},
 	},

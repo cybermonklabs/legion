@@ -662,3 +662,121 @@ func TestACopyThatLandsWhileAHandoverIsLostComes(t *testing.T) {
 	})
 	leave()
 }
+
+func TestAHandoverThatTheLogLacksHoldsUpNoMail(t *testing.T) {
+	s := startReports(t)
+	const session, replaced = "ses_a", "ses_b"
+	s.works(replaced)
+	s.works(session)
+	s.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{replaced} })
+	own, others := s.holds(session, nil).Seq, s.holds(replaced, nil).Seq
+	s.isRead(replaced)
+	s.isRead(session)
+	gone := s.handsOver(replaced, session)
+	since := s.lastEntry(replaced).Handover.Since
+	s.fill(1)
+	require.NoError(t, s.js.DeleteMsg(bus.Stream, gone))
+	s.changeCopy(replaced, func(copied *stores.ListCopy) { copied.Newest.Seq, copied.Newest.FirstSeq = gone+1, gone+1 })
+
+	require.Equal(t, []ReportReason{{Code: "own_mail_waits", Session: replaced, Since: &since}}, s.report(session, "").Reasons)
+	require.Equal(t, map[string][]uint64{replaced: {others}}, seqsOf(s.mail(session, nil)))
+	s.advance(time.Minute)
+	both := map[string][]uint64{replaced: {others}, session: {own}}
+	require.Equal(t, both, seqsOf(s.mail(session, nil)))
+	require.Nil(t, s.lastEntry(replaced).Handover, "fan-out has not come as far as the handover")
+
+	s.fanoutPasses(s.lastNumber())
+	network := testnats.StartProxy(t, s.cluster.URLs()[0])
+	slow := s.equips(s.startReplica(network.URL()))
+	held := network.Withhold(native.SessionListPrefix+replaced, "")
+	answered := make(chan map[string][]uint64, 1)
+	go func() {
+		page, err := s.mailOf(s.context(), slow, session, nil)
+		if err != nil {
+			t.Errorf("the page waits for the handover: %v", err)
+		}
+		answered <- seqsOf(page)
+	}()
+	testwait.Receive(t, "the handover to go back", held.Held())
+	s.advance(standsWithin)
+	require.Equal(t, both, testwait.Receive(t, "the page of a call that cannot write the handover back", answered))
+	held.Drop()
+
+	s.advance(lists.WriterHas)
+	require.Equal(t, both, seqsOf(s.mail(session, nil)))
+	require.Equal(t, session, s.lastEntry(replaced).Handover.To)
+}
+
+func TestAHandoverThatTheLogLostGoesBackOnceTheListBeforeItHasAgedOut(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, replaced = "ses_b", "ses_a"
+	s.signIn(replaced, ownTopic)
+	aged := s.copy(replaced).Newest.Seq
+	s.signIn(session, ownTopic)
+	s.fanoutReads(session, s.rowOf(session))
+	s.replaces(session, replaced)
+	lost := s.copy(replaced).Newest
+	waiting := s.holds(replaced, nil).Seq
+	require.NoError(t, s.js.DeleteMsg(bus.Stream, lost.Seq))
+	s.fanoutReads(replaced, s.rowOf(replaced))
+	require.NoError(t, s.js.PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Sequence: aged + 1}))
+	s.fanoutPasses(s.lastNumber())
+
+	settle := func() (lists.State, error) {
+		return s.calls.settings.Keeper.Settle(s.context(), s.store, replaced, lists.Ask{})
+	}
+	_, early := settle()
+	s.advance(10 * time.Minute)
+	at, err := settle()
+	require.NoError(t, err)
+	require.Equal(t, aged, at.Row.List.LogSeq, "fan-out's row names another list")
+	require.NotNil(t, at.Newest, "the handover went with the list before it")
+	require.Error(t, early, "the handover goes back before the log has lacked it for ten minutes")
+	require.Equal(t, lost.Write, at.Newest.WriteID)
+	require.Equal(t, session, at.NewestList.Handover.To)
+	page := s.mail(session, nil)
+	require.Equal(t, map[string][]uint64{replaced: {waiting}}, seqsOf(page))
+	require.Len(t, page.Gaps, 1)
+	require.Equal(t, []string{native.SessionMailGapKindLost, replaced}, []string{page.Gaps[0].Kind, page.Gaps[0].Session})
+}
+
+func TestASessionThatWakesHearsWhatItsReaderCanHaveHandled(t *testing.T) {
+	s := startHandovers(t)
+	const session, waking, other = "ses_e", "ses_s", "ses_a"
+	s.listsPrivate()
+	s.starts(session)
+	s.isReplaced(waking, session)
+	s.isReplaced(other, session)
+	comesToBoth := func(mentions map[string]string) native.SessionPlace {
+		t.Helper()
+		at := s.holdsEvent(other, "ALPHA")
+		event := s.entryAt(at.Seq)
+		event.Body.MentionDedupeKeys = mentions
+		body, err := event.Body.Encode(event.Header.Kind)
+		require.NoError(t, err)
+		s.appends(waking, event.Header, body, nil)
+		return at
+	}
+	comesToBoth(map[string]string{})
+	s.holds(waking, nil)
+	comesToBoth(map[string]string{waking: "mention-1"})
+	last := comesToBoth(map[string]string{})
+	comesToBoth(map[string]string{})
+	s.fanoutPasses(s.lastNumber())
+	_, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{Places: only(other, last), Handled: handledAt(last)})
+	require.NoError(t, err)
+
+	request := startOn(s.base(waking))
+	s.runs(waking)
+	s.ask(waking, native.SessionListStatusStored, request)
+	s.fanoutPasses(s.lastNumber())
+	page := s.mail(waking, nil)
+	var words []string
+	for _, copied := range page.Copies {
+		words = append(words, copied.HandledElsewhere)
+	}
+	require.Equal(t, []string{"maybe", "no", "no", "maybe", "no"}, words, "an event, mail to it, an event that mentions it, the last event that its reader has handled, and a later one")
+	s.saves(waking, page)
+	require.Nil(t, s.record(waking).FormerHandled)
+}

@@ -47,8 +47,9 @@ PARTS = {
     'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
     # The Dispatch packages reached the 3,590 s step limit with 14 tests without a verdict (main
     # 52725167490). So the API and store packages get a runner of their own.
-    'api': ('packages/envoy/internal/dispatch/api', 'packages/envoy/internal/dispatch/store'),
-    'dispatch': ('packages/envoy/internal/dispatch',),
+    'api': ('dispatch/internal/api', 'dispatch/internal/store', 'packages/envoy/internal/dispatch/api',
+            'packages/envoy/internal/dispatch/store'),
+    'dispatch': ('dispatch', 'packages/envoy/internal/dispatch'),
     # A runner's Build and test step has 3,590 s. Together, the commands took 3,016 s to build and
     # left 70 tests without a verdict (main 52712848618), and the server and its telemetry tests
     # left 4 (52703791904). Keep the listener, event jobs and telemetry apart from the server.
@@ -58,7 +59,7 @@ PARTS = {
     'listener': ('packages/envoy/cmd/listener',),
     'events': ('packages/envoy/cmd/event-jobs',),
     'server': ('packages/envoy/cmd/dispatch',),
-    'telemetry': ('packages/envoy/internal/dispatch/telemetry', 'packages/claude-envoy'),
+    'telemetry': ('dispatch/internal/telemetry', 'packages/envoy/internal/dispatch/telemetry', 'packages/claude-envoy'),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
     'layout': ('packages/design', 'packages/envoy-client', 'packages/pi-envoy', 'packages/proof-editor'),
@@ -135,7 +136,8 @@ def targets(selection):
         if prefix + 'all' in selected:
             selected.remove(prefix + 'all')
             rules = package_rules(prefix)
-            if missing := sorted(test for test in LARGER['RUNNER_BOUND'] if test.startswith(prefix) and test not in rules):
+            shards = {f'{test}_shard_1' for test in LARGER['RUNNER_BOUND'] if test.startswith(prefix)}
+            if missing := sorted(shards - rules):
                 sys.exit(f'::error::{prefix}all has no {missing}: correct RUNNER_BOUND in .github/scripts/ci-larger-parts.py')
             selected.update(rules)
     suite = WEB + 'e2e_all'

@@ -1,3 +1,4 @@
+import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "@legion/contracts";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -9,9 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { issueAsksQuery } from "../../api/queries";
-import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
 import { compareTimestamps } from "../../lib/timestamps";
 import { commentReplyMentions } from "../conversation/composer-draft";

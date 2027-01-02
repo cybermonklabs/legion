@@ -93,6 +93,7 @@ export const WorkflowRunReportReceiptSchema = /* @__PURE__ */ lazySchema(
         .optional(),
       reason: z.string().optional(),
       notice: z.string().optional(),
+      received_at: z.iso.datetime({ offset: true }).optional(),
       handoff_id: z.uuid().optional(),
       handoff_version: z.number().int().positive().optional(),
       write_recipients: WriteRecipientsSchema.optional(),

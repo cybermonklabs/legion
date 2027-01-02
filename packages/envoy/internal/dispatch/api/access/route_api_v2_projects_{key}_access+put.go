@@ -5,13 +5,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/access", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, AdminsReach: true,
+		OwnerRules: []ownerrule.Rule{store.OwnerRecordsReachedProjects},
 		Description: "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator " +
 			"(DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list " +
 			"names, whatever its visibility; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. " +
@@ -30,7 +33,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       routing.ScopeProject,
 		ProjectOf:   routing.ProjectPathProject,
 		Resource:    "access", Kind: routing.KindSingleton,
-		Refusals:    projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal, privateListRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Refusals: projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal, privateListRefusal),
 	}
 })

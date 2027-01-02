@@ -55,7 +55,7 @@ func windowChangesScript(t *testing.T) []event.Event {
 	for s.events[i].Kind != event.KindCheckpoint {
 		i--
 	}
-	items, err := Soft(t.Context(), windowOf(t, s.events[i], s.events), cancelled, 0,
+	items, err := Soft(t.Context(), windowOf(t, s.events[i], s.events), cancelled, SoftOptions{},
 		func(context.Context, modelcall.Request) (string, error) {
 			return "Earlier: the files were listed and noted.", nil
 		})

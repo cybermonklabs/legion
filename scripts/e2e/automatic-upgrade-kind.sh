@@ -174,12 +174,10 @@ digest=$(docker exec "$kind_node" ctr -n k8s.io images ls | awk -v ref="docker.i
 new_image=docker.io/library/legion-e2e-upgrade@$digest
 docker exec "$kind_node" ctr -n k8s.io images tag "docker.io/library/$new_tag" "$new_image" >/dev/null ||
   fail "could not tag $new_image in $kind_node's containerd"
-for _ in $(seq 1 30); do
-  docker exec "$kind_node" crictl inspecti "$new_image" >/dev/null 2>&1 && break
-  sleep 1
-done
+kind_sandbox_await_image "$kind_node" "$new_image" ||
+  fail "the node's CRI does not resolve $new_image after 30 tries, so a pod pinned to it would pull it from a registry"
 size=$(docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$new_image") ||
-  fail "the node's CRI does not resolve $new_image within 30s, so a pod pinned to it would pull it from a registry"
+  fail "could not read the size of $new_image on $kind_node"
 note "the image the run upgrades to is $new_image: the node's containerd holds it, $size bytes"
 pass
 

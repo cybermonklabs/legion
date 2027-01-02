@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -71,6 +70,7 @@ type RunLaunch struct {
 	Placement               *report.Placement
 	EndResult               string
 	ReadinessRevision       int64
+	DefaultHead             string
 }
 
 const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports`
@@ -366,48 +366,4 @@ func SetRunReportDisposition(ctx context.Context, tx pgx.Tx, receipt report.Rece
 	}
 	_, err := tx.Exec(ctx, `update workflow_run_reports set state = $2, reason = $3 where id = $1`, receipt.ID, state, reason)
 	return err
-}
-
-// RecordTaskCarry checks the standing receipt again under the issue lock, then
-// records proof for the exact attributed pull request, protected base and head.
-// A close stops new work without discarding a pass whose inputs still stand.
-// Only a newly recorded carry for an already merged head wakes its dependents.
-func (w *TaskWorkflow) RecordTaskCarry(ctx context.Context, tx pgx.Tx, receipt, repository string, number int, base, head string) (string, error) {
-	var slot *TaskSlot
-	for i := range w.Attempts {
-		a := &w.Attempts[i]
-		if a.PassStands && a.Report.ID == receipt {
-			pull := ResultPullRequest(a)
-			if pull != nil && pull.Number == number && strings.EqualFold(pull.Repository, repository) {
-				slot = w.Slot(a.TaskKey)
-			}
-			break
-		}
-	}
-	if slot == nil {
-		return "", nil
-	}
-	var merged bool
-	err := tx.QueryRow(ctx, `
-		with eligible as (
-			select p.issue_key, lower(p.repo) as repository, p.number, p.base_ref, p.head_sha, p.state
-			from pull_request_heads p
-			join merge_window_repositories b on b.repo = lower(p.repo) and b.default_branch = p.base_ref
-			where p.issue_key = $1 and lower(p.repo) = lower($3) and p.number = $4
-			  and p.attribution_complete and p.head_sha = $6 and p.state in ('open', 'merged')
-		), recorded as (
-			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
-			select e.issue_key, $2, e.repository, e.number, e.base_ref, $5, e.head_sha from eligible e
-			on conflict do nothing
-			returning pull_request
-		)
-		select e.state = 'merged' from eligible e join recorded r on r.pull_request = e.number`,
-		w.Issue, receipt, repository, number, base, head).Scan(&merged)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !merged {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return slot.ID, TaskReadinessChanged(ctx, tx, w.Plan, []string{slot.ID})
 }

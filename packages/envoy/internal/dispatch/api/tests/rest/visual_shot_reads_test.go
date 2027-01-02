@@ -6,7 +6,7 @@
 // visual-guard.ts). What a page cannot stop is a write the server makes while it answers, so this
 // test sends each API read, each sign-in read and each live view those pages make
 // (testdata/visual-shot-reads.json, which a visual row fails without), and reads every statement
-// each one ran through read_only_token_test.go's tracer of a request's statements
+// each one ran through apitest/testserver/read_only_token.go's tracer of a request's statements
 // (markedStatements, writesOf). A write to any table its channel does not allow fails the test, by
 // the read or view and the table. It opens and closes a document's room as a page does too, and
 // holds the room to writing nothing.
@@ -181,7 +181,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
 		"/api/v1/artifacts/{id}/comments":             "/api/v1/artifacts/" + c.runbook + "/comments",
-		"/api/v1/artifacts/{id}/subscribers":          "/api/v1/artifacts/" + c.runbook + "/subscribers",
 		"/api/v1/artifacts/{id}/text":                 "/api/v1/artifacts/" + c.spec + "/text",
 		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
 		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
@@ -197,7 +196,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
 		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
-		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
 		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/agreements":                       "/api/v1/me/agreements?limit=200",
@@ -334,7 +332,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	}
 	corpus.broadcast = apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
 
-	priority := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{
+	priority := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{
 		"title": "Local testing is one command",
 	}, "alice")
 	if priority.Code != http.StatusCreated && priority.Code != http.StatusOK {
@@ -457,6 +455,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	for _, route := range listed.Auth {
 		read, held := authReads[route]
 		if !held {
+			t.Errorf("GET %s is listed in %s but has no reader in shotAuthReads", route, visualShotReadsFile)
 			continue
 		}
 		statements.Watch()
@@ -481,6 +480,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	for _, pattern := range listed.Reads {
 		target, held := paths[pattern]
 		if !held {
+			t.Errorf("GET %s is listed in %s but has no concrete path in shotReadPaths", pattern, visualShotReadsFile)
 			continue
 		}
 		response, ran := shotRead(t, handler, served, statements, cookie, target)

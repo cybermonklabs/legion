@@ -23,7 +23,7 @@ func EndSearchStatementsAt(t *testing.T, served *api.ServerForTest, at time.Dura
 	testcleanup.Add(t, func() { (*api.ServerSearchBoundForTest(served)) = bound })
 }
 
-type hedgeWorld struct {
+type meaningWorld struct {
 	Handler  http.Handler
 	Database *store.Store
 	Served   *api.ServerForTest
@@ -31,30 +31,25 @@ type hedgeWorld struct {
 	Issue    string
 }
 
-func NewHedgeWorld(t *testing.T, hedgeAfter time.Duration) *hedgeWorld {
-	t.Helper()
-	return NewHedgeWorldOn(t, hedgeAfter, nil)
-}
-
-func NewHedgeWorldOn(t *testing.T, hedgeAfter time.Duration, serverClock clock.Clock) *hedgeWorld {
+func NewMeaningWorld(t *testing.T, serverClock clock.Clock) *meaningWorld {
 	t.Helper()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
 		apitest.IssueEmbeddingText(title, spec): apitest.AngledVector(0.9, 2),
-		apitest.HedgeQuery:                      apitest.QueryVector(),
+		apitest.MeaningQuery:                    apitest.QueryVector(),
 	}}
 	trace := &apitest.StatementTrace{}
-	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{Embedder: embedder, Tracer: trace, SearchHedgeAfter: hedgeAfter, Clock: serverClock})
-	issue := apitest.CreateInteractionIssue(t, handler, "HEDGE", title, spec)
+	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{Embedder: embedder, Tracer: trace, Clock: serverClock})
+	issue := apitest.CreateInteractionIssue(t, handler, "MEANING", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
-	return &hedgeWorld{Handler: handler, Database: database, Served: served, Trace: trace, Issue: issue.Key}
+	return &meaningWorld{Handler: handler, Database: database, Served: served, Trace: trace, Issue: issue.Key}
 }
 
-func (w *hedgeWorld) Search(ctx context.Context) <-chan *httptest.ResponseRecorder {
+func (w *meaningWorld) Search(ctx context.Context) <-chan *httptest.ResponseRecorder {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
-		w.Handler.ServeHTTP(recorder, apitest.AliceSearch(ctx, "/api/v1/search", "q="+apitest.HedgeQuery))
+		w.Handler.ServeHTTP(recorder, apitest.AliceSearch(ctx, "/api/v1/search", "q="+apitest.MeaningQuery))
 		answered <- recorder
 	}()
 	return answered

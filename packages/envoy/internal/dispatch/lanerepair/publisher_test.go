@@ -487,7 +487,7 @@ func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
 
 // A publish that fails partway is published again from the first answer not acknowledged, under
 // the same ids, so all 120 answers land once; a bus that refuses every publish returns the error
-// after the three more tries, 1, 2 and 4 s apart.
+// after the three more tries, 1, 2 and 4 s apart. Each answer has these tries of its own.
 func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 	t.Run("the bus fails after 50 of 120 answers", func(t *testing.T) {
 		rig := newRepairRig(t, func(config *nats.StreamConfig) { config.MaxMsgs, config.Discard = 50, nats.DiscardNew })
@@ -525,6 +525,25 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 			if want := fmt.Sprintf("repair:check_run:%s:%d:%d", repairRepo, i+1, read.ReadAt.UnixNano()); m.id != want {
 				t.Fatalf("message %d is under %q, want %q", i+1, m.id, want)
 			}
+		}
+	})
+	t.Run("the bus fails the first publish of each of four answers", func(t *testing.T) {
+		rig := newRepairRig(t, nil)
+		rig.seed(t, 1)
+		refused := false
+		rig.publisher.Room = func(context.Context) (func(error), error) {
+			config := ciEventsConfig(t)
+			config.MaxMsgs, config.Discard = -1, nats.DiscardNew
+			if refused = !refused; refused {
+				last, _ := rig.state(t)
+				config.MaxMsgs = int64(last)
+			}
+			_, err := rig.js.UpdateStream(&config, testnats.MaxWait(t))
+			return func(error) {}, err
+		}
+		acks, err := rig.publisher.PublishRead(testwait.Context(t), listing(4), Fields{Reason: contracts.RepairSuiteShort, Need: "3"})
+		if last, _ := rig.state(t); err != nil || len(acks) != 4 || last != 5 {
+			t.Fatalf("PublishRead = %d acknowledgements, %v, and the stream holds %d messages; want the four answers after the seed's 1 and no error", len(acks), err, last)
 		}
 	})
 	t.Run("the bus fails every publish", func(t *testing.T) {
@@ -580,7 +599,7 @@ func TestAKeyedAnswerIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing
 	}{
 		{"a repair", listing(1), repair, "repair:check_run:octo-org/octo-repo:1:1797651667500000000", false},
 		{"a backfill", listing(1), Fields{Reason: contracts.RepairColdStart, Need: "10"},
-			"backfill:check_run:octo-org/octo-repo:1:037c9214eef74cc3:1797651667500000000", false},
+			"backfill:check_run:octo-org/octo-repo:1/1:037c9214eef74cc3:1797651667500000000", false},
 		{"an answer past the hub's payload", oversized, repair, "repair:check_run:octo-org/octo-repo:2:1797651667500000000", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

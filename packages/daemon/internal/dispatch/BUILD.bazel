@@ -103,6 +103,7 @@ go_test(
     ],
     embed = [":dispatch"],
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "x86_64",

@@ -2,6 +2,7 @@ package calls
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -73,6 +74,34 @@ func TestOneQuestionNamesAHundredNumbersAndTheLostOnesFirst(t *testing.T) {
 	require.Equal(t, lost, asks(), "the late ones wait for a minute")
 	clock.Advance(lateEvery)
 	require.NotEqual(t, first, asks(), "each question takes others")
+}
+
+func TestTheSessionsReadAgainInTurn(t *testing.T) {
+	t.Parallel()
+	turns := 0
+	for i := range 1000 {
+		if inTurn(fmt.Sprintf("ses_%d", i), lossNow) {
+			turns++
+		}
+	}
+	require.InDelta(t, 150, turns, 30, "a turn is 90 seconds in ten minutes")
+}
+
+func TestAReportLeavesTheQuestionForLateCopiesToTheSession(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.UnixMilli(lossNow))
+	old := &servers{says: func(chains.Wanted) chains.Reading { return chains.Reading{Found: chains.NoAnswer} }}
+	calls := New(Settings{Clock: clock, Walker: &chains.Walker{Clock: clock, Old: old}})
+	p := newPage(t)
+	p.lists(replacer, recordAt(500), native.FanoutRow{}, ofReplica()).numbers = toldMissing(5)
+	p.boxes[0].begins(nil)
+	asks := func(reports bool) [][]chains.Wanted {
+		call := &mailCall{Calls: calls, caller: Caller{Session: replacer}, walker: *calls.settings.Walker, reports: reports}
+		call.asksOld(t.Context(), stores.Identity{Name: lossMailbox}, p.boxes, lossNow)
+		return old.asked
+	}
+	require.Empty(t, asks(true))
+	require.Equal(t, [][]chains.Wanted{{{Session: replacer, Seq: 5}}}, asks(false))
 }
 
 func TestALateCopyWaitsUntilAReceiptHasMadeRoom(t *testing.T) {

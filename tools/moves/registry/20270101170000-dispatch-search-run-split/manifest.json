@@ -1,0 +1,39 @@
+{
+  "id": "20270101170000-dispatch-search-run-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/search/searchkit/search.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/search/searchkit/query_embedding.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bounds.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_filters.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_kinds.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_meaning_page.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_page.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_reads.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_rows.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_scope.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_statements.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/search/searchkit/search.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/search/searchkit/search.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/search/searchkit/search.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/search/searchkit/search.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/query_embedding.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bounds.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_filters.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_kinds.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_meaning_page.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_page.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_reads.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_rows.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_scope.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_statements.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "af9976e21099cf546e0477cfb04e6dfecee7d090"
+}

@@ -1,6 +1,7 @@
 import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
 import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import { ARCHITECT_COMMANDS } from "./dispatch-architect-command-list";
 import {
   type CommandFlagRow,
   renderCommandHelp,
@@ -20,6 +21,7 @@ import {
   envoyCredentialHelp,
 } from "./dispatch-envoy-credential-command";
 import { NotUtf8Error } from "./dispatch-file-text";
+import { LAUNCHER_COMMANDS } from "./dispatch-launcher-commands";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import {
@@ -49,6 +51,8 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     sentence: ENVOY_CREDENTIAL_SENTENCE,
     help: envoyCredentialHelp,
   },
+  ...LAUNCHER_COMMANDS,
+  ...ARCHITECT_COMMANDS,
 ];
 
 const PREFIXED_FLAGS = [
@@ -154,6 +158,20 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     refusal: "Use dispatch config set <setting> <value> --project KEY (or list, get, unset).",
     introduction:
       "list prints each setting and scope; without --project, project values are omitted.",
+  },
+  dispatch_milestone: {
+    fields: ["action"],
+    literalFlags: [],
+    usage: [
+      "Usage: dispatch milestone list --issue KEY",
+      "       dispatch milestone set --issue KEY --id ID [--name NAME] [--order N] [--task TASK ... | --clear-tasks]",
+      "       dispatch milestone done --issue KEY --id ID",
+      "       dispatch milestone reopen --issue KEY --id ID",
+      "       dispatch milestone due --issue KEY --id ID --due-date DAY",
+      "       dispatch milestone remove --issue KEY --id ID",
+    ],
+    refusal: "Choose list, set, done, reopen, due or remove.",
+    introduction: "List, write or remove the milestones of an issue.",
   },
 };
 
@@ -634,10 +652,11 @@ export function parseCommand(
   for (let index = 0; index < given.length; index++) {
     const token = given[index] as string;
     if (!token.startsWith("--")) {
-      if (surface.positional !== undefined) {
-        const field = surface.positional.fields[positionalIndex];
-        if (sawFlag || field === undefined) {
-          refusePositional(surface.positional.refusal);
+      const positional = surface.positional;
+      const field = positional?.fields[positionalIndex];
+      if (positional !== undefined && field !== undefined) {
+        if (sawFlag) {
+          refusePositional(positional.refusal);
         } else if (token === "-") {
           stdinLiterals.add(`<${field}>`);
           problems.push(literalDashRefusal(`<${field}>`));
@@ -655,7 +674,7 @@ export function parseCommand(
       if (bare !== undefined) {
         const { field, noun } = bare;
         const flag = `--${field}`;
-        if (index === 0) {
+        if (index === (positional?.fields.length ?? 0)) {
           if (claim(field, `the ${noun} ${shellQuote(token)}`, false)) args[field] = token;
         } else {
           const earlier = setBy.get(field);
@@ -666,6 +685,11 @@ export function parseCommand(
             reason = `${earlier} already set ${flag} to ${current}`;
           problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
         }
+        continue;
+      }
+      if (positional !== undefined) {
+        const word = token.replaceAll("'", "'\\''");
+        problems.push(`unexpected argument '${word}': put a value with spaces in quotes`);
         continue;
       }
       const flagged = `-${token.split("=", 1)[0]}`;
