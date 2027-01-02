@@ -111,6 +111,22 @@ async function openRecipients(page: Page): Promise<Locator> {
   return list;
 }
 
+function placeOf(
+  list: Locator,
+  title: string
+): Promise<{ scrolled: number | undefined; top: number | undefined }> {
+  return list.evaluate((rows, name) => {
+    let box = rows.parentElement;
+    while (box !== null && !/auto|scroll/.test(getComputedStyle(box).overflowY)) {
+      box = box.parentElement;
+    }
+    const row = [...rows.querySelectorAll('[role="option"]')].find((one) =>
+      one.textContent?.includes(name)
+    );
+    return { scrolled: box?.scrollTop, top: row?.getBoundingClientRect().top };
+  }, title);
+}
+
 async function closeRecipients(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(recipientsList(page)).toHaveCount(0);
@@ -1082,28 +1098,17 @@ test("a long list of recipients stays where the reader scrolled it when they pic
         timeout: REGISTRY_MS,
       });
     await expectSize(103);
-    const readAt = (title: string) =>
-      list.evaluate((rows, name) => {
-        let box = rows.parentElement;
-        while (box !== null && !/auto|scroll/.test(getComputedStyle(box).overflowY)) {
-          box = box.parentElement;
-        }
-        const row = [...rows.querySelectorAll('[role="option"]')].find((one) =>
-          one.textContent?.includes(name)
-        );
-        return { scrolled: box?.scrollTop, top: row?.getBoundingClientRect().top };
-      }, title);
     await list.getByRole("option").nth(2).hover();
     await page.mouse.wheel(0, 1_300);
-    await expect.poll(async () => (await readAt("Crowd 050")).scrolled).toBe(1_300);
+    await expect.poll(async () => (await placeOf(list, "Crowd 050")).scrolled).toBe(1_300);
 
     const row = list.getByRole("option", { exact: true, name: "Crowd 050" });
-    const before = await readAt("Crowd 050");
+    const before = await placeOf(list, "Crowd 050");
     expect(before.top, "the row to pick is in the page").toBeDefined();
     await row.click();
     await expect(row).toHaveAttribute("aria-selected", "true");
     await frameAndTask(page);
-    expect(await readAt("Crowd 050"), "the picked row and its list").toEqual(before);
+    expect(await placeOf(list, "Crowd 050"), "the picked row and its list").toEqual(before);
     await row.click();
     await expect(row).toHaveAttribute("aria-selected", "false");
 
@@ -1112,11 +1117,44 @@ test("a long list of recipients stays where the reader scrolled it when they pic
     await expectSize(103);
     await list.getByRole("option").nth(2).hover();
     await page.mouse.wheel(0, 1_300);
-    await expect.poll(async () => (await readAt("Crowd 050")).scrolled).toBe(1_300);
+    await expect.poll(async () => (await placeOf(list, "Crowd 050")).scrolled).toBe(1_300);
     await setLiveSessions(crowd.slice(1));
     await expectSize(102);
     await frameAndTask(page);
-    expect((await readAt("Crowd 050")).scrolled, "the list after its first agent went").toBe(1_300);
+    expect((await placeOf(list, "Crowd 050")).scrolled, "the list after its first agent went").toBe(
+      1_300
+    );
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the registry is read again after an agent has come.
+test("by touch, a list of 100 recipients that is scrolled to its end stays there when the 101st comes", async ({
+  browser,
+}) => {
+  const crowd = crowdOf(101);
+  await setLiveSessions(crowd.slice(0, 100));
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    isMobile: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  try {
+    await pollAgentListEvery(alice, 500);
+    const page = await alice.newPage();
+    await page.goto("/");
+    await newMessage(page).click();
+    const list = await openRecipients(page);
+    const options = list.getByRole("option");
+    await expect(options).toHaveCount(100, { timeout: REGISTRY_MS });
+    await options.last().scrollIntoViewIfNeeded();
+    const before = await placeOf(list, "Crowd 095");
+    expect(before.scrolled, "how far the list is scrolled").toBeGreaterThan(3_500);
+    await setLiveSessions(crowd);
+    await expect(options.last()).toHaveAttribute("aria-setsize", "101", { timeout: REGISTRY_MS });
+    await frameAndTask(page);
+    expect(await placeOf(list, "Crowd 095"), "the list after the 101st agent came").toEqual(before);
   } finally {
     await alice.close();
   }
