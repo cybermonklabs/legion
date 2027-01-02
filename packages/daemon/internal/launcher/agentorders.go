@@ -7,10 +7,12 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var controllerOrders = []string{shimwire.LauncherOrderCancelTurn, shimwire.LauncherOrderCompact, shimwire.LauncherOrderAdmission}
+var controllerOrders = []string{shimwire.LauncherOrderCancelTurn, shimwire.LauncherOrderCompact, shimwire.LauncherOrderAdmission,
+	shimwire.LauncherOrderTaskWaits}
 
 // controllerOrder gives an order of the controller to the agent of its generation, and answers it. It
 // runs beside the loop of commands: a compaction can take minutes, and a stop must not wait for it.
@@ -34,6 +36,14 @@ func (m *manager) controllerOrder(ctx context.Context, writer *shimwire.Writer, 
 		default:
 			answer = shimwire.LauncherCompactAnswer{ID: order.ID, Compacted: &compaction.Done, Reason: compaction.Reason}
 		}
+	case shimwire.LauncherTaskWaits:
+		launch := journal.Launch{Issue: order.Launch.Issue, Task: order.Launch.Task, Attempt: order.Launch.Attempt,
+			Number: order.Launch.Launch, BindingID: order.Launch.BindingID}
+		if refusal := orderRefusal(m.ordersOf(order.Generation).TaskWaits(order.Session, launch)); refusal != nil {
+			answer = shimwire.LauncherTaskWaitsAnswer{ID: order.ID, Error: refusal}
+		} else {
+			answer = shimwire.LauncherTaskWaitsAnswer{ID: order.ID, Heard: new(true)}
+		}
 	}
 	if err := writer.WriteFrame(answer); err != nil {
 		m.logf("launcher: answer %T: %v", answer, err)
@@ -56,6 +66,7 @@ func orderRefusal(err error) *shimwire.LauncherOrderError {
 type turnOrders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (bool, error)
 	Compact(ctx context.Context, conversation, instructions string) (agentrun.Compaction, error)
+	TaskWaits(conversation string, launch journal.Launch) error
 }
 
 func (m *manager) ordersOf(generation uint64) turnOrders {
@@ -76,6 +87,8 @@ func (noAgent) CancelTurn(context.Context, string, string) (bool, error) {
 func (noAgent) Compact(context.Context, string, string) (agentrun.Compaction, error) {
 	return agentrun.Compaction{}, agentrun.ErrStale
 }
+
+func (noAgent) TaskWaits(string, journal.Launch) error { return agentrun.ErrStale }
 
 type admissions struct {
 	mu     sync.Mutex

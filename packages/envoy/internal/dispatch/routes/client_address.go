@@ -17,7 +17,7 @@ func (r *router) resolveClientAddress(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		address, err := auth.ResolveForwardedAddress(req, r.ctx.trustedProxies)
 		if err != nil {
-			accesslog.Refused(w, req, addressWords(), func(w http.ResponseWriter, req *http.Request) {
+			accesslog.Refused(w, req, r.addressWords(), func(w http.ResponseWriter, req *http.Request) {
 				apirefusal.Write(w, req, routing.FormOfPath(req), apicode.ForwardedForInvalid, forwardedForRefusal)
 			}, r.ctx.apiDeps.Shares)
 			return

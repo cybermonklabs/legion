@@ -16,8 +16,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec"
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
+	"github.com/sjawhar/legion/daemon/internal/core/lean/leancodec"
+	"github.com/sjawhar/legion/daemon/internal/core/lean/leanlink"
 )
 
 func requireLean(tb testing.TB) {

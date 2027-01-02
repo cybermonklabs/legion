@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -71,6 +73,26 @@ func HeldV2(ctx context.Context, q core.Queryer, id, what, exists string, more .
 
 func MissingMessageV2(id string) error {
 	return core.Errorf(apicode.MessageNotFound, "no message has the id %s", id)
+}
+
+// CommentListPageV2 reads query's page of owner's comments for who. A page above routing.MaxListLimit
+// is cut out of the rows kept for the whole list, whose name CommentListAnswer takes.
+func (s *Server) CommentListPageV2(ctx context.Context, who model.Actor, owner core.Owner, filter, name string, trees bool, basis CommentListBasis, query core.PageQuery) (any, error) {
+	if query.Limit > routing.MaxListLimit {
+		listed, err := s.CommentListAnswer(ctx, who, owner, filter, name, trees, basis)
+		if err != nil {
+			return nil, err
+		}
+		return listed.Page(query), nil
+	}
+	listed, err := s.CommentPageV2(ctx, core.EveryReader, who, owner, filter, query)
+	if err != nil {
+		return nil, err
+	}
+	reader := s.ReadDisplayTrees(ctx, trees)
+	reads := texttrees.ShapedComments(listed.Items, reader)
+	reader.Resolve()
+	return core.NewPage(reads, listed.Total, query), nil
 }
 
 func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, owner core.Owner, artifactFilter string, query core.PageQuery) (core.Page[model.Comment], error) {

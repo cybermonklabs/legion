@@ -35,7 +35,7 @@ func askWrites() []apitest.AskWrite {
 	comment := `{"body":"A comment on the ask's issue."}`
 	return []apitest.AskWrite{
 		{Route: "GET /api/v1/asks/{id}", Path: "/api/v1/asks/{id}", Answered: true},
-		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", Followed: true},
+		{Route: "GET /api/v2/asks/{id}", Path: "/api/v2/asks/{id}?include=thread", Followed: true},
 		{Route: "GET /api/v2/asks/{id}", Path: "/api/v2/asks/{id}?include=thread", Answered: true},
 		{Route: "GET /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Snoozed: true},
 		{Route: "GET /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/thread/{id}", Replied: true},
@@ -75,10 +75,10 @@ func askWrites() []apitest.AskWrite {
 		{Route: "POST /api/v2/definitions", Path: "/api/v2/definitions", Body: `{"ask_id":"{ask}","words":["node"]}`},
 		{Route: "GET /api/v2/asks/{id}/rewrite", Path: "/api/v2/asks/{id}/rewrite", OnFile: true},
 		{Route: "GET /api/v2/asks/{id}/rewrite", Path: "/api/v2/asks/{id}/rewrite", Accept: apitest.EventStream, OnFile: true},
-		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", OnFile: true},
-		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", Short: true},
-		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", OnFile: true, Short: true},
-		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", OnFile: true, Short: true, Twin: true},
+		{Route: "GET /api/v2/asks/{id}", Path: "/api/v2/asks/{id}?include=thread", OnFile: true},
+		{Route: "GET /api/v2/asks/{id}", Path: "/api/v2/asks/{id}?include=thread", Short: true},
+		{Route: "GET /api/v2/asks/{id}", Path: "/api/v2/asks/{id}?include=thread", OnFile: true, Short: true},
+		{Route: "GET /api/v2/asks/{id}", Path: "/api/v2/asks/{id}?include=thread", OnFile: true, Short: true, Twin: true},
 	}
 }
 

@@ -76,6 +76,7 @@ inbox.messageMarkV2Input dismissed none
 inbox.messageMarkV2Input newest_reply none
 inbox.messageMarkV2Input unread_replies[] none
 inbox.threadMarkV2Input dismissed none
+inbox.threadMarkV2Input muted none
 inbox.threadMarkV2Input read_through none
 inbox.threadMarkV2Input version none
 inbox.threadReadInput read_through none
