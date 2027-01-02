@@ -367,6 +367,12 @@ func OpenQuestions(key, spec string) Case {
 
 // Filter narrows Across. A zero field narrows nothing.
 type Filter struct {
+	// Issue and Artifact are what the asks stand on. Under one of them State is that of the ask alone, so
+	// an open ask of a closed issue is open.
+	Issue, Artifact string
+	// Document is a document of Issue, and narrows its asks to those of the document's blocks and quotes,
+	// with the sources of the questions that it copied.
+	Document string
 	State    string
 	Projects []string
 	// WaitsOn is a login that the asks wait on.
@@ -386,11 +392,23 @@ type Filter struct {
 func Across(credential []byte, filter Filter, page *Page) Case {
 	return Case{page: page, hangs: reworded, resolved: true, write: func(s *statement) {
 		s.terms, s.listed = append(s.terms, s.sees(credential)), true
-		if filter.State == rows.StateOpen {
+		if filter.State == rows.StateOpen && filter.Issue == "" && filter.Artifact == "" {
 			s.where(`a.open and a.issue_open`, rows.Open, rows.IssueOpen)
 			s.openAtCut(filter)
 		} else {
 			s.inState(filter.State)
+		}
+		if filter.Issue != "" {
+			s.where(`a.issue_key = `+s.arg(filter.Issue), rows.IssueKey)
+		}
+		if filter.Artifact != "" {
+			s.where(`a.artifact_id = `+s.arg(filter.Artifact), rows.ArtifactID)
+		}
+		if filter.Document != "" {
+			held := s.arg(filter.Document)
+			s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.kind = 'doc')`)
+			s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = `+held+`::uuid
+			or a.id::text = any(array(`+refs.CopiedAsks(held)+`)))`, rows.BlockArtifactID, rows.Anchor)
 		}
 		if len(filter.Projects) > 0 {
 			s.where(`a.project_key = any(`+s.arg(filter.Projects)+`::text[])`, rows.ProjectKey)
