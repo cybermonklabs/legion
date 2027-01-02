@@ -550,7 +550,7 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 		slog.Info("dispatch outbox: an expiry notice names a copy that the role is owed no more: a later copy of the event went to the role's holder or is on its way, or the event was skipped; nothing is kept again", attempts)
 		return nil, nil
 	}
-	undelivered := final || !controllerFeed && attempt >= maxRoleKeeps
+	undelivered := !controllerFeed && attempt >= maxRoleKeeps
 	tag, err := tx.Exec(ctx, `
 		insert into outbox_role_copy_expiries
 			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome,
