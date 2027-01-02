@@ -1,14 +1,17 @@
 import atexit
+import functools
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import resource
 import shutil
 import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 
 
@@ -16,10 +19,39 @@ SCRIPTS = Path(__file__).resolve().parent
 CHECKOUT = SCRIPTS.parent.parent
 
 
+def _phase_usage():
+    return tuple(sum(getattr(resource.getrusage(who), field)
+                     for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+                 for field in ("ru_utime", "ru_stime"))
+
+
+def _timed_phase(function):
+    @functools.wraps(function)
+    def timed(*args, **kwargs):
+        started = time.monotonic()
+        user_before, sys_before = _phase_usage()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            user_after, sys_after = _phase_usage()
+            print(f"PACK_PHASE {function.__name__} {time.monotonic() - started:.6f} "
+                  f"{user_after - user_before:.6f} {sys_after - sys_before:.6f}",
+                  flush=True)
+
+    return timed
+
+
+def _decision_phases(stderr):
+    for line in stderr.splitlines():
+        if line.startswith("PACK_DECISION_PHASE "):
+            print(line, flush=True)
+
+
 def _file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@_timed_phase
 def _copy_tree(src, dst):
     """Copy *src* into *dst* excluding ``.git`` and ``node_modules`` at any depth.
 
@@ -76,6 +108,7 @@ def _normalize_skill_modes(root):
                 fp.chmod(0o644)
 
 
+@_timed_phase
 def _install_dependencies(target_dir):
     """Install workspace dependencies into *target_dir* from the declared archive.
 
@@ -344,6 +377,7 @@ for _ga, _fa in _GROUPS.items():
             assert _fa & _fb == set(), f"groups {_ga} and {_gb} overlap: {_fa & _fb}"
 
 
+@_timed_phase
 def _stage_working_copy(tmpdir_path):
     """Create a private working copy of the checkout."""
     work = Path(tmpdir_path) / "work"
@@ -454,6 +488,7 @@ def _stage_working_copy(tmpdir_path):
     return work
 
 
+@_timed_phase
 def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
     """Pack a package using the same steps as release-pack-decision.sh.
 
@@ -562,6 +597,7 @@ def _ensure_stage(stage_families=None):
         baselines[family] = tarballs[0]
 
 
+@_timed_phase
 def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
     """Run release-pack-decision.sh --previous-tarball and return its output.
 
@@ -576,6 +612,7 @@ def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
     cmd.extend(["--previous-tarball", str(baseline_tgz), pkg_dir, npm_name])
     result = subprocess.run(
         cmd, capture_output=True, text=True, cwd=str(work), timeout=180)
+    _decision_phases(result.stderr)
     test_case.assertEqual(result.returncode, 0,
                           f"decision script failed: {result.stderr}")
     return result.stdout.strip().split("\n")[-1]
@@ -1246,6 +1283,7 @@ class PackContentControlTest(unittest.TestCase):
             cwd=str(source_only), timeout=180,
             env={**subprocess.os.environ,
                  "RELEASE_SOURCE_ROOT": str(source_only)})
+        _decision_phases(result.stderr)
         self.assertEqual(
             result.returncode, 0,
             f"decision script failed with separate source root "

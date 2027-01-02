@@ -48,6 +48,12 @@ trap 'rm -rf -- "$work"' EXIT
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 source_root=${RELEASE_SOURCE_ROOT:-$root}
+phase_clock=$EPOCHREALTIME
+phase() {
+  local now=$EPOCHREALTIME
+  printf 'PACK_DECISION_PHASE %s %s %s\n' "$1" "$phase_clock" "$now" >&2
+  phase_clock=$now
+}
 
 stamp() {
   local target=$1; shift
@@ -128,6 +134,7 @@ if [ -n "$previous_tarball" ]; then
   rm -rf "$prev_extract"
 fi
 
+phase prerequisites
 isolated="$work/isolated"
 mkdir -p "$isolated"
 if [[ "$package_dir" = /* ]]; then
@@ -139,6 +146,7 @@ import shutil, sys
 shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, dirs_exist_ok=True,
                 ignore=shutil.ignore_patterns(".git", "node_modules"))
 ' "$source_root" "$isolated"
+  phase copy
   if [ -n "${LEGION_LAZY_BUN_CHECKOUT_INSTALL:-}" ] || [ -n "${LEGION_LAZY_BUN_CHECKOUT_TOOL:-}" ]; then
     : "${LEGION_LAZY_BUN_CHECKOUT_INSTALL:?bun_checkout_lazy: LEGION_LAZY_BUN_CHECKOUT_INSTALL is not set}"
     : "${LEGION_LAZY_BUN_CHECKOUT_TOOL:?bun_checkout_lazy: LEGION_LAZY_BUN_CHECKOUT_TOOL is not set}"
@@ -146,6 +154,7 @@ shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, dirs_exist_ok=True,
   else
     (cd "$isolated" && bun install --frozen-lockfile --ignore-scripts) >&2
   fi
+  phase install
   iso_pkg="$isolated/$package_dir"
 fi
 
@@ -166,6 +175,7 @@ if [ -f "$iso_manifest" ]; then
   done
 fi
 
+phase stamp
 staging="$work/staging"
 mkdir -p "$staging"
 pack_dir="$iso_pkg"
@@ -190,6 +200,7 @@ if [ -n "$pre_build_script" ]; then
   fi
 fi
 
+phase prebuild
 head_dest="$work/head"
 mkdir -p "$head_dest"
 
@@ -203,7 +214,9 @@ if [ ! -f "${head_tgz[0]}" ]; then
   exit 1
 fi
 
+phase pack
 head_hash=$(hash_tarball "${head_tgz[0]}")
+phase hash_head
 
 prev_dest="$work/prev"
 mkdir -p "$prev_dest"
