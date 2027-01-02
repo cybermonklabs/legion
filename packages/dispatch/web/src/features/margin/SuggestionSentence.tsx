@@ -22,10 +22,31 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { type MarkedSentence, useDocumentOpen } from "./open-sentences";
 import type { MarginOwner } from "./useMarginItems";
 
+const isWhiteSpace = (text: string) => text.trim() === "";
+const withoutLineBreaks = (text: string) => text.replaceAll("\n", "");
+
+function WhiteSpace({ text }: { readonly text: string }): ReactNode {
+  return (
+    <>
+      <span aria-hidden="true">{"␣".repeat(withoutLineBreaks(text).length)}</span>
+      <span className="sr-only">white space</span>
+    </>
+  );
+}
+
+function newWords(
+  { atBlockEdge, kind, marked }: MarkedSentence,
+  { replace_with }: Suggestion
+): string {
+  if (kind === "insert") return marked;
+  if (/[^ \t\n]/.test(replace_with)) return replace_with;
+  return atBlockEdge ? "" : withoutLineBreaks(replace_with);
+}
+
 export function SuggestionSentence({
   firstText = false,
   id,
-  sentence: { after, before, kind, marked },
+  sentence,
   suggestion,
 }: {
   readonly firstText?: boolean;
@@ -34,7 +55,8 @@ export function SuggestionSentence({
   readonly suggestion: Suggestion;
 }): ReactNode {
   const { elementtiming } = useTurnFirstScreen();
-  const comes = kind === "insert" ? marked : suggestion.replace_with;
+  const { after, before, kind, marked } = sentence;
+  const comes = newWords(sentence, suggestion);
   return (
     <span
       className={`block font-sans text-sm wrap-anywhere ${textPrimaryOnSurface}`}
@@ -45,7 +67,9 @@ export function SuggestionSentence({
       {kind === "insert" ? null : (
         <>
           <span className="sr-only">removed </span>
-          <del className={`${suggestionRemovedBg} ${suggestionRemovedText}`}>{marked}</del>
+          <del className={`${suggestionRemovedBg} ${suggestionRemovedText}`}>
+            {isWhiteSpace(marked) ? <WhiteSpace text={marked} /> : marked}
+          </del>
           {comes === "" ? null : " "}
         </>
       )}
@@ -53,14 +77,18 @@ export function SuggestionSentence({
         <>
           <span className="sr-only">added </span>
           <ins className={`${suggestionAddedBg} ${suggestionAddedText}`}>
-            <ReferenceHostIs host="diff">
-              <MarkdownBody
-                markdown={comes}
-                surface="margin-suggestion-diff"
-                taskComments={WHOLE_TEXT}
-                variant="inline"
-              />
-            </ReferenceHostIs>
+            {isWhiteSpace(comes) ? (
+              <WhiteSpace text={comes} />
+            ) : (
+              <ReferenceHostIs host="diff">
+                <MarkdownBody
+                  markdown={comes}
+                  surface="margin-suggestion-diff"
+                  taskComments={WHOLE_TEXT}
+                  variant="inline"
+                />
+              </ReferenceHostIs>
+            )}
           </ins>
         </>
       )}

@@ -309,7 +309,8 @@ A suggestion shows the text it would remove and the text it would add. A person 
 
 - **Accept suggestion** applies the change to the document.
   The button stands beside the open document and in the **Threads** tab, above the sentence that it changes, with the words that go and the words that come marked.
-  The sentence follows the document while others write in it.
+  The sentence follows the document while others write in it, and it stays while the suggestion's author edits the comment.
+  Where only spaces go or come, the sentence shows each one as "␣".
   While the document's connection is lost, and until Dispatch has saved what somebody typed inside the suggestion's own words, the sentence stays and Accept is not there.
   Accept can also stay away after somebody has typed the last of those words again, the same as before.
   A card with no document beside it, as in the **Conversation** tab, has the link **Open in document** in its place.

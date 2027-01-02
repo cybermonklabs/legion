@@ -45,6 +45,38 @@ test("a space between two sentences has both beside it", () => {
   ).toMatchObject({ after: "Ana rests.", before: "Bo reads.", marked: " " });
 });
 
+const code = (...content: ProseMirrorNode[]) => schema.node("code_block", undefined, content);
+
+test.each([
+  ["the first words of a block", true, [paragraph(words("Ana", suggests("s")), words(" rests."))]],
+  ["the last words of a block", true, [paragraph(words("Ana "), words("rests.", suggests("s")))]],
+  ["a whole block", true, [paragraph(words("Ana rests.", suggests("s")))]],
+  [
+    "the last words of two blocks",
+    true,
+    [
+      paragraph(words("Bo "), words("reads.", suggests("s"))),
+      paragraph(words("Ana rests.", suggests("s"))),
+    ],
+  ],
+  [
+    "words from the middle of a block to the middle of the next",
+    undefined,
+    [
+      paragraph(words("Bo "), words("reads.", suggests("s"))),
+      paragraph(words("Ana", suggests("s")), words(" rests.")),
+    ],
+  ],
+  [
+    "the first words of a sentence inside a block",
+    undefined,
+    [paragraph(words("Bo reads. "), words("Ana", suggests("s")), words(" rests."))],
+  ],
+  ["the last words of a code block", undefined, [code(words("a = "), words("1", suggests("s")))]],
+] as const)("%s stand at the edge of a block: %p", (_name, edge, blocks) => {
+  expect(sentencesOf(...blocks).s?.atBlockEdge).toBe(edge);
+});
+
 test("words over two sentences start at the first and end at the last", () => {
   expect(
     sentencesOf(

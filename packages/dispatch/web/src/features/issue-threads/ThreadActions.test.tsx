@@ -16,6 +16,7 @@ import { onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import {
+  CHANGES,
   closeOpenDocument,
   openWithoutAccept,
   openWithSentences,
@@ -1132,6 +1133,36 @@ test("the root turn of an open suggestion offers Accept beside its sentence, els
   expect(open).toMatchObject({ acceptPlaces: 1, link: null });
   expect(open.turn.querySelectorAll("del")).toHaveLength(1);
 });
+
+test.each(
+  [0, 14].flatMap((replies) => CHANGES.map((change) => [change.name, replies, change] as const))
+)(
+  "the turn of %s, with %d replies, shows the sentence that describes its Accept",
+  async (_name, replies, { described, mark, quote, replaceWith }) => {
+    const anchor = { ...ANCHORED.anchor, quote } as NonNullable<Comment["anchor"]>;
+    const suggested = {
+      ...ANCHORED,
+      anchor,
+      suggestion: { accepted: null, replace_with: replaceWith },
+    };
+    const reply = READ.replies?.[0];
+    if (reply === undefined) throw new Error("the fixture has no reply");
+    const client = seeded(suggested, { closed_at: null });
+    client.setQueryData(commentQuery(ROOT.id).queryKey, {
+      ...READ,
+      comment: suggested,
+      replies: Array.from({ length: replies }, (_, nth) => ({ ...reply, id: `reply-${nth}` })),
+    });
+    drawPane(client);
+    openWithSentences({ anchor, mark });
+
+    const { accept } = await turnDrawn();
+    expect(accept).toHaveAccessibleDescription(described);
+    expect(screen.queryAllByRole("button", { name: / 14 replies$/ })).toHaveLength(
+      replies === 14 ? 1 : 0
+    );
+  }
+);
 
 test.each(WITHOUT_ACCEPT)(
   "while %s, the turn of an open suggestion keeps its sentence and Accept's place, and offers Reject alone",

@@ -56,7 +56,6 @@ import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { marginReplySendKey, useMargin } from "./margin-context";
-import type { MarkedSentence } from "./open-sentences";
 import { SuggestionDiff } from "./SuggestionDiff";
 import { SuggestionDocumentLink, SuggestionSentence } from "./SuggestionSentence";
 import {
@@ -181,7 +180,6 @@ function CommentBody({
   elementTiming,
   owner,
   sentence,
-  sentenceId,
   showOrphan,
   showReference,
 }: {
@@ -189,8 +187,7 @@ function CommentBody({
   comment: ThreadComment;
   elementTiming?: string;
   owner: MarginOwner;
-  sentence?: MarkedSentence | undefined;
-  sentenceId?: string;
+  sentence?: ReactNode;
   showOrphan: boolean;
   showReference: boolean;
 }): ReactNode {
@@ -248,10 +245,8 @@ function CommentBody({
       ) : null}
       {suggestion !== null && anchor !== null ? (
         <div className="space-y-1 font-mono text-xs">
-          {sentence === undefined || sentenceId === undefined ? (
+          {sentence ?? (
             <SuggestionDiff clamp={false} quote={anchor.quote} suggestion={suggestion} />
-          ) : (
-            <SuggestionSentence id={sentenceId} sentence={sentence} suggestion={suggestion} />
           )}
           {comment.body === "Suggested replacement." ? null : (
             <div className={`font-sans ${textSecondaryOnSurface}`}>
@@ -468,18 +463,27 @@ export function ThreadCard({
     rootDeleted !== null ||
     (root.body !== "Suggested replacement." && root.body.trim() !== "");
   const proseHasWords = showProsePreview && (rootDeleted !== null || !proseIsWordless);
-  const showSuggestionDiff =
-    rootSuggestion !== null &&
-    (proseHasWords
-      ? root.anchor !== null
-      : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
-  const foldedWords = proseHasWords || showSuggestionDiff;
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
   const pending = pendingAction !== undefined;
   const offer = useOfferedActions(root, actionFailure, pendingAction);
   const offered = isClosed ? [] : offer.actions;
-  const sentence = isClosed ? undefined : offer.sentence;
   const sentenceId = useId();
+  const sentence =
+    isClosed || rootSuggestion === null || offer.sentence === undefined ? null : (
+      <SuggestionSentence
+        firstText={!expanded && !proseHasWords}
+        id={sentenceId}
+        sentence={offer.sentence}
+        suggestion={rootSuggestion}
+      />
+    );
+  const showSuggestionDiff =
+    rootSuggestion !== null &&
+    (sentence !== null ||
+      (proseHasWords
+        ? root.anchor !== null
+        : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim())));
+  const foldedWords = proseHasWords || showSuggestionDiff;
   const documentLink =
     showDocumentLink && offered.includes("reject") && !offered.includes("accept") ? (
       <SuggestionDocumentLink comment={root} owner={owner} />
@@ -772,7 +776,7 @@ export function ThreadCard({
               <span className="flex items-center gap-2" ref={decisions}>
                 {offered.includes("accept") ? (
                   <Button
-                    aria-describedby={sentence === undefined ? undefined : sentenceId}
+                    aria-describedby={sentence === null ? undefined : sentenceId}
                     aria-label="Accept suggestion"
                     onClick={(event) => {
                       armHeldClick(event);
@@ -804,6 +808,7 @@ export function ThreadCard({
           <>
             {editing(root) ? (
               <>
+                {sentence === null ? null : <div className="mb-2">{sentence}</div>}
                 {elementtiming === undefined ? null : (
                   <CommentByline
                     comment={root}
@@ -821,7 +826,6 @@ export function ThreadCard({
                   elementTiming={elementtiming}
                   owner={owner}
                   sentence={sentence}
-                  sentenceId={sentenceId}
                   showOrphan
                   showReference={showReference}
                 />
@@ -1004,18 +1008,11 @@ export function ThreadCard({
                       </p>
                     ) : null}
                     <span className="block space-y-1 font-mono text-xs">
-                      {sentence === undefined ? (
+                      {sentence ?? (
                         <SuggestionDiff
                           clamp
                           firstText={!proseHasWords}
                           quote={root.anchor?.quote}
-                          suggestion={rootSuggestion}
-                        />
-                      ) : (
-                        <SuggestionSentence
-                          firstText={!proseHasWords}
-                          id={sentenceId}
-                          sentence={sentence}
                           suggestion={rootSuggestion}
                         />
                       )}

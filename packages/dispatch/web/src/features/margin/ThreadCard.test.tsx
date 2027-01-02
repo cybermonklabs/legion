@@ -21,6 +21,7 @@ import { dwellOn, installIntersectionObserver } from "../../__tests__/intersecti
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
+  CHANGES,
   closeOpenDocument,
   openWithoutAccept,
   openWithSentences,
@@ -54,7 +55,7 @@ import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import { LOST_ACCEPT_WORDS, useCommentActionQueue } from "./useCommentActionQueue";
-import type { Thread } from "./useMarginItems";
+import type { Thread, ThreadComment } from "./useMarginItems";
 import { useMarginReply } from "./useMarginReply";
 
 beforeAll(async () => {
@@ -1250,7 +1251,7 @@ test("an expanded suggestion names its decider as soon as the pending decision l
   }
 });
 
-function suggestionThread(overrides: Partial<Comment> = {}): Thread {
+function suggestionThread(overrides: Partial<ThreadComment> = {}): Thread {
   const suggested = comment("root-1", "Suggested replacement.", "2026-09-10T00:00:00Z", {
     suggestion: { accepted: null, replace_with: "Replacement" },
     ...overrides,
@@ -1397,6 +1398,50 @@ test.each([true, false])(
       expect(view.container.querySelector("[class*=line-clamp]")).toBeNull();
     } finally {
       view.unmount();
+    }
+  }
+);
+
+const REASONS: Readonly<Record<string, Partial<ThreadComment>>> = {
+  "a reason of its own": { body: "Say when." },
+  "a reason without words": { body: "Hidden note.", body_tree: snippetTree("") },
+  "the default reason": {},
+};
+
+test.each(
+  ["folded", "opened", "opened with its edit box"].flatMap((view) =>
+    Object.keys(REASONS).flatMap((reason) =>
+      CHANGES.map((change) => [view, reason, change.name, change] as const)
+    )
+  )
+)(
+  "%s, with %s, the card of %s shows the sentence that describes its Accept",
+  async (view, reason, _name, { described, mark, quote, replaceWith }) => {
+    const user = userEvent.setup();
+    const readBody = spyOn(api, "getCommentBody").mockResolvedValue({
+      answer: { blocks: [], body: "Say when.", id: root.id, indexed: false },
+      etag: '"0"',
+    });
+    const anchor = { ...root.anchor, quote } as NonNullable<Comment["anchor"]>;
+    openWithSentences({ anchor, mark });
+    const card = renderCard(
+      suggestionThread({
+        ...REASONS[reason],
+        anchor,
+        suggestion: { accepted: null, replace_with: replaceWith },
+      }),
+      { expanded: view !== "folded" }
+    );
+    try {
+      await afterFrameAndTasks();
+      if (view === "opened with its edit box") {
+        await user.click(screen.getByRole("button", { name: "Edit" }));
+        expect(await screen.findByRole("button", { name: "Save" })).toBeVisible();
+      }
+      expect(screen.getByRole("button", ACCEPT)).toHaveAccessibleDescription(described);
+    } finally {
+      card.unmount();
+      readBody.mockRestore();
     }
   }
 );

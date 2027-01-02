@@ -7,6 +7,7 @@ export interface MarkedSentence {
   readonly before: string;
   readonly marked: string;
   readonly after: string;
+  readonly atBlockEdge?: true;
 }
 
 interface OpenSentence extends MarkedSentence {
@@ -53,7 +54,8 @@ function sameSentence(one: OpenSentence, other: OpenSentence): boolean {
     one.kind === other.kind &&
     one.before === other.before &&
     one.marked === other.marked &&
-    one.after === other.after
+    one.after === other.after &&
+    one.atBlockEdge === other.atBlockEdge
   );
 }
 

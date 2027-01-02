@@ -53,6 +53,54 @@ test.each([
     replaceWith: "",
     text: "The deploy runs on added Monday.",
   },
+  {
+    comes: [],
+    goes: ["␣␣white space"],
+    kind: "delete",
+    marked: "  ",
+    replaceWith: "",
+    text: "The deploy runs on removed ␣␣white space.",
+  },
+  {
+    comes: ["␣white space"],
+    goes: ["␣␣white space"],
+    kind: "replace",
+    marked: "  ",
+    replaceWith: " ",
+    text: "The deploy runs on removed ␣␣white space added ␣white space.",
+  },
+  {
+    comes: ["␣␣white space"],
+    goes: ["␣␣␣white space"],
+    kind: "replace",
+    marked: " \t ",
+    replaceWith: " \n ",
+    text: "The deploy runs on removed ␣␣␣white space added ␣␣white space.",
+  },
+  {
+    comes: ["␣white space"],
+    goes: ["Friday"],
+    kind: "replace",
+    marked: "Friday",
+    replaceWith: " ",
+    text: "The deploy runs on removed Friday added ␣white space.",
+  },
+  {
+    comes: [],
+    goes: ["Friday"],
+    kind: "replace",
+    marked: "Friday",
+    replaceWith: "\n",
+    text: "The deploy runs on removed Friday.",
+  },
+  {
+    comes: ["␣white space"],
+    goes: [],
+    kind: "insert",
+    marked: " ",
+    replaceWith: "",
+    text: "The deploy runs on added ␣white space.",
+  },
 ] as const)(
   "$kind with $replaceWith: $text",
   ({ comes, goes, kind, marked, replaceWith, text }) => {
@@ -61,6 +109,17 @@ test.each([
       goes: [...goes],
       text,
     });
+  }
+);
+
+test.each([
+  [" ", "The deploy runs on removed Friday."],
+  ["Monday", "The deploy runs on removed Friday added Monday."],
+  ["\u00a0", "The deploy runs on removed Friday added ␣white space."],
+])(
+  "at the edge of a block, where the accept drops a space, the card of the new text %j reads %j",
+  (replaceWith, text) => {
+    expect(drawn({ ...open("replace", "Friday"), atBlockEdge: true }, replaceWith).text).toBe(text);
   }
 );
 

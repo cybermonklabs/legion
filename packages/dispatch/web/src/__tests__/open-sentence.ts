@@ -5,19 +5,49 @@ import { type MarkedSentence, reportSentences } from "../features/margin/open-se
 
 const editor = {};
 
-type Anchored = Pick<Comment, "anchor">;
+type Anchored = Pick<Comment, "anchor"> & { readonly mark?: MarkedSentence["kind"] };
+
+export const CHANGES = [
+  {
+    described: "It reads removed old words added new words in the text.",
+    mark: "replace",
+    name: "changed words",
+    quote: "old words",
+    replaceWith: "new words",
+  },
+  {
+    described: "It reads removed white space in the text.",
+    mark: "delete",
+    name: "white space alone",
+    quote: "  ",
+    replaceWith: "",
+  },
+  {
+    described: "It reads added new words in the text.",
+    mark: "insert",
+    name: "an inserted text",
+    quote: "new words",
+    replaceWith: "",
+  },
+] as const satisfies readonly {
+  described: string;
+  mark: MarkedSentence["kind"];
+  name: string;
+  quote: string;
+  replaceWith: string;
+}[];
 
 function report(
   suggestions: readonly Anchored[],
   { connected, marked }: { readonly connected: boolean; readonly marked?: string }
 ): void {
   const sentences = new Map<string, MarkedSentence>();
-  for (const { anchor } of suggestions) {
+  for (const { anchor, mark } of suggestions) {
     if (anchor === null) continue;
     sentences.set(anchor.mark_id, {
       after: " in the text.",
       before: "It reads ",
-      kind: "replace",
+      kind: mark ?? "replace",
       marked: marked ?? anchor.quote,
     });
   }

@@ -22,11 +22,12 @@ interface Seed {
   readonly artifact: string;
   readonly key: string;
   readonly suggestion: Comment;
+  readonly others: readonly Comment[];
 }
 
 async function seedSuggestion(
   spec = `:::requirement{#r-port}\nThe port closes early on Fridays. ${NEXT}\n:::\n`,
-  ...suggested: readonly (readonly [quote: string, replaceWith: string])[]
+  ...suggested: readonly (readonly [quote: string, replaceWith: string, reason?: string])[]
 ): Promise<Seed> {
   await createProject({ key: "SUGG", name: "Suggestions" });
   const issue = await createIssue({
@@ -34,20 +35,21 @@ async function seedSuggestion(
     spec,
     title: "The port's hours",
   });
-  const suggest = ([quote, replaceWith]: readonly [string, string]) =>
+  const suggest = ([quote, replaceWith, body = "Say when."]: (typeof suggested)[number]) =>
     createComment(
       issue.key,
       {
         anchor: { artifact: "spec", quote },
-        body: "Say when.",
+        body,
         suggestion: { replace_with: replaceWith },
       },
       { login: "bob" }
     );
-  const [first = ["early", "at noon"], ...others] = suggested;
+  const [first = ["early", "at noon"], ...rest] = suggested;
   const suggestion = await suggest(first);
-  for (const other of others) await suggest(other);
-  return { artifact: issue.primary_artifact_id, key: issue.key, suggestion };
+  const others: Comment[] = [];
+  for (const other of rest) others.push(await suggest(other));
+  return { artifact: issue.primary_artifact_id, key: issue.key, others, suggestion };
 }
 
 async function watchPlaces(page: Page, watched: readonly string[]) {
@@ -204,6 +206,79 @@ for (const { cards, name, open, still } of PLACES) {
     });
   }
 }
+
+async function expectSentences(page: Page, described: readonly string[]) {
+  const accepts = page.getByRole("button", ACCEPT);
+  await expect(accepts).toHaveCount(described.length);
+  for (const [nth, words] of described.entries()) {
+    const accept = accepts.nth(nth);
+    await expect(accept).toHaveAccessibleDescription(words);
+    const sentence = await accept.getAttribute("aria-describedby");
+    await expect(page.locator(`[id="${sentence}"]`)).toBeVisible();
+  }
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  // SLOW(>=2s): a second person signs in, and the document opens beside two cards that are each opened and edited.
+  test(`every Accept beside the document stands with its sentence, folded, opened and while its author edits the comment, at ${width} px`, async ({
+    browser,
+  }) => {
+    const { key, others, suggestion } = await seedSuggestion(
+      "The port  closes early on Fridays.\n",
+      ["  ", "", "Suggested replacement."],
+      ["early", "at noon"]
+    );
+    const described = [
+      "The port removed white space closes early on Fridays.",
+      "The port closes removed early added at noon on Fridays.",
+    ];
+    const author = await asUser(browser, "bob", { viewport: { height, width } });
+    const page = await author.newPage();
+    await page.goto(buildIssuePath({ key, kind: "spec" }));
+    const phone = width < 600;
+    await setSheet(page, phone ? "iphone" : "chromium", true);
+
+    for (const [nth, { id }] of [suggestion, ...others].entries()) {
+      await expectSentences(page, described);
+      const card = marginCard(page, id);
+      const beside = phone ? described.slice(nth, nth + 1) : described;
+      await card.locator("del").click();
+      const edit = card.getByRole("button", { exact: true, name: "Edit" });
+      await expect(edit).toBeVisible();
+      await expectSentences(page, beside);
+
+      await edit.click();
+      await expect(card.getByRole("button", { exact: true, name: "Save" })).toBeVisible();
+      await expectSentences(page, beside);
+      await expect(card.locator("del")).toBeInViewport();
+      if (phone) await page.getByRole("button", { exact: true, name: "Back" }).click();
+    }
+    await author.close();
+  });
+}
+
+// SLOW(>=2s): the document opens, and an accept changes it.
+test("two spaces that become one stand on the card as signs, and the accept leaves one space", async ({
+  page,
+}) => {
+  const { artifact, key, suggestion } = await seedSuggestion("The port  closes at noon.\n", [
+    "  ",
+    " ",
+  ]);
+  await page.goto(buildIssuePath({ key, kind: "spec" }));
+  const card = marginCard(page, suggestion.id);
+  await expectSentences(page, ["The port removed white space added white space closes at noon."]);
+  await expect(card.locator("del")).toContainText("␣␣");
+  await expect(card.locator("ins")).toContainText("␣");
+
+  await card.getByRole("button", ACCEPT).click();
+  await expect
+    .poll(async () => (await getArtifactText(artifact)).markdown)
+    .toBe("The port closes at noon.\n");
+});
 
 const ELSEWHERE: readonly {
   readonly name: string;

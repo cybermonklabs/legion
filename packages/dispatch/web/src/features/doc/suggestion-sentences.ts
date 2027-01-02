@@ -6,6 +6,8 @@ interface Stretch {
   readonly kind: MarkedSentence["kind"];
   readonly cell: number;
   readonly from: number;
+  readonly starts: boolean;
+  ends: boolean;
   to: number;
   passed: number;
   torn: boolean;
@@ -24,7 +26,7 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
   };
   let passed = 0;
   let cell = { end: 0, pos: -1 };
-  doc.descendants((node, pos, parent) => {
+  doc.descendants((node, pos, parent, index) => {
     if (/cell$/.test(node.type.spec.tableRole ?? "")) cell = { end: pos + node.nodeSize, pos };
     if (node.isTextblock && text !== "") add("\n\n");
     if (node.type.name === "hardbreak") {
@@ -33,6 +35,8 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
       const from = text.length;
       add(node.text ?? "", parent?.type.spec.code || node.marks.some(({ type }) => type.spec.code));
       const inCell = pos < cell.end ? cell.pos : -1;
+      const starts = index === 0 && !parent?.type.spec.code;
+      const ends = index + 1 === parent?.childCount && !parent.type.spec.code;
       for (const { attrs, type } of node.marks) {
         if (type.name !== "proofSuggestion" || typeof attrs.id !== "string") continue;
         const stretch = stretches.get(attrs.id);
@@ -41,6 +45,8 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
             kind: attrs.kind,
             cell: inCell,
             from,
+            starts,
+            ends,
             to: text.length,
             passed: passed + node.nodeSize,
             torn: false,
@@ -48,6 +54,7 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
           continue;
         }
         stretch.torn ||= stretch.passed !== passed || stretch.cell !== inCell;
+        stretch.ends = ends;
         stretch.to = text.length;
         stretch.passed = passed + node.nodeSize;
       }
@@ -59,7 +66,7 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
     return true;
   });
   const found = new Map<string, MarkedSentence>();
-  for (const [id, { kind, from, to, torn }] of stretches) {
+  for (const [id, { ends, from, kind, starts, to, torn }] of stretches) {
     if (torn) continue;
     const around = sentencesAround(codeMasked, from, to);
     found.set(id, {
@@ -67,6 +74,7 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
       before: text.slice(around.from, from).trimStart(),
       marked: text.slice(from, to),
       after: text.slice(to, around.to).trimEnd(),
+      ...(starts || ends ? { atBlockEdge: true } : undefined),
     });
   }
   return found;
