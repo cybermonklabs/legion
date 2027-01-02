@@ -6275,7 +6275,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One that answers and contradicts itself can be reached, so an end there has to take effect within ten seconds, and no end can be taken from a list that proves none.
   So each session that gets in by the list carries a label of the list's source, and the transaction that stores a stop writes one row for that label.
   The cut then treats the stop as any other end, also after a restart and in another process, and spares the sessions that get in after it.
-  A service signs in by a platform's token and does not rest on the list, so it carries no such label and stays connected.
+  A service and a program that follows topics sign in by a platform's token and do not rest on the list, so they carry no such label and stay connected.
   An agent that acts for a service is a session.
 
 - A gap is a stop that ends by itself: the service says that it cannot go on from the position that was applied last.
@@ -6301,7 +6301,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is refused where the list has ended a record of it, where that cannot be read, during a stop, and ten minutes after the request of the last confirmation.
   Its login ends five seconds before the earlier of those ten minutes and the token's own end, and a sign-in with nothing left is refused.
   The hub can end a login a few seconds late (`signinlist.Margin`), and a session that nobody can end any more must not stay.
-  A service is refused where the list has ended its account, but needs no confirmation and keeps its own end, as does every login of a stack without the list.
+  A service and a program that follows topics are refused where the list has ended their account, but need no confirmation and keep their own end, as does every login of a stack without the list.
 
 - `internal/cipher/closer` finds the hub's connections of a record that has ended, by the labels that the auth service gave them, and has their servers end them.
   Each set of servers has a closer of its own, since no server of one set passes a question on to the other.

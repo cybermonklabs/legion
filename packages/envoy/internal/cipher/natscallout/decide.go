@@ -797,6 +797,7 @@ func platformCaller(ctx context.Context, deps Deps, req Request) (identity.Calle
 const (
 	serviceEndedReason = "service ended: the operator has ended this pod, or the tokens of this account up to this one"
 	endUnreadReason    = "whether the operator has ended this pod or this account cannot be read"
+	signInEndedReason  = "sign-in ended: the sign-in service has ended this account"
 )
 
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
@@ -826,7 +827,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	records := serviceRecords(caller.Account.Address, caller.Pod)
 	listed, unlisted := endedOnTheSignInList(ctx, deps, records)
 	if listed {
-		return Decision{}, refuse(labelSignInEnded, "sign-in ended: the sign-in service has ended this account")
+		return Decision{}, refuse(labelSignInEnded, signInEndedReason)
 	}
 	unread = errors.Join(unread, unlisted)
 	if entry.Kind == config.NATSOperator {

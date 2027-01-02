@@ -92,10 +92,15 @@ func decideProgram(ctx context.Context, deps Deps, req Request, layout natslayou
 	if ended {
 		return Decision{}, refuse(labelServiceEnded, serviceEndedReason)
 	}
-	if unread != nil {
+	records := serviceRecords(caller.Account.Address, caller.Pod)
+	listed, unlisted := endedOnTheSignInList(ctx, deps, records)
+	if listed {
+		return Decision{}, refuse(labelSignInEnded, signInEndedReason)
+	}
+	if unread = errors.Join(unread, unlisted); unread != nil {
 		return Decision{}, refuse(labelLoginDatabase, endUnreadReason).because(unread)
 	}
-	labels, err := deps.labels(serviceRecords(caller.Account.Address, caller.Pod)...)
+	labels, err := deps.labels(records...)
 	if err != nil {
 		return Decision{}, err
 	}

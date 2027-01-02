@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -154,6 +156,16 @@ func TestWhoeverIsNoProgramOfOursGetsNoProgramsName(t *testing.T) {
 		}, "service_ended"},
 		{"an end that nobody can read", inCluster(programAccount), func(deps *Deps, _ *Request) {
 			deps.Ended = func(context.Context, string, string, time.Time) (bool, error) { return false, errors.New("no answer") }
+		}, "login_database_unread"},
+		{"an account that the sign-in service has ended", inCluster(programAccount), func(deps *Deps, _ *Request) {
+			deps.SignInList = func(_ context.Context, records []signinlist.Record) (signinlist.Standing, error) {
+				return signinlist.Standing{Ended: slices.Contains(records, signinlist.Record{Kind: "service", ID: programAccount})}, nil
+			}
+		}, "signin_ended"},
+		{"a list of the sign-in service that nobody can read", inCluster(programAccount), func(deps *Deps, _ *Request) {
+			deps.SignInList = func(context.Context, []signinlist.Record) (signinlist.Standing, error) {
+				return signinlist.Standing{}, errors.New("no answer")
+			}
 		}, "login_database_unread"},
 		{"a label key that nobody can read", inCluster(programAccount), func(deps *Deps, _ *Request) {
 			deps.Label = func() (func(kind, id string) string, ReadResult) { return nil, NoAnswer }

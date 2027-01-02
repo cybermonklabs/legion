@@ -217,4 +217,17 @@ func TestOnlyASessionCarriesTheLabelOfTheSignInList(t *testing.T) {
 		require.NotEmpty(t, decision.Labels)
 		require.NotContains(t, decision.Labels, label(signinlist.LabelKind, source))
 	})
+	t.Run("a_program_that_nobody_confirms", func(t *testing.T) {
+		t.Parallel()
+		request := programRequest(signedFor(t, programCluster, programAccount))
+		deps := programDeps(identity.Caller{Account: inCluster(programAccount), IssuedAt: request.Received, Expiry: request.Received.Add(time.Hour)})
+		deps.Metrics, deps.Label, deps.SignInSource = NewMetrics(metrics.New()), readLabel(label), source
+		deps.SignInList = func(context.Context, []signinlist.Record) (signinlist.Standing, error) {
+			return signinlist.Standing{}, nil
+		}
+		decision, err := Decide(t.Context(), deps, nil, request)
+		require.NoError(t, err)
+		require.NotEmpty(t, decision.Labels)
+		require.NotContains(t, decision.Labels, label(signinlist.LabelKind, source))
+	})
 }
