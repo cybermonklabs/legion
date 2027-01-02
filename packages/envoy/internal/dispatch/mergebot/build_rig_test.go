@@ -1693,7 +1693,7 @@ func TestBuildSendsNoPartForARunDecidedDuringItsPlanRead(t *testing.T) {
 				break
 			}
 		}
-		if err := other.recordBuildResult(t.Context(), r.s, r.push.N, decided.forDecision(), at.Add(StagingInterval), false); err != nil {
+		if _, err := other.recordBuildResult(t.Context(), r.s, r.push.N, decided.forDecision(), at.Add(StagingInterval), false); err != nil {
 			t.Errorf("the other process's record: %v", err)
 		}
 	}}
