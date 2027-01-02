@@ -170,7 +170,6 @@ func Operations() []Operation {
 	return slices.Concat(
 		postgresOperations(),
 		procOperations(),
-		providerOperations(),
 		kubernetesOperations(),
 		natsOperations(),
 		envoyOperations(),

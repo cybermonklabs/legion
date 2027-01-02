@@ -117,19 +117,15 @@ func newKeeperOrderRig(t *testing.T, row keeperOrderRow, dsn, dsnFile string, wo
 		t.Fatal(err)
 	}
 	r.paths[0] = transcript
-	for i, f := range r.newKeeper(true).files() {
+	for i, f := range r.newKeeper().files() {
 		r.paths[i] = f.path
 	}
 	return r
 }
 
-func (r *keeperOrderRig) newKeeper(resumes bool) *claudeKeeper {
-	resume := ""
-	if resumes {
-		resume = r.paths[0]
-	}
+func (r *keeperOrderRig) newKeeper() *claudeKeeper {
 	k, err := newKeeper(claudeProgram, []string{"CLAUDE_CONFIG_DIR=" + r.dir, claudelaunch.SessionVariable + "=" + claudeSession,
-		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + r.dsnFile}, resume, "", io.Discard)
+		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + r.dsnFile}, "", io.Discard)
 	if err != nil {
 		r.t.Error(err)
 	}
@@ -183,7 +179,7 @@ func (r *keeperOrderRig) put(s *keeperOrderState) {
 	if !s.runs {
 		return
 	}
-	r.k = r.newKeeper(s.kept[0].bound)
+	r.k = r.newKeeper()
 	if s.claims {
 		r.own(s.starts)
 	}
@@ -567,7 +563,7 @@ func (r *keeperOrderRig) start(s *keeperOrderState, file keeperOrderFile, disk [
 		s.older = s.kept[0].saved
 	}
 	s.starts++
-	r.k = r.newKeeper(true)
+	r.k = r.newKeeper()
 	r.own(s.starts)
 	before := r.contents()
 	err := r.k.open(context.Background(), r.conn)
@@ -709,7 +705,7 @@ func (row keeperOrderRow) begin(r *keeperOrderRig) keeperOrderState {
 		s.disk = append(s.disk, s.files[r.main()])
 		return s
 	}
-	r.k = r.newKeeper(s.files[0].there)
+	r.k = r.newKeeper()
 	if !row.older {
 		r.own(0)
 	}

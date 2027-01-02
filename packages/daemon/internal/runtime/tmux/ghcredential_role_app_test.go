@@ -77,7 +77,7 @@ func TestOutsideTaskRefreshKeepsTheOriginalRepositoryApp(t *testing.T) {
 	})
 	spec := f.spec(t, outsideRole)
 	spec.TaskScope, spec.PlanRole = true, true
-	spec.RoleType = string(plan.TypeReview)
+	spec.RoleType, spec.ServesAs = string(plan.TypeReview), plan.TypeReview.ServesAs()
 	ctx := t.Context()
 	var err error
 	loc, err = f.Spawn(context.WithValue(ctx, selectedRepositoryRole{}, true), spec)

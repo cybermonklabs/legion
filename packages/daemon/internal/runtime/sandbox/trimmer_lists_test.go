@@ -43,7 +43,7 @@ func TestEveryPathTheRendererPutsOnTheIssueVolumeIsNamedByTheTrimmersLists(t *te
 
 	protected := protectedList()
 	cacheHome := roleCacheHome(t, role)
-	for _, backend := range backendsRunning(t, role) {
+	for _, backend := range backendsRunning(t) {
 		t.Run(string(backend), func(t *testing.T) {
 			environment, mounts := issueVolumePaths(t, issue, role, backend)
 			rendered := append(slices.Clone(environment), mounts...)
@@ -134,7 +134,7 @@ func issueVolumeDirectories(t *testing.T, issue string, role claim.Role, backend
 		t.Fatal(err)
 	}
 	spec := testSpec(t, token, role, issue)
-	spec.Backend = backend
+	spec.Backend, spec.AgentProgram = backend, runtime.Backends[runtime.Of(backend)].AgentProgram
 	var dirs []string
 	for _, env := range r.mainEnvironment(launchOf(t, r, spec)) {
 		if env.Name == "LEGION_WORKSPACE" || !strings.HasPrefix(env.Value, TreeRoot+"/") {
@@ -153,16 +153,11 @@ func volumePathOptions(backend runtime.Backend) Options {
 	return opts
 }
 
-func backendsRunning(t *testing.T, role claim.Role) []runtime.Backend {
+func backendsRunning(t *testing.T) []runtime.Backend {
 	t.Helper()
-	var backends []runtime.Backend
-	for _, backend := range slices.Sorted(maps.Keys(runtime.Backends)) {
-		if runtime.Backends[backend].RunsOrdered(role) {
-			backends = append(backends, backend)
-		}
-	}
+	backends := slices.Sorted(maps.Keys(runtime.Backends))
 	if len(backends) == 0 {
-		t.Fatalf("runtime.Backends declares no backend that runs %s, so there is no start environment to read", role)
+		t.Fatal("runtime.Backends declares no backend, so there is no start environment to read")
 	}
 	return backends
 }
@@ -178,7 +173,7 @@ func volumeVariableNames(t *testing.T, issue string, role claim.Role, backend ru
 		t.Fatal(err)
 	}
 	spec := testSpec(t, token, role, issue)
-	spec.Backend = backend
+	spec.Backend, spec.AgentProgram = backend, runtime.Backends[runtime.Of(backend)].AgentProgram
 	var names []string
 	for _, env := range r.mainEnvironment(launchOf(t, r, spec)) {
 		if slices.Contains(values, env.Value) {

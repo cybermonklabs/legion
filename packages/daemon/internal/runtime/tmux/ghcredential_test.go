@@ -80,7 +80,8 @@ func claimNamedRole(_ context.Context, token claim.Token) (claim.Role, error) {
 
 type fakeServerRuntime struct {
 	*Runtime
-	argvs [][]string
+	argvs  [][]string
+	orders *orderedStarts
 }
 
 func newFakeServerRuntime(t *testing.T, credential appauth.RoleCredential, log *slog.Logger) *fakeServerRuntime {
@@ -122,7 +123,7 @@ func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, l
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeServerRuntime{Runtime: rt}
+	f := &fakeServerRuntime{Runtime: rt, orders: serveFakePanes(t, rt)}
 	rt.run = func(_ context.Context, argv []string) (result, error) {
 		f.argvs = append(f.argvs, argv)
 		switch verb(argv) {
@@ -286,7 +287,7 @@ func TestSpawnCredentialFailureChecksTrackedPane(t *testing.T) {
 			readProc := f.readProc
 			f.readProc = func(path string) ([]byte, error) {
 				if path == "/proc/4242/cmdline" {
-					return []byte(strings.Join(shimArgv(), "\x00") + "\x00"), nil
+					return []byte(strings.Join(launcherArgv(), "\x00") + "\x00"), nil
 				}
 				return readProc(path)
 			}
@@ -1229,7 +1230,7 @@ func TestSpawnUsesTheDaemonSuppliedLegion(t *testing.T) {
 	if _, err := f.Spawn(context.Background(), f.spec(t, claim.RoleTester)); err != nil {
 		t.Fatal(err)
 	}
-	if command := f.paneCommand(t); !strings.Contains(command, "/opt/legion/bin/legion worker-shim") {
-		t.Fatalf("pane command = %q, want legion worker-shim", command)
+	if command := f.paneCommand(t); !strings.Contains(command, "/opt/legion/bin/legion pane-host launcher ") {
+		t.Fatalf("pane command = %q, want legion pane-host launcher", command)
 	}
 }

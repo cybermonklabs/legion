@@ -659,7 +659,8 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	result := make(chan error, 1)
 	go func() {
 		err := Run(ctx, Config{
-			Connect: "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-legion-208", PodUID: "pod-1",
+			runAgent: runAsAgent,
+			Connect:  "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-legion-208", PodUID: "pod-1",
 			RolesDir: s.cover.RolesDir, Roles: []string{"a", "b"}, Stdout: os.Stdout, Stderr: os.Stdout,
 			StopGrace: 5 * time.Second, MicroVM: true,
 			roleHome: s.cover.Home, roleHomeMounts: s.cover.HomeMounts, roleFixedRoot: s.cover.FixedRoot, roleTempDir: s.cover.TempDir,
@@ -1189,7 +1190,7 @@ func TestUnheldRoleInitHelper(t *testing.T) {
 		return nil, syscall.EMFILE
 	}
 	start := func(generation uint64) shimwire.LauncherStartResult {
-		return m.start(context.Background(), shimwire.LauncherStart{ID: fmt.Sprintf("start-%d-%t", generation, refuse.Load()), Generation: generation, Argv: []string{"/bin/true"}}, startMark{received: time.Now()})
+		return startCommand(context.Background(), t, m, shimwire.LauncherStart{ID: fmt.Sprintf("start-%d-%t", generation, refuse.Load()), Generation: generation, Argv: []string{"/bin/true"}}, startMark{received: time.Now()})
 	}
 	if first := start(1); first.OK {
 		t.Fatalf("start 1 = %+v, want it refused: its role-init was never held", first)

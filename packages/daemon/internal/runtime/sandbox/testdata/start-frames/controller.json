@@ -4,29 +4,8 @@
   "generation": 1,
   "claim": "legion-legion-controller",
   "argv": [
-    "/opt/legion/bin/legion",
-    "worker-shim",
-    "--connect",
-    "tcp://192.0.2.250:13371",
-    "--boot-token-file",
-    "/var/run/legion/private/g1/LEGION_BOOT_TOKEN",
-    "--pod-safety",
-    "--stop-grace",
-    "30s",
-    "--provider-env-dir",
-    "/var/run/legion/providers",
-    "--",
     "/opt/omp/bin/omp",
-    "--extension",
-    "/opt/legion/pi-envoy",
-    "--extension",
-    "/opt/legion/pi-legion",
-    "--model",
-    "@default",
-    "--mode",
-    "rpc",
-    "--append-system-prompt",
-    "/var/run/legion/private/g1/system-prompt.md"
+    "acp"
   ],
   "env": [
     "LEGION_CONTROLLER=1",
@@ -81,6 +60,7 @@
     "ENVOY_TOKEN_FILE=/var/run/legion/private/g1/ENVOY_TOKEN",
     "OMP_SESSION_STORAGE=sql",
     "OMP_SESSION_SQL_DSN_FILE=/var/run/legion/providers/OMP_SESSION_SQL_DSN",
+    "OMP_SESSION_EXCLUSIVE=1",
     "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g1/LEGION_BOOT_TOKEN",
     "PI_CONFIG_FILES=/var/run/legion/private/g1/omp-worker-settings.yml"
   ],
@@ -90,5 +70,16 @@
     "omp-worker-settings.yml": "tools:\n  intentTracing: true\n  textToolCalls: false\ntask:\n  crossInstance: false\nbash:\n  autoBackground:\n    enabled: true\neval:\n  autoBackground:\n    enabled: true\n",
     "system-prompt.md": "You are the controller.\n\nLegion addressing: your role topic is `notifications.role.legion-legion-controller`.\n\nDeployment instructions."
   },
-  "agentExecutable": "/opt/omp/bin/omp"
+  "agent": {
+    "program": "oh-my-pi",
+    "role": "controller",
+    "roleType": "controller",
+    "directory": "/legion",
+    "executable": "/opt/omp/bin/omp",
+    "model": "@default",
+    "roleTextFile": "/var/run/legion/private/g1/system-prompt.md",
+    "skillInstaller": "/opt/legion/bin/activate-role",
+    "providerEnvDir": "/var/run/legion/providers",
+    "newTries": 6
+  }
 }

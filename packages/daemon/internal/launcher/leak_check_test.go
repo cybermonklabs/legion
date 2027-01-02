@@ -197,6 +197,50 @@ func requireInstalledAt(t *testing.T, dir, pin string) {
 	}
 }
 
+func TestNoAgentStartsWithoutTheLeakCheckThatItsImagePins(t *testing.T) {
+	t.Parallel()
+	a := newAgentLive(t)
+	order, seen := a.routeOrder(t, 7, "echo "+modelKeyFixture)
+	order.Env = append(order.Env, leakguard.TagVariable+"="+leakCheckPin, leakguard.CheckerVar+"="+strings.Repeat("a", 64))
+	result := a.conn.start(order)
+	if want := "installed no check at"; result.OK || !strings.Contains(result.Error, leakCheckPin) || !strings.Contains(result.Error, want) {
+		t.Errorf("the start answered %t with %q, want a refusal that names %s and says %q", result.OK, result.Error, leakCheckPin, want)
+	}
+	if _, err := os.Stat(filepath.Join(seen, "env")); !os.IsNotExist(err) {
+		t.Errorf("the agent started without the check (%v)", err)
+	}
+}
+
+func TestAnAgentIsToldTheInstalledLeakCheckUnlessItsStartNamesOne(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := newCheckInstall(leakCheckPin, dir, t.TempDir(), nil, false)
+	for _, frame := range slicedLeakCheck(t, leakCheckPin, packedLeakCheck(t, leakguardtest.Passes)) {
+		if result := c.receive(context.Background(), frame, func(string, ...any) {}); !result.OK {
+			t.Fatalf("the install answered %#v", result)
+		}
+	}
+	digest, err := leakguard.Manifest(leakCheckPin, func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := []string{leakguard.TagVariable + "=" + leakCheckPin, leakguard.CheckerVar + "=" + digest}
+	for _, tc := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"no pin", []string{"A=B"}, ""},
+		{"a pin and no check named", pinned, filepath.Join(dir, leakguardtest.CheckName)},
+		{"a pin and a check named", append(slices.Clone(pinned), leakguard.CheckVar+"=/opt/check"), "/opt/check"},
+	} {
+		env, err := c.installedEnv(tc.env)
+		if got := shimwire.EnvValue(env, leakguard.CheckVar); err != nil || got != tc.want {
+			t.Errorf("%s: the agent is told the check %q (%v), want %q", tc.name, got, err, tc.want)
+		}
+	}
+}
+
 func tree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	entries := map[string]string{}

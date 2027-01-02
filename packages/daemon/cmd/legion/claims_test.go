@@ -75,7 +75,6 @@ type memoryClaims struct {
 	rowsMu sync.Mutex
 	rows   map[legionclaim.Token]supervise.Claim
 	supervisetest.Holds
-	supervisetest.AnsweredMarks
 }
 
 func (s *memoryClaims) Machine(token legionclaim.Token) (*supervise.Machine, bool) {
@@ -222,20 +221,6 @@ func (s *memoryClaims) ReleasePodReplacement(_ context.Context, token legionclai
 	return nil
 }
 
-func (s *memoryClaims) PutDelivery(context.Context, legionclaim.Token, supervise.Delivery) error {
-	return nil
-}
-
-func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, supervise.Delivery) (bool, error) {
-	return false, nil
-}
-
-func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) (bool, error) {
-	return false, nil
-}
-
-func (s *memoryClaims) MarkDeliveryRan(context.Context, legionclaim.Token, string) error { return nil }
-
 func (s *memoryClaims) PutClaimStep(_ context.Context, token legionclaim.Token, step supervise.StepRecord) (bool, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
@@ -343,7 +328,7 @@ func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDae
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	claims.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: tokens.Recording(claims), Specs: anyLaunch{}, Clock: stillTime{}, Log: quiet,
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
+		Limits: supervise.Limits{LaunchFailures: 3},
 		Timeouts: supervise.Timeouts{
 			Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 		},
@@ -463,23 +448,20 @@ func runtimeCallsOf(t *testing.T, rt *fake.Runtime, method string, n int) []fake
 
 func (d *operatorDaemon) ready(token legionclaim.Token) {
 	d.t.Helper()
-	var bootToken string
-	for _, call := range d.runtime.CallsOf("Spawn") {
-		if call.Spec.Claim == token {
-			bootToken = call.Spec.BootToken
+	machine, supervised := d.claimSupervisor.Machine(token)
+	if !supervised {
+		d.t.Fatalf("no claim %s is supervised", token)
+	}
+	generation, session := machine.Claim().Generation, "ses_"+string(token)
+	for _, event := range []supervise.Event{
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: session,
+			SessionFile: "/sessions/" + string(token) + ".jsonl", Launcher: true},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: session, Launcher: true},
+	} {
+		if err := machine.Handle(context.Background(), event); err != nil {
+			d.t.Fatalf("%T for %s: %v", event, token, err)
 		}
 	}
-	if bootToken == "" {
-		d.t.Fatalf("no launch of %s was made", token)
-	}
-	var registered legionclaim.RegisterResponse
-	d.post("/legion/v1/claims/register", legionclaim.RegisterRequest{
-		BootToken: bootToken, SessionID: "ses_" + string(token), OmpSessionFile: "/sessions/" + string(token) + ".jsonl",
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion,
-	}, &registered)
-	d.post("/legion/v1/claims/ready", legionclaim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_" + string(token), Secret: registered.Secret, Generation: registered.Generation,
-	}, nil)
 }
 
 func (d *operatorDaemon) spawnArgs(extra ...string) []string {
@@ -514,14 +496,14 @@ func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
 
-	out := d.succeed(d.spawnArgs("--task", "Say hello.")...)
+	out := d.succeed(d.spawnArgs()...)
 
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims")
 	var sent api.SpawnRequest
 	decodeStrict(t, seen.Body, &sent)
 	want := api.SpawnRequest{
-		Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleArchitect, Task: "Say hello.",
+		Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleArchitect,
 	}
 	if sent != want {
 		t.Fatalf("spawn sent %+v, want %+v", sent, want)
@@ -549,43 +531,6 @@ func TestClaimsSpawnWithoutPromptFileUsesTheDaemonRolePrompt(t *testing.T) {
 	decodeStrict(t, d.lastOperatorRequest().Body, &sent)
 	if _, ok := sent["prompt"]; ok {
 		t.Fatalf("spawn sent prompt override %q, want no prompt member", sent["prompt"])
-	}
-}
-
-func TestClaimsSpawnWithoutATaskSendsNone(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-
-	d.succeed(d.spawnArgs()...)
-
-	var sent map[string]any
-	decodeStrict(t, d.lastOperatorRequest().Body, &sent)
-	if _, ok := sent["task"]; ok {
-		t.Fatalf("spawn sent %v, want no task member", sent)
-	}
-}
-
-func TestClaimsDeliverPostsTheTask(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-	d.succeed(d.spawnArgs()...)
-
-	out := d.succeed(append(append([]string{"deliver"}, d.reach()...), "--claim", string(architectClaim), "--task", "Review the plan.")...)
-
-	seen := d.lastOperatorRequest()
-	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/deliver")
-	var sent api.DeliverRequest
-	decodeStrict(t, seen.Body, &sent)
-	if sent != (api.DeliverRequest{Task: "Review the plan."}) {
-		t.Fatalf("deliver sent %+v, want the task", sent)
-	}
-	var answered api.OperatorClaim
-	decodeStrict(t, seen.Answer, &answered)
-	if answered.Pending == nil || answered.Pending.Task != "Review the plan." {
-		t.Fatalf("the daemon answered pending %+v, want the task queued", answered.Pending)
-	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 0 - - - -\n"; out != want {
-		t.Fatalf("stdout = %q, want %q", out, want)
 	}
 }
 
@@ -1082,7 +1027,6 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 		flags [][2]string
 	}{
 		{"spawn", [][2]string{{"operator-token-file", token}, {"tree", "LEGION-208"}, {"issue", "LEGION-208"}, {"role", "architect"}}},
-		{"deliver", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}, {"task", "Review the plan."}}},
 		{"stop", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
 		{"retry", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
 		{"close", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
@@ -1147,7 +1091,6 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	d := newOperatorDaemon(t)
 	for _, sub := range [][]string{
 		{"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect"},
-		{"deliver", "--claim", string(architectClaim), "--task", "Review the plan."},
 		{"stop", "--claim", string(architectClaim)},
 		{"retry", "--claim", string(architectClaim)},
 		{"close", "--claim", string(architectClaim)},

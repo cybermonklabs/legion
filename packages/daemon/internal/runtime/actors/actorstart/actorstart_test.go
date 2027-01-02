@@ -16,11 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
-	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -29,27 +26,23 @@ const (
 	testIssue      = "LEGION-208"
 	testActorUID   = "5b1f3c9e-7a42-4d1e-9c0b-2e8f6a4d1c37"
 	testSession    = "5f0c5a34-2b56-4d0e-9a53-6a1f0c1f7a10"
-	testCodexID    = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
-	testTokenRoute = "https://model-token.egress.legion.example"
-	testTokenCA    = "/etc/legion/egress/ca.pem"
+	testTranscript = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
 	testChecker    = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
 	testOverlays   = "/etc/legion/operator-settings.yml"
-	testStream     = "wss://legion.legion.example:443/stream"
-	testStreamCA   = "/etc/legion/stream/ca.pem"
 	testTesterOwn  = "/etc/legion/roles/tester.yml"
 	testArmFile    = "/etc/legion/arm-on.yml"
 )
 
 var testRepository = ghrepo.MustParse("sjawhar/legion-smoke")
 
-func issueSpec(t *testing.T, role claim.Role, backend runtime.Backend) runtime.SpawnSpec {
+func issueSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	t.Helper()
 	token, err := claim.NewToken(testProject, testIssue, role)
 	if err != nil {
 		t.Fatal(err)
 	}
 	spec := promptedSpec(t, token, role)
-	spec.Tree, spec.Issue, spec.Backend = testIssue, testIssue, backend
+	spec.Tree, spec.Issue = testIssue, testIssue
 	spec.Repository, spec.DefaultBranch = testRepository, "main"
 	return spec
 }
@@ -67,6 +60,7 @@ func promptedSpec(t *testing.T, token claim.Token, role claim.Role) runtime.Spaw
 	}
 	return runtime.SpawnSpec{
 		Claim: token, Project: testProject, Role: role, Generation: 1, BootToken: "boot-" + string(token) + "-g1",
+		Backend: runtime.BackendClaude, AgentProgram: shimwire.AgentProgramClaudeCode,
 		Env:     map[string]string{"JJ_USER": "legion-implement[bot]"},
 		Secrets: map[string]string{"ENVOY_TOKEN": "envoy-bearer"},
 		Prompt: runtime.PromptParts{RolePromptPaths: []string{rolePrompt},
@@ -109,24 +103,6 @@ func frameOf(t *testing.T, in actorstart.Input) shimwire.LauncherStart {
 	return frame
 }
 
-func agentArgv(t *testing.T, frame shimwire.LauncherStart) []string {
-	t.Helper()
-	at := slices.Index(frame.Argv, "--")
-	if at < 0 {
-		t.Fatalf("the start's argv %q has no -- before the agent's argv", frame.Argv)
-	}
-	return frame.Argv[at+1:]
-}
-
-func flagValue(t *testing.T, argv []string, flag string) string {
-	t.Helper()
-	at := slices.Index(argv, flag)
-	if at < 0 || at+1 >= len(argv) {
-		t.Fatalf("the argv %q has no value after %s", argv, flag)
-	}
-	return argv[at+1]
-}
-
 func hasVariable(env []string, name string) bool {
 	return slices.ContainsFunc(env, func(pair string) bool { return strings.HasPrefix(pair, name+"=") })
 }
@@ -141,7 +117,7 @@ func hasVariable(env []string, name string) bool {
 // repository after the operator's own.
 func TestAnActorStartTellsTheRoleWhatItServes(t *testing.T) {
 	t.Parallel()
-	tester := issueSpec(t, claim.RoleTester, runtime.BackendOmp)
+	tester := issueSpec(t, claim.RoleTester)
 	tester.IssueTrailer = "LEGION-207"
 	tester.Generation = 4
 	every := map[string]string{
@@ -194,65 +170,17 @@ func TestAnActorStartTellsTheRoleWhatItServes(t *testing.T) {
 	}
 }
 
-// The worker shim in an actor dials the input's worker stream with the generation's boot token,
-// which the launcher writes from the frame's files, and waits the input's stop grace, config
-// worker_stop_timeout_seconds, before it ends the agent.
-func TestAnActorsShimTakesTheInputsStreamAndStopGrace(t *testing.T) {
+// The launcher writes the generation's boot token, by which the agent's commands know their run, from the files of the
+// start, and the start names the file.
+func TestAnActorsStartCarriesTheBootTokenOfItsGeneration(t *testing.T) {
 	t.Parallel()
-	for _, grace := range []time.Duration{45 * time.Second, 90 * time.Second} {
-		in := input(t, issueSpec(t, claim.RoleTester, runtime.BackendOmp))
-		in.StopGrace = grace
-		frame := frameOf(t, in)
-		if got := flagValue(t, frame.Argv, "--stop-grace"); got != grace.String() {
-			t.Errorf("--stop-grace %s, want the input's stop grace %s", got, grace)
-		}
-		if got := flagValue(t, frame.Argv, "--connect"); got != in.Connect {
-			t.Errorf("--connect %s, want the input's worker stream %s", got, in.Connect)
-		}
-		if got, want := flagValue(t, frame.Argv, "--boot-token-file"), actorstart.BootTokenFile(1); got != want {
-			t.Errorf("--boot-token-file %s, want %s", got, want)
-		}
-		if got := frame.Files[filepath.Base(actorstart.BootTokenFile(1))]; got != in.Spec.BootToken {
-			t.Errorf("the boot token file holds %q, want the spec's boot token %q", got, in.Spec.BootToken)
-		}
+	in := input(t, issueSpec(t, claim.RoleTester))
+	frame := frameOf(t, in)
+	if got, want := shimwire.EnvValue(frame.Env, "LEGION_BOOT_TOKEN_FILE"), actorstart.BootTokenFile(1); got != want {
+		t.Errorf("LEGION_BOOT_TOKEN_FILE=%s, want %s", got, want)
 	}
-}
-
-// Codex's model client in an actor runs curl on the token route's /v1/actor-token over HTTPS,
-// trusting the route's CA file where the input names one. It reads no credential file: the start
-// passes none ($3 is empty), so it leaves out the check for one, and nothing runs /bin/cat.
-func TestAnActorsCodexAsksTheTokenRouteForItsModelToken(t *testing.T) {
-	t.Parallel()
-	for _, ca := range []string{testTokenCA, ""} {
-		in := input(t, issueSpec(t, claim.RoleImplementer, runtime.BackendCodex))
-		in.ModelToken.CAFile = ca
-		argv := agentArgv(t, frameOf(t, in))
-		if len(argv) < 7 || argv[0] != "/bin/sh" || argv[3] != "legion-codex" {
-			t.Fatalf("the Codex start's argv is %q, want the Codex startup shell", argv)
-		}
-		script, config, file := argv[2], argv[4], argv[6]
-		args := `args = ["--fail", "--silent", "--show-error", "--proto", "=https", "--max-redirs", "0", "--max-time", "10", `
-		if ca != "" {
-			args += `"--cacert", "` + ca + `", `
-		}
-		args += `"` + testTokenRoute + `/v1/actor-token"]`
-		for _, want := range []string{"[model_providers.legion.auth]\ncommand = \"/usr/bin/curl\"\n" + args + "\n"} {
-			if !strings.Contains(config, want) {
-				t.Errorf("CA file %q: the Codex configuration does not hold\n%s\nit is:\n%s", ca, want, config)
-			}
-		}
-		if ca == "" && strings.Contains(config, "--cacert") {
-			t.Errorf("a start with no CA file passes --cacert: %s", config)
-		}
-		if strings.Contains(config, "/bin/cat") || strings.Contains(script, "/bin/cat") {
-			t.Errorf("CA file %q: the Codex start still reads its credential with /bin/cat", ca)
-		}
-		if file != "" {
-			t.Errorf("CA file %q: the Codex start names the credential file %q, want none", ca, file)
-		}
-		if strings.Contains(script, "readable gateway credential file") {
-			t.Errorf("CA file %q: the Codex start checks for a credential file it does not have", ca)
-		}
+	if got := frame.Files[filepath.Base(actorstart.BootTokenFile(1))]; got != in.Spec.BootToken {
+		t.Errorf("the boot token file holds %q, want the spec's boot token %q", got, in.Spec.BootToken)
 	}
 }
 
@@ -262,9 +190,7 @@ func TestAnActorsCodexAsksTheTokenRouteForItsModelToken(t *testing.T) {
 // image, so the order names nothing beside the agent and the plugin is not told to stop delivering.
 func TestAnActorsAgentProgramStartsAsAPodsDoes(t *testing.T) {
 	t.Parallel()
-	spec := issueSpec(t, claim.RoleImplementer, runtime.BackendClaude)
-	spec.AgentProgram = shimwire.AgentProgramClaudeCode
-	frame := frameOf(t, input(t, spec))
+	frame := frameOf(t, input(t, issueSpec(t, claim.RoleImplementer)))
 	if frame.Agent == nil {
 		t.Fatal("the agent program's start has no agent order")
 	}
@@ -287,104 +213,41 @@ func TestAnActorsAgentProgramStartsAsAPodsDoes(t *testing.T) {
 	}
 }
 
-// Every Oh My Pi role in an actor, the controller too, gets Oh My Pi's worker settings as its first
-// overlay, before the operator's and the role's own, so that those files win over them; and, where
-// the actor's launcher writes nested files, the rules of package omprules as an extension. A Claude
-// Code role keeps the operator's overlays and its own, and a Codex role, which reads none, gets none.
-func TestAnActorsOhMyPiRoleGetsItsSettingsFirstAndItsRules(t *testing.T) {
-	t.Parallel()
-	settings := actorstart.GenerationDir(1) + "/" + runtime.OMPWorkerSettingsFile
-	rules := actorstart.GenerationDir(1) + "/" + omprules.Dir
-	for _, tc := range []struct {
-		name     string
-		spec     runtime.SpawnSpec
-		rules    bool
-		overlays string
-	}{
-		{"an issue's tester", issueSpec(t, claim.RoleTester, runtime.BackendOmp), true, settings + ":" + testOverlays + ":" + testTesterOwn},
-		{"the controller", controllerSpec(t), true, settings + ":" + testOverlays},
-		{"a launcher that writes no nested files", issueSpec(t, claim.RoleTester, runtime.BackendOmp), false, settings + ":" + testOverlays + ":" + testTesterOwn},
-		{"a Claude Code role", issueSpec(t, claim.RoleTester, runtime.BackendClaude), false, testOverlays + ":" + testTesterOwn},
-		{"a Codex role", issueSpec(t, claim.RoleImplementer, runtime.BackendCodex), false, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			in := input(t, tc.spec)
-			omp := runtime.Of(tc.spec.Backend) == runtime.BackendOmp
-			in.OMPRules = tc.rules || !omp
-			frame := frameOf(t, in)
-			if got := shimwire.EnvValue(frame.Env, "PI_CONFIG_FILES"); got != tc.overlays {
-				t.Errorf("PI_CONFIG_FILES=%q, want %q", got, tc.overlays)
-			}
-			if got, held := frame.Files[runtime.OMPWorkerSettingsFile]; held != omp || omp && got != runtime.OMPWorkerSettingsYAML {
-				t.Errorf("the start's files hold the worker settings %t (%q), want %t", held, got, omp)
-			}
-			for name, body := range omprules.Files() {
-				if got, held := frame.Files[name]; held != tc.rules || tc.rules && got != body {
-					t.Errorf("the start's files hold the rule %s %t, want %t", name, held, tc.rules)
-				}
-			}
-			argv := agentArgv(t, frame)
-			at := slices.Index(argv, rules)
-			if extension := at > 0 && argv[at-1] == "--extension"; extension != tc.rules {
-				t.Errorf("the agent's argv loads the rules %s as an extension %t, want %t: %q", rules, extension, tc.rules, argv)
-			}
-			if tc.rules && at > slices.Index(argv, "--model") {
-				t.Errorf("the agent's argv names the rules after --model: %q", argv)
-			}
-		})
-	}
-}
-
 // Frame refuses an input that would build a start no actor can run, and says what is wrong with it.
 func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		backend runtime.Backend
-		change  func(*actorstart.Input)
-		want    string
+		name   string
+		change func(*actorstart.Input)
+		want   string
 	}{
-		{"an actor with no UID", runtime.BackendOmp, func(in *actorstart.Input) { in.ActorUID = "" }, "names no actor UID"},
-		{"no stop grace", runtime.BackendOmp, func(in *actorstart.Input) { in.StopGrace = 0 }, "stop grace 0s is not positive"},
-		{"a spec of another project", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Project = "other" },
+		{"an actor with no UID", func(in *actorstart.Input) { in.ActorUID = "" }, "names no actor UID"},
+		{"a spec of another project", func(in *actorstart.Input) { in.Spec.Project = "other" },
 			`names the project "other", and the actor serves the project "legion"`},
-		{"no project", runtime.BackendOmp, func(in *actorstart.Input) { in.Project = "" }, "names no project"},
-		{"no worker stream", runtime.BackendOmp, func(in *actorstart.Input) { in.Connect = "" }, "no worker stream"},
-		{"a worker stream off the transport's path", runtime.BackendOmp, func(in *actorstart.Input) {
-			in.Connect = "wss://legion.legion.example/legion/v1/worker"
-		}, "is not one the worker shim dials"},
-		{"a worker stream over plain TCP", runtime.BackendClaude, func(in *actorstart.Input) {
-			in.Connect = "tcp://legion-daemon.legion.svc:13371"
-		}, "is not one the worker shim dials"},
-		{"no worker stream CA file", runtime.BackendCodex, func(in *actorstart.Input) { in.StreamCAFile = "" }, `worker stream's CA file "" is not an absolute path`},
-		{"a task pod's start", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.TaskPodUID = "team-pod-uid" }, "an actor runs no task pod"},
-		{"an Oh My Pi start with no session store", runtime.BackendOmp, func(in *actorstart.Input) { in.SessionDSNFile = "" }, "session store's DSN file"},
-		{"a Claude Code start with no session store", runtime.BackendClaude, func(in *actorstart.Input) { in.SessionDSNFile = "" }, "session store's DSN file"},
-		{"a Responses gateway over http", runtime.BackendCodex, func(in *actorstart.Input) { in.Codex.BaseURL = "http://models.legion.example/v1" }, "is not an https URL"},
-		{"a Codex tester", runtime.BackendCodex, func(in *actorstart.Input) { in.Spec.Role = claim.RoleTester }, "does not run on"},
-		{"a sub-owner's agent program", runtime.BackendClaude, func(in *actorstart.Input) {
-			in.Spec.Role, in.Spec.AgentProgram = claim.RoleSubOwner, shimwire.AgentProgramClaudeCode
-		}, "the sub-owner reads no task of its own from Dispatch"},
-		{"a spec that sets GH_TOKEN", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Env["GH_TOKEN"] = "ghs_x" }, "Env sets GH_TOKEN, which the runtime sets itself"},
-		{"a spec that sets POD_UID", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Env["POD_UID"] = "x" }, "Env sets POD_UID, which the runtime sets itself"},
-		{"a spec that sets LEGION_ROLE", runtime.BackendClaude, func(in *actorstart.Input) { in.Spec.Env["LEGION_ROLE"] = "architect" }, "Env sets LEGION_ROLE, which the runtime sets itself"},
-		{"a spec that names no role prompt", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Prompt.RolePromptPaths = nil }, "no role prompt"},
-		{"a relative legion", runtime.BackendOmp, func(in *actorstart.Input) { in.Legion = "legion" }, `"legion" is not an absolute path`},
-		{"no gh", runtime.BackendOmp, func(in *actorstart.Input) { in.GH = "" }, `gh executable "" is not an absolute path`},
-		{"an issue role with no workspace", runtime.BackendOmp, func(in *actorstart.Input) { in.Workspace = "" }, "has no workspace"},
-		{"no boot token", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.BootToken = "" }, "no boot token"},
-		{"a secret named as the boot token file", runtime.BackendOmp, func(in *actorstart.Input) {
+		{"no project", func(in *actorstart.Input) { in.Project = "" }, "names no project"},
+		{"an Oh My Pi role", func(in *actorstart.Input) { in.Spec.Backend = runtime.BackendOmp }, "an actor runs Claude Code"},
+		{"a Codex role", func(in *actorstart.Input) { in.Spec.Backend = runtime.BackendCodex }, "an actor runs Claude Code"},
+		{"a task pod's start", func(in *actorstart.Input) { in.Spec.TaskPodUID = "team-pod-uid" }, "an actor runs no task pod"},
+		{"no session store", func(in *actorstart.Input) { in.SessionDSNFile = "" }, "session store's DSN file"},
+		{"a sub-owner's agent program", func(in *actorstart.Input) {
+			in.Spec.Role = claim.RoleSubOwner
+		}, `"sub-owner" is not a role`},
+		{"a spec that sets GH_TOKEN", func(in *actorstart.Input) { in.Spec.Env["GH_TOKEN"] = "ghs_x" }, "Env sets GH_TOKEN, which the runtime sets itself"},
+		{"a spec that sets POD_UID", func(in *actorstart.Input) { in.Spec.Env["POD_UID"] = "x" }, "Env sets POD_UID, which the runtime sets itself"},
+		{"a spec that sets LEGION_ROLE", func(in *actorstart.Input) { in.Spec.Env["LEGION_ROLE"] = "architect" }, "Env sets LEGION_ROLE, which the runtime sets itself"},
+		{"a spec that names no role prompt", func(in *actorstart.Input) { in.Spec.Prompt.RolePromptPaths = nil }, "no role prompt"},
+		{"a relative legion", func(in *actorstart.Input) { in.Legion = "legion" }, `"legion" is not an absolute path`},
+		{"no gh", func(in *actorstart.Input) { in.GH = "" }, `gh executable "" is not an absolute path`},
+		{"an issue role with no workspace", func(in *actorstart.Input) { in.Workspace = "" }, "has no workspace"},
+		{"no boot token", func(in *actorstart.Input) { in.Spec.BootToken = "" }, "no boot token"},
+		{"a secret named as the boot token file", func(in *actorstart.Input) {
 			in.Spec.Secrets = map[string]string{"LEGION_BOOT_TOKEN": "x"}
 		}, "secret LEGION_BOOT_TOKEN is a file the start writes itself"},
-		{"a fresh Claude Code start with no session", runtime.BackendClaude, func(in *actorstart.Input) { in.Session = "" }, "a fresh start needs the input's Session"},
-		{"a token route over http", runtime.BackendCodex, func(in *actorstart.Input) { in.ModelToken.Route = "http://model-token.legion.example" }, "is not an https origin"},
-		{"a token route with a path", runtime.BackendCodex, func(in *actorstart.Input) { in.ModelToken.Route = testTokenRoute + "/v1" }, "is not an https origin"},
-		{"a relative CA file", runtime.BackendCodex, func(in *actorstart.Input) { in.ModelToken.CAFile = "ca.pem" }, `CA file "ca.pem" is not an absolute path`},
+		{"a fresh Claude Code start with no session", func(in *actorstart.Input) { in.Session = "" }, "a fresh start needs the input's Session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			in := input(t, issueSpec(t, claim.RoleImplementer, tc.backend))
+			in := input(t, issueSpec(t, claim.RoleImplementer))
 			tc.change(&in)
 			if frame, err := actorstart.Frame(in); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("Frame = %+v, %v; want a refusal that says %q", frame.Argv, err, tc.want)
@@ -393,77 +256,24 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 	}
 }
 
-// Each start of an actor's role that runs the worker shim hands it a --connect that the shim's own
-// parser takes as a WSS stream, the one the launcher dials, and the CA file the shim trusts for it in
-// LEGION_WORKER_STREAM_CA_FILE. Only an agent program runs no shim, and it is told no such file.
-func TestEveryShimStartOfAnActorDialsAStreamTheShimTakes(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		spec runtime.SpawnSpec
-	}{
-		{"an Oh My Pi tester", issueSpec(t, claim.RoleTester, runtime.BackendOmp)},
-		{"a Claude Code tester", issueSpec(t, claim.RoleTester, runtime.BackendClaude)},
-		{"a Codex implementer", issueSpec(t, claim.RoleImplementer, runtime.BackendCodex)},
-		{"the controller", controllerSpec(t)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			frame := frameOf(t, input(t, tc.spec))
-			network, address, err := shim.ParseAddress(flagValue(t, frame.Argv, "--connect"))
-			if err != nil || network != "wss" || address != testStream {
-				t.Errorf("shim.ParseAddress(--connect) = %q, %q, %v; want wss and %s", network, address, err, testStream)
-			}
-			if got := shimwire.EnvValue(frame.Env, transport.CAFileEnv); got != testStreamCA {
-				t.Errorf("%s=%q, want the input's stream CA file %s", transport.CAFileEnv, got, testStreamCA)
-			}
-		})
-	}
-	program := issueSpec(t, claim.RoleImplementer, runtime.BackendClaude)
-	program.AgentProgram = shimwire.AgentProgramClaudeCode
-	if frame := frameOf(t, input(t, program)); hasVariable(frame.Env, transport.CAFileEnv) {
-		t.Errorf("an agent program, which runs no shim, is told %s=%s", transport.CAFileEnv, shimwire.EnvValue(frame.Env, transport.CAFileEnv))
-	}
-}
-
 // A role in an actor names its settings overlays as a pod's does: the operator's, then the role's own
 // (config role_config_files), then each experiment arm's. Its spend attributes report the arms the
-// start carries and no other. Codex reads no overlays, so a Codex start names none, and it carries
-// and reports only the arms that need no file.
+// start carries.
 func TestAnActorsRoleNamesItsOwnAndItsArmsOverlaysAfterTheOperators(t *testing.T) {
 	t.Parallel()
-	arms := []runtime.Variant{
+	spec := issueSpec(t, claim.RoleTester)
+	spec.Variants = []runtime.Variant{
 		{Experiment: "memory", Name: "on", ConfigFiles: []string{testArmFile}, MemoryBlock: true},
 		{Experiment: "review", Name: "strict"},
 	}
-	settings := actorstart.GenerationDir(1) + "/" + runtime.OMPWorkerSettingsFile
-	spent := "deployment.environment=staging,legion.issue=LEGION-208,legion.role="
-	for _, tc := range []struct {
-		name       string
-		role       claim.Role
-		backend    runtime.Backend
-		overlays   string
-		attributes string
-	}{
-		{"an Oh My Pi tester", claim.RoleTester, runtime.BackendOmp, settings + ":" + testOverlays + ":" + testTesterOwn + ":" + testArmFile,
-			spent + "tester,legion.repository=sjawhar%2Flegion-smoke,legion.arms=memory%3Aon%2Creview%3Astrict"},
-		{"a Claude Code tester", claim.RoleTester, runtime.BackendClaude, testOverlays + ":" + testTesterOwn + ":" + testArmFile,
-			spent + "tester,legion.repository=sjawhar%2Flegion-smoke,legion.arms=memory%3Aon%2Creview%3Astrict"},
-		{"a Codex implementer", claim.RoleImplementer, runtime.BackendCodex, "",
-			spent + "implementer,legion.repository=sjawhar%2Flegion-smoke,legion.arms=review%3Astrict"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			spec := issueSpec(t, tc.role, tc.backend)
-			spec.Variants = arms
-			frame := frameOf(t, input(t, spec))
-			if got := shimwire.EnvValue(frame.Env, "PI_CONFIG_FILES"); got != tc.overlays || (tc.overlays == "") == hasVariable(frame.Env, "PI_CONFIG_FILES") {
-				t.Errorf("PI_CONFIG_FILES=%q (%t), want %q", got, hasVariable(frame.Env, "PI_CONFIG_FILES"), tc.overlays)
-			}
-			if got := shimwire.EnvValue(frame.Env, runtime.SpendAttributesVariable); got != tc.attributes {
-				t.Errorf("%s=%q, want %q", runtime.SpendAttributesVariable, got, tc.attributes)
-			}
-		})
+	frame := frameOf(t, input(t, spec))
+	if got, want := shimwire.EnvValue(frame.Env, "PI_CONFIG_FILES"), testOverlays+":"+testTesterOwn+":"+testArmFile; got != want {
+		t.Errorf("PI_CONFIG_FILES=%q, want %q", got, want)
+	}
+	const attributes = "deployment.environment=staging,legion.issue=LEGION-208,legion.role=tester," +
+		"legion.repository=sjawhar%2Flegion-smoke,legion.arms=memory%3Aon%2Creview%3Astrict"
+	if got := shimwire.EnvValue(frame.Env, runtime.SpendAttributesVariable); got != attributes {
+		t.Errorf("%s=%q, want %q", runtime.SpendAttributesVariable, got, attributes)
 	}
 }
 
@@ -475,22 +285,17 @@ func TestAnActorsTaskStartsInItsOwnWorktree(t *testing.T) {
 	t.Parallel()
 	task := &runtime.TaskWorktree{Name: workspace.NativeTaskWorktree(testIssue, "plan/step-1"), Revision: "0123456789abcdef0123456789abcdef01234567"}
 	issueWorkspace := "/legion/workspaces/sjawhar/legion-smoke/legion-208"
-	shimmed := issueSpec(t, claim.RoleImplementer, runtime.BackendOmp)
-	shimmed.TaskWorktree = task
-	program := issueSpec(t, claim.RoleImplementer, runtime.BackendClaude)
-	program.AgentProgram, program.TaskWorktree = shimwire.AgentProgramClaudeCode, task
-	for name, spec := range map[string]runtime.SpawnSpec{"an Oh My Pi implementer": shimmed, "an agent program": program} {
-		frame := frameOf(t, input(t, spec))
-		for variable, want := range map[string]string{
-			workspace.TaskWorktreeNameVariable: task.Name, workspace.TaskWorktreeHeadVariable: task.Revision,
-			workspace.TaskDefaultBranchVariable: "main", "LEGION_WORKSPACE": issueWorkspace,
-		} {
-			if got := shimwire.EnvValue(frame.Env, variable); got != want {
-				t.Errorf("%s: %s=%q, want %q", name, variable, got, want)
-			}
+	spec := issueSpec(t, claim.RoleImplementer)
+	spec.TaskWorktree = task
+	frame := frameOf(t, input(t, spec))
+	for variable, want := range map[string]string{
+		workspace.TaskWorktreeNameVariable: task.Name, workspace.TaskWorktreeHeadVariable: task.Revision,
+		workspace.TaskDefaultBranchVariable: "main", "LEGION_WORKSPACE": issueWorkspace,
+	} {
+		if got := shimwire.EnvValue(frame.Env, variable); got != want {
+			t.Errorf("%s=%q, want %q", variable, got, want)
 		}
 	}
-	frame := frameOf(t, input(t, program))
 	want, err := workspace.TaskDir(issueWorkspace, task.Name)
 	if err != nil {
 		t.Fatal(err)
@@ -498,7 +303,7 @@ func TestAnActorsTaskStartsInItsOwnWorktree(t *testing.T) {
 	if frame.Agent == nil || frame.Agent.Directory != want || want == issueWorkspace {
 		t.Errorf("the agent program runs in %+v, want the task's worktree %s", frame.Agent, want)
 	}
-	plain := frameOf(t, input(t, issueSpec(t, claim.RoleImplementer, runtime.BackendOmp)))
+	plain := frameOf(t, input(t, issueSpec(t, claim.RoleImplementer)))
 	for _, variable := range []string{workspace.TaskWorktreeNameVariable, workspace.TaskWorktreeHeadVariable, workspace.TaskDefaultBranchVariable} {
 		if hasVariable(plain.Env, variable) {
 			t.Errorf("a start with no task worktree sets %s=%s", variable, shimwire.EnvValue(plain.Env, variable))
@@ -511,7 +316,7 @@ func TestAnActorsTaskStartsInItsOwnWorktree(t *testing.T) {
 // providers' file.
 func TestAProviderSecretThatTheSpecAlsoNamesIsReadFromTheProviders(t *testing.T) {
 	t.Parallel()
-	spec := issueSpec(t, claim.RoleTester, runtime.BackendOmp)
+	spec := issueSpec(t, claim.RoleTester)
 	spec.Secrets["ANTHROPIC_API_KEY"] = "sk-from-the-spec"
 	frame := frameOf(t, input(t, spec))
 	if got, held := frame.Files["ANTHROPIC_API_KEY"]; held {
@@ -532,21 +337,17 @@ func TestAProviderSecretThatTheSpecAlsoNamesIsReadFromTheProviders(t *testing.T)
 }
 
 // A spec's Env may set no variable that an actor's start sets itself, as a pod's may not: Frame
-// refuses each one that the starts of every backend, the controller, an agent program and a task
-// with a worktree of its own set.
+// refuses each one that the starts of a role, the controller and a task with a worktree of its own set.
 func TestAnActorStartRefusesASpecThatSetsAVariableOfTheStart(t *testing.T) {
 	t.Parallel()
-	program := issueSpec(t, claim.RoleImplementer, runtime.BackendClaude)
-	program.AgentProgram = shimwire.AgentProgramClaudeCode
-	tasked := issueSpec(t, claim.RoleImplementer, runtime.BackendOmp)
+	tasked := issueSpec(t, claim.RoleImplementer)
 	tasked.TaskWorktree = &runtime.TaskWorktree{Name: workspace.NativeTaskWorktree(testIssue, "plan/step-1"), Revision: "0123456789abcdef0123456789abcdef01234567"}
-	reviewing := issueSpec(t, claim.RoleTester, runtime.BackendOmp)
+	reviewing := issueSpec(t, claim.RoleTester)
 	reviewing.ReviewHead, reviewing.ReviewBase = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
 	reviewing.Variants = []runtime.Variant{{Experiment: "review", Name: "strict"}}
 	for name, spec := range map[string]runtime.SpawnSpec{
-		"an Oh My Pi tester": reviewing, "a Claude Code tester": issueSpec(t, claim.RoleTester, runtime.BackendClaude),
-		"a Codex implementer": issueSpec(t, claim.RoleImplementer, runtime.BackendCodex), "the controller": controllerSpec(t),
-		"an agent program": program, "a task with its own worktree": tasked,
+		"a tester that reviews": reviewing, "an implementer": issueSpec(t, claim.RoleImplementer), "the controller": controllerSpec(t),
+		"a task with its own worktree": tasked,
 	} {
 		spec.Env, spec.Secrets = nil, nil
 		in := input(t, spec)

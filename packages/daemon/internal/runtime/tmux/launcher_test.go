@@ -56,11 +56,11 @@ func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
 }
 
 const (
-	livePaneOmp = "/opt/legion/legion\x00worker-shim\x00--path\x00/state/bin:/usr/bin:/bin\x00--dir\x00/state/workspaces/LEGION-1\x00" +
+	livePaneOmp = "/opt/legion/legion\x00pane-host\x00launcher\x00--path\x00/state/bin:/usr/bin:/bin\x00--dir\x00/state/workspaces/LEGION-1\x00" +
 		"--connect\x00unix:///state/stream.sock\x00--boot-token-file\x00/state/secrets/legion-t1-legion-1-architect\x00" +
 		"--\x00/opt/bin/omp\x00--mode\x00rpc\x00" +
 		"--append-system-prompt\x00/state/secrets/legion-t1-legion-1-architect-system-prompt.md\x00"
-	livePaneClaude = "/opt/legion/legion\x00worker-shim\x00--path\x00/state/bin:/usr/bin:/bin\x00--dir\x00/state/workspaces/LEGION-2\x00" +
+	livePaneClaude = "/opt/legion/legion\x00pane-host\x00launcher\x00--path\x00/state/bin:/usr/bin:/bin\x00--dir\x00/state/workspaces/LEGION-2\x00" +
 		"--connect\x00unix:///state/stream.sock\x00--boot-token-file\x00/state/secrets/legion-t1-legion-2-implementer\x00" +
 		"--\x00/opt/legion/legion\x00claude-bridge\x00--\x00/opt/claude/bin/claude\x00-p\x00" +
 		"--input-format\x00stream-json\x00--output-format\x00stream-json\x00--verbose\x00--replay-user-messages\x00" +

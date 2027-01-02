@@ -16,7 +16,6 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -424,7 +423,7 @@ func TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod(t *testing.T) {
 	}
 }
 
-type orderedTaskAgentRuns struct{ launcherconn.AgentRuns }
+type orderedTaskAgentRuns struct{ servedAgentRuns }
 
 func (orderedTaskAgentRuns) Ordered(context.Context, claim.Token, string, uint64, string) error {
 	return nil

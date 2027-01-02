@@ -65,7 +65,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		return "provider_keys names " + name + ", which " + who + ": a provider key must name a variable nothing else in the pod sets"
 	}
 	keyPointer := func(name, who string) string {
-		return "provider_keys names " + name + ", whose pointer " + name + "_FILE " + who + ": the shim skips a key whose pointer the pod sets"
+		return "provider_keys names " + name + ", whose pointer " + name + "_FILE " + who + ": the launcher skips a key whose pointer the pod sets"
 	}
 	sharedDispatchToken := func(name string) string {
 		return "provider_keys names " + name + ", a Dispatch credential, under dispatch_token_broker: each role trades its pod's identity for its own Dispatch token, so the providers Secret may hold no shared one; remove the key"
@@ -234,9 +234,9 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a provider key whose pointer the pod's env sets", pod: env("GEMINI_API_KEY_FILE", "/var/run/operator/gemini"),
 			keys: map[string]string{"GEMINI_API_KEY": "gemini"}, want: keyPointer("GEMINI_API_KEY", byOperator)},
 		{name: "a provider key reading a providers secret's key", keys: map[string]string{"FOO": "NATS_NKEY_SEED"},
-			want: "provider_keys names FOO from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the shim would export that secret into Oh My Pi's environment as FOO"},
+			want: "provider_keys names FOO from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the launcher would export that secret into Oh My Pi's environment as FOO"},
 		{name: "a provider key reading the session database's URL", keys: map[string]string{"DATABASE_URL": "SESSION_DSN"},
-			want: "provider_keys names DATABASE_URL from the providers Secret's key SESSION_DSN, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as DATABASE_URL"},
+			want: "provider_keys names DATABASE_URL from the providers Secret's key SESSION_DSN, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the launcher would export that URL into Oh My Pi's environment as DATABASE_URL"},
 		{name: "the live harnesses' operator pod", pod: fixture, keys: map[string]string{"ANTHROPIC_API_KEY": "anthropic"}},
 		{name: "an operator's own overlays, which the role's are composed after",
 			pod: Pod{Env: map[string]string{"PI_CONFIG_FILES": "/etc/operator/overlay.yml"}}},
@@ -287,11 +287,11 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 		{"the pod's env sets it", func(v string) map[string]string { return map[string]string{v: "x"} }, "openai",
 			"provider_keys names {variable}, which runtime.kubernetes.pod.env sets: a provider key must name a variable nothing else in the pod sets"},
 		{"the pod's env sets its pointer", func(v string) map[string]string { return map[string]string{v + "_FILE": "/var/run/operator/key"} }, "openai",
-			"provider_keys names {variable}, whose pointer {pointer} runtime.kubernetes.pod.env sets: the shim skips a key whose pointer the pod sets"},
+			"provider_keys names {variable}, whose pointer {pointer} runtime.kubernetes.pod.env sets: the launcher skips a key whose pointer the pod sets"},
 		{"it reads a providers secret's key", nil, "NATS_NKEY_SEED",
-			"provider_keys names {variable} from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the shim would export that secret into Oh My Pi's environment as {variable}"},
+			"provider_keys names {variable} from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the launcher would export that secret into Oh My Pi's environment as {variable}"},
 		{"it reads the session database's URL", nil, "SESSION_DSN",
-			"provider_keys names {variable} from the providers Secret's key SESSION_DSN, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as {variable}"},
+			"provider_keys names {variable} from the providers Secret's key SESSION_DSN, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the launcher would export that URL into Oh My Pi's environment as {variable}"},
 	} {
 		for _, run := range []struct{ label, variable, shown, pointer string }{
 			{"a token", pasted, "a variable that holds a token's run", "(its name and _FILE)"},
@@ -387,11 +387,11 @@ func TestTheRuntimeRefusesAnOperatorPodCollidingWithLegionsOwn(t *testing.T) {
 		}, "sandbox runtime: runtime.kubernetes.pod.env sets LEGION_ROLE_IDENTITIES, which every launch sets (the identities of the issue's roles, which the push step reads)"},
 		{"a launch secret's pointer", func(o *Options) {
 			o.LaunchSecrets, o.ProviderKeys = []string{"ENVOY_TOKEN"}, map[string]string{"ENVOY_TOKEN": "envoy"}
-		}, "sandbox runtime: provider_keys names ENVOY_TOKEN, whose pointer ENVOY_TOKEN_FILE every launch sets (the pointer to the launch secret ENVOY_TOKEN): the shim skips a key whose pointer the pod sets"},
+		}, "sandbox runtime: provider_keys names ENVOY_TOKEN, whose pointer ENVOY_TOKEN_FILE every launch sets (the pointer to the launch secret ENVOY_TOKEN): the launcher skips a key whose pointer the pod sets"},
 		{"a provider key reading a providers secret's key", func(o *Options) {
 			o.LaunchSecrets, o.ProvidersSecrets = []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}
 			o.ProviderKeys = map[string]string{"FOO": "NATS_NKEY_SEED"}
-		}, "sandbox runtime: provider_keys names FOO from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the shim would export that secret into Oh My Pi's environment as FOO"},
+		}, "sandbox runtime: provider_keys names FOO from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the launcher would export that secret into Oh My Pi's environment as FOO"},
 		{"the session database's URL key a providers secret", func(o *Options) {
 			o.LaunchSecrets, o.ProvidersSecrets = []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}
 			o.SessionStore = ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "NATS_NKEY_SEED"}

@@ -145,15 +145,11 @@ func paneLocator() runtime.Locator {
 	}
 }
 
-func shimArgv() []string {
-	return []string{"/opt/legion", "worker-shim", "--path", "/state/bin:/usr/bin", "--dir", "/state/workspaces/LEGION-1", "--connect", "unix:///s", "--", "omp", "--mode", "rpc"}
-}
-
 func launcherArgv() []string {
 	return []string{"/opt/legion", "pane-host", "launcher", "--path", "/state/bin:/usr/bin", "--dir", "/state/workspaces/LEGION-1", "--connect", "unix:///s", "--", "omp", "--mode", "rpc"}
 }
 
-func sudoArgv() []string { return sudoOf(shimArgv()) }
+func sudoArgv() []string { return sudoOf(launcherArgv()) }
 
 func sudoOf(program []string) []string {
 	return append([]string{"/usr/bin/sudo", "-n", "-E", "-H", "-u", "legion-pane", "--"}, program...)
@@ -196,7 +192,7 @@ func (s *paneUserServer) killed() int {
 func TestPaneUserCutoverStopsARetainedDaemonUserPane(t *testing.T) {
 	t.Parallel()
 	s := newPaneUserServer(t, true, map[int]paneProc{
-		4242: {uids: same(os.Getuid()), argv: shimArgv(), parent: 1, ticks: paneTicks},
+		4242: {uids: same(os.Getuid()), argv: launcherArgv(), parent: 1, ticks: paneTicks},
 	})
 	if err := s.reconcile(t); err != nil {
 		t.Fatalf("the boot's reconciliation over a daemon-user pane = %v, want it replaced", err)
@@ -227,7 +223,7 @@ func TestPaneUserCutoverKeepsAPaneBehindRootSudo(t *testing.T) {
 	s := newPaneUserServer(t, true, map[int]paneProc{
 		4242: {uids: [4]int{os.Getuid(), 0, 0, 0}, argv: sudoArgv(), parent: 1, ticks: paneTicks, children: []int{4243}},
 		4243: {uids: same(0), argv: sudoArgv(), parent: 4242, ticks: paneTicks + 1, children: []int{4244}},
-		4244: {uids: same(pane), argv: shimArgv(), parent: 4243, ticks: paneTicks + 2},
+		4244: {uids: same(pane), argv: launcherArgv(), parent: 4243, ticks: paneTicks + 2},
 	})
 	for range 2 {
 		if err := s.reconcile(t); err != nil {
@@ -272,7 +268,7 @@ func TestPaneShimCallersFindTheChildWithoutKernelLists(t *testing.T) {
 		return s
 	}
 
-	for name, program := range map[string][]string{"worker shim": shimArgv(), "launcher": launcherArgv()} {
+	for name, program := range map[string][]string{"launcher": launcherArgv()} {
 		t.Run(name+" in a retained pane", func(t *testing.T) {
 			s := fixture(t, program)
 			if err := s.reconcile(t); err != nil {
@@ -290,13 +286,13 @@ func TestPaneShimCallersFindTheChildWithoutKernelLists(t *testing.T) {
 
 func TestPaneUserCutoverReadsNoLaunchOfItsOwnAndNothingWithoutAPaneUser(t *testing.T) {
 	t.Parallel()
-	shell := []string{"/bin/sh", "-c", "exec /usr/bin/sudo -n -E -H -u legion-pane -- /opt/legion worker-shim -- omp"}
+	shell := []string{"/bin/sh", "-c", "exec /usr/bin/sudo -n -E -H -u legion-pane -- /opt/legion pane-host launcher -- omp"}
 	launched := newPaneUserServer(t, true, map[int]paneProc{
 		4242: {uids: same(os.Getuid()), argv: shell, parent: 1, ticks: paneTicks},
 	})
 	launched.track(paneLocator(), "LEGION-1", ghrepo.Repository{}, "", claim.RoleArchitect)
 	daemonUser := newPaneUserServer(t, false, map[int]paneProc{
-		4242: {uids: same(os.Getuid()), argv: shimArgv(), parent: 1, ticks: paneTicks},
+		4242: {uids: same(os.Getuid()), argv: launcherArgv(), parent: 1, ticks: paneTicks},
 	})
 	for name, s := range map[string]*paneUserServer{"a launch of this runtime": launched, "a deployment with no pane user": daemonUser} {
 		if err := s.reconcile(t); err != nil {
@@ -314,7 +310,7 @@ func TestPaneUserCutoverReadsNoLaunchOfItsOwnAndNothingWithoutAPaneUser(t *testi
 func TestPaneUserCutoverHoldsAPaneWhoseUserItCannotRead(t *testing.T) {
 	t.Parallel()
 	daemon, pane := os.Getuid(), os.Getuid()+1
-	shell := []string{"/bin/sh", "-c", "exec /usr/bin/sudo -n -E -H -u legion-pane -- /opt/legion worker-shim -- omp"}
+	shell := []string{"/bin/sh", "-c", "exec /usr/bin/sudo -n -E -H -u legion-pane -- /opt/legion pane-host launcher -- omp"}
 	for _, tc := range []struct {
 		name  string
 		procs map[int]paneProc
@@ -322,31 +318,31 @@ func TestPaneUserCutoverHoldsAPaneWhoseUserItCannotRead(t *testing.T) {
 	}{
 		{name: "a shell that has not exec'd", procs: map[int]paneProc{
 			4242: {uids: same(daemon), argv: shell, parent: 1, ticks: paneTicks},
-		}, says: "found 0 worker shims"},
+		}, says: "found 0 launchers"},
 		{name: "a status it cannot read", procs: map[int]paneProc{
-			4242: {uids: same(daemon), argv: shimArgv(), parent: 1, ticks: paneTicks, statusErr: fs.ErrPermission},
+			4242: {uids: same(daemon), argv: launcherArgv(), parent: 1, ticks: paneTicks, statusErr: fs.ErrPermission},
 		}, says: "permission denied"},
 		{name: "a status with no Uid line", procs: map[int]paneProc{
-			4242: {argv: shimArgv(), parent: 1, ticks: paneTicks, status: "Name:\tlegion\n"},
+			4242: {argv: launcherArgv(), parent: 1, ticks: paneTicks, status: "Name:\tlegion\n"},
 		}, says: "no Uid line"},
 		{name: "a malformed Uid line", procs: map[int]paneProc{
-			4242: {argv: shimArgv(), parent: 1, ticks: paneTicks, status: "Uid:\t1000\t1000\n"},
+			4242: {argv: launcherArgv(), parent: 1, ticks: paneTicks, status: "Uid:\t1000\t1000\n"},
 		}, says: "holds 2 fields"},
 		{name: "a shim with mixed uids", procs: map[int]paneProc{
-			4242: {uids: [4]int{daemon, pane, pane, pane}, argv: shimArgv(), parent: 1, ticks: paneTicks},
+			4242: {uids: [4]int{daemon, pane, pane, pane}, argv: launcherArgv(), parent: 1, ticks: paneTicks},
 		}, says: "do not agree"},
 		{name: "two shims under sudo", procs: map[int]paneProc{
 			4242: {uids: [4]int{daemon, 0, 0, 0}, argv: sudoArgv(), parent: 1, ticks: paneTicks, children: []int{4243, 4244}},
-			4243: {uids: same(pane), argv: shimArgv(), parent: 4242, ticks: paneTicks + 1},
-			4244: {uids: same(daemon), argv: shimArgv(), parent: 4242, ticks: paneTicks + 2},
-		}, says: "found 2 worker shims"},
+			4243: {uids: same(pane), argv: launcherArgv(), parent: 4242, ticks: paneTicks + 1},
+			4244: {uids: same(daemon), argv: launcherArgv(), parent: 4242, ticks: paneTicks + 2},
+		}, says: "found 2 launchers"},
 		{name: "a child list it cannot read", procs: map[int]paneProc{
 			4242: {uids: [4]int{daemon, 0, 0, 0}, argv: sudoArgv(), parent: 1, ticks: paneTicks, childrenErr: fs.ErrPermission, children: []int{4243}},
-			4243: {uids: same(pane), argv: shimArgv(), parent: 4242, ticks: paneTicks + 1},
+			4243: {uids: same(pane), argv: launcherArgv(), parent: 4242, ticks: paneTicks + 1},
 		}, says: "permission denied"},
 		{name: "a child that left its parent", procs: map[int]paneProc{
 			4242: {uids: [4]int{daemon, 0, 0, 0}, argv: sudoArgv(), parent: 1, ticks: paneTicks, children: []int{4243}},
-			4243: {uids: same(pane), argv: shimArgv(), parent: 9999, ticks: paneTicks + 1},
+			4243: {uids: same(pane), argv: launcherArgv(), parent: 9999, ticks: paneTicks + 1},
 		}, says: "left its parent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -368,7 +364,7 @@ func TestPaneUserCutoverHoldsAPaneWhoseUserItCannotRead(t *testing.T) {
 			s.mu.Lock()
 			s.procs = map[int]paneProc{
 				4242: {uids: [4]int{daemon, 0, 0, 0}, argv: sudoArgv(), parent: 1, ticks: paneTicks, children: []int{4243}},
-				4243: {uids: same(pane), argv: shimArgv(), parent: 4242, ticks: paneTicks + 1},
+				4243: {uids: same(pane), argv: launcherArgv(), parent: 4242, ticks: paneTicks + 1},
 			}
 			s.mu.Unlock()
 			if err := s.reconcile(t); err != nil {
@@ -397,7 +393,7 @@ func TestPaneUserCutoverNeverStopsAnotherIncarnation(t *testing.T) {
 	}{
 		{name: "the pane has gone", adjust: func(s *paneUserServer) { s.listed = false }, kind: runtime.Gone},
 		{name: "another process took the pid", adjust: func(s *paneUserServer) {
-			s.procs[4242] = paneProc{uids: same(daemon), argv: shimArgv(), parent: 1, ticks: paneTicks + 9}
+			s.procs[4242] = paneProc{uids: same(daemon), argv: launcherArgv(), parent: 1, ticks: paneTicks + 9}
 		}, kind: runtime.NotRecordedProcess},
 		{name: "the pane runs no harness", adjust: func(s *paneUserServer) {
 			s.procs[4242] = paneProc{uids: same(daemon), argv: []string{"bash"}, parent: 1, ticks: paneTicks}
@@ -406,7 +402,7 @@ func TestPaneUserCutoverNeverStopsAnotherIncarnation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := newPaneUserServer(t, true, map[int]paneProc{
-				4242: {uids: same(daemon), argv: shimArgv(), parent: 1, ticks: paneTicks},
+				4242: {uids: same(daemon), argv: launcherArgv(), parent: 1, ticks: paneTicks},
 			})
 			tc.adjust(s)
 			if err := s.reconcile(t); err != nil {
@@ -423,7 +419,7 @@ func TestPaneUserCutoverNeverStopsAnotherIncarnation(t *testing.T) {
 	t.Run("tmux cannot list the pane", func(t *testing.T) {
 		t.Parallel()
 		s := newPaneUserServer(t, true, map[int]paneProc{
-			4242: {uids: same(daemon), argv: shimArgv(), parent: 1, ticks: paneTicks},
+			4242: {uids: same(daemon), argv: launcherArgv(), parent: 1, ticks: paneTicks},
 		})
 		run := s.run
 		s.run = func(ctx context.Context, argv []string) (result, error) {
@@ -447,7 +443,7 @@ func TestPaneUserCutoverNeverStopsAnotherIncarnation(t *testing.T) {
 func TestPaneUserCutoverDoesNotDisplaceAnUnconfirmedStop(t *testing.T) {
 	t.Parallel()
 	s := newPaneUserServer(t, true, map[int]paneProc{
-		4242: {uids: same(os.Getuid()), argv: shimArgv(), parent: 1, ticks: paneTicks},
+		4242: {uids: same(os.Getuid()), argv: launcherArgv(), parent: 1, ticks: paneTicks},
 	})
 	s.killFails = true
 	if err := s.reconcile(t); err == nil || !strings.Contains(err.Error(), "server not responding") {
@@ -473,7 +469,7 @@ func TestPaneUserCutoverDoesNotDisplaceAnUnconfirmedStop(t *testing.T) {
 func TestPaneUserCutoverReportsAReplacementOnlyOnceItsProcessEnded(t *testing.T) {
 	t.Parallel()
 	s := newPaneUserServer(t, true, map[int]paneProc{
-		4242: {uids: same(os.Getuid()), argv: shimArgv(), parent: 1, ticks: paneTicks},
+		4242: {uids: same(os.Getuid()), argv: launcherArgv(), parent: 1, ticks: paneTicks},
 	})
 	s.lingering = true
 	if err := s.reconcile(t); err != nil {

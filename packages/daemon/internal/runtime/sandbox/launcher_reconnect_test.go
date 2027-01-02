@@ -299,7 +299,9 @@ func redial(t *testing.T, g *rig, token claim.Token, running uint64, hangUp bool
 	if pod == nil || g.secret(roleSecretName(name, role)) == nil {
 		t.Fatalf("%s has no pod or no launcher Secret to say hello from", token)
 	}
-	handler, _, reason := g.r.LauncherResolver()(rigLauncherHello(g, name, string(pod.UID), role))
+	hello := rigLauncherHello(g, name, string(pod.UID), role)
+	hello.AgentPrograms = g.agentPrograms
+	handler, _, reason := g.r.LauncherResolver()(hello)
 	if handler == nil {
 		t.Fatalf("the resolver refused %s's launcher saying hello again from pod %s: %s", token, pod.UID, reason)
 	}

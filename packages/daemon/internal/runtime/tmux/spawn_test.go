@@ -77,16 +77,17 @@ func TestReadPaneReport(t *testing.T) {
 
 func testSpec() runtime.SpawnSpec {
 	return runtime.SpawnSpec{
-		Claim:      claim.Token("legion-omp-legion-43-tester"),
-		Project:    "omp",
-		Tree:       "LEGION-42",
-		Issue:      "LEGION-43",
-		Role:       claim.RoleTester,
-		Generation: 2,
-		BootToken:  "boot-secret",
-		Env:        map[string]string{"JJ_USER": "legion-tester", "TZ": "UTC"},
-		Secrets:    map[string]string{"ENVOY_TOKEN": "envoy-secret"},
-		Prompt:     runtime.PromptParts{RolePromptPaths: []string{"/roles/tester.md"}},
+		AgentProgram: shimwire.AgentProgramOhMyPi,
+		Claim:        claim.Token("legion-omp-legion-43-tester"),
+		Project:      "omp",
+		Tree:         "LEGION-42",
+		Issue:        "LEGION-43",
+		Role:         claim.RoleTester,
+		Generation:   2,
+		BootToken:    "boot-secret",
+		Env:          map[string]string{"JJ_USER": "legion-tester", "TZ": "UTC"},
+		Secrets:      map[string]string{"ENVOY_TOKEN": "envoy-secret"},
+		Prompt:       runtime.PromptParts{RolePromptPaths: []string{"/roles/tester.md"}},
 	}
 }
 
@@ -165,7 +166,8 @@ func TestPanePairs(t *testing.T) {
 	}
 
 	controller := runtime.SpawnSpec{
-		Claim: claim.ControllerToken("omp"), Project: "omp", Role: claim.RoleController, Generation: 1, BootToken: "boot-secret",
+		AgentProgram: shimwire.AgentProgramOhMyPi,
+		Claim:        claim.ControllerToken("omp"), Project: "omp", Role: claim.RoleController, Generation: 1, BootToken: "boot-secret",
 		Prompt: runtime.PromptParts{RolePromptPaths: []string{"/roles/controller-root.md"}},
 	}
 	in.GHOwnersDir = runtime.GHConfigDir("/state", controller.Claim)

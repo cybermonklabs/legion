@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -64,8 +63,8 @@ func TestAResumeUnderAPaneUserCarriesASessionInADirectoryThePaneUserCannotRead(t
 					t.Errorf("the launch sent the ops %q, want the search and then the carry of %s", host.ops, mine)
 				}
 				copied := filepath.Join(p.paneSessions(), resumeFolder, name)
-				if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+copied) {
-					t.Errorf("the pane's command = %q, want it to resume the copy %s", command, copied)
+				if got := resumedConversation(p.fakeServerRuntime); got != conversationOf(copied) {
+					t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, copied)
 				}
 			})
 		}

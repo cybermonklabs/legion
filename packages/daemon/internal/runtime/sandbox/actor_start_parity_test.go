@@ -109,7 +109,7 @@ func TestAnActorsStartIsAPodsStartButForTheNamedDifferences(t *testing.T) {
 		}},
 		{"a Codex implementer with its overlays and an experiment's arms", codexPods, func(t *testing.T) runtime.SpawnSpec {
 			spec := withArms(implementer(t))
-			spec.Backend = runtime.BackendCodex
+			spec.Backend, spec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
 			delete(spec.Secrets, "ENVOY_TOKEN")
 			return spec
 		}},

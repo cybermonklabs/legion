@@ -487,7 +487,7 @@ func sandboxRelaunchMachine(t *testing.T, g *rig, spec runtime.SpawnSpec, c supe
 	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
 		Runtime: g.r, Conns: g.conns, Store: &supervisedSandboxStore{claim: c}, Specs: &sandboxMachineSpecs{spec: spec},
 		Clock: clock, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
+		Limits: supervise.Limits{LaunchFailures: 3},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour,
 			Probe: probe, Stop: time.Hour, LaunchBackoff: time.Millisecond},
 	}, c)
@@ -501,7 +501,7 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
 	g := supersededIssue(t)
-	loc := g.spawn(workerSpec(t))
+	loc := g.spawnReplacing(workerSpec(t))
 	expectSteps(t, steps(t, g.writes(), name), "suspend", "delete sandbox", "create sandbox", "create secret", "write template", "run", "record addresses")
 	s := g.sandbox(name)
 	if s == nil || s.UID == "uid-sandbox-superseded" || len(s.Spec.VolumeClaimTemplates) != 0 {
@@ -821,7 +821,7 @@ func TestASiblingReadBetweenAMigratingLaunchsDeleteAndCreateIsDisplaced(t *testi
 		},
 	}
 	g = supersededIssue(t, withSandboxHooks(hooks))
-	g.spawn(workerSpec(t))
+	g.spawnReplacing(workerSpec(t))
 	if !probed.Load() {
 		t.Fatal("the launch never reached the gap between deleting the superseded Sandbox and creating its replacement")
 	}
@@ -868,7 +868,7 @@ func TestAGapReadOfARoleOfAnotherPodThanTheReplacementEndedIsNotDisplaced(t *tes
 		},
 	}
 	g = supersededIssue(t, withSandboxHooks(hooks))
-	g.spawn(workerSpec(t))
+	g.spawnReplacing(workerSpec(t))
 	if !probed.Load() {
 		t.Fatal("the launch never reached the gap between deleting the superseded Sandbox and creating its replacement")
 	}
@@ -973,7 +973,7 @@ func TestTheNameAReplacementKeptForItsGapGoesOnceTheReplacementCarriesIt(t *test
 	t.Parallel()
 	name := SandboxName(workerToken)
 	g := supersededIssue(t)
-	loc := g.spawn(workerSpec(t))
+	loc := g.spawnReplacing(workerSpec(t))
 	if s := g.sandbox(name); s == nil || s.UID == "uid-sandbox-superseded" {
 		t.Fatal("the launch left the issue no Sandbox or kept uid-sandbox-superseded, want the replacement it created in its place")
 	}
@@ -2147,6 +2147,9 @@ func (g *rig) scriptedStartLauncherOver(
 	agentPrograms ...string,
 ) *scriptedStartLauncher {
 	g.t.Helper()
+	if agentPrograms == nil {
+		agentPrograms = g.agentPrograms
+	}
 	old := launcherSessionOf(g, token)
 	if old != nil {
 		old.Close()
@@ -2272,7 +2275,7 @@ func loggedSandboxMachine(
 	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
 		Runtime: g.r, Conns: g.conns, Store: store, Specs: specs, Clock: sandboxMachineClock{},
 		Log:    slog.New(slog.NewTextHandler(w, nil)),
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
+		Limits: supervise.Limits{LaunchFailures: 3},
 		Timeouts: supervise.Timeouts{
 			Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour, Probe: time.Hour, Stop: time.Hour, LaunchBackoff: time.Millisecond,
 		},
@@ -2337,7 +2340,6 @@ func (*sandboxRelaunchClock) AtKind(supervise.TimerKind, time.Time, func()) supe
 type supervisedSandboxStore struct {
 	claim supervise.Claim
 	supervisetest.Holds
-	supervisetest.AnsweredMarks
 }
 
 func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
@@ -2377,22 +2379,6 @@ func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) 
 
 func (s *supervisedSandboxStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
-}
-
-func (*supervisedSandboxStore) PutDelivery(context.Context, claim.Token, supervise.Delivery) error {
-	return nil
-}
-
-func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
-	return s.PutClaim(context.Background(), c)
-}
-
-func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) (bool, error) {
-	return s.PutClaim(context.Background(), c)
-}
-
-func (*supervisedSandboxStore) MarkDeliveryRan(context.Context, claim.Token, string) error {
-	return nil
 }
 
 func (s *supervisedSandboxStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {

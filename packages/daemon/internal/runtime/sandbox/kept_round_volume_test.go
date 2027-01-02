@@ -236,7 +236,7 @@ func TestScopedCodexMovedStreamWaitsForTheDestinationCacheBeforeDisplacement(t *
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			spec := scopedIssueSpec(t, testTree, claim.RoleImplementer)
-			spec.Backend, spec.KeepIssueVolume = runtime.BackendCodex, true
+			spec.Backend, spec.AgentProgram, spec.KeepIssueVolume = runtime.BackendCodex, shimwire.AgentProgramCodex, true
 			from, to := spec.Repository, ghrepo.MustParse("sjawhar/other-repo")
 			placement := func(o *Options) {
 				scopedCodexOptions(o)
@@ -372,11 +372,9 @@ func TestScopedCodexMovedStreamWaitsForTheDestinationCacheBeforeDisplacement(t *
 				return connected && state.Child != nil && state.Child.Generation == spec.Generation
 			})
 			start := lastStart(t, g, spec.Claim)
-			env := startEnv(start)
-			thread, transcript := env[runtime.CodexResumeIDVariable], env[runtime.CodexResumeFileVariable]
-			if !starts(start) || thread != spec.ResumeSessionID || transcript != spec.ResumeSessionFile {
-				t.Fatalf("the new Start names generation %d, thread %q, transcript %q, want generation %d, thread %q, transcript %q",
-					start.Generation, thread, transcript, spec.Generation, spec.ResumeSessionID, spec.ResumeSessionFile)
+			if !starts(start) || start.Agent.Conversation != spec.ResumeSessionID {
+				t.Fatalf("the new Start names generation %d and the conversation %q, want generation %d and %q",
+					start.Generation, start.Agent.Conversation, spec.Generation, spec.ResumeSessionID)
 			}
 		})
 	}
@@ -417,7 +415,7 @@ func TestACarriedScopedCodexIssueKeepsItsPodUntilTheRoundForItsNewRepository(t *
 func scopedCodexIssueInANewTree(t *testing.T, ready, carried bool) {
 	t.Helper()
 	spec := childSpec(t)
-	spec.Tree, spec.Backend, spec.KeepIssueVolume = testTree, runtime.BackendCodex, true
+	spec.Tree, spec.Backend, spec.AgentProgram, spec.KeepIssueVolume = testTree, runtime.BackendCodex, shimwire.AgentProgramCodex, true
 	from, to := spec.Repository, ghrepo.MustParse("sjawhar/other-repo")
 	ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
 	g := newRig(t, []k8sruntime.Object{ca}, withTestBootTimeout(), withOptions(func(o *Options) {
@@ -606,7 +604,7 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 				o.RepositoryRenames = tc.renames
 			}))
 			spec := scopedIssueSpec(t, testTree, claim.RoleImplementer)
-			spec.Repository, spec.Backend, spec.KeepIssueVolume = from, runtime.BackendCodex, true
+			spec.Repository, spec.Backend, spec.AgentProgram, spec.KeepIssueVolume = from, runtime.BackendCodex, shimwire.AgentProgramCodex, true
 			old := g.spawn(spec)
 			first := lastStart(t, g, spec.Claim)
 			if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &old}); err != nil {

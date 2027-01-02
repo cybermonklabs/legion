@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func checkWorkerPaneOverlays(t *testing.T, pairs []string, stateDir string, configured ...string) {
@@ -124,6 +125,31 @@ func TestNewRefusesAPaneVariableThatMovesSessionsOrHoldsAPassword(t *testing.T) 
 			}
 		})
 	}
+	state := t.TempDir()
+	for kind, agentRun := range map[string]func(runtime.SpawnSpec, Host, paneRun) (shimwire.LauncherStart, error){
+		"a Claude Code pane": claudeLauncher{launch: testClaude}.agentRun,
+		"an Oh My Pi pane":   ompLauncher{invocation: "omp", file: "/opt/omp"}.agentRun,
+	} {
+		start, err := agentRun(testSpec(), Host{StateDir: state}, paneRun{promptFile: filepath.Join(state, "role.md")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(start.Env) == 0 {
+			t.Errorf("%s carries no pair of its own", kind)
+		}
+		for _, entry := range start.Env {
+			name, _, _ := strings.Cut(entry, "=")
+			if name == "XDG_STATE_HOME" {
+				continue
+			}
+			if refusedPaneVariables(map[string]string{name: "x"}, nil) == nil {
+				t.Errorf("%s is told %s after the operator's variables, and the operator may set it", kind, name)
+			}
+			if refusedProviderKeys(name) == nil {
+				t.Errorf("%s is told %s after the operator's variables, and a provider key may take its name", kind, name)
+			}
+		}
+	}
 	if err := refusedPaneVariables(map[string]string{"WIDGETS_URL": "https://widgets.example/acme", "LEDGER_DSN_FILE": "/etc/legion-ledger/dsn",
 		"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}, nil); err != nil {
 		t.Errorf("CheckOperatorNames with a URL holding no password, a _FILE pointer of the operator's and Claude Code's background tasks: %v", err)
@@ -161,11 +187,11 @@ func TestAProviderKeyThePaneWouldCarryIsRefusedAtBoot(t *testing.T) {
 		{name: "a pointer the daemon's environment carries", key: "LEDGER_REGION",
 			want: "tmux runtime: provider key LEDGER_REGION would not reach OMP: every pane carries LEDGER_REGION_FILE"},
 		{name: "a name the operator's pane variables carry", key: "LEDGER_SUFFIX", paneEnv: map[string]string{"LEDGER_SUFFIX": "eu"},
-			want: "tmux runtime: pane variable LEDGER_SUFFIX would keep provider key LEDGER_SUFFIX from OMP: the shim refuses a key its environment already carries, and skips one whose pointer it carries"},
+			want: "tmux runtime: pane variable LEDGER_SUFFIX would keep provider key LEDGER_SUFFIX from OMP: the launcher refuses a key its environment already carries, and skips one whose pointer it carries"},
 		{name: "a pane variable of the key's name set to nothing", key: "LEDGER_SUFFIX", paneEnv: map[string]string{"LEDGER_SUFFIX": ""},
-			want: "tmux runtime: pane variable LEDGER_SUFFIX would keep provider key LEDGER_SUFFIX from OMP: the shim refuses a key its environment already carries, and skips one whose pointer it carries"},
+			want: "tmux runtime: pane variable LEDGER_SUFFIX would keep provider key LEDGER_SUFFIX from OMP: the launcher refuses a key its environment already carries, and skips one whose pointer it carries"},
 		{name: "a pointer the operator's pane variables carry", key: "LEDGER_SUFFIX", paneEnv: map[string]string{"LEDGER_SUFFIX_FILE": "/etc/legion-ledger/suffix"},
-			want: "tmux runtime: pane variable LEDGER_SUFFIX_FILE would keep provider key LEDGER_SUFFIX from OMP: the shim refuses a key its environment already carries, and skips one whose pointer it carries"},
+			want: "tmux runtime: pane variable LEDGER_SUFFIX_FILE would keep provider key LEDGER_SUFFIX from OMP: the launcher refuses a key its environment already carries, and skips one whose pointer it carries"},
 		{name: "a credential-shaped name the daemon's environment carries", key: "LEDGER_TOKEN"},
 		{name: "the home of a pane user", key: "HOME", account: paneUser,
 			want: "tmux runtime: provider key HOME is a variable every pane already carries"},

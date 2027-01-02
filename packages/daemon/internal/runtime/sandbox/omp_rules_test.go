@@ -60,7 +60,7 @@ func TestAStartWritesNoLaunchRuleForClaudeCodeOrCodex(t *testing.T) {
 	}
 	spec := testSpec(t, token, claim.RoleImplementer, testTree)
 	delete(spec.Secrets, "ENVOY_TOKEN")
-	spec.Backend = runtime.BackendCodex
+	spec.Backend, spec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
 	spec.Model = "openai/gpt-6.2-sol-daybreak:xhigh"
 	codex := launchOf(t, codexRuntime, spec)
 	codex.ompRules = true

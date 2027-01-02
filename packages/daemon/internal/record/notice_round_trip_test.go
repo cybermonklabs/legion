@@ -23,30 +23,23 @@ func TestANoticeKeepsEachPromiseFromItsRowToItsStoredText(t *testing.T) {
 	wantRefusal := "\n\nDispatch refused the full list that this comment links, with status 599 and code " + strings.Repeat("Z", 128) + "."
 	for _, row := range []struct {
 		name, raw, lf, escaped            string
-		admitted, queued                  bool
 		rawBytes, postBytes, requestBytes int
 	}{
-		{name: "LF at the canonical base", raw: lfBase, lf: lfBase, admitted: true, rawBytes: 1048261, postBytes: 1048305, requestBytes: 1048576},
-		{name: "193 CRLF pairs at the canonical base", raw: crlfBase, lf: lfBase, admitted: true, rawBytes: 1048454, postBytes: 1048305, requestBytes: 1048576},
-		{name: "CRLF one byte past the canonical base", raw: crlfBase + "q", lf: lfBase + "q", rawBytes: 1048455, postBytes: 1048306, requestBytes: 1048577},
-		{name: "lone CR inside the text", raw: "left\rright", lf: "left\nright", admitted: true, rawBytes: 10, postBytes: 54, requestBytes: 133},
-		{name: "queued trailing lone CR at the canonical base", raw: strings.Repeat(lfParagraph, 64) + strings.Repeat("z", 24070) + "\r", lf: strings.Repeat(lfParagraph, 64) + strings.Repeat("z", 24070), queued: true, rawBytes: 1048263, postBytes: 1048306, requestBytes: 1048576},
-		{name: "leading byte order mark", raw: "\ufeffa", lf: "\ufeffa", admitted: true, rawBytes: 4, postBytes: 48, requestBytes: 126},
-		{name: "HTML escapes at the canonical base", raw: htmlBase, lf: htmlBase, admitted: true, rawBytes: 223430, postBytes: 223474, requestBytes: 1048576},
-		{name: "LF block at 32000 units", raw: strings.Repeat("x", 32000), lf: strings.Repeat("x", 32000), admitted: true, rawBytes: 32000, postBytes: 32044, requestBytes: 32122},
-		{name: "LF block one unit past", raw: strings.Repeat("x", 32001), lf: strings.Repeat("x", 32001), rawBytes: 32001, postBytes: 32045, requestBytes: 32123},
-		{name: "CRLF block at 32000 raw units", raw: strings.Repeat("x", 15999) + "\r\n" + strings.Repeat("y", 15999), lf: strings.Repeat("x", 15999) + "\n" + strings.Repeat("y", 15999), admitted: true, rawBytes: 32000, postBytes: 32043, requestBytes: 32122},
-		{name: "CRLF block at 32000 normalized units keeps stricter admission", raw: strings.Repeat("x", 15999) + "\r\n" + strings.Repeat("y", 16000), lf: strings.Repeat("x", 15999) + "\n" + strings.Repeat("y", 16000), rawBytes: 32001, postBytes: 32044, requestBytes: 32123},
-		{name: "CRLF block one normalized unit past", raw: strings.Repeat("x", 15999) + "\r\n" + strings.Repeat("y", 16001), lf: strings.Repeat("x", 15999) + "\n" + strings.Repeat("y", 16001), rawBytes: 32002, postBytes: 32045, requestBytes: 32124},
-		{name: "queued CRLF block at 32000 normalized units", raw: strings.Repeat("x", 15999) + "\r\n" + strings.Repeat("y", 16000), lf: strings.Repeat("x", 15999) + "\n" + strings.Repeat("y", 16000), queued: true, rawBytes: 32001, postBytes: 32044, requestBytes: 32123},
-		{name: "32768 blocks with the marker", raw: strings.TrimSuffix(strings.Repeat("x\n\n", 32767), "\n\n"), lf: strings.TrimSuffix(strings.Repeat("x\n\n", 32767), "\n\n"), admitted: true, rawBytes: 98299, postBytes: 98343, requestBytes: 163953},
-		{name: "one block past with the marker", raw: strings.TrimSuffix(strings.Repeat("x\n\n", 32768), "\n\n"), lf: strings.TrimSuffix(strings.Repeat("x\n\n", 32768), "\n\n"), rawBytes: 98302, postBytes: 98346, requestBytes: 163958},
-		{name: "refusal sentence alone", raw: quotedRefusal, lf: quotedRefusal, admitted: true, rawBytes: 83, postBytes: 127, requestBytes: 205},
-		{name: "refusal sentence with more prose", raw: "before\n\n" + quotedRefusal + "\n\nafter", lf: "before\n\n" + quotedRefusal + "\n\nafter", admitted: true, rawBytes: 98, postBytes: 142, requestBytes: 224},
-		{name: "open fence with metadata", raw: "```log\nleft\r\nright", lf: "```log\nleft\nright", admitted: true, rawBytes: 18, postBytes: 61, requestBytes: 141},
-		{name: "dense admitted party addresses", raw: strings.Repeat("dispatch://role/a ", 1600), lf: strings.Repeat("dispatch://role/a ", 1600), escaped: strings.Repeat(`dispatch\://role/a `, 1600), admitted: true, rawBytes: 28800, postBytes: 28844, requestBytes: 28922},
-		{name: "dense parties keep stricter rendered admission", raw: strings.Repeat("dispatch://role/a ", 1760), lf: strings.Repeat("dispatch://role/a ", 1760), rawBytes: 31680, postBytes: 31724, requestBytes: 31802},
-		{name: "queued dense party addresses", raw: strings.Repeat("dispatch://role/a ", 1760), lf: strings.Repeat("dispatch://role/a ", 1760), escaped: strings.Repeat(`dispatch\://role/a `, 1760), queued: true, rawBytes: 31680, postBytes: 31724, requestBytes: 31802},
+		{name: "LF at the canonical base", raw: lfBase, lf: lfBase, rawBytes: 1048261, postBytes: 1048305, requestBytes: 1048576},
+		{name: "193 CRLF pairs at the canonical base", raw: crlfBase, lf: lfBase, rawBytes: 1048454, postBytes: 1048305, requestBytes: 1048576},
+		{name: "lone CR inside the text", raw: "left\rright", lf: "left\nright", rawBytes: 10, postBytes: 54, requestBytes: 133},
+		{name: "trailing lone CR at the canonical base", raw: strings.Repeat(lfParagraph, 64) + strings.Repeat("z", 24070) + "\r", lf: strings.Repeat(lfParagraph, 64) + strings.Repeat("z", 24070), rawBytes: 1048263, postBytes: 1048306, requestBytes: 1048576},
+		{name: "leading byte order mark", raw: "\ufeffa", lf: "\ufeffa", rawBytes: 4, postBytes: 48, requestBytes: 126},
+		{name: "HTML escapes at the canonical base", raw: htmlBase, lf: htmlBase, rawBytes: 223430, postBytes: 223474, requestBytes: 1048576},
+		{name: "LF block at 32000 units", raw: strings.Repeat("x", 32000), lf: strings.Repeat("x", 32000), rawBytes: 32000, postBytes: 32044, requestBytes: 32122},
+		{name: "CRLF block at 32000 raw units", raw: strings.Repeat("x", 15999) + "\r\n" + strings.Repeat("y", 15999), lf: strings.Repeat("x", 15999) + "\n" + strings.Repeat("y", 15999), rawBytes: 32000, postBytes: 32043, requestBytes: 32122},
+		{name: "CRLF block at 32000 normalized units", raw: strings.Repeat("x", 15999) + "\r\n" + strings.Repeat("y", 16000), lf: strings.Repeat("x", 15999) + "\n" + strings.Repeat("y", 16000), rawBytes: 32001, postBytes: 32044, requestBytes: 32123},
+		{name: "32768 blocks with the marker", raw: strings.TrimSuffix(strings.Repeat("x\n\n", 32767), "\n\n"), lf: strings.TrimSuffix(strings.Repeat("x\n\n", 32767), "\n\n"), rawBytes: 98299, postBytes: 98343, requestBytes: 163953},
+		{name: "refusal sentence alone", raw: quotedRefusal, lf: quotedRefusal, rawBytes: 83, postBytes: 127, requestBytes: 205},
+		{name: "refusal sentence with more prose", raw: "before\n\n" + quotedRefusal + "\n\nafter", lf: "before\n\n" + quotedRefusal + "\n\nafter", rawBytes: 98, postBytes: 142, requestBytes: 224},
+		{name: "open fence with metadata", raw: "```log\nleft\r\nright", lf: "```log\nleft\nright", rawBytes: 18, postBytes: 61, requestBytes: 141},
+		{name: "dense admitted party addresses", raw: strings.Repeat("dispatch://role/a ", 1600), lf: strings.Repeat("dispatch://role/a ", 1600), escaped: strings.Repeat(`dispatch\://role/a `, 1600), rawBytes: 28800, postBytes: 28844, requestBytes: 28922},
+		{name: "dense party addresses", raw: strings.Repeat("dispatch://role/a ", 1760), lf: strings.Repeat("dispatch://role/a ", 1760), escaped: strings.Repeat(`dispatch\://role/a `, 1760), rawBytes: 31680, postBytes: 31724, requestBytes: 31802},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if len(row.raw) != row.rawBytes || len(row.lf+suffix) != row.postBytes {
@@ -61,15 +54,6 @@ func TestANoticeKeepsEachPromiseFromItsRowToItsStoredText(t *testing.T) {
 			}
 			if len(fixture) != row.requestBytes {
 				t.Fatalf("independent fixture JSON = %d bytes, want %d", len(fixture), row.requestBytes)
-			}
-			if !row.queued {
-				err := CheckNewNotice(row.raw, session)
-				if (err == nil) != row.admitted {
-					t.Fatalf("CheckNewNotice = %v, want admitted=%t", err, row.admitted)
-				}
-				if !row.admitted {
-					return
-				}
 			}
 			post := MessagePost{Body: row.raw}
 			sent := post.RawPost(math.MaxInt64)

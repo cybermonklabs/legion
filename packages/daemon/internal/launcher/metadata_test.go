@@ -650,6 +650,7 @@ func TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart(t *testing.T) {
 
 //nolint:paralleltest // it unsets environment variables of the whole process (holdMetadataVariables).
 func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
+	requireNamespaceParents(t)
 	named := func() *MetadataConfig {
 		return &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}
 	}
@@ -690,10 +691,10 @@ func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 	const expansion = "${" + MetadataHostVariable + "-unset}|${" + MetadataIPVariable + "-unset}"
 	want := address + "|" + address
 	carried := []string{MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254"}
-	if got := g.told(1, expansion, carried, ""); got != want {
+	if got := g.told(1, expansion, carried); got != want {
 		t.Errorf("a generation whose start command carried the node's address ran with %q, want %q", got, want)
 	}
-	if got := g.told(2, expansion, nil, ""); got != want {
+	if got := g.told(2, expansion, nil); got != want {
 		t.Errorf("a generation whose start command named no address ran with %q, want %q", got, want)
 	}
 }
@@ -930,6 +931,7 @@ func TestMetadataLauncherServesAtItsAddressAndNamesItInItsOwnEnvironment(t *test
 
 //nolint:paralleltest // it unsets environment variables of the whole process (newMetadataFleet).
 func TestEveryGenerationIsToldTheMetadataAddressItsLauncherServes(t *testing.T) {
+	requireNamespaceParents(t)
 	requireRoleNamespaces(t)
 	f := newMetadataFleet(t, "", "127.0.0.1:0")
 	f.role("tester").readInOrder()
@@ -950,10 +952,10 @@ func TestEveryGenerationIsToldTheMetadataAddressOfNoLauncherThatServesNone(t *te
 	none := newSessionRig(t, Config{})
 	const expansion = "${" + MetadataHostVariable + "-unset}|${" + MetadataIPVariable + "-unset}"
 	carried := []string{MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254"}
-	if got := none.told(1, expansion, carried, ""); got != "169.254.169.254|169.254.169.254" {
+	if got := none.told(1, expansion, carried); got != "169.254.169.254|169.254.169.254" {
 		t.Errorf("a generation whose start command carried the node's address ran with %q, want it as carried", got)
 	}
-	if got := none.told(2, expansion, nil, ""); got != "unset|unset" {
+	if got := none.told(2, expansion, nil); got != "unset|unset" {
 		t.Errorf("a generation whose start command named no address ran with %q, want neither variable", got)
 	}
 }
@@ -973,6 +975,7 @@ func TestMetadataThatCannotListenIsOffAndNamedNowhere(t *testing.T) {
 
 //nolint:paralleltest // it unsets environment variables of the whole process (newMetadataFleet).
 func TestEveryGenerationIsToldTheMetadataAddressOnlyByALauncherThatListens(t *testing.T) {
+	requireNamespaceParents(t)
 	requireRoleNamespaces(t)
 	f := newMetadataFleet(t, "", takeAPort(t))
 	f.role("tester").readInOrder()

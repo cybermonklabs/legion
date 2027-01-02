@@ -222,9 +222,6 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		name, says string
 		err        error
 	}{
-		{"an order with a session file", "resumeFile", order(func(f *LauncherStart) { f.ResumeFile = "/sessions/a.jsonl" })},
-		{"an order with a session to resume", "resumeSession", order(func(f *LauncherStart) { f.ResumeSession = "ses_1"; f.Argv = append(f.Argv, "--resume=ses_1") })},
-		{"an order with a peer's executable", "agentExecutable", order(func(f *LauncherStart) { f.AgentExecutable = "/opt/omp" })},
 		{"an order without a program", "program", order(func(f *LauncherStart) { f.Agent.Program = "" })},
 		{"an order without a role", "role", order(func(f *LauncherStart) { f.Agent.Role = "" })},
 		{"an order without a role's type", "roleType", order(func(f *LauncherStart) { f.Agent.RoleType = "" })},

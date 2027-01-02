@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -26,6 +25,29 @@ func envMap(environ []string) map[string]string {
 		env[name] = value
 	}
 	return env
+}
+
+func makeVolume(environ []string, shipped string, others ...string) error {
+	argv := VolumeCommand(environ, shipped, others...)
+	if argv == nil {
+		return nil
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, environ...)
+	if said, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, said)
+	}
+	return nil
+}
+
+const noExtensions = "/no such directory"
+
+func makeStateHome(environ []string) error {
+	dir, err := StateHome(environ)
+	if err != nil || dir == "" {
+		return err
+	}
+	return makeVolume(environ, noExtensions, dir)
 }
 
 func named(environ []string, variable string) int {
@@ -93,7 +115,7 @@ func TestApplySetsEachBaselineVariableOnlyWhereThePodLeavesItUnset(t *testing.T)
 	}
 }
 
-func TestEnsureStateHomeMakesOhMyPisStateRootUnderTheStateHome(t *testing.T) {
+func TestTheVolumeCommandMakesOhMyPisStateRootUnderTheStateHome(t *testing.T) {
 	for name, tc := range map[string]struct {
 		environ func(stateHome string) []string
 		want    string
@@ -119,7 +141,7 @@ func TestEnsureStateHomeMakesOhMyPisStateRootUnderTheStateHome(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			stateHome := filepath.Join(t.TempDir(), "state", "tester")
-			if err := EnsureStateHome(tc.environ(stateHome)); err != nil {
+			if err := makeStateHome(tc.environ(stateHome)); err != nil {
 				t.Fatal(err)
 			}
 			info, err := os.Stat(filepath.Join(stateHome, tc.want))
@@ -134,7 +156,7 @@ func TestEnsureStateHomeMakesOhMyPisStateRootUnderTheStateHome(t *testing.T) {
 	t.Run("no state home", func(t *testing.T) {
 		dir := t.TempDir()
 		for _, environ := range [][]string{{"OMP_PROFILE=legion", "HOME=" + dir}, {"XDG_STATE_HOME=", "OMP_PROFILE=legion", "HOME=" + dir}} {
-			if err := EnsureStateHome(environ); err != nil {
+			if err := makeStateHome(environ); err != nil {
 				t.Fatalf("%q: %v", environ, err)
 			}
 		}
@@ -143,7 +165,7 @@ func TestEnsureStateHomeMakesOhMyPisStateRootUnderTheStateHome(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(entries) != 0 {
-			t.Errorf("with no state home, EnsureStateHome made %v", entries)
+			t.Errorf("with no state home, the command made %v", entries)
 		}
 	})
 	t.Run("a file where the directory should go", func(t *testing.T) {
@@ -151,32 +173,24 @@ func TestEnsureStateHomeMakesOhMyPisStateRootUnderTheStateHome(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(stateHome, "omp"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := EnsureStateHome([]string{"XDG_STATE_HOME=" + stateHome, "OMP_PROFILE=legion"})
-		if err == nil || !strings.Contains(err.Error(), filepath.Join(stateHome, "omp", "profiles", "legion")) {
-			t.Fatalf("EnsureStateHome = %v, want an error naming %s", err, filepath.Join(stateHome, "omp", "profiles", "legion"))
+		err := makeStateHome([]string{"XDG_STATE_HOME=" + stateHome, "OMP_PROFILE=legion"})
+		if err == nil || !strings.Contains(err.Error(), filepath.Join(stateHome, "omp")) {
+			t.Fatalf("the command = %v, want an error naming %s", err, filepath.Join(stateHome, "omp"))
 		}
 	})
 	t.Run("a profile Oh My Pi refuses", func(t *testing.T) {
 		stateHome := t.TempDir()
-		err := EnsureStateHome([]string{"XDG_STATE_HOME=" + stateHome, "OMP_PROFILE=../escape"})
+		err := makeStateHome([]string{"XDG_STATE_HOME=" + stateHome, "OMP_PROFILE=../escape"})
 		if err == nil || !strings.Contains(err.Error(), `"../escape"`) {
-			t.Fatalf("EnsureStateHome = %v, want a refusal naming the profile", err)
+			t.Fatalf("StateHome = %v, want a refusal naming the profile", err)
 		}
 		if entries, _ := os.ReadDir(stateHome); len(entries) != 0 {
 			t.Errorf("a refused profile made %v", entries)
 		}
 	})
-	t.Run("an agent directory elsewhere turns the state home off", func(t *testing.T) {
-		home, stateHome := t.TempDir(), t.TempDir()
-		err := EnsureStateHome([]string{"XDG_STATE_HOME=" + stateHome, "HOME=" + home, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "elsewhere")})
-		made, read := filepath.Join(stateHome, "omp"), filepath.Join(home, ".omp")
-		if err == nil || !strings.Contains(err.Error(), made) || !strings.Contains(err.Error(), read) {
-			t.Fatalf("EnsureStateHome = %v, want a refusal naming %s and %s", err, made, read)
-		}
-	})
 }
 
-func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T) {
+func TestTheVolumeCommandMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T) {
 	t.Run("every told directory, with its parents", func(t *testing.T) {
 		scratch := filepath.Join(t.TempDir(), "legion", "scratch", "tester")
 		told := map[string]string{
@@ -192,7 +206,7 @@ func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T)
 		for name, dir := range told {
 			environ = append(environ, name+"="+dir)
 		}
-		if err := EnsureScratch(environ); err != nil {
+		if err := makeVolume(environ, noExtensions); err != nil {
 			t.Fatal(err)
 		}
 		for name, dir := range told {
@@ -206,7 +220,7 @@ func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T)
 			}
 		}
 		if _, err := os.Stat(stateHome); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("the state home %s: %v, want it left to EnsureStateHome", stateHome, err)
+			t.Errorf("the state home %s: %v, want it left to the caller", stateHome, err)
 		}
 	})
 	for name, environ := range map[string][]string{
@@ -220,7 +234,7 @@ func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T)
 		t.Run("a value that is "+name, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Chdir(dir)
-			if err := EnsureScratch(environ); err != nil {
+			if err := makeVolume(environ, noExtensions); err != nil {
 				t.Fatalf("%q: %v", environ, err)
 			}
 			entries, err := os.ReadDir(dir)
@@ -228,7 +242,7 @@ func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T)
 				t.Fatal(err)
 			}
 			if len(entries) != 0 {
-				t.Errorf("with every value %s, EnsureScratch made %v", name, entries)
+				t.Errorf("with every value %s, the command made %v", name, entries)
 			}
 		})
 	}
@@ -238,14 +252,14 @@ func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T)
 			t.Fatal(err)
 		}
 		blocked := filepath.Join(scratch, "go", "build")
-		err := EnsureScratch([]string{"TMPDIR=" + filepath.Join(scratch, "tmp"), "GOCACHE=" + blocked})
-		if err == nil || !strings.Contains(err.Error(), "GOCACHE") || !strings.Contains(err.Error(), blocked) {
-			t.Fatalf("EnsureScratch = %v, want a refusal naming GOCACHE and %s", err, blocked)
+		err := makeVolume([]string{"TMPDIR=" + filepath.Join(scratch, "tmp"), "GOCACHE=" + blocked}, noExtensions)
+		if err == nil || !strings.Contains(err.Error(), filepath.Dir(blocked)) {
+			t.Fatalf("the command = %v, want a refusal naming %s", err, filepath.Dir(blocked))
 		}
 	})
 }
 
-func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t *testing.T) {
+func TestTheVolumeCommandLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t *testing.T) {
 	childMode := func(t *testing.T, dir string) fs.FileMode {
 		t.Helper()
 		child, err := os.MkdirTemp(dir, "child")
@@ -313,7 +327,7 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 			}
 			group := groupOf(t, scratch)
 
-			if err := EnsureScratch([]string{"TMPDIR=" + tmp, "XDG_CACHE_HOME=" + cache}); err != nil {
+			if err := makeVolume([]string{"TMPDIR=" + tmp, "XDG_CACHE_HOME=" + cache}, noExtensions); err != nil {
 				t.Fatal(err)
 			}
 			if mode := modeOf(t, tmp); mode != tc.want {
@@ -342,26 +356,9 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 	}
 }
 
-func TestTheVolumeCommandLeavesWhatEnsureScratchAndEnsureGhExtensionsLeave(t *testing.T) {
+func TestTheVolumeCommandLeavesTheSameVolumeAtEachStart(t *testing.T) {
 	t.Parallel()
 	shipped := shippedExtensions(t, t.TempDir())
-	ways := map[string]func(environ []string, shipped string) error{
-		"the functions": func(environ []string, shipped string) error {
-			return errors.Join(EnsureScratch(environ), EnsureGhExtensions(environ, shipped))
-		},
-		"the command": func(environ []string, shipped string) error {
-			argv := VolumeCommand(environ, shipped)
-			if argv == nil {
-				return nil
-			}
-			cmd := exec.Command(argv[0], argv[1:]...)
-			cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, environ...)
-			if said, err := cmd.CombinedOutput(); err != nil {
-				return fmt.Errorf("%w: %s", err, said)
-			}
-			return nil
-		},
-	}
 	directory := func(path string, mode fs.FileMode) func(string) error {
 		return func(scratch string) error {
 			if err := os.MkdirAll(filepath.Join(scratch, path), 0o700); err != nil {
@@ -394,33 +391,33 @@ func TestTheVolumeCommandLeavesWhatEnsureScratchAndEnsureGhExtensionsLeave(t *te
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			left := map[string]map[string]string{}
-			for way, prepare := range ways {
-				scratch := filepath.Join(t.TempDir(), "a scratch")
-				if err := errors.Join(os.Mkdir(scratch, 0o775), os.Chmod(scratch, 0o775|fs.ModeSetgid)); err != nil {
+			scratch := filepath.Join(t.TempDir(), "a scratch")
+			if err := errors.Join(os.Mkdir(scratch, 0o775), os.Chmod(scratch, 0o775|fs.ModeSetgid)); err != nil {
+				t.Fatal(err)
+			}
+			environ := []string{"OMP_PROFILE=legion", "XDG_STATE_HOME=" + filepath.Join(scratch, "state"), "TMPDIR=tmp", "GOCACHE="}
+			for _, variable := range tc.told {
+				environ = append(environ, variable+"="+filepath.Join(scratch, variable, "deep"))
+			}
+			if tc.before != nil {
+				if err := tc.before(scratch); err != nil {
 					t.Fatal(err)
 				}
-				environ := []string{"OMP_PROFILE=legion", "XDG_STATE_HOME=" + filepath.Join(scratch, "state"), "TMPDIR=tmp", "GOCACHE="}
-				for _, variable := range tc.told {
-					environ = append(environ, variable+"="+filepath.Join(scratch, variable, "deep"))
-				}
-				if tc.before != nil {
-					if err := tc.before(scratch); err != nil {
-						t.Fatal(err)
-					}
-				}
-				for range 2 {
-					if err := prepare(environ, tc.shipped); (err != nil) != tc.refuses {
-						t.Errorf("%s answered %v, want a refusal: %v", way, err, tc.refuses)
-					}
-				}
-				left[way] = treeOf(t, scratch)
 			}
-			if made := left["the functions"]; len(made) != tc.leaves {
-				t.Fatalf("the functions left %v, want %d entries", made, tc.leaves)
-			}
-			if !maps.Equal(left["the functions"], left["the command"]) {
-				t.Errorf("the functions left %v, and the command left %v", left["the functions"], left["the command"])
+			var first map[string]string
+			for start := range 2 {
+				if err := makeVolume(environ, tc.shipped); (err != nil) != tc.refuses {
+					t.Errorf("start %d answered %v, want a refusal: %v", start+1, err, tc.refuses)
+				}
+				left := treeOf(t, scratch)
+				if len(left) != tc.leaves {
+					t.Fatalf("start %d left %v, want %d entries", start+1, left, tc.leaves)
+				}
+				if start == 0 {
+					first = left
+				} else if !maps.Equal(left, first) {
+					t.Errorf("the second start left %v, and the first %v", left, first)
+				}
 			}
 		})
 	}
@@ -502,12 +499,12 @@ func TestARepositorysSettingsReachTheAgentUnderTheOperators(t *testing.T) {
 	}
 }
 
-func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeTheProfileDirectory(t *testing.T) {
+func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheStartMadeTheProfileDirectory(t *testing.T) {
 	omp := testbin.OMP(t)
 	for name, tc := range map[string]struct{ ensured, configRoot bool }{
-		"the shim made the profile directory":        {ensured: true},
-		"without the shim":                           {},
-		"without the shim, under an OMP_CONFIG_ROOT": {configRoot: true},
+		"the start made the profile directory":        {ensured: true},
+		"without the start":                           {},
+		"without the start, under an OMP_CONFIG_ROOT": {configRoot: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := testbin.OMPDir(t)
@@ -527,7 +524,7 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 			want, others := underHome, []string{underStateHome}
 			switch {
 			case tc.ensured:
-				if err := EnsureStateHome(env); err != nil {
+				if err := makeStateHome(env); err != nil {
 					t.Fatal(err)
 				}
 				want, others = underStateHome, []string{underHome}
@@ -558,11 +555,8 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 			}
 			if !tc.ensured {
 				if entries, err := os.ReadDir(stateHome); err != nil || len(entries) != 0 {
-					t.Errorf("the state home holds %v, %v, want nothing without the shim", entries, err)
+					t.Errorf("the state home holds %v, %v, want nothing without the start", entries, err)
 				}
-			}
-			if root, _, err := ompdirs.StateRoot(lookup(env), work); err != nil || root != want {
-				t.Errorf("ompdirs.StateRoot = %s, %v, want %s, where the log landed", root, err, want)
 			}
 		})
 	}
@@ -585,14 +579,14 @@ func shippedExtensions(t *testing.T, dir string) string {
 	return shipped
 }
 
-func TestEnsureGhExtensionsLinksEachShippedExtensionWhereGhReadsIt(t *testing.T) {
+func TestTheVolumeCommandLinksEachShippedExtensionWhereGhReadsIt(t *testing.T) {
 	t.Run("each extension, once, whoever runs it first", func(t *testing.T) {
 		dir := t.TempDir()
 		shipped := shippedExtensions(t, dir)
 		data := filepath.Join(dir, "legion", "scratch", "data")
 		environ := []string{"XDG_DATA_HOME=" + data}
 		for range 2 {
-			if err := EnsureGhExtensions(environ, shipped); err != nil {
+			if err := makeVolume(environ, shipped); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -613,7 +607,7 @@ func TestEnsureGhExtensionsLinksEachShippedExtensionWhereGhReadsIt(t *testing.T)
 		if err := os.MkdirAll(installed, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := EnsureGhExtensions([]string{"XDG_DATA_HOME=" + data}, shipped); err != nil {
+		if err := makeVolume([]string{"XDG_DATA_HOME=" + data}, shipped); err != nil {
 			t.Fatal(err)
 		}
 		if info, err := os.Lstat(installed); err != nil || !info.IsDir() {
@@ -632,12 +626,12 @@ func TestEnsureGhExtensionsLinksEachShippedExtensionWhereGhReadsIt(t *testing.T)
 			"an empty data home":   {[]string{"XDG_DATA_HOME="}, shipped},
 			"a relative data home": {[]string{"XDG_DATA_HOME=relative/data"}, shipped},
 		} {
-			if err := EnsureGhExtensions(tc.environ, tc.shipped); err != nil {
+			if err := makeVolume(tc.environ, tc.shipped); err != nil {
 				t.Errorf("%s: %v, want nothing linked and no refusal", name, err)
 			}
 		}
-		if _, err := os.Stat(filepath.Join(dir, "a")); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("an image that ships no extension made %s (%v), want nothing", filepath.Join(dir, "a"), err)
+		if _, err := os.Stat(filepath.Join(dir, "a", "gh")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("an image that ships no extension made %s (%v), want nothing", filepath.Join(dir, "a", "gh"), err)
 		}
 		if _, err := os.Stat("relative"); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("a relative data home made ./relative (%v), want nothing", err)
@@ -653,9 +647,9 @@ func TestEnsureGhExtensionsLinksEachShippedExtensionWhereGhReadsIt(t *testing.T)
 		if err := os.WriteFile(filepath.Join(data, "gh", "extensions"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := EnsureGhExtensions([]string{"XDG_DATA_HOME=" + data}, shipped)
+		err := makeVolume([]string{"XDG_DATA_HOME=" + data}, shipped)
 		if err == nil || !strings.Contains(err.Error(), filepath.Join(data, "gh", "extensions")) {
-			t.Errorf("EnsureGhExtensions over a file where gh's extension directory goes = %v, want a refusal naming it", err)
+			t.Errorf("the command over a file where gh's extension directory goes = %v, want a refusal naming it", err)
 		}
 	})
 }
@@ -672,7 +666,7 @@ func TestTheRealGhRunsALinkedExtension(t *testing.T) {
 	dir := t.TempDir()
 	shipped := shippedExtensions(t, dir)
 	data := filepath.Join(dir, "data")
-	if err := EnsureGhExtensions([]string{"XDG_DATA_HOME=" + data}, shipped); err != nil {
+	if err := makeVolume([]string{"XDG_DATA_HOME=" + data}, shipped); err != nil {
 		t.Fatal(err)
 	}
 	run := func(data string) (string, error) {

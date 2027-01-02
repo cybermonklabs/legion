@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -76,7 +75,7 @@ func serveRecorded(t *testing.T, r *rig, route string, answer func(send int) rec
 		}
 		answer(send).serve(w)
 	})
-	r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+	r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatch.BearerTransport("dispatch-token", nil))
 	return sends
 }
 
@@ -245,7 +244,7 @@ func TestTheLoopReadsTheRecordedReleaseOneAnswers(t *testing.T) {
 		r := newRig(t)
 		r.conversation("s-writer", testerToken, 0)
 		r.dispatch = newStandIn(t, func(w http.ResponseWriter, _ request) { head[0].serve(w) })
-		r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+		r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatch.BearerTransport("dispatch-token", nil))
 		r.restart()
 		r.receive(dispatchHandoff("s-writer", recordedDefineFrame(t)))
 		r.drain()

@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"maps"
-	"slices"
 	"testing"
 	"time"
 
@@ -42,8 +41,8 @@ func TestAClaudeLaunchNamesItsSessionToTheDaemon(t *testing.T) {
 
 	omp := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	ompStart := lastStart(t, g, otherToken)
-	if session, named := g.r.LaunchSession(omp); !named || session == started || !slices.Equal(sessionWords(ompStart.Argv), []string{"--session-id", session}) {
-		t.Errorf("LaunchSession of an Oh My Pi launch whose pod trades = %q, %t; want the id its start's %q names", session, named, sessionWords(ompStart.Argv))
+	if session, named := g.r.LaunchSession(omp); !named || session == started || ompStart.Agent.Conversation != "" {
+		t.Errorf("LaunchSession of an Oh My Pi launch whose pod trades = %q, %t; want an id of its own, and its start goes on with %q, want a new conversation", session, named, ompStart.Agent.Conversation)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func TestScopedCodexRoleInitEntersAnExistingNativeCheckout(t *testing.T) {
@@ -35,7 +36,7 @@ func TestScopedCodexResumeEntersTheRetainedCheckoutWhileTheDestinationCacheIsCol
 	t.Parallel()
 	probe := newKeptRoleInitProbe(t)
 	spec := scopedIssueSpec(t, testTree, claim.RoleImplementer)
-	spec.Backend, spec.KeepIssueVolume = runtime.BackendCodex, true
+	spec.Backend, spec.AgentProgram, spec.KeepIssueVolume = runtime.BackendCodex, shimwire.AgentProgramCodex, true
 	from, to := spec.Repository, ghrepo.MustParse("sjawhar/other-repo")
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		scopedCodexOptions(o)

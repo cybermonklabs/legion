@@ -2,16 +2,39 @@ package plan
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
-func planOf(t *testing.T, version int, blocks ...Block) Plan {
+func planOf(t *testing.T, version int, tasks ...Task) Plan {
 	t.Helper()
-	p, err := FromBlocks("plan-md", planDocument, version, blocks)
-	if err != nil {
-		t.Fatalf("FromBlocks(version %d): %v", version, err)
+	p := Plan{ArtifactID: "plan-md", Version: version}
+	held := map[string]bool{}
+	for _, task := range tasks {
+		held[task.ID] = true
+	}
+	for _, task := range tasks {
+		words := task.Needs
+		task.Needs = nil
+		for _, word := range words {
+			if id := strings.TrimPrefix(word, needWord("")); held[id] {
+				task.Needs = append(task.Needs, id)
+			} else {
+				task.Unresolved = append(task.Unresolved, word)
+			}
+		}
+		p.Tasks = append(p.Tasks, task)
 	}
 	return p
+}
+
+func stepsOf(t *testing.T, words string) []Step {
+	t.Helper()
+	steps, err := ParseSteps(words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps
 }
 
 func TestAnUncomparedPlanRemovesNoTasks(t *testing.T) {
@@ -55,25 +78,25 @@ func TestCompareTasksKeepsTheBlockOfAContinuingTask(t *testing.T) {
 }
 
 func TestCompareTasksReadsStepsTextAndAttributes(t *testing.T) {
-	intro := Block{ID: "intro", Type: "paragraph", Text: "Why the plan is so."}
-	task := func(attributes map[string]string, text string) Block {
-		return Block{ID: "a", Type: "plan_task", Attributes: attributes, Text: text}
+	task := func(steps, text string, needs ...string) Task {
+		return Task{ID: "a", Steps: stepsOf(t, steps), Text: text, Needs: needs}
 	}
-	other := Block{ID: "b", Type: "plan_task", Attributes: map[string]string{"steps": "implementer"}, Text: "Do the other change."}
-	held := planOf(t, 1, intro, task(map[string]string{"steps": "implementer reviewer"}, "Do the change."), other)
+	other := Task{ID: "b", Steps: stepsOf(t, "implementer"), Text: "Do the other change."}
+	held := planOf(t, 1, task("implementer reviewer", "Do the change."), other)
+	elementAdded := planOf(t, 2, task("implementer reviewer", "Do the change."), other)
+	elementAdded.Elements = []Element{{ID: "e1", Of: "a", Under: "a"}}
 
 	for _, tc := range []struct {
 		name string
 		next Plan
 		want []string
 	}{
-		{name: "the same blocks", next: planOf(t, 2, intro, task(map[string]string{"steps": "implementer reviewer"}, "Do the change."), other), want: []string{}},
-		{name: "the steps", next: planOf(t, 2, intro, task(map[string]string{"steps": "implementer tester reviewer"}, "Do the change."), other), want: []string{"a"}},
-		{name: "the text", next: planOf(t, 2, intro, task(map[string]string{"steps": "implementer reviewer"}, "Do the change, and its test."), other), want: []string{"a"}},
-		{name: "needs added", next: planOf(t, 2, intro, task(map[string]string{"steps": "implementer reviewer", "needs": "dispatch://ACME-1/artifact/plan-md#b-b"}, "Do the change."), other), want: []string{"a"}},
-		{name: "the steps taken away", next: planOf(t, 2, intro, task(nil, "Do the change."), other), want: []string{"a"}},
-		{name: "a paragraph outside the block", next: planOf(t, 2, Block{ID: "intro", Type: "paragraph", Text: "Why the plan is so, said again."},
-			task(map[string]string{"steps": "implementer reviewer"}, "Do the change."), other), want: []string{}},
+		{name: "the same tasks", next: planOf(t, 2, task("implementer reviewer", "Do the change."), other), want: []string{}},
+		{name: "the steps", next: planOf(t, 2, task("implementer tester reviewer", "Do the change."), other), want: []string{"a"}},
+		{name: "the text", next: planOf(t, 2, task("implementer reviewer", "Do the change, and its test."), other), want: []string{"a"}},
+		{name: "needs added", next: planOf(t, 2, task("implementer reviewer", "Do the change.", needWord("b")), other), want: []string{"a"}},
+		{name: "the steps taken away", next: planOf(t, 2, task("", "Do the change."), other), want: []string{"a"}},
+		{name: "an element outside the task", next: elementAdded, want: []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, changes := CompareTasks(held, tc.next, nil)
@@ -85,7 +108,7 @@ func TestCompareTasksReadsStepsTextAndAttributes(t *testing.T) {
 
 	defaults, _ := ParseSteps("planner implementer tester reviewer acceptance:owner")
 	heldDefault := Plan{Tasks: []Task{{ID: "default", Steps: defaults, Text: "The project's default steps."}}}
-	next := planOf(t, 1, task(map[string]string{"steps": "implementer reviewer"}, "Do the change."))
+	next := planOf(t, 1, task("implementer reviewer", "Do the change."))
 	_, changes := CompareTasks(heldDefault, next, nil)
 	if got, want := changes.Changed, []string{"a", "default"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("changed tasks = %#v, want %#v (one new, one gone)", got, want)
@@ -97,24 +120,29 @@ func TestCompareTasksReadsStepsTextAndAttributes(t *testing.T) {
 }
 
 func TestAChangedRoleChangesTheTasksThatNameIt(t *testing.T) {
-	a := Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer prober"}, Text: "Do the change and probe it."}
-	b := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer"}, Text: "Do another change."}
-	prober := func(attributes map[string]string, prompt string) Block {
-		return Block{ID: "prober", Type: RoleBlockType, Attributes: attributes, Text: prompt}
+	version := func(version int, roles ...PlanRole) Plan {
+		p := planOf(t, version,
+			Task{ID: "a", Steps: stepsOf(t, "implementer prober"), Text: "Do the change and probe it."},
+			Task{ID: "b", Steps: stepsOf(t, "implementer"), Text: "Do another change."})
+		p.Roles = roles
+		return p
 	}
-	held := planOf(t, 1, a, b, prober(map[string]string{"type": "testing", "model": "m"}, "Probe."))
+	prober := func(kind Type, model, prompt string) PlanRole {
+		return PlanRole{Name: "prober", Type: kind, Model: model, Prompt: prompt}
+	}
+	held := version(1, prober(TypeTesting, "m", "Probe."))
 
 	for _, tc := range []struct {
 		name string
 		next Plan
 		want []string
 	}{
-		{name: "the prompt", next: planOf(t, 2, a, b, prober(map[string]string{"type": "testing", "model": "m"}, "Probe again.")), want: []string{"a"}},
-		{name: "the model", next: planOf(t, 2, a, b, prober(map[string]string{"type": "testing", "model": "n"}, "Probe.")), want: []string{"a"}},
-		{name: "the type", next: planOf(t, 2, a, b, prober(map[string]string{"type": "review", "model": "m"}, "Probe.")), want: []string{"a"}},
-		{name: "a role no step names added", next: planOf(t, 2, a, b, prober(map[string]string{"type": "testing", "model": "m"}, "Probe."),
-			Block{ID: "critic", Type: RoleBlockType, Attributes: map[string]string{"type": "review"}, Text: "Criticise."}), want: []string{}},
-		{name: "the role block taken away", next: planOf(t, 2, a, b), want: []string{"a"}},
+		{name: "the prompt", next: version(2, prober(TypeTesting, "m", "Probe again.")), want: []string{"a"}},
+		{name: "the model", next: version(2, prober(TypeTesting, "n", "Probe.")), want: []string{"a"}},
+		{name: "the type", next: version(2, prober(TypeReview, "m", "Probe.")), want: []string{"a"}},
+		{name: "a role no step names added", next: version(2, prober(TypeTesting, "m", "Probe."),
+			PlanRole{Name: "critic", Type: TypeReview, Prompt: "Criticise."}), want: []string{}},
+		{name: "the role taken away", next: version(2), want: []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, changes := CompareTasks(held, tc.next, nil)

@@ -2,7 +2,6 @@ package plan
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -10,33 +9,14 @@ import (
 
 func needWord(id string) string { return "dispatch://ACME-1/artifact/plan-md#b-" + id }
 
-func taskNeeding(id string, needs ...string) Block {
-	attributes := map[string]string{"steps": "implementer reviewer"}
-	if len(needs) > 0 {
-		attributes["needs"] = strings.Join(needs, " ")
-	}
-	return Block{ID: id, Type: TaskBlockType, Attributes: attributes, Text: "What task " + id + " does."}
+func taskNeeding(id string, needs ...string) Task {
+	return Task{ID: id, Steps: []Step{{Role: "implementer"}, {Role: "reviewer"}}, Needs: needs, Text: "What task " + id + " does."}
 }
 
 func planOfTasksAToE(t *testing.T) Plan {
 	t.Helper()
 	return planOf(t, 1, taskNeeding("a"), taskNeeding("b"), taskNeeding("c", needWord("b")),
 		taskNeeding("d", needWord("a"), needWord("c")), taskNeeding("e", needWord("d")))
-}
-
-func TestFromBlocksReadsEachNeedAsTheTaskItNames(t *testing.T) {
-	read := planOf(t, 1, taskNeeding("a-b"), taskNeeding("c"),
-		taskNeeding("d", needWord("c")+"@v2", needWord("a%2Db"), "x", "c"),
-		taskNeeding("e", "d", needWord("d")+"@vx"))
-	if got := read.Tasks[2]; !reflect.DeepEqual(got.Needs, []string{"c", "a-b"}) || !reflect.DeepEqual(got.Unresolved, []string{"x"}) {
-		t.Fatalf("d needs %q and leaves %q unresolved, want [c a-b] and [x]", got.Needs, got.Unresolved)
-	}
-	if got := read.Tasks[3]; !reflect.DeepEqual(got.Needs, []string{"d"}) || !reflect.DeepEqual(got.Unresolved, []string{needWord("d") + "@vx"}) {
-		t.Fatalf("e needs %q and leaves %q unresolved, want [d] and the reference with the bad pin", got.Needs, got.Unresolved)
-	}
-	if got := read.Tasks[0]; got.Needs != nil || got.Unresolved != nil {
-		t.Fatalf("a, which needs nothing, needs %q and leaves %q unresolved", got.Needs, got.Unresolved)
-	}
 }
 
 func TestANeedThatNamesNoTaskIsRefused(t *testing.T) {
@@ -57,8 +37,6 @@ func TestANeedThatNamesNoTaskIsRefused(t *testing.T) {
 				{Task: "d", Reason: "task d needs y, which names no task of this plan."},
 				{Task: "d", Reason: "task d needs x, which names no task of this plan."},
 			}},
-		{name: "a word written twice", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("d", "x", "x")),
-			want: []Refusal{{Task: "d", Reason: "task d needs x, which names no task of this plan."}}},
 		{name: "the plan of tasks a to e", plan: planOfTasksAToE(t)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,27 +53,31 @@ func TestANeedIntoAnotherIssueIsRefused(t *testing.T) {
 		return Refusal{Task: "d", Reason: "task d needs " + word + ", which names another issue, ACME-2: a task can need only a task of this plan, " +
 			"and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes."}
 	}
+	outside := func(word string, needs ...string) Task {
+		task := taskNeeding("d", needs...)
+		task.OutsideIssue = []string{word}
+		return task
+	}
 	other := "dispatch://ACME-2/artifact/plan-md#b-a"
 	for _, tc := range []struct {
 		name  string
-		block Block
+		task  Task
 		needs []string
 		want  []Refusal
 	}{
-		{name: "a reference to a task of another issue's plan", block: taskNeeding("d", other), want: []Refusal{into(other)}},
-		{name: "that reference pinned and written twice, beside a task of this plan", block: taskNeeding("d", other+"@v2", needWord("a"), other+"@v2"),
+		{name: "a reference to a task of another issue's plan", task: outside(other), want: []Refusal{into(other)}},
+		{name: "that reference pinned, beside a task of this plan", task: outside(other+"@v2", needWord("a")),
 			needs: []string{"a"}, want: []Refusal{into(other + "@v2")}},
-		{name: "a reference to a block of another issue that is no task here", block: taskNeeding("d", "dispatch://ACME-2/spec#b-r1"),
+		{name: "a reference to a block of another issue that is no task here", task: outside("dispatch://ACME-2/spec#b-r1"),
 			want: []Refusal{into("dispatch://ACME-2/spec#b-r1")}},
-		{name: "another issue itself", block: taskNeeding("d", "dispatch://ACME-2"), want: []Refusal{into("dispatch://ACME-2")}},
-		{name: "a block of another document of the plan's issue that is no task", block: taskNeeding("d", "dispatch://ACME-1/spec#b-r1"),
+		{name: "another issue itself", task: outside("dispatch://ACME-2"), want: []Refusal{into("dispatch://ACME-2")}},
+		{name: "a block of another document of the plan's issue that is no task", task: taskNeeding("d", "dispatch://ACME-1/spec#b-r1"),
 			want: []Refusal{{Task: "d", Reason: "task d needs dispatch://ACME-1/spec#b-r1, which names no task of this plan."}}},
-		{name: "a reference with no dispatch://, to the plan's own document", block: taskNeeding("d", "plan-md#b-a"), needs: []string{"a"}},
-		{name: "a reference whose @ starts no pin, quoted as a URL with credentials", block: taskNeeding("d", other+"@h.example"),
+		{name: "a reference whose @ starts no pin, quoted as a URL with credentials", task: outside(other + "@h.example"),
 			want: []Refusal{into("dispatch://" + redact.URLWithCredentials)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := planOf(t, 1, taskNeeding("a"), tc.block)
+			p := planOf(t, 1, taskNeeding("a"), tc.task)
 			if got := p.Tasks[1].Needs; !reflect.DeepEqual(got, tc.needs) {
 				t.Fatalf("d needs %q, want %q", got, tc.needs)
 			}

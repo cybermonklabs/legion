@@ -3,7 +3,6 @@ package sandbox
 import (
 	"errors"
 	"maps"
-	"slices"
 	"strings"
 	"testing"
 
@@ -57,7 +56,7 @@ func TestEachRoleRunsCodexInAPodWithoutAKeptVolume(t *testing.T) {
 			t.Fatalf("the order of the %s: %v", role, err)
 		}
 		order := start.Agent
-		if order.Program != shimwire.AgentProgramCodex || order.Role != string(role) || order.Executable != codexInstall.Binary ||
+		if order.Program != shimwire.AgentProgramCodex || order.Role != string(role) || order.Executable != codexBinary ||
 			order.Model != "codex-example" || order.Effort != "high" || order.RoleTextFile != systemPromptPath(spec.Generation) || order.Conversation != "" {
 			t.Errorf("the order of the %s is %+v", role, order)
 		}
@@ -71,7 +70,7 @@ func TestEachRoleRunsCodexInAPodWithoutAKeptVolume(t *testing.T) {
 		if len(order.ToolServers) != 0 || len(order.PluginDirs) != 0 {
 			t.Errorf("the %s has the tool servers %+v and the plugins %q, want none: Codex uses Envoy from its shell", role, order.ToolServers, order.PluginDirs)
 		}
-		if got := start.Argv[len(start.Argv)-1]; !strings.Contains(got, "/codex-acp/") || slices.Contains(start.Argv, "codex-bridge") {
+		if got := start.Argv[len(start.Argv)-1]; !strings.Contains(got, "/codex-acp/") {
 			t.Errorf("the %s runs %q, want the adapter of Codex", role, start.Argv)
 		}
 		if len(order.Beside) != 1 || order.Beside[0][0] != launcher.EnvoyProgram {
@@ -82,8 +81,8 @@ func TestEachRoleRunsCodexInAPodWithoutAKeptVolume(t *testing.T) {
 			t.Errorf("the launcher of the %s does not learn where to save the conversation", role)
 		}
 		for name := range maps.Keys(env) {
-			if runtime.ReplacedByCodex(name) || slices.Contains(runtime.CodexRuntimeVariables, name) {
-				t.Errorf("the start of the %s has %s, which belongs to the daemon's own bridge to Codex", role, name)
+			if runtime.ReplacedByCodex(name) {
+				t.Errorf("the start of the %s has %s, which the start of Codex replaces", role, name)
 			}
 		}
 	}
@@ -100,9 +99,8 @@ func TestCodexGoesOnWithTheConversationOfItsClaim(t *testing.T) {
 	spec := codexAgentSpec(t, claim.RoleReviewer)
 	spec.Generation, spec.ResumeSession, spec.CodexHomeGeneration = 3, codexConversation, 1
 	start := launcherCommand(launchOf(t, r, spec), r)
-	if start.Agent.Conversation != codexConversation || start.ResumeSession != "" || start.ResumeFile != "" {
-		t.Fatalf("the order goes on with %q, and the start with %q and %q; want the order alone to name %s",
-			start.Agent.Conversation, start.ResumeSession, start.ResumeFile, codexConversation)
+	if start.Agent.Conversation != codexConversation {
+		t.Fatalf("the order goes on with %q, want %s", start.Agent.Conversation, codexConversation)
 	}
 }
 
@@ -145,7 +143,7 @@ func TestCodexStartsOnlyWhereEnvoysProgramBringsItsMessages(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil, func(g *rig, opts *Options) {
-				g.agentPrograms, g.envoyProgram = []string{shimwire.AgentProgramCodex}, able
+				g.agentPrograms, g.lacksEnvoyProgram = []string{shimwire.AgentProgramCodex}, !able
 				codexByLauncher(opts)
 			})
 			g.r.launchers.AgentRuns = orderedTaskAgentRuns{}

@@ -25,9 +25,6 @@
 ["TestLiveRowsAreUncheckedUntilASessionReports"]	300
 ["TestLiveRowsRenderWhatTheSessionsReported"]	300
 ["TestLogWarnsOfAnOpenLiveRow"]	300
-["TestNormalizeCleansEachDetailAsTheSharedFixtureSays"]	300
-["TestNormalizeKeepsTheLiveRowsInTableOrder"]	300
-["TestNormalizeKeepsThePluginsReportAsItIs"]	300
 ["TestOpenAndLogNameTheGapsAlone"]	300
 ["TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides"]	300
 ["TestOpenLineEndsAtTheGapWithoutAConfigLine"]	300

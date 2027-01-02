@@ -186,7 +186,7 @@ init) env > '`+seen+`' ;;
 `)
 	dir := t.TempDir()
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	listing, err := os.ReadFile(seen)
 	if err != nil {
 		t.Fatalf("the stand-in init recorded no environment: %v; calls %v", err, stubCalls(t, callLog))
@@ -209,7 +209,7 @@ index) env > '`+seen+`' ;;
 		t.Fatal(err)
 	}
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	listing, err := os.ReadFile(seen)
 	if err != nil {
 		t.Fatalf("the stand-in index recorded no environment: %v; calls %v", err, stubCalls(t, callLog))
@@ -239,7 +239,7 @@ func TestWarmCodegraphIndexPassesOnTheBuildLockThatItsAgentsTake(t *testing.T) {
 			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":false}' ;;
 init) env > '`+seen+`' ;;
 `)
-			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, t.TempDir(), time.Now())
+			WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, t.TempDir(), warmRun)
 			listing, err := os.ReadFile(seen)
 			if err != nil {
 				t.Fatalf("the stand-in init recorded no environment: %v; calls %v", err, stubCalls(t, callLog))
@@ -307,7 +307,7 @@ func warmUpTwiceAfterADeath(t *testing.T, initEnd, want string, first func(dir s
 	indexed.Delete(dir)
 	captured := captureStderr(t)
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	stderr := captured()
 	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "init", "status"}) {
 		t.Fatalf("the calls across both warm-ups = %v, want the second to run status alone: the build died, and a repair would run it again on the same disk", calls)
@@ -317,8 +317,10 @@ func warmUpTwiceAfterADeath(t *testing.T, initEnd, want string, first func(dir s
 	}
 }
 
+const warmRun = "launcher-1/1"
+
 func warmUpOnce(dir string) {
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 }
 
 //nolint:paralleltest // fakeCodegraphBundle changes PATH, and captureStderr replaces os.Stderr.
@@ -333,7 +335,7 @@ index) exit 0 ;;
 	writeWarmBuildRecord(t, dir, died)
 	captured := captureStderr(t)
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	stderr := captured()
 	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status"}) {
 		t.Fatalf("codegraph calls = %v, want status alone on a workspace where two builds in a row died unseen", calls)
@@ -543,7 +545,7 @@ index) `+own+tc.end+` ;;
 				}()
 			}
 			captured := captureStderr(t)
-			WarmCodegraphIndex(ctx, procgroup.NoReaper, dir, time.Now())
+			WarmCodegraphIndexUnder(ctx, procgroup.NoReaper, dir, warmRun)
 			stderr := captured()
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
 				t.Fatalf("codegraph calls = %v, want one repair:\n%s", calls, stderr)
@@ -607,7 +609,7 @@ index) [ -z "$(ls .codegraph | grep -e 'codegraph[.]lock' -e '[.]pid')" ] || { e
 			}
 			tc.locks(t, dir)
 
-			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+			WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
 				t.Fatalf("codegraph calls = %v, want status and then a repair", calls)
 			}
@@ -708,7 +710,7 @@ index) `+tc.index+`; kill -KILL $$ ;;
 `)
 			dir := t.TempDir()
 			captured := captureStderr(t)
-			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+			WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 			stderr := captured()
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
 				t.Fatalf("codegraph calls = %v, want one repair:\n%s", calls, stderr)
@@ -988,7 +990,7 @@ func TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst(t *testing.
 	}
 	indexed.Delete(dir)
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "init", "status", "index"}) {
 		t.Fatalf("the calls across both warm-ups = %v, want the second to repair the index the stop left", calls)
 	}
@@ -1350,7 +1352,7 @@ init) cp .codegraph/`+warmBuildName+` '`+seen+`' ;;
 		dir := t.TempDir()
 		before := time.Now().Add(-time.Second)
 
-		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 		body, err := os.ReadFile(seen)
 		if err != nil {
 			t.Fatalf("the build found no record when it started: %v", err)
@@ -1377,7 +1379,7 @@ init) : > '`+begun+`'; exec sleep 30 ;;
 		returned := make(chan struct{})
 		go func() {
 			defer close(returned)
-			WarmCodegraphIndex(ctx, procgroup.NoReaper, dir, time.Now())
+			WarmCodegraphIndexUnder(ctx, procgroup.NoReaper, dir, warmRun)
 		}()
 		testwait.Eventually(t, "the stand-in init to have begun", func() bool {
 			_, err := os.Stat(begun)
@@ -1402,7 +1404,7 @@ func TestWarmCodegraphIndexClearsItsRecordOnACompleteIndex(t *testing.T) {
 	dir := t.TempDir()
 	writeWarmBuildRecord(t, dir, warmBuild{Subcommand: "init", Started: time.Now().Add(-time.Hour).UTC(), Outcome: warmOutcomeKilled, CodeGraph: "1.5.0", Cap: codegraphMemoryCap})
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status"}) {
 		t.Fatalf("codegraph calls = %v, want status alone on a complete index", calls)
 	}
@@ -1430,7 +1432,7 @@ index) kill -KILL $$ ;;
 			dir := t.TempDir()
 			writeWarmBuildRecord(t, dir, warmBuild{Subcommand: "init", Started: time.Now().Add(-time.Hour).UTC(), Outcome: warmOutcomeKilled, CodeGraph: tc.version, Cap: tc.cap})
 
-			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+			WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
 				t.Fatalf("codegraph calls = %v, want status then index: %s allows one new attempt", calls, tc.name)
 			}
@@ -1440,7 +1442,7 @@ index) kill -KILL $$ ;;
 			}
 			indexed.Delete(dir)
 
-			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+			WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status"}) {
 				t.Fatalf("codegraph calls = %v, want the next warm-up to run status alone: the one new attempt died too", calls)
 			}
@@ -1464,7 +1466,7 @@ index) exit 0 ;;
 	}
 	writeWarmBuildRecord(t, dir, warmBuild{Subcommand: "init", Started: died, Outcome: warmOutcomeMemoryCap, CodeGraph: "1.5.0", Cap: codegraphMemoryCap})
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
 		t.Fatalf("codegraph calls = %v, want status then index on a workspace created after its record's build", calls)
 	}
@@ -1488,7 +1490,7 @@ index) exit 0 ;;
 	}
 	captured := captureStderr(t)
 
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, warmRun)
 	stderr := captured()
 	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
 		t.Fatalf("codegraph calls = %v, want status then index: an unreadable record holds nothing", calls)

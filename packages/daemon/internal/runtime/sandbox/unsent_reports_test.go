@@ -12,12 +12,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-func takesReports(o *Options) { o.AgentRuns = struct{ launcherconn.AgentRuns }{} }
+func takesReports(o *Options) { o.AgentRuns = servedAgentRuns{} }
 
 // marksRoles has Kubernetes say that the pod's container runs, or that it has ended.
 func marksRoles(g *rig, pod string, runs bool) {

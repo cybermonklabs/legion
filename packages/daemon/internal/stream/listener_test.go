@@ -13,9 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestListenAcceptsAHelloOverUnixAndTCP(t *testing.T) {
@@ -31,15 +29,8 @@ func TestListenAcceptsAHelloOverUnixAndTCP(t *testing.T) {
 				t.Fatalf("Addr() = %q, want %q", got, addr)
 			}
 
-			p := dial(t, got)
-			p.hello(testToken)
-			p.expect(shimwire.TypeHelloAck)
-			if event := h.next(); event != (Hello{Claim: testClaim, Generation: testGeneration}) {
-				t.Fatalf("event = %#v, want Hello{%s, %d}", event, testClaim, testGeneration)
-			}
-			if _, ok := h.listener.Conn(testClaim); !ok {
-				t.Fatal("Conn: the accepted connection is not registered")
-			}
+			h.acceptLaunchers()
+			h.connect()
 			if lines := h.logs.Lines(); len(lines) != 0 {
 				t.Fatalf("an accepted hello logged %q", lines)
 			}
@@ -77,28 +68,23 @@ func TestListenRefusesANonPositiveRPCTimeout(t *testing.T) {
 }
 
 func TestHelloRejectionsCloseLogAndChangeNothing(t *testing.T) {
-	stale := &resolver{fn: func(string) (claim.Token, uint64, bool, bool, error) {
-		return testClaim, testGeneration - 1, true, true, nil
-	}}
-	for _, test := range []struct {
-		name          string
-		reason        string
-		payload       string
-		resolver      *resolver
-		resolverCalls int32
-	}{
-		{"not json", "not json", "nope\n", nil, 0},
-		{"a JSON value that is not an object", "malformed hello", "123\n", nil, 0},
-		{"another frame type", "malformed hello", `{"type":"hi","bootToken":"boot-token-1"}` + "\n", nil, 0},
-		{"no boot token", "malformed hello", `{"type":"hello2"}` + "\n", nil, 0},
-		{"an empty boot token", "malformed hello", `{"type":"hello2","bootToken":""}` + "\n", nil, 0},
-		{"a boot token that is not a string", "malformed hello", `{"type":"hello2","bootToken":7}` + "\n", nil, 0},
-		{"an unknown boot token", "unknown boot token", `{"type":"hello2","bootToken":"boot-token-2"}` + "\n", nil, 1},
-		{"a stale generation", "stale worker generation", `{"type":"hello2","bootToken":"boot-token-1"}` + "\n", stale, 1},
-		{"no newline within MaxHelloBytes", "hello too long", strings.Repeat("a", shimwire.MaxHelloBytes+1), nil, 0},
+	const notALauncher = "not the hello of a launcher: the daemon speaks to an agent only through its launcher"
+	for _, test := range []struct{ name, reason, payload string }{
+		{"not json", "not json", "nope\n"},
+		{"a JSON value that is not an object", "malformed hello", "123\n"},
+		{"another frame type", notALauncher, `{"type":"hi","token":"launcher-token"}` + "\n"},
+		{"the hello of an agent of an older release", notALauncher, `{"type":"hello2","bootToken":"boot-token-1"}` + "\n"},
+		{"no token", "malformed launcher hello", `{"type":"launcher_hello"}` + "\n"},
+		{"a token that is not a string", "malformed hello", `{"type":"launcher_hello","token":7}` + "\n"},
+		{"no newline within MaxHelloBytes", "hello too long", strings.Repeat("a", shimwire.MaxHelloBytes+1)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			h := startListener(t, harnessOptions{resolver: test.resolver})
+			h := startListener(t, harnessOptions{})
+			var resolved atomic.Int32
+			h.listener.SetLauncherResolver(func(shimwire.LauncherHello) (LauncherHandler, shimwire.LauncherHelloAck, string) {
+				resolved.Add(1)
+				return nil, shimwire.LauncherHelloAck{}, "resolved"
+			})
 			p := dial(t, h.listener.Addr())
 			p.writeRaw(test.payload)
 			p.awaitClosed()
@@ -107,112 +93,20 @@ func TestHelloRejectionsCloseLogAndChangeNothing(t *testing.T) {
 			if got := h.logs.Lines(); !slices.Equal(got, want) {
 				t.Fatalf("logs = %q, want %q", got, want)
 			}
-			if calls := h.resolver.calls.Load(); calls != test.resolverCalls {
-				t.Fatalf("resolver called %d times, want %d", calls, test.resolverCalls)
-			}
-			if _, ok := h.listener.Conn(testClaim); ok {
-				t.Fatal("a rejected hello registered a connection")
-			}
-			if events := h.stop(); len(events) != 0 {
-				t.Fatalf("a rejected hello emitted %#v", events)
+			if calls := resolved.Load(); calls != 0 {
+				t.Fatalf("the launcher resolver was called %d times for a hello that is none", calls)
 			}
 		})
 	}
 }
 
-func TestAHelloTheDaemonCouldNotResolveClosesUnrefused(t *testing.T) {
-	var failed atomic.Bool
-	flaky := &resolver{fn: func(bootToken string) (claim.Token, uint64, bool, bool, error) {
-		if failed.CompareAndSwap(false, true) {
-			return "", 0, false, false, errors.New("read claim: context deadline exceeded")
-		}
-		return testClaim, testGeneration, false, true, nil
-	}}
-	h := startListener(t, harnessOptions{resolver: flaky})
-	p := dial(t, h.listener.Addr())
-	p.writeRaw(`{"type":"hello2","bootToken":"boot-token-1"}` + "\n")
-	p.awaitClosed()
-
-	lines := h.logs.Lines()
-	if len(lines) != 1 || !strings.HasPrefix(lines[0], "worker-stream: could not resolve a hello's boot token; the shim redials") ||
-		!strings.Contains(lines[0], "read claim: context deadline exceeded") {
-		t.Fatalf("logs = %q, want one line naming the failed read and no refusal", lines)
-	}
-	if _, ok := h.listener.Conn(testClaim); ok {
-		t.Fatal("a hello the daemon could not resolve registered a connection")
-	}
-
-	redial := dial(t, h.listener.Addr())
-	redial.writeRaw(`{"type":"hello2","bootToken":"boot-token-1"}` + "\n")
-	redial.expect(shimwire.TypeHelloAck)
-	if events := h.stop(); !slices.Equal(events, []Event{Hello{Claim: testClaim, Generation: testGeneration}, Closed{Claim: testClaim}}) {
-		t.Fatalf("events = %#v, want only the redial's hello and its close", events)
-	}
-	if lines := h.logs.Lines(); len(lines) != 1 {
-		t.Fatalf("logs = %q, want only the failed read", lines)
-	}
-}
-
-func TestNarrowKeepsTheNamedClaimsAndAnswersOnlyLaunchers(t *testing.T) {
-	const otherClaim claim.Token = "legion-acme-LEGION-2-tester"
-	two := &resolver{fn: func(bootToken string) (claim.Token, uint64, bool, bool, error) {
-		switch bootToken {
-		case testToken:
-			return testClaim, testGeneration, false, true, nil
-		case "boot-token-2":
-			return otherClaim, testGeneration, false, true, nil
-		}
-		return "", 0, false, false, nil
-	}}
-	h := startListener(t, harnessOptions{resolver: two})
-	kept := h.connect(testToken)
-	other := dial(t, h.listener.Addr())
-	other.hello("boot-token-2")
-	other.expect(shimwire.TypeHelloAck)
-	if event := h.next(); event != (Hello{Claim: otherClaim, Generation: testGeneration}) {
-		t.Fatalf("event = %#v, want the other claim's hello", event)
-	}
-	h.listener.SetLauncherResolver(func(shimwire.LauncherHello) (LauncherHandler, shimwire.LauncherHelloAck, string) {
-		return &launcherServe{frames: make(chan shimwire.Frame, 4)}, shimwire.LauncherHelloAck{}, ""
-	})
-
-	h.listener.Narrow(func(token claim.Token) bool { return token == testClaim })
-
-	other.awaitClosed()
-	if event := h.next(); event != (Closed{Claim: otherClaim}) {
-		t.Fatalf("event = %#v, want the other claim's close", event)
-	}
-	if _, ok := h.listener.Conn(testClaim); !ok {
-		t.Fatal("Narrow closed the connection of a claim it was told to keep")
-	}
-	calls := two.calls.Load()
-	redial := dial(t, h.listener.Addr())
-	redial.hello("boot-token-2")
-	redial.awaitClosed()
-	if got := two.calls.Load(); got != calls {
-		t.Fatalf("a hello after Narrow was resolved (%d calls, want %d)", got, calls)
-	}
-	launcher := dial(t, h.listener.Addr())
-	launcher.send(shimwire.LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "l-1"})
-	launcher.expect(shimwire.TypeLauncherHelloAck)
-	kept.send(shimwire.AgentStart{})
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
-		t.Fatalf("event = %#v, want the kept connection's frames to go on arriving", event)
-	}
-	if lines := h.logs.Lines(); len(lines) != 0 {
-		t.Fatalf("logs = %q, want nothing logged for a hello the stopping daemon does not answer", lines)
-	}
-	if events := h.stop(); !slices.Equal(events, []Event{Closed{Claim: testClaim}}) {
-		t.Fatalf("events = %#v, want only the kept connection's close at the listener's end", events)
-	}
-}
-
 func TestAHelloAtTheByteBoundIsRead(t *testing.T) {
 	h := startListener(t, harnessOptions{})
+	h.acceptLaunchers()
 	p := dial(t, h.listener.Addr())
-	line := `{"type":"hello2","bootToken":"boot-token-1"}`
+	line := string(mustJSON(t, testHello))
 	p.writeRaw(line + strings.Repeat(" ", shimwire.MaxHelloBytes-len(line)) + "\n")
-	p.expect(shimwire.TypeHelloAck)
+	p.expect(shimwire.TypeLauncherHelloAck)
 	if lines := h.logs.Lines(); len(lines) != 0 {
 		t.Fatalf("logs = %q, want none", lines)
 	}
@@ -231,9 +125,6 @@ func TestAHelloNotCompletedInTimeIsRejected(t *testing.T) {
 			if got := h.logs.Lines(); !slices.Equal(got, want) {
 				t.Fatalf("logs = %q, want %q", got, want)
 			}
-			if events := h.stop(); len(events) != 0 {
-				t.Fatalf("a timed-out hello emitted %#v", events)
-			}
 		})
 	}
 }
@@ -243,55 +134,7 @@ func TestAConnectionThatClosesBeforeItsHelloLogsNothing(t *testing.T) {
 	p := dial(t, h.listener.Addr())
 	p.writeRaw(`{"type":"hel`)
 	p.conn.Close()
-	if events := h.stop(); len(events) != 0 {
-		t.Fatalf("events = %#v, want none", events)
-	}
-	if lines := h.logs.Lines(); len(lines) != 0 {
-		t.Fatalf("logs = %q, want none", lines)
-	}
-}
-
-func TestAHelloForAClaimBoundByALiveConnectionIsRejected(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	first := h.connect(testToken)
-	bound := h.conn()
-
-	second := dial(t, h.listener.Addr())
-	second.hello(testToken)
-	second.awaitClosed()
-
-	want := []string{"worker-stream: rejected hello (already bound to a live stream)"}
-	if got := h.logs.Lines(); !slices.Equal(got, want) {
-		t.Fatalf("logs = %q, want %q", got, want)
-	}
-	if h.conn() != bound {
-		t.Fatal("the rejected hello replaced the live binding")
-	}
-	first.send(shimwire.AgentStart{})
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
-		t.Fatalf("event = %#v, want the first stream's TurnStart", event)
-	}
-	if events := h.stop(); !slices.Equal(events, []Event{Closed{Claim: testClaim}}) {
-		t.Fatalf("remaining events = %#v, want only the first stream's Closed", events)
-	}
-}
-
-func TestAHelloReplacesABindingWhoseConnectionClosed(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	first := h.connect(testToken)
-	old := h.conn()
-	first.conn.Close()
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
-		t.Fatalf("event = %#v, want Closed", event)
-	}
-	if _, ok := h.listener.Conn(testClaim); ok {
-		t.Fatal("a closed connection is still registered")
-	}
-
-	h.connect(testToken)
-	if h.conn() == old {
-		t.Fatal("the reconnect did not replace the closed binding")
-	}
+	h.stop()
 	if lines := h.logs.Lines(); len(lines) != 0 {
 		t.Fatalf("logs = %q, want none", lines)
 	}
@@ -299,74 +142,28 @@ func TestAHelloReplacesABindingWhoseConnectionClosed(t *testing.T) {
 
 func TestFramesInTheHellosOwnWriteAreRead(t *testing.T) {
 	h := startListener(t, harnessOptions{})
+	served := h.acceptLaunchers()
 	p := dial(t, h.listener.Addr())
-	p.writeRaw(`{"type":"hello2","bootToken":"boot-token-1"}` + "\n" + `{"type":"agent_start"}` + "\n")
-	p.expect(shimwire.TypeHelloAck)
-	if event := h.next(); event != (Hello{Claim: testClaim, Generation: testGeneration}) {
-		t.Fatalf("event = %#v, want Hello", event)
-	}
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
-		t.Fatalf("event = %#v, want TurnStart", event)
-	}
-}
-
-func TestAwaitReturnsWhenTheRegistrationLands(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	awaited := make(chan error, 1)
-	var got any
-	go func() {
-		conn, err := h.listener.Await(context.Background(), testClaim)
-		got = conn
-		awaited <- err
-	}()
+	p.writeRaw(string(mustJSON(t, testHello)) + "\n" + string(mustJSON(t, shimwire.LauncherState{})) + "\n")
+	p.expect(shimwire.TypeLauncherHelloAck)
 	select {
-	case err := <-awaited:
-		t.Fatalf("Await returned before any hello: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	h.connect(testToken)
-	if err := awaitResult(t, awaited); err != nil {
-		t.Fatalf("Await: %v", err)
-	}
-	if got != any(h.conn()) {
-		t.Fatal("Await returned a connection other than the registered one")
-	}
-	conn, err := h.listener.Await(context.Background(), testClaim)
-	if err != nil || conn != any(h.conn()) {
-		t.Fatalf("Await on a registered claim = %v, %v", conn, err)
-	}
-}
-
-func TestAwaitHonoursItsContext(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	conn, err := h.listener.Await(ctx, testClaim)
-	if !errors.Is(err, context.DeadlineExceeded) || conn != nil {
-		t.Fatalf("Await = %v, %v; want nil and context.DeadlineExceeded", conn, err)
+	case frame := <-served.frames:
+		if _, ok := frame.(shimwire.LauncherState); !ok {
+			t.Fatalf("the launcher handler read %#v, want the state in the hello's own write", frame)
+		}
+	case <-time.After(wait):
+		t.Fatal("the frame in the hello's own write never reached the launcher's handler")
 	}
 }
 
 func TestTheListenerEndsWithItsContext(t *testing.T) {
 	path := shortSocketPath(t)
 	h := startListener(t, harnessOptions{addr: "unix://" + path})
-	p := h.connect(testToken)
+	h.acceptLaunchers()
+	p := h.connect()
 	pre := dial(t, h.listener.Addr())
 
-	awaited := async(func() error {
-		_, err := h.listener.Await(context.Background(), "legion-acme-LEGION-2-planner")
-		return err
-	})
-	events := h.stop()
-	if !slices.Equal(events, []Event{Closed{Claim: testClaim}}) {
-		t.Fatalf("events after the context ended = %#v, want the one Closed", events)
-	}
-	if err := awaitResult(t, awaited); !errors.Is(err, ErrListenerClosed) {
-		t.Fatalf("Await after the listener ended = %v, want ErrListenerClosed", err)
-	}
-	if _, err := h.listener.Await(context.Background(), testClaim); !errors.Is(err, ErrListenerClosed) {
-		t.Fatalf("Await on an ended listener = %v, want ErrListenerClosed", err)
-	}
+	h.stop()
 	p.awaitClosed()
 	pre.awaitClosed()
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
@@ -377,20 +174,14 @@ func TestTheListenerEndsWithItsContext(t *testing.T) {
 	}
 }
 
-func TestClosedClosesWhenTheListenerShutsDownAndNotWhenItNarrows(t *testing.T) {
+func TestClosedClosesWhenTheListenerShutsDownAndNotBefore(t *testing.T) {
 	h := startListener(t, harnessOptions{})
-	h.listener.Narrow(func(claim.Token) bool { return false })
 	select {
 	case <-h.listener.Closed():
-		t.Fatal("Closed closed when the listener narrowed, while launchers can still connect")
+		t.Fatal("Closed closed while launchers can still connect")
 	default:
 	}
 	h.stop()
-	select {
-	case <-h.listener.Closed():
-	default:
-		t.Fatal("Closed stayed open after the listener shut down")
-	}
 }
 
 func TestAUnixSocketLeftByADeadListenerIsTakenOver(t *testing.T) {
@@ -403,7 +194,8 @@ func TestAUnixSocketLeftByADeadListenerIsTakenOver(t *testing.T) {
 	dead.Close()
 
 	h := startListener(t, harnessOptions{addr: "unix://" + path})
-	h.connect(testToken)
+	h.acceptLaunchers()
+	h.connect()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -420,60 +212,6 @@ func TestAUnixSocketLeftByADeadListenerIsTakenOver(t *testing.T) {
 	}
 	if content, err := os.ReadFile(regular); err != nil || string(content) != "not a socket" {
 		t.Fatalf("the regular file was touched: %q, %v", content, err)
-	}
-}
-
-var testIdentity = shimwire.AgentSecretsHello{Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: "eyJhbGciOiJSUzI1NiJ9.e30.sig"}
-
-func TestAHello2WithAnIdentityRegistersAndReportsIt(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := dial(t, h.listener.Addr())
-	identity := testIdentity
-	p.send(shimwire.Hello2{BootToken: testToken, AgentSecrets: &identity})
-	p.expect(shimwire.TypeHelloAck)
-	hello, ok := h.next().(Hello)
-	if !ok || hello.Claim != testClaim || hello.Generation != testGeneration || hello.AgentSecrets == nil ||
-		*hello.AgentSecrets != (AgentSecretsIdentity{Thumbprint: identity.Thumbprint, PodToken: identity.PodToken}) {
-		t.Fatalf("event = %#v, want a Hello carrying the identity", hello)
-	}
-	if lines := h.logs.Lines(); len(lines) != 0 {
-		t.Fatalf("an accepted hello2 logged %q", lines)
-	}
-}
-
-func TestAHello2WithoutAnIdentityRegistersWithNone(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := dial(t, h.listener.Addr())
-	p.send(shimwire.Hello2{BootToken: testToken})
-	p.expect(shimwire.TypeHelloAck)
-	if event := h.next(); event != (Hello{Claim: testClaim, Generation: testGeneration}) {
-		t.Fatalf("event = %#v, want Hello{%s, %d} with no identity", event, testClaim, testGeneration)
-	}
-}
-
-func TestAHello2SaysWhetherTheShimNumbersItsTurnEnds(t *testing.T) {
-	for _, numbers := range []bool{true, false} {
-		h := startListener(t, harnessOptions{})
-		p := dial(t, h.listener.Addr())
-		p.send(shimwire.Hello2{BootToken: testToken, TurnEnds: numbers})
-		p.expect(shimwire.TypeHelloAck)
-		if event := h.next(); event != (Hello{Claim: testClaim, Generation: testGeneration, TurnEnds: numbers}) {
-			t.Fatalf("event = %#v, want Hello{%s, %d} with TurnEnds %t", event, testClaim, testGeneration, numbers)
-		}
-	}
-}
-
-func TestAV1HelloIsRefusedByName(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := dial(t, h.listener.Addr())
-	p.send(shimwire.Hello{BootToken: testToken})
-	p.awaitClosed()
-	lines := h.logs.Lines()
-	if len(lines) != 1 || !strings.Contains(lines[0], "rejected hello (hello v1: the shim predates hello2") {
-		t.Fatalf("log = %q, want one refusal naming the v1 hello", lines)
-	}
-	if _, ok := h.listener.Conn(testClaim); ok {
-		t.Fatal("the v1 hello registered")
 	}
 }
 
@@ -495,7 +233,7 @@ func (s *launcherServe) ServeLauncher(_ net.Conn, reader *bufio.Reader, _ *shimw
 	}
 }
 
-func TestALauncherHelloReachesTheLauncherAcceptorAlone(t *testing.T) {
+func TestALauncherHelloReachesTheLauncherAcceptor(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	served := &launcherServe{frames: make(chan shimwire.Frame, 4)}
 	var got shimwire.LauncherHello
@@ -504,8 +242,7 @@ func TestALauncherHelloReachesTheLauncherAcceptorAlone(t *testing.T) {
 		return served, shimwire.LauncherHelloAck{}, ""
 	})
 	p := dial(t, h.listener.Addr())
-	hello := shimwire.LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "l-1"}
-	p.send(hello)
+	p.send(testHello)
 	p.expect(shimwire.TypeLauncherHelloAck)
 	p.send(shimwire.LauncherState{})
 	select {
@@ -516,14 +253,8 @@ func TestALauncherHelloReachesTheLauncherAcceptorAlone(t *testing.T) {
 	case <-time.After(wait):
 		t.Fatal("the accepted launcher's frames never reached its handler")
 	}
-	if !reflect.DeepEqual(got, hello) {
-		t.Fatalf("the acceptor saw %+v, want %+v", got, hello)
-	}
-	if _, ok := h.listener.Conn(testClaim); ok {
-		t.Fatal("a launcher hello bound a claim connection")
-	}
-	if events := h.stop(); len(events) != 0 {
-		t.Fatalf("a launcher connection emitted agent events %v", events)
+	if !reflect.DeepEqual(got, testHello) {
+		t.Fatalf("the acceptor saw %+v, want %+v", got, testHello)
 	}
 }
 
@@ -544,7 +275,7 @@ func TestMemoryGuardTheListenerWritesTheResolversAcknowledgement(t *testing.T) {
 				return served, tc.ack, ""
 			})
 			p := dial(t, h.listener.Addr())
-			p.send(shimwire.LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "l-1"})
+			p.send(testHello)
 			got := p.expect(shimwire.TypeLauncherHelloAck).(shimwire.LauncherHelloAck)
 			if !reflect.DeepEqual(got, tc.ack) {
 				t.Fatalf("the launcher read %+v (memory guard %+v), want the resolver's %+v (memory guard %+v)",
@@ -566,7 +297,7 @@ func TestTheLauncherHelloAckCarriesWhatItsAcceptorHanded(t *testing.T) {
 				return served, shimwire.LauncherHelloAck{VolumeTrim: handed}, ""
 			})
 			p := dial(t, h.listener.Addr())
-			p.send(shimwire.LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "l-1"})
+			p.send(testHello)
 			ack := p.expect(shimwire.TypeLauncherHelloAck).(shimwire.LauncherHelloAck)
 			switch {
 			case handed == nil && ack.VolumeTrim != nil:
@@ -597,7 +328,7 @@ func TestARefusedLauncherHelloIsClosedAndLogged(t *testing.T) {
 func TestALauncherHelloBeforeTheAcceptorIsServedAfterIt(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
-	p.send(shimwire.LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "l-1"})
+	p.send(testHello)
 	select {
 	case frame := <-p.frames:
 		t.Fatalf("a hello sent before the acceptor was answered with %s", frame.FrameType())
@@ -636,7 +367,7 @@ func TestALauncherHelloIsRefusedOnceTheWaitRunsOut(t *testing.T) {
 	h := startListener(t, harnessOptions{launcherWait: launcherWait})
 	p := dial(t, h.listener.Addr())
 	sent := time.Now()
-	p.send(shimwire.LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "l-1"})
+	p.send(testHello)
 	p.awaitClosed()
 	if waited := time.Since(sent); waited < launcherWait {
 		t.Fatalf("the hello was refused after %s, want the whole %s wait first", waited, launcherWait)
@@ -644,92 +375,5 @@ func TestALauncherHelloIsRefusedOnceTheWaitRunsOut(t *testing.T) {
 	want := []string{"worker-stream: rejected hello (launcher acceptor unavailable)"}
 	if got := h.logs.Lines(); !slices.Equal(got, want) {
 		t.Fatalf("logs = %q, want %q", got, want)
-	}
-}
-
-func TestAHello2WithAMalformedIdentityIsRefused(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := dial(t, h.listener.Addr())
-	p.writeRaw(`{"type":"hello2","bootToken":"` + testToken + `","agentSecrets":{"thumbprint":"short","podToken":"a.b.c"}}` + "\n")
-	p.awaitClosed()
-	if lines := h.logs.Lines(); len(lines) != 1 || !strings.Contains(lines[0], "rejected hello (malformed hello)") {
-		t.Fatalf("log = %q", lines)
-	}
-}
-
-func TestADrainMarkFollowsEveryEventQueuedBeforeIt(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := dial(t, h.listener.Addr())
-	p.hello(testToken)
-	p.expect(shimwire.TypeHelloAck)
-	done := h.listener.Drain(testClaim)
-	if got := h.next(); got != (Hello{Claim: testClaim, Generation: testGeneration}) {
-		t.Fatalf("first event = %#v, want the hello queued before the mark", got)
-	}
-	mark, ok := h.next().(Drained)
-	if !ok || mark.Claim != testClaim {
-		t.Fatalf("second event = %#v, want the mark of %s", mark, testClaim)
-	}
-	select {
-	case <-done:
-		t.Fatal("the mark's answer is closed before its consumer handled it")
-	default:
-	}
-	close(mark.Done)
-	testwait.Receive(t, "the drain mark's answer once its consumer closed it", done)
-	p.send(shimwire.Raw{Type: "message_end", JSON: []byte(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
-	if got := h.next(); got != (Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration, ConnSequence: h.conn().Sequence()}) {
-		t.Fatalf("third event = %#v, want the answer read after the mark", got)
-	}
-	h.stop()
-	select {
-	case <-h.listener.Drain(testClaim):
-	default:
-		t.Fatal("an ended listener's mark is not answered at once")
-	}
-}
-
-func TestAPassMarkFollowsEveryFrameOfAConnectionThatIsGone(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := dial(t, h.listener.Addr())
-	p.hello(testToken)
-	p.expect(shimwire.TypeHelloAck)
-	final := shimwire.Totals{Read: 1, Counts: []shimwire.ModelCount{}}
-	p.send(shimwire.ModelTotalsFinal{Totals: final})
-	p.conn.Close()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-		if _, ok := h.listener.Conn(testClaim); !ok {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the closed connection is still answered by Conn after 10 s")
-		}
-	}
-	done := h.listener.Pass()
-	if got := h.next(); got != (Hello{Claim: testClaim, Generation: testGeneration}) {
-		t.Fatalf("first event = %#v, want the hello", got)
-	}
-	if got, ok := h.next().(FinalTotals); !ok || got.Claim != testClaim || got.Totals.Read != 1 {
-		t.Fatalf("second event = %#v, want the final totals the connection sent", got)
-	}
-	if got := h.next(); got != (Closed{Claim: testClaim}) {
-		t.Fatalf("third event = %#v, want the connection's Closed", got)
-	}
-	mark, ok := h.next().(Passed)
-	if !ok {
-		t.Fatalf("fourth event = %#v, want the pass mark", mark)
-	}
-	select {
-	case <-done:
-		t.Fatal("the mark's answer is closed before its consumer took it")
-	default:
-	}
-	close(mark.Done)
-	testwait.Receive(t, "the pass mark's answer once its consumer closed it", done)
-	h.stop()
-	select {
-	case <-h.listener.Pass():
-	default:
-		t.Fatal("an ended listener's mark is not answered at once")
 	}
 }

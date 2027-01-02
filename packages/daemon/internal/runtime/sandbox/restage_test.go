@@ -39,6 +39,9 @@ func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() 
 	if err != nil {
 		t.Fatal(err)
 	}
+	if r.launchers.AgentRuns == nil {
+		r.launchers.AgentRuns = servedAgentRuns{}
+	}
 	r.gatewayClassBoot.Store(testGatewayClassBoot)
 	g.startWatched(func() error { return r.start(g.ctx, g.clients) })
 	r.keptSettledAfter = time.Time{}

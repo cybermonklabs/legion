@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -71,17 +72,11 @@ var armInstructions = map[string]string{"alpha-on.md": "Alpha instructions.", "b
 
 func panePrompt(t *testing.T, role claim.Role, argv []string) string {
 	t.Helper()
-	_, word, ok := strings.Cut(argv[len(argv)-1], "--append-system-prompt ")
-	if !ok || word == "" {
-		t.Fatalf("the %s's pane command names no --append-system-prompt word:\n%s", role, argv[len(argv)-1])
+	launched := regexp.MustCompile(` --token-file '?([^ ']+)'? .* --pod-uid '?([^ ']+)\.\d+'? `).FindStringSubmatch(argv[len(argv)-1])
+	if launched == nil {
+		t.Fatalf("the %s's pane starts no launcher of its claim:\n%s", role, argv[len(argv)-1])
 	}
-	path := word
-	if quoted, ok := strings.CutPrefix(word, "'"); ok {
-		path = strings.ReplaceAll(strings.TrimSuffix(quoted, "'"), `'\''`, "'")
-	}
-	if !filepath.IsAbs(path) {
-		t.Fatalf("the %s's --append-system-prompt word %s names no absolute path", role, word)
-	}
+	path := filepath.Join(filepath.Dir(launched[1]), runtime.ClaimFile(claim.Token(launched[2]), runtime.SystemPromptFile))
 	text, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("the %s's prompt file: %v", role, err)

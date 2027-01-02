@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func controllerSpec(t *testing.T, project string) runtime.SpawnSpec {
@@ -27,7 +28,8 @@ func controllerSpec(t *testing.T, project string) runtime.SpawnSpec {
 		t.Fatal(err)
 	}
 	return runtime.SpawnSpec{
-		Claim: claim.ControllerToken(project), Project: project, Role: claim.RoleController, Generation: 1, BootToken: "boot-secret",
+		AgentProgram: shimwire.AgentProgramOhMyPi,
+		Claim:        claim.ControllerToken(project), Project: project, Role: claim.RoleController, Generation: 1, BootToken: "boot-secret",
 		Env:    map[string]string{"TZ": "UTC"},
 		Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
 	}

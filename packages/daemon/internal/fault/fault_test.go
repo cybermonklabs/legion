@@ -31,7 +31,6 @@ func TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown(t *testing.T) {
 	}
 	checkPostgres(t, fault.ClaimWrite, cause, fault.Transient, "unknown")
 	checkFault(t, fault.ProcError(fault.ProcSignal, cause), fault.ProcBoundary, fault.ProcSignal, fault.Transient, "unknown", cause)
-	checkFault(t, fault.ProviderTurn(0, "unrecognized", cause), fault.ProviderBoundary, fault.Turn, fault.Transient, "unknown", cause)
 	for _, row := range []struct {
 		class fault.Class
 		name  string

@@ -124,8 +124,9 @@ func TestCancellationWhileRecordingTheAgentOrderProvesNoProcessStarted(t *testin
 	g := newRig(t, nil, withOptions(func(o *Options) { o.AgentRuns = orders }))
 	spec := agentOrderSpec(t)
 	program := spec.AgentProgram
-	spec.AgentProgram = ""
+	g.r.launchers.AgentRuns = servedAgentRuns{}
 	g.spawn(spec)
+	g.r.launchers.AgentRuns = orders
 	launcher := g.scriptedStartLauncher(spec.Claim, 1, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
 		return &shimwire.LauncherStartResult{ID: start.ID, OK: true, RunningGeneration: start.Generation}
 	}, program)

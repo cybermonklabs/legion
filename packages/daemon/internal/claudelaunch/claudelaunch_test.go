@@ -12,119 +12,8 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
-
-var testPaths = Paths{Legion: "/opt/legion/bin/legion", Claude: "/usr/local/bin/claude", PluginDir: "/opt/legion/claude-envoy"}
-
-func TestArgv(t *testing.T) {
-	session := "11111111-2222-4333-8444-555555555555"
-	got := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Session: session, PromptFile: "/state/system-prompt.md"})
-	want := []string{
-		"/opt/legion/bin/legion", "claude-bridge", "--", "/usr/local/bin/claude",
-		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--replay-user-messages",
-		"--thinking-display", "summarized",
-		"--permission-mode", "bypassPermissions",
-		"--system-prompt-snapshot", "off",
-		"--strict-mcp-config", "--mcp-config", "/state/claude-mcp.json",
-		"--plugin-dir", "/opt/legion/claude-envoy",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/tester/legion",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/tester/superpowers",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/tester/compound-engineering",
-		"--session-id", session,
-		"--append-system-prompt-file", "/state/system-prompt.md",
-	}
-	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Errorf("fresh:\n%q\nwant\n%q", got, want)
-	}
-	resumed := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Session: session, Resume: true, PromptFile: "/state/system-prompt.md"})
-	if at := slices.Index(resumed, "--resume"); at < 0 || at+1 == len(resumed) || resumed[at+1] != session || slices.Contains(resumed, "--session-id") {
-		t.Errorf("resumed = %q, want --resume %s and no --session-id", resumed, session)
-	}
-}
-
-func TestArgvIsTheStartThatThePluginKnows(t *testing.T) {
-	t.Parallel()
-	fixture, err := os.ReadFile("../../../contracts/fixtures/claude-pane/argv.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var starts struct {
-		Fresh, Resumed        []string
-		BridgeSessionVariable string
-		SourcesSuffix         string
-	}
-	if err := json.Unmarshal(fixture, &starts); err != nil {
-		t.Fatal(err)
-	}
-	if claudebridge.SessionVariable != starts.BridgeSessionVariable {
-		t.Errorf("the bridge session variable = %q, want the fixture's %q", claudebridge.SessionVariable, starts.BridgeSessionVariable)
-	}
-	const transcript = "/state/claude/projects/-work/11111111-2222-4333-8444-555555555555.jsonl"
-	if got, want := ompsessions.KeeperSourcesPath(transcript), strings.TrimSuffix(transcript, ".jsonl")+starts.SourcesSuffix; got != want {
-		t.Errorf("the keeper's source path = %q, want the fixture's %q", got, want)
-	}
-	for _, start := range []struct {
-		name   string
-		resume bool
-		want   []string
-	}{{"fresh", false, starts.Fresh}, {"resumed", true, starts.Resumed}} {
-		got := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Resume: start.resume,
-			Session: "11111111-2222-4333-8444-555555555555", PromptFile: "/state/system-prompt.md", Model: "checker-model"})
-		if at := slices.Index(got, "--"); !slices.Equal(got[at+1:], start.want) {
-			t.Errorf("a %s pane starts Claude Code with %q, want the fixture's %q", start.name, got[at+1:], start.want)
-		}
-	}
-}
-
-func TestLegacyArgv(t *testing.T) {
-	t.Parallel()
-	const session = "11111111-2222-4333-8444-555555555555"
-	for _, resume := range []bool{false, true} {
-		for _, model := range []string{"", "checker-model"} {
-			flag := "--session-id"
-			if resume {
-				flag = "--resume"
-			}
-			t.Run(flag+"/"+model, func(t *testing.T) {
-				_, legacy := Layouts(testPaths, Args{
-					Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Session: session,
-					Resume: resume, PromptFile: "/state/system-prompt.md", Model: model,
-				})
-				got := legacy.Argv
-				want := []string{
-					"/opt/legion/bin/legion", "claude-bridge", "--", "/usr/local/bin/claude",
-					"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-					"--replay-user-messages",
-					"--thinking-display", "summarized",
-					"--permission-mode", "bypassPermissions",
-					"--system-prompt-snapshot", "off",
-					"--strict-mcp-config", "--mcp-config", "/state/claude-mcp.json",
-					"--plugin-dir", "/opt/legion/claude-envoy",
-					"--plugin-dir", "/opt/legion/claude-envoy/legion",
-				}
-				if model != "" {
-					want = append(want, "--model", model)
-				}
-				want = append(want, flag, session, "--append-system-prompt-file", "/state/system-prompt.md")
-				if !slices.Equal(got, want) {
-					t.Errorf("legacy argv = %q, want %q", got, want)
-				}
-			})
-		}
-	}
-}
-
-func TestClaudeCodeRunsTheModelItsSpecNames(t *testing.T) {
-	got := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Session: "11111111-2222-4333-8444-555555555555",
-		PromptFile: "/state/system-prompt.md", Model: "checker-model"})
-	if at := slices.Index(got, "--model"); at < 0 || at+1 == len(got) || got[at+1] != "checker-model" {
-		t.Errorf("Argv with the model checker-model = %q, want it to hold --model checker-model", got)
-	}
-}
 
 func TestEnvironment(t *testing.T) {
 	got := strings.Join(Environment("/state/claude/c"), " ")
@@ -136,21 +25,28 @@ func TestEnvironment(t *testing.T) {
 	}
 }
 
-func TestMCPConfigNamesItsOneServerLegion(t *testing.T) {
-	document, err := MCPConfig("/usr/local/bin/bun", "/opt/legion/claude-envoy", "/state/claude/c")
-	if err != nil {
-		t.Fatalf("MCPConfig: %v", err)
-	}
-	var config map[string]json.RawMessage
-	if err := json.Unmarshal(document, &config); err != nil {
-		t.Fatalf("MCPConfig = %s, which is no JSON object: %v", document, err)
-	}
-	var servers map[string]json.RawMessage
-	if err := json.Unmarshal(config["mcpServers"], &servers); err != nil {
-		t.Fatalf("MCPConfig = %s, whose mcpServers is no JSON object: %v", document, err)
-	}
+func TestTheOneToolServerIsNamedLegion(t *testing.T) {
+	servers := MCPServers("/usr/local/bin/bun", "/opt/legion/claude-envoy", "/state/claude/c")
 	if names := slices.Sorted(maps.Keys(servers)); !slices.Equal(names, []string{"legion"}) {
-		t.Errorf("MCPConfig configures the servers %q, want the one server legion: %s", names, document)
+		t.Errorf("MCPServers configures the servers %q, want the one server legion", names)
+	}
+}
+
+// The plugin of Claude Code writes the sources of a conversation in the file that the launcher keeps.
+func TestTheKeeperKeepsTheSourcesFileOfThePlugin(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "claude-pane", "argv.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		SourcesSuffix string `json:"sourcesSuffix"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	const conversation = "/state/claude/c/projects/-workspace/9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+	if got, want := ompsessions.KeeperSourcesPath(conversation+".jsonl"), conversation+fixture.SourcesSuffix; fixture.SourcesSuffix == "" || got != want {
+		t.Errorf("KeeperSourcesPath = %s, want %s", got, want)
 	}
 }
 

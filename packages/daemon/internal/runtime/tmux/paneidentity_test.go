@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -261,9 +262,8 @@ func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 			registration.authorization, registration.tokenType, tokenType)
 	}
 	session, _ := registration.body["session"].(string)
-	command := f.paneCommand(t)
-	if session == "" || !strings.Contains(command, " --session-id "+session+" ") || strings.Contains(command, "--resume") {
-		t.Errorf("the pane's command = %q, want it to start Oh My Pi under --session-id %q, the session registered, and resume nothing", command, session)
+	if resumed := f.lastOrder(t).Agent.Conversation; session == "" || resumed != "" {
+		t.Errorf("the pane is registered with the session %q, and its launcher is ordered to resume %q; want a session, and nothing resumed", session, resumed)
 	}
 }
 
@@ -279,7 +279,7 @@ func TestCodexPaneCredentialFollowsItsRegisteredNativeThread(t *testing.T) {
 		o.Launchers[runtime.BackendCodex] = NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", "/state/gateway-token")
 	})
 	spec := f.spec(t, claim.RoleImplementer)
-	spec.Backend, spec.Generation = runtime.BackendCodex, 7
+	spec.Backend, spec.AgentProgram, spec.Generation = runtime.BackendCodex, shimwire.AgentProgramCodex, 7
 	loc, err := f.Spawn(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
@@ -601,8 +601,8 @@ func TestABrokerPaneResumeRegistersTheSessionItResumes(t *testing.T) {
 	if len(registrations) != 1 || registrations[0].body["session"] != recorded {
 		t.Fatalf("the broker received %+v, want one registration of the session %s", registrations, recorded)
 	}
-	if command := openedCommand(f); !strings.Contains(command, "--resume="+spec.ResumeSessionFile) || strings.Contains(command, "--session-id") {
-		t.Errorf("the pane's command = %q, want it to resume %s and start under no chosen id", command, spec.ResumeSessionFile)
+	if got := resumedConversation(f); got != conversationOf(spec.ResumeSessionFile) {
+		t.Errorf("the launcher is ordered to resume the conversation %q, want that of %s", got, spec.ResumeSessionFile)
 	}
 }
 

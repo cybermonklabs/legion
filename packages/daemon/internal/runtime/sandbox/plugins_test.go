@@ -28,8 +28,7 @@ func TestAPlainLaunchCarriesNoInstallWrapper(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := launcherCommand(l, r)
-	i := slices.Index(start.Argv, "--")
-	agent := start.Argv[i+1:]
+	agent := start.Argv
 	if agent[0] == "/bin/sh" {
 		t.Fatalf("a plain launch's argv %q carries an install wrapper", agent)
 	}
@@ -45,7 +44,7 @@ func TestAClaudeLaunchsStartScriptMakesItsConfigurationDirectory(t *testing.T) {
 	spec := claudeWorkerSpec(t)
 	l := launchOf(t, r, spec)
 	start := launcherCommand(l, r)
-	agent := start.Argv[slices.Index(start.Argv, "--")+1:]
+	agent := start.Argv
 	if len(agent) < 5 || agent[0] != "/bin/sh" || agent[1] != "-c" || agent[3] != wantStartName || agent[4] != "0" {
 		t.Fatalf("the agent command is %q, want /bin/sh -c <script> %s 0 <agent argv…>", agent, wantStartName)
 	}
@@ -53,8 +52,8 @@ func TestAClaudeLaunchsStartScriptMakesItsConfigurationDirectory(t *testing.T) {
 		t.Errorf("the wrapped agent argv is %q, want the Claude command %q", got, want)
 	}
 	slot, _ := spec.Claim.Slot()
-	if binary := rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), spec.Generation); !slices.Contains(agent[5:], binary) {
-		t.Errorf("the wrapped agent argv %q does not name the generation's Claude Code %s", agent[5:], binary)
+	if binary := rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), spec.Generation); start.Agent.Executable != binary {
+		t.Errorf("the order names the program %q, want the generation's Claude Code %s", start.Agent.Executable, binary)
 	}
 	script := agent[2]
 	for _, want := range []string{
@@ -81,7 +80,7 @@ func TestAnOhMyPiLaunchRendersNoClaudeCodeInstall(t *testing.T) {
 	}
 	spec := workerSpec(t)
 	start := launcherCommand(launchOf(t, r, spec), r)
-	agent := start.Argv[slices.Index(start.Argv, "--")+1:]
+	agent := start.Argv
 	if agent[0] != "/bin/sh" {
 		t.Fatalf("the installing Oh My Pi launch is not wrapped: %q", agent)
 	}
@@ -103,7 +102,7 @@ func claudeCodePinSources(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	start := launcherCommand(launchOf(t, r, claudeWorkerSpec(t)), r)
-	agent := start.Argv[slices.Index(start.Argv, "--")+1:]
+	agent := start.Argv
 	if len(agent) < 3 || agent[0] != "/bin/sh" || agent[1] != "-c" {
 		t.Fatalf("a Claude launch's agent command is %q, want /bin/sh -c <script> ...", agent)
 	}
@@ -137,7 +136,7 @@ func TestASetupCommandWrapsEveryStartOfEveryRole(t *testing.T) {
 				t.Fatal(err)
 			}
 			start := launcherCommand(l, r)
-			agent := start.Argv[slices.Index(start.Argv, "--")+1:]
+			agent := start.Argv
 			if len(agent) < 5 || agent[0] != "/bin/sh" || agent[1] != "-c" || agent[3] != wantStartName || agent[4] != "3" {
 				t.Fatalf("the agent command is %q, want /bin/sh -c <script> %s 3 <setup…> <agent…>", agent, wantStartName)
 			}

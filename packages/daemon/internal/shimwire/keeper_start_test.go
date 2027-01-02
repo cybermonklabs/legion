@@ -8,9 +8,14 @@ import (
 
 func TestLauncherStartClaimIsAdditiveAndRoundTrips(t *testing.T) {
 	t.Parallel()
+	raw, err := json.Marshal(agentOrder().Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := string(raw)
 	for _, line := range []string{
-		`{"type":"launcher_start","id":"start-1","generation":1,"argv":["true"],"env":["A=B"]}`,
-		`{"type":"launcher_start","id":"start-1","generation":1,"claim":"legion-acme-acme-1-tester","argv":["true"],"env":["A=B"]}`,
+		`{"type":"launcher_start","id":"start-1","generation":1,"argv":["true"],"env":["A=B"],"agent":` + order + `}`,
+		`{"type":"launcher_start","id":"start-1","generation":1,"claim":"legion-acme-acme-1-tester","argv":["true"],"env":["A=B"],"agent":` + order + `}`,
 	} {
 		frame, err := Decode([]byte(line))
 		if err != nil {

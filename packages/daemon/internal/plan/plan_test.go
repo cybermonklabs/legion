@@ -257,134 +257,12 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 	if got := StepsOf(Task{ID: "f", Owner: "architect"}, defaults); got != nil {
 		t.Fatalf("StepsOf(a task of a sub-owner) = %+v, want no step", got)
 	}
-	for _, attributes := range []map[string]string{nil, {"steps": ""}, {"steps": "  "}} {
-		p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Attributes: attributes, Text: "Do the change."}})
-		if err != nil {
-			t.Fatalf("FromBlocks(%v): %v", attributes, err)
-		}
-		if len(p.Tasks) != 1 || p.Tasks[0].NamesSteps() || p.Tasks[0].Steps != nil {
-			t.Fatalf("FromBlocks(%v) = %+v, want one task with no steps", attributes, p.Tasks)
-		}
-		if r := Supported(p, Deployment{Roles: BuiltinRoles()}); len(r) != 0 {
-			t.Fatalf("Supported(%v) = %+v, want none", attributes, r)
-		}
-		if r := Validate(p, Deployment{Roles: BuiltinRoles()}); len(r) != 0 {
-			t.Fatalf("Validate(%v) = %+v, want none", attributes, r)
-		}
-		if got := StepsOf(p.Tasks[0], defaults); !reflect.DeepEqual(got, defaults) {
-			t.Fatalf("StepsOf(FromBlocks(%v)) = %+v, want the defaults", attributes, got)
-		}
+	p := Plan{ArtifactID: "plan-md", Version: 1, Tasks: []Task{{ID: "a", Text: "Do the change."}}}
+	if r := Supported(p, Deployment{Roles: BuiltinRoles()}); len(r) != 0 {
+		t.Fatalf("Supported(a task with no steps) = %+v, want none", r)
 	}
-}
-
-func TestACheckWithoutARoleGoesToAReviewer(t *testing.T) {
-	t.Parallel()
-	work := Block{ID: "work", Type: "plan_task", Attributes: map[string]string{"role": "implementer"}, Text: "Build it."}
-	for _, tc := range []struct {
-		name       string
-		attributes map[string]string
-		role       string
-		refusal    string
-	}{
-		{name: "no role", attributes: map[string]string{"attests": "work", "agent": "ada", "merges": "false"}, role: "reviewer"},
-		{name: "a reviewer", attributes: map[string]string{"attests": "work", "role": "reviewer"}, role: "reviewer"},
-		{name: "a tester", attributes: map[string]string{"attests": "work", "role": "tester"}, role: "tester"},
-		{name: "an implementer", attributes: map[string]string{"attests": "work", "role": "implementer"}, role: "implementer"},
-		{name: "a role of the repository", attributes: map[string]string{"attests": "work", "role": "auditor"}, role: "auditor"},
-		{name: "a check that names steps", attributes: map[string]string{"attests": "work", "steps": "tester"}, refusal: "task check needs one role in a task-form plan"},
-		{name: "a check that names an owner", attributes: map[string]string{"attests": "work", "owner": "architect"}, refusal: "task check needs one role in a task-form plan"},
-		{name: "no role and no check", attributes: nil, refusal: "task check needs one role in a task-form plan"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			p, err := FromBlocks("plan-md", planDocument, 1, []Block{work, {ID: "check", Type: "plan_task", Attributes: tc.attributes, Text: "Check it."}})
-			if tc.refusal != "" {
-				if err == nil || err.Error() != tc.refusal {
-					t.Fatalf("FromBlocks = %+v, %v; want the refusal %q", p.Tasks, err, tc.refusal)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			check := p.Tasks[1].Authored
-			if check == nil || check.Role != tc.role || !slices.Equal(check.Attests, []string{"work"}) ||
-				check.Agent != tc.attributes["agent"] || (check.Merge != nil) != (tc.attributes["merges"] != "") {
-				t.Fatalf("the check reads as %+v, want the role %s with its own agent, merge mark and checked task", check, tc.role)
-			}
-		})
-	}
-	for _, tc := range []struct {
-		name  string
-		roles []Block
-	}{
-		{name: "without a role definition"},
-		{name: "with a reviewer definition", roles: []Block{
-			{ID: "custom-review", Type: RoleBlockType, Attributes: map[string]string{"type": string(TypeReview)}, Text: "Review the change."},
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			blocks := append([]Block{
-				{ID: "work", Type: TaskBlockType, Text: "Build it."},
-				{ID: "check", Type: TaskBlockType, Attributes: map[string]string{"attests": "work"}, Text: "Check it."},
-			}, tc.roles...)
-			p, err := FromBlocks("plan-md", planDocument, 1, blocks)
-			if err != nil || p.TaskForm() || len(p.Tasks) != 2 || p.Tasks[1].Authored != nil {
-				t.Fatalf("the plan without any task role became a task-form plan: %+v, %v", p, err)
-			}
-		})
-	}
-}
-
-func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
-	t.Parallel()
-	p, err := FromBlocks("plan-md", planDocument, 3, []Block{
-		{ID: "intro", Type: "paragraph", Text: "Why the issue is split so."},
-		{ID: "d", Type: "plan_task", Attributes: map[string]string{
-			"needs":  "dispatch://ACME-1/artifact/plan-md#b-f1 dispatch://ACME-1/artifact/plan-md#b-c@v2",
-			"serves": "dispatch://ACME-1/spec#b-r1",
-			"steps":  "implementer:cd reviewer:r",
-			"parent": "dispatch://ACME-1/spec#b-r1",
-		}, Text: "What task D does."},
-		{ID: "f", Type: "plan_task", Attributes: map[string]string{"owner": "architect"}, Text: "What this part must reach."},
-		{ID: "f1", Type: "plan_task", Attributes: map[string]string{
-			"parent": "dispatch://ACME-1/artifact/plan-md#b-f", "steps": "implementer reviewer", "merges": "true",
-		}, Text: "What task F1 does."},
-		{ID: "prober", Type: RoleBlockType, Attributes: map[string]string{"type": "testing", "model": "listed-model"}, Text: "# Prober\n\nYou probe."},
-	})
-	if err != nil {
-		t.Fatalf("FromBlocks: %v", err)
-	}
-	want := Plan{ArtifactID: "plan-md", Version: 3, Roles: []PlanRole{
-		{Name: "prober", Type: "testing", Model: "listed-model", Prompt: "# Prober\n\nYou probe."},
-	}, Tasks: []Task{
-		{ID: "d", Needs: []string{"f1"}, Unresolved: []string{"dispatch://ACME-1/artifact/plan-md#b-c@v2"}, ParentRef: "dispatch://ACME-1/spec#b-r1",
-			Steps: []Step{{Role: "implementer", Key: "cd"}, {Role: "reviewer", Key: "r"}}, Text: "What task D does."},
-		{ID: "f", Owner: "architect", Text: "What this part must reach."},
-		{ID: "f1", PartOf: "f", ParentRef: "dispatch://ACME-1/artifact/plan-md#b-f", Merges: true,
-			Steps: []Step{{Role: "implementer"}, {Role: "reviewer"}}, Text: "What task F1 does."},
-	}}
-	if !reflect.DeepEqual(p, want) {
-		t.Fatalf("FromBlocks =\n%+v\nwant\n%+v", p, want)
-	}
-
-	if _, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Attributes: map[string]string{"steps": "implementer Reviewer"}}}); err == nil ||
-		!strings.Contains(err.Error(), "task a") || !strings.Contains(err.Error(), `"Reviewer"`) {
-		t.Fatalf("FromBlocks(steps outside the grammar) error = %v, want one naming task a and the word", err)
-	}
-	for name, blocks := range map[string][]Block{
-		"a task with no id":         {{Type: "plan_task", Text: "Do it."}},
-		"a role with no id":         {{ID: "a", Type: "plan_task"}, {Type: RoleBlockType}},
-		"two tasks, one id":         {{ID: "a", Type: "plan_task"}, {ID: "a", Type: "plan_task"}},
-		"a task and a role, one id": {{ID: "a", Type: "plan_task"}, {ID: "a", Type: RoleBlockType}},
-	} {
-		if p, err := FromBlocks("plan-md", planDocument, 1, blocks); err == nil {
-			t.Errorf("FromBlocks(%s) = %+v, want an error", name, p)
-		}
-	}
-	if p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "intro", Type: "paragraph", Text: "No task here."}}); err != nil || len(p.Tasks) != 0 {
-		t.Fatalf("FromBlocks(no task block) = %+v, %v, want a plan with no task and no error", p, err)
+	if r := Validate(p, Deployment{Roles: BuiltinRoles()}); len(r) != 0 {
+		t.Fatalf("Validate(a task with no steps) = %+v, want none", r)
 	}
 }
 
@@ -435,27 +313,6 @@ func TestRoleOfTakesThePlansDefinitionForANameOfItsOwnAlone(t *testing.T) {
 			t.Errorf("RoleOf(%s) with the plan defining it %t answers %v, which disagrees with SourceOf's %v",
 				tc.name, tc.planned, source, tc.want)
 		}
-	}
-}
-
-func TestTheBlockReadsMergesByItsValue(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		attrs map[string]string
-		want  bool
-	}{
-		{name: "true", attrs: map[string]string{"merges": "true"}, want: true},
-		{name: "false", attrs: map[string]string{"merges": "false"}, want: false},
-		{name: "absent", want: false},
-		{name: "bare", attrs: map[string]string{"merges": ""}, want: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: tc.attrs})
-			if len(p.Tasks) != 1 || p.Tasks[0].Merges != tc.want {
-				t.Fatalf("FromBlocks with attributes %v returned %+v; want one task with Merges=%v", tc.attrs, p.Tasks, tc.want)
-			}
-		})
 	}
 }
 

@@ -15,12 +15,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
@@ -33,15 +31,10 @@ func TestWorkerStreamOverTLS(t *testing.T) {
 	server := httptest.NewUnstartedServer(nil)
 	defer server.Close()
 	address := "wss://" + server.Listener.Addr().String() + "/stream"
-	var hello2s atomic.Int32
 	l, err := Listen(ctx, address, Options{RPCTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		for range l.Events() {
-		}
-	}()
 	launcherHello := make(chan shimwire.LauncherHello, 1)
 	launcherState := make(chan error, 1)
 	l.SetLauncherResolver(func(hello shimwire.LauncherHello) (LauncherHandler, shimwire.LauncherHelloAck, string) {
@@ -88,14 +81,11 @@ func TestWorkerStreamOverTLS(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil || health.Project != "test" {
 		t.Fatalf("daemon API health = %+v, %v", health, err)
 	}
-	if n := hello2s.Load(); n != 0 {
-		t.Fatalf("the daemon resolved %d hello2 boot tokens; the launcher registers its role with launcher_hello", n)
-	}
 }
 
 // Under INFRA-8609's launcher contract the launcher keeps one connection to the daemon for each
 // role, and the role's launcher_hello on that connection, with the role's own launcher token, is
-// what registers the role; no worker shim dials, so no hello2 reaches the daemon. A launcher of
+// what registers the role. A launcher of
 // three roles dials wss:// with a test CA: the two roles whose tokens the test daemon holds are each
 // acknowledged on a connection of their own, which the launcher answers with its launcher_state,
 // and the third role sends the token its file still holds, which the test daemon no longer holds
@@ -108,15 +98,10 @@ func TestALauncherRegistersEachRoleOnItsOwnWSSConnection(t *testing.T) {
 	server := httptest.NewUnstartedServer(nil)
 	defer server.Close()
 	address := "wss://" + server.Listener.Addr().String() + "/stream"
-	var hello2s atomic.Int32
 	l, err := Listen(ctx, address, Options{RPCTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		for range l.Events() {
-		}
-	}()
 	inFiles := map[string]string{"tester": "tester-token", "reviewer": "reviewer-token", "builder": "builder-token-before-rotation"}
 	current := map[string]string{"tester": "tester-token", "reviewer": "reviewer-token", "builder": "builder-token-after-rotation"}
 	rolesDir := t.TempDir()
@@ -136,7 +121,7 @@ func TestALauncherRegistersEachRoleOnItsOwnWSSConnection(t *testing.T) {
 			refused <- hello
 			return nil, shimwire.LauncherHelloAck{}, "launcher token is not current"
 		}
-		return roleConnection{hello: hello, registered: registered, hello2s: &hello2s}, shimwire.LauncherHelloAck{}, ""
+		return roleConnection{hello: hello, registered: registered}, shimwire.LauncherHelloAck{}, ""
 	})
 	server.Config = api.NewServer("127.0.0.1", 0, api.Options{WorkerStream: l, Project: "test", DispatchProject: "TEST"})
 	server.StartTLS()
@@ -188,18 +173,6 @@ func TestALauncherRegistersEachRoleOnItsOwnWSSConnection(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("builder's launcher_hello with a token the daemon no longer holds never reached the daemon")
 	}
-	if n := hello2s.Load(); n != 0 {
-		t.Fatalf("the daemon saw %d hello2 frames; the launcher registers each role with launcher_hello and no shim dials", n)
-	}
-}
-
-// countBootTokens is a boot-token resolver that registers no worker and counts each hello2 that
-// reaches the listener, since a hello2 is the only frame that makes the listener resolve one.
-func countBootTokens(n *atomic.Int32) HelloResolver {
-	return func(string) (claim.Token, uint64, bool, bool, error) {
-		n.Add(1)
-		return "", 0, false, false, nil
-	}
 }
 
 // roleRegistration is one launcher connection the test daemon acknowledged: the hello it took,
@@ -211,12 +184,10 @@ type roleRegistration struct {
 }
 
 // roleConnection reads one acknowledged launcher connection: its first frame must be the
-// launcher_state the launcher sends only after it reads its acknowledgement, and each later
-// hello2 on it is counted.
+// launcher_state the launcher sends only after it reads its acknowledgement.
 type roleConnection struct {
 	hello      shimwire.LauncherHello
 	registered chan<- roleRegistration
-	hello2s    *atomic.Int32
 }
 
 func (r roleConnection) ServeLauncher(conn net.Conn, reader *bufio.Reader, _ *shimwire.Writer) {
@@ -230,11 +201,7 @@ func (r roleConnection) ServeLauncher(conn net.Conn, reader *bufio.Reader, _ *sh
 	}
 	r.registered <- roleRegistration{hello: r.hello, conn: conn.RemoteAddr().String(), err: err}
 	for err == nil {
-		if line, err = frames.ReadLine(); err == nil {
-			if frame, decodeErr := shimwire.Decode(line); decodeErr == nil && frame.FrameType() == shimwire.TypeHello2 {
-				r.hello2s.Add(1)
-			}
-		}
+		_, err = frames.ReadLine()
 	}
 }
 

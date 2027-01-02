@@ -461,6 +461,10 @@ type unexpectedFrame struct{ frame shimwire.Frame }
 
 func (e *unexpectedFrame) Error() string { return "unexpected " + e.frame.FrameType() + " frame" }
 
+func widthRefusal(kind string, index int, head string) string {
+	return fmt.Sprintf("shimwire: malformed frame: %s mergedHeads %d, %q, is not a commit id", kind, index, head)
+}
+
 func TestFirstLauncherReadRetriesOnlyItsMergedHeadWidthRefusal(t *testing.T) {
 	t.Parallel()
 	short, long := strings.Repeat("a", 40), strings.Repeat("b", 64)

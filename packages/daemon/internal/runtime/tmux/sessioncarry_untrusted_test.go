@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -37,7 +36,7 @@ func TestAResumeUnderAPaneUserCarriesNoKeyThePaneRegisteredAsItsSession(t *testi
 	if slices.Contains(host.ops, paneuser.OpCarrySession) {
 		t.Errorf("the launch carried %s, a file the pane registered as its session, into the pane user's sessions directory (%+v): the pane reads the daemon's database URL", key, host.carries)
 	}
-	if command := openedCommand(p.fakeServerRuntime); strings.Contains(command, "legion.yaml") {
-		t.Errorf("the pane's command = %q, which resumes the daemon's legion.yaml", command)
+	if got := resumedConversation(p.fakeServerRuntime); got != "" {
+		t.Errorf("the launcher is ordered to resume %q from the daemon's legion.yaml", got)
 	}
 }

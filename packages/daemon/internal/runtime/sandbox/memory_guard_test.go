@@ -282,7 +282,7 @@ func TestMemoryGuardAnIssuePodLauncherIsSentTheActShareItsHelloSaysItActsAt(t *t
 					}
 				}
 				toActs.MemoryGuard, toEarlier.MemoryGuard = nil, nil
-				if want := (shimwire.LauncherHelloAck{VolumeTrim: &trim, KernelKills: true, AgentKills: true}); !reflect.DeepEqual(toActs, want) || !reflect.DeepEqual(toEarlier, want) {
+				if want := (shimwire.LauncherHelloAck{VolumeTrim: &trim, KernelKills: true, AgentKills: true, AgentRuns: true}); !reflect.DeepEqual(toActs, want) || !reflect.DeepEqual(toEarlier, want) {
 					t.Errorf("the issue pod's %s launcher was answered, beside its guard, %+v with the member and %+v without it, want %+v for both",
 						role, toActs, toEarlier, want)
 				}
@@ -290,7 +290,7 @@ func TestMemoryGuardAnIssuePodLauncherIsSentTheActShareItsHelloSaysItActsAt(t *t
 			for _, says := range []bool{true, false} {
 				hello := rigLauncherHello(g, controller.Sandbox.Name, controller.Sandbox.PodUID, claim.RoleController)
 				hello.ActsAfterGiveUp = says
-				if ack := answer(hello); !reflect.DeepEqual(ack, shimwire.LauncherHelloAck{MemoryGuard: &controllerSettings, KernelKills: true}) {
+				if ack := answer(hello); !reflect.DeepEqual(ack, shimwire.LauncherHelloAck{MemoryGuard: &controllerSettings, KernelKills: true, AgentRuns: true}) {
 					t.Errorf("the controller's launcher whose hello says actsAfterGiveUp=%t was answered %+v with the memory guard %s, want controller_pod's %+v and kernelKills alone",
 						says, ack, guardText(ack.MemoryGuard), controllerSettings)
 				}

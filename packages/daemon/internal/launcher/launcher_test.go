@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
@@ -170,6 +172,9 @@ func launcherFor(t *testing.T, cfg Config) Config {
 	if cfg.redialClock == nil {
 		cfg.redialClock = fastRedialClock{}
 	}
+	if cfg.runAgent == nil {
+		cfg.runAgent = runAsAgent
+	}
 	var changes []func(*Config)
 	launcherSeams.Lock()
 	name := ""
@@ -263,8 +268,12 @@ func (g *roleConn) next() shimwire.Frame {
 	return frame
 }
 
+// send writes frame to the launcher. The command of a start that names no agent program becomes one (ofCommand).
 func (g *roleConn) send(frame shimwire.Frame) {
 	g.t.Helper()
+	if start, ok := frame.(shimwire.LauncherStart); ok {
+		frame = ofCommand(start, filepath.Join(filepath.Dir(g.t.TempDir()), "state", g.hello.Role))
+	}
 	if err := g.writer.WriteFrame(frame); err != nil {
 		g.t.Fatal(err)
 	}
@@ -306,6 +315,67 @@ func (g *roleConn) stop(generation uint64) {
 
 func (g *rig) generationDir(generation uint64) string {
 	return generationDir(g.private, generation)
+}
+
+const (
+	commandRoleType      = "a command of the test"
+	newWorkspaceVariable = "LEGION_LAUNCHER_TEST_NEW_WORKSPACE"
+)
+
+// ofCommand gives start the order of an agent program, so that its command runs as one. The command speaks no ACP,
+// so runAsAgent runs it. A start that has the whole order of an agent stays as it is.
+func ofCommand(start shimwire.LauncherStart, state string) shimwire.LauncherStart {
+	order := shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramCodex}
+	if start.Agent != nil {
+		order = *start.Agent
+	}
+	if order.RoleType != "" {
+		return start
+	}
+	order.Role, order.RoleType, order.Directory = cmp.Or(order.Role, "tester"), commandRoleType, cmp.Or(order.Directory, "/")
+	start.Agent = &order
+	if shimwire.EnvValue(start.Env, "XDG_STATE_HOME") == "" {
+		start.Env = append(slices.Clone(start.Env), "XDG_STATE_HOME="+state)
+	}
+	return start
+}
+
+// startCommand starts the command of start in m as its agent program.
+func startCommand(ctx context.Context, t *testing.T, m *manager, start shimwire.LauncherStart, mark startMark) shimwire.LauncherStartResult {
+	t.Helper()
+	if m.cfg.runAgent == nil {
+		m.cfg.runAgent = runAsAgent
+	}
+	return m.start(ctx, ofCommand(start, filepath.Join(filepath.Dir(t.TempDir()), "state")), mark)
+}
+
+// runAsAgent is the runner of these tests. It runs the command of ofCommand to its end or to the end of its run, and
+// each other program as the launcher does.
+func runAsAgent(ctx context.Context, settings agentrun.Settings, program agentrun.Program, host agentrun.Host, daemon agentrun.Daemon, to agentrun.Dispatch) error {
+	if settings.RoleType != commandRoleType {
+		return agentrun.Run(ctx, settings, program, host, daemon, to)
+	}
+	process, err := host.Start(ctx, agentrun.Command{Argv: program.Command().Argv,
+		Environment: append(slices.Clone(settings.Environment), newWorkspaceVariable+"="+strconv.FormatBool(!settings.NewWorkspace.IsZero()))})
+	if err != nil {
+		return err
+	}
+	if conversation := shimwire.EnvValue(settings.Environment, claudelaunch.SessionVariable); conversation != "" {
+		daemon.Changed(agentrun.State{Conversation: conversation})
+	}
+	ended := make(chan struct{})
+	go func() { _, _ = io.Copy(io.Discard, process) }()
+	go func() {
+		defer close(ended)
+		_ = process.Wait()
+	}()
+	select {
+	case <-ctx.Done():
+	case <-ended:
+	}
+	end, done := context.WithTimeout(context.Background(), 10*time.Second)
+	defer done()
+	return errors.Join(process.End(end), process.Close())
 }
 
 func (g *rig) childStart(generation uint64, marker string, files map[string]string) shimwire.LauncherStart {
@@ -593,7 +663,7 @@ func TestAStartReadAfterTheStopOfItsGenerationStartsNoChild(t *testing.T) {
 	g.stop(5)
 }
 
-func (g *rig) told(generation uint64, expansion string, env []string, resume string) string {
+func (g *rig) told(generation uint64, expansion string, env []string) string {
 	g.t.Helper()
 	told := filepath.Join(g.t.TempDir(), "told")
 	command := shimwire.LauncherStart{
@@ -631,15 +701,10 @@ func TestRoleLaunchKeepsPodGitConfiguration(t *testing.T) {
 	g := newRig(t)
 	got := g.told(1, `$(git config --get-all fixture.setting)`, []string{
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=fixture.setting", "GIT_CONFIG_VALUE_0=role",
-	}, "")
+	})
 	if got != "pod\nrole" {
 		t.Fatalf("role's git reads %q, want pod configuration followed by launch configuration", got)
 	}
-}
-
-func (g *rig) toldRecreated(generation uint64, env []string, resume string) string {
-	g.t.Helper()
-	return g.told(generation, "$"+WorkspaceRecreatedVariable, env, resume)
 }
 
 func newWorkspace(t *testing.T) string {
@@ -1245,7 +1310,7 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 			if !strings.Contains(out.String(), "tester: role-init: the role's gh directory: no such file\n") {
 				t.Fatalf("the generation's unfinished last line never reached the log whole: %q", out.String())
 			}
-			if setup := strings.Contains(out.String(), "failed before it started the shim"); setup != (tc.want.Code == shimwire.LauncherExitSetupFailed) {
+			if setup := strings.Contains(out.String(), "failed before it started the agent"); setup != (tc.want.Code == shimwire.LauncherExitSetupFailed) {
 				t.Fatalf("the launcher's line naming a setup failure is there: %v, want %v; the log: %s", setup, !setup, out.String())
 			}
 		})
@@ -1311,7 +1376,7 @@ func TestAStartAfterTheContainersStopIsRefused(t *testing.T) {
 	m := &manager{role: "controller", private: t.TempDir(), requests: map[string]request{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got := m.start(ctx, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exit 0"}}, startMark{})
+	got := startCommand(ctx, t, m, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exit 0"}}, startMark{})
 	if got.OK || !strings.Contains(got.Error, "stopping") {
 		t.Fatalf("start after the container's stop = %#v, want a refusal", got)
 	}
@@ -1745,7 +1810,7 @@ func TestStopCannotProveAnAmbiguousStartEndedUntilCleanupSucceeds(t *testing.T) 
 	}}
 	m.cfg.SessionDialer = dialer.build
 	start := shimwire.LauncherStart{ID: "start-5", Generation: 5, Argv: []string{"/bin/true"}}
-	refused := m.start(t.Context(), start, startMark{})
+	refused := startCommand(t.Context(), t, m, start, startMark{})
 	if refused.OK || refused.Disposition != shimwire.StartMayHaveRun || !strings.Contains(refused.Error, errCommandLeft.Error()) {
 		t.Fatalf("Start = %+v, want refused with a command left in its scope", refused)
 	}
@@ -1762,14 +1827,21 @@ func TestStopCannotProveAnAmbiguousStartEndedUntilCleanupSucceeds(t *testing.T) 
 	}
 }
 
+// resuming makes start one of Claude Code that goes on with a conversation, which the database of the file dsn holds.
+func resuming(start shimwire.LauncherStart, dsn string) shimwire.LauncherStart {
+	start.Agent = &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Conversation: claudeSession}
+	start.Env = append(start.Env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage)
+	if dsn != "" {
+		start.Env = append(start.Env, ompsessions.DSNFileVariable+"="+dsn)
+	}
+	return start
+}
+
 func TestAResumeLookupFailureProvesTheAgentDidNotStart(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "child")
-	command := g.childStart(5, marker, nil)
-	command.ResumeSession = "a73401a7-e801-46bd-b838-000000000001"
-	command.Argv = append(command.Argv, "--resume="+command.ResumeSession)
-	command.Env = append(command.Env, ompsessions.DSNFileVariable+"="+filepath.Join(t.TempDir(), "missing-dsn"))
+	command := resuming(g.childStart(5, marker, nil), filepath.Join(t.TempDir(), "missing-dsn"))
 
 	got := g.start(command)
 	if got.OK || got.Session != shimwire.SessionStoreUnreachable || got.Disposition != shimwire.StartNotStarted {
@@ -1791,10 +1863,7 @@ func TestADirectoryThatCannotBeRemovedLeavesNoStartUndecided(t *testing.T) {
 		t.Fatal(err)
 	}
 	marker := filepath.Join(t.TempDir(), "child")
-	command := g.childStart(5, marker, nil)
-	command.ResumeSession = "a73401a7-e801-46bd-b838-000000000001"
-	command.Argv = append(command.Argv, "--resume="+command.ResumeSession)
-	command.Env = append(command.Env, ompsessions.DSNFileVariable+"="+dsn)
+	command := resuming(g.childStart(5, marker, nil), dsn)
 
 	away := g.private + ".away"
 	blocked := make(chan error, 1)

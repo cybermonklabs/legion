@@ -36,7 +36,6 @@ const (
 	controllerLiveScenarioEnv = "LEGION_CONTROLLER_LIVE_SCENARIO"
 	controllerLiveEnv         = "LEGION_CONTROLLER_LIVE_TEST"
 	controllerLiveDirEnv      = "LEGION_CONTROLLER_LIVE_DIR"
-	controllerLiveAgentEnv    = "LEGION_CONTROLLER_LIVE_AGENT"
 	controllerLiveHoldEnv     = "LEGION_CONTROLLER_LIVE_HOLD"
 	controllerLiveRunEnv      = "LEGION_CONTROLLER_LIVE_RUN"
 	controllerLiveSizesEnv    = "LEGION_CONTROLLER_LIVE_SIZES"
@@ -330,7 +329,7 @@ type controllerLiveRun struct {
 	guardStarted bool
 	ended        map[int]controllerLiveEnded
 
-	shim, agent, command int
+	agent, command int
 }
 
 func (r *controllerLiveRun) run() (pass, fail string) {
@@ -485,6 +484,7 @@ func (r *controllerLiveRun) startGeneration() string {
 		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
+		runAgent:  runAsAgent,
 	}, "controller", token)
 	cfg.newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
 		guard.Observe = r.watch.observe
@@ -523,17 +523,17 @@ func (r *controllerLiveRun) startGeneration() string {
 		return err.Error()
 	}
 	started := conn.start(shimwire.LauncherStart{
-		ID: "start-1", Generation: 1, Argv: []string{self, shimArgument},
+		ID: "start-1", Generation: 1, Argv: []string{r.agentExe, "--mode"},
+		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: r.agentExe, Role: "controller"},
 		Env: []string{
-			controllerLiveEnv + "=shim", controllerLiveDirEnv + "=" + r.dir, controllerLiveAgentEnv + "=" + r.agentExe,
+			controllerLiveEnv + "=agent", controllerLiveDirEnv + "=" + r.dir,
 			controllerLiveHoldEnv + "=" + strconv.Itoa(r.hold), controllerLiveRunEnv + "=" + string(run),
 			"LEGION_WORKSPACE=" + filepath.Join(r.t.TempDir(), "workspace"),
 		},
 	})
 	if !started.OK || conn.latest.Child == nil {
-		return fmt.Sprintf("the start is answered %+v with the state %+v, want the shim running", started, conn.latest)
+		return fmt.Sprintf("the start is answered %+v with the state %+v, want the agent running", started, conn.latest)
 	}
-	r.shim = conn.latest.Child.PID
 	r.frames = &controllerLiveFrames{out: r.out, notify: make(chan struct{}, 1)}
 	go r.frames.read(conn.conn, conn.raw())
 	return ""
@@ -623,8 +623,8 @@ func (r *controllerLiveRun) awaitAgent() string {
 	if err != nil || exe == r.launcher {
 		return fmt.Sprintf("the agent runs %q (%v), want an executable apart from the launcher's %s", exe, err, r.launcher)
 	}
-	r.out.printf("helpers launcher_exe=%s shim_pid=%d agent_pid=%d agent_exe=%s agent_holds=%d command_pid=%d",
-		r.launcher, r.shim, r.agent, exe, r.hold, r.command)
+	r.out.printf("helpers launcher_exe=%s agent_pid=%d agent_exe=%s agent_holds=%d command_pid=%d",
+		r.launcher, r.agent, exe, r.hold, r.command)
 	return ""
 }
 
@@ -690,13 +690,11 @@ func (r *controllerLiveRun) awaitGrow() (pass, fail string) {
 		return "", fmt.Sprintf("the report names the executable %q, want python3's", k.Executable)
 	case late != "":
 		return "", late
-	case !controllerLiveAlive(r.shim):
-		return "", fmt.Sprintf("the shim pid=%d is gone", r.shim)
 	case !controllerLiveAlive(r.agent):
 		return "", fmt.Sprintf("the agent pid=%d is gone", r.agent)
 	}
-	return fmt.Sprintf("the guard ended the grower pid=%d (executable=%q) by SIGKILL at a reading of %d (%.2f%% of the limit), %s after its first reading at or above the mark, one launcher_memory_kill reached the daemon, and the shim pid=%d and the agent pid=%d live",
-		k.PID, k.Executable, k.ReadingBytes, controllerLivePercent(k.ReadingBytes, k.LimitBytes), took, r.shim, r.agent), ""
+	return fmt.Sprintf("the guard ended the grower pid=%d (executable=%q) by SIGKILL at a reading of %d (%.2f%% of the limit), %s after its first reading at or above the mark, one launcher_memory_kill reached the daemon, and the agent pid=%d live",
+		k.PID, k.Executable, k.ReadingBytes, controllerLivePercent(k.ReadingBytes, k.LimitBytes), took, r.agent), ""
 }
 
 func (r *controllerLiveRun) awaitMapped() (pass, fail string) {
@@ -722,8 +720,6 @@ func (r *controllerLiveRun) awaitMapped() (pass, fail string) {
 		return "", fmt.Sprintf("the guard ended %s while the reader held a mapped file, whose pages are no anonymous memory", controllerLiveKills(kills))
 	case !status.Exited() || status.ExitStatus() != 0:
 		return "", fmt.Sprintf("the reader pid=%d ended with %s and not exit status 0", r.command, controllerLiveStatus(status))
-	case !controllerLiveAlive(r.shim):
-		return "", fmt.Sprintf("the shim pid=%d is gone", r.shim)
 	case !controllerLiveAlive(r.agent):
 		return "", fmt.Sprintf("the agent pid=%d is gone", r.agent)
 	}
@@ -761,14 +757,12 @@ func (r *controllerLiveRun) awaitShared() (pass, fail string) {
 			first.PID, controllerLiveName(names, first.PID), first.Executable, first.SizeBytes, controllerLivePIDOf(names, "grower"))
 	case late != "":
 		return "", late
-	case !controllerLiveAlive(r.shim):
-		return "", fmt.Sprintf("the shim pid=%d is gone", r.shim)
 	case !controllerLiveAlive(r.agent):
 		return "", fmt.Sprintf("the agent pid=%d is gone", r.agent)
 	}
-	return fmt.Sprintf("the guard ended the grower pid=%d first (size=%d at a reading of %d, %.2f%% of the limit), %s after its first reading at or above the mark, beside the probe's parent pid=%d and its three sleeping forks of a %d-byte block, %d kills in all, and the shim pid=%d and the agent pid=%d live",
+	return fmt.Sprintf("the guard ended the grower pid=%d first (size=%d at a reading of %d, %.2f%% of the limit), %s after its first reading at or above the mark, beside the probe's parent pid=%d and its three sleeping forks of a %d-byte block, %d kills in all, and the agent pid=%d live",
 		first.PID, first.SizeBytes, first.ReadingBytes, controllerLivePercent(first.ReadingBytes, first.LimitBytes), took,
-		controllerLivePIDOf(names, "parent"), r.sharedBytes, len(kills), r.shim, r.agent), ""
+		controllerLivePIDOf(names, "parent"), r.sharedBytes, len(kills), r.agent), ""
 }
 
 func (r *controllerLiveRun) awaitTraced() (pass, fail string) {
@@ -805,8 +799,6 @@ func (r *controllerLiveRun) awaitTraced() (pass, fail string) {
 	t := r.watch.traceCopy()
 	first := t.kills[0]
 	switch {
-	case !controllerLiveAlive(r.shim):
-		return "", fmt.Sprintf("the shim pid=%d is gone", r.shim)
 	case !controllerLiveAlive(r.agent):
 		return "", fmt.Sprintf("the agent pid=%d is gone", r.agent)
 	case late != "":
@@ -826,9 +818,9 @@ func (r *controllerLiveRun) awaitTraced() (pass, fail string) {
 		}
 	}
 	longest, _, measured := controllerLiveLongestExit(t.kills)
-	return fmt.Sprintf("the guard ended %d processes of %s, %d of its %d growers, %s, and every grower and the probe exited; its first kill pid=%d, the probe's %s, at a reading of %d (%.2f%% of the limit) came %s after its first reading at or above the mark; %d times every process the guard killed at a reading had exited and a later reading at or above the mark rose %d MiB or more above that reading while a grower lived, and each time the guard's next kill acted on the first such reading; the first kill of each reading after a kill of the same rise at a reading %d MiB or more above that kill's, while a grower lived, ended a grower; the longest of %d measured times from a kill to its process's exit was %s, against the wait of %s; and the shim pid=%d and the agent pid=%d live",
+	return fmt.Sprintf("the guard ended %d processes of %s, %d of its %d growers, %s, and every grower and the probe exited; its first kill pid=%d, the probe's %s, at a reading of %d (%.2f%% of the limit) came %s after its first reading at or above the mark; %d times every process the guard killed at a reading had exited and a later reading at or above the mark rose %d MiB or more above that reading while a grower lived, and each time the guard's next kill acted on the first such reading; the first kill of each reading after a kill of the same rise at a reading %d MiB or more above that kill's, while a grower lived, ended a grower; the longest of %d measured times from a kill to its process's exit was %s, against the wait of %s; and the agent pid=%d live",
 		len(t.kills), r.scenario, ended, growers, kinds, first.PID, controllerLiveName(names, first.PID), first.ReadingBytes, controllerLivePercent(first.ReadingBytes, first.LimitBytes),
-		took, wentOn, controllerLiveGrowerStep>>20, controllerLiveGrowerStep>>20, measured, longest, r.settings.Wait, r.shim, r.agent), ""
+		took, wentOn, controllerLiveGrowerStep>>20, controllerLiveGrowerStep>>20, measured, longest, r.settings.Wait, r.agent), ""
 }
 
 func (r *controllerLiveRun) awaitGrowers(names map[int]string) string {
@@ -986,8 +978,6 @@ func (r *controllerLiveRun) awaitBand() (pass, fail string) {
 			band.outside, band.ticks, bandStart, r.mark, band.low, band.high)
 	case !status.Exited() || status.ExitStatus() != 0:
 		return "", fmt.Sprintf("the holder pid=%d ended with %s and not exit status 0", r.command, controllerLiveStatus(status))
-	case !controllerLiveAlive(r.shim):
-		return "", fmt.Sprintf("the shim pid=%d is gone", r.shim)
 	case !controllerLiveAlive(r.agent):
 		return "", fmt.Sprintf("the agent pid=%d is gone", r.agent)
 	}
@@ -1711,9 +1701,9 @@ func (f *controllerLiveFrames) stopped() string {
 	defer f.mu.Unlock()
 	switch {
 	case f.ended && f.exit != nil:
-		return fmt.Sprintf("the shim's generation ended (%+v)", *f.exit)
+		return fmt.Sprintf("the agent's generation ended (%+v)", *f.exit)
 	case f.ended:
-		return "the shim's generation ended"
+		return "the agent's generation ended"
 	case f.err != nil:
 		return fmt.Sprintf("the launcher's connection ended (%v)", f.err)
 	}
@@ -2098,8 +2088,6 @@ func controllerLiveHelper() {
 	part := os.Getenv(controllerLiveEnv)
 	var err error
 	switch part {
-	case "shim":
-		err = controllerLiveShim()
 	case "agent":
 		err = controllerLiveAgent()
 	default:
@@ -2109,20 +2097,6 @@ func controllerLiveHelper() {
 		fmt.Fprintf(os.Stderr, "controller live test %s: %v\n", part, err)
 		os.Exit(1)
 	}
-}
-
-func controllerLiveShim() error {
-	agent := exec.Command(os.Getenv(controllerLiveAgentEnv), "--mode", "rpc")
-	agent.Env = append(os.Environ(), controllerLiveEnv+"=agent")
-	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
-	if _, err := agent.StdinPipe(); err != nil {
-		return err
-	}
-	if err := agent.Start(); err != nil {
-		return err
-	}
-	_ = agent.Wait()
-	return nil
 }
 
 func controllerLiveAgent() error {
@@ -2235,7 +2209,6 @@ type issueLiveRun struct {
 	sampler *controllerLiveSampler
 	inits   map[string]int
 	agents  map[string]int
-	shims   map[string]int
 
 	mu           sync.Mutex
 	guardOff     string
@@ -2368,7 +2341,7 @@ func (r *issueLiveRun) prepare() string {
 		return fmt.Sprintf("read the test binary's own executable: %v", err)
 	}
 	if r.env, err = exec.LookPath("env"); err != nil {
-		return fmt.Sprintf("no env(1) to start each role's shim with its marker: %v", err)
+		return fmt.Sprintf("no env(1) to start each role's agent with its marker: %v", err)
 	}
 	if reason := r.probeRoleNamespaces(); reason != "" {
 		return reason
@@ -2449,6 +2422,7 @@ func (r *issueLiveRun) startPod() string {
 		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
+		runAgent:  runAsAgent,
 	}
 	cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleTempDir = home, homeMounts, fixed, filepath.Join(scratch, "role-tmp")
 	if err := os.MkdirAll(cfg.roleTempDir, 0o755); err != nil {
@@ -2552,7 +2526,8 @@ func (r *issueLiveRun) start(role, workspace string) shimwire.LauncherStart {
 	dir := filepath.Join(r.dir, role)
 	start := shimwire.LauncherStart{
 		ID: "start-" + role, Generation: 1,
-		Argv: []string{r.env, issueLiveEnv + "=shim", r.self, shimArgument},
+		Argv:  []string{r.env, issueLiveEnv + "=agent", filepath.Join(dir, issueLiveAgentName), "--mode"},
+		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: filepath.Join(dir, issueLiveAgentName), Role: role},
 		Env: []string{
 			issueLiveDirEnv + "=" + dir, issueLiveHoldEnv + "=" + strconv.Itoa(issueLiveAgentHold),
 			issueLiveCapEnv + "=" + strconv.FormatUint(r.growCap, 10), "LEGION_WORKSPACE=" + workspace,
@@ -2633,16 +2608,12 @@ func (r *issueLiveRun) awaitAgents() string {
 			return fmt.Sprintf("no process of the container runs role %s's agent %s", role, exe)
 		}
 		agent := processes[i]
-		shim, ok := table.Get(agent.PPID)
-		switch {
-		case !ok || shim.Exe != r.self || len(shim.Args) < 2 || shim.Args[1] != shimArgument:
-			return fmt.Sprintf("role %s's agent pid=%d is no child of the role's shim, %s run as %s: its parent pid=%d reads %+v", role, agent.PID, r.self, shimArgument, agent.PPID, shim)
-		case shim.PPID != r.inits[role]:
-			return fmt.Sprintf("role %s's shim pid=%d is no child of the role's role-init pid=%d: its parent is pid=%d", role, shim.PID, r.inits[role], shim.PPID)
+		if agent.PPID != r.inits[role] {
+			return fmt.Sprintf("role %s's agent pid=%d is no child of the role's role-init pid=%d: its parent is pid=%d", role, agent.PID, r.inits[role], agent.PPID)
 		}
 		r.agents[role] = agent.PID
-		r.out.printf("helpers role=%s role_init_pid=%d shim_pid=%d agent_pid=%d agent_exe=%s agent_holds=%d",
-			role, r.inits[role], shim.PID, agent.PID, exe, issueLiveAgentHold)
+		r.out.printf("helpers role=%s role_init_pid=%d agent_pid=%d agent_exe=%s agent_holds=%d",
+			role, r.inits[role], agent.PID, exe, issueLiveAgentHold)
 	}
 	return ""
 }
@@ -2852,8 +2823,6 @@ func issueLiveHelper() {
 	part := os.Getenv(issueLiveEnv)
 	var err error
 	switch part {
-	case "shim":
-		err = issueLiveShim()
 	case "agent":
 		err = issueLiveAgent()
 	case "warmup":
@@ -2869,36 +2838,6 @@ func issueLiveHelper() {
 		fmt.Fprintf(os.Stderr, "issue pod live test %s: %v\n", part, err)
 		os.Exit(1)
 	}
-}
-
-func issueLiveShim() error {
-	dir := os.Getenv(issueLiveDirEnv)
-	warmUp := os.Getenv(issueLiveScenarioEnv) == "warm-up"
-	if warmUp {
-		if err := issueLiveOwnPID(dir, "shim"); err != nil {
-			return err
-		}
-	}
-	agent := exec.Command(filepath.Join(dir, issueLiveAgentName), "--mode", "rpc")
-	agent.Env = append(os.Environ(), issueLiveEnv+"=agent")
-	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
-	if _, err := agent.StdinPipe(); err != nil {
-		return err
-	}
-	if err := agent.Start(); err != nil {
-		return err
-	}
-	if warmUp && filepath.Base(dir) == issueLiveGrower {
-		warm := exec.Command(filepath.Join(dir, "node"), "--liftoff-only", filepath.Join(dir, "lib", "dist", "bin", "codegraph.js"), "index")
-		warm.Env = append(os.Environ(), issueLiveEnv+"=warmup")
-		warm.Stdout, warm.Stderr = os.Stdout, os.Stderr
-		if err := warm.Start(); err != nil {
-			return err
-		}
-		go func() { _ = warm.Wait() }()
-	}
-	_ = agent.Wait()
-	return nil
 }
 
 func issueLiveAgent() error {
@@ -3123,10 +3062,8 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 	dir := filepath.Join(r.dir, issueLiveGrower)
 	if reason := r.await(controllerLiveStartBound, "the warm-up and its child's holds and both idle agents", func() bool {
 		for _, role := range issueLiveRoles {
-			for _, name := range []string{"shim.pid", "agent.pid"} {
-				if _, err := os.Stat(filepath.Join(r.dir, role, name)); err != nil {
-					return false
-				}
+			if _, err := os.Stat(filepath.Join(r.dir, role, "agent.pid")); err != nil {
+				return false
 			}
 		}
 		for _, name := range []string{"warmup.held", "warmupchild.held"} {
@@ -3138,21 +3075,17 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 	}, r.warmUpSetupHalted); reason != "" {
 		return "", reason
 	}
-	r.agents, r.shims = map[string]int{}, map[string]int{}
+	r.agents = map[string]int{}
 	for _, role := range issueLiveRoles {
 		roleDir := filepath.Join(r.dir, role)
-		shim, err := r.issueLiveChild(r.inits[role], r.self, shimArgument, filepath.Join(roleDir, "shim.pid"))
+		agent, err := r.issueLiveChild(r.inits[role], filepath.Join(roleDir, issueLiveAgentName), "--mode", filepath.Join(roleDir, "agent.pid"))
 		if err != nil {
 			return "", err.Error()
 		}
-		agent, err := r.issueLiveChild(shim, filepath.Join(roleDir, issueLiveAgentName), "--mode", filepath.Join(roleDir, "agent.pid"))
-		if err != nil {
-			return "", err.Error()
-		}
-		r.shims[role], r.agents[role] = shim, agent
+		r.agents[role] = agent
 	}
 	node := filepath.Join(dir, "node")
-	leader, err := r.issueLiveChild(r.shims[issueLiveGrower], node, "index", filepath.Join(dir, "warmup.pid"))
+	leader, err := r.issueLiveChild(r.agents[issueLiveGrower], node, shimwire.OpWarmCodegraphPodRun, filepath.Join(dir, "warmup.pid"))
 	if err != nil {
 		return "", err.Error()
 	}
@@ -3166,7 +3099,7 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 			_ = unix.Close(fd)
 		}
 	}()
-	for _, pid := range []int{leader, child, r.agents["tester"], r.agents["reviewer"], r.shims["tester"], r.shims["reviewer"]} {
+	for _, pid := range []int{leader, child, r.agents["tester"], r.agents["reviewer"]} {
 		fd, err := unix.PidfdOpen(pid, 0)
 		if err != nil {
 			return "", fmt.Sprintf("hold helper pid=%d by pidfd: %v", pid, err)
@@ -3350,8 +3283,8 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 	}
 	f := issueLiveWarmUpFacts{
 		leader: leader, children: []int{child}, commands: commands, mark: r.mark,
-		agents: []int{r.agents["tester"], r.agents["reviewer"]}, shims: []int{r.shims["tester"], r.shims["reviewer"]},
-		alive: map[int]bool{}, reports: map[string][]shimwire.LauncherMemoryKill{}, pid1: os.Getpid() == 1,
+		agents: []int{r.agents["tester"], r.agents["reviewer"]},
+		alive:  map[int]bool{}, reports: map[string][]shimwire.LauncherMemoryKill{}, pid1: os.Getpid() == 1,
 	}
 	for pid, fd := range pidfds {
 		f.alive[pid] = !controllerLivePidfdExited(fd) && controllerLiveAlive(pid)
@@ -3404,7 +3337,7 @@ type issueLiveWarmUpFacts struct {
 	next               controllerLiveReading
 	mark               uint64
 	reports            map[string][]shimwire.LauncherMemoryKill
-	agents, shims      []int
+	agents             []int
 	alive              map[int]bool
 	pid1, guardStarted bool
 	guardOff           string
@@ -3451,11 +3384,11 @@ func issueLiveWarmUpJudge(f issueLiveWarmUpFacts) []issueLiveCheck {
 		}
 	}
 	check("no_warm_up_report", noReport, "leader=%d children=%v reports=%v", f.leader, f.children, f.reports)
-	alive := len(f.agents) == 2 && len(f.shims) == 2
-	for _, pid := range slices.Concat(f.agents, f.shims) {
+	alive := len(f.agents) == 2
+	for _, pid := range f.agents {
 		alive = alive && pid > 0 && f.alive[pid]
 	}
-	check("agents_alive", alive, "agents=%v shims=%v alive=%v", f.agents, f.shims, f.alive)
+	check("agents_alive", alive, "agents=%v alive=%v", f.agents, f.alive)
 	check("pid1_alive", f.pid1, "the test is alive to write this verdict; pid1=%t", f.pid1)
 	check("guard_on", f.guardStarted && f.guardOff == "", "started=%t off_line=%q", f.guardStarted, f.guardOff)
 	return checks
@@ -3515,6 +3448,15 @@ func issueLiveWarmUpAgent() error {
 	dir := os.Getenv(issueLiveDirEnv)
 	if err := issueLiveOwnPID(dir, "agent"); err != nil {
 		return err
+	}
+	if filepath.Base(dir) == issueLiveGrower {
+		warm := exec.Command(filepath.Join(dir, "node"), paneHostArgument, shimwire.OpWarmCodegraphPodRun, dir)
+		warm.Env = append(os.Environ(), issueLiveEnv+"=warmup")
+		warm.Stdout, warm.Stderr = os.Stdout, os.Stderr
+		if err := warm.Start(); err != nil {
+			return err
+		}
+		go func() { _ = warm.Wait() }()
 	}
 	gone := make(chan struct{})
 	go func() {

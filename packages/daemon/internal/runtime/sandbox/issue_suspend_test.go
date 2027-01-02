@@ -105,11 +105,11 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	var resumed string
 	for _, frame := range g.sent(rootToken) {
 		if start, ok := frame.(shimwire.LauncherStart); ok && start.Generation == 2 {
-			resumed = start.ResumeFile
+			resumed = start.Agent.Conversation
 		}
 	}
-	if resumed != stored.SessionFile {
-		t.Fatalf("resumed session = %q, want %q", resumed, stored.SessionFile)
+	if want := sessionOf(stored.SessionFile); resumed != want {
+		t.Fatalf("resumed session = %q, want %q", resumed, want)
 	}
 	if err := g.r.SuspendIssue(context.Background(), testTree, testTree, authorize); err != nil {
 		t.Fatalf("stale close: %v", err)

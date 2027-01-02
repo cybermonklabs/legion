@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,9 +24,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 const loginThumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
@@ -613,114 +610,6 @@ func TestTheKeyDirectoryOfARoleIsTheOneItsOwnNamespaceBinds(t *testing.T) {
 	}
 }
 
-func TestTheDaemonGetsTheSameBytesFromAShimAndFromTheLauncher(t *testing.T) {
-	t.Parallel()
-	r := newLoginRig(t)
-	r.open(t)
-	mine := map[string][]byte{}
-	for name, frame := range map[string]any{
-		"hello":      r.login.Identity(),
-		"enrollment": r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9}),
-		"token":      r.login.Token(shimwire.AgentSecretsToken{ID: "tok-1", Generation: 9}),
-	} {
-		line, err := json.Marshal(frame)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mine[name] = line
-	}
-	for name, line := range shimLoginBytes(t, r.binary) {
-		if !bytes.Equal(mine[name], line) {
-			t.Errorf("%s: the launcher sends %s, the shim sends %s", name, mine[name], line)
-		}
-	}
-}
-
-func shimLoginBytes(t *testing.T, binary string) map[string][]byte {
-	t.Helper()
-	dir := t.TempDir()
-	keyDir := filepath.Join(dir, "keys")
-	tokenFile := filepath.Join(dir, "token")
-	if err := os.Mkdir(keyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(tokenFile, []byte(loginPodToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	socket := testtmp.Socket(t, "shim")
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = listener.Close() }()
-	ctx, stop := context.WithCancel(t.Context())
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		_, _ = shim.Run(ctx, shim.Config{
-			Network: "unix", Address: socket, BootToken: "boot",
-			Argv: []string{"/bin/sh", "-c", "exec sleep 120"},
-			Env: []string{"PATH=" + filepath.Dir(binary) + ":/usr/bin:/bin", "AGENT_SECRETS_KEY_DIR=" + keyDir,
-				"AGENT_SECRETS_URL=http://broker.test", "LOGIN_TEST_RENEW_EXIT=76"},
-			AgentSecrets: &shim.AgentSecrets{KeyDir: keyDir, TokenFile: tokenFile, Binary: binary},
-		})
-	}()
-	t.Cleanup(func() {
-		stop()
-		<-ended
-	})
-	conn, err := listener.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close() }()
-	reader, writer := shimwire.NewReader(conn), shimwire.NewWriter(conn)
-	next := func(want string) shimwire.Frame {
-		t.Helper()
-		for range 64 {
-			frame, err := readFrame(reader)
-			if err != nil {
-				t.Fatalf("read a %s from the shim: %v", want, err)
-			}
-			if frame.FrameType() == want {
-				return frame
-			}
-		}
-		t.Fatalf("the shim sent no %s", want)
-		return nil
-	}
-	hello, ok := next(shimwire.TypeHello2).(shimwire.Hello2)
-	if !ok || hello.AgentSecrets == nil {
-		t.Fatalf("the shim's hello carries no login: %#v", hello)
-	}
-	lines := map[string][]byte{}
-	for name, frame := range map[string]any{"hello": hello.AgentSecrets} {
-		line, err := json.Marshal(frame)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lines[name] = line
-	}
-	if err := writer.WriteFrame(shimwire.HelloAck{}); err != nil {
-		t.Fatal(err)
-	}
-	for name, request := range map[string]shimwire.Frame{
-		"enrollment": shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7"},
-		"token":      shimwire.AgentSecretsToken{ID: "tok-1"},
-	} {
-		if err := writer.WriteFrame(request); err != nil {
-			t.Fatal(err)
-		}
-		answer := next(request.FrameType() + "-result")
-		line, err := json.Marshal(answer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lines[name] = line
-	}
-	return lines
-}
-
 func TestALauncherWithNoRunRefusesTheTwoRequestsOfTheDaemon(t *testing.T) {
 	t.Parallel()
 	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}}
@@ -734,14 +623,6 @@ func TestALauncherWithNoRunRefusesTheTwoRequestsOfTheDaemon(t *testing.T) {
 	}
 	if malformed := m.agentSecretsToken(shimwire.AgentSecretsToken{Generation: 9}); malformed.OK || !strings.Contains(malformed.Error, "id") {
 		t.Errorf("a token request without an id = %+v, want a refusal that names the id", malformed)
-	}
-}
-
-func TestAStartOfTodaysWayGetsNoLoginOfTheLaunchersOwn(t *testing.T) {
-	t.Parallel()
-	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}}
-	if login := NewAgentLogin(m, shimwire.LauncherStart{ID: "start-9", Generation: 9, Argv: []string{"/opt/legion/bin/legion", "worker-shim"}}); login != nil {
-		t.Fatalf("a start with a shim of its own got the login %+v, want none", login)
 	}
 }
 

@@ -696,9 +696,8 @@ func TestProjectReleaseRefusesTheOperatorsStartsThroughTheCommands(t *testing.T)
 	released.Store(true)
 	claim := "--claim=" + string(architectClaim)
 	for name, args := range map[string][]string{
-		"spawn":   append(d.spawnArgs()[1:], "--wait", "5s"),
-		"retry":   append(d.reach(), claim),
-		"deliver": append(d.reach(), claim, "--task", "Carry on."),
+		"spawn": append(d.spawnArgs()[1:], "--wait", "5s"),
+		"retry": append(d.reach(), claim),
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, _, errb := d.claims(append([]string{name}, args...)...)

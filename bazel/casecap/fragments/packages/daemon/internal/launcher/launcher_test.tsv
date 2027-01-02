@@ -136,7 +136,6 @@
 ["TestAReportWhoseSendPanicsLeavesWhatItCarriedForTheNext"]	300
 ["TestAReportedSweepWhoseFirstLineAfterItPanicsHasBeenReadForARise"]	300
 ["TestARequestNamingADescriptorBelowTheFirstPassedIsRefused"]	300
-["TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSession"]	300
 ["TestAResumeUnderASessionDatabaseIsServedThroughTheProxy"]	300
 ["TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase"]	300
 ["TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch"]	300
@@ -348,7 +347,6 @@
 ["TestOnlyAGVisorWriterGenerationReadsTheTraceScope"]	300
 ["TestOnlyANameGoGivesABuildTreeIsAnEntryOfTMPDIR"]	300
 ["TestOnlyTheMountsAPathReachesAreCarried"]	300
-["TestOnlyTheSingleRoleShimIsToldToReapOrphans"]	300
 ["TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne"]	300
 ["TestPGDiskACheckThatCannotReadTheDiskLogsAndEnsures"]	300
 ["TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyCluster"]	300
@@ -410,8 +408,6 @@
 ["TestSessionPeerStandInHelper"]	300
 ["TestStaleGitLockNoteCarriesTheLaunchersSweepNumbers"]	300
 ["TestStartRefusesAResumeWithNoURLFile"]	300
-["TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone"]	300
-["TestStartUnderSQLStorageResumesOnlyASessionTheTableHolds"]	300
 ["TestStartsAreIdempotentAndRefusedBeforeWriting"]	300
 ["TestStartsOf86And91RaiseNothingAndAThirdOf92RaisesARise"]	300
 ["TestTheAgeGuardReadsTheNewestTimeAnywhereInAnEntry"]	300
@@ -496,7 +492,6 @@
 ["TestTheSessionPeerCheckKnowsAWrappedAgentOnlyOnceTheWrapperHasExeced"]	300
 ["TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher"]	300
 ["TestTheSessionPeerCheckRefusesAProcessThatTookTheAgentsPid"]	300
-["TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent"]	300
 ["TestTheShippedDeletersRemovalFollowsNoLinkIntoTheVolume"]	300
 ["TestTheSingleRoleLauncherInstallsThePushedCheckOnce"]	300
 ["TestTheSizeWalkHoldsABatchOfALevelsNamesAndNotAllOfThem"]	300

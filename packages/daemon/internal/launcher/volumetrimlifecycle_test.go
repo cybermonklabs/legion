@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -287,7 +286,7 @@ func TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInside
 		stopAt  = 10
 		listing = 150 * time.Millisecond
 	)
-	grace := shim.DefaultStopGrace
+	const grace = 30 * time.Second
 	f := newTrimFixture(t, 40)
 	if listed := time.Duration(len(f.entries)) * step; listed <= volumeSweepBudget {
 		t.Fatalf("the listing reads the trimmer's clock at least once for each of %d entries, %s of it, want past the %s budget: the case would not stage a listing longer than the budget",
@@ -352,7 +351,7 @@ func TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInside
 func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace(t *testing.T) {
 	t.Parallel()
 	const blockAt = 3
-	grace := shim.DefaultStopGrace
+	const grace = 30 * time.Second
 	f := newTrimFixture(t, 10)
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())

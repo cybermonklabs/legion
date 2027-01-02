@@ -79,9 +79,8 @@ func TestReplacementRefusesToReapAVolumeWithALegacySession(t *testing.T) {
 		}},
 	}
 	g := supersededIssue(t, withOptions(func(o *Options) { o.Store = store }))
-	g.launcher(workerToken)
 
-	_, err := g.r.Spawn(g.ctx, workerSpec(t))
+	_, err := g.spawnPastTheWaitForReports(workerSpec(t))
 	if err == nil {
 		t.Fatal("replacement succeeded, want it to refuse reaping the legacy session volume")
 	}
@@ -106,8 +105,7 @@ func TestReplacementReapsAfterALegacySessionIsForgotten(t *testing.T) {
 		}},
 	}
 	g := supersededIssue(t, withOptions(func(o *Options) { o.Store = store }))
-	g.launcher(workerToken)
-	if _, err := g.r.Spawn(g.ctx, workerSpec(t)); err == nil {
+	if _, err := g.spawnPastTheWaitForReports(workerSpec(t)); err == nil {
 		t.Fatal("replacement succeeded before the session was forgotten")
 	}
 
@@ -183,7 +181,9 @@ func TestReplacementReapsOnlyDatabaseBackedOrEmptySessions(t *testing.T) {
 				}
 			}
 
-			g.spawn(workerSpec(t))
+			if _, err := g.spawnPastTheWaitForReports(workerSpec(t)); err != nil {
+				t.Fatalf("replacement: %v", err)
+			}
 
 			if s := g.sandbox(SandboxName(workerToken)); s == nil || s.UID == "uid-sandbox-superseded" {
 				t.Fatalf("Sandbox after replacement = %+v, want a replacement after %s", s, tc.name)

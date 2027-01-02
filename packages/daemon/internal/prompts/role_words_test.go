@@ -167,7 +167,7 @@ func TestTheTextOfAControllerNamesCommandsAndNoOperation(t *testing.T) {
 	}
 }
 
-func TestTheComposerWritesOnlyTheTextsThatARoleGets(t *testing.T) {
+func TestTheComposerWritesEachPartAndEachTextOfARole(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	if _, err := New(stateDir); err != nil {
@@ -182,11 +182,11 @@ func TestTheComposerWritesOnlyTheTextsThatARoleGets(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"claude-mechanics.md", "codex-mechanics.md", "common.md", "architect+architect-child+architect-operations+pod+common.md",
-		"architect+architect-root+architect-operations+pod+common.md", "architect-operations+pod+common.md", "checker+pod+common.md",
-		"common+controller-headless.md", "common+controller-interactive.md", "controller+common+controller-headless.md", "controller+common+controller-interactive.md",
+	want := []string{"architect-child.md", "architect-operations.md", "architect-root.md", "architect.md", "checker.md", "claude-mechanics.md", "codex-mechanics.md", "common.md",
+		"architect+architect-child+architect-operations+pod+common.md", "architect+architect-root+architect-operations+pod+common.md", "architect-operations+pod+common.md",
+		"checker+pod+common.md", "common+controller-headless.md", "common+controller-interactive.md", "controller+common+controller-headless.md", "controller+common+controller-interactive.md",
 		"implementer+pod+common.md", "merger+pod+common.md", "planner+pod+common.md", "pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md",
-		"implementer.md", "planner.md", "pod.md", "reviewer.md", "tester.md"}
+		"controller-headless.md", "controller-interactive.md", "controller.md", "implementer.md", "merger.md", "planner.md", "pod.md", "reviewer.md", "tester.md"}
 	if !slices.Equal(written, want) {
 		t.Errorf("the composer writes %q, want only %q", written, want)
 	}

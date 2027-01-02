@@ -278,7 +278,27 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	}
 }
 
-func TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent(t *testing.T) {
+func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher(t *testing.T) {
+	t.Parallel()
+	r := newPeerRig(t)
+	r.pod.add(
+		guardProcess{pid: peerAgent, ppid: peerInit, exe: "/usr/bin/node", args: []string{"node", "/opt/adapter.js"}, ns: testerNamespace},
+		guardProcess{pid: peerBroker, ppid: peerAgent, exe: "/usr/local/bin/claude", args: []string{"/usr/local/bin/claude"}, ns: testerNamespace},
+	)
+	r.start.Agent = &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Executable: "/usr/local/bin/claude"}
+	check := r.check(t)
+	for _, pid := range []int{peerAgent, peerBroker, peerShim, peerCommand} {
+		const want = "generation 4 does not run Oh My Pi, so only the launcher writes its session"
+		if err := check.admit(sessionproxy.Peer{PID: pid}); err == nil || err.Error() != want {
+			t.Errorf("pid %d was answered %v; want %q", pid, err, want)
+		}
+	}
+	if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
+		t.Errorf("the launcher was refused: %v", err)
+	}
+}
+
+func TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsInitOrItsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -410,8 +430,8 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 		start shimwire.LauncherStart
 		env   []string
 	}{
-		{"an Oh My Pi generation", shimwire.LauncherStart{Generation: 4}, nil},
-		{"a Claude Code generation", shimwire.LauncherStart{Generation: 5}, claude},
+		{"an Oh My Pi generation", shimwire.LauncherStart{Generation: 4, Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: testExecutable(t)}}, nil},
+		{"a Claude Code generation", shimwire.LauncherStart{Generation: 5, Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode}}, claude},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, clientURL, err := r.session(t, tc.start, tc.env)
@@ -518,18 +538,14 @@ func TestAnOhMyPiWriterStartMustNameItsAgentsExecutableAsAnAbsolutePath(t *testi
 	}
 	for _, tc := range []struct {
 		name  string
-		agent string
 		env   []string
 		order *shimwire.LauncherAgentOrder
 		want  string
 	}{
-		{"no agent executable", "", nil, nil, "generation 4: an Oh My Pi start with the session writer token must name the agent's executable (agentExecutable), and this start names none"},
-		{"a relative agent executable", "omp", nil, nil, `generation 4: the agent's executable "omp" is not an absolute path`},
-		{"an absolute agent executable", testExecutable(t), nil, nil, ""},
-		{"a Claude Code start", "", claude, nil, ""},
-		{"an order over ACP with no file", "", nil, overACP(""), "generation 4: an Oh My Pi order must name Oh My Pi's own file (agent.executable), and this one names none"},
-		{"an order over ACP with a relative file", "", nil, overACP("omp"), `generation 4: the agent's executable "omp" is not an absolute path`},
-		{"an order over ACP with an absolute file", "", nil, overACP(testExecutable(t)), ""},
+		{"a Claude Code order", claude, &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode}, ""},
+		{"an order over ACP with no file", nil, overACP(""), "generation 4: an Oh My Pi order must name Oh My Pi's own file (agent.executable), and this one names none"},
+		{"an order over ACP with a relative file", nil, overACP("omp"), `generation 4: the agent's executable "omp" is not an absolute path`},
+		{"an order over ACP with an absolute file", nil, overACP(testExecutable(t)), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWriterRig(t, writerDatabase, &sessionDialer{addr: idleUpstream(t)})
@@ -919,7 +935,6 @@ func (g *peerGeneration) release() {
 }
 
 func TestARealRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
-	t.Parallel()
 	g := startPeerGeneration(t, false)
 	defer g.release()
 	_, agent := g.requireAgentAdmittedAndChildRefused()
@@ -992,7 +1007,6 @@ func (g *peerGeneration) requireAgentAdmittedAndChildRefused() (*memoryguard.Tab
 }
 
 func TestTheWriterTokenIsInNoEnvironmentAndNoFileOfItsGeneration(t *testing.T) {
-	t.Parallel()
 	g := startPeerGeneration(t, false)
 	defer g.release()
 	for _, entry := range strings.Split(g.said(peerAgentEnviron), "\x00") {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const claudeMessage = `{"type":"user","message":{"role":"user","content":"Say done."}}` + "\n"
@@ -373,6 +374,10 @@ func TestAResumeWhoseSessionsDirectoryCannotBeResolvedIsNoMissingSession(t *test
 var errNoHome = errors.New("no home to resolve under")
 
 type unresolvedSessions struct{ Launcher }
+
+func (u unresolvedSessions) agentRun(spec runtime.SpawnSpec, host Host, run paneRun) (shimwire.LauncherStart, error) {
+	return u.Launcher.(agentRunner).agentRun(spec, host, run)
+}
 
 func (unresolvedSessions) SessionsDir(runtime.SpawnSpec, Host, map[string]string, string) (string, error) {
 	return "", errNoHome

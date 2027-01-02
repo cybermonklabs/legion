@@ -26,7 +26,6 @@
         "Kind": "",
         "ID": ""
       },
-      "Primary": false,
       "Role": "",
       "Slug": "awaiting-md",
       "CurrentSHA256": null,
@@ -71,7 +70,6 @@
         "Kind": "user",
         "ID": "alice"
       },
-      "Primary": false,
       "Role": "",
       "Slug": "notes-md",
       "CurrentSHA256": null,
@@ -116,7 +114,6 @@
         "Kind": "user",
         "ID": "alice"
       },
-      "Primary": false,
       "Role": "",
       "Slug": "changes-md",
       "CurrentSHA256": null,
@@ -161,7 +158,6 @@
         "Kind": "",
         "ID": ""
       },
-      "Primary": false,
       "Role": "",
       "Slug": "draft-md",
       "CurrentSHA256": null,
@@ -206,7 +202,6 @@
         "Kind": "user",
         "ID": "alice"
       },
-      "Primary": true,
       "Role": "",
       "Slug": "spec",
       "CurrentSHA256": null,
@@ -251,7 +246,6 @@
         "Kind": "user",
         "ID": "alice"
       },
-      "Primary": false,
       "Role": "plan",
       "Slug": "plan-md",
       "CurrentSHA256": null,
@@ -296,7 +290,6 @@
         "Kind": "user",
         "ID": "alice"
       },
-      "Primary": false,
       "Role": "",
       "Slug": "notes-md",
       "CurrentSHA256": null,

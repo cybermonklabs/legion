@@ -25,7 +25,7 @@ import (
 func agentOrderSpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := childSpec(t)
-	spec.Backend = runtime.BackendClaude
+	spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
 	spec.AgentProgram = shimwire.AgentProgramClaudeCode
 	spec.Model = "the-model"
 	return spec

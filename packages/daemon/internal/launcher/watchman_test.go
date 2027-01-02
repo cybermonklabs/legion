@@ -404,7 +404,7 @@ func TestAGenerationOfALauncherServingNoWatchmanIsToldNoSocket(t *testing.T) {
 	t.Parallel()
 	g := newSessionRig(t, Config{})
 	carried := []string{WatchmanSockVariable + "=/var/run/legion/watchman/sock"}
-	if got := g.told(1, "${"+WatchmanSockVariable+"-unset}", carried, ""); got != "unset" {
+	if got := g.told(1, "${"+WatchmanSockVariable+"-unset}", carried); got != "unset" {
 		t.Errorf("a generation of a launcher serving no watchman ran with %s=%q, want no such variable", WatchmanSockVariable, got)
 	}
 }

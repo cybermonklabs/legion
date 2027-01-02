@@ -219,6 +219,9 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	if start.Files[bootTokenKey] != spec.BootToken {
 		t.Errorf("the start command holds the boot token %q, want the launch's own", start.Files[bootTokenKey])
 	}
+	if err := start.Validate(); err != nil || start.Agent.Directory != TreeRoot {
+		t.Errorf("the controller's order is refused (%v) or names the directory %q, want its volume's root %s", err, start.Agent.Directory, TreeRoot)
+	}
 }
 
 func TestAControllerLaunchMintsNoProvisioningToken(t *testing.T) {

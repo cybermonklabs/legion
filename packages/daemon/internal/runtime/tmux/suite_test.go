@@ -15,32 +15,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func standinClaudeLauncher(t *testing.T) Launcher {
+// standinLauncher starts a program that writes its pid and sleeps in the place of the agent of a backend.
+func standinLauncher(t *testing.T, backend runtime.Backend) Launcher {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "claude")
-	const script = `#!/bin/sh
-printf '%s\n' "$$" > "$LEGION_WORKSPACE/.claude-standin-${LEGION_ROLE}-${LEGION_GENERATION}.pid"
-exec sleep 300
-`
-	if err := testexec.WriteFile(binary, []byte(script), 0o755); err != nil {
+	program := filepath.Join(t.TempDir(), "agent")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$LEGION_WORKSPACE/.standin-" + string(backend) + "-${LEGION_ROLE}-${LEGION_GENERATION}.pid\"\nexec sleep 300\n"
+	if err := testexec.WriteFile(program, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return NewClaudeLauncher(ClaudeLaunch{Binary: binary, PluginDir: t.TempDir(), Bun: "/bin/true"})
+	if backend == runtime.BackendOmp {
+		return NewOmpLauncher(nil, program, program)
+	}
+	return NewClaudeLauncher(ClaudeLaunch{Binary: "/bin/true", PluginDir: t.TempDir(), Bun: "/bin/true", Adapter: []string{program}, SkillInstaller: "/bin/true"})
 }
 
-func standinClaudePIDFile(workspace string, spec runtime.SpawnSpec) string {
-	return filepath.Join(workspace, fmt.Sprintf(".claude-standin-%s-%d.pid", spec.Role, spec.Generation))
+func standinPIDFile(workspace string, backend runtime.Backend, spec runtime.SpawnSpec) string {
+	return filepath.Join(workspace, fmt.Sprintf(".standin-%s-%s-%d.pid", backend, spec.Role, spec.Generation))
 }
 
-func standinClaudePID(t *testing.T, panePID int, workspace string, spec runtime.SpawnSpec) int {
-	t.Helper()
-	path := standinClaudePIDFile(workspace, spec)
-	return testwait.Until(t, "Claude Code stand-in for "+string(spec.Claim)+" to start", func() (int, bool) {
-		return readStandinClaudePID(panePID, path)
-	})
-}
-
-func readStandinClaudePID(panePID int, path string) (int, bool) {
+func readStandinPID(panePID int, path string) (int, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, false
@@ -80,7 +73,7 @@ func isDescendantOf(pid, root int) bool {
 	return false
 }
 
-func TestClaudeReadinessRejectsSleepOutsideThePane(t *testing.T) {
+func TestReadinessRejectsASleepOutsideThePane(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	startSleep := func() int {
@@ -102,14 +95,14 @@ func TestClaudeReadinessRejectsSleepOutsideThePane(t *testing.T) {
 		return cmd.Process.Pid
 	}
 	panePID, unrelatedPID := startSleep(), startSleep()
-	path := filepath.Join(t.TempDir(), "claude.pid")
+	path := filepath.Join(t.TempDir(), "agent.pid")
 	if err := os.WriteFile(path, []byte(strconv.Itoa(unrelatedPID)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if pid, ready := readStandinClaudePID(panePID, path); ready {
+	if pid, ready := readStandinPID(panePID, path); ready {
 		t.Errorf("readiness accepted unrelated sleep %d for pane process %d", pid, panePID)
 	}
-	if pid, ready := readStandinClaudePID(os.Getpid(), path); !ready || pid != unrelatedPID {
+	if pid, ready := readStandinPID(os.Getpid(), path); !ready || pid != unrelatedPID {
 		t.Fatalf("readiness = (%d, %t), want actual child %d", pid, ready, unrelatedPID)
 	}
 }

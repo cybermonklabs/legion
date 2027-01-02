@@ -31,11 +31,11 @@ func TestReadUnknownWindows(t *testing.T) {
 func TestReadUnknownPanes(t *testing.T) {
 	t.Parallel()
 	stdout := "%0\t@0\t\t\"sleep 3600\"\t1790103321\n" +
-		"%1\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion worker-shim --connect unix:///s -- omp \\\"a\\n\\nb\\ttab\\\"\"\t1790103321\n" +
-		"%2\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion worker-shim --connect unix:///s -- omp\"\t1790103322\n" +
+		"%1\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion pane-host launcher --connect unix:///s -- omp \\\"a\\n\\nb\\ttab\\\"\"\t1790103321\n" +
+		"%2\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion pane-host launcher --connect unix:///s -- omp\"\t1790103322\n" +
 		"%3\t@1\tlegion-omp\tbash\t1790103322\n" +
-		"%4\t@5\tlegion-other\t/bin/sh -c \"legion worker-shim\"\t1790103322\n" +
-		"%5\t@1\tlegion-omp\t/bin/sh -c \"legion worker-shim\"\t\n" +
+		"%4\t@5\tlegion-other\t/bin/sh -c \"legion pane-host launcher\"\t1790103322\n" +
+		"%5\t@1\tlegion-omp\t/bin/sh -c \"legion pane-host launcher\"\t\n" +
 		"%6\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion pane-host launcher --connect unix:///s -- claude\"\t1790103323\n"
 	got := readUnknownPanes(stdout, "legion-omp", map[string]bool{"%2": true})
 	want := []ownedPane{
@@ -72,8 +72,8 @@ func TestAGraceZeroSweepReapsOrphansWhoseActivityIsALaterSecondThanTheSweepBegan
 			return result{stdout: fmt.Sprintf("@1\t%[1]s\t%[2]d\n@2\t%[1]s\t%[2]d\n", socket, windowsSecond.Unix())}, nil
 		case "list-panes":
 			moment = panesSecond.Add(10 * time.Millisecond)
-			return result{stdout: fmt.Sprintf("%%2\t@2\t%[1]s\t/bin/sh -c \"legion worker-shim\"\t%[2]d\n"+
-				"%%3\t@2\t%[1]s\t/bin/sh -c \"legion worker-shim\"\t%[2]d\n", socket, panesSecond.Unix())}, nil
+			return result{stdout: fmt.Sprintf("%%2\t@2\t%[1]s\t/bin/sh -c \"legion pane-host launcher\"\t%[2]d\n"+
+				"%%3\t@2\t%[1]s\t/bin/sh -c \"legion pane-host launcher\"\t%[2]d\n", socket, panesSecond.Unix())}, nil
 		case "kill-window", "kill-pane":
 			kills = append(kills, argv)
 			return result{}, nil

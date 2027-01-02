@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -274,7 +275,7 @@ const bubbleWait = time.Minute
 
 func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 	t.Helper()
-	g := &rig{t: t, conns: fake.NewConns(), dyn: newDynamic(t), kube: kubefake.NewSimpleClientset()}
+	g := &rig{t: t, conns: fake.NewConns(), dyn: newDynamic(t), kube: kubefake.NewSimpleClientset(), agentPrograms: []string{shimwire.AgentProgramOhMyPi}}
 	start := rigNow
 	g.now.Store(&start)
 	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(generationTracker{g.dyn.Tracker()}))
@@ -287,6 +288,9 @@ func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 	g.ctx, g.stop = context.WithCancel(context.Background())
 	t.Cleanup(g.stop)
 	g.store, _ = opts.Store.(*fakeStore)
+	if opts.AgentRuns == nil {
+		opts.AgentRuns = servedAgentRuns{}
+	}
 	if opts.MarkClient == nil {
 		opts.MarkClient = g.rigMarkClient()
 	}

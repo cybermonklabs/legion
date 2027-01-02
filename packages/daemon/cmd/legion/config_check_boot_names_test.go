@@ -53,17 +53,17 @@ func bootNameRows() []bootNameRow {
 		{
 			name:  "a pane variable of a provider key's own name",
 			extra: providerKey("LEDGER_REGION") + paneEnv("LEDGER_REGION", "eu"),
-			says:  "tmux runtime: pane variable LEDGER_REGION would keep provider key LEDGER_REGION from OMP: the shim refuses a key its environment already carries, and skips one whose pointer it carries\n",
+			says:  "tmux runtime: pane variable LEDGER_REGION would keep provider key LEDGER_REGION from OMP: the launcher refuses a key its environment already carries, and skips one whose pointer it carries\n",
 		},
 		{
 			name:  "a pane variable of a provider key's own name, set empty",
 			extra: providerKey("LEDGER_REGION") + paneEnv("LEDGER_REGION", `""`),
-			says:  "tmux runtime: pane variable LEDGER_REGION would keep provider key LEDGER_REGION from OMP: the shim refuses a key its environment already carries, and skips one whose pointer it carries\n",
+			says:  "tmux runtime: pane variable LEDGER_REGION would keep provider key LEDGER_REGION from OMP: the launcher refuses a key its environment already carries, and skips one whose pointer it carries\n",
 		},
 		{
 			name:  "a pane variable that is a provider key's pointer",
 			extra: providerKey("LEDGER_REGION") + paneEnv("LEDGER_REGION_FILE", "/etc/legion-ledger/region"),
-			says:  "tmux runtime: pane variable LEDGER_REGION_FILE would keep provider key LEDGER_REGION from OMP: the shim refuses a key its environment already carries, and skips one whose pointer it carries\n",
+			says:  "tmux runtime: pane variable LEDGER_REGION_FILE would keep provider key LEDGER_REGION from OMP: the launcher refuses a key its environment already carries, and skips one whose pointer it carries\n",
 		},
 		{
 			name:  "a credential-shaped pane variable",
