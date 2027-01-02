@@ -39,6 +39,7 @@ import {
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { blocksKey } from "../tree-read-state";
+import { VIEW_COLUMNS } from "../view-columns";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -207,10 +208,7 @@ export function ViewPlanSlot({
   return (
     <NoTooltips>
       {}
-      <div
-        className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]"
-        ref={panel}
-      >
+      <div className={`${VIEW_COLUMNS.plan} flex flex-col`} ref={panel}>
         <PlanFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}

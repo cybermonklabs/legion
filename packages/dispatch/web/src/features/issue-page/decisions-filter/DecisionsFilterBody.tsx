@@ -52,6 +52,7 @@ import { FAILED_READ_RETRY } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
+import { VIEW_COLUMNS } from "../view-columns";
 import { DecisionsRow } from "./DecisionsRow";
 import { useDecisionsEntries } from "./decisions-entries";
 import {
@@ -522,7 +523,7 @@ export function DecisionsFilterBody({
   const drawnBody = (
     <section
       aria-label={PRESET_NAMES.decisions}
-      className="mx-auto mt-3 mb-8 flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2"
+      className={`${VIEW_COLUMNS.decisions} mt-3 mb-8 flex flex-col max-[761px]:mt-2`}
       data-decisions-body=""
       onBlur={releaseFocus}
       onFocus={(event) => {

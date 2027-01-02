@@ -32,7 +32,7 @@ import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
-import { KEY_REPORTS, STAGE_COLUMN } from "../page-structure";
+import { KEY_REPORTS } from "../page-structure";
 import { ADDRESS_FALLBACK_WORDS, EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
 import { ContinuedRedirect, useFollowingReaderActs } from "../reader-acts";
@@ -40,6 +40,7 @@ import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
 import { KeepTextMargin, TextMarginThread } from "../TextMargin";
 import { type AddressedTextThread, useAddressedTextThread } from "../text-comment-landing";
+import { VIEW_COLUMNS } from "../view-columns";
 import { FailedLineLeaves, FailedReadLine, useRetryFocus } from "./failed-read-line";
 import { useFollowing } from "./following";
 
@@ -128,11 +129,7 @@ export function BodySlot({
   const body = (
     <NoTooltips>
       {}
-      <div
-        className={`${STAGE_COLUMN} flex flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto`}
-        data-issue-body=""
-        ref={box}
-      >
+      <div className={`${VIEW_COLUMNS.conversation} flex flex-col`} data-issue-body="" ref={box}>
         {unavailable !== undefined ? (
           <FailedLineLeaves value={undefined}>
             <ItemReadFailed

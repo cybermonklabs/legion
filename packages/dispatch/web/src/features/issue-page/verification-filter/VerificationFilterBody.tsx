@@ -69,6 +69,7 @@ import { EDITED_MARKS } from "../RowLabel";
 import { RowText } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { moveToRow } from "../useTreeKeymap";
+import { VIEW_COLUMNS } from "../view-columns";
 import {
   type CheckReading,
   STATEMENT_STATES,
@@ -480,8 +481,7 @@ const UNREADABLE_LINES: Readonly<Record<VerificationRead, string>> = {
 const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 export const CAP = `text-xs font-semibold ${pageQuietText}`;
 
-const BODY =
-  "mx-auto mt-2 mb-8 flex w-full min-w-0 max-w-[calc(100%-20px)] flex-col min-[761px]:mt-6 min-[761px]:w-[1180px] min-[761px]:max-w-[calc(100%-48px)]";
+const BODY = `${VIEW_COLUMNS.verification} mt-2 mb-8 flex flex-col min-[761px]:mt-6`;
 
 const TABLE = `flex min-w-0 flex-col gap-2 ${pageLineBorder} min-[761px]:gap-0 min-[761px]:overflow-hidden min-[761px]:rounded-lg min-[761px]:border min-[761px]:bg-page-paper`;
 

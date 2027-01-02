@@ -3,7 +3,7 @@
  *  has a list of its own, on today's page and on the new page: it stands under the view's first
  *  window in every frame of the load, asks the server for nothing until it is pressed, keeps
  *  its place when it opens, leaves the page where it landed without it, no docked message box
- *  covers it at the page's end, it stands in the new page's column on a wide window, its last
+ *  covers it at the page's end, it is as wide as the view above it on the new page, its last
  *  Show more leaves the focused row's facts in Details, its last row keeps the focus and its
  *  place when a change of access has the list read again, and t t and t a take the focus from
  *  it to the view they open; the server writes the rows each press reads */
@@ -320,24 +320,30 @@ for (const [name, view, key, control, to] of [
 }
 
 // SLOW(>=2s): one issue written and two loads of it.
-test("on a wide window the foot of the new page starts where the page's own column starts", async ({
+test("the foot of the new page starts and ends where the view above it does, on a wide window and on a phone", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 1000, width: 1920 });
   const project = await createProject({ key: "WIDE", name: "Wide" });
   const issue = await createIssue({ project: project.key, title: "A wide window" });
+  const sides = async (at: Locator) => {
+    const box = await at.boundingBox();
+    return box && { left: Math.round(box.x), right: Math.round(box.x + box.width) };
+  };
   const traffic = watchApiRequests(page);
   for (const [view, column] of [
     ["conversation", "[data-issue-body]"],
-    ["dashboard", "[data-dashboard]"],
+    ["plan", "[data-plan-body]"],
   ] as const) {
+    await page.setViewportSize({ height: 1000, width: 1920 });
     await page.goto(`/issues/${issue.key}/${view}?issue_page=new`);
     await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
-    const sides = (at: Locator) =>
-      at.evaluate((box) => {
-        const { left, right } = box.getBoundingClientRect();
-        return [Math.round(left), Math.round(right)];
-      });
-    expect(await sides(issueFootReferences(page)), view).toEqual(await sides(page.locator(column)));
+    for (const width of [1920, 390]) {
+      await page.setViewportSize({ height: 1000, width });
+      await expect(async () => {
+        const above = await sides(page.locator(column));
+        expect(above, `${view} at ${width} px`).not.toBeNull();
+        expect(await sides(issueFootReferences(page)), `${view} at ${width} px`).toEqual(above);
+      }).toPass({ timeout: 5_000 });
+    }
   }
 });

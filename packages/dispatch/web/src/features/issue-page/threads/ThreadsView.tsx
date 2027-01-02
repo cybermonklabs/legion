@@ -13,10 +13,11 @@ import { NewMessageThread } from "../../issue-threads/NewMessageThread";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { issueAddress } from "../issue-address";
-import { pageChrome, STAGE_COLUMN } from "../page-structure";
+import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { VIEW_COLUMNS } from "../view-columns";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, recordChoice } from "./thread-address";
@@ -175,7 +176,10 @@ export function ThreadsView({
     </div>
   );
   return (
-    <section aria-label={PRESET_NAMES.threads} className={`${STAGE_COLUMN} flex gap-6 pb-6`}>
+    <section
+      aria-label={PRESET_NAMES.threads}
+      className={`${VIEW_COLUMNS.threads} flex gap-6 pb-6`}
+    >
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"} ref={list}>
           <ThreadList

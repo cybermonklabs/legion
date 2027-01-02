@@ -17,6 +17,7 @@ import { presetView } from "../presets";
 import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
 import { nodesInOrder } from "../tree-keys";
 import { blocksKey, type ReadKey } from "../tree-read-state";
+import { VIEW_COLUMNS } from "../view-columns";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -56,7 +57,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   return (
     <NoTooltips>
       {}
-      <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto">
+      <div className={`${VIEW_COLUMNS.spec} flex flex-col`}>
         <SpecFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
           context={view.context}
