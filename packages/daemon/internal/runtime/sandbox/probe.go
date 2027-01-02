@@ -509,7 +509,7 @@ func (r *Runtime) stuck(ctx context.Context, pod *corev1.Pod, name, digest, imag
 	if pod.Status.Phase != corev1.PodPending {
 		return nil
 	}
-	scheduling := r.schedulingBlock(pod)
+	scheduling := schedulingBlockOf(pod, r.pod.Volumes)
 	switch scheduling.kind {
 	case schedulingMissingClaim:
 		return r.volumeRefusal(name, scheduling.volume, scheduling.message)
@@ -628,7 +628,14 @@ type schedulingBlock struct {
 }
 
 func (r *Runtime) schedulingBlock(pod *corev1.Pod) schedulingBlock {
-	if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodPending || pod.Spec.NodeName != "" {
+	if pod == nil {
+		return schedulingBlock{}
+	}
+	return schedulingBlockOf(pod, pod.Spec.Volumes)
+}
+
+func schedulingBlockOf(pod *corev1.Pod, volumes []corev1.Volume) schedulingBlock {
+	if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodPending || pod.Spec.NodeName != "" {
 		return schedulingBlock{}
 	}
 	c := podCondition(pod, corev1.PodScheduled)
@@ -636,12 +643,12 @@ func (r *Runtime) schedulingBlock(pod *corev1.Pod) schedulingBlock {
 		return schedulingBlock{}
 	}
 	block := schedulingBlock{message: c.Message}
-	switch volume, _ := r.missingClaim(c.Message); {
+	switch volume := missingClaim(pod.Name, volumes, c.Message); {
 	case volume != "":
 		block.kind, block.volume = schedulingMissingClaim, volume
-	case strings.Contains(c.Message, unboundClaims) && r.mountsBlockClaim():
+	case strings.Contains(c.Message, unboundClaims) && mountsBlockClaim(volumes):
 		block.kind = schedulingUnboundClaims
-	case strings.Contains(c.Message, readWriteOncePodInUse) && r.mountsBlockClaim():
+	case strings.Contains(c.Message, readWriteOncePodInUse) && mountsBlockClaim(volumes):
 		block.kind = schedulingClaimInUse
 	default:
 		block.kind, block.since = schedulingCapacity, scheduledSince(pod, c)
@@ -666,25 +673,28 @@ func (s schedulingBlock) roomDetail(pod *corev1.Pod) string {
 
 var missingClaimForm = regexp.MustCompile(`persistentvolumeclaim "([^"]+)" (not found|is being deleted|bound to non-existent persistentvolume)`)
 
-func (r *Runtime) missingClaim(message string) (volume, quoted string) {
+func missingClaim(pod string, volumes []corev1.Volume, message string) string {
 	named := missingClaimForm.FindStringSubmatch(message)
 	if named == nil {
-		return "", ""
+		return ""
 	}
-	for _, v := range r.pod.Volumes {
-		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == named[1] {
-			return v.Name, message
+	for _, v := range volumes {
+		switch {
+		case v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == named[1]:
+			return v.Name
+		case v.Ephemeral != nil && pod+"-"+v.Name == named[1]:
+			return v.Name
 		}
 	}
-	return "", ""
+	return ""
 }
 
 const unboundClaims = "pod has unbound immediate PersistentVolumeClaims"
 
 const readWriteOncePodInUse = "PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
 
-func (r *Runtime) mountsBlockClaim() bool {
-	return slices.ContainsFunc(r.pod.Volumes, func(v corev1.Volume) bool { return v.PersistentVolumeClaim != nil })
+func mountsBlockClaim(volumes []corev1.Volume) bool {
+	return slices.ContainsFunc(volumes, func(v corev1.Volume) bool { return v.PersistentVolumeClaim != nil || v.Ephemeral != nil })
 }
 
 func (r *Runtime) blockClaims() []string {

@@ -400,6 +400,26 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 				t.Fatalf("%s has pod %q in Sandbox mode %q while held; want original working pod %q", issue, got, cluster.mode(name), rig.pods[issue])
 			}
 		}
+		refuseRequest := func(issue string) {
+			t.Helper()
+			answer, err := rig.s.requestPodUpdate(rig.ctx, issue)
+			if err == nil || !capacityReason(err.Error()) || answer.Opened || answer.Round != "" {
+				t.Fatalf("controller request of %s before its deadline: %+v, %v; want only a cluster-room refusal", issue, answer, err)
+			}
+		}
+		openByRequest := func(at time.Time, issue string) supervise.Claim {
+			t.Helper()
+			rig.clock.advance(at.Sub(rig.clock.Now()))
+			answer, err := rig.s.requestPodUpdate(rig.ctx, issue)
+			if err != nil || !answer.Opened {
+				t.Fatalf("controller request of %s at its deadline: %+v, %v; want a fresh round", issue, answer, err)
+			}
+			c := rig.awaitRound(issue, role)
+			if c.UpdateRound == "" || c.UpdateRound != answer.Round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(at) {
+				t.Fatalf("%s records round %q opened at %v; want requested round %q at %v", issue, c.UpdateRound, c.UpdateOpenedAt, answer.Round, at)
+			}
+			return c
+		}
 		reportIdle := func(issue string) {
 			t.Helper()
 			c := rig.claimOf(issue, role)
@@ -461,13 +481,14 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		endLegionPause(t, rig.pool, id, resumed)
 		pause.id.Store(0)
 		tick(first.Add(4*time.Hour - time.Second))
+		refuseRequest(fleetIssueA)
+		refuseRequest(fleetIssueB)
 		wantHeld(fleetIssueA, nameA)
 		wantHeld(fleetIssueB, nameB)
 
 		firstBound := first.Add(4 * time.Hour)
-		tick(firstBound)
-		a := rig.claimOf(fleetIssueA, role)
-		if a.UpdateRound == "" || a.UpdateRound == initial.UpdateRound || a.UpdateOpenedAt == nil || !a.UpdateOpenedAt.Equal(firstBound) {
+		a := openByRequest(firstBound, fleetIssueA)
+		if a.UpdateRound == initial.UpdateRound {
 			t.Fatalf("%s did not open a new round at its first hold's bound: round=%q opened=%v", fleetIssueA, a.UpdateRound, a.UpdateOpenedAt)
 		}
 		wantHeld(fleetIssueB, nameB)
@@ -503,11 +524,8 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		secondBound := second.Add(4 * time.Hour)
 		tick(secondBound.Add(-time.Second))
 		wantHeld(fleetIssueB, nameB)
-		tick(secondBound)
-		b := rig.awaitRound(fleetIssueB, role)
-		if b.UpdateOpenedAt == nil || !b.UpdateOpenedAt.Equal(secondBound) {
-			t.Fatalf("%s opened at %v, want its own first hold's bound %v", fleetIssueB, b.UpdateOpenedAt, secondBound)
-		}
+		refuseRequest(fleetIssueB)
+		openByRequest(secondBound, fleetIssueB)
 		tick(secondBound)
 		wantEnded(fleetIssueB, nameB, podB)
 		if got, calls := cluster.podUIDOf(nameA), rig.replacementsOf(podA); got != newA || len(calls) != 1 {

@@ -47,9 +47,10 @@ func unscheduledFor(age time.Duration) corev1.PodStatus {
 func TestWaitingForClusterRoomCountsOnlyCurrentProjectIssuePods(t *testing.T) {
 	t.Parallel()
 	const (
-		missing = `0/465 nodes are available: persistentvolumeclaim "team-share" not found`
-		unbound = "0/465 nodes are available: pod has unbound immediate PersistentVolumeClaims"
-		inUse   = "0/465 nodes are available: 465 PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+		missing     = `0/465 nodes are available: persistentvolumeclaim "team-share" not found`
+		unbound     = "0/465 nodes are available: pod has unbound immediate PersistentVolumeClaims"
+		inUse       = "0/465 nodes are available: 465 PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+		missingDisk = `0/465 nodes are available: persistentvolumeclaim "missing-disk-workspace" not found`
 	)
 	older := testOptions().BootTimeout + time.Second
 	var objects []k8sruntime.Object
@@ -65,9 +66,18 @@ func TestWaitingForClusterRoomCountsOnlyCurrentProjectIssuePods(t *testing.T) {
 	issue := claimLabels(claim.RoleTester)
 	add("capacity-wait", "capacity-wait-sandbox", measuredCapacityReason, older, issue, nil)
 	add("short-delay", "short-delay-sandbox", measuredCapacityReason, time.Second, issue, nil)
-	add("missing-share", "missing-share-sandbox", missing, older, issue, nil)
-	add("unbound-claims", "unbound-claims-sandbox", unbound, older, issue, nil)
-	add("single-pod-claim", "single-pod-claim-sandbox", inUse, older, issue, nil)
+	withOldShare := func(p *corev1.Pod) {
+		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "old-team", VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "team-share"},
+		}})
+	}
+	withIssueDisk := func(p *corev1.Pod) {
+		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "workspace", VolumeSource: ephemeralDisk(corev1.PersistentVolumeClaimSpec{})})
+	}
+	add("missing-share", "missing-share-sandbox", missing, older, issue, withOldShare)
+	add("unbound-claims", "unbound-claims-sandbox", unbound, older, issue, withIssueDisk)
+	add("single-pod-claim", "single-pod-claim-sandbox", inUse, older, issue, withOldShare)
+	add("missing-disk", "missing-disk-sandbox", missingDisk, older, issue, withIssueDisk)
 	add("wrong-owner", "previous-sandbox", measuredCapacityReason, older, issue, nil)
 	add("deleting-pod", "deleting-pod-sandbox", measuredCapacityReason, older, issue, func(p *corev1.Pod) {
 		p.DeletionTimestamp = new(metav1.NewTime(rigNow))
@@ -78,7 +88,7 @@ func TestWaitingForClusterRoomCountsOnlyCurrentProjectIssuePods(t *testing.T) {
 	add("controller", "controller-sandbox", measuredCapacityReason, older, map[string]string{labelProject: testProject, labelRole: string(claim.RoleController)}, nil)
 	g := newRig(t, objects, withTestBootTimeout(), withoutController(), withOptions(func(o *Options) {
 		o.Pod.Volumes = []corev1.Volume{{Name: "team", VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "team-share"},
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "new-team-share"},
 		}}}
 		o.Pod.VolumeMounts = []corev1.VolumeMount{{Name: "team", MountPath: "/mnt/team"}}
 	}))
@@ -93,13 +103,13 @@ func TestWaitingForClusterRoomCountsOnlyCurrentProjectIssuePods(t *testing.T) {
 		t.Fatalf("pods waiting for room after the pod is scheduled = %d, %v; want none", got, err)
 	}
 
-	t.Run("ReadWriteOncePod without an operator claim counts", func(t *testing.T) {
+	t.Run("a scheduler claim message does not describe a claimless pod", func(t *testing.T) {
 		const name, uid = "single-pod-claim", "single-pod-claim-sandbox"
 		pod := podObject(name, name+"-pod", uid, issue, corev1.PodStatus{})
 		unscheduledBecause(older, inUse)(pod)
 		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, uid, modeRunning, issue), pod}, withTestBootTimeout(), withoutController())
 		if got, err := g.r.WaitingForClusterRoom(); err != nil || got != 1 {
-			t.Fatalf("pods waiting for room = %d, %v; want the issue pod whose scheduler names no configured claim", got, err)
+			t.Fatalf("pods waiting for room = %d, %v; want the issue pod that mounts no claim", got, err)
 		}
 	})
 }
