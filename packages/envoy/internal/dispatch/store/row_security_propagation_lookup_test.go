@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -221,15 +222,7 @@ func TestBlockOwnerIndexesKeepExactEndpointLookupsKeyed(t *testing.T) {
 	}
 }
 
-func graphPropagationClasses() RowSecurityList {
-	classes := contentNewestRegistry()
-	for _, name := range graphRowSecurityTables {
-		table := classes[name]
-		table.Unkeyed, table.Activated = false, true
-		classes[name] = table
-	}
-	return classes
-}
+func graphPropagationClasses() RowSecurityList { return maps.Clone(RowSecurityClasses) }
 
 type generatedPropagation struct {
 	once       sync.Once

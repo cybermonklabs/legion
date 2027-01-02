@@ -40,6 +40,11 @@ func openOldCatalog(t *testing.T) oldCatalog {
 			changeRow(t, catalog.database, `alter table public.`+fill.table+` disable trigger `+guard)
 		}
 	}
+	// A question and its node refuse a write of the one while the other is missing.
+	changeRow(t, catalog.database, `alter table going_requests disable trigger item_guard_insert, disable trigger item_guard_update`)
+	changeRow(t, catalog.database, `alter table going_runs disable trigger item_guard_insert, disable trigger item_guard_update`)
+	changeRow(t, catalog.database, `alter table graph_nodes disable trigger interaction_guard_update, disable trigger interaction_guard_delete`)
+	changeRow(t, catalog.database, `alter table graph_tuples disable trigger interaction_guard_insert, disable trigger interaction_guard_update, disable trigger interaction_guard_delete`)
 	return catalog
 }
 

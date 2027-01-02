@@ -2986,7 +2986,7 @@ end
 $$;
 revoke all on function public.delivery_pull_requests_row_security_stamp() from public;
 create or replace function public.delivery_run_jobs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   t public.delivery_run_jobs%rowtype;
   k record;
@@ -3043,7 +3043,7 @@ end
 $$;
 revoke all on function public.delivery_run_jobs_row_security_stamp() from public;
 create or replace function public.delivery_run_warnings_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   t public.delivery_run_warnings%rowtype;
   k record;
@@ -3473,7 +3473,7 @@ if was_unfilled or tg_op = 'INSERT' or (new.payload is distinct from old.payload
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, ((hashtext('pull_request_items') & -1024) | (hashtext(nullif(regexp_replace(lower(t.payload ->> 'repo'), '\.git$', '') || '#' || named.number, '')) & 1023)) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(case when t.type in ('issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') then jsonb_build_array(t.payload -> 'number') when t.type = 'merge_window.stack_lending_changed' then jsonb_path_query_array(t.payload, '$.lending[*].lower') || jsonb_path_query_array(t.payload, '$.lending[*].lender') else '[]'::jsonb end) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.payload ->> 'repo'), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
-marked_every_project := coalesce(((t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array['access_group.changed', 'check_in.reminded', 'github_repository.invalidated', 'message.accepted', 'message.answered', 'message.created', 'message.deleted', 'message.delivery', 'message.edited', 'message.withdrawn', 'plan.recorded', 'priority.updated', 'references.published', 'step.recorded', 'user_agent_state.updated', 'comment.answered', 'comment.created', 'comment.deleted', 'comment.delivery', 'comment.edited']) or t.type <> all (array['access_group.changed', 'architecture.sync_failed', 'architecture.synced', 'artifact.approved', 'artifact.changes_requested', 'artifact.created', 'artifact.human_edited', 'artifact.removed', 'artifact.renamed', 'artifact.restored', 'artifact.version', 'ask.anchor_refreshed', 'ask.answered', 'ask.asked_of', 'ask.edited', 'ask.follower_added', 'ask.follower_removed', 'ask.handed_back', 'ask.opened', 'ask.resolved', 'ask.rewrite_failed', 'ask.rewriting', 'block.invalid', 'block.repaired', 'check.state_changed', 'check_in.changed', 'check_in.reminded', 'child.added', 'child.removed', 'child.status', 'comment.anchor_refreshed', 'comment.answered', 'comment.created', 'comment.deleted', 'comment.delivery', 'comment.edited', 'comment.reopened', 'comment.resolved', 'controller.feed', 'decision.kept', 'deploy.recorded', 'deploy.written', 'document.retired', 'github_repository.invalidated', 'handoff.recorded', 'issue.claimed', 'issue.closed', 'issue.created', 'issue.deployed', 'issue.eligibility_changed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed', 'issue.released', 'issue.role_failed', 'issue.role_holders_changed', 'issue.stopped', 'issue.updated', 'merge_bot.group_recorded', 'merge_window.stack_lending_changed', 'message.accepted', 'message.answered', 'message.created', 'message.deleted', 'message.delivery', 'message.edited', 'message.withdrawn', 'node.changed', 'plan.recorded', 'priority.updated', 'project.access_changed', 'project.controller_changed', 'project.created', 'project.updated', 'references.published', 'result.recorded', 'result.retracted', 'result.superseded', 'role.undelivered', 'settings.architecture_source.updated', 'settings.project_default_assignee.updated', 'settings.repo_project.updated', 'settings.spec_source.updated', 'step.recorded', 'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted', 'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed', 'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated', 'workflow.report.accepted', 'workflow.task.changed', 'workflow.wait.acknowledged', 'workflow.wait.declared', 'pull_request.finalized', 'workflow.task.github_readiness.changed'])) or t.type = 'merge_bot.group_recorded' or t.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and t.payload ->> 'repo' is null), false);
+marked_every_project := coalesce(((t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array['access_group.changed', 'check_in.reminded', 'github_repository.invalidated', 'message.accepted', 'message.answered', 'message.created', 'message.deleted', 'message.delivery', 'message.edited', 'message.withdrawn', 'milestone.recorded', 'plan.recorded', 'priority.updated', 'references.published', 'step.recorded', 'user_agent_state.updated', 'comment.answered', 'comment.created', 'comment.deleted', 'comment.delivery', 'comment.edited']) or t.type <> all (array['access_group.changed', 'architecture.sync_failed', 'architecture.synced', 'artifact.approved', 'artifact.changes_requested', 'artifact.created', 'artifact.human_edited', 'artifact.removed', 'artifact.renamed', 'artifact.restored', 'artifact.version', 'ask.anchor_refreshed', 'ask.answered', 'ask.asked_of', 'ask.edited', 'ask.follower_added', 'ask.follower_removed', 'ask.handed_back', 'ask.opened', 'ask.resolved', 'ask.rewrite_failed', 'ask.rewriting', 'block.invalid', 'block.repaired', 'check.state_changed', 'check_in.changed', 'check_in.reminded', 'child.added', 'child.removed', 'child.status', 'comment.anchor_refreshed', 'comment.answered', 'comment.created', 'comment.deleted', 'comment.delivery', 'comment.edited', 'comment.reopened', 'comment.resolved', 'controller.feed', 'decision.kept', 'deploy.recorded', 'deploy.written', 'document.retired', 'github_repository.invalidated', 'handoff.recorded', 'issue.claimed', 'issue.closed', 'issue.created', 'issue.deployed', 'issue.eligibility_changed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed', 'issue.released', 'issue.role_failed', 'issue.role_holders_changed', 'issue.stopped', 'issue.updated', 'merge_bot.group_recorded', 'merge_window.stack_lending_changed', 'message.accepted', 'message.answered', 'message.created', 'message.deleted', 'message.delivery', 'message.edited', 'message.withdrawn', 'milestone.recorded', 'node.changed', 'plan.recorded', 'priority.updated', 'project.access_changed', 'project.controller_changed', 'project.created', 'project.updated', 'references.published', 'result.recorded', 'result.retracted', 'result.superseded', 'role.undelivered', 'settings.architecture_source.updated', 'settings.project_default_assignee.updated', 'settings.repo_project.updated', 'settings.spec_source.updated', 'step.recorded', 'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted', 'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed', 'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated', 'workflow.report.accepted', 'workflow.task.changed', 'workflow.wait.acknowledged', 'workflow.wait.declared', 'pull_request.finalized', 'workflow.task.github_readiness.changed'])) or t.type = 'merge_bot.group_recorded' or t.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and t.payload ->> 'repo' is null), false);
 if tg_op = 'UPDATE' and not was_unfilled then was_unfilled := ('*' = any(old.target_project_keys)) and not marked_every_project; end if;
 t := new;
 t := new;
@@ -3513,7 +3513,7 @@ if (t.type in ('child.added', 'child.status', 'child.removed')) and (t.payload -
 end if;
 end if;
 if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) then
-if (t.type in ('step.recorded', 'plan.recorded', 'check_in.reminded')) and (t.payload ->> 'issue') is not null then
+if (t.type in ('step.recorded', 'plan.recorded', 'check_in.reminded', 'milestone.recorded')) and (t.payload ->> 'issue') is not null then
   with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.payload ->> 'issue') order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), coalesce(source_home_62.present, false), source_home_62.project, source_home_62.owner, source_home_62.parties into source_2_present, source_fact_20_exists, source_fact_62_present, source_fact_62_project, source_fact_62_owner, source_fact_62_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_62 on true;
 end if;
 end if;
@@ -5235,7 +5235,7 @@ end
 $$;
 revoke all on function public.issue_task_progress_rules_row_security_stamp() from public;
 create or replace function public.merge_bot_merges_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   t public.merge_bot_merges%rowtype;
   k record;
@@ -5631,7 +5631,7 @@ end
 $$;
 revoke all on function public.merge_bot_run_causes_row_security_stamp() from public;
 create or replace function public.merge_bot_staging_cancels_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   t public.merge_bot_staging_cancels%rowtype;
   k record;
@@ -5824,7 +5824,7 @@ end
 $$;
 revoke all on function public.merge_bot_staging_left_row_security_stamp() from public;
 create or replace function public.merge_bot_staging_pushes_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   t public.merge_bot_staging_pushes%rowtype;
   k record;

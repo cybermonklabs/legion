@@ -168,7 +168,7 @@ func TestAnUpsertBesideTheDeleteOfItsRowWorksTheKeysOut(t *testing.T) {
 			_, err := inserting.Exec(ctx, row.insert+"do update set "+row.update)
 			inserted <- err
 		}()
-		if err, answered := awaitBlockedBy(t, database, deleting.Conn().PgConn().PID(), inserting.Conn().PgConn().PID(), inserted); answered {
+		if err, answered := awaitBlockedBy(t, database, BackendPID(deleting), BackendPID(inserting), inserted); answered {
 			t.Fatalf("%s: the insert did not wait for the delete: %v", control.name, err)
 		}
 		if err := deleting.Commit(ctx); err != nil {
@@ -206,7 +206,7 @@ func TestTwoUpsertsOfOneRowWaitForEachOtherOnce(t *testing.T) {
 			_, err := second.Exec(ctx, row.insert+"do update set "+row.update)
 			done <- err
 		}()
-		if err, answered := awaitBlockedBy(t, database, first.Conn().PgConn().PID(), second.Conn().PgConn().PID(), done); answered {
+		if err, answered := awaitBlockedBy(t, database, BackendPID(first), BackendPID(second), done); answered {
 			t.Fatalf("%s: the second upsert did not wait for the first: %v", name, err)
 		}
 		if err := first.Commit(ctx); err != nil {

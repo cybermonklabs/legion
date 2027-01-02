@@ -1437,7 +1437,7 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		left join refs r on r.from_kind = $6 and r.from_id = any(array[p.owner_id::text]) and `+isNamedTarget+`
 		where (p.block_id, p.kind, p.to_kind, p.to_id) not in (
 			select standing.block_id, standing.kind, standing.to_kind, standing.to_id
-			from `+tables.refs+` standing where standing.`+tables.item+` = p.owner_id)
+			from `+tables.refs+` standing where standing.`+tables.item+` = $1::uuid)
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
 }

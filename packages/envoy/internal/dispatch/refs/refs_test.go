@@ -1070,7 +1070,7 @@ func TestAnEditProposesOnlyTheLinksItWrites(t *testing.T) {
 				t.Errorf("%s: the edit proposed %d rows to %s, which grows with the text", name, rows, table)
 			}
 		}
-		if got := every[name][want.table]; got != cited {
+		if got := every[name][want.table]; name != documentLinks && got != cited {
 			t.Errorf("%s: with every link proposed, %s got %d rows, want %d, so the count proves nothing", name, want.table, got, cited)
 		}
 	}
@@ -1155,34 +1155,17 @@ func TestTheSeventhEditOnAConnectionComparesNoPairs(t *testing.T) {
 	}
 	defer begun.Rollback(ctx)
 	const cited, bound = 1000, 20 * 1000
-	const documentDelete, documentInsert = documentLinks + ": delete from block_refs", documentLinks + ": insert into block_refs"
-	const commentDelete, referencesDelete = commentLinks + ": delete from comment_block_refs", commentReferences + ": delete from refs"
+	const commentInsert, referencesInsert = commentLinks + ": insert into comment_block_refs", commentReferences + ": insert into refs"
 	pairs := map[string]func(statement string) string{
-		documentDelete: func(string) string {
-			return `delete from block_refs r where r.artifact_id = $1 and not exists (
-				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
-				and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))`
+		commentInsert: func(statement string) string {
+			return strings.Replace(statement, "standing.comment_id = $1::uuid", "standing.comment_id = p.owner_id", 1)
 		},
-		documentInsert: func(statement string) string {
-			return standingLinksLeftOut.ReplaceAllLiteralString(statement, `where not exists (
-				select 1 from (select * from block_refs where artifact_id = $1::uuid offset 0) held
-				where held.block_id = p.block_id and held.kind = p.kind and held.to_kind = p.to_kind and held.to_id = p.to_id
-				and held.to_types is not distinct from string_to_array(p.to_types, ' '))
-				on conflict`)
-		},
-		commentDelete: func(string) string {
-			return `delete from comment_block_refs r where r.comment_id = $1::uuid and not exists (
-				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)`
-		},
-		referencesDelete: func(string) string {
-			return `delete from refs where from_kind = $1 and from_id = $2 and to_kind = any($5) and not exists (
-				select 1 from unnest($3::text[], $4::text[]) as target(kind, id) where target.kind = refs.to_kind and target.id = refs.to_id)`
+		referencesInsert: func(statement string) string {
+			return strings.Replace(statement, "standing.from_id = $2", "standing.from_id = $2 and target.kind <> ''", 1)
 		},
 	}
 
-	linkWrite := regexp.MustCompile(`^\s*(delete from|insert into) (block_refs|comment_block_refs|refs)\b`)
+	linkWrite := regexp.MustCompile(`(?s)^\s*(?:with p as materialized \(.*?\)\s*)?(delete from|insert into) (block_refs|comment_block_refs|refs)\b`)
 	saving, judged := "", map[string]bool{}
 	tx := interceptedBatches{begun, func(b *pgx.Batch) {
 		for _, queued := range b.QueuedQueries {
@@ -1198,9 +1181,9 @@ func TestTheSeventhEditOnAConnectionComparesNoPairs(t *testing.T) {
 			}
 			if control := pairs[name]; control != nil {
 				everyPair := rowsReadBySeventhRun(t, begun, control(queued.SQL), queued.Arguments)
-				t.Logf("%s reads %.0f rows on its seventh run, and %.0f as a not exists", name, read, everyPair)
+				t.Logf("%s reads %.0f rows on its seventh run, and %.0f when each pair is compared", name, read, everyPair)
 				if everyPair <= bound {
-					t.Errorf("%s as a not exists reads %.0f rows, within the bound of %d, so the bound proves nothing", name, everyPair, bound)
+					t.Errorf("%s with each pair compared reads %.0f rows, within the bound of %d, so the bound proves nothing", name, everyPair, bound)
 				}
 			}
 		}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -965,15 +966,42 @@ func TestABareHeadAndItsGitSpellingLockTheirRowsBeforeTheirCommits(t *testing.T)
 		}
 	}
 	r.settle(t)
-	push := func(repo string) crossingWriter {
-		return crossingWriter{repo, func(ctx context.Context, pool *store.Pool) error {
+	push := func(pool *store.Pool, repo string) chan error {
+		pushed := make(chan error, 1)
+		go func() {
 			head := crossingHead(repo, number, r.own, formerH1, formerHeadsAt(20))
 			head.Before, head.FromEvent = formerH0, true
-			return UpsertPullRequestHead(ctx, pool, nil, head)
-		}}
+			pushed <- UpsertPullRequestHead(r.ctx, pool, nil, head)
+		}()
+		return pushed
 	}
-	crossBehindALock(t, r.pool, fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, %s)`, store.ValueLockNamespace,
-		store.ValueLockKey("pull_request_item_heads", "'"+formerH1+"'")), push(gadgetsRepo), push(gadgetsRepo+".git"))
+	holder, err := r.pool.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(r.ctx, fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, %s)`, store.ValueLockNamespace,
+		store.ValueLockKey("pull_request_item_heads", "'"+formerH1+"'"))); err != nil {
+		t.Fatal(err)
+	}
+	barePool, barePID := crossingPool(t, r.pool, nil, endsTheCycle)
+	bare := push(barePool, gadgetsRepo)
+	if err, ended := storetest.WaitForQueuedBehind(t, holder, barePID, bare); ended {
+		t.Fatalf("the bare head ended (%v) while the lock of its commit was held", err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `select 1 from pull_request_heads where repo = $1 and number = $2 for no key update nowait`,
+		gadgetsRepo+".git", number); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Errorf("the bare head waits for its commit and has not locked the row of the other spelling: %v", err)
+	}
+	spelled := push(r.pool, gadgetsRepo+".git")
+	if err := holder.Rollback(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, pushed := range map[string]chan error{"the bare head": bare, "its .git spelling": spelled} {
+		if err := testwait.Receive(t, name+" to end", pushed); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 	r.settle(t)
 	var heads int
 	if err := r.pool.QueryRow(r.ctx, `select count(*) from pull_request_heads where number = $1 and head_sha = $2`, number, formerH1).Scan(&heads); err != nil || heads != 2 {

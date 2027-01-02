@@ -164,7 +164,7 @@ func TestARowWithAnUnreadSourceTakesTheSourceRule(t *testing.T) {
 			continue
 		}
 		judged++
-		required, unread := RowSecurityClasses.sourceRuleOfRow(name, nil)
+		required, unread := RowSecurityClasses.sourceRuleOfRow(name, inPlace{})
 		_, marked, found := strings.Cut(unread, " then null::boolean else ")
 		if !found || !strings.HasSuffix(required, " or "+marked) {
 			t.Errorf("%s marks a row as unread by %s\nand asks for the source rule by %s", name, unread, required)

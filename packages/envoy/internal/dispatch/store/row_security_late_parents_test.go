@@ -35,6 +35,11 @@ var judgedEdges = []judgedEdge{
 		why:      "a direct post names the post that it answers in one of two columns, and each has a foreign key",
 	},
 	{
+		children: []string{"embedding_issue_sources"},
+		parents:  []string{"issues"},
+		why:      "its last writers read the issue first, and no server of this release stores a row in it",
+	},
+	{
 		children: []string{"event_write_ids"},
 		parents:  []string{"issues"},
 		why:      "the event that the row names holds the same issue by a foreign key",

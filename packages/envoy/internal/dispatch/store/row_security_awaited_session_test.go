@@ -126,7 +126,7 @@ var sessionEntries = []sessionEntry{
 			values ('issue', 'KEYCASE-2', 'mentions', 'session', '{session}', now(), '` + carolWrites + `', 0)`}},
 	{name: "the agent's node", table: "graph_nodes", where: "t.kind = 'session' and t.id = '{session}'", reached: true,
 		inserts: []string{`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('session', '{session}', 'session', 'project', 'live', now(), '` + agentWrites + `', 0)`}},
+			values ('session', '{session}', 'session', 'project', 'live', now(), '` + agentWrites + `', 0) on conflict (kind, id) do update set made_at = now()`}},
 	{name: "a step that the agent makes", table: "workflow_nodes",
 		where: "t.kind = 'step' and t.id = '{id}'",
 		inserts: []string{`insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)

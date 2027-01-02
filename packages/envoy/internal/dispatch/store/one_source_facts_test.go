@@ -377,16 +377,29 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 				database := openTestStore(t)
 				seedCommandBar(t, database)
 				execFixture(t, t.Context(), database, "seed a node without a row", test.node)
-				first, second := openFactsWriter(t, database, test.row), openFactsWriter(t, database, test.change)
+				before, after := test.row, test.change
 				if !order.rowFirst {
-					first, second = second, first
+					before, after = after, before
 				}
 				ctx := context.WithoutCancel(t.Context())
+				first, second := openFactsWriter(t, database, before), openFactsWriter(t, database, "")
+				// A new row locks its node to give it the row's keys, so the second writer can wait before its commit.
+				stating := &factsWriter{tx: second.tx, backend: second.backend, ended: make(chan struct{})}
+				stating.untilItEndsOrWaits(t, database, func() error {
+					_, err := second.tx.Exec(ctx, after)
+					return err
+				})
 				first.untilItEndsOrWaits(t, database, func() error {
 					_, err := first.tx.Exec(ctx, `set constraints all immediate`)
 					return err
 				})
-				second.untilItEndsOrWaits(t, database, func() error { return second.tx.Commit(ctx) })
+				second.untilItEndsOrWaits(t, database, func() error {
+					<-stating.ended
+					if stating.err != nil {
+						return stating.err
+					}
+					return second.tx.Commit(ctx)
+				})
 				<-first.ended
 				if first.err == nil {
 					first.err = first.tx.Commit(ctx)
@@ -464,10 +477,10 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 		steps      []step
 	}{
 		{"a row is added, then a fact about its node", runNodeSQL(factsNewRun, factsNewRun), []step{
-			{rowWriter, factsOlderServerWrites}, {graphWriter, conversationFactSQL(factsNewRun, factsOther)}, {rowWriter, commit}, {graphWriter, commit},
+			{rowWriter, factsOlderServerWrites}, {rowWriter, commit}, {graphWriter, conversationFactSQL(factsNewRun, factsOther)}, {graphWriter, commit},
 		}},
 		{"a fact about a node, then its row is added", runNodeSQL(factsNewRun, factsNewRun), []step{
-			{rowWriter, factsOlderServerWrites}, {graphWriter, conversationFactSQL(factsNewRun, factsOther)}, {graphWriter, commit}, {rowWriter, commit},
+			{graphWriter, conversationFactSQL(factsNewRun, factsOther)}, {graphWriter, commit}, {rowWriter, factsOlderServerWrites}, {rowWriter, commit},
 		}},
 		{"a row moves to a conversation while the one before is stated again", "", []step{
 			{rowWriter, `update graph_nodes set attributes = attributes || '{"conversation":"` + factsOther + `"}' where id = '` + factsRun + `';` + conversationFactSQL(factsRun, factsOther)},
@@ -490,6 +503,9 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 						t.Fatal(err)
 					}
 					t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+					if _, err := tx.Exec(t.Context(), `select from projects`); err != nil {
+						t.Fatal(err)
+					}
 					writers[i] = tx
 				}
 				for _, step := range test.steps {
@@ -513,12 +529,14 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 	}
 }
 
+// TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow leaves the node of the new row alone: a row that comes after its node gives
+// the node its keys, and waits for whoever writes the node.
 func TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedCommandBar(t, database)
 	execFixture(t, t.Context(), database, "seed a node without a row", runNodeSQL(factsNewRun, factsNewRun))
-	openFactsWriter(t, database, `update graph_nodes set state = 'gone' where kind = 'interaction'; update going_requests set words = 'x'; update going_runs set words = 'x'`)
+	openFactsWriter(t, database, `update graph_nodes set state = 'gone' where kind = 'interaction' and id <> '`+factsNewRun+`'; update going_requests set words = 'x'; update going_runs set words = 'x'`)
 	for _, test := range []struct{ name, write string }{
 		{"a fact about a short answer", conversationFactSQL(factsRequest, factsRun)},
 		{"a fact about a queued run", conversationFactSQL(factsRun, factsRun)},

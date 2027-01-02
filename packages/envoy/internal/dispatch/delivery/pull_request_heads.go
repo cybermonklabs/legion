@@ -814,6 +814,9 @@ func (h PullRequestHead) itemSources() itemSources {
 	if h.itemEvidence != nil {
 		sources = sources.with(h.itemEvidence.inputs)
 	}
+	if h.windowClaimKey != "" {
+		sources.keys = append(sources.keys, h.windowClaimKey)
+	}
 	return sources
 }
 

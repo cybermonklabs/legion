@@ -36,7 +36,7 @@ func (m Meeting) WriteFirst(t testing.TB, ctx context.Context, database *store.S
 	changed := make(chan error, 1)
 	go func() { changed <- m.Change(ctx, change) }()
 	storetest.WaitForLockWaiters(t, gate.Tx, 2)
-	if locked := TablesLockedBy(t, ctx, database, change.Conn().PgConn().PID()); slices.Contains(locked, m.Links) {
+	if locked := TablesLockedBy(t, ctx, database, storetest.ConnOf(change).PgConn().PID()); slices.Contains(locked, m.Links) {
 		t.Errorf("the change waits for the write and has already reached %s: it holds locks on %v", m.Links, locked)
 	}
 	gate.Release()
@@ -63,7 +63,7 @@ func (m Meeting) ChangeFirst(t testing.TB, ctx context.Context, database *store.
 	storetest.WaitForLockWaiters(t, change, 1)
 	var waiting string
 	if err := database.Pool.QueryRow(ctx, `select query from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))`,
-		int32(change.Conn().PgConn().PID())).Scan(&waiting); err != nil {
+		int32(storetest.ConnOf(change).PgConn().PID())).Scan(&waiting); err != nil {
 		t.Fatalf("read where the write waits for the change: %v", err)
 	}
 	if !strings.Contains(waiting, "dispatch_lock_graph_inputs") {

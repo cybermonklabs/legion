@@ -64,7 +64,9 @@ func TestANoteOnAQuestionReachesItsWholeAnswer(t *testing.T) {
 		run = `insert into going_runs (id, author_login, words, context, issues, state)
 			values ('<id>', 'carol', 'what is late?', '{}', '{}', 'working');`
 		node = `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			values ('interaction', '<id>', 'interaction', 'author', 'live', '{"source":"<source>"}', now(), '{"kind":"user","id":"carol"}', 0);`
+			values ('interaction', '<id>', 'interaction', 'author', 'live', '{"source":"<source>","conversation":"<id>"}', now(), '{"kind":"user","id":"carol"}', 0);`
+		conversation = `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('interaction', '<id>', 'conversation', 'value', '<id>', now(), '{"kind":"system","id":"going"}', 0, true);`
 		frame = `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('interaction', '<id>', 'frame', 'value', gen_random_uuid()::text, now(), '{"kind":"system","id":"going"}', 0, true);`
 		note = `update <source> set copied_project_keys = '{PRIV}', copied_owner_required = false, copied_parties = '{}' where id = '<id>';`
@@ -84,7 +86,7 @@ func TestANoteOnAQuestionReachesItsWholeAnswer(t *testing.T) {
 				}
 				return versions
 			}
-			changeRow(t, database, askedAs(source, asked, node, frame, frame))
+			changeRow(t, database, askedAs(source, asked, node, frame, frame, conversation))
 			contentWant(t, database, held, "{} {}")
 			before := written()
 			changeRow(t, database, askedAs(source, frame))

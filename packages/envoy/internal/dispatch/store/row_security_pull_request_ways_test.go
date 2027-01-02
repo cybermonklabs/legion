@@ -173,5 +173,5 @@ func TestTheCheckOfTheItemsFindsAWriteThatNoItemTook(t *testing.T) {
 	commit := "the item of acme/widgets#1 holds no commit early, which pull_request_former_heads names"
 	apart(commit)
 	missed("issue_external_links", "issue_external_links_item_claims_delete", `delete from issue_external_links where issue_key = 'KEYCASE-2'`)
-	apart(commit, "the item of acme/widgets#1 holds the claims {KEYCASE-1,KEYCASE-2} f t t, and its sources give {KEYCASE-1} f t t")
+	apart(commit, "the item of acme/widgets#1 holds the claims {KEYCASE-1,KEYCASE-2} t t t, and its sources give {KEYCASE-1} f t t")
 }
