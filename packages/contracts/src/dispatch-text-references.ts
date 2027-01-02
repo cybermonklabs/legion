@@ -398,6 +398,18 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     links: [],
   },
   {
+    body: "Served by dispatch://requirement/7c1e0000-0000-4000-8000-000000000006 and dispatch://check/7c1e0000-0000-4000-8000-000000000007.",
+    refs: [
+      "dispatch://requirement/7c1e0000-0000-4000-8000-000000000006",
+      "dispatch://check/7c1e0000-0000-4000-8000-000000000007",
+    ],
+    links: [],
+  },
+  {
+    body: "Not one: dispatch://requirement/7C1E0000-0000-4000-8000-000000000006, dispatch://check/7c1e0000-0000-4000-8000-000000000007#b-x, dispatch://requirement/7c1e0000-0000-4000-8000-000000000006/x, dispatch://check/7c1e0000 and dispatch://CORE-1/requirement/7c1e0000-0000-4000-8000-000000000006 here.",
+    refs: [],
+  },
+  {
     body: "Of the kind dispatch://lens_kind/pre-mortem.",
     refs: ["dispatch://lens_kind/pre-mortem"],
     links: [],
