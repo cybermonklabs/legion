@@ -312,7 +312,7 @@ function Tasks({
       addressPosition={otherAddressed ? addressPosition : undefined}
       addressReplaced={active && targetRows !== undefined && !otherAddressed}
       addressedTask={otherTarget}
-      label="Other task runs"
+      label={!loadingCards && tasks.length === 0 ? "Steps and runs" : "Other task runs"}
       onOpen={receiveRuns}
       placement={placement(otherAddressed)}
     >

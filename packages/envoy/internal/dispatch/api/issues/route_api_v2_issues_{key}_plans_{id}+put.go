@@ -78,8 +78,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is refused whatever session it names, with 403 ACTOR_SESSION_MISMATCH where an agent token without the " +
 			"scope person names a Legion daemon's session or another person's, and with 403 STEP_WRITER otherwise. " +
 			"A broker token that proves the session of the issue's " +
-			"project's daemon writes only while it holds legion-status. " + planEventText + " While its Idempotency-Key is still held, a " +
-			"cancellation sent again under that key with other bytes is 422 KEY_REUSED, before Dispatch reads the plan version's " +
+			"project's daemon writes only while it holds legion-status. " + planEventText +
+			"For an issue outside Legion, its current ordinary claim holder can save a display-only plan with source claim, generation 0, " +
+			"previous_version 0 and version 1, under a new UUID. The proven holding session can replace it under the same id with " +
+			"the current previous_version and the next version. A stale version or different id is 409 RUN_REPORT_CONFLICT. " +
+			"Each task gives only id, ordered steps and local needs. A missing, repeated or cyclic need is 400 PLAN_INPUT. " +
+			"No plan document, task grant, run or attempt is created. A claim plan cannot write to an issue managed by Legion or with a Legion plan. " +
+			"Read its id and version in claim_plan on /step-tasks; its tasks are never selected for execution, including after admission. " +
+			"While its Idempotency-Key is still held, a cancellation sent again under that key with other bytes is 422 KEY_REUSED, before Dispatch reads the plan version's " +
 			"receipt. Once the key has expired, such a write reaches the receipt, which compares the decoded body as above. " +
 			"Answers 200 the plan as it stands after the write, artifact_id and version null for a default plan. " +
 			planSourceDefaultText + planInputText +
@@ -94,13 +100,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.PlanRecord{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		KeyedFor: func(r *http.Request) (core.KeyedRoute, bool) {
-			return core.KeyedRoute{Unkeyed: true}, core.V2Body[core.PlanRecordInput](r).PreviousVersion != nil
+			body := core.V2Body[core.PlanRecordInput](r)
+			if body.ClaimPlan() {
+				return core.KeyedRoute{Unkeyed: true, NeverKeyed: true}, true
+			}
+			return core.KeyedRoute{Unkeyed: true}, body.PreviousVersion != nil
 		},
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredPlanEdit,
-		IDs:                    &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
+		IDs:                    &routing.IDRoute{Reason: "the UUID of a Legion plan or an ordinary claim holder's plan"},
 		Refusals: core.DocumentRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepWriterRefusal,
 			legionkit.RunReportForbiddenRefusal, legionkit.RunReportConflictRefusal, GraphMovedRefusal,
+			core.IssueClosedRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
 		}...),

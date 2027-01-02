@@ -27,7 +27,7 @@ export function planRuns(
   };
 
   for (const task of steps?.tasks ?? []) {
-    if (artifact === undefined || !taskIds.has(task.task)) {
+    if (task.claim_plan != null || artifact === undefined || !taskIds.has(task.task)) {
       otherTasks.push(withVersions(task));
       continue;
     }

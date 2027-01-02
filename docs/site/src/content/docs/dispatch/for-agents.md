@@ -229,6 +229,39 @@ Only one flag of a call may read stdin. The command refuses `--body -`, and its 
 send that path as the text; the refusal names the twin, such as `--question-file -`.
 `artifact --path /dev/stdin` still uploads what stdin holds.
 
+## Record steps on an issue outside Legion
+
+Use a Dispatch server whose plan route supports `source: claim`.
+Your credential must prove the session that currently holds the issue's ordinary claim.
+No plan document or Legion grant is required.
+
+Choose a new UUID for the plan and save this body as `claim-plan.json`:
+
+```json
+{
+  "source": "claim",
+  "generation": 0,
+  "previous_version": 0,
+  "version": 1,
+  "tasks": [
+    { "id": "prepare", "steps": ["planner"], "needs": [] },
+    { "id": "deliver", "steps": ["implementer", "reviewer"], "needs": ["prepare"] }
+  ]
+}
+```
+
+```sh
+dispatch api --method PUT --path "/api/v2/issues/$ISSUE/plans/$PLAN_ID" --body-file claim-plan.json
+dispatch steps --issue "$ISSUE"
+```
+
+Replace `ISSUE` with the issue key and `PLAN_ID` with the plan's UUID.
+In the browser, open the issue's Plan tab and expand **Steps and runs**.
+If the issue already has plan cards from a document, expand **Other task runs** for the claim plan.
+To revise the plan, use the same UUID, set `previous_version` to the current version, and send the next `version` with the full task list.
+`dispatch api --path "/api/v2/issues/$ISSUE/step-tasks"` reads the current UUID and version in `claim_plan`.
+Generation zero means there is no run; saving this plan does not start work, and Legion does not use it for execution if it later takes the issue.
+
 ## Reading delivery rank
 
 `dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.

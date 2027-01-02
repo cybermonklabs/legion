@@ -96,7 +96,7 @@ type PlanRecord struct {
 	ID                  string               `json:"id"`
 	Issue               string               `json:"issue"`
 	Generation          int64                `json:"generation"`
-	Source              string               `json:"source" enum:"default,owner"`
+	Source              string               `json:"source" enum:"default,owner,claim"`
 	PlanGroup           string               `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
 	ArtifactID          *string              `json:"artifact_id"`
 	Version             *int                 `json:"version"`

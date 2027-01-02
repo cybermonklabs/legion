@@ -271,6 +271,89 @@ func TestTaskConfirmedLaunchCanReceiveNoticeAfterInputReopens(t *testing.T) {
 	apitest.WantStatus(t, "a closed task cannot receive the notice", f.Call(t, http.MethodGet, query, worker, nil), http.StatusConflict)
 }
 
+func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	person := testserver.TourPerson("alice")
+	credential := testserver.NewBrokerCaller(t)
+	answer := apitest.PersonScopedTokenAnswer(credential.Jkt)
+	answer.Session, answer.Scope = "claim-plan-holder", model.ScopePerson
+	rig.BrokerSays("claim-plan-holder", answer)
+	holder := testserver.TourCaller{Broker: credential, Token: "claim-plan-holder"}
+	other := rig.Worker(t, "claim-plan-other")
+	planID := uuid.NewString()
+	path := "/plans/" + planID
+	needs := []string{"design", "prepare"}
+	body := func(base int, tasks ...map[string]any) map[string]any {
+		return map[string]any{"source": "claim", "generation": 0, "previous_version": base, "version": base + 1, "tasks": tasks}
+	}
+	task := func(id string, needs []string, steps ...string) map[string]any {
+		return map[string]any{"id": id, "needs": needs, "steps": steps}
+	}
+	design := task("design", []string{}, "reviewer")
+	prepare := task("prepare", []string{}, "planner")
+	join := task("join", needs, "implementer", "tester")
+	first := body(0, design, prepare, join)
+	apitest.WantStatus(t, "take the ordinary claim", rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, other, first), http.StatusForbidden, "STEP_WRITER")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, person, first), http.StatusForbidden, "STEP_WRITER")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, rig.Daemon, first), http.StatusForbidden, "STEP_WRITER")
+	apitest.WantStatus(t, "register the claim holder's plan", rig.Call(t, http.MethodPut, path, holder, first), http.StatusOK)
+	checkReaders := func(version int, steps ...string) {
+		t.Helper()
+		v1 := apitest.ReadSteps(t, rig.Handler, rig.Issue.Key)
+		v2 := apitest.DecodeBody[struct{ Items []model.StepTask }](t, apitest.WantStatus(t, "read the step-tasks collection",
+			rig.Call(t, http.MethodGet, "/step-tasks", person, nil), http.StatusOK))
+		for _, tasks := range [][]model.StepTask{v1.Tasks, v2.Items} {
+			if len(tasks) != 3 || tasks[0].Task != "design" || tasks[1].Task != "prepare" || tasks[2].Task != "join" {
+				t.Fatalf("reader changed the planned task order: %+v", tasks)
+			}
+			joined := tasks[2]
+			if joined.ClaimPlan == nil || joined.ClaimPlan.ID != planID || joined.ClaimPlan.Version != version || joined.Document != nil {
+				t.Fatalf("readback lacks the document-free claim plan revision: %+v", joined)
+			}
+			if joined.Needs == nil || !slices.Equal(*joined.Needs, needs) || len(joined.Steps) != 0 || len(joined.Planned) != len(steps) {
+				t.Fatalf("join did not keep the planned edges and unstarted steps: %+v", joined)
+			}
+			for i, step := range joined.Planned {
+				if step.Name != steps[i] || step.Step != i+1 || step.State != "not started" {
+					t.Fatalf("planned step %d: %+v, wanted unstarted %s", i+1, step, steps[i])
+				}
+			}
+		}
+	}
+	checkReaders(1, "implementer", "tester")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder, first), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder,
+		body(1, design, prepare, task("join", []string{"missing"}, "tester"))), http.StatusBadRequest, "PLAN_INPUT")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder,
+		body(1, task("design", []string{"join"}, "reviewer"), prepare, join)), http.StatusBadRequest, "PLAN_INPUT")
+	checkReaders(1, "implementer", "tester")
+	second := body(1, design, prepare, task("join", needs, "reviewer", "tester"))
+	apitest.WantStatus(t, "revise over the current version", rig.Call(t, http.MethodPut, path, holder, second), http.StatusOK)
+	checkReaders(2, "reviewer", "tester")
+	apitest.WantStatus(t, "release the original claim", rig.Call(t, http.MethodDelete, "/claim", holder, map[string]any{}), http.StatusOK)
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder, body(2, design, prepare, join)), http.StatusForbidden, "STEP_WRITER")
+	apitest.WantStatus(t, "make the issue available to Legion", rig.Call(t, http.MethodPatch, "", person,
+		map[string]any{"labels_add": []string{"legion"}, "status": "in_progress"}), http.StatusOK)
+	drift := apitest.DecodeBody[struct {
+		Plan     *model.PlanRecord
+		Attempts []report.TaskAttempt
+	}](t, apitest.WantStatus(t, "read the runnable workflow after admission",
+		rig.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
+	if drift.Plan != nil || len(drift.Attempts) != 0 {
+		t.Fatalf("the claim plan became runnable after admission: %+v", drift)
+	}
+	rig.SetPlan(t, apitest.JoinedTask())
+	apitest.WantStatus(t, "take an ordinary claim on the issue that now has a Legion plan",
+		rig.Call(t, http.MethodPut, "/claim", other, map[string]any{}), http.StatusOK)
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, other, body(2, design, prepare, join)), http.StatusForbidden, "STEP_WRITER")
+	selected := apitest.ReadSteps(t, rig.Handler, rig.Issue.Key)
+	if len(selected.Tasks) != 1 || selected.Tasks[0].Task != "join" || len(selected.Tasks[0].Planned) != 0 {
+		t.Fatalf("claim plan shadowed the Legion plan: %+v", selected)
+	}
+}
+
 func TestSelectedTaskPlanCannotBeReplacedByPositionalPlan(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())

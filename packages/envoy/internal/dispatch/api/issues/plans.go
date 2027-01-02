@@ -87,6 +87,107 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	s.putIssuePlanFrom(w, r, input, nil)
 }
 
+func (s *Server) putClaimPlan(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput) {
+	ctx, key := r.Context(), r.PathValue("key")
+	writer, err := s.RequestWriter(r, input.Actor)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return
+	}
+	refused := func() error {
+		return core.Errorf(apicode.StepWriter, "only the proven session holding the issue's ordinary claim can write its claim plan")
+	}
+	if !writer.Actor.Proven || !core.CredentialProvesSession(writer.Actor) ||
+		writer.Credential == nil || writer.Credential.Session != writer.Actor.ID || writer.Credential.Delegated ||
+		writer.Credential.Holds(model.ScopeLegionStatus) || strings.HasPrefix(writer.Actor.ID, core.LegionDaemonSessionPrefix) {
+		s.WriteHandlerError(w, r, refused())
+		return
+	}
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(key))
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if err := core.TaskSourceScope(ctx, tx, writer, key); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	var scan issuekit.ClaimScan
+	var closed bool
+	targets := append(scan.Targets(), &closed)
+	if err := tx.QueryRow(ctx, `select `+issuekit.IssueClaimColumns+`, i.closed_at is not null from issues i where i.key = $1`, key).Scan(targets...); err != nil {
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
+		return
+	}
+	claim, err := scan.Resolve(key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if claim == nil || !claim.Actor.Proven || !claim.Actor.SameAs(writer.Actor) {
+		s.WriteHandlerError(w, r, refused())
+		return
+	}
+	if closed {
+		core.WriteError(w, r, apicode.IssueClosed, "issue is closed")
+		return
+	}
+	managed, err := core.LegionManagedStatus(ctx, tx, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	holder, err := core.ReadTaskPlanHolder(ctx, tx, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	selected, err := workflowstore.NewestPlan(ctx, tx, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if managed || holder.Recorded || selected != nil {
+		core.WriteError(w, r, apicode.StepWriter, "a claim plan cannot be written on an issue managed by Legion or with a recorded Legion plan")
+		return
+	}
+	if input.Generation == nil || *input.Generation != 0 || input.Version == nil || input.PreviousVersion == nil ||
+		!reflect.DeepEqual(input.PlanWrite, report.PlanWrite{Source: input.Source, Generation: input.Generation,
+			Version: input.Version, PreviousVersion: input.PreviousVersion, Tasks: input.Tasks}) {
+		core.WriteError(w, r, apicode.PlanInput, "a claim plan needs generation 0, version, previous_version and tasks, with no run or document fields")
+		return
+	}
+	for _, task := range input.Tasks {
+		if !reflect.DeepEqual(task, report.PlanTaskInput{ID: task.ID, Steps: task.Steps, Needs: task.Needs}) {
+			core.WriteError(w, r, apicode.PlanInput, "a claim plan task can name only id, steps and needs")
+			return
+		}
+	}
+	plan, err := workflowstore.PutClaimPlan(ctx, tx, key, *input.PreviousVersion,
+		workflowstore.ClaimPlan{ID: r.PathValue("id"), Version: *input.Version, Tasks: input.StoreTasks()}, writer.Actor, time.Now())
+	switch {
+	case errors.Is(err, workflowstore.ErrPlanInput):
+		core.WriteError(w, r, apicode.PlanInput, err.Error())
+		return
+	case errors.Is(err, workflowstore.ErrTaskStale):
+		core.WriteError(w, r, apicode.RunReportConflict, err.Error())
+		return
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	record := core.PlanRecord(workflowstore.Plan{ID: plan.ID, Issue: key, Source: workflowstore.PlanSourceClaim, Tasks: plan.Tasks})
+	record.Version = &plan.Version
+	routing.WriteJSON(w, http.StatusOK, record)
+}
+
 func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
 	gitHub := planGitHubReads{pulls: originalTaskPulls{}}
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
