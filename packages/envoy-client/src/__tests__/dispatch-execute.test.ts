@@ -1246,7 +1246,9 @@ describe("executeDispatchTool", () => {
           const slug = target.searchParams.get("slug");
           return artifactListAnswer(
             target,
-            slug === null ? [] : [{ id: `artifact-${target.pathname.split("/")[4]}-${slug}`, slug }]
+            slug === null
+              ? []
+              : [{ id: `artifact-${target.searchParams.get("project")}-${slug}`, slug }]
           );
         }
         if (target.pathname === "/api/v2/issues/DSP-41/artifacts" && init?.method === "POST") {
@@ -9318,7 +9320,7 @@ describe("executeDispatchTool", () => {
         details: { issue: "CORE-1", block: "décision:1" },
       });
       expect(requests.sort()).toEqual([
-        "/api/v2/issues/CORE-1/artifacts?slug=spec&include_deleted=true&include=blocks",
+        "/api/v2/artifacts?issue=CORE-1&slug=spec&include_deleted=true&include=blocks",
         `/api/v2/references?from=${encodeURIComponent(blockRef)}&limit=200`,
         `/api/v2/references?to=${encodeURIComponent(blockRef)}&limit=200`,
       ]);
@@ -11125,10 +11127,10 @@ describe("executeDispatchTool", () => {
           `document "${id}" not found by slug; this project's documents: runbook-md (runbook.md)`
         );
         expect(requests).toEqual([
-          `/api/v2/projects/DSP/artifacts?issue=none&slug=${id}&include_deleted=true`,
-          `/api/v2/projects/DSP/artifacts?issue=none&reference=${id}&limit=200&offset=0`,
+          `/api/v2/artifacts?project=DSP&issue=none&slug=${id}&include_deleted=true`,
+          `/api/v2/artifacts?project=DSP&issue=none&reference=${id}&limit=200`,
           `/api/v2/artifacts/${id}`,
-          "/api/v2/projects/DSP/artifacts?issue=none&limit=200&offset=0",
+          "/api/v2/artifacts?project=DSP&issue=none&limit=200",
         ]);
       }
     }
@@ -15060,7 +15062,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toBe("# Garrett reply");
     expect(paths).toContain(
-      "/api/v2/projects/CORE/artifacts?issue=none&slug=garrett-reply-draft.md&include_deleted=true"
+      "/api/v2/artifacts?project=CORE&issue=none&slug=garrett-reply-draft.md&include_deleted=true"
     );
   });
 
@@ -15068,7 +15070,7 @@ describe("executeDispatchTool", () => {
   test("does not read a gateway's 404 page on a project's document route as no such document", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === "/api/v2/projects/CORE/artifacts") return gatewayPage(404, "Not Found");
+      if (pathname === "/api/v2/artifacts") return gatewayPage(404, "Not Found");
       throw new Error(`unexpected request: ${pathname}`);
     };
 
@@ -15087,7 +15089,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(failure).toStartWith(
-      "GET http://dispatch.test/api/v2/projects/CORE/artifacts?issue=none&slug=runbook-md" +
+      "GET http://dispatch.test/api/v2/artifacts?project=CORE&issue=none&slug=runbook-md" +
         "&include_deleted=true answered 404 Not Found " +
         "with a body that is not Dispatch's error JSON"
     );
@@ -15186,7 +15188,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.details).toMatchObject({ project: "CORE", document: "CORE/notes-md" });
     expect(paths).toContain(
-      "/api/v2/projects/CORE/artifacts?issue=none&slug=notes.md&include_deleted=true"
+      "/api/v2/artifacts?project=CORE&issue=none&slug=notes.md&include_deleted=true"
     );
   });
 
@@ -15247,9 +15249,9 @@ describe("executeDispatchTool", () => {
   });
   const notesId = "3f2a9c4e-7b1d-4e8a-9c5f-2d6b1a0e4f73";
   const named = (reference: string) =>
-    `GET /api/v2/projects/GREF/artifacts?issue=none&slug=${encodeURIComponent(reference).replaceAll("%20", "+")}&include_deleted=true`;
-  const listed = (filter = "", offset = 0) =>
-    `GET /api/v2/projects/GREF/artifacts?issue=none${filter}&limit=200&offset=${offset}`;
+    `GET /api/v2/artifacts?project=GREF&issue=none&slug=${encodeURIComponent(reference).replaceAll("%20", "+")}&include_deleted=true`;
+  const listed = (filter = "", place = "") =>
+    `GET /api/v2/artifacts?project=GREF&issue=none${filter}&limit=200${place}`;
   const projectDispatch = (
     documents: readonly Artifact[],
     requests: string[],
@@ -15480,7 +15482,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual([
       named("notes.md"),
       listed("&reference=notes.md"),
-      listed("&reference=notes.md", 199),
+      listed("&reference=notes.md", "&page_token=200"),
     ]);
   });
 
@@ -15502,7 +15504,7 @@ describe("executeDispatchTool", () => {
       listed("&reference=runbok"),
       listed("&reference=runbok&include_deleted=true"),
       listed(),
-      listed("", 199),
+      listed("", "&page_token=200"),
     ]);
   });
 
@@ -15564,8 +15566,8 @@ describe("executeDispatchTool", () => {
       );
       expect(result.text).toContain("File stored.bin: text/plain, version 3");
       expect(requests).toEqual([
-        "GET /api/v2/projects/GREF/artifacts?issue=none&slug=stored.bin&include_deleted=true",
-        "GET /api/v2/projects/GREF/artifacts?issue=none&reference=stored.bin&limit=200&offset=0",
+        "GET /api/v2/artifacts?project=GREF&issue=none&slug=stored.bin&include_deleted=true",
+        "GET /api/v2/artifacts?project=GREF&issue=none&reference=stored.bin&limit=200",
         "GET /api/v2/artifacts/uploaded?version=3&include=text",
         "GET /api/v2/artifacts/uploaded/versions/3",
       ]);
@@ -15602,8 +15604,8 @@ describe("executeDispatchTool", () => {
       `File converted.md: text/plain, version 1 of 2, 11 bytes.\nContent: sha256:${"a".repeat(64)}\n\nsaved bytes`
     );
     expect(requests).toEqual([
-      "GET /api/v2/projects/GREF/artifacts?issue=none&slug=converted&include_deleted=true",
-      "GET /api/v2/projects/GREF/artifacts?issue=none&reference=converted&limit=200&offset=0",
+      "GET /api/v2/artifacts?project=GREF&issue=none&slug=converted&include_deleted=true",
+      "GET /api/v2/artifacts?project=GREF&issue=none&reference=converted&limit=200",
       "GET /api/v2/artifacts/converted?version=1&include=text",
       "GET /api/v2/artifacts/converted/versions/1",
     ]);
@@ -15659,7 +15661,7 @@ describe("executeDispatchTool", () => {
       );
       expect(result.details).toMatchObject({ project: "GREF", document: "GREF/plan-v2" });
       expect(
-        requests.filter((request) => request.startsWith("GET /api/v2/projects/GREF/artifacts?"))
+        requests.filter((request) => request.startsWith("GET /api/v2/artifacts?project=GREF&"))
       ).toEqual([`${named(reference)}&${asOf}`, ...(lists ? [`${listed()}&${asOf}`] : [])]);
     }
   });
@@ -15676,7 +15678,7 @@ describe("executeDispatchTool", () => {
     );
     expect(project.text).toBe("# artifact-v2");
     expect(
-      requests.filter((request) => request.startsWith("GET /api/v2/projects/GREF/artifacts?"))
+      requests.filter((request) => request.startsWith("GET /api/v2/artifacts?project=GREF&"))
     ).toEqual([named("plan-v2")]);
 
     const clashing = issueDispatch([
@@ -16392,8 +16394,8 @@ describe("executeDispatchTool", () => {
     ]);
     expect(result.details).toEqual({ project: "CORE" });
     expect(requests).toEqual([
-      "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0",
-      "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=199",
+      "/api/v2/artifacts?project=CORE&issue=none&limit=200",
+      "/api/v2/artifacts?project=CORE&issue=none&limit=200&page_token=200",
     ]);
   });
 
@@ -16453,7 +16455,7 @@ describe("executeDispatchTool", () => {
       "dispatch_read",
       "project",
       { project: "CORE", artifact: "runbook-md" },
-      "/api/v2/projects/CORE/artifacts",
+      "/api/v2/artifacts",
       false,
     ],
     [
@@ -16670,8 +16672,8 @@ describe("executeDispatchTool", () => {
 
       expect(paths).toContain(
         artifactReference === "runbook-md"
-          ? "/api/v2/projects/CORE/artifacts?issue=none&slug=runbook-md&include_deleted=true"
-          : `/api/v2/projects/CORE/artifacts?issue=none&reference=${artifactReference}&limit=200&offset=0`
+          ? "/api/v2/artifacts?project=CORE&issue=none&slug=runbook-md&include_deleted=true"
+          : `/api/v2/artifacts?project=CORE&issue=none&reference=${artifactReference}&limit=200`
       );
     }
   );
@@ -16717,7 +16719,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe("# Runbook");
     expect(result.details).toEqual({ project: "CORE", document: "CORE/runbook-md" });
     expect(paths).toEqual([
-      "/api/v2/projects/CORE/artifacts",
+      "/api/v2/artifacts",
       "/api/v2/artifacts/artifact-42",
       "/api/v1/artifacts/artifact-42/asks",
       "/api/v1/artifacts/artifact-42/comments",
@@ -17094,7 +17096,7 @@ describe("executeDispatchTool", () => {
                   : `rejected with ${String(error)}`
             );
             const sentBeyondTheHeldNames = requests.filter(
-              (request) => request !== "GET /api/v2/issues/DSP-42/artifacts"
+              (request) => request !== "GET /api/v2/artifacts"
             );
             if (answer !== undefined || sentBeyondTheHeldNames.length > 0) {
               unrefused.push({ name, path: file, answer: answer ?? "rejected", requests });
@@ -17504,13 +17506,13 @@ describe("executeDispatchTool", () => {
     expect(nextLine.problems).toEqual(failure.problems);
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
       "GET /api/v2/artifacts/artifact-plan/versions",
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
       "GET /api/v2/artifacts/artifact-plan/versions",
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
       "GET /api/v2/artifacts/artifact-plan/versions",
     ]);
   });
@@ -17628,7 +17630,7 @@ describe("executeDispatchTool", () => {
     ]);
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
       "GET /api/v2/artifacts/artifact-plan/versions",
     ]);
   });
@@ -18901,7 +18903,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain("Uploaded notes.md as version 1");
     expect(requests).toEqual([
       "/api/v2/markdown-round-trips",
-      "/api/v2/issues/DSP-42/artifacts",
+      "/api/v2/artifacts",
       "/api/v2/issues/DSP-42/artifacts",
     ]);
   });
@@ -24571,7 +24573,7 @@ describe("executeDispatchTool", () => {
       ],
       [
         "http://dispatch.test/projects/CORE/documents/runbook?version=5",
-        "/api/v2/projects/CORE/artifacts?issue=none&slug=runbook&include_deleted=true",
+        "/api/v2/artifacts?project=CORE&issue=none&slug=runbook&include_deleted=true",
         "/api/v2/artifacts/doc-1?version=5&include=text",
       ],
     ]) {
@@ -26352,7 +26354,7 @@ for (const [tool, args, ownerKind, ownerName, kind, ownerPath, standing] of [
     "document",
     "CORE/runbook",
     "comment",
-    /^\/api\/v2\/projects\/CORE\/artifacts$/,
+    /^\/api\/v2\/artifacts$/,
     {
       items: [artifactRow({ id: "artifact-1", name: "Runbook", slug: "runbook" })],
       total: 1,

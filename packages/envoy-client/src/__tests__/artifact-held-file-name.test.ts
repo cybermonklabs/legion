@@ -211,7 +211,7 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
   requests.push(`${request.method} ${pathname}${url.search}`);
   if (request.method === "GET" && listsArtifacts(url)) {
-    if (!servesNextPage && (url.searchParams.get("offset") ?? "0") !== "0") {
+    if (!servesNextPage && url.searchParams.has("page_token")) {
       return refusal(500, "INTERNAL", "the page failed");
     }
     return artifactListAnswer(url, held.map(artifactOf));
@@ -440,8 +440,8 @@ describe("dispatch artifact under a name the owner holds", () => {
       "project DSP already holds Held slug (slug shared, kind file)"
     );
     expect(requests).toEqual([
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=0",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=199",
+      "GET /api/v2/artifacts?project=DSP&issue=none&reference=shared&limit=200",
+      "GET /api/v2/artifacts?project=DSP&issue=none&reference=shared&limit=200&page_token=200",
       "GET /api/v2/artifacts/slug-holder/versions?sort=-number&limit=1",
     ]);
   });

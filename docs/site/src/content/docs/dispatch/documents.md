@@ -154,7 +154,7 @@ A person decides this, because the upload replaces the whole document:
 1. Find the document's id, list its newest 200 versions, newest first, and save the one you choose:
 
    ```bash
-   dispatch api --path '/api/v2/issues/<KEY>/artifacts?slug=<slug>' |
+   dispatch api --path '/api/v2/artifacts?issue=<KEY>&slug=<slug>' |
      jq -r '.items[] | select(.slug == "<slug>").id'
    dispatch api --path '/api/v2/artifacts/<id>/versions?sort=-number&limit=200' |
      jq -c '.items | map([.number, .created_at, .size])'

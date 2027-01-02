@@ -798,7 +798,7 @@ describe("reading pictures", () => {
     });
     expect(shownPictureAddresses([result.text])).toEqual([address]);
     expect(server.requests).toEqual([
-      `/api/v2/agents/${session}/artifacts?slug=shot-png`,
+      `/api/v2/artifacts?agent=${session}&slug=shot-png`,
       "/api/v2/artifacts/pic-1?version=1&include=text",
       "/api/v2/artifacts/pic-1/versions/1",
     ]);
@@ -820,7 +820,7 @@ describe("reading pictures", () => {
         "GET /api/v2/artifacts/pic-2/versions/1 serves its bytes."
     );
     expect(server.requests).toEqual([
-      `/api/v2/agents/${session}/artifacts?slug=big-png`,
+      `/api/v2/artifacts?agent=${session}&slug=big-png`,
       "/api/v2/artifacts/pic-2?version=1&include=text",
     ]);
   });
@@ -1184,12 +1184,12 @@ describe("reading pictures", () => {
     expect(requests).toContain(`/api/v1/comments/${id(3)}`);
     expect(requests).toContain(`/api/v1/issues/DSP-41/messages/${id(4)}`);
     expect(requests.filter((pathname) => pathname.includes("/artifacts")).sort()).toEqual([
+      "/api/v2/artifacts",
+      "/api/v2/artifacts",
       "/api/v2/artifacts/kept-comment-png",
       "/api/v2/artifacts/kept-comment-png/versions/1",
       "/api/v2/artifacts/kept-message-png",
       "/api/v2/artifacts/kept-message-png/versions/1",
-      "/api/v2/issues/DSP-41/artifacts",
-      "/api/v2/issues/DSP-41/artifacts",
     ]);
   });
 

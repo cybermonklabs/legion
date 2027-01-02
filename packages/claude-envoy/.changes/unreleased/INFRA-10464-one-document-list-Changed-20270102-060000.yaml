@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The bundled `dispatch` command lists documents, and reads one of them by its name, at one address of Dispatch: `GET /api/v2/artifacts` with `issue=`, `project=` or `agent=`. It needs a Dispatch that serves this address.
+  It asks for each further page at the address that the page before it gives. So a list that changes while it is read is no longer refused.
+  An agent's picture at a past time is read at the same address.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10464

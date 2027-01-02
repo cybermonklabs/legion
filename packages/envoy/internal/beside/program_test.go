@@ -555,11 +555,11 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	picture := "\x89PNG\r\n\x1a\nthe rest"
 	p := startPod(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.RequestURI() {
-		case "/api/v2/agents/" + hubSession + "/artifacts?slug=page":
+		case "/api/v2/artifacts?agent=" + hubSession + "&slug=page":
 			_, _ = io.WriteString(w, `{"items":[{"id":"held","slug":"page"}]}`)
 		case "/api/v2/artifacts/held/versions/2":
 			_, _ = io.WriteString(w, picture)
-		case "/api/v2/issues/INFRA-12/artifacts?slug=gone":
+		case "/api/v2/artifacts?issue=INFRA-12&slug=gone":
 			_, _ = io.WriteString(w, `{"items":[]}`)
 		default:
 			http.NotFound(w, r)
@@ -656,10 +656,10 @@ func TestAPictureIsReadByTheIDThatTheListOfItsOwnerGives(t *testing.T) {
 	})
 	blocks := l.pictures(t.Context(), "![a](dispatch://INFRA-1/artifact/a@v1) ![b](dispatch://agent/session-1/artifact/b@v2) ![c](dispatch://INFRA/artifact/c@v3) ![gone](dispatch://INFRA/artifact/gone@v4)")
 	require.Equal(t, []string{
-		"/api/v2/issues/INFRA-1/artifacts?slug=a", "/api/v2/artifacts/id-of-a/versions/1",
-		"/api/v2/agents/session-1/artifacts?slug=b", "/api/v2/artifacts/id-of-b/versions/2",
-		"/api/v2/projects/INFRA/artifacts?issue=none&slug=c", "/api/v2/artifacts/id-of-c/versions/3",
-		"/api/v2/projects/INFRA/artifacts?issue=none&slug=gone",
+		"/api/v2/artifacts?issue=INFRA-1&slug=a", "/api/v2/artifacts/id-of-a/versions/1",
+		"/api/v2/artifacts?agent=session-1&slug=b", "/api/v2/artifacts/id-of-b/versions/2",
+		"/api/v2/artifacts?issue=none&project=INFRA&slug=c", "/api/v2/artifacts/id-of-c/versions/3",
+		"/api/v2/artifacts?issue=none&project=INFRA&slug=gone",
 	}, asked)
 	picture := acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(storedPicture)), "image/png")
 	require.Equal(t, []acp.ContentBlock{

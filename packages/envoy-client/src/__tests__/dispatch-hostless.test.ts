@@ -111,7 +111,7 @@ const ANSWERS: Readonly<Record<string, (body: string, url: URL) => Response>> = 
         })),
       })
     ),
-  "GET /api/v2/issues/DSP-1/artifacts": (_body, url) => artifactListAnswer(url, [SPEC, NOTES]),
+  "GET /api/v2/artifacts": (_body, url) => artifactListAnswer(url, [SPEC, NOTES, SHOT]),
   "POST /api/v2/markdown-round-trips": (body) =>
     Response.json({ markdown: stringMember(body, "markdown") }),
   "POST /api/v2/issues/DSP-1/artifacts": (body) => {
@@ -139,7 +139,6 @@ const ANSWERS: Readonly<Record<string, (body: string, url: URL) => Response>> = 
       },
       replies: [],
     }),
-  "GET /api/v2/agents/ses-pic/artifacts": (_body, url) => artifactListAnswer(url, [SHOT]),
   "GET /api/v2/artifacts/pic-1": () =>
     Response.json({ ...artifactRow(SHOT), selected_version: SHOT.versions[0] }),
   "GET /api/v2/artifacts/pic-1/versions/1": () =>
@@ -329,7 +328,7 @@ describe("with no host, on a device sign-in", () => {
     expect(hostless.stdout).toContain("- issue DSP-1 already holds notes.md ");
     expect(hostless.stdout).toBe(hosted.stdout);
     expect(hostless.sent.map(({ method, path }) => `${method} ${path}`)).toContain(
-      "GET /api/v2/issues/DSP-1/artifacts"
+      "GET /api/v2/artifacts"
     );
     expect(hostless.sent.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual(
       ["/api/v2/markdown-round-trips"]

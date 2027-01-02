@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The program that runs beside an agent finds the id of each picture of a person's message with `GET /api/v2/artifacts?slug=<slug>` and the picture's owner: `issue=`, `agent=`, or `project=` with `issue=none`. Before, it asked the list under that owner's own address.
+time: 2027-01-02T07:30:00Z
+custom:
+  Issue: INFRA-10464

@@ -1,9 +1,9 @@
 import type { ArtifactBlock, ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 
-const ARTIFACT_LIST = /^\/api\/v2\/(issues|projects|agents)\/([^/]+)\/artifacts$/;
+const ARTIFACT_LIST = "/api/v2/artifacts";
 
 export function listsArtifacts({ pathname, search }: URL): boolean {
-  return ARTIFACT_LIST.test(pathname) && search !== "";
+  return pathname === ARTIFACT_LIST && search !== "";
 }
 
 export interface HeldArtifact {
@@ -26,12 +26,12 @@ interface HeldVersion {
   readonly size?: number;
 }
 
-const ISSUE_KEYS = ["as_of", "limit", "offset", "slug", "include_deleted", "include"];
+const PAGE_KEYS = ["slug", "as_of", "limit", "page_token"];
 
 const LIST_KEYS: Readonly<Record<string, readonly string[]>> = {
-  issues: ISSUE_KEYS,
-  projects: [...ISSUE_KEYS, "issue", "reference"],
-  agents: ["limit", "offset", "slug", "sort"],
+  issue: [...PAGE_KEYS, "include_deleted", "include"],
+  project: [...PAGE_KEYS, "include_deleted", "include", "issue", "reference"],
+  agent: PAGE_KEYS,
 };
 
 export function artifactRow({ versions, ...artifact }: HeldArtifact): ArtifactV2 {
@@ -72,11 +72,14 @@ export function artifactListAnswer(
   held: readonly HeldArtifact[],
   blocks: Readonly<Record<string, readonly ArtifactBlock[]>> = {}
 ): Response {
-  const [, owners = "", key = ""] = ARTIFACT_LIST.exec(url.pathname) ?? [];
   const query = url.searchParams;
-  const unknown = [...query.keys()].find((name) => !LIST_KEYS[owners]?.includes(name));
-  if (unknown !== undefined) {
-    return refused("QUERY_KEY_UNKNOWN", `this route does not declare the query key "${unknown}"`);
+  const owner = ["project", "issue", "agent"].find((name) => query.has(name)) ?? "";
+  const key = query.get(owner);
+  const unfit = [...query.keys()].find(
+    (name) => name !== owner && !LIST_KEYS[owner]?.includes(name)
+  );
+  if (unfit !== undefined) {
+    return refused("INVALID_INPUT", `${unfit} does not go with ${owner}`);
   }
   const slug = query.get("slug");
   const reference = query.get("reference");
@@ -86,14 +89,14 @@ export function artifactListAnswer(
   const withBlocks = query.get("include") === "blocks";
   const limit = Number(query.get("limit") ?? (withBlocks ? 20 : 50));
   if (limit > (withBlocks ? 20 : 200)) {
-    return refused("INVALID_LIMIT", "limit is past the most rows of a page");
+    return refused("INVALID_INPUT", "limit is past the most rows of a page");
   }
-  const offset = Number(query.get("offset") ?? 0);
+  const start = Number(query.get("page_token") ?? 0);
   const ownerless = (row: ArtifactV2) =>
     row.issue_key === undefined && row.project === undefined && row.session_id === undefined;
   const owned = (row: ArtifactV2) => {
-    if (owners === "agents") return row.session_id === key;
-    if (owners === "issues") return row.issue_key === key;
+    if (owner === "agent") return row.session_id === key;
+    if (owner === "issue") return row.issue_key === key;
     return row.project === key && (!query.has("issue") || (row.issue_key ?? null) === null);
   };
   const rows = held
@@ -104,16 +107,18 @@ export function artifactListAnswer(
       if (slug !== null && row.slug === slug) return true;
       if (row.retired === true) return false;
       if (slug === null) return true;
-      return owners !== "agents" && (row.kind ?? "doc") === "doc" && row.name === slug;
+      return owner !== "agent" && (row.kind ?? "doc") === "doc" && row.name === slug;
     })
     .filter((row) => reference === null || [row.id, row.slug, row.name].includes(reference));
+  const end = start + limit;
+  const behind = new URL(url);
+  behind.searchParams.set("page_token", String(end));
   return Response.json({
-    items: rows.slice(offset, offset + limit).map((row) => {
+    items: rows.slice(start, end).map((row) => {
       const listed = blocks[row.id];
       return withBlocks && listed !== undefined ? { ...row, blocks: listed } : row;
     }),
     total: rows.length,
-    limit,
-    offset,
+    next: end < rows.length ? `${behind.pathname}${behind.search}` : null,
   });
 }

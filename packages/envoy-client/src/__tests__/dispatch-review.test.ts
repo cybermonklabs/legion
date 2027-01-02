@@ -267,11 +267,11 @@ describe("dispatch review", () => {
   });
 
   test.each([
-    ["slug", "notes-md", ["GET /api/v2/projects/CORE/artifacts"]],
+    ["slug", "notes-md", ["GET /api/v2/artifacts"]],
     [
       "id",
       "01234567-0000-4000-8000-00000000000b",
-      ["GET /api/v2/projects/CORE/artifacts", "GET /api/v2/projects/CORE/artifacts"],
+      ["GET /api/v2/artifacts", "GET /api/v2/artifacts"],
     ],
   ])(
     "an approval of a project document named by its %s goes to that document's reviews",
