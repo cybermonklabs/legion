@@ -66,7 +66,9 @@ func TestCodepathsFindsHandlersInAPIPackages(t *testing.T) {
 	}{
 		{"api/documents.(*Server).GetArtifactText", "GetArtifactText"},
 		{"api/github.(*Server).getGitHubAccount-fm", "getGitHubAccount"},
-		{"api/issues.(*Server).getIssueReferences-fm", "getIssueReferences"},
+		{"api/issues/lists.(*Server).listIssuesV2-fm", "listIssuesV2"},
+		{"api/issues/nodes.(*Server).getIssueReferences-fm", "getIssueReferences"},
+		{"api/issues/plans.(*Server).putIssueStep-fm", "putIssueStep"},
 		{"api/usecases.(*Server).closeParent-fm", "closeParent"},
 		{"api.(*server).getArtifactText-fm", "getArtifactText"},
 		{"apitest.DispatchRequest", ""},
@@ -128,8 +130,8 @@ func TestCodepathsKeepsEventStreamsInSSERow(t *testing.T) {
 
 func cpuFixture() (*profile.Profile, map[string]int64) {
 	p := cpProfile(cpuTypes,
-		cpuStack(7, request(dispatchPkg+"api/issues.(*Server).getIssueReferences",
-			dispatchPkg+"api/issues.(*Server).loadArtifactsByRefKey", "encoding/json.Unmarshal", "runtime.mallocgc")...),
+		cpuStack(7, request(dispatchPkg+"api/issues/nodes.(*Server).getIssueReferences",
+			dispatchPkg+"api/issues/nodes.(*Server).loadArtifactsByRefKey", "encoding/json.Unmarshal", "runtime.mallocgc")...),
 		cpuStack(11, "runtime.goexit", "golang.org/x/sync/singleflight.(*Group).doCall", docsPkg+"(*Service).coldRead.func1",
 			docsPkg+"(*Service).foldDocument", dispatchPkg+"pmdoc.WriteTokenJSON", "crypto/sha256.Sum256"),
 		cpuStack(5, "runtime.goexit", "runtime.gcBgMarkWorker", "runtime.systemstack", "runtime.gcDrain", "runtime.scanobject"),
@@ -300,7 +302,7 @@ func heapStack(alloc, inuse int64, frames ...string) cpStack {
 const mib1 = 1 << 20
 
 func heapFixtures() (start, end *profile.Profile) {
-	handler := request(dispatchPkg+"api/issues.(*Server).getIssueReferences", "encoding/json.Unmarshal")
+	handler := request(dispatchPkg+"api/issues/nodes.(*Server).getIssueReferences", "encoding/json.Unmarshal")
 	fold := []string{"runtime.goexit", docsPkg + "(*Service).coldRead.func1", docsPkg + "(*Service).foldDocument", dispatchPkg + "pmdoc.(*blockPathWalker).record"}
 	mystery := []string{"runtime.goexit", "example.com/mystery.run"}
 	start = cpProfile(heapTypes, heapStack(100*mib1, 0, handler...), heapStack(1000*mib1, 0, fold...), heapStack(5*mib1, 0, mystery...))
