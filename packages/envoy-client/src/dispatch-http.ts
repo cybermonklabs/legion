@@ -2520,13 +2520,15 @@ export class DispatchClient {
 
   async requestApproval(
     artifactID: string,
-    input: { actor: Actor; summary: string; include_verification?: boolean }
+    input: { actor: Actor; summary: string; include_verification?: boolean; asked_of?: string }
   ): Promise<WithWriteRecipients<ApprovalRequestV2> & { recorded: boolean }> {
+    const { asked_of: askedOf, ...body } = input;
     const answer = await this.#writeAnswer<ApprovalRequestV2>(
       "POST",
       ["api", "v2", "artifacts", artifactID, "approval-requests"],
       WRITE_ROWS.requestApproval,
-      input
+      body,
+      { query: { asked_of: askedOf } }
     );
     return { ...answer.payload, recorded: answer.status === 201 };
   }

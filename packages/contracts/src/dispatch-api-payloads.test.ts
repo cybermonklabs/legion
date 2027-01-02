@@ -259,6 +259,35 @@ describe("ask.opened and comment.created keep under, and read a payload without 
   }
 });
 
+test("both ask.opened codecs keep the approval recipient and accept its omission", () => {
+  const opened = {
+    id: "ask-42",
+    issue_key: "DSP-1",
+    artifact_id: null,
+    author: { kind: "session", id: "session-asker" },
+    kind: "approval",
+    question: "Approve the rollout?",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    multiple: false,
+    urgency: "high",
+    anchor: null,
+    state: "open",
+    answer: null,
+    opened_event_id: 42,
+    created_at: "2026-11-29T09:00:00Z",
+    asked_of: "reviewer@example.test",
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+    approval: { artifact_id: "artifact-42", name: "spec.md", version: 3, requested_version: 3 },
+  };
+  for (const schema of [WrittenAskEventPayloadSchema, AskEventPayloadSchema]) {
+    const received = schema.parse({ ...opened, waiting_on_person: "reviewer@example.test" });
+    expect(received).toHaveProperty("waiting_on_person", "reviewer@example.test");
+    expect(schema.parse(opened)).not.toHaveProperty("waiting_on_person");
+  }
+});
+
 test("a follower event reads without the id of a follower that its reader may not see", () => {
   const by = { kind: "user", id: "alice" };
   for (const { schema, payload } of [

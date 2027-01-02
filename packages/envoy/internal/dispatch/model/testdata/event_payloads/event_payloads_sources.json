@@ -5934,9 +5934,9 @@
       "detail": "anchor_block and anchor_block_error are documented single-record read fields, never stored by lists or events. No fixture invents them."
     },
     {
-      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_path": "packages/envoy/internal/dispatch/model/asks.go",
       "source_symbol": "Ask",
-      "detail": "waiting_on, waiting_on_person and the read-only TextRewrite decoration are not fabricated as stored ask-row event members. AskRewriteEventPayload and AskEditEventPayload have their own stored rewrite shapes."
+      "detail": "Approval opening event reads can project waiting_on_person from the private approval_recipient column. The stored payload and bus copies omit it. AskRewriteEventPayload and AskEditEventPayload have their own stored rewrite shapes."
     },
     {
       "source_path": "packages/envoy/dispatchwire/report/workflow_records.go",

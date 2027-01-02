@@ -35,7 +35,31 @@ func (f *namedPeopleFilter) names(project string) ([]string, error) {
 	return names, nil
 }
 
-func (s *Server) filterEventThreadLogins(ctx context.Context, events []model.Event) error {
+func (f *namedPeopleFilter) approvalRecipient(project string, raw json.RawMessage) (json.RawMessage, error) {
+	const member = "waiting_on_person"
+	start, end, found := TopLevelMember(raw, member)
+	if !found {
+		return raw, nil
+	}
+	var recipient string
+	if err := json.Unmarshal(raw[start:end], &recipient); err != nil {
+		return nil, err
+	}
+	names, err := f.names(project)
+	if err != nil {
+		return nil, err
+	}
+	if _, named := slices.BinarySearch(names, recipient); named {
+		return raw, nil
+	}
+	members, err := BodyMembers(raw)
+	if err != nil {
+		return nil, err
+	}
+	return WithoutMembers(raw, members, []string{member}), nil
+}
+
+func (s *Server) filterEventNamedPeople(ctx context.Context, events []model.Event) error {
 	viewer, limited := RestrictedPersonViewer(ctx)
 	if !limited {
 		return nil
@@ -44,7 +68,18 @@ func (s *Server) filterEventThreadLogins(ctx context.Context, events []model.Eve
 	for i := range events {
 		event := &events[i]
 		raw, ok := event.Payload.(json.RawMessage)
-		if !ok || !bytes.Contains(raw, []byte(`"thread_logins"`)) {
+		if !ok {
+			continue
+		}
+		if event.Type == model.AskOpened.Type() && bytes.Contains(raw, []byte(`"waiting_on_person"`)) {
+			var err error
+			raw, err = filter.approvalRecipient(event.Project, raw)
+			if err != nil {
+				return fmt.Errorf("filter approval recipient of event %d: %w", event.ID, err)
+			}
+			event.Payload = raw
+		}
+		if !bytes.Contains(raw, []byte(`"thread_logins"`)) {
 			continue
 		}
 		start, end, found := TopLevelMember(raw, "thread_logins")

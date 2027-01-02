@@ -320,6 +320,7 @@ export const askScopeFields = /* @__PURE__ */ lazySchema("askScopeFields", () =>
 
 export const askEventPayloadFields = /* @__PURE__ */ lazySchema("askEventPayloadFields", () => ({
   ...askFields,
+  waiting_on_person: z.string().optional(),
   ...referenceChangesFields,
   ...threadLoginsFields,
   restored: z.boolean().optional(),
@@ -474,6 +475,7 @@ const inboundAskEventPayloadFields = /* @__PURE__ */ lazySchema(
     asked_of: askFields.asked_of.optional(),
     asked_of_by: askFields.asked_of_by.optional(),
     asked_of_at: askFields.asked_of_at.optional(),
+    waiting_on_person: askEventPayloadFields.waiting_on_person,
     thread_logins: threadLoginsFields.thread_logins,
     scope_artifact_id: askScopeFields.scope_artifact_id,
     under: askEventPayloadFields.under,

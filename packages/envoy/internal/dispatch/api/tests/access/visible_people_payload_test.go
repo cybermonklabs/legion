@@ -4,9 +4,11 @@ package access_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -260,4 +262,90 @@ func TestLimitedPeopleNamedOnItemsAndNotRoutingOnly(t *testing.T) {
 			t.Errorf("after mention: assignment status %d, want 200", got)
 		}
 	})
+}
+
+func TestApprovalOpeningEventHidesAFormerDefaultFromLimitedReaders(t *testing.T) {
+	t.Parallel()
+	const project = "SEEN"
+	const former, owner, limited = apitest.AccessFull, apitest.AccessOwner, apitest.AccessRestricted
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	f.Project(t, project)
+	for _, person := range []string{former, limited} {
+		granted := f.Send(t, http.MethodPut, "/api/v2/projects/"+project+"/access/persons/"+person, nil, owner)
+		apitest.RequireTaken(t, "grant scratch project read access", granted, http.StatusOK)
+	}
+	f.MakePrivate(t, project)
+
+	setDefault := func(person string) {
+		t.Helper()
+		set := f.Send(t, http.MethodPatch, "/api/v2/projects/"+project, map[string]string{"default_assignee": person}, owner)
+		apitest.RequireTaken(t, "set the project default", set, http.StatusOK)
+	}
+	setDefault(former)
+	created := f.Send(t, http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": project, "title": "Unassigned approval", "spec": "# Spec\n\nApprove the rollout.", "unassigned": true,
+	}, owner)
+	apitest.RequireTaken(t, "create an unassigned issue", created, http.StatusCreated)
+	issue := apitest.DecodeBody[struct {
+		Key      string `json:"key"`
+		Artifact string `json:"primary_artifact_id"`
+	}](t, created)
+	opened := f.Send(t, http.MethodPost, "/api/v2/artifacts/"+issue.Artifact+"/approval-requests", nil, owner)
+	apitest.RequireTaken(t, "open a default-routed approval", opened, http.StatusCreated)
+	ask := apitest.DecodeBody[struct {
+		Ask model.Ask `json:"ask"`
+	}](t, opened).Ask
+	if ask.ID == "" || ask.OpenedEventID == nil || ask.WaitingOnPerson != former || ask.AskedOf != nil {
+		t.Fatalf("opened approval = %+v, want a stored opening for the default recipient %q", ask, former)
+	}
+
+	checkFeed := func(login, want string) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			path := fmt.Sprintf("/api/%s/issues/%s/events?ids=%d", version, issue.Key, *ask.OpenedEventID)
+			read := f.Send(t, http.MethodGet, path, nil, login)
+			apitest.RequireTaken(t, version+" opening event for "+login, read, http.StatusOK)
+			var events []apitest.ReviewEvent
+			if version == "v1" {
+				events = apitest.DecodeBody[[]apitest.ReviewEvent](t, read)
+			} else {
+				events = apitest.DecodeBody[struct {
+					Items []apitest.ReviewEvent `json:"items"`
+				}](t, read).Items
+			}
+			if len(events) != 1 || events[0].Type != "ask.opened" {
+				t.Fatalf("%s event feed for %q = %+v, want the one stored opening", version, login, events)
+			}
+			var event struct {
+				ID        string  `json:"id"`
+				Recipient *string `json:"waiting_on_person"`
+			}
+			if err := json.Unmarshal(events[0].Payload, &event); err != nil {
+				t.Fatalf("decode the opening payload: %v", err)
+			}
+			if event.ID != ask.ID {
+				t.Fatalf("opening event names %q, want original card %s", event.ID, ask.ID)
+			}
+			if want == "" {
+				if event.Recipient != nil || strings.Contains(string(events[0].Payload), former) {
+					t.Errorf("%s event feed for %q exposed the former default: %s", version, login, events[0].Payload)
+				}
+			} else if event.Recipient == nil || *event.Recipient != want {
+				t.Errorf("%s event feed for %q = %s, want recipient %q", version, login, events[0].Payload, want)
+			}
+		}
+	}
+	checkFeed(limited, former)
+	setDefault(owner)
+	checkFeed(owner, former)
+	checkFeed(limited, "")
+
+	var raw string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select payload::text from events where id = $1 and type = 'ask.opened'`,
+		*ask.OpenedEventID).Scan(&raw); err != nil {
+		t.Fatalf("read the payload used by an earlier event reader: %v", err)
+	}
+	if strings.Contains(raw, former) {
+		t.Errorf("the unprojected event exposed the former default: %s", raw)
+	}
 }

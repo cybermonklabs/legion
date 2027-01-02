@@ -25,17 +25,14 @@ var ApprovalOptions = []model.AskOption{
 	{Label: docs.ApprovalOptionRequestChanges, Description: "Say what must change before it can be approved."},
 }
 
-// ApprovalRequest is a request for a person's approval of documents.
+// ApprovalRequest is a request for a person's approval of documents. Judge receives the effective
+// recipient and the open request, if any. For an open request it returns whose turn it is.
 type ApprovalRequest struct {
 	Summary string
 	// Hold takes the lock of the owner of the document that leads the request, and reads which
 	// documents the request names. It is a Server.BeginInTurn's hold.
-	Hold func(ctx context.Context, tx store.Tx) (Requested, error)
-	// Judge refuses a request for documents that a person may not be asked to approve. open is
-	// the open request that the new one renews, or nil. For an open one Judge returns whom it
-	// waits on: "human" or "agent". ctx is the write's own, for a judgment that depends on the
-	// block schema (docs.UnderWriteSchema).
-	Judge func(ctx context.Context, tx store.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error)
+	Hold  func(ctx context.Context, tx store.Tx) (Requested, error)
+	Judge func(ctx context.Context, tx store.Tx, open *asks.Ask, documents []model.AskApprovalDocument, person string) (string, error)
 	// Changed hears, before the write commits, which documents the open request named, none where no
 	// request was open, and which it names now. An error of it undoes the request.
 	Changed func(ctx context.Context, tx store.Tx, previous, current []model.AskApprovalDocument) error
@@ -49,6 +46,7 @@ type Requested struct {
 	Approved bool
 	// Documents starts with the one that leads the request.
 	Documents []model.AskApprovalDocument
+	AskedOf   *string
 	At        time.Time
 	Spec      string
 	// Project is whose people may see the request in the graph. Without one, its owner says who.
@@ -71,6 +69,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	var ask asks.Ask
 	var appended []*model.Event
 	var opened bool
+	var person string
 	var requested Requested
 	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
 		requested, err = request.Hold(ctx, tx)
@@ -83,15 +82,23 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 		if err != nil {
 			return err
 		}
+		to := asks.Ask{IssueKey: requested.Owner.IssueKey, ArtifactID: requested.Owner.ArtifactID, AskedOf: requested.AskedOf}
+		if open != nil {
+			to = *open
+		}
+		person, err = asks.WaitsOn(joined, tx, to)
+		if err != nil {
+			return err
+		}
 		documents := RequestedOver(open, requested.Documents)
-		waitsOn, err := request.Judge(joined, tx, open, documents)
+		waitsOn, err := request.Judge(joined, tx, open, documents, person)
 		if err != nil {
 			return err
 		}
 		if open == nil {
 			opened = true
 			var event *model.Event
-			if ask, event, err = a.openRequest(joined, tx, ledger, requested, request.Summary, who); err != nil {
+			if ask, event, err = a.openRequest(joined, tx, ledger, requested, request.Summary, person, who); err != nil {
 				return err
 			}
 			appended = []*model.Event{event}
@@ -122,6 +129,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	if err != nil {
 		return Requesting{}, err
 	}
+	ask.WaitingOnPerson = person
 	requesting := Requesting{Ask: &ask, Events: stored(appended), CommittedAt: committed}
 	if opened {
 		ask.OpenedEventID = &requesting.Events[0].ID
@@ -129,7 +137,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	return requesting, nil
 }
 
-func (a *Asks) openRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger, requested Requested, summary string, who model.Actor) (asks.Ask, *model.Event, error) {
+func (a *Asks) openRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger, requested Requested, summary, person string, who model.Actor) (asks.Ask, *model.Event, error) {
 	approval := &model.AskApproval{Documents: requested.Documents}
 	approved, err := docs.LatestApprovedReview(ctx, tx, requested.Documents[0].ArtifactID)
 	if err != nil {
@@ -146,6 +154,7 @@ func (a *Asks) openRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger
 		IssueKey: requested.Owner.IssueKey, ArtifactID: requested.Owner.ArtifactID, Spec: requested.Spec,
 		Author: who, Kind: "approval", Question: asks.ApprovalQuestion(requested.Documents, summary),
 		Options: ApprovalOptions, Urgency: "high", Approval: approval,
+		AskedOf: requested.AskedOf, ApprovalRecipient: person,
 		Project: requested.Project,
 	})
 	if err != nil {

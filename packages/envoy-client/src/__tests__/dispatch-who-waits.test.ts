@@ -16,6 +16,7 @@ const DEFAULT_ASSIGNEE = "dana@example.com";
 interface Recorded {
   readonly method: string;
   readonly path: string;
+  readonly search: string;
   readonly body: unknown;
 }
 
@@ -52,18 +53,29 @@ const ISSUE = {
 
 let approvalRecorded = true;
 let approvalSettled = false;
+let approvalRecipient = ASSIGNEE;
+let oldApprovalServer = false;
 let projectRefusal: string | null = null;
 let projectDefault: string | undefined = DEFAULT_ASSIGNEE;
 
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
-    const { pathname } = new URL(request.url);
+    const { pathname, search } = new URL(request.url);
     if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
-    requests.push({ method: request.method, path: pathname, body });
+    requests.push({ method: request.method, path: pathname, search, body });
     if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
+      if (
+        oldApprovalServer &&
+        new URLSearchParams(search).get("include") === "conversation_nodes"
+      ) {
+        return Response.json(
+          { code: "INVALID_QUERY", error: "Unknown issue include" },
+          { status: 400 }
+        );
+      }
       return Response.json(ISSUE);
     }
     if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
@@ -88,6 +100,12 @@ const server = Bun.serve({
       pathname === "/api/v2/artifacts/artifact-1/approval-requests" &&
       request.method === "POST"
     ) {
+      if (oldApprovalServer && new URLSearchParams(search).has("asked_of")) {
+        return Response.json(
+          { code: "QUERY_KEY_UNKNOWN", error: "Unknown parameter" },
+          { status: 400 }
+        );
+      }
       const sent = body as { summary: string };
       if (approvalSettled) {
         return Response.json({
@@ -106,7 +124,7 @@ const server = Bun.serve({
             artifact_id: "artifact-1",
             kind: "approval",
             question: `Approve spec.md (version 3)? ${sent.summary}`,
-            waiting_on_person: ASSIGNEE,
+            waiting_on_person: approvalRecipient,
           },
           approval: { by: null, at: null },
           artifact_id: "artifact-1",
@@ -170,6 +188,8 @@ beforeEach(() => {
   requests.length = 0;
   approvalRecorded = true;
   approvalSettled = false;
+  approvalRecipient = ASSIGNEE;
+  oldApprovalServer = false;
   projectRefusal = null;
   projectDefault = DEFAULT_ASSIGNEE;
   stateDir = makeDirectory();
@@ -251,6 +271,70 @@ test("dispatch request-approval prints the person a new request waits on", async
     "Approval requested for spec.md (document id artifact-1) at version 3 (ask ask-9)."
   );
   expect(stdout).toContain(`It waits on ${ASSIGNEE}.`);
+});
+
+test("dispatch request-approval sends an optional recipient and reports the server's recipient", async () => {
+  const named = "ADA+review@example.test";
+  const namedRecipient = "on-duty-reviewer@example.test";
+  const omittedRecipient = "document-reviewer@example.test";
+  const argv = [
+    "request-approval",
+    "--issue",
+    "DSP-1",
+    "--summary",
+    "A live sync replaces the nightly export.",
+  ];
+  const namedArgv = [...argv, "--asked-of", named];
+  approvalRecipient = namedRecipient;
+  const namedText = await run(namedArgv);
+  expect(namedText.code).toBe(0);
+  expect(namedText.stdout).toContain(namedRecipient);
+
+  const json = await run([...namedArgv, "--json"]);
+  expect(json.code).toBe(0);
+  expect(JSON.parse(json.stdout)).toMatchObject({
+    ask: { id: "ask-9", waiting_on_person: namedRecipient },
+    version: 3,
+  });
+
+  approvalRecipient = omittedRecipient;
+  const omittedText = await run(argv);
+  expect(omittedText.code).toBe(0);
+  expect(omittedText.stdout).toContain(omittedRecipient);
+
+  const writes = requests.filter((request) => request.method === "POST");
+  expect(writes).toHaveLength(3);
+  for (const write of writes) {
+    expect(write.path).toBe("/api/v2/artifacts/artifact-1/approval-requests");
+    expect(write.body).not.toHaveProperty("asked_of");
+  }
+  const [namedQuery, jsonQuery, omittedQuery] = writes.map(
+    ({ search }) => new URLSearchParams(search)
+  );
+  expect(namedQuery?.get("asked_of")).toBe(named);
+  expect(jsonQuery?.get("asked_of")).toBe(named);
+  expect(omittedQuery?.has("asked_of")).toBe(false);
+});
+
+test("dispatch request-approval reaches the earlier server's approval route without retrying a named write", async () => {
+  oldApprovalServer = true;
+  const argv = ["request-approval", "--issue", "DSP-1", "--summary", "Approve the draft."];
+  const named = "chosen-reviewer@example.test";
+  const rejected = await run([...argv, "--asked-of", named]);
+  const refusedWrites = requests.filter(({ method }) => method === "POST");
+  expect(refusedWrites).toHaveLength(1);
+  expect(refusedWrites[0]?.path).toBe("/api/v2/artifacts/artifact-1/approval-requests");
+  expect(new URLSearchParams(refusedWrites[0]?.search).get("asked_of")).toBe(named);
+  expect(rejected.code).toBe(1);
+  expect(rejected.stdout).toContain("QUERY_KEY_UNKNOWN");
+
+  requests.length = 0;
+  const omitted = await run(argv);
+  const acceptedWrites = requests.filter(({ method }) => method === "POST");
+  expect(acceptedWrites).toHaveLength(1);
+  expect(new URLSearchParams(acceptedWrites[0]?.search).has("asked_of")).toBe(false);
+  expect(omitted.code).toBe(0);
+  expect(omitted.stdout).toContain(ASSIGNEE);
 });
 
 test("dispatch request-approval prints the person for a request it hands back", async () => {

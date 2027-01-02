@@ -4247,7 +4247,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - For a reader who does not see every row, an events view reads which events that reader may see, each event (`ReadEventRowsFor`) and what its events name (`ReadEventNames`) on the request pool, where the row policies can leave an event out: one without an answer there, or gone from the log, counts as hidden.
   The events that arrive come from the relay, which all views share, so such a reader's view reads their content again, one page for all that wait.
   A page's events come from one snapshot, with which event opened a question and whether a post was edited or deleted.
-  Other statements read whom `thread_logins` may name, the events that the server reads, which events the reader may see and what the events name.
+  Other statements read which people the events may name, the events that the server reads, which events the reader may see and what the events name.
   A reader who sees every row gets the events as the relay and the log have them, with no statement on the request pool.
   What the events name is still cut to what that reader sees when they go out, because an access change can come before its notice.
   So the view reads whether a project is private and who is a limited member (`access.ReadRestrictions`), and reads its reader again only where one of the two can hide a row from them.
@@ -4256,8 +4256,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   On the system pool an event without an answer ends the view.
   The replay and the catch-up take the positions of their events, and the events that change access, as the server, so a hidden event leaves no gap and a hidden newest event costs a reader none of the older ones.
   The view keeps a few more answers of the server, because the policies would turn them round or take them from a reader who gets them:
-  the agents that the reader may not see (`HiddenAgents`), the issues that a recorded plan names, whom an event's `thread_logins` may name to a limited member, which event opened a question, whether a post was edited or deleted, a `github_repository.invalidated`, and a person's own mark on an agent.
-  A limited member's page gets the `thread_logins` that the lists of events give them (`filterEventThreadLogins`): only people whom an item of the event's project names.
+  the agents that the reader may not see (`HiddenAgents`), the issues that a recorded plan names, which project people an event may name to a limited member, which event opened a question, whether a post was edited or deleted, a `github_repository.invalidated`, and a person's own mark on an agent.
+  A limited member's page and the lists of events use the same visibility filter (`filterEventNamedPeople`) for `thread_logins` and the original recipient of an approval opening.
+  `events.approval_recipient` keeps that recipient beside the payload so later changes to routing cannot change the opening's record.
+  Event feeds can show that value as `waiting_on_person` when the reader can see the person in the project.
+  The stored payload that the outbox and earlier readers use omits this field.
   A reader read before a project was made does not have it, so the view reads its reader again at its start and at each `project.created`, or it would leave out a new public project.
   A reader for whom everything is public is read again only at a `project.created` that does not say `public`, because a project that the database had lost is made again as a private one (`access.RestorePrivate`).
 

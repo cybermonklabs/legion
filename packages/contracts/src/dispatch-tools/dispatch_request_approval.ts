@@ -10,11 +10,16 @@ export function dispatch_request_approval() {
   return {
     name: "dispatch_request_approval",
     order: 2800,
-    example: { issue: "DSP-1", summary: "A live sync replaces the nightly export." },
+    example: {
+      issue: "DSP-1",
+      summary: "A live sync replaces the nightly export.",
+      asked_of: "reviewer@example.com",
+    },
     description:
       "Ask a person to approve the current document version. Call once per complete revision. " +
-      "A new card goes to the issue's assignee or, if none, the project's default assignee. An open card keeps its named recipient. " +
-      "Read the result to check who received it. " +
+      "Use --asked-of to choose the recipient of a new card. Omit it to use the issue's assignee or the project's default assignee. " +
+      "An open card keeps its recipient. A person with access can transfer it using the ask's hand-on action. " +
+      "The result names the recipient. " +
       "Approve and Request changes each record a review at the requested version and close the ask. A later request opens a new card. " +
       "Watch for artifact.approved or artifact.changes_requested.\n\n" +
       "A new edit or upload version moves the open request to that version and returns it to you. " +
@@ -49,12 +54,17 @@ export function dispatch_request_approval() {
         .describe(
           `Say what the person is approving in one to three sentences. Request approval after ${HUMAN_AGREED_TO_DOCUMENT}. After an earlier approval, give one sentence on what changed. The card shows the earlier approval and its diff.`
         ),
+      asked_of: z
+        .string({ min: 1 })
+        .describe("Email of a person who has signed in to Dispatch and can read the project.")
+        .optional(),
       include_verification: z
         .boolean()
         .describe(
           "Include the issue's Verification document when requesting approval of its spec. One card names both current versions. The answer reviews both. On NO_VERIFICATION_DOCUMENT, attach the Verification document first."
         )
         .optional(),
+      json: z.boolean().describe("Print the approval request response as JSON.").optional(),
     }),
     validation: documentOwnerValidation(true),
   } as const satisfies DispatchToolSpec;

@@ -27,6 +27,9 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"named plan.md is not an issue plan. The question is Approve <name> (version <N>)? for one document " +
 		"or Approve <name> (version <N>) and <name> (version <N>)? for two. Dispatch appends summary when " +
 		"supplied. A blank summary returns 400 SUMMARY_INPUT. " +
+		"Use the asked_of query parameter on POST /api/v2/artifacts/{id}/approval-requests to choose a recipient. " +
+		"This v1 route returns 400 INVALID_QUERY for a recipient in the query and 400 INVALID_BODY for one in the body. " +
+		"Older v1 servers can ignore it and deliver the card to the assignee or project default. " +
 		"Where the person whom the request would wait on can't read the project, the answer is 400 ASSIGNEE_NOT_ALLOWED and nothing is written. " +
 		"Dispatch counts ask text against the cap using " +
 		"the longest version numbers the question can name, each " +
