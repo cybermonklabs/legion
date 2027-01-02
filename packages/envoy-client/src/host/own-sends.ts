@@ -30,6 +30,7 @@ export interface SentAnswer {
 }
 
 const REFUSED: Readonly<Record<string, string>> = {
+  sender: "Envoy does not take this sender",
   not_allowed: "this session has no right to send there",
   project: "this session has no right to that project",
   target: "no agent, role or team has that address",
@@ -52,6 +53,11 @@ const waitText = (reason: string): string =>
 const refusalText = ({ reason, detail }: { readonly reason: string; readonly detail?: string }) =>
   `${REFUSED[reason] ?? `Envoy refused it (${reason})`}${detail === undefined ? "" : `: ${detail}`}`;
 
+const ASK_FIRST = "Ask the recipient before you send it again.";
+
+const givenUpText = ({ may_be_stored, reason }: GivenUpSend): string =>
+  `${may_be_stored === true ? "may or may not have been sent" : "was not sent"}: ${waitText(reason)}`;
+
 export function sendTargetText(to: SendTarget): string {
   switch (to.kind) {
     case "agent":
@@ -69,15 +75,18 @@ export function lostSendText(
   to: SendTarget,
   subagent: string | undefined
 ): string | undefined {
-  const whose = subagent === undefined ? "Your message" : `The message of your subagent ${subagent}`;
+  const whose =
+    subagent === undefined ? "Your message" : `The message of your subagent ${subagent}`;
   const message = `${whose} ${end.id} to ${sendTargetText(to)}`;
   switch (end.outcome) {
     case "stored":
       return undefined;
     case "refused":
-      return `${message} was not sent: ${refusalText(end)}. Nobody gets it.`;
+      return end.may_be_stored === true
+        ? `${message} may or may not have been sent: a first try had no answer, and a later one was refused: ${refusalText(end)}. ${ASK_FIRST}`
+        : `${message} was not sent: ${refusalText(end)}. Nobody gets it.`;
     case "given-up":
-      return `${message} may not have been sent: ${waitText(end.reason)}, and this session stopped trying. Ask the recipient before you send it again.`;
+      return `${message} ${givenUpText(end)}, and this session stopped trying. ${end.may_be_stored === true ? ASK_FIRST : "Nobody gets it."}`;
   }
 }
 
@@ -103,8 +112,8 @@ export class SendingSessions {
     const lines = await Promise.all(
       [...this.#sessions].map(async (session) =>
         (await session.finishSends(withinMs)).map(
-          ({ id, to, reason }) =>
-            `the message ${id} from session ${session.sessionId} to ${sendTargetText(to)} may not have been sent: ${waitText(reason)}, and the session has ended`
+          (end) =>
+            `the message ${end.id} from session ${session.sessionId} to ${sendTargetText(end.to)} ${givenUpText(end)}, and the session has ended`
         )
       )
     );
@@ -137,7 +146,7 @@ async function sendTo(
     to,
     said,
     ...(key === undefined ? {} : { key }),
-    ...(subagent === undefined || to.kind === "role" ? {} : { subagent }),
+    ...(subagent === undefined || to.kind !== "agent" ? {} : { subagent }),
     ...(roles === undefined ? {} : { roles }),
   });
   const target = sendTargetText(to);
@@ -147,15 +156,20 @@ async function sendTo(
     case "kept":
       return {
         text: `not sent yet: ${waitText(answer.reason)}. This session keeps the message ${answer.id} to ${target} and sends it by itself as soon as it can, so do not send it again. You hear of it only if it cannot be sent.`,
-        details: { event_id: answer.id, stored: false, kept_by_session: true, reason: answer.reason },
+        details: {
+          event_id: answer.id,
+          stored: false,
+          kept_by_session: true,
+          reason: answer.reason,
+        },
       };
     case "refused":
       throw new LoggableError(
-        `not sent to ${target}: ${refusalText(answer)}. Envoy stored nothing.`
+        `not sent to ${target}: ${refusalText(answer)}. Envoy stored nothing from this call.`
       );
     case "given-up":
       throw new LoggableError(
-        `the message ${answer.id} to ${target} may not have been sent: ${waitText(answer.reason)}, and this session stopped trying`
+        `the message ${answer.id} to ${target} ${givenUpText(answer)}, and this session stopped trying`
       );
   }
 }
@@ -255,7 +269,11 @@ export async function publishFromSession(
     const { session: holder, holder_state: holderState } = end.holder;
     return {
       text: publishConfirmationText(
-        { envelope: { event_id, topic }, holder, ...(holderState === undefined ? {} : { holderState }) },
+        {
+          envelope: { event_id, topic },
+          holder,
+          ...(holderState === undefined ? {} : { holderState }),
+        },
         { senderNamed: true }
       ),
       details: {

@@ -2,12 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { StandInSends } from "../../test/native/stand-in-library";
 import { taskSubagentAddress } from "../task-subagent-address";
 import type { FoundSession } from "../transport";
-import {
-  lostSendText,
-  publishFromSession,
-  SendingSessions,
-  sendFromSession,
-} from "./own-sends";
+import { lostSendText, publishFromSession, SendingSessions, sendFromSession } from "./own-sends";
 import type { GivenUpSend, SendAnswer } from "./session-mail";
 
 const RECIPIENT = "ses_recipient";
@@ -85,15 +80,13 @@ describe("a message to one session", () => {
         return { state: "live" };
       },
     };
-    const to = taskSubagentAddress(RECIPIENT, "Scout");
+    const to = taskSubagentAddress(RECIPIENT, "Scout") ?? "";
     await sendFromSession({ sends, subagent: HELPER }, client, {
       ...WORDS,
       session_id: to,
     });
     expect(looked).toEqual([RECIPIENT]);
-    expect(sends.asked).toMatchObject([
-      { to: { kind: "agent", session: to }, subagent: HELPER },
-    ]);
+    expect(sends.asked).toMatchObject([{ to: { kind: "agent", session: to }, subagent: HELPER }]);
   });
 
   test("that waits is the session's to send, and one that Envoy refuses is an error", async () => {
@@ -138,7 +131,7 @@ describe("a message to a topic", () => {
     expect((await publish(topic, sends)).details).toEqual({ event_id: "send-1", topic });
     await expect(publish("notifications.agent.ses_b", sends)).rejects.toThrow("Use envoy_send");
     await expect(publish("notifications.ci.build", sends)).rejects.toThrow("is neither");
-    expect(sends.asked).toHaveLength(1);
+    expect(sends.asked).toEqual([{ to: { kind: "team", topic }, said: { text: "hello" } }]);
   });
 });
 
@@ -148,9 +141,14 @@ describe("a message that the session keeps", () => {
 
   test("is a line for the agent only where it is not stored", () => {
     expect(lostSendText({ id: "send-5", outcome: "stored" }, to, undefined)).toBeUndefined();
-    expect(lostSendText(lost, to, undefined)).toContain("may not have been sent");
     const refused = { id: "send-5", outcome: "refused", reason: "project" } as const;
     expect(lostSendText(refused, to, "Scout")).toContain("your subagent Scout");
+    for (const end of [lost, refused]) {
+      expect(lostSendText(end, to, undefined)).toContain("was not sent");
+      const inDoubt = lostSendText({ ...end, may_be_stored: true }, to, undefined);
+      expect(inDoubt).toContain("may or may not have been sent");
+      expect(inDoubt).toContain("Ask the recipient");
+    }
   });
 
   test("of a session that the program left is named at the program's end, until it is stored", async () => {

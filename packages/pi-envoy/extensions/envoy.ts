@@ -4044,14 +4044,14 @@ function nativeOf({ way, nativeMail }: EnvoyExtensionState): NativeMail | undefi
 
 function ownSendsOf(vars: EnvoyExtensionState, role: string | undefined): OwnSendsAs | undefined {
   const sends = nativeOf(vars)?.session.sends;
-  return sends?.isAllowed === true
-    ? { sends, roles: role === undefined ? [] : [role] }
-    : undefined;
+  return sends?.isAllowed === true ? { sends, roles: role === undefined ? [] : [role] } : undefined;
 }
 
 function showAtExit(lines: readonly string[]): void {
   if (lines.length === 0) return;
-  process.once("exit", () => process.stderr.write(lines.map((line) => `envoy: ${line}\n`).join("")));
+  process.once("exit", () =>
+    process.stderr.write(lines.map((line) => `envoy: ${line}\n`).join(""))
+  );
 }
 
 function withoutPath({ way }: EnvoyExtensionState): LoggableError {

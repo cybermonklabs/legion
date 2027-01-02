@@ -464,7 +464,7 @@ test("a session that may send by itself stores its messages at Envoy, and names 
   try {
     await run.process.session.shutdown()
     expect(written.mock.calls.map(([line]) => String(line)).join("")).toContain(
-      `the message send-2 from session ${SESSION} to ${ELSEWHERE} may not have been sent`,
+      `the message send-2 from session ${SESSION} to ${ELSEWHERE} was not sent`,
     )
   } finally {
     written.mockRestore()

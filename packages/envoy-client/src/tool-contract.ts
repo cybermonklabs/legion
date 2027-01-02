@@ -310,7 +310,7 @@ export const envoyToolSpecs = [
       "Use `notifications.role.<role>` for a role holder.\n" +
       `- Team or other stored topic: reach sessions subscribed when you publish. ${PUBLISH_COUNTS}\n` +
       "- Role: Envoy can store a copy for a live holder without naming that holder to you. " +
-      "If the sender holds the role, Envoy skips delivery. If no live holder exists, Envoy can hand the message to Legion instead of keeping it.\n" +
+      "If the sender holds the role, Envoy can skip delivery. If no live holder exists, Envoy can hand the message to Legion instead of keeping it.\n" +
       "- `kept` means Envoy stored the message for the role. The next live holder can receive it before `kept_until`, " +
       "normally one hour after storage. A named sending session can get an expiry notice. " +
       "Without a sending session, Envoy normally refuses to keep it.\n" +

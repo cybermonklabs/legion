@@ -1079,7 +1079,7 @@ describe("a session that may send by itself", () => {
       try {
         atExit?.(0);
         expect(String(written.mock.calls[0]?.[0])).toContain(
-          `the message send-2 from session ${RECORDED_SESSION} to ${OTHER} may not have been sent`
+          `the message send-2 from session ${RECORDED_SESSION} to ${OTHER} was not sent`
         );
       } finally {
         written.mockRestore();
