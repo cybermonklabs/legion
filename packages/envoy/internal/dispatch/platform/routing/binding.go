@@ -292,8 +292,9 @@ type Layer struct {
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
 // serves its operation. Before it serves anything, it refuses a binding whose form does not match its
-// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, and
-// one whose input its reader at a version cannot read.
+// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, one
+// whose input its reader at a version cannot read, and one whose Recovery cannot answer a repeat of its
+// operation.
 //
 // Huma answers a typed operation as one that accepts application/json, since the server answers JSON
 // whatever the client accepts; the handler reads the headers that the client sent. Two operations of
