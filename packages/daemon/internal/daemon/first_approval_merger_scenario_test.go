@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	planstep "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -123,6 +124,10 @@ func (s *firstApprovalScenario) boot() {
 		r.cfg.Gates.Design = config.DesignGateOff.Steps()
 		if s.arm.origin == "opening" {
 			r.cfg.Projects[r.cfg.Project] = config.Project{DefaultSteps: []planstep.Step{{Role: "acceptance", Key: "owner"}}}
+		}
+		r.holdArchitectPrompt = func(p shimwire.Prompt) bool {
+			line, _, _ := strings.Cut(p.Message, "\n")
+			return strings.HasPrefix(line, "Work on task ") && strings.HasSuffix(line, " of "+r.key+" as acceptance.")
 		}
 		r.tune = func(o *overrides) {
 			issue, spec := r.key, r.specs[r.key]
@@ -327,9 +332,9 @@ func (s *firstApprovalScenario) settle(step string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, step+": the daemon to apply the issue's events", func() bool {
+	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, step+": the daemon to apply the issue's events", func() bool {
 		return appliedSeqIn(t, s.r.st.Pool(), s.r.key) >= row.LastSeq
-	}, testwait.Span(15*time.Second))
+	})
 }
 
 func (s *firstApprovalScenario) requireHeld(step string, version int) {
