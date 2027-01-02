@@ -47,7 +47,6 @@ import {
   type ToldSilences,
 } from "./session-outage";
 import {
-  canGoNative,
   createTransportPath,
   type DeliveryModes,
   type NativePathCapabilities,
@@ -223,7 +222,6 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
   let unfinished: Unfinished | undefined;
   let savedCards: SavedCards | undefined;
   let handledBefore: Promise<HandledBefore> | undefined;
-  let startId: string | undefined;
   let hasOpened = false;
   let hasLeft = false;
   let isClosed = false;
@@ -337,24 +335,21 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       });
     await isFree;
   };
-  const recordLeftBy = async (session: string): Promise<RecordView | "not-known" | "no record"> => {
+  const chainLeftBy = async (
+    session: string
+  ): Promise<readonly ReplacedSession[] | "not-known" | "no record"> => {
     try {
       const opened = await (await setup.mail()).recordOf(session);
       const read = await opened?.records.read(opened.binding);
       if (read === undefined || read.kind === "absent") return "no record";
-      if (read.kind === "found") return read.value;
+      if (read.kind === "found") {
+        return replacedChain(read.value, read.value.native.list === undefined ? "relay" : "native");
+      }
       warn(`the record of the replaced session ${session} was not read`, read.reason);
     } catch (error) {
       warn(`the record of the replaced session ${session} was not read`, error);
     }
     return "not-known";
-  };
-  const chainLeftBy = async (
-    session: string
-  ): Promise<readonly ReplacedSession[] | "not-known" | "no record"> => {
-    const left = await recordLeftBy(session);
-    if (typeof left === "string") return left;
-    return replacedChain(left, left.native.list === undefined ? "relay" : "native");
   };
   const nameReplacedBefore = async (
     replacedBefore: () => Promise<readonly string[]>
@@ -365,9 +360,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     });
     if (before === undefined) return;
     const { native } = await setup.view();
-    const known = new Map(
-      [...native.replaced, ...native.returned].map((entry) => [entry.session, entry])
-    );
+    const known = new Map(native.replaced.map((entry) => [entry.session, entry]));
     const chain = new Map<string, ReplacedSession>();
     let hasNews = false;
     let isWhole = true;
@@ -391,31 +384,6 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     }
     if (hasNews) await setup.save({ replaces: [...chain.values()] });
     if (isWhole) named.resolve();
-  };
-  const noteStart = (): void => {
-    const id = crypto.randomUUID();
-    setup.save({ startId: id }).then(
-      () => {
-        startId = id;
-      },
-      (error: unknown) => warn("the start of the session was not saved", error)
-    );
-  };
-  const leaveOutReturned = async (): Promise<void> => {
-    const unanswered = (await setup.view()).native.replaced.filter(
-      ({ answer }) => answer === undefined
-    );
-    const chains = await Promise.all(
-      unanswered.map(async (earlier) => {
-        if (earlier.startId === undefined) return [];
-        const left = await recordLeftBy(earlier.session);
-        if (typeof left === "string" || !left.native.pastStartIds.has(earlier.startId)) return [];
-        return replacedChain(left, "native").map(({ session }) => session);
-      })
-    );
-    const back = new Set(chains.flat());
-    const returned = unanswered.map(({ session }) => session).filter((id) => back.has(id));
-    if (returned.length > 0) await setup.save({ returned });
   };
   const refuseAfterLeaving = (): void => {
     if (hasLeft) throw new LoggableError("another session has taken the place of this one");
@@ -525,22 +493,19 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     takenOver: takenOver.promise,
     ended: hasEnded.promise,
     async start() {
+      if (replaces === undefined) takenOver.resolve();
+      else await takeOver(replaces);
+      if (setup.replacedBefore === undefined) named.resolve();
+      else await nameReplacedBefore(setup.replacedBefore);
+      const { native } = await setup.view();
+      const told = await toldBefore(native.noticeIds);
+      if (isClosed) return;
+      outage.resume(told);
       const capabilities = {
         ...setup.capabilities,
         library: { roleMail: true, sessionMailR7ToR11: true },
       };
       const { servers } = setup;
-      const mayBeNative = canGoNative(capabilities, servers);
-      if (mayBeNative) noteStart();
-      if (replaces === undefined) takenOver.resolve();
-      else await takeOver(replaces);
-      if (setup.replacedBefore === undefined) named.resolve();
-      else await nameReplacedBefore(setup.replacedBefore);
-      if (mayBeNative) await leaveOutReturned();
-      const { native } = await setup.view();
-      const told = await toldBefore(native.noticeIds);
-      if (isClosed) return;
-      outage.resume(told);
       controller = createTransportPath({
         context: undefined,
         capabilities,
@@ -632,9 +597,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         ? [sessionId, ...earlier].map(
             (session): ReplacedSession => ({ session, path, connectedAt: "not-known" })
           )
-        : replacedChain(view, path).map((entry) =>
-            entry.session === sessionId ? { ...entry, startId } : entry
-          );
+        : replacedChain(view, path);
     },
     async end() {
       if (open !== undefined)

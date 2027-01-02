@@ -10,7 +10,7 @@ import {
   type OpenWord,
   openWords,
   type ProjectLoss,
-} from "../project-record";
+} from "./project-record";
 import {
   type ListLosses,
   queueListNews,

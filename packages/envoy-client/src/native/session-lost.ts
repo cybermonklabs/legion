@@ -1,5 +1,4 @@
 import type { SessionMailCopy } from "@legion/contracts/envoy-native";
-import { decodeProjectRecord, type ProjectRecord } from "../project-record";
 import { isMailHeld } from "./follows";
 import { leaveGiven } from "./given-again";
 import {
@@ -14,6 +13,7 @@ import {
 } from "./lost-projects";
 import { complete } from "./mailbox";
 import { inEach } from "./other-mailboxes";
+import { decodeProjectRecord, type ProjectRecord } from "./project-record";
 import { type Queued, type Session, type Turn, update } from "./session-state";
 
 export const isOfLost = ({ follows }: Session, mail: SessionMailCopy): boolean =>

@@ -32,6 +32,7 @@ import { controlSubscription } from "../src/control-subscription"
 import { ModRequestLateError } from "../src/mod-link"
 import { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
+import { sessionHandoffFile } from "../src/session-identity"
 import { noInterest, recordingClient, settled } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -1572,7 +1573,8 @@ test.each([
 ])(
   "$mail names the session that it came for where the process already serves the next one",
   async ({ raw }) => {
-    const { envoy, process } = await startNative()
+    const { envoy, machine, process } = await startNative()
+    await rm(sessionHandoffFile(machine.stateDirectory, globalThis.process.pid))
     process.identity.set(ELSEWHERE)
     void envoy.library.give("message-late", raw())
     await until("Claude Code to get it", () => process.writtenFor.length > 0)

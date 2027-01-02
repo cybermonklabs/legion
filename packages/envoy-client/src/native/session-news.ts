@@ -6,7 +6,7 @@ import type {
   SessionTopicGap,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
-import type { ProjectRecord } from "../project-record";
+import type { ProjectRecord } from "./project-record";
 import type { LeftOutSessions, ReplacedAnswer } from "./replaced-names";
 
 export interface TopicChange {

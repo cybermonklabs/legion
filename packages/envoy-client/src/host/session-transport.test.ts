@@ -867,36 +867,6 @@ describe("a session that another one replaces", () => {
     await killed.transport.close();
   });
 
-  test.each([
-    { what: "has not run again", hasReturned: false, replaces: ["between-a", SESSION] },
-    { what: "has run again", hasReturned: true, replaces: undefined },
-  ])(
-    "a session that Envoy first hears of at a later start names the ones before it where the last of them $what: $replaces",
-    async ({ hasReturned, replaces }) => {
-      const first = await open();
-      const left = await replace(first, {}, "no path", worldOf("between-a"));
-      const killed = await replace(left, {}, "no path", worldOf("last"));
-      await killed.transport.close();
-      await left.transport.close();
-      if (hasReturned) {
-        const back = new Desk(left.world);
-        await back.start();
-        expect(back.requests.at(-1)?.replaces).toEqual([SESSION]);
-        await back.transport.close();
-      }
-
-      const next = new Desk(killed.world);
-      await next.start();
-      expect(next.requests.map((request) => request.replaces)).toEqual([replaces]);
-      expect(next.library.options.start.replaced?.map(({ session }) => session)).toEqual([
-        ...(replaces ?? []),
-      ]);
-      const later = await replace(next, {}, "native", worldOf("later"));
-      expect(later.requests.at(-1)?.replaces).toEqual(["last", ...(replaces ?? [])]);
-      await later.transport.close();
-    }
-  );
-
   test("a claim that Envoy does not answer keeps it open for five seconds", async () => {
     const desk = await open();
     const next = await replace(desk, { roles: [ROLE] });

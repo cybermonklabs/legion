@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, writeFile } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
-import { claudeHostRecordsFile } from "../src/claude-session"
 import { ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
 import {
   leftSessionFile,
@@ -424,47 +423,6 @@ test("a /resume of a session that an old note names as the next one replaces nob
   expect(envoy.library.options.start.replaced).toEqual([])
   expect(envoy.requests.at(-1)?.replaces ?? []).toEqual([])
 })
-
-test.each([
-  { returns: "a /resume", opens: "a /resume", replaces: undefined },
-  { returns: "a /resume", opens: "a new process", replaces: undefined },
-  { returns: "a new process", opens: "a new process", replaces: undefined },
-  { returns: "nobody", opens: "a new process", replaces: [SESSION] },
-])(
-  "a session after a /clear that Envoy has not answered, opened again by $opens after $returns opened the one before, names $replaces",
-  async ({ returns, opens, replaces }) => {
-    const { envoy, machine, process } = await startNative()
-    let current = process
-    const isAsked = (count: number) => () => envoy.requests.length === count
-    const startsOf = async (session: string): Promise<number> => {
-      const records = await readFile(claudeHostRecordsFile(machine.configDir, session), "utf8")
-      return new Set(records.match(/"startId":"[^"]+"/g)).size
-    }
-    const goTo = async (session: string, by: string): Promise<void> => {
-      const asked = envoy.requests.length + 1
-      const saved = await startsOf(session)
-      if (by === "a new process") {
-        await current.kill()
-        current = await claudeProcess("a terminal", machine, {
-          native: envoy.options,
-          startsAs: session,
-          reads: session,
-        })
-      } else await current.change(session, "resume")
-      await until("the session to ask for its path", isAsked(asked))
-      await until("its start to be saved", async () => (await startsOf(session)) > saved)
-    }
-
-    envoy.modes = { kind: "pending" }
-    await process.change(ELSEWHERE, "clear")
-    await until("the next session to name what it replaces", isAsked(2))
-    expect(envoy.requests.at(-1)?.replaces).toEqual([SESSION])
-    envoy.modes = { kind: "known", takes: ["aside", "btw", "steer"] }
-    if (returns !== "nobody") await goTo(SESSION, returns)
-    await goTo(ELSEWHERE, opens)
-    expect(envoy.requests.at(-1)?.replaces).toEqual(replaces)
-  },
-)
 
 test("a session whose note of the one before cannot be read gets its mail all the same, and keeps the note", async () => {
   const run = await startWithRoles()

@@ -69,18 +69,16 @@ function nativeServers(
   return native ?? { unavailable: NO_NATIVE_SERVER };
 }
 
-export const canGoNative = (capabilities: NativePathCapabilities, servers: PathServers): boolean =>
-  !("unavailable" in nativeServers(capabilities, servers));
-
 export function tokenPathRequest(input: {
   readonly capabilities: NativePathCapabilities;
   readonly servers: PathServers;
   readonly firstConnectionStands: boolean;
   readonly replaced: readonly TokenReplacement[];
 }): TokenPathRequest {
-  const paths: TokenPathRequest["paths"] = canGoNative(input.capabilities, input.servers)
-    ? ["legacy", "native"]
-    : ["legacy"];
+  const paths: TokenPathRequest["paths"] =
+    "unavailable" in nativeServers(input.capabilities, input.servers)
+      ? ["legacy"]
+      : ["legacy", "native"];
   if (input.firstConnectionStands) return { paths };
   const replaces: string[] = [];
   for (const replacement of input.replaced) {

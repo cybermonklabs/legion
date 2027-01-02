@@ -9,7 +9,7 @@ import {
   type ProjectLoss,
   type ProjectLosses,
   type ProjectRecord,
-} from "../project-record";
+} from "./project-record";
 import {
   type NewsEntry,
   type NewsQueue,

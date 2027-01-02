@@ -4,8 +4,8 @@ import type {
   SessionListChange,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
-import type { ProjectRecord } from "../project-record";
 import { signedForWords, standUnderRights } from "./lost-projects";
+import type { ProjectRecord } from "./project-record";
 import {
   type NamedList,
   type NewsMoment,

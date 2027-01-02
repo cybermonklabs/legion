@@ -3420,18 +3420,6 @@ describe("a person's message", () => {
     expect(world.read).toEqual([]);
   });
 
-  test("a message that an earlier session has shown does not show again, also once a person has gone back to that session", async () => {
-    for (const fields of [{}, { hasReturned: true as const }]) {
-      const world = new World(replaced(fields));
-      const old = new World();
-      await (await old.start()).handle(personsMessage("m-1", "look"));
-      world.earlier.set("old-a", old);
-      const process = await world.start();
-      expect(await process.handle(personsMessage("m-1", "look"))).toBe("handled-before");
-      expect(world.read).toEqual([]);
-    }
-  });
-
   test("a Stop does not say of a message that an earlier session may have shown that it did not run", async () => {
     for (const record of ["shown", "gone"] as const) {
       const world = new World(replaced());

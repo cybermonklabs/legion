@@ -8,8 +8,8 @@ import type {
 import type { SessionGap, SessionNews, TopicChange } from "./session-news";
 import type { SessionItem as Item, SessionMailNotice } from "./session-state";
 
-export type { ProjectRecord } from "../project-record";
 export type { SessionMailOptions } from "./follows";
+export type { ProjectRecord } from "./project-record";
 export type { LeftOutSessions, ReplacedAnswer, ReplacedSession } from "./replaced-names";
 export type { ListAt, SessionGap, SessionNews, SessionWord, TopicChange } from "./session-news";
 export type { CiWithoutText, SessionMailNotice } from "./session-state";

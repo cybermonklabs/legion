@@ -1371,13 +1371,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     fateIn: (view: RecordView) => "shown" | "refused" | undefined
   ): Promise<Standing["fate"]> => {
     await bound(Promise.resolve(setup.handledBefore), signal);
-    const { replaced, returned, connectedAt, connectedAtEnvoy } = (await view()).native;
+    const { replaced, connectedAt, connectedAtEnvoy } = (await view()).native;
     if (typeof connectedAt === "number") {
       const limit = connectedAtEnvoy ?? connectedAt - (setup.clockOffset() ?? 0);
       if (storedAt > limit + CLOCK_MARGIN_MS) return "not-shown";
     }
     let fate: "not-known" | "not-shown" = "not-shown";
-    for (const { session } of [...replaced, ...returned]) {
+    for (const { session } of replaced) {
       const earlier = await earlierRecord(session, signal);
       if (earlier === undefined) {
         fate = "not-known";
