@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -347,11 +347,11 @@ func (r *keptRun) claimsKept(row int64) bool {
 	return claims
 }
 
-func (r *keptRun) startRunningApplied(tree *keptTree, row int64) bool {
+func (r *keptRun) startRunningApplied(tree *keptTree, row int64, launch uint64) bool {
 	var applied bool
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		applied, err = r.records.Processed(ctx, tx, "outbox", fmt.Sprintf("start-running:%s:%d", tree.token, row))
+		applied, err = r.records.Processed(ctx, tx, workflow.StartCatchUpSource, workflow.StartCatchUpEvent(tree.token, row, launch))
 		return err
 	}); err != nil {
 		r.fatalf("read whether start row %d applied its ready: %v", row, err)
@@ -548,7 +548,7 @@ func (r *keptRun) startDropRank(tree *keptTree, row record.OutboxRow) int {
 	held := r.runner.supervisedClaim(tree.token).Claim
 	generation := r.storedGeneration(tree.key)
 	if request.Generation == generation && supervise.SaidReady(held.State) && (request.Task == "" || held.Pending == nil) &&
-		!r.startRunningApplied(tree, row.ID) {
+		!r.startRunningApplied(tree, row.ID, held.Generation) {
 		return 0
 	}
 	if request.Generation < generation && r.claimsKept(row.ID) && !slices.Contains(held.DeliveredRows, row.ID) {

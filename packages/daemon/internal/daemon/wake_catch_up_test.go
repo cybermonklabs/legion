@@ -368,7 +368,7 @@ func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
 
 func TestAStartQueuedBeforeACatchUpBringsItsRunningArchitectNoSecondOne(t *testing.T) {
 	t.Parallel()
-	const start, ready = "start", "ready"
+	const start, ready, readyBefore = "start", "ready", "ready of the launch before"
 	for _, tc := range []struct {
 		name  string
 		order []string
@@ -377,6 +377,7 @@ func TestAStartQueuedBeforeACatchUpBringsItsRunningArchitectNoSecondOne(t *testi
 		{name: "a start queued before its architect's ready", order: []string{start, ready}, want: 1},
 		{name: "a start queued after the catch-up of its architect's ready", order: []string{ready, start}, want: 2},
 		{name: "two starts queued before the first one's catch-up", order: []string{ready, start, start}, want: 2},
+		{name: "a start queued before the ready of a launch that ended before its catch-up went", order: []string{start, readyBefore}, want: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -413,7 +414,11 @@ func TestAStartQueuedBeforeACatchUpBringsItsRunningArchitectNoSecondOne(t *testi
 					enqueueOutbox(t, pool, records, startRow(t, "LEGION-1", wakeOrigin.Add(time.Duration(i+1)*time.Minute)))
 					continue
 				}
-				if err := runtime.applyTerminal(ctx, architect.Claim(), supervise.StateReady); err != nil {
+				held := architect.Claim()
+				if step == readyBefore {
+					held.Generation--
+				}
+				if err := runtime.applyTerminal(ctx, held, supervise.StateReady); err != nil {
 					t.Fatalf("apply the architect's ready: %v", err)
 				}
 				drain()
