@@ -200,9 +200,20 @@ Check the actual parser output.
 	secondReview := f.nextWorkerDelivery(reviewer)
 	r.observeStart(review, secondReview.start)
 	r.requireChecker(secondReview, corrected, pull)
+	checks := testwait.Until(t, "the pre-merge check set at "+pull.head, func() (dispatch.WorkflowCheckSet, bool) {
+		for _, set := range r.snapshot("views-pre-merge-checks").Checks {
+			if set.Repository == composedSourceRepo && set.Head == pull.head {
+				return set, set.Current && set.Serial > 0
+			}
+		}
+		return dispatch.WorkflowCheckSet{}, false
+	}, 30*time.Second)
+	if len(checks.Checks) != 0 {
+		t.Fatalf("the corrected head %s has unexpected pre-merge checks: %+v", pull.head, checks.Checks)
+	}
 	pass := r.submit(secondReview, composedWorkerReportInput{
 		Facts: report.Facts{Summary: "Parser replacement passes review", Verdict: "pass", Commit: pull.head, Body: `{}`}})
-	view := r.requireDecision(pass, "pass", 0)
+	view := r.requireDecision(pass, "pass", checks.Serial)
 	r.requireReturnCount(view, work, 1)
 	landed := f.landDeliveryPull(r.listener, "protected-containing-merge", pull, true)
 	composedHTTP(t, f.home, "views-parser-deployment.json", http.MethodPost, "/api/v2/deploys",
