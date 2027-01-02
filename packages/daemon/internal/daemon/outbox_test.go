@@ -5753,7 +5753,7 @@ func TestRootArchitectCatchUpWaitsForEligibleReadiness(t *testing.T) {
 			ctx := t.Context()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			root := record.Issue{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow",
+			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow",
 				Phase: phase.Admitted, Generation: 1, Status: tc.status, Rank: "U"}
 			putOutboxIssue(t, pool, records, root)
 			engine := wakeEngine(records, nil, time.Now)
