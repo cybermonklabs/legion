@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -234,11 +236,26 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	return fixture
 }
 
+var phaseAt = map[string]time.Time{}
+var phaseMu sync.Mutex
+
+func phase(who, what string) {
+	phaseMu.Lock()
+	defer phaseMu.Unlock()
+	now := time.Now()
+	if last, ok := phaseAt[who]; ok {
+		fmt.Fprintf(os.Stderr, "PHASE %s | %s | %.3f\n", who, what, now.Sub(last).Seconds())
+	}
+	phaseAt[who] = now
+}
+
 func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *apitest.FakeEmbedder) {
 	t.Helper()
+	phase("corpus", "start")
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()
 	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
+	phase("corpus", "server and projects")
 	ctx := context.Background()
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	type corpusStep struct {
@@ -252,6 +269,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			if err != nil {
 				return fmt.Errorf("write %s: %w", step.what, err)
 			}
+			phase("corpus", "step "+step.what)
 			if written != step.rows {
 				return fmt.Errorf("writing %s wrote %d rows, want %d", step.what, written, step.rows)
 			}
@@ -277,6 +295,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	}, rows); err != nil {
 		t.Fatal(err)
 	}
+	phase("corpus", "issues")
 	messages := make(chan error, 1)
 	go func() {
 		messages <- write([]corpusStep{
@@ -318,7 +337,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if err := errors.Join(err, <-messages); err != nil {
 		t.Fatal(err)
 	}
+	phase("corpus", "the messages are in")
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
+		phase("corpus", "graphs dropped")
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the windows' write: %v", err)
@@ -361,9 +382,13 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the windows' write: %v", err)
 		}
+		phase("corpus", "windows committed")
 	})
+	phase("corpus", "graphs of embeddings built")
 	stop()
+	phase("corpus", "server stopped")
 	apitest.FillMeaningVectors(t, ctx, database)
+	phase("corpus", "meaning_vectors filled")
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
@@ -371,7 +396,10 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if copies != 6*searchResultsItems {
 		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d: the five kinds' windows and those of the messages' comments", copies, 6*searchResultsItems)
 	}
+	apitest.DrainSearchItems(t, ctx, database)
+	phase("corpus", "drained")
 	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
+	phase("corpus", "analyzed")
 }
 
 type searchFilterTotal int
@@ -687,6 +715,7 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 				settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 			})
 		}
+		phase("case", fmt.Sprintf("candidates; then %d references of %d kept", len(reads), len(kept)))
 		for at, answer := range readMeaningReferences(t, ctx, fixture.database, kept, reads) {
 			meaning[group[at]] = answer
 		}
@@ -713,8 +742,11 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 			t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 				page := parameters
 				(*searchkit.SearchParametersOffsetForTest(&page)) = offset
+				phase("case", "between")
 				arguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+				phase("case", "keyword read of the page")
 				original := reference(t, key)
+				phase("case", "reference")
 				if !addedRead {
 					whole := parameters
 					(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
@@ -723,12 +755,14 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 					requireWholeAnswer(t, reachable)
 					added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*searchkit.SearchParametersTextForTest(&parameters)))
 					addedRead = true
+					phase("case", "the whole answer")
 				}
 				want := original.Page(offset, (*searchkit.SearchParametersLimitForTest(&page)))
 				if !statement.meaning && *searchkit.SearchParametersKindsForTest(&page) == 0 && testserver.SearchPathOf(t, fixture.database, page) == searchkit.SearchBM25WideForTest {
 					want.Reachable = min(want.Total, searchkit.SearchKeywordListRows)
 				}
 				got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
+				phase("case", "the page")
 				testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
 				switch filter.total {
 				case totalEvery:
