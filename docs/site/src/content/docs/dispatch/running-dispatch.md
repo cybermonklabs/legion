@@ -1913,14 +1913,15 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 141 | 51 |
+| `worker` or `rooms,worker` | 144 | 54 |
+| `api,worker` or `all` | 144 | 54 |
 
-All 51 lease callers run in `worker`.
+All 54 lease callers run in `worker`.
 They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
 The two take-over intakes use four for their holds and renewals, and the standalone CI record watch uses two for its hold and renewal when the delivery intake has no GitHub reader.
+The GitHub authority consumer uses three callers for its hold, renewal and take-over.
 The push sender, the embedding queue and the search upkeep each use two for their hold and renewal.
 
 ## HNSW heap freezing
