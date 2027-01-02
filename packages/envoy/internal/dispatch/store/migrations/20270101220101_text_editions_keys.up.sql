@@ -2,6 +2,11 @@
 -- comment of a conversation with an agent has no project, and its owner and its parties say who may read its old words.
 -- Each of the two has one function that passes its keys on, and this replaces both by ones that also pass them to
 -- text_editions. It locks no table that stood before.
+--
+-- The key fill gives the rows their keys that are copied before their comment or their question has any. That is a step of
+-- its own, and its row in key_fills is unfinished, so that no build takes the key fill for done before the step has run.
+set local lock_timeout = '500ms';
+insert into public.key_fills (table_name) values ('text_editions') on conflict (table_name) do nothing;
 alter table "public"."text_editions" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "target_project_keys" text[], add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[];
 do $$
 begin

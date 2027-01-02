@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -104,7 +103,7 @@ var (
 func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ValuePastBoundRefusal, core.AssigneeNotSignedInRefusal, PriorityInvalidRefusal,
-		LabelsInvalidRefusal,
+		core.LabelsInvalidRefusal,
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
 		{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
@@ -129,22 +128,7 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-// record writes (readResultRequest, checkResultInput.refusal, refuseMissingNegativeControl), with
-func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(core.DocumentRefusals([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.GitHubReadFailedRefusal, resultInputInvalidRefusal,
-		{Condition: apicode.ResultCountsContradict, Code: apicode.ResultContradicts},
-		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
-		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
-		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
-		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
-		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
-	}...), more...)
-}
-
 var (
-	resultInputInvalidRefusal = apicode.Refusal{Condition: apicode.ResultInputInvalid, Code: apicode.ResultInput}
 	stepInputInvalidRefusal   = apicode.Refusal{Condition: apicode.StepInputInvalid, Code: apicode.StepInput}
 	stepOfAnotherIssueRefusal = apicode.Refusal{Condition: apicode.StepOfAnotherIssue, Code: apicode.StepOtherIssue}
 	stepWriterRefusal         = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
@@ -503,10 +487,16 @@ func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.Han
 		if part, _, ok := issuePartOf(r); ok {
 			return s.keyedIssuePart(part), true
 		}
-		if body := core.V2Body[PatchIssueV2Input](r); !body.IsStatusChange() && !body.CheckAdmission {
-			return core.KeyedRoute{}, false
+		body := core.V2Body[PatchIssueV2Input](r)
+		recovers, gates := body.IsStatusChange() || body.CheckAdmission, body.DesignGates != nil
+		var keyed core.KeyedRoute
+		if recovers {
+			keyed = pick(r).Keyed
 		}
-		return pick(r).Keyed, true
+		if gates {
+			keyed.ReadsRow = s.repeatsDesignGates
+		}
+		return keyed, recovers || gates
 	}
 	return write, keyedFor
 }
@@ -749,28 +739,6 @@ func newReferenceSummaryRowsV2(links []refs.SummaryLink) []referenceSummaryRowV2
 	return listed
 }
 
-func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	input := core.V2Body[checkkit.CheckResultInput](r)
-	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
-		return
-	}
-	s.recordCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
-}
-
-func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	input := core.V2Body[checkkit.CheckResultInput](r)
-	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
-		return
-	}
-	s.dryRunCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
-}
-
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
 	position, err := core.V2Query[issueSubscribersV2Query](r).Position(apicode.InvalidQuery)
 	if err != nil {
@@ -984,10 +952,7 @@ func (s *Server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-var (
-	PriorityInvalidRefusal = apicode.Refusal{Condition: apicode.PriorityInvalid, Code: apicode.InvalidPriority}
-	LabelsInvalidRefusal   = apicode.Refusal{Condition: apicode.LabelsInvalid, Code: apicode.LabelsInput}
-)
+var PriorityInvalidRefusal = apicode.Refusal{Condition: apicode.PriorityInvalid, Code: apicode.InvalidPriority}
 
 var ParentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 

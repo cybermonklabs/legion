@@ -78,6 +78,7 @@ const (
 	jobCompactionSweep
 	jobDisplayTreeFill
 	jobVersionPass
+	jobGraphCopy
 	jobVersionWords
 	jobHNSWFreeze
 	jobEditNotices
@@ -185,6 +186,7 @@ var jobs = [...]struct {
 	jobCompactionSweep:                {"compaction sweep", workerRole, []string{"document compaction"}, []string{"document-compaction"}},
 	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
 	jobVersionPass:                    {"version pass", workerRole, nil, nil},
+	jobGraphCopy:                      {"graph copy", workerRole, nil, nil},
 	jobVersionWords:                   {"version words", workerRole, nil, []string{"version-words:"}},
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
@@ -206,7 +208,7 @@ var jobs = [...]struct {
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
-	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
+	jobArchitectureImport:             {"architecture import", workerRole, nil, nil},
 	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile", delivery.PullReplayLease}},
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},

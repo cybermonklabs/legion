@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -266,6 +267,21 @@ func TestTheFillQueuesADocumentWhoseLinkNamesAGoneBlock(t *testing.T) {
 	if counts := w.requireEqual(t, "after the fill"); counts["block_gone"] != 1 || counts["links"] != 2 {
 		t.Errorf("the comparison counted %v, want 2 links and 1 gone block", counts)
 	}
+}
+
+// Control: a fill that queues the document before the limit of its copy begins ends with an error there at every try.
+func TestTheFillGoesOnBehindADocumentThatTakesLongToQueue(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.links.hold = time.Second
+	w.withoutTriggers(t, func() {
+		for _, text := range w.texts {
+			w.linkBlocks(t, text, "LNK", 1, 1)
+		}
+	})
+	w.save(t, `create function slow_queue() returns trigger language plpgsql as $$ begin perform pg_sleep(20); return new; end $$`)
+	w.save(t, `create trigger slow_queue before insert on refs_forms_owed for each row when (new.kind = 'artifact') execute function slow_queue()`)
+	w.requireEqualAfterTheJob(t, "beside two documents that take long to queue")
 }
 
 func (w *linkWorld) waitBlocked(t *testing.T, what string, count int) {

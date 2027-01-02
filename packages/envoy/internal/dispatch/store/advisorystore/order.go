@@ -93,6 +93,7 @@ var Order = []string{
 	AgentArtifacts.Name,
 	RepositoryDefaultBranch.Name,
 	PullRequestLinkRead.Name,
+	PullRequestHeadIdentity.Name,
 	OwnerArtifact.Name,
 	OwnerIssue.Name,
 	OwnerProject.Name,

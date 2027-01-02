@@ -365,6 +365,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		w.writeRound(t, round)
 	}
 	w.Settle(t)
+	storetest.MakeVersionWords(t, w.database)
 	apitest.FillTextVersions(t, w.database)
 	firstSweep, err := textversions.SweepToEnd(ctx, w.database)
 	if err != nil {
@@ -374,6 +375,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		w.writeRound(t, round)
 	}
 	w.Settle(t)
+	storetest.MakeVersionWords(t, w.database)
 	last := r3LastCut(t, w.database)
 	apitest.FillTextVersionsPast(t, w.database, last.cut)
 	secondSweep, err := textversions.SweepToEnd(ctx, w.database)

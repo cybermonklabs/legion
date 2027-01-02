@@ -117,6 +117,11 @@ Start the fill on an existing database only once every server that runs records 
 A server that records each use registers that in `server_process_session_recording`, so all of them do once this finds no row: `select instance, commit from server_processes p where not exists (select from server_process_session_recording r where r.instance = p.instance and r.session_recording = 1);`.
 The record of a session's use comes with the release that brings the fill, and the graph's triggers in a later one.
 A session that writes after the fill has read its entries, and before its use is recorded, would stay without a row, and `graph_tuples`, the last table, would stay without its keys.
+
+Do not start the fill between the release that [copies the priorities and the work records into the graph](#the-copy-of-the-priorities-and-the-work-records-into-the-graph) and the moment when `proved_at` of `graph_stores` in `table_copies` holds a time.
+The copied rows come with empty key columns.
+If the fill ran first, run its steps for `graph_nodes` and `graph_tuples` again afterwards.
+
 Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
 A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
 
@@ -299,6 +304,7 @@ They leave a text that could take long to the job of the copy, and also each fur
 A commit that fills two new tables has that half second once.
 That job also brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
 No answer reads the new table in that release.
+The copy of the priorities and the work records has a job of its own, which the next part describes.
 
 | Copy | Triggers on | Job |
 | --- | --- | --- |
@@ -329,7 +335,7 @@ To read where a copy stands, here `text_links`:
   For both tables, `locked` is a text that another transaction held during the fill, `moved` one that moved to another issue during the fill, and `slow` one that the fill stopped after 2 seconds, so that no save waits longer for it.
   `commit` is a text of any size whose commit had used the half second for other texts.
   The next two parts name the reasons that only one table has.
-  The job tries it again each 30 seconds.
+  The job tries it again each 30 seconds, but a text that ran into the time limit only after ten minutes and then once an hour.
 
 - `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
   The job repairs none of these, because a repair would hide the cause.
@@ -369,6 +375,8 @@ A text is also `to_build` for one of these reasons:
 
 - `words_event`: a question with more than 300 events.
 
+Any other detail names the column, or the old table, that did not fit the rest of the text, such as `text_sha256`, `part_ids` or `comment_block_texts_owed`.
+
 A comment keeps its mark while no index has read its last edit, and the job builds it after that index.
 
 The log line `dispatch: the old tables do not say every edition of a comment` names the id of a comment that the job built:
@@ -396,11 +404,42 @@ The counts name what is no difference and still worth a look:
   `behind_and_lacking` counts those with an index that is not up to date whose earlier editions the table does not have either.
   While there is one of them, `compared_at` stays empty.
 
+### The copy of the priorities and the work records into the graph
+
+The priorities, and the steps, plans, milestones and attestations of the issues, have tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+Dispatch reads and writes them there, and keeps a copy of every row in `graph_nodes` and `graph_tuples`, where a later release reads them.
+Triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
+The job `graph copy` (`graphstore.CopyStores`) of each process with the `worker` role copies the rows from before the triggers.
+
+A node keeps its kind and id.
+A fact keeps its number with a distance added: 1,000,000,000,000 for the facts of a priority and 1,500,000,000,000 for those of a work record.
+The facts of the graph itself go on from 2,000,000,000,000.
+
+The job works in steps of one short transaction each, and waits while a write waits for a lock that it needs.
+A step that keeps the lock of an issue or a priority for 2 seconds is stopped, and the job goes on there with half as many rows at once until that issue or priority is done.
+Its row of `table_copies`, `graph_stores`, holds its place, so the next step can come from any process.
+It copies the rows by priority and by issue, then the rows that no issue leads to, and compares every row of both sides.
+Then it has Postgres read the statistics of both tables of the graph again if it copied a row, and waits for the end of each transaction that was open before its last step.
+After that it sets `proved_at` and ends.
+Where an old name is a view, as after the release that moves the reads, the job writes nothing and ends.
+
+- `select place, counts, copied_at, compared_at, proved_at from table_copies where copy = 'graph_stores'` shows where it stands.
+  `counts` holds the nodes and facts that the job copied, and the differences of its last comparison.
+
+- `select kind, id, detail from table_copy_open where copy = 'graph_stores'` lists the rows that differ, with the names of their columns, at most 100 for each part that it compares.
+  Dispatch then logs the error `dispatch: the graph differs from the old stores`, sets no `proved_at`, and an hour later copies what is missing and compares again.
+  A row that differs stays as it is until a person or a later build repairs it.
+
+- `dispatch: the copy into the graph goes on` is logged at each part of the work, and `dispatch: a step of the copy into the graph failed` for a step that an error ended, which the job takes again after a minute.
+
+`DISPATCH_TABLE_COPIES=off` starts no such job, and a process with the `worker` role logs `dispatch: table copy deferred`.
+The triggers go on.
+`DISPATCH_TEST_TABLE_COPY_INTERVAL`, a positive Go duration that only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces each wait of the job.
+
 ### The search words of document versions
 
-A save stores a document version with its search words, which it makes from the version's text (`document_version_words`).
-A version can also stand without them, with `search` null in `artifact_versions` and, where it is the document's newest, in `document_search` too.
-No release stores one that way yet.
+A save stores a document version without its search words, with `search` null in `artifact_versions` and in `document_search`, because most of the time of storing a large version goes into them.
+A background step makes them from the version's text right after the save (`document_version_words`).
 A search at a past time makes the words of such a version from its text, once it knows that its reader may see the document, and answers as it would with the stored words.
 A search of the present is not affected, because its words stand in `search_items`.
 
@@ -413,7 +452,11 @@ The version pass leaves a document alone while an older version of it waits for 
 A version whose words cannot be made is logged with its number and its document (`dispatch: make the search words of a document version`).
 The builder leaves it out and tries it again after one second, then after longer waits up to one minute, while the other versions go on.
 
-`document_version_words_may_wait()` says whether one more save may leave its words out: less than 3 MB of text waits, and no version waits longer than 5 seconds.
-While it says no, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
+A save leaves the words out only while `document_version_words_may_wait()` says so: fewer than 200 versions with less than 3 MB of text wait, and none of them waits longer than 5 seconds.
+So where the step is stopped or too slow, saves get slower, and a search at a past time still has little text to make words from.
+The check reads what waits before the save, and a version holds at most 1 MiB of text.
+So one save can bring the waiting text to 4 MB, and of several saves at the same moment each can add its version.
+A save that makes the words of its version itself logs `dispatch: a save made the search words of its version itself, because too many document versions wait for theirs`, with the document, the version and its bytes.
+While saves do so, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
 
 To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.

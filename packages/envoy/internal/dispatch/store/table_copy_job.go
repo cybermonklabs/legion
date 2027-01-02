@@ -26,6 +26,8 @@ const (
 	tableCopyAnalyzedAt   = 10_000
 	tableCopyCompareEvery = 24 * time.Hour
 	tableCopyCompareAgain = 10 * time.Minute
+	tableCopySlowAgain    = 10 * time.Minute
+	tableCopySlowLater    = time.Hour
 )
 
 // TableCopier is the part that is its own of a one-time copy of old tables into a new one. Triggers take
@@ -82,6 +84,12 @@ type TableCopyJob struct {
 
 	round     tableCopyRound
 	nextRound time.Time
+	slow      map[string]tableCopySlowText
+}
+
+type tableCopySlowText struct {
+	tries int
+	due   time.Time
 }
 
 type tableCopyRound struct {
@@ -104,6 +112,10 @@ func (s *Store) NewTableCopyJob(name string, copied TableCopier, log *slog.Logge
 // own. It fills the new table with the texts that stood in the old ones, tries each text again that a
 // save could not copy, and compares both sides once the fill has ended and then once a day. It waits
 // while table_copies has no row of the copy.
+//
+// A text whose copy runs into the time limit is tried again after ten minutes and then once an hour, since
+// each try holds up the saves of its owner until the limit. Only the process knows that, so a new one
+// tries the text at once.
 //
 // A comparison walks the texts of both sides and marks each one that is not the same. Then it goes over
 // the marks of its own in table_copy_open, and takes away each whose text is the same under the lock of
@@ -161,7 +173,7 @@ func (w tableCopyWork) same(what, found string) error {
 func (w tableCopyWork) sameText(found []OpenTableCopyItem) error {
 	text := ""
 	if len(found) > 0 {
-		text = found[0].Kind + " " + found[0].ID
+		text = found[0].text()
 	}
 	return w.same("text", text)
 }
@@ -247,7 +259,7 @@ func (j *TableCopyJob) step(ctx context.Context) (bool, error) {
 	})
 	if err != nil && marked != nil && ctx.Err() == nil {
 		j.log.Error("dispatch: a table copy could not compare a text again", "copy", j.name,
-			"text", marked.Kind+" "+marked.ID, "error", tableCopyError(err))
+			"text", marked.text(), "error", tableCopyError(err))
 		err = j.passMark(ctx, *marked)
 	}
 	return more, err
@@ -262,7 +274,7 @@ func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 		if _, err := HoldTableCopy(ctx, tx, j.name); err != nil {
 			return err
 		}
-		items, err := ReadTableCopyOpen(ctx, tx, j.name, []string{TableCopyFailed, TableCopyToBuild}, j.round.after, 1)
+		items, err := j.nextOpenText(ctx, tx)
 		if err == nil {
 			err = work.sameText(items)
 		}
@@ -289,13 +301,14 @@ func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 		}
 		if ReadSQLState(err).Is(pgerrcode.QueryCanceled) || tableCopyHeldTooLong(err) {
 			LogSlowTableCopyItem(j.log, j.name, *item)
+			j.tryLater(*item)
 		}
 		if failure != "" {
 			if j.round.left == nil {
 				j.round.left = map[string]int{}
 			}
 			j.round.left[failure]++
-			j.round.last = item.Kind + " " + item.ID
+			j.round.last = item.text()
 		}
 		return true, nil
 	}
@@ -304,6 +317,29 @@ func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 	}
 	j.round, j.nextRound = tableCopyRound{}, j.clock.Now().Add(j.retryEvery)
 	return false, nil
+}
+
+func (j *TableCopyJob) nextOpenText(ctx context.Context, tx pgx.Tx) ([]OpenTableCopyItem, error) {
+	for after := j.round.after; ; {
+		items, err := ReadTableCopyOpen(ctx, tx, j.name, []string{TableCopyFailed, TableCopyToBuild}, after, 1)
+		if err != nil || len(items) == 0 || !j.clock.Now().Before(j.slow[items[0].text()].due) {
+			return items, err
+		}
+		after = items[0]
+	}
+}
+
+func (j *TableCopyJob) tryLater(item OpenTableCopyItem) {
+	if j.slow == nil {
+		j.slow = map[string]tableCopySlowText{}
+	}
+	wait := tableCopySlowLater
+	slow := j.slow[item.text()]
+	if slow.tries++; slow.tries == 1 {
+		wait = tableCopySlowAgain
+	}
+	slow.due = j.clock.Now().Add(cmp.Or(j.interval, wait))
+	j.slow[item.text()] = slow
 }
 
 func (j *TableCopyJob) fill(ctx context.Context, tx pgx.Tx, held *TableCopy, place *tableCopyPlace) error {
@@ -430,7 +466,7 @@ func (j *TableCopyJob) endComparison(ctx context.Context, tx pgx.Tx, held *Table
 // LogSlowTableCopyItem names an item of the copy name whose copy ran into the time limit of a statement. A
 // TableCopier calls it where its Fill leaves such an item to Again.
 func LogSlowTableCopyItem(log *slog.Logger, name string, item OpenTableCopyItem) {
-	log.Error("dispatch: a table copy took too long for a text", "copy", name, "text", item.Kind+" "+item.ID)
+	log.Error("dispatch: a table copy took too long for a text", "copy", name, "text", item.text())
 }
 
 func tableCopyError(err error) string {

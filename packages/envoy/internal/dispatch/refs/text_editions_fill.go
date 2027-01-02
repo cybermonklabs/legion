@@ -401,11 +401,7 @@ func (c *TextEditions) holdText(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 	if err != nil {
 		return false, deadline, err
 	}
-	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&deadline); err != nil {
-		return false, deadline, fmt.Errorf("read since when %s %s is held: %w", kind, id, err)
-	}
-	deadline = deadline.Add(cmp.Or(c.hold, textEditionsHold))
-	if err := limitStatements(ctx, tx, deadline); err != nil {
+	if deadline, err = limitHold(ctx, tx, cmp.Or(c.hold, textEditionsHold)); err != nil {
 		return false, deadline, err
 	}
 	owner, found, err := sourceOwner(ctx, tx, string(kind), id)
@@ -421,13 +417,6 @@ func (c *TextEditions) holdText(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 		return false, deadline, err
 	}
 	return true, deadline, limitStatements(ctx, tx, deadline)
-}
-
-func limitStatements(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
-	if _, err := tx.Exec(ctx, stopStatementsAt, deadline); err != nil {
-		return fmt.Errorf("limit how long the owner of a text is held: %w", err)
-	}
-	return nil
 }
 
 type comparedAhead struct {

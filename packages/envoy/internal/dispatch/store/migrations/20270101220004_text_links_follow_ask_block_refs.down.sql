@@ -5,6 +5,7 @@
 -- triggers are back.
 -- The last statement deletes the version row.
 set local lock_timeout = '500ms';
-drop trigger if exists text_links_follow on public.ask_block_refs;
-drop trigger if exists text_links_changed on public.ask_block_refs;
+drop trigger if exists text_links_follow_insert on public.ask_block_refs;
+drop trigger if exists text_links_follow_update on public.ask_block_refs;
+drop trigger if exists text_links_follow_delete on public.ask_block_refs;
 delete from schema_migrations where version = 20270101220004;

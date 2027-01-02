@@ -414,11 +414,6 @@ const kept: Readonly<Record<string, Kept>> = {
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
-  event_delivery_rollout: {
-    class: "restored",
-    reason:
-      "whether every event has its delivery state and whether a write of the events' old delivery columns still changes it: the migrations set both, no scenario may change them, and a trigger on the events' deletes (migration 20261229085819) can write the row",
-  },
   server_processes: {
     class: "server",
     reason:
@@ -571,7 +566,7 @@ const kept: Readonly<Record<string, Kept>> = {
   table_copies: {
     class: "server",
     reason:
-      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101054000): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
+      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migrations 20270101055100, 20270101220000 and 20270101220100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
   },
   task_run_starts_fill_unreadable: {
     class: "server",
@@ -767,11 +762,11 @@ const rebuiltByTriggers: Readonly<Record<string, string>> = {
   issues_never_appended:
     "the keys of the issues whose last_seq is 0 (migration 20261224163837_issues_never_appended), written by the ALWAYS triggers issues_never_appended_insert, _update, _delete and _truncate on issues",
   table_copy_open:
-    "the texts that text_links and text_editions do not have right yet (migrations 20270101220000_text_links and 20270101220100_text_editions): the ALWAYS triggers text_links_follow on refs, block_refs, comment_block_refs, ask_block_refs and message_block_refs, and text_editions_follow on comment_block_state, ask_block_state, post_body_history and comment_block_texts, mark a text whose copy fails, whose copy could take too long for a save, or whose commit had used its half second for other texts, and take the mark away when a copy succeeds. The jobs text links copy and text editions copy mark texts and take marks away too",
+    "the texts that text_links and text_editions do not have right yet (migrations 20270101220000_text_links and 20270101220100_text_editions): the ALWAYS triggers text_links_follow_insert, _update and _delete on refs, block_refs, comment_block_refs, ask_block_refs and message_block_refs, and text_editions_follow on comment_block_state, ask_block_state, post_body_history and comment_block_texts, mark a text whose copy fails, whose copy could take too long for a save, or whose commit had used its half second for other texts, and take the mark away when a copy succeeds. The jobs text links copy and text editions copy mark texts and take marks away too",
   text_editions:
     "each wording of a comment or a question (migration 20270101220100_text_editions), written at the commit by the ALWAYS triggers text_editions_follow on comment_block_state, ask_block_state, post_body_history and comment_block_texts; a text that the restore takes back to an earlier edition stands in table_copy_open until the copy's job has built it",
   text_links:
-    "each link of a document, a comment, a question or a message (migration 20270101220000_text_links), written by the ALWAYS triggers text_links_follow on refs, block_refs, comment_block_refs, ask_block_refs and message_block_refs, which read the whole text again at the commit, and by the job text links copy for each text that the triggers leave to it",
+    "each link of a document, a comment, a question or a message (migration 20270101220000_text_links), written by the ALWAYS triggers text_links_follow_insert, _update and _delete on refs, block_refs, comment_block_refs, ask_block_refs and message_block_refs, which read the whole text again at the commit, and by the job text links copy for each text that the triggers leave to it",
   workflow_task_attempt_keys:
     "each workflow task attempt's keys, which issue lists count and pick before they fetch the bodies (migration 20261229120045_workflow_task_attempt_keys), written by the ALWAYS triggers workflow_task_attempt_keys_insert, _update and _delete on workflow_task_attempts",
 };

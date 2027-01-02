@@ -71,3 +71,21 @@ func limitEachStatement(ctx context.Context, tx pgx.Tx, atMost time.Duration) er
 	}
 	return nil
 }
+
+const stopStatementsAt = `select set_config('statement_timeout',
+	greatest(1, ceil(1000 * extract(epoch from $1::timestamptz - clock_timestamp())))::integer::text, true)`
+
+func limitHold(ctx context.Context, tx pgx.Tx, atMost time.Duration) (deadline time.Time, err error) {
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&deadline); err != nil {
+		return deadline, fmt.Errorf("read since when a text is held: %w", err)
+	}
+	deadline = deadline.Add(atMost)
+	return deadline, limitStatements(ctx, tx, deadline)
+}
+
+func limitStatements(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+	if _, err := tx.Exec(ctx, stopStatementsAt, deadline); err != nil {
+		return fmt.Errorf("limit how long a text is held: %w", err)
+	}
+	return nil
+}

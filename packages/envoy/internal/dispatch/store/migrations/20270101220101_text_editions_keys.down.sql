@@ -671,4 +671,5 @@ alter table "public"."text_editions" drop column "target_parties";
 alter table "public"."text_editions" drop column "copied_project_keys";
 alter table "public"."text_editions" drop column "copied_owner_required";
 alter table "public"."text_editions" drop column "copied_parties";
+delete from public.key_fills where table_name = 'text_editions';
 delete from public.schema_migrations where version = 20270101220101;

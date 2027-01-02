@@ -124,7 +124,7 @@ func (w *linkWorld) withoutTriggers(t *testing.T, write func()) {
 	t.Helper()
 	for _, mode := range []string{"disable", "enable always"} {
 		for _, table := range oldLinkTables {
-			w.save(t, `alter table `+table+` `+mode+` trigger text_links_follow, `+mode+` trigger text_links_changed`)
+			w.save(t, `alter table `+table+` `+mode+` trigger text_links_follow_insert, `+mode+` trigger text_links_follow_update, `+mode+` trigger text_links_follow_delete`)
 		}
 		if mode == "disable" {
 			write()
@@ -346,4 +346,17 @@ func (w *linkWorld) lines(t *testing.T, query string, args ...any) []string {
 func (w *linkWorld) open(t *testing.T) []string {
 	t.Helper()
 	return w.lines(t, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1 order by kind, id`, TextLinksCopy)
+}
+
+func linesIn(t *testing.T, tx pgx.Tx, query string, args ...any) []string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), query, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return lines
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -134,6 +135,42 @@ func TestTheCopiesOfOneCommitAddUpTheirTime(t *testing.T) {
 		if rows, open := w.copiedRows(t, comment, "LNK"), w.open(t); (rows == 1) != c.copied || more != c.copied || !slices.Equal(open, mark) {
 			t.Errorf("with %q ms spent before, the save left %d rows and %q in table_copy_open and added its time: %t, want a copy: %t", c.spent, rows, open, more, c.copied)
 		}
+	}
+}
+
+// A transaction that changes the links of many texts in turn queues a call for each row, because a text has left
+// dispatch.text_links_queued by the time of its next row. Each call after the half second finds the mark there.
+func TestATransactionMarksATextOnce(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	comment := w.texts[4]
+	mark := `select ctid || ' ' || why || ' ' || detail || ' ' || (at = now()) from table_copy_open`
+	tx := w.begin(t)
+	w.exec(t, tx, `select set_config('dispatch.table_copies_spent', '501', true)`)
+	var marks []string
+	for _, target := range []string{"LNK-1", "LNK-2"} {
+		w.exec(t, tx, `set constraints all deferred`)
+		w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', $2)`, comment.ID, target)
+		w.exec(t, tx, `set constraints all immediate`)
+		marks = append(marks, linesIn(t, tx, mark)...)
+	}
+	if len(marks) != 2 || marks[0] != marks[1] || !strings.HasSuffix(marks[0], " to_build commit true") {
+		t.Errorf("the two calls of a transaction left the marks %q, want the first one untouched by the second", marks)
+	}
+	w.exec(t, tx, `update table_copy_open set why = 'failed', detail = 'a refusal'`)
+	w.exec(t, tx, `set constraints all deferred`)
+	w.exec(t, tx, `delete from refs where from_id = $1`, comment.ID)
+	w.exec(t, tx, `set constraints all immediate`)
+	if after := linesIn(t, tx, `select why || ' ' || detail from table_copy_open`); !slices.Equal(after, []string{"to_build commit"}) {
+		t.Errorf("a call after a failed one left the marks %q, want to_build commit", after)
+	}
+	w.commit(t, tx)
+	next := w.begin(t)
+	w.exec(t, next, `select set_config('dispatch.table_copies_spent', '501', true)`)
+	w.exec(t, next, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-1')`, comment.ID)
+	w.exec(t, next, `set constraints all immediate`)
+	if after := linesIn(t, next, `select why || ' ' || detail || ' ' || (at = now()) from table_copy_open`); !slices.Equal(after, []string{"to_build commit true"}) {
+		t.Errorf("a call of the next transaction left the marks %q, want its own time", after)
 	}
 }
 
@@ -309,6 +346,36 @@ func TestTheJobGoesOnWithoutATextThatIsTooSlow(t *testing.T) {
 	}
 	w.save(t, `drop trigger slow_link on text_links`)
 	w.requireEqualAfterTheJob(t, "once both texts are fast")
+}
+
+// A direct message has no owner, so the limit of a whole step does not count how long the fill holds it while an edit
+// of it waits. Neither of the two slow statements runs into the limit alone.
+//
+// Control: a fill that limits each statement for itself holds the message for both and copies it.
+func TestTheStatementsThatHoldAMessageShareOneLimit(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.links.hold = time.Second
+	direct := w.texts[7]
+	w.withoutTriggers(t, func() { w.linkWholeText(t, direct, "LNK", 1, 1) })
+	w.save(t, `create or replace function public.text_links_large(of_kind text, of_id uuid) returns boolean language plpgsql
+		as $$ begin perform pg_sleep(0.6); return false; end $$`)
+	batch, started := w.begin(t), time.Now()
+	next, texts, _, err := w.links.Fill(t.Context(), batch, []byte(`{"walk": "texts", "kind": "message"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var place textLinksFillPlace
+	if err := json.Unmarshal(next, &place); err != nil {
+		t.Fatal(err)
+	}
+	if want := []store.OpenTableCopyItem{leftToAgain(direct, "slow")}; texts != 0 || !slices.Equal(place.Left, want) {
+		t.Fatalf("the batch copied %d texts and leaves %v, want %v", texts, place.Left, want)
+	}
+	w.save(t, `update messages set body = 'edited' where id = $1`, direct.ID)
+	if waited := time.Since(started); waited > 3*time.Second {
+		t.Errorf("an edit of the message waited %s for the fill, longer than a save may wait", waited)
+	}
 }
 
 // Control: a fill that lets the function leave the large texts marks both in one transaction.
