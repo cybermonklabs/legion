@@ -87,7 +87,7 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 }
 
 // MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
-// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or notSent reads its error so.
+// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or mergeNotSent reads its error so.
 func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
@@ -98,7 +98,7 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, 
 		return "", &mergebot.MergeNotSent{Reason: err.Error()}
 	}
 	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head, message)
-	if notSent(err) {
+	if mergeNotSent(err) {
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
 	return request, call.mergeFailure(err)
@@ -107,8 +107,12 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, 
 func proxyRefusedBeforeForwarding(err error) bool {
 	var status *githubapp.StatusError
 	var tunnel *brokertokens.TunnelRefused
-	return errors.As(err, &tunnel) ||
-		errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyNotForwarded
+	return errors.As(err, &tunnel) || errors.As(err, &status) && status.ProxyNotForwarded
+}
+
+func mergeNotSent(err error) bool {
+	var op *net.OpError
+	return proxyRefusedBeforeForwarding(err) || errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
 }
 
 func notSent(err error) bool {
@@ -248,6 +252,7 @@ func (c grantCall) failure(err error) error {
 func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
 	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
+		!status.ProxyNotForwarded && !status.ProxyOutcomeUnknown &&
 		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
 		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
 		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}

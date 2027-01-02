@@ -20,7 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -136,7 +136,7 @@ func (s *wireProbeStand) counts() (wireCounts, []string, []string, map[string]in
 
 func withWireProbeStand(t *testing.T, run func(*testing.T, *wireProbeStand, bootConfig, *auth.AppConfig)) {
 	t.Helper()
-	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	rig := accountsession.NewRig(t, accountsession.WriterAccount)
 	boot, app := brokerBoot(rig, mergebot.ModeLand), brokerApp(t)
 	var metadataReads atomic.Int64
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
