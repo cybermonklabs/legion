@@ -5,6 +5,7 @@ package checks_test
 import (
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"testing"
 
@@ -16,8 +17,10 @@ import (
 
 // The settler reads an issue's checks from its Verification document: the row whose role is
 // verification, or, where a rolling deploy left the row no role, the issue's verification.md that no
-// retirement holds (inboxsql.DocumentRolePredicate). So a write of a document's role and a retirement
-// change which checks the settler gives the issue's heads, though neither writes a version or a block.
+// retirement holds (inboxsql.DocumentRolePredicate). So a write of a document's role, a retirement
+// and a removal change which checks and which Verification version the settler gives the issue's
+// heads, though none writes a version or a block. Each is an input of the pull requests' scope, as a
+// new Verification version is, so each marks the check scope, which marks the check states as well.
 
 const documentRoleNotes = "# Notes\n\n" + "A note on the change.\n"
 
@@ -37,21 +40,53 @@ func requireDocumentRoleSet(t *testing.T, rig *testserver.CheckStatesRig, step, 
 	}
 }
 
-// requireDocumentRoleMarks runs the write alone and fails unless it marked the check states of the
-// rig's issue and no other (owed), or of no issue at all.
-func requireDocumentRoleMarks(t *testing.T, rig *testserver.CheckStatesRig, what string, owed bool, sql string, args ...any) {
+// documentRoleScopeMarks counts the check scope marks of the rig's issue and of every issue.
+func documentRoleScopeMarks(t *testing.T, rig *testserver.CheckStatesRig) (int, int) {
+	t.Helper()
+	var issue, every int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) filter (where issue_key = $1), count(*)
+		from check_state_pull_scope_owed`, rig.Issue).Scan(&issue, &every); err != nil {
+		t.Fatalf("count the check scope marks: %v", err)
+	}
+	return issue, every
+}
+
+// requireDocumentRoleMarks runs write alone and fails unless it marked the check scope and the
+// check states of the rig's issue and no other (owed), or of no issue at all.
+func requireDocumentRoleMarks(t *testing.T, rig *testserver.CheckStatesRig, what string, owed bool, write func()) {
 	t.Helper()
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	before := lastMark(t, rig.Database)
-	rig.Exec(t, sql, args...)
+	issueScopes, everyScope := documentRoleScopeMarks(t, rig)
+	write()
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	marks := marksAfter(t, rig.Database, before)
 	issues := slices.Sorted(maps.Keys(marks))
+	issueScopesAfter, everyScopeAfter := documentRoleScopeMarks(t, rig)
 	switch {
 	case owed && !slices.Equal(issues, []string{rig.Issue}):
 		t.Errorf("%s marked the check states of %v, want %s's alone", what, marks, rig.Issue)
+	case owed && (issueScopesAfter <= issueScopes || everyScopeAfter-everyScope != issueScopesAfter-issueScopes):
+		t.Errorf("%s left %d check scope marks of %s and %d of every issue, from %d and %d, want a new mark of %s's alone",
+			what, issueScopesAfter, rig.Issue, everyScopeAfter, issueScopes, everyScope, rig.Issue)
 	case !owed && len(marks) != 0:
 		t.Errorf("%s marked the check states of %v, want no issue's", what, marks)
+	case !owed && everyScopeAfter != everyScope:
+		t.Errorf("%s left %d check scope marks, from %d, want no new one", what, everyScopeAfter, everyScope)
+	}
+}
+
+// documentRoleWrite is a write of one row alone, so a control whose write matches no row fails.
+func documentRoleWrite(t *testing.T, rig *testserver.CheckStatesRig, sql string, args ...any) func() {
+	return func() {
+		t.Helper()
+		written, err := rig.Database.Pool.Exec(t.Context(), sql, args...)
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		if written.RowsAffected() != 1 {
+			t.Fatalf("%s wrote %d rows, want 1", sql, written.RowsAffected())
+		}
 	}
 }
 
@@ -72,12 +107,12 @@ func TestARoleWriteMarksTheIssueWhoseVerificationDocumentItChanges(t *testing.T)
 	requireDocumentRoleSet(t, rig, "while the issue has no Verification document", "")
 
 	requireDocumentRoleMarks(t, rig, "the role verification given to notes.md", true,
-		`update artifacts set role = 'verification' where id = $1`, notes)
+		documentRoleWrite(t, rig, `update artifacts set role = 'verification' where id = $1`, notes))
 	testserver.SettleOwed(t, rig)
 	requireDocumentRoleSet(t, rig, "once notes.md is the Verification document", notes, "k1", "k2")
 
 	requireDocumentRoleMarks(t, rig, "the role taken from notes.md", true,
-		`update artifacts set role = null where id = $1`, notes)
+		documentRoleWrite(t, rig, `update artifacts set role = null where id = $1`, notes))
 	testserver.SettleOwed(t, rig)
 	requireDocumentRoleSet(t, rig, "once notes.md is no Verification document again", "")
 }
@@ -88,13 +123,13 @@ func TestARoleWriteThatChangesNoVerificationDocumentMarksNone(t *testing.T) {
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	notes := uploadDocumentRoleNotes(t, rig, documentRoleNotes)
 	requireDocumentRoleMarks(t, rig, "the role plan given to notes.md", false,
-		`update artifacts set role = 'plan' where id = $1`, notes)
+		documentRoleWrite(t, rig, `update artifacts set role = 'plan' where id = $1`, notes))
 	requireDocumentRoleMarks(t, rig, "the role taken from notes.md", false,
-		`update artifacts set role = null where id = $1`, notes)
+		documentRoleWrite(t, rig, `update artifacts set role = null where id = $1`, notes))
 	requireDocumentRoleMarks(t, rig, "the Verification document's role written as it is", false,
-		`update artifacts set role = role where id = $1`, rig.Verification)
+		documentRoleWrite(t, rig, `update artifacts set role = role where id = $1`, rig.Verification))
 	requireDocumentRoleMarks(t, rig, "a write of the Verification document's row-security keys alone", false,
-		`update artifacts set subject_project = subject_project, owner = owner, parties = parties where id = $1`, rig.Verification)
+		documentRoleWrite(t, rig, `update artifacts set subject_project = subject_project, owner = owner, parties = parties where id = $1`, rig.Verification))
 }
 
 // If this test fails because it is brittle, delete it.
@@ -110,12 +145,12 @@ func TestARetirementMarksTheIssueWhoseVerificationDocumentItChanges(t *testing.T
 	requireDocumentRoleSet(t, rig, "with the role cleared", rig.Verification, "k1", "k2")
 
 	requireDocumentRoleMarks(t, rig, "the retirement of verification.md", true,
-		`insert into artifact_retirements (artifact_id) values ($1)`, rig.Verification)
+		documentRoleWrite(t, rig, `insert into artifact_retirements (artifact_id) values ($1)`, rig.Verification))
 	testserver.SettleOwed(t, rig)
 	requireDocumentRoleSet(t, rig, "once verification.md is retired", "")
 
 	requireDocumentRoleMarks(t, rig, "the retirement of verification.md taken back", true,
-		`delete from artifact_retirements where artifact_id = $1`, rig.Verification)
+		documentRoleWrite(t, rig, `delete from artifact_retirements where artifact_id = $1`, rig.Verification))
 	testserver.SettleOwed(t, rig)
 	requireDocumentRoleSet(t, rig, "once the retirement is taken back", rig.Verification, "k1", "k2")
 }
@@ -126,10 +161,32 @@ func TestARetirementThatChangesNoVerificationDocumentMarksNone(t *testing.T) {
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	notes := uploadDocumentRoleNotes(t, rig, documentRoleNotes)
 	requireDocumentRoleMarks(t, rig, "the retirement of notes.md", false,
-		`insert into artifact_retirements (artifact_id) values ($1)`, notes)
+		documentRoleWrite(t, rig, `insert into artifact_retirements (artifact_id) values ($1)`, notes))
 	requireDocumentRoleMarks(t, rig, "the retirement of notes.md taken back", false,
-		`delete from artifact_retirements where artifact_id = $1`, notes)
+		documentRoleWrite(t, rig, `delete from artifact_retirements where artifact_id = $1`, notes))
 	rig.Exec(t, `insert into artifact_retirements (artifact_id) values ($1)`, rig.Verification)
 	requireDocumentRoleMarks(t, rig, "a write of the Verification document's retirement's row-security keys alone", false,
-		`update artifact_retirements set project_key = project_key, owner = owner, parties = parties where artifact_id = $1`, rig.Verification)
+		documentRoleWrite(t, rig, `update artifact_retirements set project_key = project_key, owner = owner, parties = parties where artifact_id = $1`, rig.Verification))
+}
+
+// The removal route removes an empty document that plays no role: where a rolling deploy left the
+// issue's verification.md no role, that removal ends the issue's Verification document.
+// If this test fails because it is brittle, delete it.
+func TestARemovalOfAVerificationDocumentWithNoRoleMarksItsIssue(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCheckStatesRig(t, "")
+	document := apitest.EmptyDocument(t, rig.Handler, rig.Issue, "verification.md").ID
+	testserver.AwaitSettledDocuments(t, rig.Database)
+	rig.Exec(t, `update artifacts set role = null where id = $1`, document)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
+	testserver.SettleOwed(t, rig)
+
+	requireDocumentRoleMarks(t, rig, "the removal of the empty verification.md", true, func() {
+		t.Helper()
+		if answer := apitest.RemoveDocument(t, rig.Handler, document); answer.Code != http.StatusNoContent {
+			t.Fatalf("remove the empty verification.md: status=%d body=%s", answer.Code, answer.Body.String())
+		}
+	})
+	testserver.SettleOwed(t, rig)
+	requireDocumentRoleSet(t, rig, "once verification.md is removed", "")
 }

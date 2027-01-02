@@ -136,6 +136,7 @@
 ["TestARefusalOfMoreFindingsThanItHoldsNamesWhatTheReadRouteLists"]	300
 ["TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce"]	300
 ["TestARelaunchedRoleSessionTakesTheRoleFromTheOldSession"]	300
+["TestARemovalOfAVerificationDocumentWithNoRoleMarksItsIssue"]	300
 ["TestARenameEndsAHoldRecordedBeforeIt"]	300
 ["TestARenamedRepositorysCommitKeepsTheSpans"]	300
 ["TestARenamedRepositorysSettleHoldsAnotherProcessOff"]	300
