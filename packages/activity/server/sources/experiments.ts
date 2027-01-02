@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import { sessionRowsAtCut } from "./queries";
 import { type Params, partsWithinFieldLimit, type StoreReader } from "./store";
@@ -73,7 +72,7 @@ export function experimentSourceDefinition(legacy: LegacyExperimentConfig | unde
   const { sql } = experimentMembershipQuery({ from: 0, to: 1, previous: null }, legacy);
   return JSON.stringify({
     legacy: legacy === undefined ? null : { host: legacy.host, root: legacy.root },
-    sql: createHash("sha256").update(sql).digest("hex"),
+    sql: new Bun.CryptoHasher("sha256").update(sql).digest("hex"),
   });
 }
 
