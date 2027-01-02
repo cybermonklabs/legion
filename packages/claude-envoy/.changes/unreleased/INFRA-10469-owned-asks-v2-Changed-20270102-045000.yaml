@@ -5,14 +5,10 @@ body: |-
   `dispatch request-approval` ask Dispatch's `/api/v2` for the asks of an issue or of a document. They
   print what they printed before, with these differences.
 
-  For an ask of an issue that was made after the past time of the read, `dispatch read` says that this
-  Dispatch holds no such issue, where it said that the issue has no such ask.
-
   The asks of an issue or of a document come in pages. When they change during each of three readings,
   the command stops with "The list kept changing while it was read. Run the command again."
 
-  A read with `--as-of`, or with a token that carries a past time, needs a Dispatch server whose
-  `/api/v2` lists of an issue's and of a document's asks take `as_of`.
+  A read with `--as-of`, or with a token that carries a past time, still asks `/api/v1` for them.
 time: 2027-01-02T04:50:00Z
 custom:
   Issue: INFRA-10469
