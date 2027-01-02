@@ -2,6 +2,18 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { askedOfAnthropic, serve, whoIs } from '/work/src/scripts/e2e/lib/scripted-model.ts';
 
 type Control = { issue: string; arm: string; marker: string };
+type TaskIdentity = { issue: string; task: string; attempt: string; launch: number };
+type BoundLaunch = TaskIdentity & { bindingId?: string };
+type TaskRead = {
+  kind: string;
+  issue: string;
+  attempt: string;
+  launch: number;
+  binding?: string;
+  session?: string;
+  status: number;
+  text?: string;
+};
 type Frame = {
   type?: string;
   id?: string;
@@ -9,7 +21,7 @@ type Frame = {
   session?: string;
   generation?: number;
   error?: string;
-  end?: { turn: string; silent?: { issue: string } };
+  end?: { turn: string; silent?: TaskIdentity; launches?: BoundLaunch[] };
 };
 
 const out = '/work/out/case';
@@ -41,7 +53,9 @@ export function matrixFrame(conn: number, fromDaemon: boolean, frame: Frame): st
     ? JSON.parse(readFileSync(controlFile, 'utf8')) : undefined;
   const key = `${session}/${generation}/${end.turn}`;
   let phase = 'forward';
-  if (active?.arm === 'replay' && end.silent?.issue === active.issue) {
+  const silent = end.silent;
+  if (active?.arm === 'replay' && silent?.issue === active.issue &&
+      hasMatchingRead(active, session, silent, end.launches ?? [])) {
     const prior = first.get(active.issue);
     if (prior === undefined) {
       first.set(active.issue, key);
@@ -53,6 +67,24 @@ export function matrixFrame(conn: number, fromDaemon: boolean, frame: Frame): st
   record('matrix-end', { conn, id: frame.id, session, generation, end, phase });
   if (phase === 'held') return false;
   replies.set(request, { turn: end.turn, phase, session });
+}
+
+export function matchesReplayRead(control: Control, session: string | undefined, silent: TaskIdentity,
+                                  launches: BoundLaunch[], row: TaskRead): boolean {
+  if (!session || !control.marker || row.kind !== 'dispatch-task-read' || row.status !== 200 ||
+      row.issue !== silent.issue || row.attempt !== silent.attempt || row.launch !== silent.launch ||
+      row.session !== session || !row.binding || !row.text?.includes(control.marker)) return false;
+  return launches.some((launch) => launch.issue === silent.issue && launch.task === silent.task &&
+    launch.attempt === silent.attempt && launch.launch === silent.launch && launch.bindingId === row.binding);
+}
+
+function hasMatchingRead(control: Control, session: string | undefined, silent: TaskIdentity,
+                         launches: BoundLaunch[]): boolean {
+  const path = `${out}/wire.jsonl`;
+  if (!existsSync(path)) return false;
+  const rows = readFileSync(path, 'utf8').split('\n');
+  rows.pop();
+  return rows.some((line) => matchesReplayRead(control, session, silent, launches, JSON.parse(line)));
 }
 
 export function startMatrixModel(): string {

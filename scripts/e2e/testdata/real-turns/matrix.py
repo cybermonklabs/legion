@@ -33,6 +33,13 @@ def atomic_json(path, obj):
     staging.replace(path)
 
 
+def notice_targets_session(text, session):
+    if text.startswith('Envoy message\n'):
+        header, separator, _ = text.partition('\n\n')
+        return bool(separator) and f'topic: notifications.agent.{session}' in header.splitlines()
+    return text.startswith(f'envoy:\n  to: you ({session})\n')
+
+
 def wait_step(number, when=None, own=False):
     return {
         'bash': f'dispatch declare-wait --waiting-on {WAIT_MARK}{number} '
@@ -165,8 +172,7 @@ class Arm(base.Case):
                           predicate(row))
 
     def prompt_count(self, count, ended):
-        talk = self.get('conversation', WORKER)
-        prompts = base.messages(talk, QUESTION)
+        prompts = self.task_questions(self.get('conversation', WORKER))
         if len(prompts) != count:
             return None
         prompt = prompts[-1]
@@ -174,6 +180,9 @@ class Arm(base.Case):
         base.need(-0.5 <= delta <= 5, f'launcher prompt {count} arrived {delta:.3f}s from the authentic end')
         base.need(prompt.get('name') != 'envoy-message', 'the task question arrived through Envoy')
         return prompt
+
+    def task_questions(self, talk):
+        return base.messages(talk, f'{QUESTION}`{self.read["key"]}`')
 
     def fetch_notice(self):
         arch = self.get('conversation', 'architect')
@@ -196,7 +205,7 @@ class Arm(base.Case):
         evidence = {'worker': worker, 'architect': architect, 'publications': publications,
                     'launcher_end': after, 'quiet_since': start, 'through': time.time()}
         base.keep(self.dir / (name + '.json'), evidence)
-        base.need(len(base.messages(worker, QUESTION)) == expect_prompts, f'{name}: wrong worker prompt count')
+        base.need(len(self.task_questions(worker)) == expect_prompts, f'{name}: wrong worker prompt count')
         heard = [row for row in base.messages(architect, NOTICE) if self.attempt['id'] in row['text']]
         base.need(len(heard) == expect_notices, f'{name}: wrong architect conversation count')
         base.need(len({row['key'] for row in publications}) == expect_notices, f'{name}: wrong published notice count')
@@ -204,7 +213,7 @@ class Arm(base.Case):
             base.need(all(row.get('key') and row['to'] == f'notifications.role.legion-acme-{self.issue.lower()}-architect'
                           for row in publications) and any(base.accepted(row) for row in publications),
                       f'{name}: no accepted publication to the current architect role')
-            base.need(all(f'to: you ({self.architect})' in row['text'] for row in heard),
+            base.need(all(notice_targets_session(row['text'], self.architect) for row in heard),
                       f'{name}: transcript does not identify the current architect as recipient')
 
     def person_post(self, suffix, payload):
