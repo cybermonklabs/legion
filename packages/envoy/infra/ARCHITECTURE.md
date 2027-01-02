@@ -139,6 +139,15 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The shell that starts the two passes a stop on to the step, and sends it a second time one second later: a signal that reaches a shell's child before the child runs the program is lost.
   The container's health check reads `/readyz` until it has answered 200 once, and then `/livez`: a server answers `/livez` while it still waits for its database, and a server on a tailnet has no target group to hold it back.
 
+- `gcp:EnvoyLogin` stands beside the hub and not inside it, because its program also answers hubs that this component library did not make.
+  It takes the hub's own `authCallout` and the user's entry, so that the program compares its keys with the public keys that the hub has.
+  `core.EnvoyLoginConfig` holds what is the same on every platform: the copies, the ports and times of a rollout, the tokens, the settings, and the command that makes the tables where there is no Cipher.
+  The seeds are files, and the address of the database is an entry of a Secret or, where it holds no password, a plain setting.
+  So `EnvoyLoginWorkload.Env` gives each setting as a value or as the name of an entry.
+  The tokens with which services sign in to the hub are those of Kubernetes or those of AWS roles, and `gcp:EnvoyLogin` always takes the first.
+  `core` takes the names of the program's settings from Envoy's `internal/envoylogin/settingnames`, which imports nothing.
+  The package that reads the settings would make Cipher's configuration, and with it each change there, an input of this module's releases.
+
 - `gcp:Fanout` stands beside the hub and not inside it: one fan-out serves the whole log, whoever runs the servers that hold it and the mailboxes.
   `core.FanoutConfig` holds its size, rollout, stop time and environment, so that a component for another platform gives the program the same; `gcp` renders the objects.
   Its rollout adds a new replica before it takes an old one, because the slices of a replica that goes stand still until another takes them.
