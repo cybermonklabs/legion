@@ -23,7 +23,13 @@ const boardQuietMarkerKind = "board-quiet-marker"
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
-	r := startRig(t, rigOptions{script: "scripts/e2e/controller-inbound-rig.sh", model: rigModelStandin})
+	opts := rigOptions{script: "scripts/e2e/controller-inbound-rig.sh", model: rigModelStandin}
+	// Task E (INFRA-9487 plan v71 line 104): the delivery gate is on for the listener. This rig runs no Dispatch.
+	if os.Getenv("CONTROLLER_INBOUND_DELIVERY_GATE") != "off" {
+		opts.listenerEnv = append(opts.listenerEnv, "DISPATCH_CONTROLLER_DELIVERY_GATE=on")
+		t.Log("production-intended settings: DISPATCH_CONTROLLER_DELIVERY_GATE=on for the listener; this rig runs no Dispatch")
+	}
+	r := startRig(t, opts)
 	firstMessagePauseRuntime(t, r)
 	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	r.boot()
