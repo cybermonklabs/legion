@@ -2,6 +2,8 @@ package server_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -29,6 +31,10 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 	heard := b.holderAsHeard(t, hidden.role)
 	require.Equal(t, hidden.identity, heard[b.p.private.identity])
 	require.NotEqual(t, hidden.identity, heard[b.p.open.identity])
+	starts := b.p.newAgent(t, "ses_starts")
+	starts.takesRole(t, b.p.role(openProject))
+	b.stores.agents = append(b.stores.agents, starts)
+	person := b.p.personOf(t, starts.session)
 
 	for _, goal := range bothWays {
 		b.goesOn(t)
@@ -38,6 +44,12 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 		b.away = []*agent{b.there}
 		b.finishes(t, b.newMover(goal))
 		require.Equal(t, heard, b.holderAsHeard(t, hidden.role), "what each session hears of a holder on a private project, after the move to the %s", goal)
+		if goal == rolelease.SideService {
+			held := b.leaseOf(t, starts.role)
+			require.NotNil(t, held.Holder)
+			require.Equal(t, person, held.Holder.Principal, "the person that the lease of %s names after the move", starts.identity)
+		}
+		starts = b.startsAgain(t, starts, "ses_starts_at_"+string(goal))
 	}
 	b.goesOn(t)
 	b.requireNothingLost(t)
@@ -113,6 +125,47 @@ func (b *moveBench) holderAsHeard(t *testing.T, role string) map[string]string {
 		heard[asks.identity] = found.Holder
 	}
 	return heard
+}
+
+// startsAgain lets a second session of the same person take the role over from a session that still lives.
+func (b *moveBench) startsAgain(t *testing.T, before *agent, sessionID string) *agent {
+	t.Helper()
+	next := b.p.newAgent(t, sessionID)
+	status, body, _ := b.traffic.call(func() (int, []byte) {
+		return b.p.post(t, next.session, "/v1/roles/set", listenerwire.RoleSetRequest{
+			SessionID: next.identity, Role: before.role, Soft: true, PreviousSessionID: before.identity, ClientInstanceID: next.process,
+		})
+	})
+	require.Equal(t, http.StatusOK, status, "%s takes %s over from %s: %s", next.identity, before.role, before.identity, body)
+	var claim listenerwire.RoleHolder
+	require.NoError(t, json.Unmarshal(body, &claim))
+	require.Greater(t, claim.HolderEpoch, before.epoch)
+	next.role, next.epoch = before.role, claim.HolderEpoch
+	next.isHolder(t, b.p)
+	b.stores.agents = append(b.stores.agents, next)
+	return next
+}
+
+// personOf is the person that the listener has recorded for a session, as a lease names one.
+func (p *programs) personOf(t *testing.T, s *session) string {
+	t.Helper()
+	stored, found := p.record(t, bus.KnownSessionBucket, s.identity)
+	require.True(t, found, "the listener has no record of %s", s.identity)
+	var known struct{ Principal string }
+	require.NoError(t, json.Unmarshal(stored.Data, &known))
+	require.NotEmpty(t, known.Principal)
+	digest := sha256.Sum256([]byte(known.Principal))
+	return hex.EncodeToString(digest[:])
+}
+
+func (b *moveBench) leaseOf(t *testing.T, name string) rolelease.Lease {
+	t.Helper()
+	role := b.helper.role(t, name)
+	stored, found := b.p.record(t, bus.RoleLeasesBucket, role.Key())
+	require.True(t, found, "the role service has no lease of %s", name)
+	lease, err := rolelease.DecodeLease(role, stored.Data)
+	require.NoError(t, err)
+	return lease
 }
 
 func (b *moveBench) requireNothingLost(t *testing.T) {
