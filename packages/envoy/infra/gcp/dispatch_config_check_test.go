@@ -177,6 +177,12 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			return connectionBudgetArgs(2, false, budget)
 		}, []string{"DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"}},
 		{"role entries with every pool size", dispatchRoleArgsWithEveryPoolSize, append([]string{"DISPATCH_ROLES"}, dispatchPoolSettingNames()...)},
+		{"sign-in frontend with a named client secret", signInFrontendArgs, []string{"DISPATCH_SIGNIN_GROUP", "DISPATCH_SIGNIN_ISSUER", "DISPATCH_SERVED_ORIGINS"}},
+		{"sign-in frontend with an inline client secret", signInFrontendArgsWith(func(a *gcp.DispatchArgs) {
+			a.SignInFrontend.ClientSecretName, a.SignInFrontend.ClientSecretKey = "", ""
+			a.SignInFrontend.ClientSecret = pulumi.String(signInFrontendInlineSecret)
+			a.SignInFrontend.Replicas = pulumi.IntRef(2)
+		}), []string{"DISPATCH_SIGNIN_GROUP"}},
 		{"Azure answerer of the legacy chat branch", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			setAzureSignIn(a)
 			a.AzureChatEndpoint = pulumi.String("https://example.services.ai.azure.com/models")
