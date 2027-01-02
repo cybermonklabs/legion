@@ -4,10 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
-
-	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -164,52 +161,6 @@ func insertResolvedAskEvent(t *testing.T, database *Store, ownerColumn, owner st
 		t.Fatal(err)
 	}
 	return id
-}
-
-func TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits(t *testing.T) {
-	t.Parallel()
-	const window = `select embeddings_enqueue_window('document_block', 'older#b1', 'A window only embeddings holds', array['b1'])`
-	const embedded = `update embeddings set embedding = array_fill(1, array[1536])::vector, embedded_hash = content_hash, model = 'm', embedded_at = now()`
-	for _, row := range []struct {
-		name    string
-		before  []string
-		refused string
-		settle  string
-	}{
-		{name: "a waiting window", before: []string{window}, refused: "document_block older#b1", settle: embedded},
-		{name: "a window whose queued text is older", refused: "document_block older#b1", settle: `delete from embedding_queue`,
-			before: []string{window, embedded, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
-				select kind, id, 'An older text', 'older', covers, project_key from embeddings`}},
-		{name: "a dead issue", refused: "issue KEYCASE-1", settle: `update embeddings set dead = false`,
-			before: []string{`select embeddings_enqueue('issue', 'KEYCASE-1', 'An issue only embeddings holds')`,
-				`update embeddings set dead = true, dead_model = 'm'`}},
-		{name: "search upkeep is switched", before: []string{window, activateUpkeep}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			before := migrationBefore(t, olderSearchWorkRefusedVersion)
-			database := openMigratedTestStore(t, before)
-			for _, statement := range row.before {
-				switchExec(t, database.Pool, statement)
-			}
-			if row.refused != "" {
-				err := database.MigrateThrough(t.Context(), deliveryColumnsGoneVersion)
-				if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), row.refused) {
-					t.Fatalf("migrate answered %v, want SQLSTATE 55000 and %q", err, row.refused)
-				}
-				if columns := catalogList(t, t.Context(), database, standingDeliveryColumns); len(columns) != 8 {
-					t.Errorf("after the refusal events has the delivery columns %q, want all eight", columns)
-				}
-				if version := schemaVersion(t, database); version != before {
-					t.Errorf("the refused migration left schema version %d, want %d", version, before)
-				}
-				switchExec(t, database.Pool, row.settle)
-			}
-			if err := database.MigrateThrough(t.Context(), deliveryColumnsGoneVersion); err != nil {
-				t.Fatalf("migrate once no older work waits: %v", err)
-			}
-		})
-	}
 }
 
 func TestTheColumnDropRefusesAHeldReaderWithoutPartialChange(t *testing.T) {

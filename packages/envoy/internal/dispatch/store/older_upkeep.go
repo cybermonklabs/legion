@@ -62,7 +62,7 @@ func refuseOlderUpkeep(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Mi
 	if err != nil || filled == "" {
 		return err
 	}
-	return fmt.Errorf("migrations refused, none applied: the database holds content (table %s) and still has %d objects of the older search upkeep (the first is the %s), which this build neither reads nor removes: run %s on it until its log says \"dispatch: retired the older search upkeep\", then this build; steps 5 and 6 of \"To upgrade an existing database\" in the guide Running Dispatch say what to do where that release refuses too",
+	return fmt.Errorf("migrations refused, none applied: the database holds content (table %s) and still has %d objects of the older search upkeep (the first is the %s), which this build neither reads nor removes: run %s on it until both queries of step 6 of \"To upgrade an existing database\" in the guide Running Dispatch answer true, then this build; where that release refuses too, take step 5 there first",
 		filled, len(standing), standing[0], olderUpkeepRemovalRelease)
 }
 

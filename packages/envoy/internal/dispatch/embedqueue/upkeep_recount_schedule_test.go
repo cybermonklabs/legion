@@ -12,6 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestTheUpkeepRecountWaitsUntilTheProcessServes(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	RunUpkeepRecount(ctx, CountsDeps{Serving: make(chan struct{}), recountRandom: func() float64 {
+		t.Error("the recount drew its time before the process served")
+		return 0
+	}})
+}
+
 // A process recounts search upkeep only after the part of a day that it drew, then once a day. A
 // recount that fails runs again after an hour, and one that finds the gate off looks again after a
 // second.

@@ -109,7 +109,8 @@ const coveredMigrationsDispatchEnv = "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH"
 // runCoveredRelease runs the last Dispatch release that holds the migrations the newest baseline covers on d's database,
 // until that release has copied the delivery state of the older events and removed the older search upkeep. The
 // candidate refuses a database that lacks any of these, and one where the release has begun a key fill and not ended it,
-// so the fill is paused before the release's server starts. It leaves d stopped, with its own executable.
+// so the fill is paused before the release's server starts. That server tries the removal as it starts and then once a
+// minute, so it starts again once all that the removal waits for is there. It leaves d stopped, with its own executable.
 func runCoveredRelease(t *testing.T, d *scratchDispatch) {
 	t.Helper()
 	candidate := d.binary
@@ -125,17 +126,27 @@ func runCoveredRelease(t *testing.T, d *scratchDispatch) {
 	if paused, err := conn.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil || paused.RowsAffected() != 1 {
 		t.Fatalf("pause the key fill of the last release that holds the covered migrations: %d rows, %v", paused.RowsAffected(), err)
 	}
-	d.start()
-	testwait.Until(t, "the last release that holds the covered migrations to copy the delivery state and remove the older search upkeep", func() (struct{}, bool) {
-		var done bool
-		if err := conn.QueryRow(t.Context(), `select seeded and to_regclass('public.embedding_issue_sources') is null from event_delivery_rollout`).Scan(&done); err != nil {
-			t.Fatalf("read whether that release has done its work: %v", err)
+	runUntil := func(work, query string) {
+		t.Helper()
+		d.start()
+		testwait.Until(t, "the last release that holds the covered migrations to "+work, func() (struct{}, bool) {
+			var done bool
+			if err := conn.QueryRow(t.Context(), query).Scan(&done); err != nil {
+				t.Fatalf("read whether that release did %s: %v", work, err)
+			}
+			return struct{}{}, done
+		})
+		if !d.stop() {
+			t.Fatal("the last release that holds the covered migrations did not stop")
 		}
-		return struct{}{}, done
-	})
-	if !d.stop() {
-		t.Fatal("the last release that holds the covered migrations did not stop")
 	}
+	runUntil("copy the delivery state, activate search upkeep and build its indexes", `select r.seeded and u.activated_at is not null and not exists (
+		select from index_build_declarations d where d.version > 0 and not exists (
+			select from pg_index i join pg_class c on c.oid = i.indexrelid
+			 where i.indrelid = to_regclass(format('%I.%I', d.schema, d.table_name)) and c.relname = d.index_name
+			   and i.indisvalid and i.indisready and i.indislive))
+		from event_delivery_rollout r, search_upkeep_state u`)
+	runUntil("remove the older search upkeep", `select to_regclass('public.embedding_issue_sources') is null`)
 	d.binary = candidate
 }
 

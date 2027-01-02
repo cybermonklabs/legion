@@ -2172,6 +2172,9 @@ This version does none of the work that they finish, and reads what that work wr
 
 5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
 
+   Skip this step where `select exists (select from schema_migrations where version = 20270101230812)` answers true.
+   That migration dropped columns without which `legion-envoy-v91.0.0` writes no event, and the migration before it made sure that no text waits in the tables of the older search upkeep alone.
+
    A server of that release whose roles include `worker` does all three.
    Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 

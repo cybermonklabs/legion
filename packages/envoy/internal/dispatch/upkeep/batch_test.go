@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -329,6 +330,35 @@ func TestWritesCommittingOutOfIdOrderAreEachAppliedOnce(t *testing.T) {
 	requireAudits(t, f, writeB, writeA)
 	requireQueue(t, f, a.Key, currentText(t, f, a.Key))
 	requireQueue(t, f, b.Key, currentText(t, f, b.Key))
+	requireItemState(t, f, nil)
+	requireHeadCounts(t, f)
+	requireNoMarkLeft(t, f)
+}
+
+func TestADocumentVersionThatCommitsAfterALaterTitleIsApplied(t *testing.T) {
+	f := openFixture(t)
+	f.api(t)
+	w, _ := f.worker(t)
+	issue := f.create(t, "The first title", "The first text.")
+	drain(t, w, f)
+	version := begin(t, f, pgx.ReadCommitted)
+	exec(t, version, `set local idle_in_transaction_session_timeout = 0`)
+	exec(t, version, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select artifact_id, max(number) + 1, 'The later text.', '[]' from artifact_versions where artifact_id = $1 group by artifact_id`, issue.PrimaryArtifactID)
+	f.title(t, issue.Key, "The later title")
+	drain(t, w, f)
+	early := currentText(t, f, issue.Key)
+	if !strings.Contains(early, "The later title") || !strings.Contains(early, "The first text.") {
+		t.Fatalf("the issue's text before the version commits is %q, want the later title and the first text", early)
+	}
+	requireQueue(t, f, issue.Key, early)
+	must(t, version.Commit(t.Context()))
+	drain(t, w, f)
+	late := currentText(t, f, issue.Key)
+	if !strings.Contains(late, "The later title") || !strings.Contains(late, "The later text.") {
+		t.Fatalf("the issue's text is %q, want both writes in it", late)
+	}
+	requireQueue(t, f, issue.Key, late)
 	requireItemState(t, f, nil)
 	requireHeadCounts(t, f)
 	requireNoMarkLeft(t, f)
