@@ -43,10 +43,11 @@ func (r Reads) MergeGroupRuns(ctx context.Context, repo, sha string) ([]mergebot
 		}
 		r.attempts.pruneAt = now.Add(mergebot.OutcomeReach)
 	}
-	if runs, ok := r.storedGroupRuns(ctx, repo, sha, now); ok {
+	runs, ok, held := r.storedGroupRuns(ctx, repo, sha, now)
+	if ok {
 		return runs, nil
 	}
-	fetched, err := delivery.ListMergeGroupRuns(ctx, r.clock, r.client, owner, name, sha)
+	fetched, err := r.listMergeGroupRuns(ctx, owner, name, sha, held)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +57,7 @@ func (r Reads) MergeGroupRuns(ctx context.Context, repo, sha string) ([]mergebot
 			count += *f.RunAttempt - 1
 		}
 	}
-	runs := make([]mergebot.GroupRun, 0, count)
+	runs = make([]mergebot.GroupRun, 0, count)
 	for _, f := range fetched {
 		run := groupRunOf(f)
 		key := attemptKey{repo, run.ID, run.Attempt}

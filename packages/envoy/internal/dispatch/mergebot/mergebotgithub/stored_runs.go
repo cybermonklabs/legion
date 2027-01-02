@@ -29,7 +29,9 @@ type StoredRunsReader func(ctx context.Context, repo, sha, event string) (cieven
 // reads without a store do. The record keeps a run GitHub no longer has, such as a deleted run: once
 // a jobs read of a run answers not found (delivery.ErrRunNotFound), each later stored answer that
 // holds the run reads GitHub. The reads hold the 4096 newest such runs, so each costs one failed
-// jobs read in the process.
+// jobs read in the process. Where only first receipts hold the stored runs
+// (cievents.StoredRuns.HeldByFirstReceipts), the reads ask GitHub as main's do at its receipt, and
+// keep GitHub's answer until a receipt or a copy changes the head (heldHead).
 func (r Reads) WithStoredRuns(stored StoredRunsReader) Reads {
 	r.stored = stored
 	return r
@@ -79,34 +81,39 @@ func (g *goneRuns) holds(repo string, run int64) bool {
 	return held
 }
 
-func (r Reads) storedAttempts(ctx context.Context, repo, sha, event string) ([][]cievents.StoredAttempt, bool) {
+// storedAttempts is the stored runs' attempts by run where their answer is whole, and otherwise
+// false, with the held head where only first receipts hold them (heldHead).
+func (r Reads) storedAttempts(ctx context.Context, repo, sha, event string) ([][]cievents.StoredAttempt, bool, *heldHead) {
 	if r.stored == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	stored, err := r.stored(ctx, repo, sha, event)
 	if err != nil {
 		r.logger().WarnContext(ctx, "dispatch: merge bot: unreadable stored workflow runs; reading GitHub",
 			"repo", repo, "sha", sha, "event", event, "error", err)
-		return nil, false
+		return nil, false, nil
+	}
+	if stored.HeldByFirstReceipts {
+		return nil, false, &heldHead{repo: repo, sha: sha, event: event, generation: stored.Generation}
 	}
 	if !stored.Whole || len(stored.Attempts) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	var runs [][]cievents.StoredAttempt
 	for i, attempt := range stored.Attempts {
 		if i == 0 || attempt.RunID != stored.Attempts[i-1].RunID {
 			if r.gone.holds(repo, attempt.RunID) {
-				return nil, false
+				return nil, false, nil
 			}
 			runs = append(runs, nil)
 		}
 		run := &runs[len(runs)-1]
 		if attempt.Attempt != len(*run)+1 || len(*run) == 0 && attempt.RunStartedAt == nil {
-			return nil, false
+			return nil, false, nil
 		}
 		*run = append(*run, attempt)
 	}
-	return runs, true
+	return runs, true, nil
 }
 
 func storedRun(sha, event string, attempts []cievents.StoredAttempt) delivery.FetchedRun {
@@ -133,26 +140,26 @@ func storedRun(sha, event string, attempts []cievents.StoredAttempt) delivery.Fe
 	return run
 }
 
-func (r Reads) storedRunsAt(ctx context.Context, repo, event, sha string) ([]delivery.FetchedRun, bool) {
-	runs, ok := r.storedAttempts(ctx, repo, sha, event)
+func (r Reads) storedRunsAt(ctx context.Context, repo, event, sha string) ([]delivery.FetchedRun, bool, *heldHead) {
+	runs, ok, held := r.storedAttempts(ctx, repo, sha, event)
 	if !ok {
-		return nil, false
+		return nil, false, held
 	}
 	out := make([]delivery.FetchedRun, len(runs))
 	for i, attempts := range runs {
 		out[i] = storedRun(sha, event, attempts)
 	}
-	return out, true
+	return out, true, nil
 }
 
-func (r Reads) storedGroupRuns(ctx context.Context, repo, sha string, now time.Time) ([]mergebot.GroupRun, bool) {
-	runs, ok := r.storedAttempts(ctx, repo, sha, mergeGroupEvent)
+func (r Reads) storedGroupRuns(ctx context.Context, repo, sha string, now time.Time) ([]mergebot.GroupRun, bool, *heldHead) {
+	runs, ok, held := r.storedAttempts(ctx, repo, sha, mergeGroupEvent)
 	if !ok {
-		return nil, false
+		return nil, false, held
 	}
 	for _, attempts := range runs {
 		if attempts[len(attempts)-1].Status != "completed" {
-			return nil, false
+			return nil, false, nil
 		}
 	}
 	var out []mergebot.GroupRun
@@ -169,7 +176,7 @@ func (r Reads) storedGroupRuns(ctx context.Context, repo, sha string, now time.T
 			out = append(out, run)
 		}
 	}
-	return out, true
+	return out, true, nil
 }
 
 // EventRun is the bot's run among EventRuns' answer whose id is run, as its first attempt. It takes
@@ -177,14 +184,15 @@ func (r Reads) storedGroupRuns(ctx context.Context, repo, sha string, now time.T
 // with a head branch; otherwise it reads EventRuns. The stored runs name no actor, so EventRuns
 // alone finds which runs are the bot's.
 func (r Reads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
-	if runs, ok := r.storedAttempts(ctx, repo, sha, event); ok {
-		for _, attempts := range runs {
+	stored, ok, held := r.storedAttempts(ctx, repo, sha, event)
+	if ok {
+		for _, attempts := range stored {
 			if attempts[0].RunID == run && attempts[0].HeadBranch != "" {
 				return []mergebot.StagingRun{stagingRunOf(storedRun(sha, event, attempts[:1]))}, nil
 			}
 		}
 	}
-	runs, err := r.EventRuns(ctx, repo, sha, event)
+	runs, err := r.keptEventRuns(ctx, repo, sha, event, held)
 	if err != nil {
 		return nil, err
 	}

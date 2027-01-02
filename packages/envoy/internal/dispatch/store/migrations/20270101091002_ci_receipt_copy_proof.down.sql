@@ -357,6 +357,9 @@ alter table ci_receipt_debts
     drop column copy_seq,
     drop column answered_status_created_at,
     drop column answered_status_id,
-    drop column copy_wait_through;
+    drop column copy_wait_through,
+    drop column first_receipt_at,
+    drop column first_receipt_epoch,
+    drop column first_receipt_seq;
 
 alter table ci_event_positions drop column applied_receipt_published_at;

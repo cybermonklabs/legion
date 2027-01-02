@@ -37,6 +37,7 @@ type Reads struct {
 	attempts *completedAttempts
 	ownCI    *ownCIKept
 	gone     *goneRuns
+	held     *keptAnswers
 	staging  bool
 	log      *slog.Logger
 	stored   StoredRunsReader
@@ -53,7 +54,7 @@ var _ mergebot.LandReads = Reads{}
 
 // New is the reads on client, waiting between a page's tries on the real clock.
 func New(client *githubapp.Client) Reads {
-	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}, ownCI: &ownCIKept{}, gone: &goneRuns{}}
+	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}, ownCI: &ownCIKept{}, gone: &goneRuns{}, held: &keptAnswers{}}
 }
 
 // ForStaging adds staging-only failure classification while preserving the

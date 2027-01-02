@@ -2,9 +2,11 @@ package delivery
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -19,11 +21,13 @@ import (
 // accepted copy's own receipt can still wait in the next batch. The hold stands through that watch,
 // marks no check state, and ends only with the commit of a receipt published two minutes after it,
 // which marks the check state of the receipt's head owed.
+// A receipt the intake parks or refuses moves nothing.
 // Control: the watch writes the broker's clock past the receipt's minute, so a hold read from the
 // position's last_applied_published_at ends there.
 // Mutants: the view reads last_applied_published_at (the hold ends at the watch; fails); the commit
 // does not raise applied_receipt_published_at (the hold stands after the later receipt; fails); the
-// commit marks no head (no mark after the later receipt; fails).
+// commit marks no head (no mark after the later receipt; fails); the commit raises it to the newest
+// receipt of the batch, parked or not (the parked receipt ends the hold; fails).
 func TestAFirstReceiptHoldsItsContextUntilTheIntakeAppliesAReceiptAMinuteLater(t *testing.T) {
 	t.Parallel()
 	r := newDedicatedRepairRig(t)
@@ -94,7 +98,9 @@ func TestAFirstReceiptHoldsItsContextUntilTheIntakeAppliesAReceiptAMinuteLater(t
 
 	// The intake applied the first receipt two minutes after it was published, and its watch has not
 	// yet seen the acknowledgement.
-	exec(`update ci_receipt_debts set received_at = received_at - interval '2 minutes' where delivery_guid = 'never-accepted'`)
+	exec(`update ci_receipt_debts set received_at = received_at - interval '2 minutes',
+			first_receipt_at = first_receipt_at - interval '2 minutes'
+		where delivery_guid = 'never-accepted'`)
 	exec(`update ci_event_positions set last_applied_seq = $2,
 			last_applied_published_at = last_applied_published_at - interval '2 minutes',
 			applied_receipt_published_at = applied_receipt_published_at - interval '2 minutes'
@@ -103,7 +109,7 @@ func TestAFirstReceiptHoldsItsContextUntilTheIntakeAppliesAReceiptAMinuteLater(t
 	testwait.Until(t, "the receipts watch to see the first receipt's acknowledgement again, at the broker's clock", func() (string, bool) {
 		var seq int64
 		var watched bool
-		if err := r.pool.QueryRow(ctx, `select p.last_applied_seq, p.last_applied_published_at > d.received_at + interval '1 minute'
+		if err := r.pool.QueryRow(ctx, `select p.last_applied_seq, p.last_applied_published_at > d.first_receipt_at + interval '1 minute'
 			from ci_event_positions p, ci_receipt_debts d
 			where p.durable = $1 and p.worker = 0 and d.delivery_guid = 'never-accepted'`, cievidence.ReceiptsDurable).Scan(&seq, &watched); err != nil {
 			t.Fatal(err)
@@ -117,6 +123,17 @@ func TestAFirstReceiptHoldsItsContextUntilTheIntakeAppliesAReceiptAMinuteLater(t
 		t.Errorf("the watch alone marked the check state of the receipt's head %d times; want none", n)
 	}
 
+	// A receipt published now that the intake parks (its payload is no receipt) is no receipt applied.
+	parked := firstReceipt("parked", other)
+	parked.Payload = "not a receipt"
+	r.awaitReceipts(r.publishReceipt(parked))
+	if !held() {
+		t.Errorf("a receipt the intake parked, published two minutes after the first receipt, ended its hold; want only an applied receipt to end it")
+	}
+	if n := marks(); n != 0 {
+		t.Errorf("the commit of a receipt the intake parked marked the check state of the first receipt's head %d times; want none", n)
+	}
+
 	// The first receipt of another delivery, at another head, published now.
 	later := r.publishReceipt(firstReceipt("published-later", other))
 	r.awaitReceipts(later)
@@ -125,5 +142,114 @@ func TestAFirstReceiptHoldsItsContextUntilTheIntakeAppliesAReceiptAMinuteLater(t
 	})
 	if n := marks(); n == 0 {
 		t.Errorf("the commit that ended the first receipt's hold marked the check state of its head %d times; want it marked", n)
+	}
+}
+
+// A first receipt that no withdrawal and no later receipt ends holds its context, at any age, until the
+// reconcile's prune deletes its row 72 hours (contracts.GitHubCIReceiptTTL) after it was stored; the
+// commit that deletes it marks the check states of its head owed, as the commit that ends a hold by the
+// one-minute rule does, so the check selection reads the context again. A receipt that names its
+// accepted copy holds at any age until the copy is applied, as main's does, and the prune keeps it; a
+// first receipt that holds nothing (answered through its bound) goes with no mark.
+// Controls: the 71-hour row holds and the prune keeps it with no mark; the 73-hour row holds before the
+// prune (the view reads no age).
+// Mutants: the prune keeps a first receipt that holds (the 73-hour row stays held; fails); the prune
+// marks no head (no mark; fails); the prune also removes a receipt of an accepted copy (fails); the view
+// ends the hold by age (the 73-hour control fails).
+func TestThePruneEndsAFirstReceiptsHoldAt72HoursAndMarksItsHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	sha, accepted, answered := repairSHA(141), repairSHA(142), repairSHA(143)
+	issue := seedHeadIssue(t, ctx, pool, 141)
+	at := time.Now()
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: repairRepo, Number: 141, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/" + repairRepo + "/pull/141", EventAt: &at, CheckedAt: &at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		delivery, sha   string
+		copySeq, answer int64
+	}{{"stuck", sha, 0, 0}, {"accepted", accepted, 7, 0}, {"answered", answered, 0, 5}} {
+		exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+				raw_seq, received_at, raw_stream, copy_seq, answered_through, receipt_seq, first_receipt_at, first_receipt_epoch, first_receipt_seq)
+			values ($1, 1, $2, 'check_run', 7, '', 0, $3, 2, 5, now(), $4, $5::bigint, $6, 1, case when $5::bigint = 0 then now() end,
+				case when $5::bigint = 0 then 900 end, case when $5::bigint = 0 then 1 end)`,
+			repairRepo, row.sha, row.delivery, cievidence.CopiesStream, row.copySeq, row.answer)
+	}
+	age := func(by time.Duration) {
+		t.Helper()
+		exec(`update ci_receipt_debts set received_at = $1, first_receipt_at = case when copy_seq = 0 then $1 end`, time.Now().Add(-by))
+	}
+	held := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_uncovered order by delivery_guid`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	stored := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts order by delivery_guid`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	marks := func() int {
+		t.Helper()
+		return count(t, ctx, pool, `select count(*) from check_states_owed where issue_key = $1`, issue)
+	}
+	prune := func() {
+		t.Helper()
+		if _, err := PruneAppliedDeliveries(ctx, pool, time.Now().Add(-AppliedDeliveriesKept)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantHeld := []string{"accepted", "stuck"}
+
+	age(contracts.GitHubCIReceiptTTL - time.Hour)
+	exec(`delete from check_states_owed`)
+	if got := held(); !slices.Equal(got, wantHeld) {
+		t.Fatalf("control: at 71 hours the view holds %v, want %v", got, wantHeld)
+	}
+	prune()
+	if got := stored(); !slices.Equal(got, []string{"accepted", "answered", "stuck"}) {
+		t.Errorf("at 71 hours the prune left %v, want every row", got)
+	}
+	if n := marks(); n != 0 {
+		t.Errorf("at 71 hours the prune marked the stuck receipt's head %d times, want none", n)
+	}
+
+	age(contracts.GitHubCIReceiptTTL + time.Hour)
+	if got := held(); !slices.Equal(got, wantHeld) {
+		t.Fatalf("control: at 73 hours, before the prune, the view holds %v, want %v (the view reads no age)", got, wantHeld)
+	}
+	prune()
+	if got := stored(); !slices.Equal(got, []string{"accepted"}) {
+		t.Errorf("at 73 hours the prune left %v, want only the receipt of the accepted copy", got)
+	}
+	if got := held(); !slices.Equal(got, []string{"accepted"}) {
+		t.Errorf("after the prune the view holds %v, want only the receipt of the accepted copy", got)
+	}
+	if n := marks(); n == 0 {
+		t.Errorf("the prune that ended the stuck receipt's hold marked its head %d times, want it marked", n)
 	}
 }
