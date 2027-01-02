@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,12 +11,15 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 func TestACallThatDispatchLacksFailsAndNamesNoMissingRow(t *testing.T) {
 	t.Parallel()
 	const issue, run = "LEGION-1", "00000000-0000-4000-8000-000000000001"
+	launch := claim.TaskLaunch{Issue: issue, Task: "implement", Attempt: run, Launch: 1}
+	proof := claim.TaskLaunchProof{TeamRun: run, BindingID: run}
 	for name, call := range map[string]func(context.Context, *HTTPClient) error{
 		"the workflow":          func(ctx context.Context, c *HTTPClient) error { _, err := c.WorkflowSnapshot(ctx, issue); return err },
 		"a run's latest report": func(ctx context.Context, c *HTTPClient) error { _, err := c.RunReport(ctx, issue, run); return err },
@@ -33,6 +37,54 @@ func TestACallThatDispatchLacksFailsAndNamesNoMissingRow(t *testing.T) {
 		},
 		"a wait": func(ctx context.Context, c *HTTPClient) error {
 			_, err := c.DeclareTaskWait(ctx, issue, run, report.TaskWaitDeclaration{})
+			return err
+		},
+		"the end of a wait": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.EndTaskWait(ctx, issue, run, report.TaskWaitEnd{})
+			return err
+		},
+		"the close of a task": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.CloseTaskRelease(ctx, issue, "implement", TaskReleaseClose{})
+			return err
+		},
+		"the open of a task": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.OpenTaskRelease(ctx, issue, "implement", TaskReleaseOpen{})
+			return err
+		},
+		"the hand-back of a task": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.HandBackTaskRelease(ctx, issue, "implement", TaskReleaseHandback{})
+			if HandbackMismatch(err) {
+				return errors.New("the hand-back is read as refused for its state")
+			}
+			return err
+		},
+		"an applied report": func(ctx context.Context, c *HTTPClient) error { return c.ApplyRunReport(ctx, issue, run, run) },
+		"a returned report": func(ctx context.Context, c *HTTPClient) error { return c.ReturnRunReport(ctx, issue, run, run, "why") },
+		"a retired launch": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.RetireReportLaunch(ctx, issue, run, 1)
+			return err
+		},
+		"a sealed launch": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.SealReportLaunch(ctx, issue, run, 1)
+			return err
+		},
+		"a cancelled launch": func(ctx context.Context, c *HTTPClient) error { return c.CancelReportLaunch(ctx, issue, run, 1) },
+		"a launch that found another checkout": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.EndTaskCheckoutMismatch(ctx, launch, proof)
+			return err
+		},
+		"the text and the right to work of a launch": func(ctx context.Context, c *HTTPClient) error {
+			word, err := c.TaskLaunchText(ctx, launch, run, proof)
+			if word.Eligible || word.TaskText != nil {
+				return errors.New("the launch has a word without an answer")
+			}
+			return err
+		},
+		"what a launch ran": func(ctx context.Context, c *HTTPClient) error {
+			return c.PutTaskLaunchExecution(ctx, issue, run, 1, report.LaunchExecution{})
+		},
+		"the plan of a run": func(ctx context.Context, c *HTTPClient) error {
+			_, err := c.PutTaskPlan(ctx, issue, run, TaskPlanWrite{})
 			return err
 		},
 		"a notice": func(ctx context.Context, c *HTTPClient) error {

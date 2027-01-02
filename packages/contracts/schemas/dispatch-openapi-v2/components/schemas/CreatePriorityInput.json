@@ -8,25 +8,18 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The session that writes, for a caller with a bearer token."
+      ]
     },
     "description": {
-      "description": "Markdown of any length.",
       "type": "string"
     },
     "id": {
-      "description": "A slug, which is words of a to z and 0 to 9 with a hyphen between them, but not none or any. Without one, the title written as a slug, cut at the end of a word; a title that gives no slug takes priority- and the first 12 hex digits of its SHA-256.",
-      "maxLength": 200,
       "type": "string"
     },
     "owner": {
       "type": "string"
     },
     "title": {
-      "description": "Counted in UTF-16 units, as an issue's title is, without the space around it.",
-      "maxLength": 1000,
-      "minLength": 1,
       "type": "string"
     }
   },

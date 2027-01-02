@@ -34,14 +34,15 @@ type architectWaitRig struct {
 	controller string
 	roles      *outboxPublisher
 
-	mu      sync.Mutex
-	now     time.Time
-	issues  map[string]*architectWaiter
-	sent    []notify.Message
-	closes  []string
-	github  []string
-	unknown []string
-	nextRow int64
+	mu       sync.Mutex
+	now      time.Time
+	issues   map[string]*architectWaiter
+	sent     []notify.Message
+	closes   []string
+	github   []string
+	unknown  []string
+	nextRow  int64
+	unserved string
 }
 
 type architectWaiter struct {
@@ -163,10 +164,14 @@ func (r *architectWaitRig) architect(issue, attempt, waitID, session, waitingOn 
 func (r *architectWaitRig) serveDispatch(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.unserved != "" && strings.HasSuffix(req.URL.Path, r.unserved) {
+		answerNoRoute(w, req)
+		return
+	}
 	for issue, waiter := range r.issues {
-		prefix := "/api/v2/issues/" + issue
+		prefix := "/api/internal/issues/" + issue
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == internalPath(prefix)+"/workflow":
+		case req.Method == http.MethodGet && req.URL.Path == prefix+"/workflow":
 			_ = json.NewEncoder(w).Encode(waiter.snapshot)
 			return
 		case req.Method == http.MethodGet && req.URL.Path == prefix+"/runs/"+waiter.attempt+"/launches/1":
@@ -177,18 +182,16 @@ func (r *architectWaitRig) serveDispatch(w http.ResponseWriter, req *http.Reques
 			}
 			_ = json.NewEncoder(w).Encode(map[string]bool{"eligible": true})
 			return
-		case req.Method == http.MethodPut && req.URL.Path == prefix+"/workflow/waits/"+waiter.waitID+"/acknowledgement":
-			var body struct {
-				Wait report.TaskWaitEnd `json:"task_wait"`
-			}
-			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		case req.Method == http.MethodPost && req.URL.Path == prefix+"/waits/"+waiter.waitID+"/end":
+			var body report.WaitEnd
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.TaskWait == nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			waiter.ended = append(waiter.ended, body.Wait)
+			waiter.ended = append(waiter.ended, *body.TaskWait)
 			finished := *waiter.snapshot.People.Waits[0].TaskWait
 			at := r.now
-			finished.EndedAt, finished.EndReason, finished.Current = &at, body.Wait.EndReason, false
+			finished.EndedAt, finished.EndReason, finished.Current = &at, body.TaskWait.EndReason, false
 			waiter.snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{ID: waiter.waitID, TaskWait: &finished}}}
 			waiter.snapshot.Revision++
 			_ = json.NewEncoder(w).Encode(map[string]any{"task_wait": finished})
@@ -232,6 +235,12 @@ func (r *architectWaitRig) reconcile(waiter *architectWaiter) {
 func (r *architectWaitRig) due(waiter *architectWaiter) error {
 	r.t.Helper()
 	return r.runner.run(r.t.Context(), waiter.row)
+}
+
+func (r *architectWaitRig) leaveUnserved(ending string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.unserved = ending
 }
 
 func (r *architectWaitRig) messages() []notify.Message {
@@ -424,6 +433,41 @@ func TestAnArchitectsDeclaredDeadlineReachesOnlyThatArchitect(t *testing.T) {
 	}
 	t.Logf("wait %s of %s's architect on %s was due %s and reached session %s once; through 4T the controller session %s had nothing",
 		waiter.waitID, waiter.issue, waiter.waitingOn, deadline.Format(time.RFC3339Nano), waiter.session, r.controller)
+}
+
+func TestAWaitWhoseTimeIsOverEndsOnceDispatchServesTheCalls(t *testing.T) {
+	t.Parallel()
+	r := newArchitectWaitRig(t)
+	deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	waiter := r.architect(custodyTestIssue, "5d0c6f0e-7a51-4c55-9d7c-3c8f1f0a6b21", "0b6f1f7e-2f0c-4d55-8c1e-9d8d2f6a0c11",
+		"ses-issue-architect-queue-wait", "pull_request.finalized of the queue entry of LEGION-209", deadline.Add(-2*time.Hour), deadline, nil)
+	r.at(deadline)
+
+	r.leaveUnserved("/launches/1")
+	if err := r.due(waiter); !dispatch.NoRoute(err) || len(r.messages()) != 0 || len(r.ends(waiter)) != 0 {
+		t.Fatalf("the deadline at a Dispatch without the read of a launch returned %v, sent %+v and ended the wait with %+v; want its NO_ROUTE and nothing more",
+			err, r.messages(), r.ends(waiter))
+	}
+	r.leaveUnserved("/end")
+	for range 2 {
+		if err := r.due(waiter); !dispatch.NoRoute(err) || len(r.ends(waiter)) != 0 {
+			t.Fatalf("the deadline at a Dispatch without the end of a wait returned %v and ended it with %+v, want its NO_ROUTE and no end", err, r.ends(waiter))
+		}
+	}
+	r.leaveUnserved("")
+	for range 2 {
+		if err := r.due(waiter); err != nil {
+			t.Fatalf("the deadline once Dispatch serves the end of a wait: %v", err)
+		}
+	}
+	if ends := r.ends(waiter); len(ends) != 1 || ends[0].EndReason != report.WaitEndDeadline {
+		t.Fatalf("Dispatch ended the wait with %+v, want once, at its deadline", ends)
+	}
+	for _, sent := range r.messages() {
+		if sent.Target != waiter.session || sent.IdempotencyKey != "legion-task-wait/"+waiter.waitID {
+			t.Errorf("the deadline sent %+v, want each message under the key of the wait, which its receiver takes once", sent)
+		}
+	}
 }
 
 func mergedAwaitingCheck(number int, merge string) func(*dispatch.WorkflowSnapshot) {

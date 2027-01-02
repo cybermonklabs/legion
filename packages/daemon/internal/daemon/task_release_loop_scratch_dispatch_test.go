@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -335,8 +336,18 @@ type taskReleaseTraffic struct {
 
 func (c *taskReleaseTraffic) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch {
-	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/release/close"):
-		c.closes++
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/release"):
+		body, err := r.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		var release report.TaskReleaseInput
+		if err := json.NewDecoder(body).Decode(&release); err != nil {
+			return nil, err
+		}
+		if release.State == report.TaskClosed {
+			c.closes++
+		}
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/workflow"):
 		c.workflows++
 	}

@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "attempt": {
+      "description": "The attempt that a close ends.",
+      "type": "string"
+    },
+    "ended": {
+      "description": "The launches that have ended, which an open proves. Empty where the release has none.",
+      "items": {
+        "$ref": "#/components/schemas/LaunchEnd"
+      },
+      "type": "array"
+    },
+    "release_id": {
+      "description": "The id of the release. A daemon can name it in the close, so that it can repeat the close. An open names the one that stands.",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "closed",
+        "open"
+      ],
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    },
+    "verified_team_stop": {
+      "description": "A signed-in person states that the daemon of the team and the processes of the task have stopped.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}
