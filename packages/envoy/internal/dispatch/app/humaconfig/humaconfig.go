@@ -39,15 +39,16 @@ func SetErrors(newError ErrorConstructor) {
 //
 // Its one format marshals as WriteJSON does, with Go's default HTML escaping, under
 // application/json alone, so each answer states application/json whatever the request accepts, and
-// each refusal the type of its own form (routing.Problem). It holds no Unmarshal: no served operation states a request body, so Huma reads
-// none. Huma refuses no unknown query key, since it knows none: the decoder refuses one first.
+// each refusal the type of its own form (routing.Problem). Huma reads with it the body of an operation
+// that no decoder fills. Huma refuses no unknown query key, since it knows none: the decoder refuses one
+// first.
 func New(registry huma.Registry) huma.Config {
 	if constructor == nil {
 		panic("humaconfig.New: no error constructor is set, and Huma would answer with refusals of its own: call SetErrors as the process's package loads")
 	}
 	var config huma.Config
 	config.OpenAPI = &huma.OpenAPI{Components: &huma.Components{Schemas: registry}}
-	config.Formats = map[string]huma.Format{"application/json": {Marshal: encodeJSON}}
+	config.Formats = map[string]huma.Format{"application/json": {Marshal: encodeJSON, Unmarshal: json.Unmarshal}}
 	return config
 }
 
