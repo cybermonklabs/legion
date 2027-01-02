@@ -147,7 +147,6 @@ export function mayRepeat(held: HandledIdentity, next: HandledIdentity): boolean
   return (
     earlier !== undefined &&
     person !== undefined &&
-    earlier.resource === person.resource &&
     earlier.id === person.id &&
     earlier.target === person.target &&
     earlier.attempt < person.attempt &&
