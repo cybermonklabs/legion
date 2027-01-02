@@ -23,7 +23,18 @@ type comeback struct {
 	asked, all, receipt time.Time
 	isRead              bool
 	last                uint64
+	again               map[givenAgain]givenState
 }
+
+type givenAgain struct{ at, seq uint64 }
+
+type givenState int
+
+const (
+	givenWaits givenState = iota
+	givenToHost
+	givenConfirmed
+)
 
 type session struct {
 	d       *Driver
@@ -37,8 +48,12 @@ type session struct {
 	wasHere  bool
 	day      []string
 
+	hasList  chan struct{}
+	getsList func()
+
 	mu      sync.Mutex
 	client  *nativeclient.Session
+	isEnded bool
 	mail    nativeclient.SessionMail
 	follows []string
 	open    []message
@@ -65,7 +80,7 @@ func (s *session) takes(list fanouttest.ReplayList) error {
 	if list.Kind == fanouttest.OwnEndKind {
 		s.isListed, s.owesEnd = false, s.wasHere
 		if s.isHere() {
-			s.stops(true)
+			s.ends()
 		}
 		return nil
 	}
@@ -98,9 +113,28 @@ func (s *session) comes() error {
 		return err
 	}
 	if s.owesEnd {
-		s.stops(true)
+		s.d.work.Go(s.endsWhatItOwes)
 	}
 	return nil
+}
+
+func (s *session) endsWhatItOwes() {
+	s.turn.Lock()
+	defer s.turn.Unlock()
+	if s.owesEnd && s.isHere() {
+		s.ends()
+	}
+}
+
+func (s *session) ends() {
+	staying := s.d.stay.Load().ctx
+	select {
+	case <-s.hasList:
+	case <-staying.Done():
+	}
+	if s.stops(staying.Err() == nil); s.owesEnd {
+		s.hears(time.Now(), "not ended", "the read service has not said that the list has ended")
+	}
 }
 
 func (s *session) leaves() {
@@ -126,9 +160,11 @@ func (s *session) starts() error {
 		mail.ListConfirmedAt = time.Now()
 	}
 	if s.mailbox, s.newest, s.place = "", 0, 0; s.wasHere {
-		s.back = &comeback{asked: time.Now()}
+		s.back = &comeback{asked: time.Now(), again: map[givenAgain]givenState{}}
 		s.d.returning.Add(1)
 	}
+	s.isEnded, s.hasList = false, make(chan struct{})
+	s.getsList = sync.OnceFunc(func() { close(s.hasList) })
 	client, err := nativeclient.Start(nativeclient.Config{
 		Session: s.name, ClientInstanceID: id.New(), Host: s, Rights: s.rights, Dial: s.dial, Presence: presence, Log: s.d.log, Mail: &mail,
 	})
@@ -149,16 +185,14 @@ func (s *session) stops(forGood bool) {
 	client := s.client
 	s.mu.Unlock()
 	if forGood {
-		if err := client.End(context.Background()); err != nil {
-			s.hears(time.Now(), "not ended", err.Error())
-		}
+		_ = client.End(context.Background())
 	} else {
 		client.Stop(context.Background())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mail.ListConfirmedAt = laterOf(s.mail.ListConfirmedAt, client.MailStatus().ListConfirmedAt)
-	if forGood {
+	if s.isEnded {
 		s.mail = nativeclient.SessionMail{ListConfirmedAt: s.mail.ListConfirmedAt, PathChangeSaved: s.mail.PathChangeSaved, ProjectRecord: s.mail.ProjectRecord}
 		s.day, s.follows, s.owesEnd = nil, nil, false
 	}
@@ -168,6 +202,15 @@ func (s *session) stops(forGood bool) {
 	s.returns(time.Time{})
 	s.client, s.open = nil, nil
 	s.d.here.Add(-1)
+}
+
+func (s *session) listed(result native.SessionListResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if result.List != nil {
+		s.getsList()
+	}
+	s.isEnded = s.isEnded || result.Status == native.SessionListStatusEnded
 }
 
 func laterOf(a, b time.Time) time.Time {
@@ -216,6 +259,12 @@ func (s *session) forgets(topic string) {
 	s.follows = slices.DeleteFunc(s.follows, func(t string) bool { return t == topic })
 }
 
+func (s *session) loses(topic string) {
+	if !slices.ContainsFunc(s.mail.Changes, func(c nativeclient.TopicChange) bool { return c.Topic == topic && !c.Ends }) {
+		s.forgets(topic)
+	}
+}
+
 func (s *session) hears(at time.Time, word, about string) {
 	s.d.record.words.line(s.name, at, word, about)
 }
@@ -232,6 +281,8 @@ func (s *session) Give(_ context.Context, item nativeclient.Item, answer func(na
 		s.open = append(s.open, message{id: m.Mail.MessageID, mailbox: s.mailbox, log: m.Mail.LogSeq, seq: m.Mail.Seq, givenAt: m.GivenAt, got: got})
 		if m.GivenAt == 0 {
 			s.newest = max(s.newest, m.Mail.Seq)
+		} else if s.back != nil {
+			s.back.again[givenAgain{m.GivenAt, m.Mail.Seq}] = givenToHost
 		}
 		s.hasAll(got)
 		s.mu.Unlock()
@@ -300,10 +351,10 @@ func (s *session) keeps(news nativeclient.SessionNews) {
 	s.mail.PathChangeSaved = cmp.Or(news.PathChangeSaved, s.mail.PathChangeSaved)
 	s.mail.ProjectRecord = cmp.Or(news.ProjectRecord, s.mail.ProjectRecord)
 	for _, r := range news.Refused {
-		s.forgets(r.Topic)
+		s.loses(r.Topic)
 	}
 	for _, n := range news.TakenOff {
-		s.forgets(n.Topic)
+		s.loses(n.Topic)
 	}
 	for _, n := range news.TakenOn {
 		s.forgets(n.Topic)
@@ -324,6 +375,7 @@ func (s *session) keeps(news nativeclient.SessionNews) {
 // WholeList names each topic that the day gives the session, as a change without an answer.
 func (s *session) WholeList(_ context.Context, answer func([]nativeclient.TopicChange, bool, error)) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	var all []nativeclient.TopicChange
 	for _, topic := range s.follows {
 		at := slices.IndexFunc(s.mail.Changes, func(c nativeclient.TopicChange) bool { return c.Topic == topic && !c.Ends })
@@ -333,7 +385,6 @@ func (s *session) WholeList(_ context.Context, answer func([]nativeclient.TopicC
 		}
 		all = append(all, s.mail.Changes[at])
 	}
-	s.mu.Unlock()
 	answer(all, true, nil)
 }
 
@@ -341,17 +392,44 @@ func (s *session) writes(m message, receipt time.Time) {
 	s.d.record.messages.line(s.name, m.log, m.got, receipt, m.id)
 }
 
+func (b *comeback) areAll(least givenState) bool {
+	for _, is := range b.again {
+		if is < least {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *session) hasAll(at time.Time) {
-	if b := s.back; b != nil && b.isRead && b.all.IsZero() && s.newest >= b.last {
+	switch b := s.back; {
+	case b == nil:
+	case s.newest < b.last || !b.areAll(givenToHost):
+		b.all = time.Time{}
+	case b.all.IsZero():
 		b.all = at
 	}
 }
 
 func (s *session) returns(receipt time.Time) {
 	if b := s.back; b != nil {
+		if !b.isRead {
+			b.all = time.Time{}
+		}
 		s.d.record.returns.line(s.name, b.asked, b.all, receipt)
 		s.back = nil
 		s.d.returning.Add(-1)
+	}
+}
+
+func (s *session) returnsIfDone() {
+	switch b := s.back; {
+	case b == nil || !b.isRead || s.place < b.last || !b.areAll(givenConfirmed):
+	case b.last == 0 && len(b.again) == 0:
+		s.returns(time.Time{})
+	default:
+		b.all = cmp.Or(b.all, b.receipt)
+		s.returns(b.receipt)
 	}
 }
 
@@ -362,7 +440,8 @@ func (s *session) paged(page native.SessionMailPage, at time.Time) {
 	if s.mailbox != page.MailboxID {
 		s.mailbox, s.newest, s.place = page.MailboxID, 0, 0
 		if b != nil {
-			b.isRead, b.last = false, 0
+			s.back = &comeback{asked: b.asked, again: map[givenAgain]givenState{}}
+			b = s.back
 		}
 	}
 	if b == nil || b.isRead {
@@ -373,39 +452,45 @@ func (s *session) paged(page native.SessionMailPage, at time.Time) {
 			b.last = max(b.last, c.Seq)
 		}
 	}
+	for _, c := range page.GivenAgain {
+		if c.Session == s.name && c.Fault == "" {
+			if g := (givenAgain{c.GivenAt, c.Seq}); b.again[g] == givenWaits {
+				b.again[g] = givenWaits
+			}
+		}
+	}
 	b.isRead = !page.More && page.MoreMailboxes == 0 && page.RetryAfterMs == 0
 	s.hasAll(at)
-	switch {
-	case !b.isRead || s.place < b.last:
-	case b.last == 0:
-		s.returns(time.Time{})
-	default:
-		b.all = b.receipt
-		s.returns(b.receipt)
-	}
+	s.returnsIfDone()
 }
 
 func (s *session) receipted(places native.SessionPlaces, again []native.SessionGivenID, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	place := places.Places[s.name].Seq
-	s.open = slices.DeleteFunc(s.open, func(m message) bool {
-		isIn := m.givenAt == 0 && m.mailbox == places.MailboxID && m.seq <= place || slices.ContainsFunc(again, func(id native.SessionGivenID) bool {
-			return id.GivenAt == m.givenAt && id.Session == s.name && m.seq <= id.Seq
+	isGiven := func(givenAt, seq uint64) bool {
+		return slices.ContainsFunc(again, func(id native.SessionGivenID) bool {
+			return id.GivenAt == givenAt && id.Session == s.name && seq <= id.Seq
 		})
+	}
+	s.open = slices.DeleteFunc(s.open, func(m message) bool {
+		isIn := m.givenAt == 0 && m.mailbox == places.MailboxID && m.seq <= place || isGiven(m.givenAt, m.seq)
 		if isIn {
 			s.writes(m, at)
 		}
 		return isIn
 	})
-	if places.MailboxID != s.mailbox || place <= s.place {
+	if places.MailboxID != s.mailbox || place <= s.place && len(again) == 0 {
 		return
 	}
-	s.place = place
+	s.place = max(s.place, place)
 	if b := s.back; b != nil {
-		if b.receipt = at; b.isRead && s.place >= b.last {
-			b.all = cmp.Or(b.all, at)
-			s.returns(at)
+		for g := range b.again {
+			if isGiven(g.at, g.seq) {
+				b.again[g] = givenConfirmed
+			}
 		}
+		b.receipt = at
+		s.returnsIfDone()
 	}
 }

@@ -92,7 +92,7 @@ This gives each named driver one command at the same moment, and prints how each
 | Command | What the driver does |
 | --- | --- |
 | `come` | Its sessions sign in, all at once or, with `-over=<time>`, evenly over that time. That time is for all drivers together: each spreads its own share over the whole of it. It answers when the last session has started. After a `leave` they come back. |
-| `send` | It writes one message to each of its sessions, or as many as `-each=<n>` says, also to those that are gone. It answers once the log has them all. |
+| `send` | It writes one message to each of its sessions, or as many as `-each=<n>` says, also to those that are gone. It answers once the log has them all, and with an error where the log does not answer for a minute. |
 | `leave` | Its sessions stop as an agent's do whose program ends. They keep their topics and what they had saved. It answers when the last one has left. It cuts short a `come` that is still under way, which then answers with an error. |
 | `play` | Its sessions change their topics, end and first come when they did on the staged day. `-began=<time>` is the moment at which the day's mail began to play, such as `2027-01-01T12:00:00Z`. |
 | `state` | Nothing but the answer. |
@@ -122,6 +122,10 @@ Let no more than 256 messages wait for one session, and no more than 100,000 in 
 
 `play` needs a program that writes the day's mail to these servers meanwhile.
 `pace run` is no such program, since it starts servers and a replica of fan-out of its own, and stops them at its end. The test shows `play` with a day of one second.
+
+A session that ends on the day has ended only once the read service has said that its list is gone.
+The session can ask for that only once it has signed in. So one that the day ends while it is gone ends after the next `come`, and one that is still signing in ends when it is through.
+Where a session leaves before that, or the service does not answer, `words.tsv` has `not ended` for it. It keeps its topics until the next `come`, and then tries again.
 
 ### How fast sessions may come
 
@@ -160,7 +164,7 @@ A length of time is in nanoseconds too.
 | `sent.tsv` | each message of `send` | the session, the message's number, when the log had answered, and the message's id |
 | `returns.tsv` | each return of a session | the session, when it started to come back, when it had all the mail that waited, and when its last receipt was answered, which is empty where no mail waited |
 | `sign-ins.tsv` | each connection of a session | the session, when it was made, and the name of the session's rights, which its mailbox's subject holds too |
-| `words.tsv` | each event that the library told the session, such as a lost connection or a refused topic | the session, when, what, and about what |
+| `words.tsv` | each event of a session beside its mail, such as a lost connection, a refused topic or `not ended` | the session, when, what, and about what |
 | `late.tsv` | each second | the end of the second, and the longest time by which the driver woke up too late in it |
 | `clocks.jsonl` | each comparison of clocks, every ten seconds | for each address of `-clocks`, in `ahead` the seconds by which its clock was ahead of the driver's (negative where it was behind), and in `unknown` how wrong that can be |
 | `machine.json` | the whole run | how busy the driver's container and its machine were |

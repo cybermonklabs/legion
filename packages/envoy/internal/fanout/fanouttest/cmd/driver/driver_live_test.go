@@ -310,6 +310,51 @@ func sessionsOf(mails []mail) []string {
 	return slices.Compact(names)
 }
 
+func (s *servers) lists(what, session string, holds func(listentry.Entry) bool) {
+	s.t.Helper()
+	for set := range sets {
+		name := fanouttest.SetName(session, set, sets)
+		testwait.Until(s.t, fmt.Sprintf("%s of %s", what, name), func() (listentry.Entry, bool) {
+			entry, isFound := s.listOf(name)
+			return entry, isFound && holds(entry)
+		})
+	}
+}
+
+func follows(project string) func(listentry.Entry) bool {
+	return func(e listentry.Entry) bool {
+		return e.Kind() == listentry.OwnList && len(e.List.Topics) == 1 && strings.HasPrefix(e.List.Topics[0], "notifications.dispatch.issue."+project+"S")
+	}
+}
+
+func hasEnded(e listentry.Entry) bool { return e.Kind() == listentry.OwnEnd }
+
+func TestASessionThatTheDayEndsWhileItIsGoneEndsAtItsReturn(t *testing.T) {
+	s := startServers(t, 64<<20)
+	s.startsFanout()
+	s.startsReadService()
+	d := startDrivers(t, s, 1, 4*sets)
+	d.tell(driver.AskCome)
+	for _, name := range []string{"changes", "ends"} {
+		s.lists("the first list", name, follows("DEMO"))
+	}
+	d.tell(driver.AskLeave)
+	d.tell("-began="+time.Now().Add(-time.Minute).Format(time.RFC3339Nano), driver.AskPlay)
+	testwait.Pause(withoutReading)
+	d.tell(driver.AskCome)
+	s.lists("the own end", "ends", hasEnded)
+	s.lists("the other topic", "changes", follows("OTHER"))
+	s.lists("the first list", "comes", follows("DEMO"))
+	d.waits("the ended sessions to go", func(state driver.State) bool { return state.Here == 3*sets && state.Returning == 0 })
+	if words := d.words(); words["not ended"] != 0 {
+		t.Errorf("the library's words are %v, and each end got through", words)
+	}
+	d.tell(driver.AskEnd)
+	if err := testwait.Receive(t, "the driver to end", d.ended[0]); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	sessions, n := setting(t, sessionsSetting, 48), setting(t, driversSetting, 2)
 	s := startServers(t, int64(max(64, sessions/50))<<20)
@@ -358,21 +403,6 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 		}
 		return sent
 	}
-	lists := func(what, session string, holds func(listentry.Entry) bool) {
-		t.Helper()
-		for set := range sets {
-			name := fanouttest.SetName(session, set, sets)
-			testwait.Until(t, fmt.Sprintf("%s of %s", what, name), func() (listentry.Entry, bool) {
-				entry, isFound := s.listOf(name)
-				return entry, isFound && holds(entry)
-			})
-		}
-	}
-	follows := func(project string) func(listentry.Entry) bool {
-		return func(e listentry.Entry) bool {
-			return e.Kind() == listentry.OwnList && len(e.List.Topics) == 1 && strings.HasPrefix(e.List.Topics[0], "notifications.dispatch.issue."+project+"S")
-		}
-	}
 	allHave := func() {
 		t.Helper()
 		testwait.UntilPolling(t, 500*time.Millisecond, "each message and its receipt in the record", func() (string, bool) {
@@ -391,14 +421,14 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	d.waits("the sessions to sign in", func(state driver.State) bool { return state.SignedIn == int64(sessions-sets) })
 	t.Logf("%d sessions signed in within %s", sessions-sets, time.Since(began).Round(time.Millisecond))
 	for _, name := range []string{"stays", "changes", "ends"} {
-		lists("the first list", name, follows("DEMO"))
+		s.lists("the first list", name, follows("DEMO"))
 	}
 	dispatches("DEMO", "stays", "changes", "ends")
 	allHave()
 	d.tell("-began="+time.Now().Format(time.RFC3339Nano), driver.AskPlay)
-	lists("the other topic", "changes", follows("OTHER"))
-	lists("the first list", "comes", follows("DEMO"))
-	lists("the own end", "ends", func(e listentry.Entry) bool { return e.Kind() == listentry.OwnEnd })
+	s.lists("the other topic", "changes", follows("OTHER"))
+	s.lists("the first list", "comes", follows("DEMO"))
+	s.lists("the own end", "ends", hasEnded)
 	dispatches("DEMO", "stays", "comes")
 	dispatches("OTHER", "changes")
 	sends(2)

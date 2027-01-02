@@ -50,6 +50,13 @@ type change struct {
 	list  fanouttest.ReplayList
 }
 
+type stay struct {
+	ctx  context.Context
+	ends context.CancelFunc
+}
+
+var errOver = errors.New("driver: it has ended")
+
 // Driver holds the sessions of its share, here or gone, and writes their record.
 type Driver struct {
 	cfg      Config
@@ -66,9 +73,9 @@ type Driver struct {
 
 	turn     sync.Mutex
 	isPlayed bool
-	coming   atomic.Pointer[context.CancelFunc]
+	stay     atomic.Pointer[stay]
 
-	isHere                         atomic.Bool
+	isOver, isHere                 atomic.Bool
 	here, signedIn, returning, got atomic.Int64
 	failed                         atomic.Pointer[error]
 }
@@ -183,10 +190,15 @@ func (d *Driver) casts() error {
 func (d *Driver) Come(over time.Duration) error {
 	d.turn.Lock()
 	defer d.turn.Unlock()
-	coming, stop := context.WithCancel(d.ctx)
-	defer stop()
-	d.coming.Store(&stop)
+	if now := d.stay.Load(); now == nil || now.ctx.Err() != nil {
+		ctx, ends := context.WithCancel(d.ctx)
+		d.stay.Store(&stay{ctx, ends})
+	}
+	if d.isOver.Load() {
+		return errOver
+	}
 	d.isHere.Store(true)
+	coming := d.stay.Load().ctx
 	began := time.Now()
 	err := d.each(func(i int, s *session) error {
 		select {
@@ -204,14 +216,19 @@ func (d *Driver) Come(over time.Duration) error {
 
 // Leave has every session leave and keep its topics, as an agent's does whose program ends, and returns once all have.
 func (d *Driver) Leave() error {
-	if stop := d.coming.Load(); stop != nil {
-		(*stop)()
-	}
+	d.endsStay()
 	d.turn.Lock()
 	defer d.turn.Unlock()
+	d.endsStay()
 	d.isHere.Store(false)
 	err := d.each(func(_ int, s *session) error { s.leaves(); return nil })
 	return errors.Join(err, d.record.flush())
+}
+
+func (d *Driver) endsStay() {
+	if now := d.stay.Load(); now != nil {
+		now.ends()
+	}
 }
 
 func (d *Driver) each(do func(i int, s *session) error) error {
@@ -228,6 +245,9 @@ func (d *Driver) each(do func(i int, s *session) error) error {
 func (d *Driver) Play(began time.Time) error {
 	d.turn.Lock()
 	defer d.turn.Unlock()
+	if d.isOver.Load() {
+		return errOver
+	}
 	if d.isPlayed {
 		return errors.New("driver: the day is played already")
 	}
@@ -244,6 +264,9 @@ func (d *Driver) Play(began time.Time) error {
 func (d *Driver) Send(ctx context.Context, each int) error {
 	d.turn.Lock()
 	defer d.turn.Unlock()
+	if d.isOver.Load() {
+		return errOver
+	}
 	conn, err := nats.Connect(strings.Join(d.cfg.LogServers, ","), nats.Name("driver"))
 	if err != nil {
 		return fmt.Errorf("driver: %w", err)
@@ -263,9 +286,14 @@ func (d *Driver) Send(ctx context.Context, each int) error {
 	return d.record.flush()
 }
 
-const sentAtOnce = 1000
+const (
+	sentAtOnce = 1000
+	sentWithin = time.Minute
+)
 
 func (d *Driver) sends(ctx context.Context, js jetstream.JetStream, to []*session) error {
+	ctx, stop := context.WithTimeoutCause(ctx, sentWithin, fmt.Errorf("the log has not answered within %s", sentWithin))
+	defer stop()
 	answers, ids := make([]jetstream.PubAckFuture, len(to)), make([]string, len(to))
 	for i, s := range to {
 		name, topic := "driver-"+id.New(), contracts.LegacyAgentSubject(s.name)
@@ -295,7 +323,7 @@ func (d *Driver) sends(ctx context.Context, js jetstream.JetStream, to []*sessio
 			case err := <-answer.Err():
 				errs[i] = fmt.Errorf("send to %s: %w", to[i].name, err)
 			case <-ctx.Done():
-				errs[i] = ctx.Err()
+				errs[i] = fmt.Errorf("send to %s: %w", to[i].name, context.Cause(ctx))
 			}
 		})
 	}
@@ -335,6 +363,7 @@ func (d *Driver) fails(err error) {
 func (d *Driver) End() error { return d.ends() }
 
 func (d *Driver) closes() error {
+	d.isOver.Store(true)
 	left := d.Leave()
 	d.stop()
 	d.work.Wait()

@@ -134,7 +134,7 @@ func tell(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var ask driver.Ask
 	flags.StringVar(&at, "at", "", "the addresses of the drivers, with a comma between them, which hear the command at one moment (required)")
 	flags.DurationVar(&ask.Over, "over", 0, "for come: over how long the sessions come, where they do not come at once")
-	flags.StringVar(&began, "began", "", "for play: the time at which the day's play began, as \"pace run\" writes it")
+	flags.StringVar(&began, "began", "", "for play: the time at which the day's mail began to play, such as 2027-01-01T12:00:00Z")
 	flags.IntVar(&ask.Each, "each", 1, "for send: how many messages each session gets")
 	if err := flags.Parse(args); err != nil {
 		return 2
