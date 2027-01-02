@@ -42,7 +42,7 @@ func RunOperations(server func() *core.Server) []routing.Binding {
 }
 
 func (s *Server) issueRuns(ctx context.Context, in *ops.RunsInput) (*ops.RunsAnswer, error) {
-	conversations := slices.Contains(in.Include, runConversationsMember)
+	conversations := slices.Contains(in.Include, "conversations")
 	if err := apiform.RefuseFormAtCut(ctx, conversations, "include="+runConversationsMember,
 		strings.TrimSuffix(asof.ReasonLiveness, ".")); err != nil {
 		return nil, err
@@ -199,7 +199,7 @@ func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, posit
 	runs := make([]madeRun, 0, len(positional)+len(native))
 	for _, record := range positional {
 		end := ends[record.ID]
-		runs = append(runs, madeRun{run: IssueRun{StepRecord: record, Summary: end.Summary}, made: made[record.ID], undated: end.Undated})
+		runs = append(runs, madeRun{run: IssueRun{StepRecord: record}, made: made[record.ID], undated: end.Undated})
 	}
 	for _, run := range native {
 		if _, recorded := made[run.ID]; !recorded && !run.OfItsStep {
