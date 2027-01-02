@@ -497,6 +497,21 @@ func (c Catalogue) Mounts() map[[2]string]bool {
 	return mounts
 }
 
+// PageOf is how many rows one page of list asks for: most, or less where its limit parameter
+// declares a smaller maximum.
+func PageOf(list Operation, most int) int {
+	for _, parameter := range list.Query {
+		var schema map[string]any
+		if parameter.Name != "limit" || json.Unmarshal(parameter.Schema, &schema) != nil {
+			continue
+		}
+		if largest, held := wholeNumber(schema["maximum"]); held && largest >= 1 && int(largest) < most {
+			return int(largest)
+		}
+	}
+	return most
+}
+
 // RecordRead splits what Records names for a member into the name of the read that lists its
 // records and the query that read is sent with, each value in braces a path value of the write.
 func RecordRead(named string) (string, url.Values) {

@@ -61,7 +61,7 @@ var directOptions = map[string]string{
 		"\u201cchange the text now\u201d or \u201cno suggestion\u201d.",
 	howSuggest: "As a suggestion: the words say to suggest, propose or recommend it.",
 	none: "They do not say: the words only say what to add, put, change, replace, remove or move, or how the text should read, as in " +
-		"\u201cadd that \u2026\u201d, \u201cput a note \u2026\u201d, \u201creplace X with Y\u201d or \u201cmove X before Y\u201d; such words say what " +
+		"\u201cinclude a line saying \u2026\u201d, \u201cput a note \u2026\u201d, \u201creplace X with Y\u201d or \u201cput X under Y\u201d; such words say what " +
 		"the change is, not how it is made.",
 }
 

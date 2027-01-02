@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -483,5 +486,47 @@ func TestAnEditMadeBetweenTheCheckAndTheWriteIsNotWrittenOver(t *testing.T) {
 	}
 	if body := undone.CommentBody(t, comment); edits.Load() != 1 || body != "Bob's words, which Alice copied in." {
 		t.Fatalf("after %d edits the Undo left the comment holding %q, want the later words kept", edits.Load(), body)
+	}
+}
+
+func TestEveryListThatAPlanChoosesFromAnswersThePagesThatItIsReadIn(t *testing.T) {
+	t.Parallel()
+	listener, _ := testserver.NewFakeListener(t, nil, nil)
+	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), EnvoyURL: listener,
+		ProjectsTestOptions: testserver.ProjectsTestOptions{Admins: []string{apitest.CommandWitnessAlice}}})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	document := testserver.CreateProjectDocument(t, w.Alice, apitest.CommandWitnessProject, "Timetable", "# Timetable")
+	catalogue, err := api.BuildGoingAPI()
+	if err != nil {
+		t.Fatalf("build the catalogue of the served /api/v2 table: %v", err)
+	}
+	lists := 0
+	for _, list := range catalogue.Operations() {
+		if list.Method != http.MethodGet || list.Of == "" {
+			continue
+		}
+		key := issue
+		if strings.HasPrefix(list.Pattern, "/api/v2/projects/") {
+			key = apitest.CommandWitnessProject
+		}
+		path, err := goingapi.Path(list.Pattern, map[string]string{"key": key, "id": document.ID})
+		if err != nil {
+			t.Fatalf("fill the path of %s: %v", list.Name, err)
+		}
+		lists++
+		read := func(_ context.Context, target string, into any) (bool, error) {
+			res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, target, nil, "")
+			if res.Code != http.StatusOK {
+				t.Errorf("%s answers %s with %d, want 200: %.300s", list.Name, target, res.Code, res.Body.String())
+				return false, nil
+			}
+			return true, json.Unmarshal(res.Body.Bytes(), into)
+		}
+		if _, _, err := question.ReadList(t.Context(), read, question.ListOf(list, path, nil)); err != nil {
+			t.Errorf("read %s: %v", list.Name, err)
+		}
+	}
+	if lists == 0 {
+		t.Fatal("the catalogue holds no list that a plan chooses from: the test read nothing")
 	}
 }

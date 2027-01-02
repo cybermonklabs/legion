@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -422,12 +423,24 @@ func TestARemovalOfARecordThatNoLabelCallsComparesWhatItsWriteSetsAndNotItsTime(
 func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
-	for at := range 210 {
-		apitest.CreateTestPriority(t, w.Alice, map[string]any{"id": fmt.Sprintf("pier-%03d", at), "title": fmt.Sprintf("Pier work %03d", at), "owner": "alice"}, "")
-	}
+	seeded := question.ListedRows + 10
+	apitest.SeedExec(t, w.Db, "write priorities past the rows that a plan reads", `
+		with made as (
+			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select 'priority', 'pier-' || lpad(n::text, 4, '0'), 'priority', 'project', 'live',
+				jsonb_build_object('title', 'Pier work ' || lpad(n::text, 4, '0'), 'description', '', 'owner', 'alice', 'rank', 'a' || lpad(n::text, 4, '0')),
+				now(), '{"kind": "user", "id": "alice"}'::jsonb, 0
+			from generate_series(0, $1::int - 1) n
+			returning id, attributes, made_at, made_by
+		)
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'priority', made.id, stated.kind, 'value', stated.value, made.made_at, made.made_by, 0, true
+		from made cross join lateral (values ('visibility', 'project'), ('state', 'live'), ('description', ''),
+			('owner', 'alice'), ('rank', made.attributes->>'rank'), ('title', made.attributes->>'title')) stated(kind, value)`, seeded)
 	var past struct{ Items []struct{ ID, Title string } }
-	if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities past the first 200", http.MethodGet, "/api/v2/priorities?limit=50&offset=200", nil, http.StatusOK), &past); err != nil || len(past.Items) == 0 {
-		t.Fatalf("the priorities list %d items past the first 200 (%v), want some of the 210 seeded", len(past.Items), err)
+	read := fmt.Sprintf("/api/v2/priorities?limit=50&offset=%d", question.ListedRows)
+	if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities past the rows a plan reads", http.MethodGet, read, nil, http.StatusOK), &past); err != nil || len(past.Items) == 0 {
+		t.Fatalf("the priorities list %d items past the first %d (%v), want some of the %d seeded", len(past.Items), question.ListedRows, err, seeded)
 	}
 	id, was := past.Items[0].ID, past.Items[0].Title
 	path, client := w.Propose(t, "rename a pier priority", apitest.CommandCall(t, http.MethodPatch, "/api/v2/priorities/"+id, map[string]any{"title": "Pier timetable"}))

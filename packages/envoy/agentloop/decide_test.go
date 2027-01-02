@@ -183,6 +183,14 @@ func TestDecideRefusesARequestItCannotRun(t *testing.T) {
 		{name: "no model", change: func(r *DecideRequest) { r.Model.ID = "" }},
 		{name: "no question", change: func(r *DecideRequest) { r.Questions = nil }},
 		{name: "a question with no type", change: func(r *DecideRequest) { r.Questions["fruit"] = Question{Instructions: "Which fruit?"} }},
+		{name: "a choice of more options than one choice takes", change: func(r *DecideRequest) {
+			options := map[string]string{}
+			for n := range MaxChoices + 1 {
+				options[fmt.Sprintf("fruit-%03d", n)] = fmt.Sprintf("the note names fruit %d", n)
+			}
+			raw, _ := json.Marshal(options)
+			r.Questions["fruit"] = Question{Type: "choice", Instructions: "Which fruit does the note name?", Criteria: raw}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			req := newDecideFixture(t, s)

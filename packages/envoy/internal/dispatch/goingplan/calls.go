@@ -422,11 +422,7 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 	return ""
 }
 
-const (
-	recordsRead  = 50
-	recordPages  = 4
-	recordsFound = 2
-)
+const recordsFound = 2
 
 func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation, path string, query url.Values, id string) ([]map[string]any, map[string]goingapi.RecordPlace, bool, error) {
 	read := func(ctx context.Context, at string, into any) (bool, error) {
@@ -436,17 +432,10 @@ func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation
 		}
 		return true, json.Unmarshal(body, into)
 	}
+	paged := question.ListOf(list, path, query)
 	if list.After != "" && id != "" {
-		member := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
-		values := url.Values{}
-		maps.Copy(values, query)
-		values.Set("sort", member)
-		record, held, whole, err := question.FindListed(ctx, read, question.PagedList[map[string]any]{
-			Path: path, Values: values, Limit: recordsFound, Pages: recordPages, After: list.After, Key: func(record map[string]any) string {
-				key, _ := record[member].(string)
-				return key
-			},
-		}, id)
+		paged.Limit = recordsFound
+		record, held, whole, err := question.FindListed(ctx, read, paged, id)
 		if !held {
 			return nil, nil, whole, err
 		}
@@ -455,13 +444,8 @@ func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation
 	takes := func(name string) bool {
 		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
 	}
-	if takes("limit") && takes("offset") {
-		records, whole, err := question.ReadList(ctx, read, question.PagedList[map[string]any]{
-			Path: path, Values: query, Limit: recordsRead, Pages: recordPages, Key: func(record map[string]any) string {
-				raw, _ := json.Marshal(record)
-				return string(raw)
-			},
-		})
+	if list.After != "" || takes("limit") && takes("offset") {
+		records, whole, err := question.ReadList(ctx, read, paged)
 		return records, nil, whole, err
 	}
 	if len(query) != 0 {
