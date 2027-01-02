@@ -93,6 +93,6 @@ type CredentialRequestDecision struct {
 type Decided struct {
 	RecordID     string     `json:"record_id"`
 	State        string     `json:"state" enum:"pending,expired,approved,denied,dismissed"`
-	DecidedAt    *time.Time `json:"decided_at" doc:"When the request was decided or dismissed, by the broker's clock. Null where the broker gives no time."`
+	DecidedAt    *time.Time `json:"decided_at" doc:"When the request was decided or dismissed, by the broker's clock. Null after an approval or a denial that this call made, since the broker then gives no time."`
 	CredentialID *string    `json:"credential_id" doc:"Null unless an approval made a credential."`
 }
