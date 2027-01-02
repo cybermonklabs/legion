@@ -14,29 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 )
-
-func init() {
-	addTourSteps("reference-reads", referenceReadsTourSteps)
-	addTourSteps("reference-reads, each read", func() []TourStep { return ReferenceReadSteps(graph.ReferenceReadRoutes) })
-}
-
-func referenceReadsTourSteps() []TourStep {
-	return []TourStep{{
-		Method: http.MethodGet, Pattern: "/reference-reads", Status: http.StatusOK,
-		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-			key := tour.Issue(t).Key
-			return TourRequest{
-				Query: url.Values{"read": {
-					"/api/v1/issues/" + key + "/summary", "/api/v1/comments/" + uuid.NewString(),
-					"/api/v2/issues/" + key, "/api/v2/comments/" + uuid.NewString(),
-				}},
-				As: TourPerson("alice"),
-			}
-		},
-	}}
-}
 
 // ReferenceReadSteps answers one step for each single read that GET /api/v2/reference-reads serves,
 // from the program's own list, so that a read added to it is sent, or is named as unserved, with no edit

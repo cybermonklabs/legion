@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -30,7 +31,7 @@ var _ = apitest.AppendRows(&CallerIssuePlanMounts, "callerIssuePlanMounts", apit
 var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
 	ReportWriteRow: func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		t.Helper()
-		made := CallerTourWrites(testserver.TourSteps())[ReportWriteRow].Setup(t, tour)
+		made := CallerTourWrites(routetour.TourSteps())[ReportWriteRow].Setup(t, tour)
 		bound, err := tour.Database.Pool.Exec(context.Background(), `update workflow_run_launches set session = $2 where run_id = $1::uuid`, made.Path["run"], apitest.TourSession)
 		if err != nil || bound.RowsAffected() != 1 {
 			t.Fatalf("bind the launch of the run %s to %s: %v (%v)", made.Path["run"], apitest.TourSession, bound, err)

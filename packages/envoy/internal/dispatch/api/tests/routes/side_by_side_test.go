@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -129,7 +130,7 @@ func TestSideBySideList(t *testing.T) {
 	for _, world := range sideBySideWorlds() {
 		list.Worlds = append(list.Worlds, world.String())
 	}
-	list.Steps = sideBySideStepList(testserver.WrittenSteps())
+	list.Steps = sideBySideStepList(routetour.WrittenSteps())
 	writeSideBySide(t, *apitest.SideBySideList, list)
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
@@ -82,7 +83,7 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 	maps.Copy(walked, rooted)
 
 	steps := map[string][]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		steps[step.Method+" "+step.Pattern] = append(steps[step.Method+" "+step.Pattern], step)
 	}
 	v1Requests := ownerlessV1Requests()

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
@@ -86,7 +87,7 @@ func TestSideBySideRecord(t *testing.T) {
 	mounts := callerfixture.CallerMounts(t)
 	requests := callerfixture.CallerRequests(t, mounts)
 	record := sidebyside.Record{Form: sidebyside.Form, Keys: map[string]string{}}
-	steps, unsentSteps := sideBySideSteps(selection, building, withinRuns(testserver.WrittenSteps()))
+	steps, unsentSteps := sideBySideSteps(selection, building, withinRuns(routetour.WrittenSteps()))
 	steps, unsentSteps = shareSteps(building, steps, unsentSteps)
 	record.Unbuilt = append(record.Unbuilt, unsentSteps...)
 	sent, unsent := sideBySideSends(selection, building.server, building.reads, mounts)

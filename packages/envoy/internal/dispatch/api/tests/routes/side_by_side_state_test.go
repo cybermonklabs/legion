@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
@@ -291,7 +292,7 @@ func TestTheRecorderNamesEachStepAWorldToursWithout(t *testing.T) {
 func TestEachStepOfTheTourNamesTheFileThatAddsIt(t *testing.T) {
 	t.Parallel()
 	files := map[string]string{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		if !strings.HasPrefix(step.File, "routes_v2_tour_") || !strings.HasSuffix(step.File, ".go") {
 			t.Errorf("the step %s names the file %q, want a routes_v2_tour_*.go", step.NameMethod(), step.File)
 		}

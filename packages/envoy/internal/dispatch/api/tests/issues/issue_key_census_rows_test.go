@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -27,7 +28,7 @@ func fromStep(name string, project func(request testserver.TourRequest) string) 
 		if route.Version == core.ApiV1ForTest && route.Successor.Pattern != "" {
 			method, pattern = route.Successor.Method, route.Successor.Pattern
 		}
-		for _, step := range testserver.TourSteps() {
+		for _, step := range routetour.TourSteps() {
 			if step.Method == method && step.Pattern == pattern && step.Name == name {
 				request := step.Setup(t, tour)
 				return project(request), request

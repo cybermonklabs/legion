@@ -10,13 +10,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-var _ func(group string, steps func() []testserver.TourStep) = testserver.AddTourSteps
+var _ func(group string, steps func() []testserver.TourStep) = routetour.AddTourSteps
 
 // A file of this package adds steps from outside testserver, as the --steps file of
 // cmd/dispatch-side-by-side does. It fills a copy of the tour's registry: the tests beside it read the
@@ -27,7 +28,7 @@ func TestAFileOfThisPackageAddsAStepThatTheRecorderListsAndRecords(t *testing.T)
 	t.Parallel()
 	const file, route, name = "side_by_side_steps_test.go", "GET /api/v2/issues/{key}", "as a steps file adds it"
 	const written, first, handedOn, reworded = "PATCH /api/v2/asks/{id}", "a case of a steps file", `"asked_of":"alice"`, `{"question":"What does the steps file ask?"}`
-	registry := testserver.CopyTourRegistry()
+	registry := routetour.CopyTourRegistry()
 	key := ""
 	registry.AddTourSteps("a steps file", func() []testserver.TourStep {
 		return []testserver.TourStep{{
@@ -50,10 +51,10 @@ func TestAFileOfThisPackageAddsAStepThatTheRecorderListsAndRecords(t *testing.T)
 		t.Fatalf("the recorder lists %+v of the steps file, want %+v", listed, want)
 	}
 	own := slices.DeleteFunc(steps, func(step testserver.TourStep) bool { return step.File == file })
-	if !slices.Equal(sideBySideStepList(own), sideBySideStepList(withinRuns(testserver.WrittenSteps()))) {
+	if !slices.Equal(sideBySideStepList(own), sideBySideStepList(withinRuns(routetour.WrittenSteps()))) {
 		t.Error("the steps that the recorder sends beside those of the steps file are not the tour's own in their order")
 	}
-	if !slices.Equal(sideBySideStepList(registry.TourSteps()), sideBySideStepList(testserver.TourSteps())) {
+	if !slices.Equal(sideBySideStepList(registry.TourSteps()), sideBySideStepList(routetour.TourSteps())) {
 		t.Error("the steps that the callers' requests are made from are not the tour's own")
 	}
 	lines, unbuilt := recordTourSteps(t, added)
@@ -98,7 +99,7 @@ func TestAFileOfThisPackageAddsAStepThatTheRecorderListsAndRecords(t *testing.T)
 func TestAStepFromOutsideIsSentForItselfAloneOnARouteWhoseOwnStepIsNot(t *testing.T) {
 	t.Parallel()
 	const file, route, why = "side_by_side_steps_test.go", "PUT /api/v2/going-runs/{id}/plan-review", "the step sets up a tour of its own"
-	registry := testserver.CopyTourRegistry()
+	registry := routetour.CopyTourRegistry()
 	registry.AddTourSteps("a steps file", func() []testserver.TourStep {
 		return []testserver.TourStep{{
 			Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Name: "as a steps file adds it", Status: http.StatusOK,
@@ -131,12 +132,12 @@ func TestTheRecorderSendsEachReadOfReferenceReadsOrNamesWhyNot(t *testing.T) {
 	const route, answeredToday = "GET /api/v2/reference-reads", 10
 	const unmade, unrouted = "GET /api/v1/glossaries/{term}", "GET /api/v1/glossaries"
 	written, toured := map[string]bool{}, map[string]bool{}
-	for _, step := range testserver.WrittenSteps() {
+	for _, step := range routetour.WrittenSteps() {
 		if step.Route() == route {
 			written[step.Name] = true
 		}
 	}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		if step.Route() == route {
 			toured[step.Name] = true
 		}

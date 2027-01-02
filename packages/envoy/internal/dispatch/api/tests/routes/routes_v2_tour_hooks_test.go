@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -40,7 +41,7 @@ const tourWalkGroups = 2
 
 func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.TourStep)) {
 	t.Helper()
-	steps := testserver.TourSteps()
+	steps := routetour.TourSteps()
 	for group := range tourWalkGroups {
 		t.Run(fmt.Sprintf("group %d of %d", group+1, tourWalkGroups), func(t *testing.T) {
 			t.Parallel()
@@ -148,7 +149,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
 		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
+		steps := routetour.TourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
 				continue
@@ -188,7 +189,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
 		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
+		steps := routetour.TourSteps()
 		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
 			for _, missing := range step.Missing {
@@ -230,7 +231,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		t.Parallel()
 		tour := witnessedTour(t)
-		sent, steps := map[string]bool{}, testserver.TourSteps()
+		sent, steps := map[string]bool{}, routetour.TourSteps()
 		var daemonWrites []string
 		for _, mount := range writesOfADaemon(apptest.ReadOnlyTable()) {
 			daemonWrites = append(daemonWrites, mount.Name())
@@ -254,7 +255,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
 		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
+		steps := routetour.TourSteps()
 		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
 			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
@@ -277,7 +278,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
 		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
+		steps := routetour.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
 			if !usecases.KeyedMethodForTest(route) {
@@ -326,7 +327,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
 		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
+		steps := routetour.TourSteps()
 		held := 0
 		for _, step := range steps {
 			if step.Method != http.MethodGet || step.Status != http.StatusOK {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
@@ -312,7 +313,7 @@ func requireFirstV2CommitsRefused(t *testing.T, part int) {
 		}
 		return dealt[route]
 	}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		named[step.NameMethod()] = true
 		route := tour.StepRoute(t, step)
 		if route.Method == http.MethodGet || !takes(step.Route()) {
@@ -524,7 +525,7 @@ func requireFirstV1CommitsRefused(t *testing.T, part int) {
 	t.Helper()
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	prepared, sends, steps := preparedFirstCommitWrites(), callerfixture.CallerWriteSends(), callerfixture.CallerTourWrites(testserver.TourSteps())
+	prepared, sends, steps := preparedFirstCommitWrites(), callerfixture.CallerWriteSends(), callerfixture.CallerTourWrites(routetour.TourSteps())
 	mounted := map[string]bool{}
 	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern

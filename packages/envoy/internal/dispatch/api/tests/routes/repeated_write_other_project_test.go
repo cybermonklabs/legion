@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
@@ -157,7 +158,7 @@ func walkWithOtherProjectsHidden(t *testing.T, part int) {
 	tour := witnessedTour(t)
 	sentByALogin, walking, walked := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	at := 0
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		route := tour.StepRoute(t, step)
 		if !usecases.KeyedMethodForTest(route) {
 			continue
@@ -687,7 +688,7 @@ func TestARepeatedReviewReadsWhatItsPersonSeesOnceItHasReadTheRun(t *testing.T) 
 func TestARepeatedDefinitionAnswersAsAFreshReadOnceItsAskIsHidden(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
-	steps := testserver.TourSteps()
+	steps := routetour.TourSteps()
 	at := slices.IndexFunc(steps, func(step testserver.TourStep) bool { return step.NameMethod() == "POST /api/v2/definitions" })
 	if at < 0 {
 		t.Fatal("the tour defines no words")

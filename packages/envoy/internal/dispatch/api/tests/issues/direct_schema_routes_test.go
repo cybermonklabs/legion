@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -120,7 +121,7 @@ func directSchemaSteps() []testserver.TourStep {
 		},
 	}
 	var steps []testserver.TourStep
-	for _, step := range append(testserver.TourSteps(), notice) {
+	for _, step := range append(routetour.TourSteps(), notice) {
 		if !slices.Contains(directSchemaRoutes, step.Route()) {
 			continue
 		}
@@ -186,7 +187,7 @@ func TestDocumentStepRoutesAnswerAfterFourInstallsAsWithNone(t *testing.T) {
 		"POST /api/v2/issues/{key}/parent-approvals":    false,
 		"POST /api/v2/artifacts/{id}/approval-requests": false,
 	}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		if _, held := reached[step.Route()]; !held || step.Status != http.StatusCreated {
 			continue
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -190,7 +191,7 @@ func walkWithTheDocumentServiceDown(t *testing.T) {
 func walkUnderADocumentFault(t *testing.T, tests []func(*testing.T), fault documentFault) {
 	t.Helper()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	steps, faulty, answered := testserver.TourSteps(), map[string]bool{}, 0
+	steps, faulty, answered := routetour.TourSteps(), map[string]bool{}, 0
 	for index := partOfWalk(t, tests); index < len(steps); index += len(tests) {
 		step := steps[index]
 		t.Run(step.NameMethod(), func(t *testing.T) {

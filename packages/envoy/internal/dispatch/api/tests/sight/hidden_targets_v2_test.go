@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -406,7 +407,7 @@ type hiddenTargetRow struct {
 func hiddenTargetRows(walk string, part, parts int) []hiddenTargetRow {
 	var rows []hiddenTargetRow
 	at := 0
-	for number, step := range testserver.TourSteps() {
+	for number, step := range routetour.TourSteps() {
 		if hiddenTargetsWalk(step) != walk || slices.Contains(leftOut, step.NameMethod()) {
 			continue
 		}
@@ -428,7 +429,7 @@ func TestEachStepIsARowOfOneWalkOverHiddenTargets(t *testing.T) {
 			}
 		}
 	}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		want := 1
 		if slices.Contains(leftOut, step.NameMethod()) {
 			want = 0
