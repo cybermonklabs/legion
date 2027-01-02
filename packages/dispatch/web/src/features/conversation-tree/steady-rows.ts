@@ -48,10 +48,14 @@ export function servedRowsOf(tree: AssembledTree): ReadonlyMap<string, readonly 
     const below = descendantOf(row.node);
     served.set(
       row.id,
-      (below?.others ?? row.node.serves ?? []).flatMap((address) => {
+      (below?.others ?? row.node.serves ?? []).flatMap((address): ServedRow[] => {
         const id = tree.byAddress.get(address);
         const target = id === undefined ? undefined : tree.rows.get(id);
-        if (target === undefined) return below === undefined ? [] : [{ words: address }];
+        if (target === undefined) {
+          const said = below?.named[address];
+          if (below === undefined) return [];
+          return [{ address, words: address, ...(said === undefined ? {} : { said }) }];
+        }
         if (target.id === row.parent) return [];
         return [{ id: target.id, words: firstLineIn(tree, target, 60) }];
       })

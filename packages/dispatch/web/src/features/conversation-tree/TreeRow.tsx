@@ -37,7 +37,7 @@ import {
 } from "./assemble";
 import { ChosenLabels } from "./ChosenLabels";
 import { checkFields, fieldLabel } from "./check-fields";
-import type { NodePlace } from "./conversation-wire";
+import type { NodePlace, ServedStatement } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
@@ -68,6 +68,8 @@ export interface RowHands {
 export interface ServedRow {
   readonly id?: string;
   readonly words: string;
+  readonly address?: string;
+  readonly said?: ServedStatement;
 }
 
 function DocumentQuote({ on }: { readonly on: NodePlace }): ReactNode {
@@ -244,7 +246,11 @@ function CheckLines({
         <Field name={fieldLabel("serves")}>
           {serves.map((served) =>
             served.id === undefined ? (
-              <ServedElsewhere address={served.words} key={served.words} />
+              <ServedElsewhere
+                address={served.address ?? served.words}
+                key={served.words}
+                said={served.said}
+              />
             ) : (
               <span className="block" key={served.id}>
                 <a

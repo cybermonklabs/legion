@@ -87,8 +87,14 @@ test("each place serves only the statement it stands under, and names the check'
   expect(rowOf(tree, second).node.serves).toEqual([R3]);
   const named = servedRowsOf(tree);
   const words = (id: string) => firstLineIn(tree, rowOf(tree, id), 60);
-  expect(named.get(first ?? "")).toEqual([{ id: R3_ROW, words: words(R3_ROW) }, { words: ABOVE }]);
-  expect(named.get(second ?? "")).toEqual([{ id: R1_ROW, words: words(R1_ROW) }, { words: ABOVE }]);
+  expect(named.get(first ?? "")).toEqual([
+    { id: R3_ROW, words: words(R3_ROW) },
+    { address: ABOVE, words: ABOVE },
+  ]);
+  expect(named.get(second ?? "")).toEqual([
+    { id: R1_ROW, words: words(R1_ROW) },
+    { address: ABOVE, words: ABOVE },
+  ]);
   expect(named.get(C1_ROW), "a check of this issue names what it did").toEqual([]);
 });
 

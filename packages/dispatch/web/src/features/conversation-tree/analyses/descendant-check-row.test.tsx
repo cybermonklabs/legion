@@ -129,6 +129,19 @@ test("a statement the check serves that is not drawn here shows its words once t
   );
 });
 
+test("a statement the check serves that is not drawn here shows the first line of the words the read gives with the check", async () => {
+  const words = "The child issue's statement, as the read names it.";
+  const tree = assembleTree(
+    withAnalyses(
+      servedBelow({ serves_statements: [{ address: ABOVE, text: `${words}\nIts second line.` }] })
+    )
+  );
+  const row = drawn(tree, UNDER_R1);
+  await waitFor(() =>
+    expect(row.querySelector(`[data-tree-serves-elsewhere="${ABOVE}"]`)?.textContent).toBe(words)
+  );
+});
+
 test("a proposed check of a child issue draws no Accept and no Reject, and a check of this issue draws no issue key", () => {
   const tree = assembleTree(withAnalyses(servedBelow({ state: "proposed" })));
   expect(drawn(tree, UNDER_R3).querySelector("[data-tree-acts]")).toBeNull();

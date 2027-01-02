@@ -3,6 +3,7 @@ import {
   type ConversationNode,
   type IssueTreeServingCheck,
   nodeAddress,
+  type ServedStatement,
 } from "../conversation-wire";
 import { rowIdOf } from "../row-id";
 import { documentReference } from "../tree-reference";
@@ -12,6 +13,7 @@ export interface Descendant {
   readonly document: boolean;
   readonly issue: string;
   readonly row: string;
+  readonly named: Readonly<Record<string, ServedStatement>>;
   readonly others: readonly string[];
 }
 
@@ -46,6 +48,21 @@ function statementAddress(node: ConversationNode): string | undefined {
     : undefined;
 }
 
+function namedOf(given: unknown): Readonly<Record<string, ServedStatement>> {
+  if (!Array.isArray(given)) return {};
+  const named: Record<string, ServedStatement> = {};
+  for (const each of given) {
+    if (typeof each !== "object" || each === null) continue;
+    const { address, text, text_tree } = each as { [Field in keyof ServedStatement]?: unknown };
+    if (!isString(address) || !isString(text) || text.trim() === "") continue;
+    named[address] =
+      typeof text_tree === "object" && text_tree !== null
+        ? { address, text, text_tree: text_tree as DisplayTree }
+        : { address, text };
+  }
+  return named;
+}
+
 function placed(
   given: unknown,
   statement: ConversationNode,
@@ -55,7 +72,7 @@ function placed(
   if (typeof given !== "object" || given === null) return undefined;
   const { address, attributes, author, issue, lenses, made_at, revision, serves, state } =
     given as Given;
-  const { text, text_tree } = given as Given;
+  const { serves_statements, text, text_tree, visibility } = given as Given;
   const document = isString(address) && DOCUMENT.test(address);
   const id = !isString(address)
     ? ""
@@ -77,6 +94,7 @@ function placed(
       address: isString(address) ? address : "",
       document,
       issue,
+      named: namedOf(serves_statements),
       others: [...new Set(listed)].filter((each) => each !== here),
       row: `${rowIdOf("check", id)}/${rowIdOf(statement.kind, statement.id)}`,
     },
@@ -103,7 +121,7 @@ function placed(
     ...(typeof text_tree === "object" && text_tree !== null
       ? { text_tree: text_tree as DisplayTree }
       : {}),
-    visibility: "project",
+    visibility: visibility === "author" ? "author" : "project",
   };
 }
 

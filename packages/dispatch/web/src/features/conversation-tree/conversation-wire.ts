@@ -58,7 +58,15 @@ export interface IssueTreeServingCheck {
   readonly serves: readonly string[];
   readonly attributes: Readonly<Record<string, string>>;
   readonly lenses?: readonly LensRead[];
-  readonly parent?: ConversationNode["parent"];
+  readonly parent?: string;
+  readonly serves_statements?: readonly ServedStatement[];
+  readonly visibility?: "project" | "author";
+}
+
+export interface ServedStatement {
+  readonly address: string;
+  readonly text: string;
+  readonly text_tree?: DisplayTree;
 }
 
 export type ConversationNode = Omit<
@@ -80,6 +88,8 @@ export type ConversationNode = Omit<
   readonly lenses?: readonly LensRead[];
   readonly readings?: readonly TreeReading[];
   readonly served_by_descendants?: readonly IssueTreeServingCheck[];
+  readonly served_by_descendants_count?: number;
+  readonly served_by_descendants_after?: string | null;
 };
 
 export type NodePlace = NonNullable<ConversationNode["on"]>;
