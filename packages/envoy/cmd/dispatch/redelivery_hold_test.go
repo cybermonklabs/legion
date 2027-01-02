@@ -973,6 +973,50 @@ func TestTheComparisonsAppCallsHoldForAListenerLimitAndWriteNothing(t *testing.T
 	}
 }
 
+// High 3: the comparison started the watch of the hold and made its first App call at once, so the
+// call could go out blind before the watch carried a limit the hold owes: one App-JWT request that
+// main's comparison, which read the listener's limit in the rate limits, did not send. Here the
+// bucket opens late, and the test waits for nothing before the lookup: the comparison's first
+// lookup must answer the listener's limit held and send GitHub nothing. Fails with the control
+// that lets the first App call go before the watch's first pass
+// (controls/compare/compare-first-call-blind.patch: the lookup goes to GitHub).
+func TestTheComparisonsFirstAppCallWaitsForTheWatchsFirstPass(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	h.listenerHoldAwaitingForwarding()
+	holds := newCompareAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook)
+	// The bucket opens a second late, or at once after the lookup returns, so a first call that
+	// does not wait for the watch's first pass goes out before the watch reads the hold.
+	lookedUp := make(chan struct{})
+	open := holds.open
+	holds.open = func(ctx context.Context) (bus.KeyValue, error) {
+		select {
+		case <-lookedUp:
+		case <-time.After(time.Second):
+		}
+		return open(ctx)
+	}
+	holds.watchFirst(ctx)
+	github := newAppJWTGitHub(t)
+	client, err := newCompareClient(&auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, github.url, h.limits, holds.read,
+		githubrate.NewCounter(), nil)
+	if err != nil || client == nil {
+		close(lookedUp)
+		t.Fatalf("UNKNOWN: the comparison's App client: %v, %v", client, err)
+	}
+	_, err = client.RepositoryInstallation(ctx, "acme", "widgets")
+	close(lookedUp)
+	var held *githubapp.RateLimitError
+	if !errors.As(err, &held) || !held.Held || github.requests.Load() != 0 {
+		t.Fatalf("the comparison's first lookup answered %v after %d requests, want the listener's limit held and none",
+			err, github.requests.Load())
+	}
+	if owed := h.owedAppLimits(); len(owed) != 1 {
+		t.Fatalf("the bucket owes Dispatch the App limits %v after the comparison, want the listener's one still owed", owed)
+	}
+}
+
 // Item 4: main's Dispatch counted the calls of the sweep it ran on its GitHub rate counter under the
 // caller kind webhook_redelivery (main's webhookSweeper gave the sweep's App client the counter).
 // The listener's sweep reports its calls over NATS, and Dispatch's webhook redelivery service
