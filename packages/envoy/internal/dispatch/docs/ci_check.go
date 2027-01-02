@@ -108,6 +108,14 @@ func CheckAttributesOfBlock(check displaymodel.CheckBlock) CheckAttributes {
 	}
 }
 
+// ReadsTheLiveDeploy reports whether the current deploy of a program decides check: a check of
+// production or of the graph that is due once the change is on the default branch.
+func ReadsTheLiveDeploy(check displaymodel.CheckBlock) bool {
+	subject, when := pmdoc.CheckSubject(check.Subject), pmdoc.CheckWhen(check.When)
+	return (subject == pmdoc.CheckSubjectProduction || subject == pmdoc.CheckSubjectGraph) &&
+		(when == pmdoc.CheckWhenAfterMerge || when == pmdoc.CheckWhenDefaultBranch)
+}
+
 func CarriesCICheck(check CheckAttributes) bool {
 	return check.CICheck != ""
 }

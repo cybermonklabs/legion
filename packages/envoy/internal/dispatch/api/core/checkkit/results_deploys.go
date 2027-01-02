@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -27,13 +28,8 @@ func programOf(check displaymodel.CheckBlock, deploys []model.Deploy) (string, s
 	}
 }
 
-func ReadsTheLiveDeploy(check displaymodel.CheckBlock) bool {
-	return (check.Subject == "production" || check.Subject == "graph") &&
-		(check.When == CheckWhenAfterMerge || check.When == CheckWhenDefaultBranch)
-}
-
 func (c *ComparisonReader) withLiveDeploy(ctx context.Context, check displaymodel.CheckBlock, compared comparison) comparison {
-	if !ReadsTheLiveDeploy(check) {
+	if !docs.ReadsTheLiveDeploy(check) {
 		return compared
 	}
 	compared.live = true
