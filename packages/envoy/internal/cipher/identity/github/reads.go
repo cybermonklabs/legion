@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // ReadEntry grants the runs of one GitHub workflow, on one branch and started by one event, a
@@ -35,7 +37,7 @@ type ReadEntry struct {
 }
 
 // readWorkflowsForm is the form of each entry BROKER_EXCHANGE_READ_WORKFLOWS lists.
-const readWorkflowsForm = "<repository>=<workflow path>=<ref>=<event>=<service>=<session>"
+const readWorkflowsForm = "<repository>=<repository ID>=<workflow path>=<ref>=<event>=<service>=<session>"
 
 const readSetting = "BROKER_EXCHANGE_READ_WORKFLOWS"
 
@@ -46,6 +48,8 @@ func checkReadEntry(entry ReadEntry) error {
 	switch {
 	case !validRepository(entry.Repository):
 		return errors.New("a repository is <owner>/<name>")
+	case !repositoryIDPattern.MatchString(entry.RepositoryID):
+		return errors.New("the repository ID must be a canonical positive decimal string")
 	case !deployWorkflowPathPattern.MatchString(entry.Workflow):
 		return fmt.Errorf("the workflow path %q must name a literal .yml or .yaml file in .github/workflows/", entry.Workflow)
 	}
@@ -55,8 +59,10 @@ func checkReadEntry(entry ReadEntry) error {
 	switch {
 	case !eventPattern.MatchString(entry.Event):
 		return fmt.Errorf("the event %q is not the name of a GitHub event, such as workflow_dispatch", entry.Event)
-	case strings.TrimSpace(entry.Service) == "":
-		return errors.New("the service is required, since the token names who reads")
+	case entry.Event == "pull_request_target":
+		return errors.New("the event pull_request_target is refused: GitHub runs it for a fork's pull request with the base branch's ref and workflow file, so the entry's ref cannot tell the fork's run from the repository's own")
+	case !record.ValidService(entry.Service) || entry.Service == policy.OwnerShared:
+		return fmt.Errorf("the service %q must be a service's name, lowercase letters, digits and hyphens, at most 64, and not %s, since the token names who reads", entry.Service, policy.OwnerShared)
 	case !exchange.ValidSession(entry.Session):
 		return errors.New(exchange.SessionRule)
 	}
@@ -67,11 +73,11 @@ func parseReadWorkflows(setting, value string) ([]ReadEntry, error) {
 	var entries []ReadEntry
 	seen := map[resultKey]bool{}
 	for _, text := range strings.Fields(value) {
-		fields := strings.SplitN(text, "=", 6)
-		if len(fields) != 6 || slices.Contains(fields, "") {
-			return nil, fmt.Errorf("%s must be %s entries, the session everything after the fifth =, got %q", setting, readWorkflowsForm, text)
+		fields := strings.SplitN(text, "=", 7)
+		if len(fields) != 7 || slices.Contains(fields, "") {
+			return nil, fmt.Errorf("%s must be %s entries, the session everything after the sixth =, got %q", setting, readWorkflowsForm, text)
 		}
-		entry := ReadEntry{Repository: fields[0], Workflow: fields[1], Ref: fields[2], Event: fields[3], Service: fields[4], Session: fields[5]}
+		entry := ReadEntry{Repository: fields[0], RepositoryID: fields[1], Workflow: fields[2], Ref: fields[3], Event: fields[4], Service: fields[5], Session: fields[6]}
 		if err := checkReadEntry(entry); err != nil {
 			return nil, fmt.Errorf("%s entry %q: %w", setting, text, err)
 		}
@@ -123,10 +129,14 @@ func (p *Provider) addReads(entries []ReadEntry) error {
 	return nil
 }
 
-// readRun answers a run of a read entry's workflow: the run's ref is the entry's, its job is
-// written in the workflow it entered through, and its event is the entry's. The token reads and
-// writes nothing: the entry's service and session, project scope none, no person, no project.
+// readRun answers a run of a read entry's workflow: the run's repository ID and ref are the
+// entry's, its job is written in the workflow it entered through, and its event is the entry's.
+// The token reads and writes nothing: the entry's service and session, project scope none, no
+// person, no project.
 func readRun(token map[string]any, key workflowKey, entry ReadEntry, workflowRef, jobRef, session string, projects []string) (exchange.Claims, error) {
+	if err := matchRepositoryID(token, entry.RepositoryID, "read entry of "+key.address()); err != nil {
+		return exchange.Claims{}, err
+	}
 	if key.ref != entry.Ref {
 		return exchange.Claims{}, fmt.Errorf("%w: no entry lists the workflow %s of %s on %s", exchange.ErrNoEntry, key.workflow, key.repository, key.ref)
 	}

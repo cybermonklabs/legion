@@ -102,7 +102,7 @@ For the permitted routes, read the `DeploysScope` declarations and the caller-in
 
 ## Read-only workflow tokens
 
-For a GitHub workflow that only reads Dispatch, such as a run that checks an answered ask before it acts, configure `BROKER_EXCHANGE_READ_WORKFLOWS` with the workflow's repository, file, branch, event, reader service and session.
+For a GitHub workflow that only reads Dispatch, such as a run that checks an answered ask before it acts, configure `BROKER_EXCHANGE_READ_WORKFLOWS` with the workflow's repository and its repository ID, file, branch, event, reader service and session.
 The [broker configuration reference](/legion/broker/reference/config/) gives the claims the broker compares.
 The run's token holds the OAuth scope `read` alone and names the reader service and no person, so Dispatch holds it to the read routes, as it holds every read-only token, and sees only what such a token sees.
 

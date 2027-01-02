@@ -80,17 +80,21 @@ type Config struct {
 	Results []ResultEntry
 	Deploys []DeployEntry
 	// BROKER_EXCHANGE_READ_WORKFLOWS: the GitHub workflows whose runs exchange their token for one
-	// that only reads, whitespace-separated <repository>=<workflow path>=<ref>=<event>=<service>=<session>
-	// entries, every field required and the session everything after the fifth "=", such as
-	// example-org/example-repo=.github/workflows/runbook.yaml=refs/heads/main=workflow_dispatch=example-reader=example-reader.
-	// A run is the entry's only where its repository claim is the entry's repository, its ref claim
-	// is the entry's ref, its workflow_ref is <repository>/<workflow path>@<ref>, its job_workflow_ref
-	// is that same workflow_ref (the job is written in the entry's workflow, not in a reusable
-	// workflow it calls), and its event_name is the entry's event; each is compared exactly. The
-	// workflow path names a literal .yml or .yaml file in .github/workflows/, the ref one branch
-	// spelled whole (refs/heads/<name>, no wildcard), and the event a GitHub event's name, such as
-	// workflow_dispatch, so a push, a schedule or a pull_request_target run of the same workflow on
-	// the same branch is not the entry's. The token names the service and no person, carries no
+	// that only reads, whitespace-separated <repository>=<repository ID>=<workflow path>=<ref>=<event>=<service>=<session>
+	// entries, every field required and the session everything after the sixth "=", such as
+	// example-org/example-repo=12345=.github/workflows/runbook.yaml=refs/heads/main=workflow_dispatch=example-reader=example-reader.
+	// A run is the entry's only where its repository claim is the entry's repository, its
+	// repository_id claim is the entry's repository ID, its ref claim is the entry's ref, its
+	// workflow_ref is <repository>/<workflow path>@<ref>, its job_workflow_ref is that same
+	// workflow_ref (the job is written in the entry's workflow, not in a reusable workflow it
+	// calls), and its event_name is the entry's event; each is compared exactly. The repository ID
+	// is a positive decimal integer without leading zeros, the workflow path names a literal .yml or
+	// .yaml file in .github/workflows/, the ref one branch spelled whole (refs/heads/<name>, no
+	// wildcard), and the event a GitHub event's name, such as workflow_dispatch, so a push, a
+	// schedule or a pull_request_target run of the same workflow on the same branch is not the
+	// entry's. The event may not be pull_request_target, which GitHub runs for a fork's pull request
+	// with the base branch's ref. The service is a service's name (lowercase letters, digits and
+	// hyphens, at most 64, not shared). The token names the service and no person, carries no
 	// project, holds the project scope none and the OAuth scope read alone, and carries the entry's
 	// session; a run that names another session or any project is refused. A run of the workflow
 	// whose job is written in a result entry's workflow stays that entry's. Refused at start: an entry
