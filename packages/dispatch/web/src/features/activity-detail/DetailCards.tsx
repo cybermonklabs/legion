@@ -109,7 +109,7 @@ function SplitBar({ max, time }: { readonly max: number; readonly time: SpanTime
       <span
         className="block h-3 min-w-px bg-link"
         style={{ width: width(split.model) }}
-        title={`model ${hoursFigure(split.model)} h`}
+        title={`model outside tool calls ${hoursFigure(split.model)} h`}
       />
       <span
         className="block h-3 min-w-px bg-progress"

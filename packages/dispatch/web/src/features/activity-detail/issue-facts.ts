@@ -117,7 +117,7 @@ export function agentFacts(
       return {
         agent,
         failed: newestRoundFailed(results),
-        last: timeOf(agent.last_step?.at ?? agent.last_event_at),
+        last: timeOf(agent.last_step?.at),
         name: names.get(agent.session_id) ?? roleName(agent.role),
         open: ended === null && agent.alive !== false,
         results,
@@ -136,10 +136,16 @@ export function atWork(facts: AgentFacts, now: number): boolean {
   return facts.open && facts.last !== null && now - facts.last < AT_WORK_MS;
 }
 
+export function noStepWords(figures: { readonly time_by_part: SpanTime | null }): string {
+  return figures.time_by_part === null ? "no agent data" : "no step in these days";
+}
+
 export function agentState(facts: AgentFacts, now: number): ChartState {
   const title = facts.last === null ? undefined : `last step ${utcDayClock(facts.last)}`;
   if (facts.open) {
-    if (facts.last === null) return { text: "open · no agent data", tone: "still" };
+    if (facts.last === null) {
+      return { text: `open · ${noStepWords(facts.agent)}`, tone: "still" };
+    }
     const quiet = now - facts.last;
     return quiet < AT_WORK_MS
       ? { text: `last step ${agoWords(quiet)} ago`, title, tone: "work" }
@@ -148,7 +154,7 @@ export function agentState(facts: AgentFacts, now: number): ChartState {
   const stopped = facts.stop ?? facts.last;
   const words = [
     stopped === null ? "stopped" : `stopped ${agoWords(now - stopped)} ago`,
-    facts.last === null ? "no agent data" : `last step ${whenWords(facts.last, now)}`,
+    facts.last === null ? noStepWords(facts.agent) : `last step ${whenWords(facts.last, now)}`,
   ].filter((part): part is string => part !== null);
   return facts.failed
     ? { lead: "failed", text: words.join(" · "), title, tone: "bad" }

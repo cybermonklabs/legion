@@ -39,6 +39,7 @@ import {
   AT_WORK_MS,
   compactionTimes,
   endedOf,
+  noStepWords,
   subagentCounts,
   subagentState,
   sumTimes,
@@ -95,7 +96,7 @@ interface SessionFacts {
 
 function sessionFacts(detail: SessionDetail, events: readonly DispatchEvent[]): SessionFacts {
   const now = Date.parse(detail.observed_at);
-  const last = timeOf(detail.last_step?.at ?? detail.last_event_at);
+  const last = timeOf(detail.last_step?.at);
   const ended = endedOf(detail);
   const atWork = last !== null && now - last < AT_WORK_MS;
   const open = ended === null && (detail.alive === true || (detail.alive === null && atWork));
@@ -135,14 +136,16 @@ function EndLine({
   if (facts.open) {
     tone = facts.atWork ? "work" : "still";
     lead = facts.atWork ? "At work" : "Open, quiet";
-    if (facts.last === null) rest.push("no agent data");
+    if (facts.last === null) rest.push(noStepWords(detail));
     else if (facts.atWork)
       rest.push(`last step ${agoWords(Math.max(60_000, now - facts.last))} ago`);
     else rest.push(`last step ${utcDayClock(facts.last)} (${agoWords(now - facts.last)} ago)`);
   } else {
     tone = facts.failed ? "bad" : "plain";
     lead = facts.failed ? "Failed" : "Stopped";
-    rest.push(facts.last === null ? "no agent data" : `last step ${whenWords(facts.last, now)}`);
+    rest.push(
+      facts.last === null ? noStepWords(detail) : `last step ${whenWords(facts.last, now)}`
+    );
     if (ended !== null) {
       const at = Date.parse(ended.at);
       const sameDay = facts.last !== null && utcDay(at) === utcDay(facts.last);
@@ -235,9 +238,9 @@ function countParts(detail: SessionDetail, facts: SessionFacts): ReactNode[] {
   return parts;
 }
 
-function sessionState(facts: SessionFacts, now: number): ChartState {
+function sessionState(facts: SessionFacts, now: number, noStep: string): ChartState {
   if (facts.open) {
-    if (facts.last === null) return { text: "open · no agent data", tone: "still" };
+    if (facts.last === null) return { text: `open · ${noStep}`, tone: "still" };
     return facts.atWork
       ? { text: `last step ${agoWords(now - facts.last)} ago`, tone: "work" }
       : { text: `open · last step ${agoWords(now - facts.last)} ago`, tone: "still" };
@@ -245,7 +248,7 @@ function sessionState(facts: SessionFacts, now: number): ChartState {
   const stopped = facts.end ?? facts.last;
   const text = [
     stopped === null ? "stopped" : `stopped ${agoWords(now - stopped)} ago`,
-    facts.last === null ? "no agent data" : `last step ${whenWords(facts.last, now)}`,
+    facts.last === null ? noStep : `last step ${whenWords(facts.last, now)}`,
   ].join(" · ");
   return facts.failed ? { lead: "failed", text, tone: "bad" } : { text, tone: "plain" };
 }
@@ -276,7 +279,7 @@ function sessionRows(detail: SessionDetail, facts: SessionFacts): ChartRow[] {
       open: facts.start === null ? null : { from: facts.start, to: facts.open ? null : facts.end },
       size: "big",
       stages,
-      state: sessionState(facts, now),
+      state: sessionState(facts, now, noStepWords(detail)),
       stop: ended === null ? null : { at: Date.parse(ended.at), failed: facts.failed },
       work: workBuckets(detail.activity, detail.bucket_ms),
     },

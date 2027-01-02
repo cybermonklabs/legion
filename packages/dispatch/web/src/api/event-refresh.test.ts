@@ -12,7 +12,7 @@ import {
   referencedByCountQuery,
   referencedByPagesQuery,
 } from "../features/refs/referenced-by-pages";
-import { eventRefreshTargets } from "./event-refresh";
+import { accessChangeReads, eventRefreshTargets, lostConnectionReads } from "./event-refresh";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import { issueReferenceCountsQuery, issueReferencesPageQuery } from "./reference-reads";
@@ -296,3 +296,17 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
     client.clear();
   }
 );
+
+test("a reconnect gap and an access change drop each Activity read", () => {
+  for (const reads of [lostConnectionReads, accessChangeReads]) {
+    const client = new QueryClient();
+    const activity: readonly QueryKey[] = [
+      ["activity", "issue-sessions", "CORE-1"],
+      ["activity", "session", "01a2f3c4"],
+    ];
+    for (const queryKey of activity) client.setQueryData(queryKey, { held: true });
+    refreshQueries(client, reads);
+    expect(activity.filter((key) => client.getQueryData(key) !== undefined)).toEqual([]);
+    client.clear();
+  }
+});
