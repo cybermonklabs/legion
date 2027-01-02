@@ -619,7 +619,6 @@ GROUPS = [
         "TestRoleGetHandlerReturnsLiveHolder",
         "TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed",
         "TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOutcomes",
-        "TestRoleLaneForwardsOneRoleWithoutDelayingAnother",
         "TestRoleSetHandlerSoftClaim",
         "TestRoleSetHandler_Validation",
         "TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailure",

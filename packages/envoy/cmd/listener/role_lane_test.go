@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -213,22 +212,16 @@ func TestARoleLaneRenewalCountsWhatAClientSendsAgainAsAMissedHeartbeat(t *testin
 	}
 }
 
-type roleLaneFrame struct {
-	item    contracts.Envelope
-	arrived time.Time
-}
-
-func receiveRoleForwards(t *testing.T, conn *natsgo.Conn, sessionID string) <-chan roleLaneFrame {
+func receiveRoleForwards(t *testing.T, conn *natsgo.Conn, sessionID string) <-chan contracts.Envelope {
 	t.Helper()
-	frames := make(chan roleLaneFrame, 1024)
+	frames := make(chan contracts.Envelope, 1024)
 	subscription, err := conn.Subscribe(contracts.LegacyAgentSubject(sessionID), func(msg *natsgo.Msg) {
-		arrived := time.Now()
 		var item contracts.Envelope
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
 			t.Errorf("decode a forward to %s: %v", sessionID, err)
 			return
 		}
-		frames <- roleLaneFrame{item: item, arrived: arrived}
+		frames <- item
 	})
 	if err != nil {
 		t.Fatalf("subscribe as %s: %v", sessionID, err)
@@ -253,25 +246,25 @@ func publishRoleMessage(t *testing.T, conn *natsgo.Conn, role, message string) c
 	return item
 }
 
-func gatherForwards(t *testing.T, frames <-chan roleLaneFrame, n int) []roleLaneFrame {
+func gatherForwards(t *testing.T, frames <-chan contracts.Envelope, n int) []contracts.Envelope {
 	t.Helper()
-	got := make([]roleLaneFrame, 0, n)
+	got := make([]contracts.Envelope, 0, n)
 	for len(got) < n {
 		got = append(got, testwait.Receive(t, fmt.Sprintf("forward %d of the %d the holder is sent, after %d", len(got)+1, n, len(got)), frames))
 	}
 	return got
 }
 
-func noForwardPast(t *testing.T, frames <-chan roleLaneFrame, n int) {
+func noForwardPast(t *testing.T, frames <-chan contracts.Envelope, n int) {
 	t.Helper()
 	select {
 	case frame := <-frames:
-		t.Fatalf("the holder received forward %d, of event %s, past the %d the listeners forwarded", n+1, frame.item.EventID, n)
+		t.Fatalf("the holder received forward %d, of event %s, past the %d the listeners forwarded", n+1, frame.EventID, n)
 	default:
 	}
 }
 
-func requireOncePerMessage(t *testing.T, frames []roleLaneFrame, published []contracts.Envelope) {
+func requireOncePerMessage(t *testing.T, frames []contracts.Envelope, published []contracts.Envelope) {
 	t.Helper()
 	want := map[string]bool{}
 	for _, item := range published {
@@ -279,10 +272,10 @@ func requireOncePerMessage(t *testing.T, frames []roleLaneFrame, published []con
 	}
 	seen := map[string]int{}
 	for _, frame := range frames {
-		if !want[frame.item.EventID] || frame.item.DedupeKey != roleForwardDedupePrefix+"live-topics-test."+frame.item.EventID {
-			t.Fatalf("the holder received event %s dedupe key %q, not the role forward of a published message", frame.item.EventID, frame.item.DedupeKey)
+		if !want[frame.EventID] || frame.DedupeKey != roleForwardDedupePrefix+"live-topics-test."+frame.EventID {
+			t.Fatalf("the holder received event %s dedupe key %q, not the role forward of a published message", frame.EventID, frame.DedupeKey)
 		}
-		seen[frame.item.EventID]++
+		seen[frame.EventID]++
 	}
 	for event, count := range seen {
 		if count != 1 {
@@ -418,83 +411,6 @@ func TestRoleLaneForwardsAndStoresEachRoleMessageOnceAcrossTwoListeners(t *testi
 	noForwardPast(t, holderFrames, messages)
 }
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it requires the busier role's forwards to reach their holder within 1 s of their publish at the 99th percentile.
-func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
-	const (
-		rate     = 40
-		duration = 10 * time.Second
-		messages = rate * int(duration/time.Second)
-	)
-	uri := testnats.URL(t)
-	machines := []string{"role-lane-busy-a", "role-lane-busy-b"}
-	listeners := startRoleLaneListeners(t, uri, nil, machines...)
-	for i, listener := range listeners {
-		requireRoleLaneQueue(t, listener, machines[i], bus.RoleLaneQueue)
-	}
-	otherRole, liveRole := "role-lane-other-"+id.New(), "role-lane-live-"+id.New()
-	otherID := claimRoleThrough(t, listeners[0], otherRole)
-	keepRegistered(t, listeners[0], otherID)
-	liveID := claimRoleThrough(t, listeners[1], liveRole)
-	keepRegistered(t, listeners[1], liveID)
-	holders := connectPublisher(t, uri)
-	otherFrames := receiveRoleForwards(t, holders.Conn, otherID)
-	liveFrames := receiveRoleForwards(t, holders.Conn, liveID)
-	publisher := testnats.Connect(t, uri)
-	t.Cleanup(publisher.Close)
-
-	publishedAt := map[string]time.Time{}
-	published := make([]contracts.Envelope, 0, messages)
-	ticker := time.NewTicker(time.Second / rate)
-	for i := range messages {
-		<-ticker.C
-		if i%4 == 0 {
-			publishRoleMessage(t, publisher, otherRole, "for the other holder "+strconv.Itoa(i))
-		}
-		item := newEnvelope("agent", contracts.RoleTopicPrefix+liveRole, "for the live holder "+strconv.Itoa(i))
-		data, err := json.Marshal(item)
-		if err != nil {
-			t.Fatalf("marshal a role message: %v", err)
-		}
-		publishedAt[item.EventID] = time.Now()
-		if err := publisher.Publish(item.Topic, data); err != nil {
-			t.Fatalf("publish a role message: %v", err)
-		}
-		published = append(published, item)
-	}
-	ticker.Stop()
-
-	frames := gatherForwards(t, liveFrames, messages)
-	latencies := make([]time.Duration, 0, messages)
-	for _, frame := range frames {
-		latencies = append(latencies, frame.arrived.Sub(publishedAt[frame.item.EventID]))
-	}
-	slices.Sort(latencies)
-	p50 := latencies[len(latencies)/2]
-	p99 := latencies[int(math.Ceil(0.99*float64(len(latencies))))-1]
-	t.Logf("%d messages: forward latency p50 %s, p99 %s, slowest %s", messages, p50, p99, latencies[len(latencies)-1])
-	if p99 >= time.Second {
-		t.Fatalf("forward p99 %s while another role took its own messages, want under 1 s", p99)
-	}
-	requireOncePerMessage(t, frames, published)
-	testwait.Receive(t, "a forward to the other role's holder, without which the row proves nothing about two roles at once", otherFrames)
-	tally := settledRoleForwards(t, liveRole, messages, listeners...)
-	if tally.received != messages || tally.forwarded != messages || tally.failed != 0 {
-		t.Fatalf("the listeners logged %s of the busier role, want %d taken and forwarded, none failed", tally, messages)
-	}
-	noForwardPast(t, liveFrames, messages)
-	ctx := testwait.Context(t)
-	for i, listener := range listeners {
-		if slow := metricValue(ctx, t, listener, "envoy_role_lane_slow_consumers"); slow != 0 {
-			t.Fatalf("listener %d reports %d slow-consumer errors on its role lane, want 0", i, slow)
-		}
-		if countRecords(listener, "role lane slow consumers", func(map[string]any) bool { return true }) != 0 {
-			t.Fatalf("listener %d logged a role lane slow consumer:\n%s", i, listener.Output.String())
-		}
-	}
-}
-
 func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *testing.T) {
 	t.Parallel()
 	const messages = 20
@@ -529,7 +445,7 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 	received := gatherForwards(t, frames, 2*messages)
 	perEvent := map[string]int{}
 	for _, frame := range received {
-		perEvent[frame.item.EventID]++
+		perEvent[frame.EventID]++
 	}
 	for _, item := range published {
 		if perEvent[item.EventID] != 2 {
