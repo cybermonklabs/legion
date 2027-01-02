@@ -722,8 +722,16 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 		return
 	}
 	var between []string
+	viewerReads := 0
 	for _, statement := range statements[begin+1 : commit] {
-		between = append(between, statement.Sent)
+		switch {
+		case routeStatus && strings.Contains(statement.Sent, access.VisibleProjectsSQL):
+			viewerReads++
+		case routeStatus && (asksWhichAgentsAreSeen(statement.Sent) ||
+			strings.HasPrefix(statement.Sent, "savepoint ") || strings.HasPrefix(statement.Sent, "release savepoint ")):
+		default:
+			between = append(between, statement.Sent)
+		}
 		writes, readable := apitest.DriveWritesOf(statement.Sent)
 		for _, write := range writes {
 			if write != "insert issue_continuations" && write != "insert issue_continuation_keys" {
@@ -740,6 +748,9 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 		}
 	}
 	if routeStatus {
+		if viewerReads != 1 || commit <= begin+1 || !strings.Contains(statements[begin+1].Sent, access.VisibleProjectsSQL) {
+			t.Errorf("%s: read the caller's projects %d times inside the snapshot, want once before filtering the roster and list", label, viewerReads)
+		}
 		rosterAt := slices.IndexFunc(statements, func(s apitest.SpeedStatement) bool { return readsRouteRoster(s.Sent) })
 		if reads := countMatching(statements, readsRouteRoster); reads != 1 || rosterAt > begin {
 			t.Errorf("%s: read the roster %d times, the first at statement %d, want once before its BEGIN at %d", label, reads, rosterAt, begin)

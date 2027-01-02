@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -50,12 +49,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
 	}
-	viewer, err := s.ViewerAt(r.Context(), caller)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.AnswerIssueListV2(w, r, viewer, projects, query.Ref, query.IssueFiltersV2, core.RequestKeyLogin(caller, human))
+	s.AnswerIssueListV2(w, r, projects, query.Ref, query.IssueFiltersV2, core.RequestKeyLogin(caller, human))
 }
 
 func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +72,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 	if RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
 		return
 	}
-	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
+	s.AnswerIssueListV2(w, r, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
 }
 
 func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -274,7 +268,7 @@ func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filter
 	return actor.ID, ok
 }
 
-func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects []string, ref *string, filters IssueFiltersV2, owner string) {
+func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, projects []string, ref *string, filters IssueFiltersV2, owner string) {
 	var window keyset.Page
 	if page := core.V2Page(r); page != nil {
 		window = *page
@@ -289,16 +283,8 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	include := apiissues.IssueListIncludesOf(filters.Include)
-	var refKeys []string
 	cut, atCut := asof.CutFrom(r.Context())
-	if ref != nil && !include.InSnapshot() && (filters.Continuation || filters.ChangedAfter != nil || filters.RouteStatus != "" || atCut) {
-		named, err := apiissues.Of(s.Server).IssueRefKeys(r.Context(), *ref)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		refKeys, ref = named, nil
-	} else if ref != nil {
+	if ref != nil {
 		if err := validateIssueRef(*ref); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -364,16 +350,21 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
-	if !viewer.Open {
-		advances, noAdvances, anyAdvances = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own), false, false
-	}
 	routeStatus := filters.RouteStatus
+	var restrictAdvances func([]any)
+	if len(filters.Advances) != 0 {
+		restrictAdvances = func(common []any) {
+			const advancesSlot = 10
+			common[advancesSlot] = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own)
+			common[advancesSlot+1], common[advancesSlot+2] = false, false
+		}
+	}
 	takeable := filters.Claim == "takeable"
 	unclaimed := filters.Claim == "unclaimed"
 	var claimRoster *core.RouteRoster
 	var blockingClaimHolders []string
 	if takeable {
-		roster, ok := s.boardClaimRoster(w, r, routeStatus != "")
+		roster, ok := s.boardClaimRoster(w, r)
 		if !ok {
 			return
 		}
@@ -388,7 +379,6 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	open := filters.Open || routeStatus != ""
 	statuses := ParseStatusFilter(filters.Status)
 	parent := strings.TrimSpace(filters.Parent)
-	viewerArg := access.VisibilityArgument(viewer)
 
 	var filterSet v2IssueFilterSet
 	anchor := ""
@@ -397,18 +387,9 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		anchor = strings.TrimSpace(*filters.Ancestor)
 	}
 	var keySet []string
-	switch {
-	case filters.Key != nil && refKeys != nil:
-		filterSet.Key = true
-		keySet = intersectKeySlices(dedupeTrimmedKeys(filters.Key), refKeys)
-	case filters.Key != nil:
-		filterSet.Key = true
+	filterSet.Key = filters.Key != nil || ref != nil
+	if filters.Key != nil {
 		keySet = append([]string{}, dedupeTrimmedKeys(filters.Key)...)
-	case refKeys != nil:
-		filterSet.Key = true
-		keySet = refKeys
-	case ref != nil:
-		filterSet.Key = true
 	}
 	if filters.CheckIn != nil {
 		checkIns, err := apiissues.CheckInSessionKeys(r.Context(), s.Deps.Store.Pool, *filters.CheckIn)
@@ -423,7 +404,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		keySet = checkIns
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
-	if !include.InSnapshot() && ref == nil && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+	if !include.Any() && ref == nil && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter && r.PathValue("key") == "" {
 		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery, nil))
 		return
 	}
@@ -436,17 +417,14 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			advances, noAdvances, anyAdvances,
 			filters.Moved, filters.Own, labelsFrom, labelsTo,
 			store.MicrosecondCeiling(filters.UpdatedTo),
-			viewerArg,
+			nil,
 		}
 	}
 	if atCut {
-		s.answerIssueListV2AtCut(w, r, cut, order, shared(), keySet, filters.PageQuery, window)
+		read := v2IssueListRead{order: order, common: shared(), keys: keySet, ref: ref,
+			page: filters.PageQuery, window: window, restrictAdvances: restrictAdvances}
+		s.answerIssueListV2AtCut(w, r, cut, read)
 		return
-	}
-	noProjectSeen := false
-	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
-		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
-		noProjectSeen = len(projects) == 0
 	}
 	if filters.Continuation {
 		if noAdvances && anyAdvances && !filters.Own {
@@ -465,10 +443,11 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	plainPage := !filters.Pinned && routeStatus == ""
 	read := v2IssueListRead{
 		filters: filterSet, order: order, common: common,
-		anchor: anchor, keys: keySet, ref: ref, projects: projects, statuses: statuses, viewer: viewerArg,
+		anchor: anchor, keys: keySet, ref: ref, projects: projects, statuses: statuses,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
-		routeStatus: routeStatus, page: filters.PageQuery, noProjectSeen: noProjectSeen,
+		routeStatus: routeStatus, page: filters.PageQuery,
 		known: claimRoster, include: include, window: window,
+		restrictAdvances: restrictAdvances,
 	}
 	switch {
 	case filterSet.ChangedAfter:
@@ -484,7 +463,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			read.continued.stored = namesPriority || namesAdvances
 			read.continued.drops = namesPriority && apiissues.Of(s.Server).PrioritySideDrops(r.Context(), priorities, unsetPriority)
 		}
-		s.answerContinuedIssueListV2(w, r, read, newIssueContinuationRow(r, owner, viewer.Sees))
+		s.answerContinuedIssueListV2(w, r, read, newIssueContinuationRow(r, owner))
 		return
 	case filterSet.hasFilter():
 		s.answerFilteredIssueListV2(w, r, read)
@@ -499,9 +478,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
 			stored: stored, drops: drops, counted: counted, everyProject: order.ofColumns() && !filters.Pinned && len(projects) == 0,
 		},
-		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
+		common: common, projects: projects, statuses: statuses,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.PageQuery, window: read.window,
 		listed: claimRoster, include: include,
+		restrictAdvances: restrictAdvances,
 	}
 	if plain.texts.board {
 		plain.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
@@ -512,20 +492,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		if claimRoster != nil {
 			roster = *claimRoster
 		} else {
-			roster, rosterErr = s.ReadListingRoster(r.Context(), routeStatus)
+			roster, rosterErr = s.readListingRosterOnArrival(r.Context(), routeStatus)
 		}
 		plain.fetched, plain.fetchErr = &roster, rosterErr
-		if ListingRosterJudges(roster, rosterErr, routeStatus) {
-			argument, err := RouteStatusArgumentOf(roster, routeStatus)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			plain.texts.routed, plain.listed, plain.roster = true, &roster, argument
-			if order.ofColumns() {
-				plain.routeStatus = ""
-			}
-		}
+		plain.texts.routed = ListingRosterJudges(roster, rosterErr, routeStatus)
 	}
 	s.answerPlainIssueListV2(w, r, plain)
 }

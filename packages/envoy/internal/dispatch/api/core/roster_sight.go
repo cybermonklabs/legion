@@ -101,21 +101,33 @@ func (s *Server) SeeAgentsOf(ctx context.Context, roster RouteRoster, shown []Ro
 
 // SeeAgentsOfIn is SeeAgentsOf for a read that holds tx open, which stays usable where the statement fails.
 func (s *Server) SeeAgentsOfIn(ctx context.Context, tx pgx.Tx, roster RouteRoster, shown []RouteAndClaim) (RouteRoster, error) {
-	return roster.seeingAgentsOf(ctx, shown, func(ids []string, viewer model.Viewer) (told map[string]bool, err error) {
+	return roster.seeingAgentsOf(ctx, shown, listenerSightIn(ctx, tx))
+}
+
+func listenerSightIn(ctx context.Context, tx pgx.Tx) sightQuestion {
+	return func(ids []string, viewer model.Viewer) (told map[string]bool, err error) {
 		err = pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
 			told, err = askListenerSessions(ctx, savepoint, ids, viewer)
 			return err
 		})
 		return told, err
-	})
+	}
 }
 
 // SeeEveryAgent returns roster for a read that picks issues by who holds their routes, so that it needs each agent before it
 // knows the issues. What the roster shows stays as this read found it, so a page agrees with its picks.
 func (s *Server) SeeEveryAgent(ctx context.Context, roster RouteRoster) (RouteRoster, error) {
+	return roster.seeingEveryAgent(s.sightQuestion(ctx))
+}
+
+func (s *Server) SeeEveryAgentIn(ctx context.Context, tx pgx.Tx, roster RouteRoster) (RouteRoster, error) {
+	return roster.readBy(ctx).seeingEveryAgent(listenerSightIn(ctx, tx))
+}
+
+func (roster RouteRoster) seeingEveryAgent(ask sightQuestion) (RouteRoster, error) {
 	if roster.sight != nil && len(roster.Sessions) != 0 {
 		var err error
-		if roster, err = roster.seeing(roster.byID, s.sightQuestion(ctx)); err != nil {
+		if roster, err = roster.seeing(roster.byID, ask); err != nil {
 			return RouteRoster{}, err
 		}
 	}
