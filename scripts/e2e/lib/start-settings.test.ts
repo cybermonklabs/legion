@@ -2892,7 +2892,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ),
       },
       {
-        why: "there in agent-tree-stop.sh runs one of five texts of the script itself in an issue's pod: the list of an issue's processes, tail, date, kill and a writer. Its arguments are the issue key, the path of a file and a process ID. None is a secret-named setting.",
+        why: "there in agent-tree-stop.sh runs one of three texts of the script itself in an issue's pod: the list of an issue's processes, tail and date. Its arguments are the issue key, the path of a file and processes. None is a secret-named setting.",
         refused: [
           'scripts/e2e/agent-tree-stop.sh:162: sh "$2": a command string that is not literal text, which this reader does not read',
         ],

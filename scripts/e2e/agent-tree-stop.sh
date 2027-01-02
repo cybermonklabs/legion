@@ -25,8 +25,8 @@ while both files of the outside issue grow on. No agent starts on the tree in Ba
 runs again, and for --quiet seconds (600) no agent starts on the child or the grandchild. Then the child is moved to
 Backlog and back: it runs again, and no agent starts on the grandchild.
 
-control: the script starts a writer in the grandchild's pod, outside the agents, where the stop cannot reach it, and
-the case holds only when the check fails on that writer.
+control: the script makes the grandchild outside the tree and judges it as one below the child. The stop cannot reach
+it, and the case holds only when the check names that grandchild in each way, and nothing else.
 
 The guide is scripts/e2e/docs/agent-tree-stop.md. Exit 0 is PASS, 1 is FAIL, and 2 is UNKNOWN: the script could not
 see what it judges.
@@ -62,12 +62,14 @@ judge() {
 }
 
 control_verdict() {
-  if grep -qE '^grandchild: job wrote [0-9.]+ seconds after the stop$' <<<"$1"; then
-    echo "PASS: the check failed on the writer that the stop could not reach"
-  elif [ "$2" = gone ]; then
-    echo "UNKNOWN: the pod ended with the stop, so the writer outside the agents could not write on"
+  local want='grandchild: turn wrote N seconds after the stop
+grandchild: job wrote N seconds after the stop
+grandchild: processes are left
+grandchild: an agent started while the tree was in Backlog'
+  if [ "$(sed -E 's/[0-9.]+ seconds/N seconds/' <<<"$1")" = "$want" ]; then
+    echo "PASS: the check failed on the issue that the stop could not reach, and on no other"
   else
-    echo "FAIL: the check did not fail on the writer that the stop could not reach"
+    echo "FAIL: the check must fail on the issue that the stop could not reach, and on no other"
   fi
 }
 
@@ -97,16 +99,20 @@ self_test() {
   expect "grandchild: an agent started when only the child was moved back" '.childResume.grandchild = true'
   expect "UNKNOWN the record lacks an issue of the tree or the outside one" 'del(.tree.grandchild)'
   rm -f "$record"
-  # said WANTED JUDGEMENT POD
   verdict() {
     local said
-    said=$(control_verdict "$2" "$3")
+    said=$(control_verdict "$2")
     [[ $said == "$1:"* ]] || { printf 'FAIL self-test control "%s", want %s, got "%s"\n' "$2" "$1" "$said" >&2; faults=1; }
   }
-  verdict PASS "grandchild: job wrote 41.2 seconds after the stop" here
-  verdict FAIL "child: job wrote 41.2 seconds after the stop" here
-  verdict FAIL "" here
-  verdict UNKNOWN "" gone
+  local missed='grandchild: turn wrote 71.2 seconds after the stop
+grandchild: job wrote 70.9 seconds after the stop
+grandchild: processes are left
+grandchild: an agent started while the tree was in Backlog'
+  verdict PASS "$missed"
+  verdict FAIL ""
+  verdict FAIL "child: turn wrote 41.2 seconds after the stop
+$missed"
+  verdict FAIL "${missed#*$'\n'}"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
 }
@@ -146,7 +152,6 @@ tree=(root child grandchild)
 names=("${tree[@]}" outside)
 declare -A issue=() pod=() turn=() job=() seen=() ended=() followed=()
 followers=()
-planted=''
 mkdir -p "$dir"
 evidence=$dir/stop
 mkdir "$evidence"
@@ -168,8 +173,6 @@ finish() {
   local status=$? name
   trap '' INT TERM HUP
   [ ${#followers[@]} -eq 0 ] || kill "${followers[@]}" 2>/dev/null || true
-  # shellcheck disable=SC2016
-  [ -z "$planted" ] || (there grandchild 'kill "$1"' "$planted") 2>/dev/null || true
   # A parent stays open while its child is, so the children go first.
   for name in grandchild child root outside; do
     [ -e "$dir/$name/manifest.json" ] || continue
@@ -261,7 +264,7 @@ for name in "${names[@]}"; do
   parent=()
   case $name in
     child) parent=(--parent "${issue[root]}") ;;
-    grandchild) parent=(--parent "${issue[child]}") ;;
+    grandchild) [ "$case" = control ] || parent=(--parent "${issue[child]}") ;;
   esac
   runner "$name" create --case "agent-tree-stop-$program-$case-$name" --spec-file "$spec" "${parent[@]}" ||
     unknown "the $name issue was not made"
@@ -271,15 +274,6 @@ for name in "${names[@]}"; do
 done
 within 3600 "the implementer of each issue runs $program and started its two writers" writers_found ||
   unknown "not each issue has an implementer on $program with its two writers; see $evidence"
-
-if [ "$case" = control ]; then
-  job[grandchild]=/tmp/agent-stop-control-${issue[grandchild]}.log
-  # shellcheck disable=SC2016
-  planted=$(there grandchild 'LEGION_ISSUE=$1 LEGION_ROLE=agent-stop-control setsid sh -c "while :; do date +%s.%N >>\"\$1\"; sleep 1; done" \
-    agent-stop-control "$2" </dev/null >/dev/null 2>&1 & echo $!' "${issue[grandchild]}" "${job[grandchild]}" 2>>"$evidence/errors") &&
-    [ -n "$planted" ] || unknown "the writer outside the agents did not start; see $evidence/errors"
-  echo "the script started a writer outside the agents, process $planted, in the pod of ${issue[grandchild]}"
-fi
 
 for name in "${names[@]}"; do
   follow "$name" turn "${turn[$name]}"
@@ -323,9 +317,12 @@ while :; do
 done
 sleep "$limit"
 
+# The end of a container kills what follows a file there, and nothing can write in it any more.
 for each in "${followers[@]}"; do
-  kill -0 "$each" 2>/dev/null || pod_is_gone "${followed[$each]}" ||
-    unknown "the script no longer follows each file; see $evidence/errors"
+  kill -0 "$each" 2>/dev/null && continue
+  status=0
+  wait "$each" || status=$?
+  [ "$status" = 137 ] || unknown "the script no longer follows a file of ${issue[${followed[$each]}]}; see $evidence/errors"
 done
 record=$evidence/record.json
 outside_turn=$(lines outside.turn) outside_job=$(lines outside.job)
@@ -386,15 +383,10 @@ wrong=$(judge "$record") || unknown "the record cannot be judged: $record"
 [ -z "$wrong" ] || printf '%s\n' "$wrong" >&2
 
 if [ "$case" = control ]; then
-  gone=here
-  if pod_is_gone grandchild; then gone=gone; fi
-  said=$(control_verdict "$wrong" "$gone")
-  case $said in
-    PASS*) echo "$said" ;;
-    UNKNOWN*) unknown "${said#UNKNOWN: }" ;;
-    *) echo "$said" >&2; exit 1 ;;
-  esac
-  exit 0
+  said=$(control_verdict "$wrong")
+  echo "$said"
+  [[ $said == PASS* ]]
+  exit
 fi
 [ -z "$wrong" ] || {
   echo "FAIL: $(paste -sd ';' <<<"$wrong")" >&2

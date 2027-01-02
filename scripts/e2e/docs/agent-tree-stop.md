@@ -16,8 +16,8 @@
   The script then moves the root back: an agent of the root must run again, and for 10 minutes (`--quiet`) none may start on the child or the grandchild.
   Last, it moves the child to Backlog and back: an agent of the child must run again, and none may start on the grandchild for a minute.
 
-  In the case `control`, the script first starts a writer in the grandchild's pod, in the container `roles`, outside the agents' namespaces, where the stop cannot reach it.
-  The check must then fail on that writer with `grandchild: job wrote N seconds after the stop`, and only then the case holds.
+  In the case `control`, the script makes the grandchild outside the tree and judges it as one below the child, so the stop cannot reach it.
+  The case holds only when the check names that grandchild for both files, for its processes and for its agents, and names no other issue.
 
   It answers UNKNOWN, with exit 2, when an issue does not get its two writers, when a file does not grow before the stop, when it cannot list the processes or read the agents, or when Dispatch does not move an issue.
   The evidence is in `DIR/stop`, and `record.json` there is what the script judged.
