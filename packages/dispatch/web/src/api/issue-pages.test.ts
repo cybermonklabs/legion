@@ -118,7 +118,7 @@ test("a list of one page is one request in the background and a count more for a
   await readingAs(backgroundRead(), () => everyIssue(one.pages, { open: true }));
   expect(one.asked).toHaveLength(1);
   await everyIssue(one.pages, { open: true });
-  expect(one.asked.slice(1).map((params) => params.get("limit"))).toEqual(["250", "0"]);
+  expect(one.asked.slice(1).map((params) => params.get("limit"))).toEqual(["0", "250"]);
   await everyIssue(one.pages, { pinned: true });
   expect(one.asked).toHaveLength(4);
   const two = server(spread({ todo: 500 }));
@@ -352,13 +352,14 @@ test("background reads that get no answer leave a person's list its own places",
   expect(await second).toHaveLength(2_801);
 });
 
-test("the parts of a large list start before its first page is in", async () => {
+test("a large list reads its parts after one count, and no first page beside them", async () => {
   const dispatch = heldServer();
   const list = everyIssue(dispatch.pages, { open: true });
   await turn();
-  dispatch.out[1]?.resolve();
+  dispatch.out[0]?.resolve();
   await turn();
-  expect(dispatch.asked.filter((query) => query.has("status"))).toHaveLength(7);
+  expect(dispatch.asked).toHaveLength(9);
+  expect(dispatch.asked.filter((query) => query.has("status"))).toHaveLength(8);
   await dispatch.answerEach();
   expect(await list).toHaveLength(1_501);
 });
@@ -368,12 +369,13 @@ test("the parts of a large list wait until its page has drawn a table", async ()
   const drawn = Promise.withResolvers<void>();
   const list = everyIssue(dispatch.pages, { open: true }, { partsAfter: drawn.promise });
   await turn();
-  dispatch.out[1]?.resolve();
+  dispatch.out[0]?.resolve();
   await turn();
-  expect(dispatch.asked).toHaveLength(2);
+  expect(dispatch.asked).toHaveLength(1);
   drawn.resolve();
   await turn();
-  expect(dispatch.asked.filter((query) => query.has("status"))).toHaveLength(7);
+  expect(dispatch.asked).toHaveLength(9);
+  expect(dispatch.asked.filter((query) => query.has("status"))).toHaveLength(8);
   await dispatch.answerEach();
   expect(await list).toHaveLength(1_501);
 });
@@ -387,7 +389,7 @@ test("a failed page fails the read at once, stops the pages that are out, and st
     (error: unknown) => ended.push(error)
   );
   await turn();
-  dispatch.out[1]?.resolve();
+  dispatch.out[0]?.resolve();
   await turn();
   expect(dispatch.asked).toHaveLength(9);
   dispatch.out[1]?.reject(failure);
@@ -421,7 +423,7 @@ test("a failed first page keeps its error and starts no later page", async () =>
     { open: true }
   );
   await expect(list).rejects.toBe(failure);
-  expect(asked).toBe(2);
+  expect(asked).toBe(1);
 });
 
 test("the caller's signal stops the pages that are out and every later one", async () => {
@@ -431,7 +433,7 @@ test("the caller's signal stops the pages that are out and every later one", asy
     (error: unknown) => error
   );
   await turn();
-  dispatch.out[1]?.resolve();
+  dispatch.out[0]?.resolve();
   await turn();
   const left = new Error("the page left");
   caller.abort(left);

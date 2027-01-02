@@ -135,21 +135,15 @@ export async function everyIssue(
   const count = () => read(() => pages.first({ ...filters, limit: 0, sort: "created" }, ends));
   const inParts = () =>
     Promise.all(statuses.map((status) => readPart({ ...filters, status: [status] }, status)));
-  const partsWhereLarge = async (): Promise<boolean> => {
-    if (statuses.length < 2 || filters.pinned || context.purpose === "background") return false;
-    if ((await count()).total <= MAX_ISSUE_PAGE_LIMIT) return false;
+  const inOrder = () => [...rows.values()].sort(inIssueListOrder);
+
+  const countsFirst = statuses.length > 1 && !filters.pinned && context.purpose !== "background";
+  if (countsFirst && (await count()).total > MAX_ISSUE_PAGE_LIMIT) {
     if (partsAfter !== undefined)
       await Promise.race([partsAfter, new Promise((done) => setTimeout(done, PARTS_WAIT_MS))]);
     await inParts();
-    return true;
-  };
-  const inOrder = () => [...rows.values()].sort(inIssueListOrder);
-
-  const [only, parted] = await Promise.all([
-    readPart(filters, statuses.length === 1 ? statuses[0] : undefined),
-    partsWhereLarge(),
-  ]);
-  if (!parted) {
+  } else {
+    const only = await readPart(filters, statuses.length === 1 ? statuses[0] : undefined);
     if (only.next === null && rows.size === only.total) return inOrder();
     if (statuses.length > 1) await inParts();
   }

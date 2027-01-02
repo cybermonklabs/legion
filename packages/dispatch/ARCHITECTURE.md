@@ -54,7 +54,7 @@ Each concern goes through one module (paths under `web/src/`):
 - Issue lists: `api/issue-pages.ts` reads every page of `GET /api/v2/issues` for projects, priorities, pinned issues, document queries and interrupted table actions.
   It follows `next` as the server gives it, without computing a page's place.
   Large lists are read by status in parallel, in fixed creation order from both ends; done issues are read in close-time windows.
-  A read that a person waits for also asks for the bare total at once, so that these parts do not wait for the first page; a background read leaves that out to spare its budget, and so does the read of the pinned issues, which are few.
+  A read that a person waits for asks for the bare total first, so that a large list starts its parts without a page whose rows they would read again; a background read leaves that out to spare its budget, and so does the read of the pinned issues, which are few.
   A priority's page starts these parts once its table is drawn, or after two seconds, because their answers would hold up its first row while the page's scripts still run.
   The walks that a person waits for share eight page slots in one tab, and background walks share four of their own, so that background reads without an answer hold up no person's list.
   A background read claims its request budget before it takes a slot.
