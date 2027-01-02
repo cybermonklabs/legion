@@ -57,6 +57,10 @@ test("a picture that cannot be drawn says so above the page, and the next pictur
   expect(message).toHaveTextContent("Something went wrong in the picture.");
   expect(message).toHaveTextContent("this window draws no picture");
   expect(message).toHaveClass("fixed");
+  expect(message, "a message that scrolls is no Tab stop of its own").toHaveAttribute(
+    "tabindex",
+    "-1"
+  );
   expect(view.container.innerHTML, "the page stands as it stood").toBe(page);
   expect(control).toHaveFocus();
 
@@ -74,10 +78,19 @@ test("Dismiss takes the message of a picture that cannot be drawn away, and a pi
   const user = userEvent.setup();
   fails = true;
   open("/first.png");
+  const drawnInPage: (string | null)[] = [];
+  const watcher = new MutationObserver((records) => {
+    for (const { addedNodes } of records) {
+      drawnInPage.push(...[...addedNodes].map((node) => node.textContent));
+    }
+  });
+  watcher.observe(view.container, { childList: true, subtree: true });
 
   await user.click(within(screen.getByRole("alert")).getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(shown()).toEqual([]);
+  expect(drawnInPage, "the message never goes through the page").toEqual([]);
+  watcher.disconnect();
 
   fails = false;
   open("/first.png");
