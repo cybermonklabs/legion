@@ -3133,7 +3133,6 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			msg.Delivered -= earlier[msg.StreamSeq]
 		}
-		msg.Delivered = m.ownTries(run, msg)
 		raw := msg
 		msg.SessionAcker = termAcker{SessionAcker: raw.SessionAcker, bound: bound}
 		held := m.messageHeld(run, streamID, msg.StreamSeq)
