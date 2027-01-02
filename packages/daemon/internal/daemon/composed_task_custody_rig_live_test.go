@@ -407,6 +407,19 @@ func liveCustodyTrace(execs []liveCustodyExec) string {
 	return strings.Join(trace, "; ")
 }
 
+func (c *liveCustodyRig) storedLaunch(r *personHandoverRig, issue, task, attempt string) (store.SavedTaskLaunch, bool) {
+	c.t.Helper()
+	built := c.streams[r]
+	built.mu.Lock()
+	launchStore := built.store
+	built.mu.Unlock()
+	saved, found, err := launchStore.LatestTaskLaunch(c.t.Context(), issue, task, attempt)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return saved, found
+}
+
 func (c *liveCustodyRig) requireOneStart(stage string, starter, idle composedTeam, issue, attempt string, readiness int64) liveCustodyExec {
 	c.t.Helper()
 	testwait.Holds(liveCustodyLaunchBound, testwait.Poll, func() bool { return len(c.newExecs(starter.rig, issue)) != 0 })
@@ -415,10 +428,6 @@ func (c *liveCustodyRig) requireOneStart(stage string, starter, idle composedTea
 		c.t.Fatalf("%s: the daemon of %s started %d task processes (%s), want exactly one of attempt %q of %s for team run %s at readiness %d or later",
 			stage, starter.issue, len(first), liveCustodyTrace(first), attempt, issue, starter.run, readiness)
 	}
-	built := c.streams[starter.rig]
-	built.mu.Lock()
-	launchStore := built.store
-	built.mu.Unlock()
 	task := first[0].Task
 	for _, started := range first {
 		if started.Attempt == attempt {
@@ -429,10 +438,7 @@ func (c *liveCustodyRig) requireOneStart(stage string, starter, idle composedTea
 	var found bool
 	var one liveCustodyExec
 	bound := func() bool {
-		var err error
-		if saved, found, err = launchStore.LatestTaskLaunch(c.t.Context(), issue, task, attempt); err != nil {
-			c.t.Fatal(err)
-		}
+		saved, found = c.storedLaunch(starter.rig, issue, task, attempt)
 		if !found || saved.TeamRun != starter.run || saved.ProcessLocator == nil {
 			return false
 		}

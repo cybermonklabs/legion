@@ -185,6 +185,11 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             daemon_test_env,
             daemon_test_data,
         )
+    for name, test in [
+        ("lost_reply", "TestComposedTaskCustodyLostReplyLive"),
+        ("no_confirmation", "TestComposedTaskCustodyNoConfirmationLive"),
+    ]:
+        _composed_workflow_test_part("task_custody_" + name, "task-custody", anchored([test]), daemon_test_env, daemon_test_data)
     for name, rows in [
         ("original_team", "management-fence|original-team"),
         ("separate_team", "separate-team"),

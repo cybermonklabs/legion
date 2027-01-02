@@ -139,9 +139,17 @@ func liveCustodyReadinessUnheld(t *testing.T) {
 	t.Logf("Dispatch answered the take %s at readiness %d with HTTP %d %s; the first team's daemon answered HTTP %d %s (%v)",
 		stale.RequestID, stale.Readiness, stale.Status, stale.Answer, answer.status, answer.body, answer.err)
 	c.settle("readiness-unheld: before readiness returned", source.Key)
+	var staleGrant struct {
+		Attempt string `json:"attempt"`
+	}
+	_ = json.Unmarshal([]byte(stale.Answer), &staleGrant)
+	if staleGrant.Attempt != "" || answer.taken.Attempt != "" {
+		t.Errorf("readiness-unheld: the stale take %s got the grant %q from Dispatch and %q from the daemon, want a refusal from both",
+			stale.RequestID, staleGrant.Attempt, answer.taken.Attempt)
+	}
 	settled := c.custody(source.Key, open.Key)
 	if take, ok := settled.takeOf(held.RequestID); ok || settled.Attempt != "" || len(settled.Attempts) != 0 {
-		t.Fatalf("readiness-unheld: Dispatch granted the stale take of %s (record %+v) or holds it as %+v, want no attempt before readiness returns",
+		t.Fatalf("readiness-unheld: Dispatch granted the stale take of %s (record %+v) or holds it as %+v, want an empty slot before readiness returns",
 			source.Key, take, settled)
 	}
 	if started := c.sourceExecs(source.Key); len(started) != 0 {
