@@ -51,7 +51,8 @@ function onOwnControl(): boolean {
 }
 
 function inAnswer(): boolean {
-  return document.activeElement?.closest(IN_ANSWER) != null;
+  const active = document.activeElement;
+  return active?.closest(IN_ANSWER) != null && !active.matches(BODY_LINKS);
 }
 
 const ROW = `[${ROW_ATTRIBUTE}]`;
