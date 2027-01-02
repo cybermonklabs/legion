@@ -11,7 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 )
 
-const sortCreated = "created"
+const (
+	sortCreated      = "created"
+	sortDeliveryRank = "delivery_rank"
+)
 
 var (
 	issueKeyColumn     = keyset.Column{SQL: "i.key", Type: keyset.Text}
@@ -26,12 +29,16 @@ var (
 	issuesByRank    = keyset.Order{Name: issuelist.SortRank, Columns: []keyset.Column{issueRankColumn, issueCreatedColumn, issueKeyColumn}}
 	issuesByCreated = keyset.Order{Name: sortCreated, Fixed: true, Columns: []keyset.Column{issueCreatedColumn, issueKeyColumn}}
 	issuesByClosed  = keyset.Order{Name: issuelist.SortClosed, Columns: []keyset.Column{issueClosedColumn, issueKeyColumn}}
+
+	issuesByDeliveryRank = keyset.Order{Name: sortDeliveryRank, Columns: []keyset.Column{{Type: keyset.Text}}}
 )
 
 // V2IssueOrders are the orders of the two issue lists of /api/v2. Only an issue's creation time and
 // key never change, so created alone is fixed: a change of status, which closes or opens an issue too,
-// or a move in the delivery order takes an issue to another place of the other three.
-var V2IssueOrders = []keyset.Order{issuesByStatus, issuesByRank, issuesByCreated, issuesByClosed}
+// or a move in the delivery order takes an issue to another place of the others. The order by delivery rank
+// has no statement: the server ranks the whole list on each page, and a row's place is its
+// deliveryrank.Admission.SortKey.
+var V2IssueOrders = []keyset.Order{issuesByStatus, issuesByRank, issuesByCreated, issuesByClosed, issuesByDeliveryRank}
 
 // V2IssueOwnPage says of an issue list's query that it reads the changes after an event, by the
 // cursor of changed_after, or a later page of a list that continuation=true kept.
