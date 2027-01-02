@@ -236,6 +236,22 @@ export function Margin({
 const OVER_THE_PAGE =
   "fixed inset-y-0 right-0 z-40 min-[768px]:top-[var(--issue-identity-height,0px)] shadow-[-12px_0_30px_var(--color-margin-shadow)]";
 
+function appendSilently(place: Element, holder: HTMLElement): void {
+  const silence = (event: Event) => {
+    if (event.target instanceof Node && holder.contains(event.target)) {
+      event.stopImmediatePropagation();
+    }
+  };
+  window.addEventListener("blur", silence, true);
+  window.addEventListener("focusout", silence, true);
+  try {
+    place.append(holder);
+  } finally {
+    window.removeEventListener("blur", silence, true);
+    window.removeEventListener("focusout", silence, true);
+  }
+}
+
 function DetailsDrawer({
   drawer,
   model,
@@ -263,15 +279,20 @@ function DetailsDrawer({
   useLayoutEffect(() => {
     const place = dock ?? home.current;
     if (place === null || holder.parentElement === place) return;
+    if (holder.isConnected && place.isConnected && typeof place.moveBefore === "function") {
+      place.moveBefore(holder, null);
+      return;
+    }
     const focused = document.activeElement;
     const kept = focused instanceof HTMLElement && holder.contains(focused) ? focused : null;
     const field =
       kept instanceof HTMLTextAreaElement || kept instanceof HTMLInputElement ? kept : null;
-    const selection = field === null ? null : ([field.selectionStart, field.selectionEnd] as const);
-    place.append(holder);
+    const start = field?.selectionStart ?? null;
+    const end = field?.selectionEnd ?? null;
+    appendSilently(place, holder);
     if (kept === null) return;
     kept.focus({ preventScroll: true });
-    if (field !== null && selection !== null) field.setSelectionRange(selection[0], selection[1]);
+    if (field !== null && start !== null && end !== null) field.setSelectionRange(start, end);
   }, [dock, holder]);
   useDetailsFocusKeeper(box, open);
   useColumnSide(box, open && !isPhoneViewport);

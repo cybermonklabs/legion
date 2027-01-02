@@ -91,7 +91,6 @@ export function IssueComponentsLine({
   issue,
   limit,
   onAdd,
-  whenRefused,
 }: {
   children?: (sources: ComponentSources) => ReactNode;
   inRow?: boolean;
@@ -101,7 +100,6 @@ export function IssueComponentsLine({
   >;
   limit?: number;
   onAdd?: (count: number) => void;
-  whenRefused?: ReactNode;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -286,7 +284,6 @@ export function IssueComponentsLine({
           )}
         </ComponentPicker>
       )}
-      {write.error === null ? null : whenRefused}
       {write.error === null ? null : (
         <span
           className={`${value} text-xs ${page === null ? dangerText : pageFailedText}`}
