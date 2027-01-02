@@ -421,9 +421,7 @@ export const MCP_SERVER_INFO = { name: "envoy", version: packageVersion } as con
 
 export const CLAUDE_ENVOY_USER_AGENT = `claude-envoy/${packageVersion}`
 
-function sessionCapabilities(session: {
-  readonly mod: boolean
-}): readonly DeliveryCapability[] {
+function sessionCapabilities(session: { readonly mod: boolean }): readonly DeliveryCapability[] {
   return session.mod ? DELIVERY_CAPABILITIES : []
 }
 

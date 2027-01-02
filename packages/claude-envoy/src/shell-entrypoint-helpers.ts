@@ -11,6 +11,8 @@ import {
 } from "@legion/envoy-client/shell-host"
 import type { ShellConfig } from "@legion/envoy-client/typed-shell"
 import { until } from "@legion/test-fixtures/wait"
+import { type ClaudeStop, createClaudeStop } from "./claude-stop"
+import type { ModStopEvent } from "./mod-session"
 
 export const testCommands = new Map<string, RunningShellCommand>()
 export const { executeCommand: executeShellCommand, stopAll: stopAllCommands } =
@@ -88,6 +90,47 @@ export function makeHostAdapter(
       ? { onContextInject: callbacks.onContextInject }
       : {}),
   }
+}
+
+export function terminalClaudeStop(sessionId: string, turn: string): ClaudeStop {
+  const watchers = new Set<(event: ModStopEvent) => void>()
+  const state = { interactive: true, idle: false, turnId: turn, unread: [] }
+  let token: string | undefined
+  return createClaudeStop({
+    sessionId: () => sessionId,
+    markWaiting: () => ({ finish: () => [] }),
+    log: () => undefined,
+    tmux: {
+      mod: {
+        connected: () => true,
+        stopState: async () => state,
+        armStop: async (args) => {
+          token = args.token
+          return args.turnId === turn
+        },
+        cancelStop: async () => undefined,
+        watchStopEvents: (report) => {
+          watchers.add(report)
+          report({ kind: "state", state })
+          return () => {
+            watchers.delete(report)
+          }
+        },
+      },
+      pane: {
+        verify: async () => undefined,
+        key: async (_key, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current() || token === undefined) return false
+          beforeWrite()
+          const stop = { token, withdrawn: [] }
+          for (const report of watchers) {
+            report({ kind: "turn-complete", turnId: turn, stopReason: "aborted", stop })
+          }
+          return true
+        },
+      },
+    },
+  })
 }
 
 export function deliveryFixture(overrides?: Partial<DispatchDelivery>): DispatchDelivery {
