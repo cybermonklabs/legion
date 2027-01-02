@@ -19,7 +19,7 @@ try {
 
 const packageDir = join(import.meta.dir, "..");
 const entry = join(packageDir, "src", "engine-bundle.ts");
-const bundlePath = "packages/envoy/internal/dispatch/mdengine/engine.js";
+const bundlePath = "packages/envoy/internal/dispatch/editorengine/engine.js";
 const out = output ?? join(packageDir, "..", "..", bundlePath);
 
 const plainEntities: BunPlugin = {

@@ -90,7 +90,7 @@ func (r engineReader) readAll(texts []string, c *clock) []readPart {
 		asked.Parts = append(asked.Parts, part{Markdown: text, Whole: true})
 	}
 	var encoded []byte
-	c.part("request", func() { encoded = encode(asked) })
+	c.part("request", func() { encoded = encodeRequest(asked) })
 	c.size("request bytes", len(encoded))
 	var answered string
 	c.part("engine", func() {

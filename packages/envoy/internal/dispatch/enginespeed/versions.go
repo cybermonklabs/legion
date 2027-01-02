@@ -17,24 +17,44 @@ type version struct {
 type blockChange struct {
 	doc      int
 	edit     bool
+	alone    bool
 	was, is  *pmdoc.Node
 	old, new string
 	size     int
 }
 
+// realChange is one block that differs between two stored versions of a document, in the older one.
+type realChange struct {
+	blockChange
+	stored *subject
+	block  int
+}
+
+// counted answers the changes that a document is judged on: those of just one block that its edits
+// made, or else each block that any version changed, by itself.
+func (h *history) counted() (changes []realChange, alone bool) {
+	for _, ch := range h.changes {
+		if ch.edit && ch.alone {
+			changes = append(changes, ch)
+		}
+	}
+	if len(changes) > 0 {
+		return changes, true
+	}
+	return h.changes, false
+}
+
 type history struct {
-	doc                 int
-	versions            int
-	bytes               int
-	same                int
-	unread              int
-	several             int
-	sizes               []int
-	changes             []blockChange
-	take                func(ch blockChange, older *subject, block int)
-	single, singleEdits int
-	last                *subject
-	lastEdit            bool
+	doc      int
+	versions int
+	bytes    int
+	same     int
+	unread   int
+	several  int
+	sizes    []int
+	changes  []realChange
+	last     *subject
+	lastEdit bool
 }
 
 func subjectFrom(blocks []*pmdoc.Node, texts []string) *subject {
@@ -111,24 +131,47 @@ func (h *history) add(v version) {
 		open.new = append(open.new, index)
 	}
 	flush(len(h.last.tree.Children))
+	change := func(newer, older int, alone bool) {
+		h.changes = append(h.changes, realChange{blockChange{
+			doc: v.Doc, edit: edit, alone: alone, was: next.tree.Children[older], is: h.last.tree.Children[newer],
+			old: next.text(older), new: h.last.text(newer), size: len(v.Text),
+		}, next, older})
+	}
 	switch {
 	case len(groups) == 0:
 		h.same++
 	case len(groups) == 1 && len(groups[0].old) == 1 && len(groups[0].new) == 1:
-		newer, older := groups[0].old[0], groups[0].new[0]
-		ch := blockChange{
-			doc: v.Doc, edit: edit, was: next.tree.Children[older], is: h.last.tree.Children[newer],
-			old: strings.Clone(next.text(older)), new: strings.Clone(h.last.text(newer)), size: len(v.Text),
-		}
-		h.single++
-		if edit {
-			h.singleEdits++
-		}
-		h.take(ch, next, older)
+		change(groups[0].old[0], groups[0].new[0], true)
 	default:
 		h.several++
+		for _, one := range groups {
+			if len(one.old) == len(one.new) {
+				for index := range one.old {
+					change(one.old[index], one.new[index], false)
+				}
+			}
+		}
 	}
 	h.last = next
+}
+
+func readHistories(from io.Reader) []*history {
+	byDoc := map[int]*history{}
+	var out []*history
+	next := versionsOf(from)
+	for {
+		v, ok := next()
+		if !ok {
+			return out
+		}
+		h := byDoc[v.Doc]
+		if h == nil {
+			h = &history{doc: v.Doc}
+			byDoc[v.Doc] = h
+			out = append(out, h)
+		}
+		h.add(v)
+	}
 }
 
 func versionsOf(from io.Reader) func() (version, bool) {

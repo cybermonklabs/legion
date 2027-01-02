@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -26,6 +29,7 @@ type request struct {
 	Op       string          `json:"op"`
 	Markdown string          `json:"markdown,omitempty"`
 	Doc      json.RawMessage `json:"doc,omitempty"`
+	IDs      []string        `json:"ids,omitempty"`
 	Parts    []part          `json:"parts,omitempty"`
 	Blocks   []changedBlock  `json:"blocks,omitempty"`
 }
@@ -51,6 +55,12 @@ type answer struct {
 	} `json:"error"`
 }
 
+// encodeRequest gives the request the ids that its new blocks may need.
+func encodeRequest(r request) []byte {
+	r.IDs = idsFor(r)
+	return encode(r)
+}
+
 func encode(value any) []byte {
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)
@@ -67,8 +77,27 @@ func newEngine(config mdengine.Config) *mdengine.Engine {
 	return engine
 }
 
+var minted atomic.Int64
+
+// idsFor gives as many ids as the texts can open blocks without one: no more than they hold runs of
+// three colons.
+func idsFor(r request) []string {
+	opened := 0
+	for _, p := range r.Parts {
+		opened += strings.Count(p.Markdown, ":::") + strings.Count(p.With, ":::")
+	}
+	for _, b := range r.Blocks {
+		opened += strings.Count(b.Markdown, ":::") + strings.Count(b.With, ":::")
+	}
+	ids := make([]string, opened)
+	for index := range ids {
+		ids[index] = "e-" + strconv.FormatInt(minted.Add(1), 10)
+	}
+	return ids
+}
+
 func ask(engine *mdengine.Engine, r request) (answer, error) {
-	text, err := engine.Call(context.Background(), encode(r))
+	text, err := engine.Call(context.Background(), encodeRequest(r))
 	if err != nil {
 		return answer{}, err
 	}

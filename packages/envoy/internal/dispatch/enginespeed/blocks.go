@@ -196,15 +196,69 @@ func changeBlocks(engine *mdengine.Engine, op string, shares int, given []blockG
 }
 
 func callBlocks(engine *mdengine.Engine, op string, given []blockGiven, own []int, out []writtenBlock, c *clock) error {
-	r := request{Op: op, Blocks: make([]changedBlock, len(own))}
-	c.part("hand over", func() {
+	narrowed := map[int]fewRows{}
+	asked := make([]blockGiven, len(own))
+	c.part("cut the rows", func() {
 		for at, index := range own {
-			r.Blocks[at] = given[index].change
-			r.Blocks[at].Block, r.Blocks[at].Markdown = blockJSON(given[index].block), given[index].text
+			small, rows, ok := fewRowsOf(given[index], op)
+			if asked[at] = small; ok {
+				narrowed[at] = rows
+			}
+		}
+	})
+	written, failures, err := askBlocks(engine, op, asked, c)
+	if err != nil && len(narrowed) == 0 {
+		return err
+	}
+	var again []int
+	for at, index := range own {
+		rows, small := narrowed[at]
+		if err == nil && failures[at] == nil && small {
+			if whole, ok := rows.into(written[at]); ok {
+				out[index] = whole
+				continue
+			}
+		}
+		if small || err != nil {
+			again = append(again, index)
+			continue
+		}
+		if failures[at] != nil {
+			return failures[at]
+		}
+		out[index] = written[at]
+	}
+	if len(again) == 0 {
+		return nil
+	}
+	c.count("asked again")
+	all := make([]blockGiven, len(again))
+	for at, index := range again {
+		all[at] = given[index]
+	}
+	written, failures, err = askBlocks(engine, op, all, c)
+	if err != nil {
+		return err
+	}
+	for at, index := range again {
+		if failures[at] != nil {
+			return failures[at]
+		}
+		out[index] = written[at]
+	}
+	return nil
+}
+
+func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock) ([]writtenBlock, []error, error) {
+	r := request{Op: op, Blocks: make([]changedBlock, len(given))}
+	c.part("hand over", func() {
+		for index, one := range given {
+			r.Blocks[index] = one.change
+			r.Blocks[index].Block, r.Blocks[index].Markdown = blockJSON(one.block), one.text
 		}
 	})
 	var encoded []byte
-	c.part("request", func() { encoded = encode(r) })
+	c.part("request", func() { encoded = encodeRequest(r) })
 	c.size("request bytes", len(encoded))
 	var answered string
 	c.part("engine", func() {
@@ -216,17 +270,19 @@ func callBlocks(engine *mdengine.Engine, op string, given []blockGiven, own []in
 	var err error
 	c.part("decode", func() { got, err = decodeAnswer(answered) })
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	c.steps(got.Steps)
+	out, failures := make([]writtenBlock, len(given)), make([]error, len(given))
 	c.part("place", func() {
-		for at, index := range own {
-			if out[index], err = given[index].placed(got.Parts[at]); err != nil {
-				return
+		for index, one := range given {
+			if one.change.PieceOnly && got.Parts[index].Piece == nil {
+				continue
 			}
+			out[index], failures[index] = one.placed(got.Parts[index])
 		}
 	})
-	return err
+	return out, failures, nil
 }
 
 func (g blockGiven) placed(written writtenPart) (writtenBlock, error) {

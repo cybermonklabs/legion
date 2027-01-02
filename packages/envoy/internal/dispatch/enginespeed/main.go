@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "paragraph", "paragraph, batches, blocks, parts, real edits")
+	mode := flag.String("mode", "paragraph", "paragraph, batches, blocks, parts, uploads, heap, first calls, real edits, real uploads, real edits and uploads, verdict")
 	sizes := flag.String("sizes", "2000,10000,27000,50000,100000,640000", "paragraph sizes in bytes")
 	around := flag.Int("document", 1<<20, "document size in bytes")
 	count := flag.Int("n", 200, "changes for each case")
@@ -24,12 +24,19 @@ func main() {
 	show := flag.Int("show", 3, "differing texts to print")
 	raw := flag.String("raw", "", "file of every time taken")
 	start := flag.Int("start", 0, "the running number of this start of the process")
-	repeat := flag.Int("repeat", 1, "how many times each real change is timed")
-	goTimes := flag.Int("go", 0, "how many real changes of each document the Go copy also makes")
+	calls := flag.Int("calls", 50, "the least number of calls of each copy for one real document")
+	goEdits := flag.Int("go", 10, "how many real edits of each document the Go copy also makes")
 	compare := flag.Bool("compare", false, "hold each answer against the whole block and the whole document")
 	plant := flag.Bool("plant", false, "spoil each answer before it is compared")
 	heap := flag.Uint64("heap", 128, "the heap limit of one instance in MiB")
+	instances := flag.Int("instances", 6, "how many instances of V8 the engine keeps")
+	warmth := flag.Int("warm", 40, "how many uploads, readings and edits each instance makes before the first call that counts")
+	documents := flag.String("documents", "", "the running numbers of the generated documents to upload, or all")
 	flag.Parse()
+	if *mode == "verdict" {
+		tellVerdicts(os.Stdin)
+		return
+	}
 	private = strings.HasPrefix(*mode, "real")
 	defer guarded()
 	if *raw != "" {
@@ -38,7 +45,7 @@ func main() {
 		check(err)
 		defer rawFile.Close()
 	}
-	engine := newEngine(mdengine.Config{Instances: 1, HeapLimit: *heap << 20, CPULimit: 5 * time.Minute, Clock: true})
+	engine := newEngine(mdengine.Config{Instances: *instances, HeapLimit: *heap << 20, CPULimit: 5 * time.Minute, Clock: true})
 	defer engine.Close()
 	switch *mode {
 	case "paragraph":
@@ -62,11 +69,18 @@ func main() {
 		}
 	case "parts":
 		compareUploads(engine, *count, *skip, *seed, *show)
-	case "real edits":
+	case "real edits", "real uploads", "real edits and uploads":
 		firstCall(engine, *start)
-		measureParagraph(engine, true, 2000, 200_000, 200)
-		r := &realEdits{engine: engine, start: *start, repeat: *repeat, check: *compare, plant: *plant, goTimes: *goTimes, docs: map[int]*docEdits{}}
-		r.run(versionsOf(os.Stdin))
+		warmUp(engine, *instances, *warmth)
+		r := &realRun{engine: engine, start: *start, calls: *calls, compare: *compare, plant: *plant, goEdits: *goEdits}
+		r.run(readHistories(os.Stdin), strings.Contains(*mode, "edits"), strings.Contains(*mode, "uploads"))
+	case "first calls":
+		engine.Close()
+		measureFirstCalls(*heap<<20, *count)
+	case "uploads":
+		firstCall(engine, *start)
+		warmUp(engine, *instances, *warmth)
+		measureUploads(engine, *documents, *start, *count, *compare)
 	case "heap":
 		measureHeap()
 	case "blocks":

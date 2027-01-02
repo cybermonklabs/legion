@@ -30,6 +30,13 @@ fi
 number=0
 for flags in "$@"; do
   number=$((number + 1))
-  echo "=== run $number: $flags"
-  eval "\"$work/enginespeed\" $flags -raw \"$OUT/raw-$number.tsv\"" 2>&1 | tee "$OUT/run-$number.txt"
+  last=0
+  [[ $flags != *'{start}'* ]] || last=$((${STARTS:-10} - 1))
+  for start in $(seq 0 "$last"); do
+    each=${flags//'{start}'/$start}
+    [[ $start == 0 ]] || each=${each//-compare/}
+    echo "=== run $number: $each"
+    eval "\"$work/enginespeed\" $each -raw \"$OUT/raw-$number-$start.tsv\"" 2>&1 | tee -a "$OUT/run-$number.txt"
+  done
 done
+cat "$OUT"/run-*.txt | "$work/enginespeed" -mode verdict

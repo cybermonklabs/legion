@@ -106,7 +106,7 @@ func (s *subject) goEdit(ch change, c *clock) edited {
 
 func engineCall(engine *mdengine.Engine, r request, c *clock) answer {
 	var encoded []byte
-	c.part("request", func() { encoded = encode(r) })
+	c.part("request", func() { encoded = encodeRequest(r) })
 	var text string
 	c.part("engine", func() {
 		var err error

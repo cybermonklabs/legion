@@ -44,14 +44,20 @@ function alone(text: string, at: number): boolean {
   return text[at] === " " && !blank(text[at - 1]) && !blank(text[at + 1]);
 }
 
-function keysAround(text: string, at: number, first: number, end: number): string[] {
+interface Key {
+  readonly text: string;
+  readonly before: number;
+}
+
+function keysAround(text: string, at: number, first: number, end: number): Key[] {
   let from = at;
   let to = at + 1;
   while (from > first && asItIs(text, from - 1) && at - from < 96) from--;
   while (to < end && asItIs(text, to) && to - at < 96) to++;
   return [12, 24, 48, 96].flatMap((around) => {
-    const key = text.slice(Math.max(at - around, from), Math.min(at + 1 + around, to));
-    return key.length < 3 ? [] : [key];
+    const start = Math.max(at - around, from);
+    const key = text.slice(start, Math.min(at + 1 + around, to));
+    return key.length < 3 ? [] : [{ text: key, before: at - start }];
   });
 }
 
@@ -70,17 +76,10 @@ function fromTree(markdown: string, block: Textblock, at: number): Place | undef
   const run = plainAt(block.node, at);
   if (run === undefined) return undefined;
   for (const key of keysAround(block.flat, at, run.from + 1, run.to - 1)) {
-    const place = once(markdown, key);
-    if (place >= 0) return { inner: at, written: place + offsetOf(block.flat, key, at) };
+    const place = once(markdown, key.text);
+    if (place >= 0) return { inner: at, written: place + key.before };
   }
   return undefined;
-}
-
-function offsetOf(text: string, key: string, at: number): number {
-  for (let from = Math.max(at - key.length + 1, 0); from <= at; from++) {
-    if (text.startsWith(key, from)) return at - from;
-  }
-  return 0;
 }
 
 function fromText(
@@ -89,15 +88,16 @@ function fromText(
   at: number
 ): { readonly block: Textblock; readonly place: Place } | undefined {
   for (const key of keysAround(markdown, at, 0, markdown.length)) {
-    if (once(markdown, key) < 0) continue;
-    const holding = blocks.filter((block) => block.flat.includes(key));
+    if (once(markdown, key.text) < 0) continue;
+    const holding = blocks.filter((block) => block.flat.includes(key.text));
     const block = holding[0];
     if (block === undefined || holding.length > 1) return undefined;
-    const place = once(block.flat, key);
+    const place = once(block.flat, key.text);
     if (place < 0) return undefined;
-    const inner = place + offsetOf(markdown, key, at);
+    const inner = place + key.before;
     const run = plainAt(block.node, inner);
-    if (run === undefined || place <= run.from || place + key.length >= run.to) return undefined;
+    if (run === undefined || place <= run.from || place + key.text.length >= run.to)
+      return undefined;
     return { block, place: { inner, written: at } };
   }
   return undefined;

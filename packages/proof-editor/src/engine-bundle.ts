@@ -2,7 +2,19 @@ import "./engine-polyfills.js";
 import type { BlockSchema } from "./block-schema.js";
 import { clock, EngineHost, type EngineRequest } from "./engine-host.js";
 
-let host: EngineHost | undefined;
+type Op = (request: never, began: number) => unknown;
+
+type Ops = Readonly<Record<string, Op>>;
+
+async function engineHostOps(blockSchema: BlockSchema): Promise<Ops> {
+  const host = await EngineHost.create(blockSchema);
+  const call = (request: EngineRequest, began: number) => host.call(request, began);
+  return { read: call, write: call, upload: call, "edit blocks": call, "upload blocks": call };
+}
+
+const MODULES: readonly ((blockSchema: BlockSchema) => Promise<Ops>)[] = [engineHostOps];
+
+let ops: ReadonlyMap<string, Op> | undefined;
 let failure: unknown;
 
 function problem(error: unknown): string {
@@ -13,11 +25,12 @@ function problem(error: unknown): string {
 Object.assign(globalThis, {
   dispatchEngine: {
     install(schemaJSON: string): void {
-      host = undefined;
+      ops = undefined;
       failure = undefined;
-      EngineHost.create(JSON.parse(schemaJSON) as BlockSchema).then(
-        (made) => {
-          host = made;
+      const blockSchema = JSON.parse(schemaJSON) as BlockSchema;
+      Promise.all(MODULES.map((open) => open(blockSchema))).then(
+        (opened) => {
+          ops = new Map(opened.flatMap((own) => Object.entries(own)));
         },
         (error: unknown) => {
           failure = error;
@@ -26,13 +39,17 @@ Object.assign(globalThis, {
     },
     ready(): boolean {
       if (failure !== undefined) throw failure;
-      return host !== undefined;
+      return ops !== undefined;
     },
     call(requestJSON: string): string {
       try {
-        if (host === undefined) throw new Error("no block schema is installed");
+        if (ops === undefined) throw new Error("no block schema is installed");
         const began = clock();
-        return JSON.stringify(host.call(JSON.parse(requestJSON) as EngineRequest, began));
+        const request = JSON.parse(requestJSON) as never;
+        const { op } = request as { readonly op: string };
+        const run = ops.get(op);
+        if (run === undefined) throw new Error(`the engine has no op ${op}`);
+        return JSON.stringify(run(request, began));
       } catch (error) {
         return problem(error);
       }

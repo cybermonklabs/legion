@@ -14,6 +14,7 @@ export const BLOCK_ID_ATTR = "blockId";
 export const BLOCK_ID_DOM_ATTR = "data-block-id";
 
 export type BlockIdGenerator = () => string;
+export type TypedBlockIdGenerator = (type: NodeType) => string | null;
 
 const defaultGenerator: BlockIdGenerator = uuidV4;
 let generator: BlockIdGenerator = defaultGenerator;
@@ -115,7 +116,7 @@ export const BLOCK_ID_NODES = [
 
 export function withBlockIds(
   doc: ProseMirrorNode,
-  mint: BlockIdGenerator = mintBlockId
+  mint: TypedBlockIdGenerator = mintBlockId
 ): ProseMirrorNode {
   const seen = new Set<string>();
   let changed = false;
@@ -124,7 +125,7 @@ export function withBlockIds(
     if (isIdentifiedBlock(node)) {
       const id = blockIdOf(node);
       if (id === null || seen.has(id)) {
-        attrs = { ...attrs, [BLOCK_ID_ATTR]: mint() };
+        attrs = { ...attrs, [BLOCK_ID_ATTR]: mint(node.type) };
         changed = true;
       }
       seen.add(attrs[BLOCK_ID_ATTR] as string);

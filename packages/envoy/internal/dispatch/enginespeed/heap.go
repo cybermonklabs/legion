@@ -44,7 +44,7 @@ func measureHeap() {
 		for _, mib := range []uint64{64, 128, 256, 512} {
 			engine := newEngine(mdengine.Config{Instances: 1, HeapLimit: mib << 20, RequestLimit: 1 << 30, CPULimit: 2 * time.Minute, Clock: true})
 			began := time.Now()
-			text, err := engine.Call(context.Background(), encode(request{Op: "upload", Parts: []part{{Markdown: d.text, Whole: true}}}))
+			text, err := engine.Call(context.Background(), encodeRequest(request{Op: "upload", Parts: []part{{Markdown: d.text, Whole: true}}}))
 			took := time.Since(began)
 			if errors.Is(err, mdengine.ErrMemoryLimit) {
 				fmt.Printf("HEAP %s: %d MiB is not enough, after %.1f s\n", d.name, mib, took.Seconds())
