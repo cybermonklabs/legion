@@ -3,7 +3,7 @@
 # must fail: TestTheWritesOfSignInsKeepNoOtherWriteOut
 --- a/packages/envoy/internal/catchup/stores/places.go
 +++ b/packages/envoy/internal/catchup/stores/places.go
-@@ -135,9 +135,6 @@
+@@ -143,9 +143,6 @@
  	if p == nil || p.otherWrites == nil {
  		return Place{}, errors.New("stores: no write places were supplied")
  	}

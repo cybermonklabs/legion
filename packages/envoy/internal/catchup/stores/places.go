@@ -44,9 +44,9 @@ var ErrNoPlace = errors.New("stores: no request place became free in time")
 // The presence of a heartbeat keeps its bound outside this type.
 //
 // A question for a stored value that has no answer after a second gives its place back and stays open. Each kind has as
-// many such open questions as places, and a question beyond them keeps its place. So a kind has at most two open
-// questions for each of its places. The questions for a stream's state that calls share need no place: each kind has one
-// for each stream at a time, which is sent again each second until its answer.
+// many such open questions as places, and a question beyond them is given up. So a kind has at most two open questions
+// for each of its places, and lost ones never keep the others out. The questions for a stream's state that calls share
+// need no place: each kind has one for each stream at a time, which is sent again each second until its answer.
 type Places struct {
 	// Log hears once when a store has fallen silent and once when its leader answers again. It can be nil.
 	Log *slog.Logger
@@ -109,25 +109,32 @@ func (p *Places) hold(ctx context.Context, kind Kind, patient bool) (*heldPlace,
 	return &heldPlace{in: place.held, late: p.late[kind]}, nil
 }
 
-func (h *heldPlace) leave() {
+func (h *heldPlace) leave(giveUp func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.in == nil {
 		return
 	}
+	next := h.late
 	select {
 	case h.late <- struct{}{}:
-		<-h.in
-		h.in = h.late
 	default:
+		giveUp()
+		next = nil
 	}
+	<-h.in
+	h.in = next
 }
 
-func (h *heldPlace) release() {
+func (h *heldPlace) release() (held bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.in == nil {
+		return false
+	}
 	<-h.in
 	h.in = nil
+	return true
 }
 
 // TakeWrite takes a write place for kind without borrowing a read place. Sign-ins have places of their own, so that

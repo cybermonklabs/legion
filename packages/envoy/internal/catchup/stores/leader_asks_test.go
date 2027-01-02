@@ -36,13 +36,13 @@ type playedStream struct {
 	askedFor      map[string]int
 	questions     int64
 	silent        map[string]bool
-	unheard       map[string]int
+	unheard       map[string][]func()
 }
 
 func playStream(t *testing.T) *playedStream {
 	t.Helper()
 	server, _ := testnats.StartOptions(t, &natsserver.Options{ServerName: "played-stream", Host: "127.0.0.1", Port: -1, NoSigs: true})
-	p := &playedStream{url: server.ClientURL(), askedFor: map[string]int{}, unheard: map[string]int{}}
+	p := &playedStream{url: server.ClientURL(), askedFor: map[string]int{}, unheard: map[string][]func(){}}
 	leader, cluster, found := strings.Cut(recordInfo, `"cluster":`)
 	require.True(t, found, cluster)
 	conn := dial(t, p)
@@ -58,7 +58,7 @@ func playStream(t *testing.T) *playedStream {
 				_ = msg.Respond(nil)
 				return
 			}
-			if p.hearsNot(subject) {
+			if p.hearsNot(subject, func() { _ = msg.Respond(bustest.NamedInfo(subject, []byte(answers.leaders))) }) {
 				return
 			}
 			answer := answers.leaders
@@ -82,11 +82,11 @@ func (p *playedStream) takes(how *testnats.Answering, question string) bool {
 	return *how == testnats.AnswersAlone || *how == testnats.AnswersFirst && before%2 == 0
 }
 
-func (p *playedStream) hearsNot(subject string) bool {
+func (p *playedStream) hearsNot(subject string, answer func()) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.silent[subject] {
-		p.unheard[subject]++
+		p.unheard[subject] = append(p.unheard[subject], answer)
 	}
 	return p.silent[subject]
 }
@@ -103,7 +103,15 @@ func (p *playedStream) fallsSilent(subjects ...string) {
 func (p *playedStream) lost(subject string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.unheard[subject]
+	return len(p.unheard[subject])
+}
+
+func (p *playedStream) answersTheLost(subject string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, answer := range p.unheard[subject] {
+		answer()
+	}
 }
 
 func (p *playedStream) URL() string { return p.url }

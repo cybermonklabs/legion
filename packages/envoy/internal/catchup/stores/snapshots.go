@@ -209,12 +209,9 @@ func (s *Store) awaitSnapshot(ctx context.Context, stream string, flight *snapsh
 	began := time.Now()
 	select {
 	case <-flight.done:
-		if time.Since(began) > askAgain {
-			s.metSilence.Store(true)
-		}
-		return flight.info, flight.err
+		return flight.info, s.afterWait(ctx, stream, began, flight.err)
 	case <-ctx.Done():
-		return bus.StreamInfo{}, s.places.whyOver(ctx, stream, ctx.Err())
+		return bus.StreamInfo{}, s.afterWait(ctx, stream, began, ctx.Err())
 	}
 }
 

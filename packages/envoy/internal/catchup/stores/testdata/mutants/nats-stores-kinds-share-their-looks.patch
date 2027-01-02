@@ -22,7 +22,7 @@
  	if of.next == nil {
  		of.next = &snapshotFlight{done: make(chan struct{}), store: s, ctx: context.WithoutCancel(ctx)}
  		if !of.running {
-@@ -233,7 +233,7 @@
+@@ -234,7 +234,7 @@
  
  func (s *Store) askIndex(ctx context.Context, conn *nats.Conn, stream, subject string, body []byte) (*nats.Msg, error) {
  	s.places.snapshotMu.Lock()

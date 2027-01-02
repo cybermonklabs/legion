@@ -160,6 +160,7 @@ The six share one module, which pins their dependency versions, and one image; t
   So in `internal/catchup/stores` a question for a stored value that has no answer after a second gives its place back and stays open, and its call waits for the one question for the store's state that all calls of its kind share.
   That one goes out again each second until its answer; then each call takes a place again and asks anew, and while a store is known to be silent, a new call begins with that wait.
   So a silent store gets one question a second from each kind of call, however many calls wait, and a kind never has more than two open questions for each of its places.
+  A question beyond that number is given up after its second, so its place always comes free and lost questions cannot keep the other calls out.
   A read for a page of mail waits for a place as long as its call has time, and every other read for a second.
   The store of the CI events is asked for its values alone, since the login may not ask for that store's state.
 

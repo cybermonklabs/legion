@@ -310,7 +310,7 @@ If it then still has no answer or no place, it is `unavailable` with a wait of 1
 A page names the same short wait where the answer came, but too late to read all copies.
 Each replica writes one line when a store has given no answer for a second, `catch-up gets no answer from a store`, and one when its leader answers again, `catch-up gets answers from a store again`, with the time between in `silent_for`.
 
-A page of `mail` says `more` where the session can read on at once, or names a wait: 1 to 2 seconds where only fan-out's note of the newest copy is behind, where the session's own mail waits only for fan-out to pass a handover that is less than 3 seconds old, where the replica that reads [old mail](#old-mail) met the session's list while it was being written, or where a store without an answer has taken the time of the call, else 5 to 30.
+A page of `mail` says `more` where the session can read on at once, or names a wait: 1 to 2 seconds where only fan-out's note of the newest copy is behind, where the session's own mail waits only for fan-out to pass a handover that is less than 3 seconds old, where the replica that reads [old mail](#old-mail) met the session's list while it was being written, or where a read of the call waited more than a second for its store or for a place, else 5 to 30.
 Its texts are judged on the connections that read the stores and on the one that answers.
 If any of them is lost or made anew before the page is sent, the page does not go out: the session hears `unavailable` in its place, and asks again after the wait. The call is counted as `not_sent`.
 Nothing is lost by that, since only a receipt moves a place.
@@ -626,7 +626,7 @@ That copy counts only if the look before found the same one: an agent that comes
 | `list_too_large` | `list` | The list would be above its limit |
 | `no_list` | `list`, `mail` | No list counts, and the session has to sign in first |
 | `page` | `mail`, `read` | A page that is whole, or that says `more` |
-| `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note of a copy or of a handover less than 3 seconds old is behind, since the replica that reads [old mail](#old-mail) met the session's list while it was being written, or since a store without an answer has taken the time of the call |
+| `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note of a copy or of a handover less than 3 seconds old is behind, since the replica that reads [old mail](#old-mail) met the session's list while it was being written, or since a read of the call waited more than a second for its store or for a place |
 | `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for [old mail](#old-mail), or for anything else that cannot be read or judged now |
 | `handed_on` | `mail` | The replica that reads [old mail](#old-mail) has answered the session instead of this one. It counts nothing here for that |
 | `gaps_full` | `mail` | The record holds 32 gaps or more that no receipt has named, and the page gives the first 32 of them alone |

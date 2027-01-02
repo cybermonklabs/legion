@@ -15,9 +15,9 @@ import (
 
 const askAgain = time.Second
 
-// ErrStoreSilent means that the time of a read was over while nobody answered for its store. It stands beside the
-// context.DeadlineExceeded of that read.
-var ErrStoreSilent = errors.New("stores: nobody answers for the store")
+// ErrStoreSilent means that the time of a read was over, and that a read of the same Store had waited more than a second
+// for its answer (MetSilence). It stands beside the context.DeadlineExceeded of that read.
+var ErrStoreSilent = errors.New("stores: the store gave no answer in time")
 
 type silence struct {
 	heard time.Time
@@ -63,8 +63,11 @@ func (p *Places) isSilent(stream string) bool {
 	return !p.snapshotsFor(stream).silence.since.IsZero()
 }
 
-func (p *Places) whyOver(ctx context.Context, stream string, err error) error {
-	if err == nil || errors.Is(err, ErrStoreSilent) || !errors.Is(ctx.Err(), context.DeadlineExceeded) || !p.isSilent(stream) {
+func (s *Store) afterWait(ctx context.Context, stream string, began time.Time, err error) error {
+	if time.Since(began) > askAgain {
+		s.metSilence.Store(true)
+	}
+	if err == nil || errors.Is(err, ErrStoreSilent) || !errors.Is(ctx.Err(), context.DeadlineExceeded) || !s.MetSilence() {
 		return err
 	}
 	return fmt.Errorf("%w: %s: %w", ErrStoreSilent, stream, err)
@@ -108,8 +111,10 @@ func (s *Store) readStored(ctx context.Context, conn *nats.Conn, stream, subject
 		}
 		var heard atomic.Bool
 		asked := time.Now()
+		question, giveUp := context.WithCancel(open)
 		go func() {
-			reply, err := s.asks.Request(open, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
+			defer giveUp()
+			reply, err := s.asks.Request(question, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
 				reply, err := bus.RequestConfirmedOnConn(ctx, conn, subject, data)
 				if err == nil {
 					heard.Store(true)
@@ -120,7 +125,9 @@ func (s *Store) readStored(ctx context.Context, conn *nats.Conn, stream, subject
 			if err == nil {
 				s.places.leaderAnswers(stream)
 			}
-			place.release()
+			if held := place.release(); !held && err != nil {
+				return
+			}
 			select {
 			case answers <- answer{reply, err}:
 			default:
@@ -139,6 +146,6 @@ func (s *Store) readStored(ctx context.Context, conn *nats.Conn, stream, subject
 			return ended(open.Err())
 		}
 		s.places.hearsNothing(stream, asked, false)
-		place.leave()
+		place.leave(giveUp)
 	}
 }

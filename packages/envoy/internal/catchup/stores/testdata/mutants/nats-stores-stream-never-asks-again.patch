@@ -3,7 +3,7 @@
 # must fail: TestAStreamRemembersThatNoLeaderAnswersForItsState
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -282,7 +282,6 @@
+@@ -283,7 +283,6 @@
  		return reply, err
  	})
  	if err == nil {

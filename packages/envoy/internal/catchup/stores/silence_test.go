@@ -23,10 +23,12 @@ func TestALostQuestionForAValueIsAskedAgain(t *testing.T) {
 	conn, err := nats.Connect(relay.URL(), nats.ReconnectBufSize(-1))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	record, err := newCall(t, conn, NewPlaces(), Receipt).ReadRecord(testnats.Context(t), "session.ses_a")
+	store := newCall(t, conn, NewPlaces(), Receipt)
+	record, err := store.ReadRecord(testnats.Context(t), "session.ses_a")
 	require.NoError(t, err)
 	require.NotZero(t, record.Value.Seq)
 	require.Equal(t, 2, relay.Sent())
+	require.True(t, store.MetSilence())
 }
 
 func TestMoreReadsOfMailThanPlacesOutlastASilentStore(t *testing.T) {
@@ -62,14 +64,51 @@ func TestMoreReadsOfMailThanPlacesOutlastASilentStore(t *testing.T) {
 	}
 }
 
+func mailPlaces(most int) *Places {
+	places := NewPlaces()
+	places.kinds[Mail], places.late[Mail] = make(chan struct{}, most), make(chan struct{}, most)
+	return places
+}
+
+func TestMoreReadsOfMailThanPlacesOutlastTwoSilencesCloseTogether(t *testing.T) {
+	t.Parallel()
+	const most = 2
+	member := playStream(t)
+	conn, places := dial(t, member), mailPlaces(most)
+	read := func(ctx context.Context) error {
+		_, err := newCall(t, conn, places, Mail).ReadRecord(ctx, "session.ses_a")
+		return err
+	}
+	require.NoError(t, read(testnats.Context(t)))
+	member.fallsSilent(stateQuestions, readQuestions)
+	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+	defer cancel()
+	ended := make(chan error, 10)
+	for range cap(ended) {
+		go func() { ended <- read(ctx) }()
+	}
+	awaitLost := func(what, subject string, least int) {
+		testwait.Until(t, what, func() (int, bool) {
+			lost := member.lost(subject)
+			return lost, lost >= least
+		})
+	}
+	awaitLost("the reads to wait for the store's state", stateQuestions, 1)
+	member.fallsSilent(readQuestions)
+	awaitLost("as many lost questions as can be open", readQuestions, 2*most)
+	member.fallsSilent()
+	for range cap(ended) {
+		require.NoError(t, testwait.Receive(t, "a read of mail", ended))
+	}
+}
+
 func TestAKindHasAtMostTwoOpenQuestionsForEachPlace(t *testing.T) {
 	t.Parallel()
 	const most = 2
 	member := playStream(t)
-	conn, places := dial(t, member), NewPlaces()
-	places.kinds[Mail], places.late[Mail] = make(chan struct{}, most), make(chan struct{}, most)
+	conn, places := dial(t, member), mailPlaces(most)
 	member.fallsSilent(readQuestions)
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	ended := make(chan error, 10)
 	for range cap(ended) {
@@ -78,33 +117,51 @@ func TestAKindHasAtMostTwoOpenQuestionsForEachPlace(t *testing.T) {
 			ended <- err
 		}()
 	}
+	testwait.Until(t, "more questions than can be open", func() (int, bool) {
+		asked := member.lost(readQuestions)
+		return asked, asked >= 3*most
+	})
+	member.answersTheLost(readQuestions)
+	answered := 0
 	for range cap(ended) {
-		require.Error(t, testwait.Receive(t, "a read", ended))
+		if testwait.Receive(t, "a read", ended) == nil {
+			answered++
+		}
 	}
-	require.Equal(t, 2*most, member.lost(readQuestions))
+	require.Equal(t, 2*most, answered, "the reads whose question was still open")
 	testwait.Until(t, "each place to be free again", func() (int, bool) {
 		held := len(places.kinds[Mail]) + len(places.late[Mail])
 		return held, held == 0
 	})
 }
 
-func TestAReadSaysThatNobodyAnswersForItsStore(t *testing.T) {
+func TestAReadSaysThatItsStoreGaveNoAnswer(t *testing.T) {
 	t.Parallel()
 	member := playStream(t)
-	store := newCall(t, dial(t, member), NewPlaces(), Mail)
-	member.fallsSilent(stateQuestions, readQuestions)
-	for of, read := range map[string]func(context.Context) error{
-		"the state": func(ctx context.Context) error { _, err := store.afterInfo(ctx, recordsStream); return err },
-		"a value": func(ctx context.Context) error {
-			_, err := bus.ReadExactValue(ctx, store.api, recordsStream, 7)
-			return err
-		},
+	conn := dial(t, member)
+	state := func(ctx context.Context, store *Store) error {
+		_, err := store.afterInfo(ctx, recordsStream)
+		return err
+	}
+	value := func(ctx context.Context, store *Store) error {
+		_, err := bus.ReadExactValue(ctx, store.api, recordsStream, 7)
+		return err
+	}
+	for _, row := range []struct {
+		of     string
+		silent []string
+		read   func(context.Context, *Store) error
+	}{
+		{"the state", []string{stateQuestions, readQuestions}, state},
+		{"a value", []string{stateQuestions, readQuestions}, value},
+		{"a value, though the state answers", []string{readQuestions}, value},
 	} {
+		member.fallsSilent(row.silent...)
 		ctx, cancel := context.WithTimeout(t.Context(), 3*askAgain/2)
-		err := read(ctx)
+		err := row.read(ctx, newCall(t, conn, NewPlaces(), Mail))
 		cancel()
-		require.ErrorIs(t, err, ErrStoreSilent, of)
-		require.ErrorIs(t, err, context.DeadlineExceeded, of)
-		require.NotErrorIs(t, err, ErrNoPlace, of)
+		require.ErrorIs(t, err, ErrStoreSilent, row.of)
+		require.ErrorIs(t, err, context.DeadlineExceeded, row.of)
+		require.NotErrorIs(t, err, ErrNoPlace, row.of)
 	}
 }

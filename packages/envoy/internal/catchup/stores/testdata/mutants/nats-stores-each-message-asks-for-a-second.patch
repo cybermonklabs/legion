@@ -3,12 +3,12 @@
 # must fail: TestTheLaterReadsOfACallTakeTheFirstAnswer
 --- a/packages/envoy/internal/catchup/stores/silence.go
 +++ b/packages/envoy/internal/catchup/stores/silence.go
-@@ -96,7 +96,7 @@
- 		var heard atomic.Bool
- 		asked := time.Now()
+@@ -114,7 +114,7 @@
+ 		question, giveUp := context.WithCancel(open)
  		go func() {
--			reply, err := s.asks.Request(open, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
-+			reply, err := new(bus.LeaderAsks).Request(open, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
+ 			defer giveUp()
+-			reply, err := s.asks.Request(question, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
++			reply, err := new(bus.LeaderAsks).Request(question, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
  				reply, err := bus.RequestConfirmedOnConn(ctx, conn, subject, data)
  				if err == nil {
  					heard.Store(true)

@@ -4,7 +4,7 @@
 # must fail: TestAStreamRemembersThatNoLeaderAnswersForItsState
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -274,7 +274,7 @@
+@@ -275,7 +275,7 @@
  	s.places.snapshotMu.Lock()
  	state := s.places.snapshotsFor(stream)
  	s.places.snapshotMu.Unlock()
