@@ -4,6 +4,7 @@
 
 **Change:**
 - A save looks up its links in `text_links` and writes only the ones that it adds, drops or dates.
+- The two newest readers moved over too: the search for an issue key (`refs/closure.go`) and the page of a node (`refs/node_edges.go`).
 - Triggers on `text_links` write the same change into `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` and the facts, in the same transaction. So a server of the build before reads right, in the roll and after a rollback.
 - `dispatch migrate` ends the copy that #21870 began: it builds each text that is still open. `/readyz` names `pass text-links-copy` until that is done. Once this build serves alone, the daily comparison begins again.
 - The API names a part of a question, a part of a comment and a finding of a lens `block`. Before, some answers said `ask_block`, `comment_block` or `lens_block`.
