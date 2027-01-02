@@ -257,9 +257,10 @@ class KeptPort(Processes):
     def serving(self, pid):
         self.assertEqual(ask(self.port), f"served by {pid}\n")
 
-    def events(self, last):
+    def events(self, last, *processes):
         """Return the keeper's events after those read before, up to the first that starts with
-        last, once the keeper has written it."""
+        last, once the keeper has written it. It fails once the keeper, or one of processes whose
+        act the keeper would note, has exited first."""
 
         def upto():
             lines = read(self.events_file).splitlines(keepends=True)[self.seen :]
@@ -269,7 +270,7 @@ class KeptPort(Processes):
                     return written[: index + 1]
             return None
 
-        got = until(upto, f"the keeper writes {last!r}", self.keeper)
+        got = until(upto, f"the keeper writes {last!r}", self.keeper, *processes)
         self.seen += len(got)
         return got
 
@@ -338,9 +339,9 @@ class Keeps(KeptPort):
     def test_a_server_that_forks_and_leaves_its_child_serving_keeps_the_port(self):
         child_file, go, gate = (os.path.join(self.dir, name) for name in ("child", "go", "gate"))
         parent = self.start(*PYTHON, "-c", FORK, child_file, go, gated(gate))
-        self.assertEqual(self.events("handed"), ["handed 1"])
         child = int(until(lambda: read(child_file), "the child's pid", parent))
         self.pids.append(child)
+        self.assertEqual(self.events("handed"), ["handed 1"])
         self.held_back(go, "closed pidfd 1", gate, child)
         self.assertTrue(alive(child))
         for _ in range(3):
@@ -356,9 +357,9 @@ class Keeps(KeptPort):
             [*PYTHON, "-c", HANDED, SCRIPT, self.socket, child_file, go, gated(gate)]
         )
         self.addCleanup(self.stop, connector)
-        self.assertEqual(self.events("handed"), ["handed 1"])
         child = int(until(lambda: read(child_file), "the child's pid", connector))
         self.pids.append(child)
+        self.assertEqual(self.events("handed", connector), ["handed 1"])
         self.held_back(go, "closed pidfd 1", gate, child)
         for _ in range(3):
             self.serving(child)
@@ -371,7 +372,7 @@ class Keeps(KeptPort):
         held_file, go, gate = (os.path.join(self.dir, name) for name in ("held", "go", "gate"))
         server = subprocess.Popen([*PYTHON, "-c", OLDER, self.socket, held_file, go, gated(gate)])
         self.addCleanup(self.stop, server)
-        self.assertEqual(self.events("handed"), ["handed 1"])
+        self.assertEqual(self.events("handed", server), ["handed 1"])
         until(lambda: read(held_file), "the server holds the socket", server)
         self.held_back(go, "closed mark 1", gate, server.pid)
         for _ in range(3):
