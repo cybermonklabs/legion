@@ -589,10 +589,6 @@ _PARTS = {
         ["round_trips"],
         check = _SKIPS_CHECK,
     ),
-    "round_trips_threads_test": _part(
-        ["round_trips_threads"],
-        check = _SKIPS_CHECK,
-    ),
     # Its test reads a skill: an edit under skills/ runs this part and no other.
     "route_index_test": _part(["route_index"], **dict(_NO_DATABASE, data = ["//skills:tree"])),
     "route_tour_test": _part(
@@ -848,6 +844,11 @@ _PARTS = {
     ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
+        check = _SKIPS_CHECK,
+        plain = True,
+    ),
+    "round_trips_threads_test": _part(
+        ["round_trips_threads"],
         check = _SKIPS_CHECK,
         plain = True,
     ),
