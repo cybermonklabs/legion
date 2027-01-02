@@ -112,48 +112,61 @@ func TestTheWritesThatWaitWhenAStepEndsGoBeforeTheStepsBehindIt(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
-func TestNoWriteOfAnotherProcessWaitsForTwoLaterBatchesOfAnItem(t *testing.T) {
+func TestNoWriteOfAnotherProcessWaitsForTwoLaterBatches(t *testing.T) {
 	t.Parallel()
-	database, issues := openTestStore(t), turnIssues(1)
-	worker := newTurnProcess(t, database, "batches-worker", defaultTurnLimits)
-	api := newTurnProcess(t, database, "batches-api", defaultTurnLimits)
-	pass := WithBackgroundPass(turnBackground(t))
-	backgroundPassOf(pass).gaveWay.Store(int64(defaultTurnLimits.GiveWay))
-	var batches atomic.Int32
-	var writes sync.WaitGroup
-	write := func(what string) {
-		tx, err := api.pool.BeginInTurn(turnRequestContext(t), lockEach(issues[0]))
-		if err != nil {
-			t.Errorf("%s: %v", what, err)
-			return
-		}
-		if later := batches.Load() - 1; later > 1 {
-			t.Errorf("%s waited for %d batches that it did not find at the lock, want 1 at most", what, later)
-		}
-		time.Sleep(50 * time.Millisecond)
-		if err := tx.Commit(context.Background()); err != nil {
-			t.Errorf("commit %s: %v", what, err)
-		}
-	}
-	for batch := range 4 {
-		if err := worker.pool.InBackground(pass, BackgroundStep{
-			Name: "block-index", Subject: "one document", Opening: lockAtMost(issues),
-			Work: func(context.Context, pgx.Tx) error {
-				if batches.Add(1) == 1 {
-					for index := range 3 {
-						writes.Go(func() { write(fmt.Sprintf("write %d", index+1)) })
-					}
-					api.awaitCounts("the three writes", turnCounts{inLine: 1, inMemory: 2})
+	for _, test := range []struct {
+		name    string
+		subject func(batch int) string
+		hold    time.Duration
+	}{
+		{"of one item", func(int) string { return "one document" }, 0},
+		{"of an item each that keeps its locks for long", func(batch int) string { return fmt.Sprintf("document %d", batch) }, defaultTurnLimits.Hold / 5},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database, issues := openTestStore(t), turnIssues(1)
+			worker := newTurnProcess(t, database, "batches-worker", defaultTurnLimits)
+			api := newTurnProcess(t, database, "batches-api", defaultTurnLimits)
+			pass := WithBackgroundPass(turnBackground(t))
+			backgroundPassOf(pass).gaveWay.Store(int64(defaultTurnLimits.GiveWay))
+			var batches atomic.Int32
+			var writes sync.WaitGroup
+			write := func(what string) {
+				tx, err := api.pool.BeginInTurn(turnRequestContext(t), lockEach(issues[0]))
+				if err != nil {
+					t.Errorf("%s: %v", what, err)
+					return
 				}
-				return nil
-			},
-		}); err != nil {
-			t.Fatalf("batch %d: %v", batch+1, err)
-		}
+				if later := batches.Load() - 1; later > 1 {
+					t.Errorf("%s waited for %d batches that it did not find at the lock, want 1 at most", what, later)
+				}
+				time.Sleep(50 * time.Millisecond)
+				if err := tx.Commit(context.Background()); err != nil {
+					t.Errorf("commit %s: %v", what, err)
+				}
+			}
+			for batch := range 4 {
+				if err := worker.pool.InBackground(pass, BackgroundStep{
+					Name: "block-index", Subject: test.subject(batch), Opening: lockAtMost(issues),
+					Work: func(context.Context, pgx.Tx) error {
+						if batches.Add(1) == 1 {
+							for index := range 3 {
+								writes.Go(func() { write(fmt.Sprintf("write %d", index+1)) })
+							}
+							api.awaitCounts("the three writes", turnCounts{inLine: 1, inMemory: 2})
+						}
+						time.Sleep(test.hold)
+						return nil
+					},
+				}); err != nil {
+					t.Fatalf("batch %d: %v", batch+1, err)
+				}
+			}
+			writes.Wait()
+			worker.requireNobodyLeft()
+			api.requireNobodyLeft()
+		})
 	}
-	writes.Wait()
-	worker.requireNobodyLeft()
-	api.requireNobodyLeft()
 }
 
 func TestAStepGoesOnceItFoundTheLockOfAnotherProcessFreeTwoTimesInARow(t *testing.T) {

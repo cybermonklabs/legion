@@ -122,7 +122,9 @@ type backgroundPass struct {
 // was left then, so together they can give way for up to two times that time. A loop that runs one step
 // after another needs it, since each item of the loop waits while a step before it gives way. A step
 // with the Subject of the step before it starts that time again: it is the next batch of one item, and
-// the writes that waited for the batch before it go first. A pass within a pass is part of the outer one.
+// the writes that waited for the batch before it go first. A step that kept its locks for a tenth of
+// TurnLimits.Hold or longer gives the pass as much of that time back, so that those writes also go
+// before the next step of another item. A pass within a pass is part of the outer one.
 func WithBackgroundPass(ctx context.Context) context.Context {
 	if backgroundPassOf(ctx) != nil {
 		return ctx
@@ -139,6 +141,15 @@ func (p *backgroundPass) begin(step BackgroundStep) {
 	batch := [2]string{step.Name, step.Subject}
 	if p.last.Swap(batch) == batch && step.Subject != "" {
 		p.gaveWay.Store(0)
+	}
+}
+
+func (p *backgroundPass) giveBack(held time.Duration) {
+	for {
+		gave := p.gaveWay.Load()
+		if p.gaveWay.CompareAndSwap(gave, max(0, gave-int64(held))) {
+			return
+		}
 	}
 }
 
@@ -226,6 +237,9 @@ func (w *turnWriter) noteHold(held time.Duration, ended bool, err error) error {
 	step.Hold = w.stepHold()
 	if !w.firstHeld.IsZero() && held > w.limits.Hold {
 		w.queue.noteHoldPassed(step, held, w.limits.Hold)
+	}
+	if pass := w.step.pass; pass != nil && !w.firstHeld.IsZero() && held >= w.limits.Hold/10 {
+		pass.giveBack(held)
 	}
 	if !ended {
 		return err

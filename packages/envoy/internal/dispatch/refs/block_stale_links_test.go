@@ -492,6 +492,7 @@ func TestTheKeysOfALongListAreCheckedUnderTheSettingBeforeIt(t *testing.T) {
 		indexing.pairs, indexing.planned = append(indexing.pairs, link.blockPair), append(indexing.planned, link)
 		indexing.placedIDs, rehoming.rehomed = append(indexing.placedIDs, link.blockID), append(rehoming.rehomed, link)
 	}
+	indexing.nameless = indexing.pairs
 	recording := ItemIndexing{kind: ItemComment, tables: commentTables, itemID: comment, at: time.Now(), pairs: indexing.pairs}
 	writePhase(t, tx, "place the blocks", indexing.queueBlockParents)
 	writePhase(t, tx, "name the nodes of the links", indexing.queueBlockRefs)
