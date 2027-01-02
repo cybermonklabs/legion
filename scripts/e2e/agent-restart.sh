@@ -1226,16 +1226,15 @@ while [ $# -gt 0 ]; do
     *) unknown "argument $1" ;;
   esac
 done
-on_staging=''
 case $runtime:$case in
   pods:save-failure | tmux:daemon-restart) each='' ;;
-  pods:frozen-pod) each="$runs $stops" on_staging=yes ;;
-  pods:hung-call) each=$calls on_staging=yes ;;
-  pods:daemon-restart) each=$restarts on_staging=yes ;;
+  pods:frozen-pod) each="$runs $stops" ;;
+  pods:hung-call) each=$calls ;;
+  pods:daemon-restart) each=$restarts ;;
   *) unknown "case '$case' with --runtime $runtime" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] || unknown "--program and --run-dir are needed"
-if [ -n "$on_staging" ]; then
+if [ -n "$each" ]; then
   case $program in
     omp | claude-code) ;;
     *) unknown "the conversation of $program cannot be read, only those of omp and claude-code" ;;
@@ -1249,7 +1248,7 @@ if [ -n "$on_staging" ]; then
 else
   [ -x "${AGENT_RESTART_FAULT:-}" ] || unknown "AGENT_RESTART_FAULT names no executable"
 fi
-[ -r "$spec" ] || { [ -n "$on_staging" ] && [ -z "$only" ] && [ -z "$spec" ]; } || unknown "--spec-file names no file"
+[ -r "$spec" ] || { [ -n "$each" ] && [ -z "$only" ] && [ -z "$spec" ]; } || unknown "--spec-file names no file"
 [ "$runtime" != tmux ] || [ -r "$config" ] || unknown "--runtime tmux needs --config, the legion.yaml of the daemon of this machine"
 
 self_test >/dev/null || unknown "the judge does not see its own faults"
@@ -1285,7 +1284,7 @@ works() {
     staging read agents >"$dir/agents.json" && jq -e 'any(.[]; .role == "architect")' "$dir/agents.json" >/dev/null
     return
   fi
-  if [ -n "$on_staging" ]; then staging read work; else fault work; fi >"$dir/workflow.json" &&
+  if [ -n "$each" ]; then staging read work; else fault work; fi >"$dir/workflow.json" &&
     jq -e 'any(.attempts[]; .definition.role == "implementer" and (.launches | length) > 0 and .report == null)' "$dir/workflow.json" >/dev/null
 }
 
@@ -1525,16 +1524,16 @@ finish() {
   trap '' INT TERM HUP
   trap - EXIT
   local status=$1
-  [ -z "$on_staging" ] || show || true
+  [ -z "$each" ] || show || true
   if [ -n "$sender" ]; then
     kill -TERM -- "-$sender" 2>/dev/null || :
     wait "$sender" 2>/dev/null || :
     kill -KILL -- "-$sender" 2>/dev/null || :
   fi
-  if [ -n "$faulty" ] && ! if [ -n "$on_staging" ]; then staging off; else fault off; fi; then
+  if [ -n "$faulty" ] && ! if [ -n "$each" ]; then staging off; else fault off; fi; then
     printf 'the fault is still on for %s\n' "$issue" >&2
   fi
-  if [ -n "$down" ] && [ -n "$on_staging" ]; then
+  if [ -n "$down" ] && [ -n "$each" ]; then
     staging "do" daemon start || printf 'the daemon of the project is still down\n' >&2
   elif [ -n "$down" ] && ! recover; then
     printf 'the daemon is still down or does not answer: start it with legion start --config %s\n' "$config" >&2
@@ -1567,7 +1566,7 @@ planned=()
 [ "${STAGING_RUN_TARGET:-}" != scratch ] || planned=(--plan-file "$root/scripts/e2e/agent-restart-texts/plan.md")
 runner create --case "agent-restart-$program-$what" --spec-file "$spec" "${planned[@]}" || unknown "the issue was not made"
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
-if [ -n "$on_staging" ]; then
+if [ -n "$each" ]; then
   take setting
   if ! jq -e --arg role "$role" '.acp_roles | index($role) != null' "$dir/setting.json" >/dev/null; then
     printf 'skipped %s %s: acp_roles of the project has no %s\n' "$program" "$what" "$role" >&2
