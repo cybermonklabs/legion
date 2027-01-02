@@ -18,6 +18,8 @@ s = s[:a] + f'''Run `{R}` at `{H}`, in `packages/envoy` with `-tags testhooks`:
 | `go vet` of the three changed packages | clean |
 | All tests of `pmdoc`, of `docs` and of `api/tests/documents`, `conversations`, `asks` and `artifacts` | {ALL} |
 
+In the run at the commit before this one, `docs` reached the run's limit of 50 minutes and failed there. Its output is cut at 40 lines; each failure that it prints names that deadline. At this head the same suite ends after 33 minutes and passes.
+
 `TestFindQuoteTakesTheBackslashesOfTheTextBeforeThoseOfMarkdown` and the row "backslash before a letter" hold what stays as it was, so they pass without the change too.
 
 Checks: `dispatch results --issue INFRA-8402` at `{H}`.

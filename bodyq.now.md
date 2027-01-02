@@ -22,7 +22,9 @@ Run `20270102T124842Z-7368aa9079ca-6068` at `7368aa9079ca6d8c25b3bfad316fbf9b7a8
 | The tests of `pmdoc` with only the two line ends taken out of the condition | fail as meant: the two rows with a hard line break |
 | The same tests with the whole change | pass |
 | `go vet` of the three changed packages | clean |
-| All tests of `pmdoc`, of `docs` and of `api/tests/documents`, `conversations`, `asks` and `artifacts` | still running; the result follows here |
+| All tests of `pmdoc`, of `docs` and of `api/tests/documents`, `conversations`, `asks` and `artifacts` | `docs` passes; the API tests and `pmdoc` still run, and their result follows here |
+
+In the run at the commit before this one, `docs` reached the run's limit of 50 minutes and failed there. Its output is cut at 40 lines; each failure that it prints names that deadline. At this head the same suite ends after 33 minutes and passes.
 
 `TestFindQuoteTakesTheBackslashesOfTheTextBeforeThoseOfMarkdown` and the row "backslash before a letter" hold what stays as it was, so they pass without the change too.
 

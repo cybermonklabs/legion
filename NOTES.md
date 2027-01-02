@@ -13,3 +13,9 @@ To use them again: put these files into `$TMPDIR/st/`. `gitw.py` and `carry.py` 
 Order: #22218, then main into #22224, then `Places` (after #22611 too), then checks, references, excerpts, names, stored. The run at the top of the stack after the newest repair has not been made.
 
 Runs: #23517 at 8da8e76e19: `20270102T115631Z-8da8e76e1999-2453`. #23517 at 7368aa9079: see `q5.run`.
+
+## State at 13:53 UTC, 2 January 2027
+
+- #22218 at 1a891fde38, #22224 at ea4dd16729, both approved. After #22218 lands: merge main into #22224 once (`m.bazel` is the resolved file), run `itemblocks_test`, `refs_test` and `//:gazelle_test`, push once, tell the architect.
+- #23517 at 7368aa9079: run `20270102T124842Z-7368aa9079ca-6068`, Job `legion-rt-kwzkz`. Red and green parts and `docs` are in its text. Left: the four API packages and `pmdoc`, each `ok` line; its log is `gs://theorem-build-io/out/legion/<run>/pod.log` when it has ended. Then `python3 bq.py <head> <run> pass`, `legion gh pr edit 23517`, and the full head to the architect. reviewer-4 has the answers of its 20 forms.
+- Heads of the six branches are in `up.out`; the loop's head is in `lp.head` and on origin. `fz.head` must be set to the loop's head on origin before the next `lp8.py`. The loop Job and `wide.sh 1|2` have not run at the top yet.
