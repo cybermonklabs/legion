@@ -50,11 +50,8 @@ func seedPlannedIssues(t *testing.T, pool *store.Pool, planned, unplanned, steps
 			from record
 		)
 		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select kind, id, $9, $10, issue, at, '{}'::jsonb, $8::bigint from record
-		union all
-		select kind, id, $11, $12, '1', at, '{}', $8 from record where kind = $5
-	`, minute(0), planned, steps, KindPlan, KindStep, VisibilityProject, StateLive, NoEvent, RelationPartOf, KindIssue,
-		AttributeGeneration, KindValue); err != nil {
+		select kind, id, $9, $10, issue, at, '{}', $8 from record
+	`, minute(0), planned, steps, KindPlan, KindStep, VisibilityProject, StateLive, NoEvent, RelationPartOf, KindIssue); err != nil {
 		t.Fatalf("seed a plan and its later steps for each planned issue: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `analyze issues, workflow_nodes, workflow_tuples`); err != nil {
@@ -93,10 +90,10 @@ func TestTheReadsOfPlansReadNoRecordOfAnotherIssue(t *testing.T) {
 		}, records, records},
 		{"the newest planned issue of the project", func(q store.Queryer) error {
 			return finished(q, Window{}, 1, 1, planned, planned+unplanned)
-		}, planned + records, planned*records + records},
+		}, planned + records, planned + records},
 		{"the planned issues of a moment", func(q store.Queryer) error {
 			return finished(q, Window{Since: &closed, Until: &after}, 50, 1, 1, 1)
-		}, 1 + records, 2 * records},
+		}, 1 + records, 1 + records},
 	}
 	require := func(nodes, links string) {
 		t.Helper()

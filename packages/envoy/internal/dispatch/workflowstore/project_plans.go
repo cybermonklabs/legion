@@ -45,8 +45,8 @@ import (
 // issue.
 //
 // Its searches of the plans and steps of one issue end in `offset 0`, which keeps Postgres from
-// joining them another way: it counts the links into an issue far too low where the links of every
-// kind share one table, and then reads those of all issues first.
+// joining them another way: where the links of every kind share one table, it counts those from
+// all steps and plans into their issues far too low, and then reads all of them first.
 func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
 	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int

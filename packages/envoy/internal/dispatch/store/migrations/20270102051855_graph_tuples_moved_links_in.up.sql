@@ -4,8 +4,8 @@
 -- The links that reach an issue from its steps, plans, milestones and attestations, as
 -- workflow_tuples_inbound has them in the old table: by issue, link and then kind of record.
 -- graph_tuples_current_in, which answers the same question for other kinds, holds no such link, and
--- graph_tuples_as_of_in has the links of every kind in the order of their time. So a search for the
--- plan of an issue goes through all its steps and all its other links first.
+-- graph_tuples_as_of_in has the links of one name in the order of their time, whatever record they
+-- come from. So a search for the plan of an issue goes through all its steps first.
 --
 -- The index is small beside its table: links of these kinds are less than one in a hundred rows. A
 -- deployment can build it concurrently before the deploy that applies this migration. Where none
