@@ -46,7 +46,6 @@ go_test(
     ],
     embed = [":clikit"],
     deps = [
-        ":clikit",
         "//packages/envoy/clikit/compat",
         "@com_github_spf13_cobra//:cobra",
     ] + select({
