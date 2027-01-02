@@ -53,6 +53,14 @@ func (a actorOwners) RecordRecovery(ctx context.Context, uid string, revision in
 	if err != nil {
 		return actors.Owner{}, err
 	}
+	uids := recovery.TemplateUIDs
+	if uids == nil {
+		uids = map[string]string{}
+	}
+	named, err := json.Marshal(uids)
+	if err != nil {
+		return actors.Owner{}, err
+	}
 	changed, err := a.st.ChangeActorOwner(ctx, a.project, uid, revision, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
 		state = sleptState(state, sleep, time.Now().UTC())
 		if recovery.Template != "" {
@@ -60,6 +68,7 @@ func (a actorOwners) RecordRecovery(ctx context.Context, uid string, revision in
 		}
 		state.Saved, state.ActorVersion, state.Worker, state.Restarts = recovery.Saved, version, worker, listed
 		state.SnapshotTemplate, state.RestartOwed = recovery.Snapshot, string(recovery.Owed)
+		state.UpdateTarget, state.TemplateUIDs = recovery.Target, named
 		return state, nil
 	})
 	if err != nil {
@@ -78,7 +87,8 @@ func sleepOf(owner store.ActorOwner) actors.Sleep {
 }
 
 func recoveryOf(owner store.ActorOwner) (actors.Recovery, error) {
-	rec := actors.Recovery{Template: owner.Template, Saved: owner.Saved, Snapshot: owner.SnapshotTemplate, Owed: actors.RestartCause(owner.RestartOwed)}
+	rec := actors.Recovery{Template: owner.Template, Saved: owner.Saved, Snapshot: owner.SnapshotTemplate, Owed: actors.RestartCause(owner.RestartOwed),
+		Target: owner.UpdateTarget}
 	if owner.ActorVersion > 0 {
 		rec.Version = strconv.FormatInt(owner.ActorVersion, 10)
 	}
@@ -90,6 +100,14 @@ func recoveryOf(owner store.ActorOwner) (actors.Recovery, error) {
 	if len(owner.Restarts) > 0 {
 		if err := json.Unmarshal(owner.Restarts, &rec.Restarts); err != nil {
 			return actors.Recovery{}, fmt.Errorf("its restarts: %w", err)
+		}
+	}
+	if len(owner.TemplateUIDs) > 0 {
+		if err := json.Unmarshal(owner.TemplateUIDs, &rec.TemplateUIDs); err != nil {
+			return actors.Recovery{}, fmt.Errorf("its template UIDs: %w", err)
+		}
+		if len(rec.TemplateUIDs) == 0 {
+			rec.TemplateUIDs = nil
 		}
 	}
 	return rec, nil

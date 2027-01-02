@@ -50,12 +50,13 @@ func (r ActorDeleteReason) known() bool { return r == ActorDeleteCleanup || r ==
 // INFRA-9380 spec (v131, line 241) says: "the owner resumes the actor 60 to 75 seconds before the earliest deadline that
 // PID 1 handed it". A deadline of a session that has since ended causes only an early, harmless wake.
 //
-// Saved, ActorVersion, Worker, Restarts, SnapshotTemplate and RestartOwed are what the owner records for the
-// actor's recovery and its moves (migration actor_owner_recovery): whether its latest save is confirmed, its metadata
-// version from the latest answer to a lifecycle call, the worker of its latest activation as a JSON object, its
-// restart records as a JSON array, the template its latest completed save was taken on, and the cause of a cold
-// restart that a move made owed until an activation starts. An empty Worker or Restarts is written as an empty object
-// or array.
+// Saved, ActorVersion, Worker, Restarts, SnapshotTemplate, RestartOwed, UpdateTarget and TemplateUIDs are what the
+// owner records for the actor's recovery and its moves (migration actor_owner_recovery): whether its latest save is
+// confirmed, its metadata version from the latest answer to a lifecycle call, the worker of its latest activation as a
+// JSON object, its restart records as a JSON array, the template its latest completed save was taken on, the cause of
+// a cold restart that a move made owed until an activation starts, the template of an update whose outcome the owner
+// does not know yet, and the template UID that a save on each template named, as a JSON object. An empty Worker,
+// Restarts or TemplateUIDs is written as an empty object, array or object.
 type ActorOwnerState struct {
 	Template string
 
@@ -87,6 +88,8 @@ type ActorOwnerState struct {
 	Restarts         []byte
 	SnapshotTemplate string
 	RestartOwed      string
+	UpdateTarget     string
+	TemplateUIDs     []byte
 }
 
 // ActorOwner is the daemon's record of one Agent Substrate actor that it owns, a row of actor_owners. The daemon
@@ -151,7 +154,7 @@ var ErrUnknownActorDeleteReason = errors.New("the reason for an actor's deletion
 const actorOwnerColumns = `atespace, actor_name, coalesce(actor_uid, ''), coalesce(create_request_id::text, ''), project,
 	owner_kind, owner_key, template, intended_state, transition_id, transition_phase, transition_started_at, earliest_timer_at,
 	suspended_since, suspended_seconds, delete_reason, activation_uid, volumes, opens, resume_owed, deleted_at, revision, created_at,
-	updated_at, saved, actor_version, worker, restarts, snapshot_template, restart_owed`
+	updated_at, saved, actor_version, worker, restarts, snapshot_template, restart_owed, update_target, template_uids`
 
 const (
 	liveActorOwner  = `project = $1 and owner_kind = $2 and owner_key = $3 and deleted_at is null`
@@ -175,7 +178,7 @@ func scanActorOwner(row pgx.Row) (ActorOwner, error) {
 		&owner.Template, &state, &owner.TransitionID, &owner.TransitionPhase, &owner.TransitionStartedAt, &owner.EarliestTimerAt,
 		&owner.SuspendedSince, &owner.SuspendedSeconds, &reason, &owner.ActivationUID, &owner.Volumes, &owner.Opens, &owner.ResumeOwed,
 		&owner.DeletedAt, &owner.Revision, &owner.CreatedAt, &owner.UpdatedAt, &owner.Saved, &owner.ActorVersion, &owner.Worker, &owner.Restarts,
-		&owner.SnapshotTemplate, &owner.RestartOwed)
+		&owner.SnapshotTemplate, &owner.RestartOwed, &owner.UpdateTarget, &owner.TemplateUIDs)
 	owner.Kind, owner.IntendedState, owner.DeleteReason = ActorOwnerKind(kind), ActorIntendedState(state), ActorDeleteReason(reason)
 	return owner, err
 }
@@ -459,13 +462,14 @@ func (s *Store) ChangeActorOwner(ctx context.Context, project, uid string, revis
 				intended_state = $4, transition_id = $5, transition_phase = $6, transition_started_at = $7,
 				earliest_timer_at = $8, suspended_since = $9, suspended_seconds = $10, delete_reason = $11,
 				activation_uid = $12, volumes = $13, opens = $14, resume_owed = $15, saved = $16, actor_version = $17, worker = $18,
-				restarts = $19, snapshot_template = $20, restart_owed = $21, revision = revision + 1, updated_at = clock_timestamp()
+				restarts = $19, snapshot_template = $20, restart_owed = $21, update_target = $22, template_uids = $23,
+				revision = revision + 1, updated_at = clock_timestamp()
 			where `+actorOwnerOfUID+`
 			returning `+actorOwnerColumns,
 			project, uid, next.Template, string(next.IntendedState), next.TransitionID, next.TransitionPhase,
 			next.TransitionStartedAt, next.EarliestTimerAt, next.SuspendedSince, next.SuspendedSeconds, string(next.DeleteReason),
 			next.ActivationUID, volumes, opens, next.ResumeOwed, next.Saved, next.ActorVersion, jsonOr(next.Worker, "{}"), jsonOr(next.Restarts, "[]"),
-			next.SnapshotTemplate, next.RestartOwed))
+			next.SnapshotTemplate, next.RestartOwed, next.UpdateTarget, jsonOr(next.TemplateUIDs, "{}")))
 		return err
 	})
 	if err != nil {
