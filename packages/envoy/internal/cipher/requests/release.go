@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -253,17 +254,20 @@ func (u grantUse) recorded(reason string) []recordedField {
 // granted, the reason of the request the grant came of: with each credential in it replaced by
 // credentialform.Mark (redactedText), since nothing checked it for one, and then held to a
 // request's own rules by record.Sanitize, since nothing refused it before the release and a field
-// of the log must not stop one. The detector reads said whole, before Sanitize deletes its line
-// breaks and tabs and cuts it to record.MaxReasonRunes: deleted, a line break joins a curl command
-// to the word before it, and cut, a credential that runs over the cut is a piece no rule finds. It
-// answers "" when Sanitize leaves nothing or leaves granted itself, so the row and the line name a
-// call's reason only where it says something the grant's does not.
+// of the log must not stop one. The detector reads it twice, both times whole, before the cut to
+// record.MaxReasonRunes: once as sent, since deleting its line breaks and tabs joins a curl command
+// to the word before it, and once with the runes Sanitize deletes gone, since a credential that an
+// invisible rune (U+200B) split is whole only then; and a credential that runs over the cut is
+// whole in both reads, where the cut would leave a piece no rule finds. It answers "" when
+// Sanitize leaves nothing or leaves granted itself, so the row and the line name a call's reason
+// only where it says something the grant's does not.
 func callReasonOf(said, granted string) string {
 	cleaned := record.Sanitize(said, record.MaxReasonRunes)
 	if cleaned == granted {
 		return ""
 	}
-	return record.Sanitize(redactedText(said), record.MaxReasonRunes)
+	whole := record.Sanitize(redactedText(said), math.MaxInt)
+	return record.Sanitize(redactedText(whole), record.MaxReasonRunes)
 }
 
 // releaseRead is what one caller wants of the shared read. The session's release asks for every

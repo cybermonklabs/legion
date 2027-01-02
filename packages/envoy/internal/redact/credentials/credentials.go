@@ -424,8 +424,10 @@ func secretSpans(d *detect.Detector, text string) [][]int {
 	return found
 }
 
-// curlWord is the word curl, which starts a curl command.
-var curlWord = stdregexp.MustCompile(`\bcurl\b`)
+// curlWord is the word curl, which starts a curl command, also where a word runs into it: a writer
+// that deletes line breaks (the broker's record.Sanitize) joins a command on its own line to the
+// word before it, so DENY, a line break, then curl -u joe:… is stored as DENYcurl -u joe:….
+var curlWord = stdregexp.MustCompile(`curl\b`)
 
 // curlSpans is the span of the value of each curl option that takes a credential in text, on each
 // line from the word curl to the line's end (curlValues), and on each line after a curl line that

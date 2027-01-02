@@ -11,8 +11,11 @@ body: |-
   `redacted`, which is true where this read hid text in it; it can be false where the write
   already replaced the text, as in a call's reason. The audit rows stay as written, so rows
   written before a rule the detector has now are read with that rule too. A release also redacts
-  the reason its own call gave (call_reason), read whole with its line breaks and tabs, before it
-  cleans and cuts it and writes the grant.used row and the release line.
+  the reason its own call gave (call_reason) before it cuts it and writes the grant.used row and
+  the release line: the detector reads it whole twice, once with its line breaks and tabs, and once
+  with the runes the broker deletes gone, so a credential an invisible rune splits is found too.
+  The credential detector also reads the options of a curl command that a word runs into, as a
+  deleted line break leaves it (`DENYcurl -u joe:…`).
 time: 2027-01-02T06:14:24Z
 custom:
   Issue: INFRA-7964
