@@ -421,12 +421,24 @@ func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T
 		_, err := client.requestConfirmed(ctx, subject, nil)
 		return err
 	})
-	t.Logf("bytes allocated per request: RequestCore %d, requestConfirmed %d", probe, confirmed)
+	small, err := Dial("request-core-small-room", []string{client.Connection().ConnectedUrl()}, os.LookupEnv, WithAnswerRoom(2048))
+	if err != nil {
+		t.Fatalf("connect with little room for answers: %v", err)
+	}
+	t.Cleanup(small.Close)
+	roomed := perRequest(func(ctx context.Context) error {
+		_, err := RequestConfirmedOnConn(ctx, small, subject, nil)
+		return err
+	})
+	t.Logf("bytes allocated per request: RequestCore %d, requestConfirmed %d, the same with little room for answers %d", probe, confirmed, roomed)
 	if confirmed < 512<<10 {
 		t.Fatalf("requestConfirmed allocated %d bytes per request, under its 512 KiB channel, so this measurement cannot see the channel", confirmed)
 	}
 	if probe > 64<<10 {
 		t.Fatalf("RequestCore allocated %d bytes per request, want at most 64 KiB", probe)
+	}
+	if roomed > 64<<10 {
+		t.Fatalf("a confirmed request on a connection with little room for answers allocated %d bytes, want at most 64 KiB", roomed)
 	}
 }
 

@@ -32,6 +32,9 @@ const (
 	renewShare = 10
 )
 
+// answerRoom is above the largest pull of fan-out, 500 rows (internal/fanout/state).
+const answerRoom = 2048
+
 type servers struct {
 	name string
 	urls []string
@@ -66,6 +69,7 @@ func (s *Service) connect(life *Life, at *servers, use string) (*connection, err
 	options := []bus.DialOption{
 		bus.WithCredential(signIn, &oneRound{left: len(at.urls), end: end}), bus.WithRemoteNATSAuthorization(true), bus.WithLogger(s.logger),
 		bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(pingEvery), bus.WithWriteDeadline(writeLimit),
+		bus.WithAnswerRoom(answerRoom),
 	}
 	if use != useAnswer {
 		options = append(options, bus.WithInboxPrefix(natsgrant.FanoutInbox))
