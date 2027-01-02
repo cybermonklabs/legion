@@ -88,17 +88,23 @@ func (rec *sideBySideRecording) guarded(t *testing.T, w *callerfixture.CallerWor
 			continue
 		}
 		for _, stale := range []bool{false, true} {
-			rec.guard(t, w, mount, valid, name, reads[k], stale, build)
+			if rec.takes(generate.Variant{Kind: sidebyside.KindGuard, Detail: guardDetail(name, stale)}) {
+				rec.guard(t, w, mount, valid, name, reads[k], stale, build)
+			}
 		}
 	}
 }
 
+func guardDetail(name string, stale bool) string {
+	if stale {
+		return name + sidebyside.GuardStale
+	}
+	return name + sidebyside.GuardHeld
+}
+
 func (rec *sideBySideRecording) guard(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, as callerfixture.CapturedCaller, name string, guard sideBySideGuard, stale bool, build func(t *testing.T) callerfixture.CallerBuilt) {
 	t.Helper()
-	rec.kind, rec.detail = sidebyside.KindGuard, name+sidebyside.GuardHeld
-	if stale {
-		rec.detail = name + sidebyside.GuardStale
-	}
+	rec.kind, rec.detail = sidebyside.KindGuard, guardDetail(name, stale)
 	if guard.caller != "" {
 		as = sideBySideCaller(t, guard.caller)
 	}
@@ -253,9 +259,8 @@ type standing struct{ member, value string }
 
 func requireWriteGuards(t *testing.T, mounts []string, refusedAs map[string]string, standsAs map[string]standing) {
 	t.Helper()
-	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	lines, unmade := recordMounts(t, w, mounts,
-		func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
+	lines, unmade := recordInWorlds(t, mounts,
+		func(t *testing.T, w *callerfixture.CallerWorld, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
 			if mount.Name() == "PUT /api/v2/going-runs/{id}/plan-review" {
 				for _, name := range []string{generate.SignInCookie, generate.SignInIAP} {
 					signIn, _ := w.ForCaller(t, mount, callerfixture.CapturedCaller{Id: name})

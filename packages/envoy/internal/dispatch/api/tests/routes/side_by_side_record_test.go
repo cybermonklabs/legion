@@ -250,6 +250,7 @@ type sideBySideRecording struct {
 
 	// leaves holds the kinds of generated request that another recording of the same route sends.
 	leaves []sidebyside.Kind
+	share  recordingShare
 }
 
 func callerWorldRecordSideBySide(w *callerfixture.CallerWorld, t *testing.T, building sideBySideWorld, dir string, written io.Writer) *sideBySideRecording {

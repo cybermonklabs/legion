@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -407,7 +408,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 	var built callerfixture.CallerBuilt
 	spent := true
 	send := func(variant generate.Variant) {
-		if slices.Contains(rec.leaves, variant.Kind) {
+		if slices.Contains(rec.leaves, variant.Kind) || !rec.takes(variant) {
 			return
 		}
 		rec.kind, rec.detail = variant.Kind, variant.Detail
@@ -480,7 +481,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 	}
 	if !slices.Contains(rec.leaves, sidebyside.KindRefusal) {
 		for _, state := range sideBySideStates {
-			if rec.inState(t, w, mount, valid.kind, state, target) {
+			if rec.takes(generate.Variant{Kind: sidebyside.KindRefusal, Detail: state.name}) && rec.inState(t, w, mount, valid.kind, state, target) {
 				spent = true
 			}
 		}
@@ -683,8 +684,7 @@ func TestTheRecorderSendsTheLaterKindsOfRequestADocumentEditDeclares(t *testing.
 func TestTheRecorderSendsEachKindOfRequestAnAskDeclares(t *testing.T) {
 	t.Parallel()
 	const asks = "POST /api/v1/issues/{key}/asks"
-	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	requireRecordedAnswers(t, recordEachKind(t, world, asks), map[string]int{
+	requireRecordedAnswers(t, recordEachKindInWorlds(t, asks), map[string]int{
 		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}": http.StatusNotFound,
 	})
 }
@@ -692,8 +692,7 @@ func TestTheRecorderSendsEachKindOfRequestAnAskDeclares(t *testing.T) {
 func TestTheRecorderSendsEachKindOfRequestACommentEditDeclares(t *testing.T) {
 	t.Parallel()
 	const comment = "PATCH /api/v2/comments/{id}"
-	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-	requireRecordedAnswers(t, recordEachKind(t, world, comment), map[string]int{
+	requireRecordedAnswers(t, recordEachKindInWorlds(t, comment), map[string]int{
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateSharedPrefix: http.StatusConflict,
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:  http.StatusConflict,
 	})
@@ -766,6 +765,15 @@ func recordEachKind(t *testing.T, w *callerfixture.CallerWorld, mounts ...string
 	return recordKindsExcept(t, w, callerfixture.CapturedCallers(), nil, mounts...)
 }
 
+func recordEachKindInWorlds(t *testing.T, mounts ...string) []sidebyside.Request {
+	t.Helper()
+	lines, unmade := recordInWorlds(t, mounts, func(t *testing.T, w *callerfixture.CallerWorld, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
+		rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request, callerfixture.CapturedCallers()))
+	})
+	requireKindsExcept(t, lines, unmade, nil, mounts)
+	return lines
+}
+
 // recordKindsExcept sends each route every kind of request but those that it leaves to another test of the route.
 func recordKindsExcept(t *testing.T, w *callerfixture.CallerWorld, callers []callerfixture.CapturedCaller, leaves []sidebyside.Kind, mounts ...string) []sidebyside.Request {
 	t.Helper()
@@ -773,6 +781,12 @@ func recordKindsExcept(t *testing.T, w *callerfixture.CallerWorld, callers []cal
 		rec.leaves = leaves
 		rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request, callers))
 	})
+	requireKindsExcept(t, lines, unmade, leaves, mounts)
+	return lines
+}
+
+func requireKindsExcept(t *testing.T, lines []sidebyside.Request, unmade []sidebyside.UnmadeFor, leaves []sidebyside.Kind, mounts []string) {
+	t.Helper()
 	type sent struct {
 		mount string
 		kind  sidebyside.Kind
@@ -809,7 +823,6 @@ func recordKindsExcept(t *testing.T, w *callerfixture.CallerWorld, callers []cal
 			}
 		}
 	}
-	return lines
 }
 
 func requireRecordedAnswers(t *testing.T, lines []sidebyside.Request, want map[string]int) {
@@ -956,11 +969,83 @@ func recordInMemory(t *testing.T, w *callerfixture.CallerWorld) (*sideBySideReco
 	return rec, written
 }
 
+type recordingPart struct {
+	mount  string
+	kind   sidebyside.Kind
+	detail string
+}
+
+type recordingShare struct {
+	of, at, turn int
+	dealt        []recordingPart
+}
+
+func (rec *sideBySideRecording) takes(variant generate.Variant) bool {
+	share := &rec.share
+	share.dealt = append(share.dealt, recordingPart{rec.mount, variant.Kind, variant.Detail})
+	if !variant.Follows {
+		share.turn++
+	}
+	return share.of == 0 || share.turn%share.of == share.at
+}
+
+func recordInWorlds(t *testing.T, names []string,
+	send func(t *testing.T, w *callerfixture.CallerWorld, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
+	t.Helper()
+	const worlds = 3
+	var lines [worlds][]sidebyside.Request
+	var unmade [worlds][]sidebyside.UnmadeFor
+	var dealt [worlds][]recordingPart
+	// Goroutines and not parallel subtests, which wait for a free test slot: the time cap of a case can count that wait.
+	var recorded sync.WaitGroup
+	for at := range worlds {
+		recorded.Go(func() {
+			t.Run(strconv.Itoa(at+1), func(t *testing.T) {
+				w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+				written, rec := recordShare(t, w, recordingShare{of: worlds, at: at}, names,
+					func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
+						send(t, w, rec, mount, request)
+					})
+				lines[at], unmade[at], dealt[at] = written, rec.unmade, rec.share.dealt
+			})
+		})
+	}
+	recorded.Wait()
+	all, missing := slices.Concat(lines[:]...), slices.Concat(unmade[:]...)
+	made := map[recordingPart]bool{}
+	for _, line := range all {
+		if line.Sent() && line.Setup == 0 {
+			made[recordingPart{line.Mount, line.Kind, line.Detail}] = true
+		}
+	}
+	for _, unsent := range missing {
+		made[recordingPart{unsent.Mount, unsent.Kind, unsent.Detail}] = true
+	}
+	for at := range worlds {
+		if !slices.Equal(dealt[at], dealt[0]) {
+			t.Errorf("world %d deals the requests %v, want those that world 1 deals: %v", at+1, dealt[at], dealt[0])
+		}
+	}
+	for _, part := range dealt[0] {
+		if !made[part] {
+			t.Errorf("%s: no world sent the request %q of the kind %q, and none named a reason", part.mount, part.detail, part.kind)
+		}
+	}
+	return all, missing
+}
+
 func recordMounts(t *testing.T, w *callerfixture.CallerWorld, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
+	t.Helper()
+	lines, rec := recordShare(t, w, recordingShare{}, names, send)
+	return lines, rec.unmade
+}
+
+func recordShare(t *testing.T, w *callerfixture.CallerWorld, share recordingShare, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest)) ([]sidebyside.Request, *sideBySideRecording) {
 	t.Helper()
 	mounts := callerfixture.CallerMounts(t)
 	requests := callerfixture.CallerRequests(t, mounts)
 	rec, written := recordInMemory(t, w)
+	rec.share = share
 	for _, mount := range mounts {
 		if slices.Contains(names, mount.Name()) {
 			t.Run(mount.Name(), func(t *testing.T) {
@@ -970,7 +1055,7 @@ func recordMounts(t *testing.T, w *callerfixture.CallerWorld, names []string, se
 			rec.End(t)
 		}
 	}
-	return decodeLines(t, written), rec.unmade
+	return decodeLines(t, written), rec
 }
 
 func decodeLines(t *testing.T, written *bytes.Buffer) []sidebyside.Request {
