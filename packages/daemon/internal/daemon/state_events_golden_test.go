@@ -262,11 +262,6 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 			quiet := max(0, read.Sub(moved)).Hours()
 			issue.TreeMovedAt, issue.QuietHours = &moved, &quiet
 		}
-		// A task's last movement is the start or end of its run in step_starts, which the
-		// database stamps.
-		for i := range issue.Tasks {
-			issue.Tasks[i].LastMovedAt = r.onFixedClock(t, issue.Tasks[i].LastMovedAt)
-		}
 		state.Issues[key] = issue
 	}
 	if slots := state.Admission.Slots; slots != nil {
@@ -470,7 +465,13 @@ func TestStateEventsGolden(t *testing.T) {
 					Generation: root.Generation, PlanVersion: version.Version, Role: step.Role, Type: step.Type, Prompt: "# Checker"}}); err != nil {
 					return err
 				}
-				_, err := seedIssueAt(ctx, tx, r.scoped, root, phase.Step)
+				if _, err := seedIssueAt(ctx, tx, r.scoped, root, phase.Step); err != nil {
+					return err
+				}
+				// The seed starts the checker's run minutes before the wall clock, and the state shows
+				// that start as the task's last movement, so the run starts at the step's fixed time.
+				_, err := tx.Exec(ctx, `update step_starts set started_at = $4 where issue = $1 and generation = $2 and task = $3`,
+					root.Key, int64(root.Generation), task.Task, r.now)
 				return err
 			})
 		}},
