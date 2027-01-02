@@ -110,6 +110,11 @@ func (w *workflowRuntime) heldTaskStartClaim(ctx context.Context, snapshot dispa
 		if err != nil || queued.ID != "" {
 			return claim.Token(queued.Claim), err
 		}
+		taken, err := w.readTakenPodPlaces(ctx, snapshot)
+		if err != nil {
+			return "", err
+		}
+		return claim.AgentToken(w.projectID, issue, taken.slotOf(taskAgentKey(snapshot, attempt)))
 	}
 	agent := taskAgentKey(snapshot, attempt)
 	return claim.AgentToken(w.projectID, issue, taskWorkerName(agent, snapshot.Issue, slot.Key, outside, podSlot))
