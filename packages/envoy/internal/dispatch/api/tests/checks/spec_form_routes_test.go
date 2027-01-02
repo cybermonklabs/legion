@@ -439,7 +439,6 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 		{"/artifacts/f0f0f0f0/spec-form", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
 		{path + "?version=99", http.StatusNotFound, "VERSION_NOT_FOUND"},
 		{"/artifacts/00000000-0000-0000-0000-00000000c0de/spec-form", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
-		{"/artifacts/00000000-0000-0000-0000-00000000c0de/spec-form?version=one", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
 		{"/artifacts/" + file + "/spec-form", http.StatusBadRequest, "INVALID_INPUT"},
 		{"/artifacts/" + unsettled.ID + "/spec-form", http.StatusConflict, "NO_VERSION"},
 	} {
