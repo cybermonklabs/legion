@@ -54,6 +54,8 @@ export interface ListingRead {
   readonly refetch: () => Promise<unknown>;
 }
 
+const holdsData = (query: { state: { data: unknown } }) => query.state.data !== undefined;
+
 export function useListingRead(
   listing: IssueListing,
   open: boolean,
@@ -66,7 +68,7 @@ export function useListingRead(
 ): ListingRead {
   const whole = useQuery({
     ...issueListingQuery(listing, open, partsAfter),
-    enabled: enabled && (readsWhole || ((query) => query.state.data !== undefined)),
+    enabled: enabled && (readsWhole || holdsData),
   });
   const first = useInfiniteQuery({
     ...listingFirstPageQuery(listing, open),
