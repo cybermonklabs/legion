@@ -528,6 +528,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`) and the changes read (`ArtifactChanges`), never by parsing the document's Markdown.
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
+- `404 NO_ROUTE` from Dispatch never means that a row is missing: a Dispatch that does not serve the call answers so (`dispatch.NoRoute`).
+  `dispatch.Missing` leaves that code out.
+  The daemon keeps a write that got this answer and sends it again, and it starts no work on a read that got it.
+
 - The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
   Dispatch's server reads no `Legion-Daemon-Contract` header and records no daemon's contract, so no Dispatch read is gated on the declaration.
   The period is a fixed constant of the build.
