@@ -840,15 +840,18 @@ class TrainMediumShellTest(unittest.TestCase):
 
     def test_a_replay_stops_when_the_query_output_is_not_one_target_of_a_queried_package_per_line(self):
         lines = self.env['FAKE_TARGETS'].split('\n')
-        for name, text in (('nul', '\0'.join(lines) + '\0'),
-                           ('blank', '\n'.join([lines[0], '', *lines[1:]]) + '\n'),
-                           ('no-kind', '\n'.join([*lines, LABEL]) + '\n'),
-                           ('other-package', '\n'.join([*lines, 'go_test rule //other:go_test']) + '\n'),
-                           ('joined', '\n'.join([lines[0], f'{lines[2]} {lines[1]}', lines[3]]) + '\n')):
+        printed = "UNKNOWN: the Bazel query printed '"
+        for name, text, message in (('nul', '\0'.join(lines) + '\0', 'UNKNOWN: the Bazel query printed a NUL byte'),
+                                    ('blank', '\n'.join([lines[0], '', *lines[1:]]) + '\n', printed),
+                                    ('no-kind', '\n'.join([*lines, LABEL]) + '\n', printed),
+                                    ('other-package', '\n'.join([*lines, 'go_test rule //other:go_test']) + '\n',
+                                     printed),
+                                    ('joined', '\n'.join([lines[0], f'{lines[2]} {lines[1]}', lines[3]]) + '\n',
+                                     printed)):
             with self.subTest(output=name):
                 result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env=self.targets_file(text))
                 self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
-                self.assertRegex(result.stderr, r'(?m)^UNKNOWN: the Bazel query printed ')
+                self.assertTrue(result.stderr.startswith(message), (result.stdout, result.stderr))
                 self.assertEqual([command for _, command, _ in calls], ['query'])
 
     def test_a_replay_stops_when_bazel_does_not_list_the_build_file_of_a_queried_package(self):
