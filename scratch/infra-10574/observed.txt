@@ -1,0 +1,15 @@
+13 of 13 pages: the same rows in the same order, and the new median is not above the time by which 15 of the 20 old loads were done. Old page: main at be922da58872; new page: 9d785c11512d. Each comes from its own build's server on its own copy of the same data; both databases hold the same 1,267 valid indexes. 20 loads of each page, in turns, in Chromium. Old median / 15 of 20 old by / new median, in ms:
+long conversation, 11,362 rows: 39,471 / 39,733 / 39,455 (first rows 732 / - / 729)
+the same with 50 ms of network delay: 41,799 / 42,389 / 41,683
+conversation, 103 rows: 459 / 465 / 464
+spec margin, 7 rows: 315 / 319 / 316 (40 loads: after the first 20 it was at the limit)
+Threads tab, 20 rows: 635 / 638 / 634
+Threads tab of the long issue, 20 rows: 660 / 667 / 658
+link to one comment, 105 rows: 489 / 498 / 496
+Inbox, thread with 30 replies, 81 rows: 599 / 605 / 593
+Inbox, thread in a document, 51 rows: 860 / 868 / 858
+outline page, spec, 3 rows: 325 / 331 / 319
+outline page, Threads, 20 rows: 346 / 359 / 347
+outline page, Threads of the long issue, 20 rows: 448 / 461 / 446
+outline page, link to one comment, 55 rows: 528 / 544 / 521
+The pages of an agent's conversation and of a project's document are not measured: this pull request does not change their reads. The long conversation ran at 63eda89c1a90, which differs from the head in packages/dispatch/e2e/shell.stub.e2e.ts alone. Archives, each with every load: gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz for the runs 20270102T070418Z-c54dad5f2d72-efcb, 20270102T070421Z-c54dad5f2d72-786a, 20270102T071447Z-cac0aa76003c-c5e4 and 20270102T071644Z-a293dad50f81-62f3. The third run ended with exit 1 because it also held an Inbox page with no item for this reader, where the old page too has no row; the fourth run replaces it with two open threads.
