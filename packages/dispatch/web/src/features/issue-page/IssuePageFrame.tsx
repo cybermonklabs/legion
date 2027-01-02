@@ -4,7 +4,6 @@ import { useLocation } from "react-router-dom";
 
 import { pagePaneBg } from "../../theme/classes";
 import { pageLineBorder } from "../../theme/shell-classes";
-import { clampMarginWidth } from "../margin/margin-width";
 import { parseIssuePath } from "../refs/page-routes";
 import { addressPreset } from "./address-preset";
 import { useContentsPaneWidth } from "./contents-pane-fit";
@@ -123,7 +122,5 @@ function FrameBars(): ReactNode {
 
 function useDetailsDockWidth(): number {
   const drawer = useMarginDrawer();
-  return drawer?.docks === true && drawer.dockWidth !== undefined
-    ? clampMarginWidth(drawer.dockWidth)
-    : 0;
+  return drawer?.docks === true ? (drawer.dockWidth ?? 0) : 0;
 }
