@@ -375,10 +375,15 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		}
 		landed = layers[len(layers)-1].Tree
 	}
+	untested := false
+	if landed != l.s.Tree {
+		if untested, err = l.untestedTree(ctx); err != nil {
+			return false, err
+		}
+	}
 	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
 	if err == nil && finished && landed != l.s.Tree {
-		l.b.log().Info("dispatch: merge bot: main's tree after the group's last merge is not the tested tree",
-			"repo", l.s.Repo, "staging", l.s.ID, "tree", landed, "tested_tree", l.s.Tree)
+		l.logTreeDifference(untested, "tree", landed)
 	}
 	return finished, err
 }

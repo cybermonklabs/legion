@@ -53,7 +53,8 @@ const (
 	BuildNoResult
 )
 
-// BuildRead is a run's state after one step.
+// BuildRead is a run's state after one step. ResultAt is when the journal stored the run's result,
+// by the database's clock, zero for a result read in this step and not yet stored.
 type BuildRead struct {
 	State             BuildReadState
 	Moved             bool
@@ -65,6 +66,7 @@ type BuildRead struct {
 	MissingTestOutput string
 	Replayed          bool
 	ReadAgainAt       time.Time
+	ResultAt          time.Time
 	reportsRecorded   bool
 }
 
@@ -74,7 +76,7 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 			continue
 		}
 		read := BuildRead{Reason: e.Reason, Cause: e.Cause, MissingTestOutput: e.MissingTestOutput, Replayed: true,
-			reportsRecorded: e.TargetReportsDigest != ""}
+			ResultAt: e.RecordedAt, reportsRecorded: e.TargetReportsDigest != ""}
 		switch e.Result {
 		case "passed":
 			read.State = BuildPassed
@@ -738,7 +740,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	if read.State != BuildPassed && read.State != BuildFailed && read.State != BuildNoResult {
 		return read.Moved, nil
 	}
-	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, Passed: read.State == BuildPassed, NoResult: read.State == BuildNoResult}
+	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, Passed: read.State == BuildPassed, NoResult: read.State == BuildNoResult, BuildEnded: read.ResultAt}
 	if read.State != BuildPassed {
 		result.RunAgain, result.RunAgainNamed = []string{BuildServiceWork}, []int{}
 	}

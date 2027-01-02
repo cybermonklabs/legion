@@ -251,12 +251,6 @@ func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
 	return wait == 0 || !l.now.Before(last.Add(wait))
 }
 
-// proveTested answers why the staging's test does not let its group merge, or "" when it does.
-// The build tester's proof is its accepted result with complete reports. GitHub's verdict reads the
-// bot's own run at the staging commit, so the GitHub tester's proof also holds the checks of the
-// rules the bot judged with to spec R21 at the staging commit (passedAtStaging). A GitHub staging
-// that lands carries a failure that no member can have caused (spec R5) in its CI gate checks, so
-// those need only have ended there, and no check needs to have ended with success.
 func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot) (string, error) {
 	if l.s.Tester != TesterBuild {
 		list := stagingCheckList(snapshot)
@@ -265,7 +259,14 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 			return "", err
 		}
 		lands := l.s.Verdict == StagingLands
-		failed, succeeded := passedAtStaging(snapshot, list, runs, statuses, lands)
+		var attemptOne []RunJob
+		if lands {
+			_, run := stagingPushPosition(l.s.Pushes)
+			if attemptOne, err = l.b.StagingGitHub.RunJobs(ctx, l.s.Repo, run); err != nil {
+				return "", err
+			}
+		}
+		failed, succeeded := passedAtStaging(snapshot, list, runs, statuses, lands, attemptOne)
 		switch {
 		case failed != "":
 			return fmt.Sprintf("the required check %s did not pass at the staging commit %s", failed, l.s.SHA), nil
@@ -331,30 +332,33 @@ func stagingCheckList(s mergewindow.Snapshot) []string {
 	})
 }
 
-// passedAtStaging answers the first check of list that did not pass at a staging commit with runs
-// and statuses, and whether a check of list ended with success there. A check passed when it ended
-// success, neutral or skipped: where the rules take it from Apps (stagingApps), the newest run of
-// each of those Apps; else each run and status of its name, of which there is one at least. A run
-// still going, a pending status, and a failure or a cancel do not pass. With gateFailed, a failure
-// of a CI gate check (CIOKCheck, CICheck) passes too: it is the run's failure that no member can
-// have caused (spec R5). The gate check must still be there and have ended, and not by a cancel.
-func passedAtStaging(s mergewindow.Snapshot, list []string, runs []mergewindow.CheckRun, statuses []mergewindow.CommitStatus, gateFailed bool) (string, bool) {
+func passedAtStaging(s mergewindow.Snapshot, list []string, runs []mergewindow.CheckRun, statuses []mergewindow.CommitStatus, gateFailed bool, attemptOne []RunJob) (string, bool) {
 	succeeded := false
 	for _, name := range list {
-		failedPasses := gateFailed && (name == CIOKCheck || name == CICheck)
+		gate := gateFailed && (name == CIOKCheck || name == CICheck)
 		var ended []cievidence.Conclusion
-		if pins, _ := stagingApps(s, name); len(pins) > 0 {
+		switch pins, _ := stagingApps(s, name); {
+		case gate:
+			for _, job := range attemptOne {
+				if job.Name == name {
+					if job.Status != "completed" {
+						return name, succeeded
+					}
+					ended = append(ended, cievidence.Conclusion(job.Conclusion))
+				}
+			}
+		case len(pins) > 0:
 			for _, app := range pins {
 				at := slices.IndexFunc(runs, func(run mergewindow.CheckRun) bool { return run.Name == name && run.App == app })
-				if at < 0 || runs[at].Running || runs[at].Failed && !failedPasses {
+				if at < 0 || runs[at].Running || runs[at].Failed {
 					return name, succeeded
 				}
 				ended = append(ended, cievidence.Conclusion(runs[at].Conclusion))
 			}
-		} else {
+		default:
 			for _, run := range runs {
 				if run.Name == name {
-					if run.Running || run.Failed && !failedPasses {
+					if run.Running || run.Failed {
 						return name, succeeded
 					}
 					ended = append(ended, cievidence.Conclusion(run.Conclusion))
@@ -373,7 +377,7 @@ func passedAtStaging(s mergewindow.Snapshot, list []string, runs []mergewindow.C
 			switch class := conclusion.Class(); {
 			case class == cievidence.ClassPass:
 				succeeded = true
-			case class == cievidence.ClassNoResult, class == cievidence.ClassFail && failedPasses:
+			case class == cievidence.ClassNoResult, gate && conclusion.IsExactFailure():
 			default:
 				return name, succeeded
 			}
@@ -395,14 +399,51 @@ func (l *landing) finish(ctx context.Context, lastMerge string) error {
 		return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", lastMerge))
 	}
 	if commit.Tree != l.s.Tree {
-		l.b.log().Info("dispatch: merge bot: main's tree after the group's last merge is not the tested tree",
-			"repo", l.s.Repo, "staging", l.s.ID, "commit", lastMerge, "tree", commit.Tree, "tested_tree", l.s.Tree)
+		untested, err := l.untestedTree(ctx)
+		if err != nil {
+			return err
+		}
+		l.logTreeDifference(untested, "commit", lastMerge, "tree", commit.Tree)
 	}
 	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
 	if err == nil && !finished && l.s.Tester == TesterBuild {
 		return l.fail(ctx, fmt.Sprintf("the staging of %s could not be closed after its confirmed merge", lastMerge))
 	}
 	return err
+}
+
+func (l *landing) untestedTree(ctx context.Context) (bool, error) {
+	left, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
+	if err != nil || len(left) > 0 {
+		return false, err
+	}
+	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+	if err != nil {
+		return false, err
+	}
+	at := l.s.BaseSHA
+	for _, unit := range StagingUnits(l.s.Members) {
+		action, confirmed := confirmedIn(merges, unit)
+		if !confirmed {
+			return false, nil
+		}
+		for _, layer := range action.Layers {
+			if layer.Parent != at {
+				return false, nil
+			}
+			at = layer.Commit
+		}
+	}
+	return true, nil
+}
+
+func (l *landing) logTreeDifference(untested bool, attrs ...any) {
+	attrs = append(append([]any{"repo", l.s.Repo, "staging", l.s.ID}, attrs...), "tested_tree", l.s.Tree)
+	if untested {
+		l.b.log().Error("dispatch: merge bot: main holds a tree that no group tested: main did not move under the group's merges and no member left", attrs...)
+		return
+	}
+	l.b.log().Info("dispatch: merge bot: main's tree after the group's last merge is not the tested tree", attrs...)
 }
 
 func (l *landing) end(ctx context.Context, reason string) error {
