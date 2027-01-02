@@ -15,3 +15,9 @@ Such a test passes wherever its data does not tell the two reads apart, so give 
   Ask for the page at the largest offset that the route takes, and at that offset minus the limit plus 1.
   Where the route takes offsets up to the largest `bigint`, a statement that adds the limit and the offset in SQL fails at both, because the sum passes it.
   `packages/envoy/internal/dispatch/api/tests/issuelists/priority_page_test.go` asks at both.
+
+- **Something to compare in each case.**
+  Where the test requires that a hidden thing is gone, first require that the stored row holds it, in the place that the rule cuts.
+  Name the kinds that have nothing to compare, and fail when the real set differs from that list.
+  A search for a name in quotes finds nothing in the JSON of an outbox message, because its payload is a JSON string there and each quote has a backslash: search the payload's own text.
+  `packages/envoy/internal/dispatch/api/tests/sight/own_subject_beside_event_list_test.go` does these things.

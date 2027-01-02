@@ -116,6 +116,9 @@ Give it an explicit Bazel label to test the invocation without running the whole
 
 For a `legion-remote-test.sh --bazel` run of about 200 labels, pass `--work-disk 160Gi`.
 A build that fills the default 48 GiB loses the pod and every result in it.
+Without size flags, a run may use 16 CPUs and asks for 8, so on a busy node its tests can get about half.
+When a target runs out of time with no failed assertion, run it alone with `--cpu-request` equal to `--cpus`, at the head and at its base, with the same flags.
+A pass at the head alone does not show that the change is not the cause.
 To cancel a run, send SIGTERM to the tool's own process and wait for its line `deleted job`: without that line the Job can go on in the cluster.
 
 A `legion-remote-test.sh --bazel` Job does not set `GITHUB_ACTIONS`, and some rows skip, or want another result, where it is not `true`.
