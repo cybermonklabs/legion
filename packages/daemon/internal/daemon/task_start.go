@@ -964,8 +964,8 @@ func (s *taskStart) started(ctx context.Context, spec taskLaunchSpec, err error)
 	if err == nil {
 		return true, nil
 	}
-	if c := s.m.View().Claim; errors.Is(err, supervise.ErrLaunchesRanOut) || c.State == supervise.StateExhausted || c.State == supervise.StateFailed {
-		err = errors.Join(err, s.w.noticeTaskLaunchFailure(ctx, c, s.launch))
+	if errors.Is(err, supervise.ErrLaunchesRanOut) {
+		err = errors.Join(err, s.w.noticeTaskLaunchFailure(ctx, s.m.View().Claim, s.launch))
 	}
 	s.failed, s.facts.Failure, s.facts.Launch.Session = err, s.failureOf(spec, err), s.launch.Session
 	return false, nil
