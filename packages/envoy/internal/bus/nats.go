@@ -2608,6 +2608,8 @@ func unacknowledged(err error, mayHold bool) error {
 	return fmt.Errorf("%w: %w", ErrUnacknowledged, err)
 }
 
+var ErrNobodyLeads = errors.New("bus: nobody leads the stream")
+
 var errHandleReplaced = errors.New("bus: the send's JetStream context is of a connection the client has replaced")
 
 func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (StoredAck, error) {
