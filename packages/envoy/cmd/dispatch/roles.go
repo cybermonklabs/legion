@@ -200,7 +200,7 @@ var jobs = [...]struct {
 	jobTableSizes:                     {"table sizes", workerRole, nil, nil},
 	jobAccessLosses:                   {"access losses", workerRole, nil, nil},
 	jobMergeStateReads:                {"merge-state reads", workerRole, nil, []string{mergeStateHold}},
-	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile", "merge window GitHub readiness repair", "merge window GitHub readiness sweep"}, []string{"merge-window-reconcile", "merge-window-github-readiness-repair", "merge-window-github-readiness-sweep"}},
+	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile", "merge window GitHub readiness repair", "merge window GitHub readiness sweep", "merge window merged review checks"}, []string{"merge-window-reconcile", "merge-window-github-readiness-repair", "merge-window-github-readiness-sweep", "merge-window-github-readiness-checks"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},

@@ -219,7 +219,8 @@ A required check run that a CI record of the head holds and the rollup does not 
 Dispatch wakes the readiness repair when an event invalidates a pull request's observation.
 Each repair read gets the full readiness query, so a change in eligibility is recorded in one read.
 Because the read right after an event can get GitHub's answer from before the event, a pull request that a read answered less than five minutes after its event owes a census of the repository, unless a census has started since five minutes after the event; the census is due five minutes after the start of the last census attempt, and events on any number of pull requests owe at most one such census in five minutes.
-The repair wakes the census when it stores such a read, so the census counts its deadline from that read.
+The stored read keeps that obligation while it keeps the early read's answers: a later review, check or status event on the pull request, which makes it unread again but leaves its other answers, does not remove the census it owes, and an event that clears every answer, such as a push, does.
+The repair wakes the census when it stores a read that owes one, so the census looks at its deadline at once; the deadline still counts from the start of the last census attempt.
 An event that no read has answered yet is the repair's to read.
 The repair also reads open pull requests with missing or incomplete evidence or with evidence for an earlier head or target branch.
 GitHub computes a conflict result only once it is asked, and answers `UNKNOWN` until then.
@@ -286,7 +287,7 @@ A read after an invalidation that still leaves the pull request uncovered asks f
 The repair reads such a pull request again at that time, unless a new event or a landing reason above makes it due sooner: the five-minute reads of incomplete evidence, after an empty listing, and of a pull request that waits for a required review do not apply to it.
 A read the repair owes after an invalidation or a ruleset wake, or at a retry time, that GitHub leaves unanswered is tried again one minute after the repair's reads of that repository end; a by-number answer that Dispatch confirms through REST keeps the five-minute wait above.
 A repository whose repair read fails, as on a server error, is read again one minute later, or sooner when a wake, another repository's due read, or another of its pull requests' deadlines after the failed read, such as a conflict retry, runs the repair; the failed pass's selection time and those deadlines are both read on the database clock.
-A repair pass that spends its four-minute budget continues two seconds later, so at most one such continuation follows each four minutes of reads.
+A repair pass that spends its four-minute budget with work left, or with a failed read, continues two seconds later, so without other wakes at most one such continuation follows each four minutes of reads: 14 in the hour from the worker's start, and at most 15 in any hour; a wake can start a pass sooner.
 A ruleset wake makes the facts of the repository's pull requests due, and the repair reads none of them until 10 seconds after the wake, since GitHub's rules endpoint can answer the old rules for a while.
 
 ### The `merge-window` check run

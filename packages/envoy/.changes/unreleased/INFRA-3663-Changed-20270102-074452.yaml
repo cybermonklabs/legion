@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The merge window's merged-review checks, which read every five minutes the head checks of merged
+  pull requests whose passing review waits for them, run under a lease of their own,
+  `merge-window-github-readiness-checks`, and no longer wait for a GitHub readiness census pass,
+  which can run for minutes. The read at start holds that lease too, since it also reads those
+  checks. So each process that runs `worker` reserves one more lease connection: such a process
+  needs 52 of them (`store.LeasePoolSize`), and at the default pool sizes it opens up to 142
+  connections to Postgres (`store.ConnectionsPerProcess`), with or without `api`. envoy-infra's
+  `dispatchConnectionsPerPod` is 142 to match. Count one more connection for each worker pod that
+  can run at once, surge and terminating pods included, against the instance's `max_connections`
+  before you roll.
+time: 2027-01-02T07:44:52Z
+custom:
+  Issue: INFRA-3663

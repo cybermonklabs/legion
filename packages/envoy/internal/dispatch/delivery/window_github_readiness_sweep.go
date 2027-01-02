@@ -82,6 +82,7 @@ const MergeWindowReadinessBackstopChannel = "dispatch_merge_window_readiness_bac
 
 const (
 	windowReadinessSweepLease    = "merge-window-github-readiness-sweep"
+	windowReadinessChecksLease   = "merge-window-github-readiness-checks"
 	windowReadinessSweepInterval = 5 * time.Minute
 	windowReadinessRetry         = 5 * time.Minute
 	windowReadinessPushDelay     = 5 * time.Minute
@@ -106,12 +107,19 @@ const windowReadinessSubjectSelection = windowReadinessIdentity +
 
 const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
 
-func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases duty.Leases) {
+// readGitHubReadinessAtStart holds the merged-review checks' lease (windowReadinessChecksLease)
+// around its pass under the sweep's lease, since its read also reads those checks: no process's
+// merged-review pass reads them beside it, and Run starts this process's merged-review loop only
+// once it returns, so the two never hold a connection each under the one reservation. The pass's
+// writes stay fenced by the sweep's lease, the inner one.
+func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases, checksLeases duty.Leases) {
 	backoff := duty.Backoff{First: windowReadinessStartRetry, Max: windowReadinessStartRetryMax}
 	for {
 		err := errReadinessNotRun
-		duty.ExclusiveFenced(ctx, r.logger, leases, windowReadinessSweepLease, time.Time{}, 0, func(ctx context.Context) {
-			err = r.sweepGitHubReadiness(ctx)
+		duty.ExclusiveFenced(ctx, r.logger, checksLeases, windowReadinessChecksLease, time.Time{}, 0, func(ctx context.Context) {
+			duty.ExclusiveFenced(ctx, r.logger, leases, windowReadinessSweepLease, time.Time{}, 0, func(ctx context.Context) {
+				err = r.sweepGitHubReadiness(ctx)
+			})
 		})
 		if err == nil || ctx.Err() != nil {
 			return
@@ -170,7 +178,6 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 		Clock: r.clock, Wake: wake, MinGap: windowWakeGap,
 		Pass: func(ctx context.Context) time.Time {
 			var next time.Time
-			r.readinessSweepTurn.Lock()
 			served := duty.ExclusiveFenced(ctx, r.logger, leases, windowReadinessSweepLease, time.Time{}, 0, func(leased context.Context) {
 				var err error
 				next, err = r.readOwedGitHubReadiness(leased)
@@ -181,7 +188,6 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 					}
 				}
 			})
-			r.readinessSweepTurn.Unlock()
 			if !served {
 				return r.clock.Now().Add(duty.Jittered(windowWakeGap))
 			}
@@ -193,23 +199,24 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 	})
 }
 
+// runMergedReviewChecks reads the head checks of merged pull requests whose passing review waits
+// for them once in each period, under a lease of their own (windowReadinessChecksLease) and no
+// turn of this process, so a census pass that runs longer than the period holds none of them.
 func (r *WindowReconcile) runMergedReviewChecks(ctx context.Context, leases duty.Leases, first time.Time) {
 	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowWakeGap,
 		Pass: func(ctx context.Context) time.Time {
 			if r.clock.Now().Before(first) {
 				return first
 			}
-			r.readinessSweepTurn.Lock()
 			now := r.clock.Now()
 			next := now.Add(windowReadinessSweepInterval)
-			ran := duty.ExclusiveFenced(ctx, r.logger, leases, windowReadinessSweepLease, now, windowReadinessSweepInterval, func(ctx context.Context) {
+			ran := duty.ExclusiveFenced(ctx, r.logger, leases, windowReadinessChecksLease, now, windowReadinessSweepInterval, func(ctx context.Context) {
 				if err := r.sweepMergedReviewChecks(ctx); err != nil && ctx.Err() == nil {
 					r.logger.Warn("dispatch: merge window merged review checks", "error", err)
 				}
 			})
-			r.readinessSweepTurn.Unlock()
 			if !ran && ctx.Err() == nil {
-				if served, err := duty.PeriodServed(ctx, r.pool, windowReadinessSweepLease, now, windowReadinessSweepInterval); err != nil || !served {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReadinessChecksLease, now, windowReadinessSweepInterval); err != nil || !served {
 					return r.clock.Now().Add(duty.Jittered(windowWakeGap))
 				}
 			}

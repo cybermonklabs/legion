@@ -53,7 +53,6 @@ type WindowReconcile struct {
 	rulesMu             sync.Mutex
 	readinessWaitMu     sync.Mutex
 	readinessWaitWarned map[string]time.Time
-	readinessSweepTurn  sync.Mutex
 	readinessUnrepaired atomic.Bool
 	readinessCensusMu   sync.Mutex
 	readinessCensusAt   map[string]time.Time
@@ -189,8 +188,9 @@ const (
 //   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
 //     again after a failed read with waits that double from one second up to five minutes, and,
 //     after a try that ran, sooner when a repository whose last read was complete owes its next
-//     census (a try that the lease refused waits its whole wait), until every readiness repository
-//     holds coverage.
+//     census (a try that a lease refused waits its whole wait), until every readiness repository
+//     holds coverage. Each try holds the merged-review checks' lease as well as the backstop's,
+//     since it reads those checks too.
 //   - Then the readiness backstop lists for initial coverage, recorded gaps, moved bases, events
 //     that a read may have answered too soon, and hourly recovery (every five minutes without the
 //     repair). It and the read at start list each repository on its own, at the same time as the
@@ -200,10 +200,11 @@ const (
 //     again. A read wakes the repair in the transaction that stores what the repair owes, so a
 //     read cut short loses no wake. An empty listing records an attempt and leaves known open
 //     heads to the named reader.
-//   - Every five minutes, under the backstop's lease, a pass reads the head checks of merged pull
+//   - Once the read at start has returned, every five minutes, under a lease of their own
+//     (checksLeases) and never behind a backstop pass, a pass reads the head checks of merged pull
 //     requests whose passing review waits for them (readMergedReviewChecks), each repository on
 //     its own.
-func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
+func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases, checksLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
 	}
@@ -221,10 +222,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 			r.readinessUnrepaired.Store(true)
 		}
 		go func() {
-			r.readGitHubReadinessAtStart(ctx, sweepLeases)
+			r.readGitHubReadinessAtStart(ctx, sweepLeases, checksLeases)
+			go r.runMergedReviewChecks(ctx, checksLeases, r.clock.Now().Add(windowReadinessSweepInterval))
 			r.runGitHubReadinessSweep(ctx, sweepLeases, r.readinessGapWake)
 		}()
-		go r.runMergedReviewChecks(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
 	}
 	var refreshAfterPass bool
 	pass := func(ctx context.Context) {

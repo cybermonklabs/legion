@@ -143,7 +143,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		}
 		runner.startJob(jobMergeWindowReconcile, func() {
 			windowLeases := leases.jobs[jobMergeWindowReconcile]
-			window.Run(ctx, windowLeases, windowLeases, windowLeases, windowRefreshWake, boot.LeaseInterval)
+			window.Run(ctx, windowLeases, windowLeases, windowLeases, windowLeases, windowRefreshWake, boot.LeaseInterval)
 		})
 	}
 	startup.waitMergeBot = func() {}

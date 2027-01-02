@@ -749,7 +749,7 @@ func TestAReadinessReadAtStartTriesAgainWhenACoveredRepositoryIsDue(t *testing.T
 	}
 	fake.mu.Unlock()
 	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
-		go r.readGitHubReadinessAtStart(ctx, leases)
+		go r.readGitHubReadinessAtStart(ctx, leases, leases)
 	})
 	at := windowTestStart
 	waits := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 64 * time.Second, 128 * time.Second}
@@ -1724,16 +1724,23 @@ func requireMergedReviewRead(t *testing.T, r *WindowReconcile, fake *windowTestG
 	}
 }
 
-func TestMergedReviewChecksRetryAPeriodTheBackstopHeld(t *testing.T) {
+// TestAMergedReviewPassASiblingHoldsRunsOnceTheLeaseIsFree: a sibling holds the merged-review
+// checks' lease at the first pass, as its own merged-review pass or its read at start does. The
+// pass that the lease refused reads nothing and tries again before the next period, and once the
+// sibling has given the lease back it reads and serves its period.
+//
+// Fails where a refused pass waits for the next period, which leaves the checks unread for up to
+// five minutes after the sibling gave the lease back.
+func TestAMergedReviewPassASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
 	t.Parallel()
 	r, fake := seedPassingMergedReview(t)
 	var buffer lockedBuffer
 	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
-	release := holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
-	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+	release := holdWindowLeaseElsewhere(t, r, windowReadinessChecksLease)
+	clock := startReadinessLoop(t, r, windowReadinessChecksLease, func(ctx context.Context, leases duty.Leases) {
 		go r.runMergedReviewChecks(ctx, leases, windowTestStart)
 	})
-	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass skipped", windowReadinessSweepLease)
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass skipped", windowReadinessChecksLease)
 	requireMergedReviewRead(t, r, fake, 0)
 	release()
 	retry := clock.AwaitArmed(t, "the retry after the skipped lease", 1)[0]
@@ -1741,7 +1748,7 @@ func TestMergedReviewChecksRetryAPeriodTheBackstopHeld(t *testing.T) {
 		t.Fatalf("after a held lease the merged-review pass waits until %v, the next period", retry)
 	}
 	clock.Set(retry)
-	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessSweepLease)
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessChecksLease)
 	next := clock.AwaitArmed(t, "the pass after the served period", 1)[0]
 	requireMergedReviewRead(t, r, fake, 1)
 	if want := retry.Add(windowReadinessSweepInterval); !next.Equal(want) {
@@ -1749,40 +1756,26 @@ func TestMergedReviewChecksRetryAPeriodTheBackstopHeld(t *testing.T) {
 	}
 }
 
-type countedClock struct {
-	*clocktest.Fake
-	reads *atomic.Int64
-}
-
-func (c countedClock) Now() time.Time {
-	now := c.Fake.Now()
-	c.reads.Add(1)
-	return now
-}
-
-func TestMergedReviewChecksTimeTheirPeriodFromTheirTurn(t *testing.T) {
+// TestAMergedReviewPassRunsBesideACensusPass: a census pass holds the backstop's lease, here in a
+// sibling, past the merged-review pass's time. The merged-review pass runs at its time under its
+// own lease and reads the merged pull request's checks, and its next pass is one period later.
+//
+// Fails where the merged-review pass takes the backstop's lease or waits for the census's turn,
+// which holds every repository's merged-review checks until the census pass ends.
+func TestAMergedReviewPassRunsBesideACensusPass(t *testing.T) {
 	t.Parallel()
 	r, fake := seedPassingMergedReview(t)
 	var buffer lockedBuffer
 	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
-	var reads atomic.Int64
-	r.readinessSweepTurn.Lock()
-	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
-		r.clock = countedClock{Fake: r.clock.(*clocktest.Fake), reads: &reads}
+	holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
+	clock := startReadinessLoop(t, r, windowReadinessChecksLease, func(ctx context.Context, leases duty.Leases) {
 		go r.runMergedReviewChecks(ctx, leases, windowTestStart)
 	})
-	testwait.Until(t, "the merged-review pass to read the clock before its turn", func() (int64, bool) {
-		n := reads.Load()
-		return n, n >= 3
-	})
-	turn := windowTestStart.Add(time.Minute)
-	clock.Set(turn)
-	r.readinessSweepTurn.Unlock()
-	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessSweepLease)
-	next := clock.AwaitArmed(t, "the merged-review pass after its turn", 1)[0]
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessChecksLease)
+	next := clock.AwaitArmed(t, "the merged-review pass after its period", 1)[0]
 	requireMergedReviewRead(t, r, fake, 1)
-	if want := turn.Add(windowReadinessSweepInterval); !next.Equal(want) {
-		t.Fatalf("a merged-review pass that took its turn at %v runs again at %v, want %v", turn, next, want)
+	if want := windowTestStart.Add(windowReadinessSweepInterval); !next.Equal(want) {
+		t.Fatalf("a merged-review pass at %v beside a census pass runs again at %v, want %v", windowTestStart, next, want)
 	}
 }
 
@@ -1949,7 +1942,7 @@ func TestTheReadinessReadAtStartEndsOnceEveryRepositoryIsCovered(t *testing.T) {
 	startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
 		go func() {
 			defer close(ended)
-			r.readGitHubReadinessAtStart(ctx, leases)
+			r.readGitHubReadinessAtStart(ctx, leases, leases)
 		}()
 	})
 	testwait.Eventually(t, "the end of the read at start", func() bool {
@@ -1972,7 +1965,7 @@ func TestAReadinessReadAtStartWhoseLeaseIsHeldElsewhereIsTriedAgainUntilItsConte
 		ctx, stop = context.WithCancel(ctx)
 		go func() {
 			defer close(ended)
-			r.readGitHubReadinessAtStart(ctx, leases)
+			r.readGitHubReadinessAtStart(ctx, leases, leases)
 		}()
 	})
 	for _, wait := range []time.Duration{time.Second, 2 * time.Second} {
@@ -1983,6 +1976,46 @@ func TestAReadinessReadAtStartWhoseLeaseIsHeldElsewhereIsTriedAgainUntilItsConte
 	clock.AwaitArmedAt(t, "the wait that the end of the context cuts short", clock.Now().Add(4*time.Second))
 	stop()
 	testwait.Receive(t, "the end of the read at start", ended)
+}
+
+// TestAReadinessReadAtStartWaitsForASiblingHoldingTheMergedReviewLease: a sibling holds the
+// merged-review checks' lease at start, as its merged-review pass does while it reads. The read at
+// start, which reads those checks too, reads nothing and tries again one second later; once the
+// sibling has given the lease back it reads and records coverage.
+//
+// Fails where the read at start takes only the backstop's lease, which lets its merged-review
+// reads run beside a sibling's and read the same pull request twice.
+func TestAReadinessReadAtStartWaitsForASiblingHoldingTheMergedReviewLease(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	release := holdWindowLeaseElsewhere(t, r, windowReadinessChecksLease)
+	ended := make(chan struct{})
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go func() {
+			defer close(ended)
+			r.readGitHubReadinessAtStart(ctx, leases, leases)
+		}()
+	})
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass skipped", windowReadinessChecksLease)
+	retry := windowTestStart.Add(time.Second)
+	clock.AwaitArmedAt(t, "the next read at start after the held lease", retry)
+	if reads := slices.DeleteFunc(loggedRecords(&buffer), func(record map[string]any) bool {
+		return record["msg"] != "dispatch: merge window readiness census"
+	}); len(reads) != 0 || readinessCoverage(t, r) != nil {
+		t.Fatalf("the read at start read %v while a sibling held the merged-review lease; want no read", reads)
+	}
+	release()
+	clock.Set(retry)
+	testwait.Receive(t, "the end of the read at start", ended)
+	if readinessCoverage(t, r) == nil {
+		t.Fatal("the read at start that took the free leases recorded no coverage")
+	}
 }
 
 // TestTheReadinessScheduleAfterAReadAtStartLeftToASiblingWaitsOneInterval: at start a sibling
@@ -2009,7 +2042,7 @@ func TestTheReadinessScheduleAfterAReadAtStartLeftToASiblingWaitsOneInterval(t *
 	ended, released := make(chan struct{}, 1), make(chan struct{})
 	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
 		go func() {
-			r.readGitHubReadinessAtStart(ctx, leases)
+			r.readGitHubReadinessAtStart(ctx, leases, leases)
 			ended <- struct{}{}
 			select {
 			case <-released:
@@ -2048,7 +2081,7 @@ func TestTheReadinessScheduleStartsAtTheDueTimeOfTheReadAtStart(t *testing.T) {
 	ended, handoff := make(chan struct{}, 1), make(chan struct{})
 	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
 		go func() {
-			r.readGitHubReadinessAtStart(ctx, leases)
+			r.readGitHubReadinessAtStart(ctx, leases, leases)
 			ended <- struct{}{}
 			select {
 			case <-handoff:
