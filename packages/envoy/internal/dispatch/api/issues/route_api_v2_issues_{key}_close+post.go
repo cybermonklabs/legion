@@ -1,8 +1,12 @@
 package issues
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -13,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
@@ -139,4 +144,23 @@ func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeCloseRecord(w, r, *request.Record)
+}
+
+func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, expected int64) (map[workflowstore.MergeInclusion]bool, error) {
+	if s.Deps.ResultsGitHubForAPI() == nil {
+		return nil, nil
+	}
+	var workflow *workflowstore.TaskWorkflow
+	if err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		var err error
+		workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("read merge inclusion owed by %s: %w", issue, err)
+	}
+	if !workflow.Open || workflow.Revision != expected {
+		return nil, nil
+	}
+	answers, _ := issuekit.AskMergeInclusions(ctx, s.Deps, workflow)
+	return answers, nil
 }

@@ -121,23 +121,10 @@ func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*Task
 	return readTaskWorkflow(ctx, q, issue, nil)
 }
 
+// ReadTaskWorkflowForClose records the answers (RecordMergeInclusions) and reads the open pull
+// requests that hold the close of issue.
 func ReadTaskWorkflowForClose(ctx context.Context, tx pgx.Tx, issue string, answers map[MergeInclusion]bool) (*TaskWorkflow, error) {
-	var recordInclusions func(*TaskWorkflow) error
-	if len(answers) != 0 {
-		recordInclusions = func(w *TaskWorkflow) error {
-			for i := range w.Tasks {
-				slot := &w.Tasks[i]
-				inclusion, _, _ := w.ReportMergeInclusion(w.TaskResultAttempt(slot))
-				if included, ok := answers[inclusion]; ok && !slot.Cancelled && inclusion.CanCompare() {
-					if err := inclusion.record(ctx, tx, included); err != nil {
-						return fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
-					}
-				}
-			}
-			return nil
-		}
-	}
-	w, err := readTaskWorkflow(ctx, tx, issue, recordInclusions)
+	w, _, err := RecordMergeInclusions(ctx, tx, issue, answers)
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +132,32 @@ func ReadTaskWorkflowForClose(ctx context.Context, tx pgx.Tx, issue string, answ
 		return nil, err
 	}
 	return w, nil
+}
+
+// RecordMergeInclusions stores each answer that is still about the pull request its task's result
+// names, and derives the workflow with the stored answers. recorded holds the slug of each task
+// whose answer this call stored. The transaction holds the owner lock of issue.
+func RecordMergeInclusions(ctx context.Context, tx pgx.Tx, issue string, answers map[MergeInclusion]bool) (w *TaskWorkflow, recorded []string, err error) {
+	w, err = readTaskWorkflow(ctx, tx, issue, func(w *TaskWorkflow) error {
+		for i := range w.Tasks {
+			slot := &w.Tasks[i]
+			attempt := w.TaskResultAttempt(slot)
+			inclusion, _, _ := w.ReportMergeInclusion(attempt)
+			included, ok := answers[inclusion]
+			if !ok || slot.Cancelled || !inclusion.CanCompare() {
+				continue
+			}
+			stored, err := inclusion.record(ctx, tx, included)
+			if err != nil {
+				return fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
+			}
+			if stored {
+				recorded = append(recorded, attempt.Task)
+			}
+		}
+		return nil
+	})
+	return w, recorded, err
 }
 
 func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, recordInclusions func(*TaskWorkflow) error) (*TaskWorkflow, error) {

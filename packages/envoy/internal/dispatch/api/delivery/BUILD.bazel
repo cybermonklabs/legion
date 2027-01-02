@@ -26,6 +26,7 @@ go_library(
         "forward_merges.go",
         "gate_joined_landed.go",
         "gate_joined_verification.go",
+        "gate_merge_inclusions.go",
         "gate_results.go",
         "gate_results_nohooks.go",
         "gate_results_testhooks.go",

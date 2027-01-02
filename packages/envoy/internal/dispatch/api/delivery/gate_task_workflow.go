@@ -493,19 +493,26 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 }
 
 func (g *GateReader) publishTaskCarry(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, task string) error {
+	return g.publishTaskChanges(ctx, tx, held, []string{task})
+}
+
+func (g *GateReader) publishTaskChanges(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, tasks []string, appended ...model.Event) error {
 	s := g.S
-	if err := workflowstore.TaskReadinessChanged(ctx, tx, held.Plan, []string{task}); err != nil {
+	if err := workflowstore.TaskReadinessChanged(ctx, tx, held.Plan, tasks); err != nil {
 		return err
 	}
 	actor := model.Actor{Kind: "system", ID: "dispatch"}
-	event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(
-		core.IssueOwner(held.Issue).Event(actor), actor, report.TaskChanged{Task: task}))
-	if err != nil {
-		return err
+	for _, task := range tasks {
+		event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(
+			core.IssueOwner(held.Issue).Event(actor), actor, report.TaskChanged{Task: task}))
+		if err != nil {
+			return err
+		}
+		appended = append(appended, event)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.Publish(ctx, event)
+	s.Publish(ctx, appended...)
 	return nil
 }

@@ -29,14 +29,28 @@ func (inclusion MergeInclusion) CanCompare() bool {
 		commitid.Valid(inclusion.Reported) && !commitid.Zero(inclusion.Reported)
 }
 
-func (inclusion MergeInclusion) record(ctx context.Context, q refs.Execer, included bool) error {
-	_, err := q.Exec(ctx, `
+func (inclusion MergeInclusion) record(ctx context.Context, q refs.Execer, included bool) (stored bool, err error) {
+	written, err := q.Exec(ctx, `
 		insert into workflow_merge_inclusions
 			(repo, reported_sha, head_sha, merge_sha, accepted_attempt, repository_id, pull_number, accepted_report, pull_request_id, included)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict do nothing
 	`, inclusion.Repository, inclusion.Reported, inclusion.Head, inclusion.Merge, inclusion.AcceptedAttempt,
 		inclusion.RepositoryID, inclusion.PullNumber, inclusion.AcceptedReport, inclusion.PullRequestID, included)
-	return err
+	return written.RowsAffected() != 0, err
+}
+
+// OwedMergeInclusions holds each question whether the merged head of a task's pull request holds the
+// commit its result reported that has no stored answer, with the repository that GitHub answers it in.
+func (w *TaskWorkflow) OwedMergeInclusions() map[MergeInclusion]string {
+	owed := make(map[MergeInclusion]string)
+	for i := range w.Tasks {
+		attempt := w.TaskResultAttempt(&w.Tasks[i])
+		inclusion, _, known := w.ReportMergeInclusion(attempt)
+		if !w.Tasks[i].Cancelled && !known && inclusion.CanCompare() {
+			owed[inclusion] = w.DeliveryPull(attempt).Repository
+		}
+	}
+	return owed
 }
 
 // DeliveryMerge is the merge commit that delivers this pull request into its repository's default
