@@ -10,7 +10,6 @@ import { z } from "zod";
 import {
   createDispatchFixture,
   forwardToStack,
-  RELAY_FAILURES_BEFORE_NOTICE,
   useControllerDispatchServer,
 } from "../test/controller-start-omp-dispatch-support";
 import {
@@ -80,11 +79,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
       }
     );
 
-    listener.redeliverHandoversWhen(() =>
-      session.until("the new session's start turn at the model", () =>
-        session.turns.length > taken ? true : undefined
-      )
-    );
     listener.hold(controller);
     const words = `REQUEST-HANDED-${randomUUID().slice(0, 8)}: please look at the board.`;
     await live.asPerson<{ readonly id: string }>("POST", `/api/v1/agents/${controller}/messages`, {
@@ -105,20 +99,22 @@ test.skipIf(skip || !dispatchStackEnabled)(
       listener.handovers.find((each) => each.from === controller)
     );
     expect(handed.to).toBe(fresh);
+    const copy = await handed.copy;
     const answered = await answerTurnsUntil(
       session,
       taken,
-      "the new session to settle the copy of the person's message",
-      () => (handed.copy.settled ? handed.copy.answers : undefined)
+      "the new session to handle the copy of the person's message",
+      () => (copy.handled() ? true : undefined)
     );
-    expect(answered.value.at(-1)).toBe("done");
     await answerUntilWordsReachTheModel(session, answered.next, words);
   },
   COLD_PANE_GUARD_MS
 );
 
+const REFUSED_READS = 3;
+
 test.skipIf(skip || !dispatchStackEnabled)(
-  "a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, and reaches the model after recovery",
+  "a person's request waits while Dispatch cannot answer the read of its stored copy, and reaches the model after recovery",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let unavailable = true;
@@ -135,6 +131,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
               const url = new URL(request.url);
               if (unavailable && request.method === "GET" && url.pathname === threadPath) {
                 refusedCalls += 1;
+                unavailable = refusedCalls < REFUSED_READS;
                 return Response.json(
                   { code: "UNAVAILABLE", message: "Dispatch restarting" },
                   { status: 503 }
@@ -156,21 +153,15 @@ test.skipIf(skip || !dispatchStackEnabled)(
       { body: words, delivery: "steer" }
     );
     threadPath = `/api/v1/messages/${sent.id}`;
-    const frame = await session.until(
+    const message = await session.until(
       "Dispatch's stored delivery",
       () => listener.held(controller)[0]
     );
-    const delivery = listener.deliverUntilSettled(controller, frame, {
-      deliveries: RELAY_FAILURES_BEFORE_NOTICE + 1,
-      before: (attempt) => {
-        unavailable = attempt <= RELAY_FAILURES_BEFORE_NOTICE;
-      },
-    });
-    const answered = await answerTurnsUntil(session, taken, "the request delivery to settle", () =>
-      delivery.settled ? delivery.answers : undefined
+    const delivery = await listener.give(controller, message.envelope, message.storedAt);
+    const answered = await answerTurnsUntil(session, taken, "the request to be handled", () =>
+      delivery.handled() ? true : undefined
     );
-    expect(refusedCalls).toBeGreaterThanOrEqual(RELAY_FAILURES_BEFORE_NOTICE);
-    expect(answered.value).toEqual(["nak", "nak", "nak", "done"]);
+    expect(refusedCalls).toBe(REFUSED_READS);
     await answerUntilWordsReachTheModel(session, answered.next, words);
   },
   COLD_PANE_GUARD_MS

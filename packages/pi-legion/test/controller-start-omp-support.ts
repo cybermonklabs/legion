@@ -11,25 +11,28 @@ import { LegionHealthResponse } from "@legion/contracts/legion-api";
 import {
   type Block,
   type Cleanup,
-  deleteRelayCapturingStreams,
-  deliveryFor,
   type Interactive,
   messageStream,
+  NATIVE_ENVOY_EXTENSION,
   natsConnection,
   ompNatsGuard,
   ompRoot,
   type Request,
   type Rpc,
-  sendRelayFrame,
   serveStandin,
   spawnInteractive,
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import {
+  STAND_IN_ROLES,
+  STAND_IN_TOPICS,
+  sendMail,
+  takeRoleFrom,
+} from "@legion/pi-shared/test/omp-native-mail";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { endsWhole, type Writer, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
-import { headers as natsHeaders } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import pkg from "../package.json";
@@ -50,22 +53,8 @@ const CONTROLLER_ARGS = [
 ] as const;
 
 const PROJECT = "legion";
-const NOTICE_ARMS = ["undecodable", "unheld"] as const;
-type NoticeArm = (typeof NOTICE_ARMS)[number];
-const noticeArm: NoticeArm | undefined = ((): NoticeArm | undefined => {
-  const given = process.env.LEGION_TEST_CONTROLLER_NOTICE;
-  if (given === undefined) return undefined;
-  if (!(NOTICE_ARMS as readonly string[]).includes(given)) {
-    throw new Error(
-      `LEGION_TEST_CONTROLLER_NOTICE is ${JSON.stringify(given)}, which is none of ` +
-        `${NOTICE_ARMS.join(", ")}; leave it unset for the shipped shape`
-    );
-  }
-  return given as NoticeArm;
-})();
-
 const CONTROLLER_EXTENSIONS = [
-  path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+  NATIVE_ENVOY_EXTENSION,
   path.resolve(import.meta.dir, "../extensions/legion.ts"),
 ];
 
@@ -176,16 +165,12 @@ const STARTUP_HOLD_EXTENSION = `export default function startupHold(pi) {
 interface StandinHooks {
   readonly register?: (body: Record<string, unknown>) => Response | Promise<Response>;
   readonly onRoleClaim?: (sid: string) => void;
-  readonly roleSetBusy?: () => boolean;
-  readonly onNoticeInterest?: (sid: string) => void | Promise<void>;
   readonly fault?: () => Error | undefined;
   readonly onListener?: (sid: string) => void;
   readonly keybindings?: string;
   readonly startupHold?: Hold;
   readonly ready?: Hold;
-  readonly onRegistration?: (sid: string, topics: readonly string[]) => Response | undefined;
-  readonly onUnsubscribe?: (topics: readonly string[]) => void;
-  readonly roleHeldBy?: () => string | undefined;
+  readonly onTopics?: (sid: string, topics: readonly string[]) => void;
   readonly listener?: (
     url: URL,
     body: Record<string, unknown>
@@ -234,7 +219,6 @@ async function serveController(
   const turns: Turn[] = [];
   let roleHolder = "";
   let grants = 0;
-  let noticeInterestDue = false;
   const { base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
@@ -284,51 +268,19 @@ async function serveController(
     hooks.onListener?.(sid);
     const answered = await hooks.listener?.(url, body);
     if (answered !== undefined) return answered;
-    const otherHolder = hooks.roleHeldBy?.();
-    const claimsRole =
-      url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder";
-    if (claimsRole && body.role === registered.claimToken && hooks.roleSetBusy?.()) {
-      return Response.json(
-        {
-          error:
-            "envoy: the takeover record of this claim did not store, so the claim was not written",
-        },
-        { status: 503, headers: { "Retry-After": "1" } }
-      );
-    }
-    if (claimsRole) {
-      if (otherHolder !== undefined && body.role === registered.claimToken) {
-        return Response.json(
-          {
-            error: `role ${registered.claimToken} is held by ${otherHolder}`,
-            role: body.role,
-            holder: otherHolder,
-          },
-          { status: 409 }
-        );
-      }
-      if (body.role === registered.claimToken && roleHolder === "") {
-        setImmediate(() => hooks.onRoleClaim?.(sid));
-        noticeInterestDue = true;
-      }
+    const isClaim = url.pathname === STAND_IN_ROLES && body.ask !== "release";
+    if (isClaim) {
+      if (roleHolder === "") setImmediate(() => hooks.onRoleClaim?.(sid));
       roleHolder = sid;
+      return Response.json({ kind: "held" });
     }
-    const topics = Array.isArray(body.topics)
-      ? body.topics.filter((topic): topic is string => typeof topic === "string")
-      : [];
-    if (url.pathname === "/v1/interests/unsubscribe") hooks.onUnsubscribe?.(topics);
-    if (url.pathname === "/v1/interests/subscribe") {
-      if (noticeInterestDue) {
-        noticeInterestDue = false;
-        await hooks.onNoticeInterest?.(sid);
-      }
-      const answer = hooks.onRegistration?.(sid, topics);
-      if (answer !== undefined) return answer;
+    if (url.pathname === STAND_IN_TOPICS) {
+      hooks.onTopics?.(sid, z.array(z.string()).parse(body.topics));
     }
     if (url.pathname === `/v1/roles/${registered.claimToken}`) {
       return Response.json({
         role: registered.claimToken,
-        holder: otherHolder ?? roleHolder,
+        holder: roleHolder,
         last_seen: 1,
       });
     }
@@ -337,7 +289,6 @@ async function serveController(
       machine_id: "controller-start-machine",
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, roleHolder),
     });
   });
   cleanup.push(async () => {
@@ -623,24 +574,25 @@ async function settledOn(session: ControllerSession, reply: string): Promise<voi
 }
 
 interface Card {
+  readonly id: string;
   readonly summary: string;
-  readonly frame: Uint8Array;
+  readonly raw: string;
 }
 
 interface SentCard {
   readonly card: Card;
-  readonly taken: Promise<unknown>;
+  readonly taken: Promise<void>;
 }
 
 interface StoredMessage {
   readonly summary: string;
-  deliver(sid: string, delivered?: number): Promise<unknown>;
+  deliver(sid: string, options?: { readonly givenAgain?: boolean }): Promise<void>;
 }
 
 interface ControllerInbound {
   card(sid: string, label: string): SentCard;
-  repeat(sid: string, card: Card): Promise<unknown>;
-  readonly noticeSubject: string;
+  repeat(sid: string, card: Card): Promise<void>;
+  loseRole(sid: string, holder: string): Promise<void>;
   notice(sid: string): string;
   fault(): Error | undefined;
   storeNotice(): StoredMessage;
@@ -654,89 +606,60 @@ async function controllerInbound(
   let noticeFault: Error | undefined;
   const connection = await natsConnection(connect, nats, "the controller's inbound frames");
   cleanup.push(() => connection.close());
-  await deleteRelayCapturingStreams(connection);
-  const encoder = new TextEncoder();
-  const noticeSubject = legionControllerNoticeSubject(PROJECT);
   let sequence = 0;
-  const nextSequence = (): number => {
-    sequence += 1;
-    return sequence;
-  };
-  const relay = (
+  const give = (
     sid: string,
-    subject: string,
-    payload: Uint8Array,
-    stamp: { readonly seq: number; readonly storedAt: string; readonly delivered: number } = {
-      seq: nextSequence(),
-      storedAt: new Date().toISOString(),
-      delivered: 1,
-    }
-  ): Promise<unknown> =>
-    sendRelayFrame({
-      connection,
-      newHeaders: natsHeaders,
-      sessionID: sid,
-      subject,
-      payload,
-      ...stamp,
-    });
-  const store = (
-    subject: string,
-    summary: string,
-    envelope: Record<string, unknown>
-  ): StoredMessage => {
-    const stored = { seq: nextSequence(), storedAt: new Date().toISOString() };
-    const frame = encoder.encode(
-      JSON.stringify({ ...envelope, topic: subject, payload_summary: summary })
-    );
+    message: { readonly id: string; readonly raw: string },
+    stored: { readonly storedAt?: string; readonly givenAgain?: boolean } = {}
+  ): Promise<void> => {
+    sequence += 1;
+    return sendMail(connection, sid, { ...message, seq: sequence, ...stored });
+  };
+  const storeNotice = (): StoredMessage => {
+    const summary = `triage on LEGION-${100_000 + Math.floor(Math.random() * 900_000)}`;
+    const storedAt = new Date().toISOString();
+    const message = {
+      id: randomUUID(),
+      raw: JSON.stringify({
+        event_id: randomUUID(),
+        source: "agent",
+        source_event_id: randomUUID(),
+        topic: legionControllerNoticeSubject(PROJECT),
+        dedupe_key: `legion-outbox:${randomUUID()}`,
+        issued_at: Date.now(),
+        payload_summary: summary,
+        payload: JSON.stringify({ kind: "triage" }),
+        trace_id: randomUUID(),
+      }),
+    };
     return {
       summary,
-      deliver: (sid, delivered = 1) => relay(sid, subject, frame, { ...stored, delivered }),
+      deliver: (sid, options = {}) => give(sid, message, { storedAt, ...options }),
     };
   };
-  const storeNotice = (): StoredMessage =>
-    store(noticeSubject, `triage on LEGION-${100_000 + Math.floor(Math.random() * 900_000)}`, {
-      event_id: randomUUID(),
-      source: "agent",
-      source_event_id: randomUUID(),
-      dedupe_key: `legion-outbox:${randomUUID()}`,
-      issued_at: Date.now(),
-      payload: JSON.stringify({ kind: "triage" }),
-      trace_id: randomUUID(),
-    });
   return {
-    noticeSubject,
     card(sid, label) {
       const summary = `CARD-${label}-${randomUUID().slice(0, 8)}`;
       const key = `${label}-${randomUUID()}`;
       const minted = createHash("sha256").update(key).digest("hex").slice(0, 32);
-      const frame = encoder.encode(
-        JSON.stringify({
-          event_id: `evt-${key}`,
-          source: "envoy",
-          source_event_id: `source-${key}`,
-          topic: `${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}`,
-          dedupe_key: `envoy.role.forward.publish.${minted}`,
-          issued_at: Date.now(),
-          payload_summary: summary,
-          trace_id: `trace-${key}`,
-        })
-      );
-      return {
-        card: { summary, frame },
-        taken: relay(sid, `notifications.agent.${sid}`, frame),
-      };
+      const raw = JSON.stringify({
+        event_id: `evt-${key}`,
+        source: "envoy",
+        source_event_id: `source-${key}`,
+        topic: `${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}`,
+        dedupe_key: `envoy.role.forward.publish.${minted}`,
+        issued_at: Date.now(),
+        payload_summary: summary,
+        trace_id: `trace-${key}`,
+      });
+      const card = { id: randomUUID(), summary, raw };
+      return { card, taken: give(sid, card) };
     },
-    repeat: (sid, card) => relay(sid, `notifications.agent.${sid}`, card.frame),
+    repeat: (sid, card) => give(sid, card, { givenAgain: true }),
+    loseRole: (sid, holder) => takeRoleFrom(connection, sid, controllerToken(PROJECT), holder),
     notice(sid) {
       const message = storeNotice();
-      const delivery =
-        noticeArm === "undecodable"
-          ? message.deliver(sid, 0)
-          : noticeArm === "unheld"
-            ? message.deliver(`${sid}-unheld`)
-            : message.deliver(sid);
-      void delivery.catch((error: unknown) => {
+      void message.deliver(sid).catch((error: unknown) => {
         noticeFault ??= new Error(
           `the notice ${message.summary} never reached ${sid}: ${String(error)}`
         );

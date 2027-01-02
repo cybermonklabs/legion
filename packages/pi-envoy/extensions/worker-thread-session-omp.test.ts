@@ -5,7 +5,6 @@ import {
   type Block,
   type Cleanup,
   call,
-  deliveryFor,
   messageStream,
   ompRoot,
   pluginCall,
@@ -166,7 +165,6 @@ test.skipIf(omp === undefined && !onActions)(
           machine_id: "worker-pin-machine",
           dir: workspace,
           topics: [],
-          ...deliveryFor(url.pathname, body, id),
         });
       },
       { idleTimeout: 0 }

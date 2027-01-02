@@ -2,10 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
-import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
@@ -121,29 +118,10 @@ export function serveStandin(
   return { requests, base: server.url.origin };
 }
 
-export const STANDIN_STREAM_ID = "standin-stream";
-
-export function deliveryFor(
-  pathname: string,
-  body: { readonly session_id?: unknown } | undefined,
-  fallbackSessionID: string
-): { readonly delivery?: DeliveryAnswer } {
-  if (pathname !== "/v1/interests/subscribe") return {};
-  const named = typeof body?.session_id === "string" ? body.session_id : fallbackSessionID;
-  return {
-    delivery: consumerDelivery(named === "" ? fallbackSessionID : named, {
-      streamID: STANDIN_STREAM_ID,
-    }),
-  };
-}
-
-export interface RelayConnection {
-  request(
-    subject: string,
-    payload: Uint8Array,
-    options?: { readonly timeout: number; readonly headers?: RelayFrameHeaders }
-  ): Promise<{ readonly data: Uint8Array }>;
-}
+export const NATIVE_ENVOY_EXTENSION = path.resolve(
+  import.meta.dir,
+  "../../pi-envoy/test/omp-native-entry.ts"
+);
 
 export function natsConnection<C>(
   connect: (options: { readonly servers: string; readonly timeout: number }) => Promise<C>,
@@ -154,164 +132,6 @@ export function natsConnection<C>(
     `the NATS server at ${servers} to take the connection for ${purpose}`,
     connect({ servers, timeout: LONGEST_TIMER_MS })
   );
-}
-
-export interface RelayFrameHeaders {
-  set(name: string, value: string): void;
-}
-
-export interface RelayFrame {
-  readonly connection: RelayConnection;
-  readonly newHeaders: () => RelayFrameHeaders;
-  readonly sessionID: string;
-  readonly subject: string;
-  readonly payload: Uint8Array;
-  readonly seq: number;
-  readonly storedAt?: string;
-  readonly delivered?: number;
-  readonly withinMs?: number;
-  readonly stopped?: { readonly error?: unknown };
-}
-
-export const relayFirstAnswers = {
-  received: { takes: true, means: "the frame decoded, so the session took it" },
-  progress: {
-    takes: false,
-    means: "the session holds a frame unwritten, which no frame is answered with first",
-  },
-  done: {
-    takes: false,
-    means: "a frame the session could not decode and dropped, when it comes first",
-  },
-  nak: { takes: false, means: "the session cannot take the frame" },
-} as const satisfies Readonly<
-  Record<RelayReply, { readonly takes: boolean; readonly means: string }>
->;
-
-export type RelayTake = {
-  [Word in keyof typeof relayFirstAnswers]: (typeof relayFirstAnswers)[Word]["takes"] extends true
-    ? Word
-    : never;
-}[keyof typeof relayFirstAnswers];
-
-function relayAnswerMeaning(
-  word: string
-): { readonly takes: boolean; readonly means: string } | undefined {
-  return (
-    relayFirstAnswers as Readonly<
-      Record<string, { readonly takes: boolean; readonly means: string }>
-    >
-  )[word];
-}
-
-function relayTakes(word: string): word is RelayTake {
-  return relayAnswerMeaning(word)?.takes === true;
-}
-
-function isRequestTimeout(error: unknown): boolean {
-  return error instanceof Error && error.name === "TimeoutError";
-}
-
-function isNoResponders(error: unknown): boolean {
-  return (
-    error instanceof Error && error.cause instanceof Error && error.cause.name === "NoResponders"
-  );
-}
-
-function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
-  const headers = frame.newHeaders();
-  headers.set(RelayHeader.subject, frame.subject);
-  headers.set(RelayHeader.streamSeq, String(frame.seq));
-  headers.set(RelayHeader.streamID, STANDIN_STREAM_ID);
-  headers.set(RelayHeader.delivered, String(frame.delivered ?? 1));
-  headers.set(RelayHeader.storedAt, frame.storedAt ?? new Date().toISOString());
-  return headers;
-}
-
-function relayTake(frame: RelayFrame, answered: string): RelayTake {
-  if (relayTakes(answered)) return answered;
-  const means = relayAnswerMeaning(answered)?.means ?? "a word the relay protocol does not hold";
-  throw new Error(
-    `${frame.sessionID} answered ${JSON.stringify(answered)} on ${frame.subject}: ${means}, so it took no frame`
-  );
-}
-
-export async function sendRelayFrame(frame: RelayFrame): Promise<RelayTake> {
-  if (frame.withinMs !== undefined) return await sendRelayFrameWithin(frame, frame.withinMs);
-  let requested = false;
-  let reply: { readonly answered: string } | { readonly error: unknown } | undefined;
-  let lastError: unknown;
-  const send = () => {
-    const left = Math.floor(timeLeft());
-    if (left < 1) return;
-    const request = frame.connection.request(deliverSubject(frame.sessionID), frame.payload, {
-      timeout: left,
-      headers: relayFrameHeaders(frame),
-    });
-    requested = true;
-    void request.then(
-      (answer) => {
-        reply = { answered: new TextDecoder().decode(answer.data) };
-      },
-      (error: unknown) => {
-        reply = { error };
-      }
-    );
-  };
-  let taken: { readonly answered: string };
-  try {
-    taken = await until(`${frame.sessionID} to answer a relay frame on ${frame.subject}`, () => {
-      if (frame.stopped?.error !== undefined) throw frame.stopped.error;
-      if (reply === undefined) {
-        if (!requested) send();
-        return undefined;
-      }
-      if ("answered" in reply) return reply;
-      if (isRequestTimeout(reply.error)) return undefined;
-      lastError = reply.error;
-      reply = undefined;
-      requested = false;
-      return undefined;
-    });
-  } catch (error) {
-    if (frame.stopped?.error !== undefined && error === frame.stopped.error) throw error;
-    const unanswered = "its last send was still unanswered";
-    const cause = requested
-      ? lastError === undefined
-        ? unanswered
-        : `${unanswered}, and the one before it met ${String(lastError)}`
-      : String(lastError ?? error);
-    throw new Error(`${frame.sessionID} took no relay frame on ${frame.subject}: ${cause}`, {
-      cause: error,
-    });
-  }
-  return relayTake(frame, taken.answered);
-}
-
-async function sendRelayFrameWithin(frame: RelayFrame, within: number): Promise<RelayTake> {
-  const deadline = Date.now() + within;
-  for (;;) {
-    const headers = relayFrameHeaders(frame);
-    let answered: string;
-    try {
-      const reply = await frame.connection.request(deliverSubject(frame.sessionID), frame.payload, {
-        timeout: 1_000,
-        headers,
-      });
-      answered = new TextDecoder().decode(reply.data);
-    } catch (error) {
-      if (frame.stopped?.error !== undefined) throw frame.stopped.error;
-      if (Date.now() > deadline) {
-        throw new Error(
-          `${frame.sessionID} took no relay frame on ${frame.subject} within ` +
-            `${within} ms: ${String(error)}`
-        );
-      }
-      await Bun.sleep(100);
-      continue;
-    }
-    return relayTake(frame, answered);
-  }
 }
 
 export function roleLaneEnvelope(topic: string, summary: string, label: string): string {
@@ -326,80 +146,6 @@ export function roleLaneEnvelope(topic: string, summary: string, label: string):
     payload_summary: summary,
     trace_id: `trace-${label}`,
   });
-}
-
-const StreamNamesPage = z.object({
-  total: z.number().optional(),
-  streams: z.array(z.string()).nullable().optional(),
-  error: z.object({ code: z.number(), description: z.string() }).optional(),
-});
-
-const StreamDeleted = z.object({
-  success: z.boolean().optional(),
-  error: z
-    .object({ code: z.number(), err_code: z.number().optional(), description: z.string() })
-    .optional(),
-});
-
-const STREAM_NOT_FOUND = 10059;
-
-async function serverAnswer(
-  connection: RelayConnection,
-  subject: string,
-  payload: Uint8Array
-): Promise<{ readonly data: Uint8Array }> {
-  return await settled(
-    `the NATS server's answer to ${subject}`,
-    connection.request(subject, payload, { timeout: LONGEST_TIMER_MS })
-  );
-}
-
-async function relayCapturingStreams(connection: RelayConnection): Promise<string[]> {
-  const subject = deliverSubject("*");
-  const names: string[] = [];
-  for (;;) {
-    let reply: { readonly data: Uint8Array };
-    try {
-      reply = await serverAnswer(
-        connection,
-        "$JS.API.STREAM.NAMES",
-        new TextEncoder().encode(JSON.stringify({ subject, offset: names.length }))
-      );
-    } catch (error) {
-      if (names.length === 0 && isNoResponders(error)) {
-        return names;
-      }
-      throw new Error(`list the NATS server's streams on ${subject}: ${String(error)}`);
-    }
-    const page = StreamNamesPage.parse(JSON.parse(new TextDecoder().decode(reply.data)));
-    if (page.error !== undefined) {
-      throw new Error(`list the NATS server's streams on ${subject}: ${page.error.description}`);
-    }
-    const streams = page.streams ?? [];
-    names.push(...streams);
-    if (streams.length === 0 || names.length >= (page.total ?? 0)) return names;
-  }
-}
-
-export async function deleteRelayCapturingStreams(
-  connection: RelayConnection
-): Promise<readonly string[]> {
-  const found = await relayCapturingStreams(connection);
-  for (const name of found) {
-    const reply = await serverAnswer(connection, `$JS.API.STREAM.DELETE.${name}`, new Uint8Array());
-    const deleted = StreamDeleted.parse(JSON.parse(new TextDecoder().decode(reply.data)));
-    if (deleted.success === true || deleted.error?.err_code === STREAM_NOT_FOUND) continue;
-    throw new Error(
-      `delete the NATS server's stream ${name}, which captures a relay subject: ${deleted.error?.description ?? "no success in its answer"}`
-    );
-  }
-  const left = await relayCapturingStreams(connection);
-  if (left.length > 0) {
-    throw new Error(
-      `the NATS server still holds streams that capture a relay subject: ${left.join(", ")}`
-    );
-  }
-  return found;
 }
 
 export interface StandinProvider {
@@ -1159,7 +905,6 @@ export async function runLegionPane(
       machine_id: `${name}-machine`,
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, sessionID),
     });
   };
   const { requests, base } = serveStandin(
@@ -1205,7 +950,7 @@ export async function runLegionPane(
           ...(options.extensions ?? []),
           ...(options.pluginDirectory === undefined
             ? [
-                path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+                NATIVE_ENVOY_EXTENSION,
                 path.resolve(import.meta.dir, "../../pi-legion"),
               ]
             : [

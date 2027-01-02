@@ -8,7 +8,7 @@ import {
 
 afterEach(cleanupRow);
 
-for (const scenario of ["active", "parked", "legacy listener"] as const) {
+for (const scenario of ["active", "parked"] as const) {
   test.skipIf(skip)(`task subagent direct reply: ${scenario}`, () => directReply(scenario));
 }
 

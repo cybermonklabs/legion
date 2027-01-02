@@ -221,6 +221,10 @@
       "types": "./test/omp-harness.ts",
       "bun": "./test/omp-harness.ts"
     },
+    "./test/omp-native-mail": {
+      "types": "./test/omp-native-mail.ts",
+      "bun": "./test/omp-native-mail.ts"
+    },
     "./test/omp-natives": {
       "types": "./test/omp-natives.ts",
       "bun": "./test/omp-natives.ts"

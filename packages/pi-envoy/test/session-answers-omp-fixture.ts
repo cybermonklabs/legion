@@ -6,7 +6,6 @@ import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
 import { isSessionAnswersText } from "@legion/envoy-client/session-answers";
 import {
   type Cleanup,
-  deliveryFor,
   messageStream,
   ompRoot,
   ownMessages,
@@ -188,7 +187,6 @@ async function runSession(
       machine_id: "session-answers-machine",
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, id),
     });
   });
   await writeStandinProfile(home, base);

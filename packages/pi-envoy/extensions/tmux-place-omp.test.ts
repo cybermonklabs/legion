@@ -3,7 +3,7 @@ import { mkdir, readFile, symlink } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Cleanup,
-  deliveryFor,
+  NATIVE_ENVOY_EXTENSION,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -11,6 +11,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { STAND_IN_SESSION } from "@legion/pi-shared/test/omp-native-mail";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
@@ -169,23 +170,22 @@ async function standin(
       machine_id: "tmux-place-machine",
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, id),
     });
   });
   await writeStandinProfile(home, base);
   return { requests, base };
 }
 
-function registrations(requests: readonly Request[]): Record<string, unknown>[] {
+function presences(requests: readonly Request[]): Record<string, unknown>[] {
   return requests
-    .filter((request) => request.path === "/v1/interests/subscribe")
+    .filter((request) => request.path === STAND_IN_SESSION)
     .map((request) => request.body);
 }
 
 function placeOf(body: Record<string, unknown>): Record<string, unknown> {
   const place = body.tmux_place;
   if (typeof place !== "object" || place === null) {
-    throw new Error(`the registration carries no tmux_place: ${JSON.stringify(body)}`);
+    throw new Error(`the presence carries no tmux_place: ${JSON.stringify(body)}`);
   }
   return place as Record<string, unknown>;
 }
@@ -273,7 +273,7 @@ test.skipIf(skip)(
         `${window}.0`,
         paneCommand({
           binary,
-          extension: path.join(import.meta.dir, "envoy.ts"),
+          extension: NATIVE_ENVOY_EXTENSION,
           workspace,
           sessions,
           listener: base,
@@ -285,8 +285,8 @@ test.skipIf(skip)(
       await run(["split-window", "-d", "-t", `${window}.${PANE_INDEX}`, "sleep 600"]);
 
       const first = await until(
-        "a registration carrying the session's place",
-        () => registrations(requests).find((body) => body.tmux_place !== undefined),
+        "a presence with the session's place",
+        () => presences(requests).find((body) => body.tmux_place !== undefined),
         said
       );
       const [tmuxVariable = "", paneVariable = ""] = (
@@ -317,11 +317,11 @@ test.skipIf(skip)(
       expect(layoutPanes(layoutOf(first))).toHaveLength(3);
 
       await run(["split-window", "-d", "-h", "-t", `${window}.2`, "sleep 600"]);
-      const taken = registrations(requests).length;
+      const taken = presences(requests).length;
       const next = await until(
-        "a registration carrying the window the split left",
+        "a presence with the window the split left",
         () =>
-          registrations(requests)
+          presences(requests)
             .slice(taken)
             .find((body) => {
               const layout = layoutIfAny(body);
@@ -342,7 +342,7 @@ test.skipIf(skip)(
 );
 
 // If this test fails because it is brittle, delete it.
-test.skipIf(ompNats.skip)("a session outside tmux registers no place at all", async () => {
+test.skipIf(ompNats.skip)("a session outside tmux names no place at all", async () => {
   const { binary, nats } = ompNats.setup();
   const { home, workspace, sessions } = await ompRoot(binary, "tmux-place-outside-omp-", cleanup);
   const { requests, base } = await standin(home, workspace);
@@ -351,7 +351,7 @@ test.skipIf(ompNats.skip)("a session outside tmux registers no place at all", as
   const rpc = spawnRpc(
     binary,
     {
-      extensions: [path.join(import.meta.dir, "envoy.ts")],
+      extensions: [NATIVE_ENVOY_EXTENSION],
       home,
       workspace,
       sessions,
@@ -365,8 +365,8 @@ test.skipIf(ompNats.skip)("a session outside tmux registers no place at all", as
   });
 
   const first = await until(
-    "the session's first registration with the listener",
-    () => registrations(requests)[0],
+    "the session's first presence",
+    () => presences(requests)[0],
     async () => String(closed.error ?? "omp is still running")
   );
   expect("tmux_place" in first).toBe(false);

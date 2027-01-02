@@ -5,7 +5,6 @@ import * as path from "node:path";
 import {
   type Block,
   type Cleanup,
-  deliveryFor,
   isSelfCheck,
   isSummarization,
   messageStream,
@@ -249,7 +248,6 @@ function standIn(
       machine_id: "stale-asks-machine",
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, id),
     });
   };
   const { requests, base } = serveStandin(cleanup, answer, { idleTimeout: 0 });

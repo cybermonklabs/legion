@@ -16,20 +16,19 @@ import {
 import {
   type Block,
   type Cleanup,
-  deleteRelayCapturingStreams,
-  deliveryFor,
   messageStream,
+  NATIVE_ENVOY_EXTENSION,
   natsConnection,
   type OmpNatsGuard,
   ompNatsGuard,
   ompRoot,
   type Request,
   roleLaneEnvelope,
-  sendRelayFrame,
   serveStandin,
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { STAND_IN_SESSION, sendMail } from "@legion/pi-shared/test/omp-native-mail";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
@@ -37,7 +36,6 @@ import {
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
-import { headers } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 
@@ -308,7 +306,6 @@ async function openSession<H>(
       machine_id: "live-stop-machine",
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, sid),
     });
   });
   cleanup.push(async () => {
@@ -320,7 +317,7 @@ async function openSession<H>(
   const host = launch.start(
     binary,
     {
-      extensions: [join(import.meta.dir, "../extensions/envoy.ts"), ...extensions],
+      extensions: [NATIVE_ENVOY_EXTENSION, ...extensions],
       home,
       workspace,
       sessions,
@@ -341,15 +338,12 @@ async function openSession<H>(
       return probe();
     });
   }
-  const sid = await observe("the session's registration", () => {
-    const id = requests.find((request) => request.path === "/v1/interests/subscribe")?.body
-      .session_id;
+  const sid = await observe("the session's way to Envoy", () => {
+    const id = requests.find((request) => request.path === STAND_IN_SESSION)?.body.session_id;
     return typeof id === "string" && id !== "" ? id : undefined;
   });
   const connection = await natsConnection(connect, nats, "the session's stream");
   cleanup.push(() => connection.close());
-  await deleteRelayCapturingStreams(connection);
-  const encoder = new TextEncoder();
   const control = agentStreamControlSubject(sid);
   const subject = legacyAgentSubject(sid);
   const frames: AgentStreamTurnFrame[] = [];
@@ -386,17 +380,9 @@ async function openSession<H>(
   });
   let seq = 0;
   let modelIndex = 0;
-  const relay = async (payload: string) => {
+  const give = async (raw: string) => {
     seq += 1;
-    await sendRelayFrame({
-      connection,
-      newHeaders: headers,
-      sessionID: sid,
-      subject,
-      payload: encoder.encode(payload),
-      seq,
-      stopped: closed,
-    });
+    await sendMail(connection, sid, { id: randomUUID(), raw, seq }, closed);
   };
 
   return {
@@ -423,7 +409,7 @@ async function openSession<H>(
       return { asked: held.asked.promise, release: () => held.released.resolve() };
     },
     async card(text: string) {
-      await relay(roleLaneEnvelope("notifications.role.live-stop", text, randomUUID()));
+      await give(roleLaneEnvelope("notifications.role.live-stop", text, randomUUID()));
     },
     async send(body: string, { isAccepted = true }: { readonly isAccepted?: boolean } = {}) {
       const id = randomUUID();
@@ -473,7 +459,7 @@ async function openSession<H>(
         trace_id: label,
       };
       sentAt.set(id, performance.now());
-      await relay(JSON.stringify(envelope));
+      await give(JSON.stringify(envelope));
       return id;
     },
     async post(body: string) {
@@ -527,7 +513,7 @@ async function openSession<H>(
         topic: subject,
         trace_id: label,
       };
-      await relay(JSON.stringify(envelope));
+      await give(JSON.stringify(envelope));
       return id;
     },
     async nextModel(what: string) {
@@ -536,10 +522,9 @@ async function openSession<H>(
       return turn;
     },
     async heartbeats(count: number) {
-      const registrations = () =>
-        requests.filter(({ path }) => path === "/v1/interests/subscribe").length;
-      const due = registrations() + count;
-      await observe(`${count} more heartbeats`, () => registrations() >= due);
+      const beats = () => requests.filter(({ path }) => path === STAND_IN_SESSION).length;
+      const due = beats() + count;
+      await observe(`${count} more heartbeats`, () => beats() >= due);
     },
     async runningAfter(index: number) {
       return await observe("the live view's running turn", () => {

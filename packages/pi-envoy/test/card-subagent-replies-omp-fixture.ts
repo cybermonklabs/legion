@@ -10,6 +10,7 @@ import {
   type Request,
   toolResultsIn,
 } from "@legion/pi-shared/test/omp-harness";
+import { STAND_IN_SESSION } from "@legion/pi-shared/test/omp-native-mail";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import {
@@ -30,7 +31,6 @@ function conversation(request: Request): string {
 export async function noticesToSubagent(): Promise<void> {
   const session = await startSession({
     answerNonToolCalls: true,
-    subagentDirect: true,
     showsSubagentNotices: true,
   });
   const assignment = "Look up your Envoy address.";
@@ -113,15 +113,13 @@ export async function noticesToSubagent(): Promise<void> {
 }
 
 export async function directReply(
-  scenario: "active" | "parked" | "legacy listener" | "[worker-thread]" | "[worker-thread] parked"
+  scenario: "active" | "parked" | "[worker-thread]" | "[worker-thread] parked"
 ): Promise<void> {
-  const supported = scenario !== "legacy listener";
   const parkedWorker = scenario === "[worker-thread] parked";
   const parked = scenario === "parked" || parkedWorker;
   const workerThread = scenario === "[worker-thread]" || parkedWorker;
   const session = await startSession({
     answerNonToolCalls: true,
-    subagentDirect: supported,
     watchAgentParking: parked,
     ...(parked && !workerThread ? { config: ["task:", "  agentIdleTtlMs: 100"] } : {}),
     ...(workerThread
@@ -244,20 +242,10 @@ export async function directReply(
   expect(
     new Set(
       session.requests
-        .filter(({ path }) => path === "/v1/interests/subscribe")
+        .filter(({ path }) => path === STAND_IN_SESSION)
         .map(({ body }) => body.session_id)
     )
   ).toEqual(new Set([session.sid]));
-  if (!supported) {
-    expect(identity.session_id).toBe(session.sid);
-    sent.reply([text("I sent the question.")]);
-    const parent = await session.nextTurn(
-      "the parent sees the legacy task result",
-      (turn) => !childTurn(turn)
-    );
-    parent.reply([text("Done.")]);
-    return;
-  }
   expect(identity.session_id).not.toBe(session.sid);
 
   await peer.agentFrame(outbound);
@@ -302,17 +290,11 @@ export async function directReply(
   expect(inbound.topic).toBe(`notifications.agent.${outbound.source_session}`);
   if (workerSessionId !== undefined) {
     expect(workerSessionId).not.toBe(session.sid);
-    await session.expectNoNativeRelay(workerSessionId);
-    await session.expectNoNativeRelay(identity.session_id);
     const nativeRegistrations = session.requests
-      .filter(({ path }) => path === "/v1/interests/subscribe")
+      .filter(({ path }) => path === STAND_IN_SESSION)
       .map(({ body }) =>
         z
-          .object({
-            session_id: z.string().min(1),
-            client_instance_id: z.string().min(1),
-            delivery: z.object({ consumer: z.literal(true), epoch: z.string().min(1) }),
-          })
+          .object({ session_id: z.string().min(1), client_instance_id: z.string().min(1) })
           .parse(body)
       );
     expect(new Set(nativeRegistrations.map(({ session_id }) => session_id))).toEqual(

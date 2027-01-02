@@ -12,10 +12,9 @@ import {
   type Block,
   type Cleanup,
   call,
-  deleteRelayCapturingStreams,
-  deliveryFor,
   type Interactive,
   messageStream,
+  NATIVE_ENVOY_EXTENSION,
   ompNatsGuard,
   ompRoot,
   serveStandin,
@@ -23,6 +22,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { STAND_IN_SESSION } from "@legion/pi-shared/test/omp-native-mail";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { connect } from "@nats-io/transport-node";
 
@@ -56,11 +56,6 @@ interface Host {
   end(): Promise<void>;
 }
 
-interface Told {
-  readonly session: unknown;
-  readonly sources: unknown;
-}
-
 async function startHost(
   config: readonly string[] = [],
   reply: (turn: number, request: string) => Block = (turn) => ({
@@ -84,13 +79,11 @@ async function startHost(
       machine_id: "transcript-sources-machine",
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, ""),
     });
   });
   await writeStandinProfile(home, base, config);
   const bus = await connect({ servers: nats });
   cleanup.push(() => bus.close());
-  await deleteRelayCapturingStreams(bus);
 
   const ask = async (id: string, request: Answer): Promise<Answer | undefined> => {
     const subject = `agentstream.${id}.control`;
@@ -100,29 +93,28 @@ async function startHost(
   };
 
   const env = { ENVOY_NATS_URL: nats, ENVOY_URL: base };
-  const envoy = path.join(import.meta.dir, "envoy.ts");
-  const told = (): Told[] =>
-    requests.flatMap(({ body, path: route }) =>
-      route === "/v1/interests/subscribe"
-        ? [{ session: body.session_id, sources: body.transcript_sources }]
-        : []
-    );
+  const opened = (): unknown[] => [
+    ...new Set(
+      requests.flatMap(({ body, path: route }) =>
+        route === STAND_IN_SESSION ? [body.session_id] : []
+      )
+    ),
+  ];
   const openTerminal = (extension: string, ...args: string[]): Interactive =>
     spawnInteractive(
       binary,
-      { args, env, extensions: [envoy, extension], home, sessions, workspace },
+      { args, env, extensions: [NATIVE_ENVOY_EXTENSION, extension], home, sessions, workspace },
       cleanup
     );
 
   const open = (...args: string[]): Host => {
     const responses = new Map<string, PromiseWithResolvers<Answer>>();
-    const seen = told().length;
     const rpc = spawnRpc(
       binary,
       {
         args,
         env,
-        extensions: [envoy],
+        extensions: [NATIVE_ENVOY_EXTENSION],
         home,
         onFrame: (frame) => {
           if ("type" in frame && frame.type === "response" && "id" in frame) {
@@ -161,16 +153,9 @@ async function startHost(
       command,
       async says(statement) {
         const { id } = await session();
-        const registered = () =>
-          told()
-            .slice(seen)
-            .flatMap(({ session, sources }) => (session === id ? [sources as Answer] : []));
-        await until(`a registration of ${id} that says ${JSON.stringify(statement)}`, () =>
-          Bun.deepEquals(registered().at(-1), statement)
+        await until(`${id} to say ${JSON.stringify(statement)}`, async () =>
+          Bun.deepEquals((await ask(id, { type: "replay" }))?.transcriptSources, statement)
         );
-        for (const sources of registered()) {
-          if (sources.kind !== "incomplete") expect(sources).toEqual(statement);
-        }
         const frames: Answer[] = [];
         const stream = bus.subscribe(`agentstream.${id}.frames`, {
           callback: (_error, message) => {
@@ -232,7 +217,7 @@ async function startHost(
     await writeFile(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
     return file;
   };
-  return { open, openTerminal, save, sessions, told };
+  return { ask, open, openTerminal, opened, save, sessions };
 }
 
 const AT = "2026-12-28T00:00:00.000Z";
@@ -257,7 +242,7 @@ function message(role: "assistant" | "user", id: string, parentId: string | null
 }
 
 test.skipIf(skip)(
-  "a session of Oh My Pi names every session that its transcript comes from, in its registration and in each answer",
+  "a session of Oh My Pi names every session that its transcript comes from in each answer",
   async () => {
     const { open } = await startHost();
     const host = open();
@@ -345,7 +330,7 @@ test.skipIf(skip)(
   "a session that Oh My Pi opens for an approved plan names the session that made the plan, and cannot tell after a restart",
   async () => {
     const plan = "The plan's own words.";
-    const { open, openTerminal, sessions, told } = await startHost(
+    const { ask, open, openTerminal, opened, sessions } = await startHost(
       ["plan:", "  defaultOnStartup: true"],
       (turn) =>
         turn === 1
@@ -356,18 +341,18 @@ test.skipIf(skip)(
       path.join(import.meta.dir, "../test/plan-approver.ts"),
       "Plan the case."
     );
-    const opened = () => [...new Set(told().map(({ session }) => session))];
     await until("the session that executes the plan", () => opened().length === 2).catch(
       (error: unknown) => {
         throw new Error(terminal.screen(), { cause: error });
       }
     );
     const [planner, executor] = opened();
-    const last = () => told().findLast(({ session }) => session === executor)?.sources;
-    await until("the statement that names the session that made the plan", () =>
-      Bun.deepEquals(last(), { kind: "sessions", sessions: [planner] })
+    await until("the statement that names the session that made the plan", async () =>
+      Bun.deepEquals((await ask(String(executor), { type: "replay" }))?.transcriptSources, {
+        kind: "sessions",
+        sessions: [planner],
+      })
     );
-    expect(told().find(({ session }) => session === planner)?.sources).toEqual({ kind: "none" });
     const [file] = new Bun.Glob(`**/*_${executor}.jsonl`).scanSync({
       absolute: true,
       cwd: sessions,
@@ -402,7 +387,7 @@ test.skipIf(skip)(
 );
 
 test.skipIf(skip)(
-  "a session whose header names a parent that is no text is registered by Oh My Pi's plugin, and cannot tell",
+  "a session whose header names a parent that is no text cannot tell where its transcript comes from",
   async () => {
     const { open, save } = await startHost();
     const id = "01a2beba-0000-7000-8000-00000000dcba";

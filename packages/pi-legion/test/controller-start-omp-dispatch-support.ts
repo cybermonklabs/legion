@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
-import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
   type DispatchCliDirectories,
   type DispatchCliLive,
@@ -13,16 +11,15 @@ import {
   startDispatchStack,
   useDispatchServerBuild,
 } from "@legion/envoy-client/test/dispatch-stack";
+import { natsConnection, ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import {
-  deleteRelayCapturingStreams,
-  natsConnection,
-  ompNatsGuard,
-  STANDIN_STREAM_ID,
-  sendRelayFrame,
-} from "@legion/pi-shared/test/omp-harness";
+  STAND_IN_ANSWERS,
+  STAND_IN_ROLES,
+  STAND_IN_SESSION,
+  STAND_IN_TOPICS,
+  sendMail,
+} from "@legion/pi-shared/test/omp-native-mail";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled, until } from "@legion/test-fixtures/wait";
-import { headers as natsHeaders } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import {
   type ControllerFixture,
@@ -64,7 +61,7 @@ function createDispatchFixture(fixture: DispatchFixture) {
 
 interface DispatchListener {
   readonly route: NonNullable<StandinHooks["listener"]>;
-  relay(sid: string, envelope: Record<string, unknown>, storedAt?: string): Promise<unknown>;
+  give(sid: string, envelope: Record<string, unknown>, storedAt?: string): Promise<Delivery>;
   readonly sends: readonly {
     readonly target: string;
     readonly envelope: Record<string, unknown>;
@@ -72,37 +69,24 @@ interface DispatchListener {
   fault(): Error | undefined;
   hold(sid: string): void;
   resume(sid: string): void;
-  held(sid: string): readonly StoredFrame[];
-  deliverUntilSettled(
-    sid: string,
-    frame: StoredFrame,
-    options: {
-      readonly deliveries: number;
-      readonly before?: (delivery: number) => void | Promise<void>;
-    }
-  ): SettlingFrame;
+  held(sid: string): readonly StoredMessage[];
   readonly handovers: readonly Handover[];
-  redeliverHandoversWhen(ready: () => Promise<unknown>): void;
 }
 
-interface StoredFrame {
+interface StoredMessage {
   readonly envelope: Record<string, unknown>;
-  readonly seq: number;
   readonly storedAt: string;
 }
 
-interface SettlingFrame {
-  readonly answers: readonly string[];
-  readonly settled: boolean;
+interface Delivery {
+  handled(): boolean;
 }
 
 interface Handover {
   readonly from: string;
   readonly to: string;
-  readonly copy: SettlingFrame;
+  readonly copy: Promise<Delivery>;
 }
-
-const RELAY_FAILURES_BEFORE_NOTICE = 3;
 
 function oneLineSummary(text: string): string {
   const line =
@@ -119,139 +103,65 @@ async function dispatchListener(
   nats: string
 ): Promise<DispatchListener> {
   const { cleanup } = fixture;
-  const connection = await natsConnection(connect, nats, "the stand-in listener's frames");
+  const connection = await natsConnection(connect, nats, "the stand-in listener's mail");
   cleanup.push(() => connection.close());
-  await deleteRelayCapturingStreams(connection);
-  const encoder = new TextEncoder();
-  const registrations = new Map<string, Record<string, unknown>>();
+  const presences = new Map<string, Record<string, unknown>>();
+  const followed = new Map<string, unknown>();
   const sends: { readonly target: string; readonly envelope: Record<string, unknown> }[] = [];
   const holding = new Set<string>();
-  const kept = new Map<string, StoredFrame[]>();
+  const kept = new Map<string, StoredMessage[]>();
   const successors = new Map<string, string[]>();
   const handovers: Handover[] = [];
-  let handoverReady: (() => Promise<unknown>) | undefined;
+  const handled = new Set<unknown>();
   let sequence = 0;
   let behind: Promise<unknown> = Promise.resolve();
-  let relayFault: Error | undefined;
-  const relay = (
+  let mailFault: Error | undefined;
+  const give = (
     sid: string,
     envelope: Record<string, unknown>,
     storedAt = new Date().toISOString()
-  ): Promise<unknown> => {
+  ): Promise<Delivery> => {
     sequence += 1;
-    const seq = sequence;
+    const mail = { id: randomUUID(), raw: JSON.stringify(envelope), seq: sequence, storedAt };
     const sent = behind
       .catch(() => undefined)
-      .then(() =>
-        sendRelayFrame({
-          connection,
-          newHeaders: natsHeaders,
-          sessionID: sid,
-          subject: `notifications.agent.${sid}`,
-          payload: encoder.encode(JSON.stringify(envelope)),
-          seq,
-          storedAt,
-          delivered: 1,
-        })
-      );
+      .then(async () => {
+        await sendMail(connection, sid, mail);
+        return { handled: () => handled.has(mail.id) };
+      });
     behind = sent;
     sent.catch((error: unknown) => {
-      relayFault ??= new Error(
-        `the frame ${String(envelope.event_id)} never reached ${sid}: ${String(error)}`
+      mailFault ??= new Error(
+        `the message ${String(envelope.event_id)} never reached ${sid}: ${String(error)}`
       );
     });
     return sent;
   };
-  const probe = natsHeaders();
-  probe.set(RelayHeader.probe, "1");
-  const deliverUntilSettled: DispatchListener["deliverUntilSettled"] = (
-    sid,
-    frame,
-    { deliveries, before }
-  ) => {
-    const settling: { answers: string[]; settled: boolean } = { answers: [], settled: false };
-    const deliverOnce = async (delivered: number): Promise<string> => {
-      await until(`${sid} to hold its deliver subject`, async () => {
-        try {
-          await connection.request(deliverSubject(sid), new Uint8Array(), {
-            timeout: 1_000,
-            headers: probe,
-          });
-          return true;
-        } catch {
-          return undefined;
-        }
-      });
-      const inbox = `_INBOX.${randomUUID()}`;
-      const last = Promise.withResolvers<string>();
-      const replies = connection.subscribe(inbox, {
-        callback: (error, message) => {
-          if (error !== null) {
-            last.reject(error);
-            return;
-          }
-          const word = message.string();
-          if (word === "done" || word === "nak") last.resolve(word);
-        },
-      });
-      try {
-        const headers = natsHeaders();
-        headers.set(RelayHeader.subject, `notifications.agent.${sid}`);
-        headers.set(RelayHeader.streamSeq, String(frame.seq));
-        headers.set(RelayHeader.streamID, STANDIN_STREAM_ID);
-        headers.set(RelayHeader.delivered, String(delivered));
-        headers.set(RelayHeader.storedAt, frame.storedAt);
-        connection.publish(deliverSubject(sid), JSON.stringify(frame.envelope), {
-          reply: inbox,
-          headers,
-        });
-        return await settled(
-          `${sid}'s last word to delivery ${delivered} of ${String(frame.envelope.event_id)}`,
-          last.promise
-        );
-      } finally {
-        replies.unsubscribe();
-      }
-    };
-    void (async () => {
-      for (let delivered = 1; delivered <= deliveries; delivered += 1) {
-        await before?.(delivered);
-        const word = await deliverOnce(delivered);
-        settling.answers.push(word);
-        if (word === "done") break;
-      }
-      settling.settled = true;
-    })().catch((error: unknown) => {
-      relayFault ??= new Error(
-        `the frame ${String(frame.envelope.event_id)} never settled at ${sid}: ${String(error)}`
-      );
-    });
-    return settling;
-  };
   const text = (value: unknown): string => (typeof value === "string" ? value : "");
-  const handedOver = (frame: StoredFrame, successor: string): StoredFrame => {
-    sequence += 1;
-    const copied = createHash("sha256")
-      .update(`${text(frame.envelope.dedupe_key)}:frame:${frame.seq}`)
-      .digest("hex")
-      .slice(0, 32);
+  const handedOver = ({ envelope }: StoredMessage, successor: string): Record<string, unknown> => {
+    const copied = createHash("sha256").update(text(envelope.dedupe_key)).digest("hex");
     return {
-      envelope: {
-        ...frame.envelope,
-        topic: `notifications.agent.${successor}`,
-        dedupe_key: `agent.takeover.${copied}`,
-      },
-      seq: sequence,
-      storedAt: new Date().toISOString(),
+      ...envelope,
+      topic: `notifications.agent.${successor}`,
+      dedupe_key: `agent.takeover.${copied.slice(0, 32)}`,
     };
   };
   const route = (url: URL, body: Record<string, unknown>): Response | undefined => {
-    if (url.pathname === "/v1/interests/subscribe" && text(body.session_id) !== "") {
-      registrations.set(text(body.session_id), body);
+    if (url.pathname === STAND_IN_SESSION) {
+      presences.set(text(body.session_id), body);
+      followed.set(text(body.session_id), body.topics);
       return undefined;
     }
-    if (url.pathname === "/v1/roles/set") {
-      const replaced = text(body.previous_session_id);
+    if (url.pathname === STAND_IN_TOPICS) {
+      followed.set(text(body.session_id), body.topics);
+      return undefined;
+    }
+    if (url.pathname === STAND_IN_ANSWERS) {
+      if (body.word === "handled") handled.add(body.id);
+      return undefined;
+    }
+    if (url.pathname === STAND_IN_ROLES) {
+      const replaced = text(body.previous);
       const claimant = text(body.session_id);
       if (replaced !== "" && claimant !== "" && replaced !== claimant) {
         successors.set(
@@ -261,16 +171,11 @@ async function dispatchListener(
         const unread = kept.get(replaced) ?? [];
         kept.set(replaced, []);
         setTimeout(() => {
-          for (const frame of unread) {
+          for (const message of unread) {
             handovers.push({
               from: replaced,
               to: claimant,
-              copy: deliverUntilSettled(claimant, handedOver(frame, claimant), {
-                deliveries: RELAY_FAILURES_BEFORE_NOTICE + 1,
-                before: async (delivery) => {
-                  if (delivery > 1) await handoverReady?.();
-                },
-              }),
+              copy: give(claimant, handedOver(message, claimant)),
             });
           }
         }, 0);
@@ -289,7 +194,7 @@ async function dispatchListener(
     const registry = /^\/v1\/registry\/([^/]+)$/.exec(url.pathname);
     if (registry !== null) {
       const sid = decodeURIComponent(registry[1] ?? "");
-      const registered = registrations.get(sid);
+      const registered = presences.get(sid);
       if (registered === undefined) {
         return Response.json({ error: `no live session ${sid}` }, { status: 404 });
       }
@@ -304,11 +209,10 @@ async function dispatchListener(
         title: text(registered.title),
         capabilities: Array.isArray(registered.capabilities) ? registered.capabilities : [],
         self_subscribed: false,
-        topics: Array.isArray(registered.topics) ? registered.topics : [],
+        topics: followed.get(sid) ?? [],
         roles: [],
         updated_at: now,
         last_seen: now,
-        delivery: "consumer",
       });
     }
     if (url.pathname !== "/v1/messages/send") return undefined;
@@ -332,10 +236,9 @@ async function dispatchListener(
     sends.push({ target, envelope });
     const storedAt = new Date().toISOString();
     if (holding.has(target)) {
-      sequence += 1;
-      kept.set(target, [...(kept.get(target) ?? []), { envelope, seq: sequence, storedAt }]);
+      kept.set(target, [...(kept.get(target) ?? []), { envelope, storedAt }]);
     } else {
-      setTimeout(() => void relay(target, envelope, storedAt).catch(() => undefined), 0);
+      setTimeout(() => void give(target, envelope, storedAt).catch(() => undefined), 0);
     }
     return Response.json({
       ...envelope,
@@ -346,9 +249,9 @@ async function dispatchListener(
   };
   return {
     route,
-    relay,
+    give,
     sends,
-    fault: () => relayFault,
+    fault: () => mailFault,
     hold: (sid) => {
       holding.add(sid);
     },
@@ -357,11 +260,7 @@ async function dispatchListener(
       kept.delete(sid);
     },
     held: (sid) => kept.get(sid) ?? [],
-    deliverUntilSettled,
     handovers,
-    redeliverHandoversWhen: (ready) => {
-      handoverReady = ready;
-    },
   };
 }
 
@@ -466,6 +365,5 @@ export {
   DISPATCH_PROJECT,
   forwardToStack,
   PEER_SESSION,
-  RELAY_FAILURES_BEFORE_NOTICE,
   useControllerDispatchServer,
 };

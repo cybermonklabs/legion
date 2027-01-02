@@ -108,22 +108,11 @@ test.skipIf(skip || !dispatchStackEnabled)(
       body: earlyWords,
       delivery: "steer",
     });
-    const frame = await session.until(
+    const early = await session.until(
       "Dispatch's early delivery",
       () => listener.held(controller)[0]
     );
-    const afterStart = Promise.withResolvers<void>();
-    const delivering = listener.deliverUntilSettled(controller, frame, {
-      deliveries: 2,
-      before: (delivery) => {
-        if (delivery === 2) return afterStart.promise;
-      },
-    });
-    const earlyOutcome = await session.until(
-      "the early request to wait in the relay",
-      () => delivering.answers[0] ?? (session.turns.length > 0 ? "started a turn" : undefined)
-    );
-    expect(earlyOutcome).toBe("nak");
+    const delivery = await listener.give(controller, early.envelope, early.storedAt);
     expect(session.turns).toHaveLength(0);
     ready.release();
     await session.state();
@@ -132,52 +121,46 @@ test.skipIf(skip || !dispatchStackEnabled)(
     expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
     start.reply("Start procedure done.");
     await settles("the startup turn to settle");
-    afterStart.resolve();
 
     const earlyTurn = await session.nextTurn("the model request for the early Dispatch message");
     expect(conversation(earlyTurn.request)).toContain(earlyWords);
     earlyTurn.reply("Read the request.");
     await settles("the early request's turn to settle");
-    await session.until("the early request's direct delivery to settle", () =>
-      delivering.settled ? true : undefined
+    await session.until("the early request to be handled", () =>
+      delivery.handled() ? true : undefined
     );
-    expect(delivering.answers).toEqual(["nak", "done"]);
     listener.resume(controller);
 
     const strayCard = `STRAY-CARD-${randomUUID().slice(0, 8)}`;
-    expect(
-      await listener.relay(controller, {
-        event_id: randomUUID(),
-        source: "agent",
-        source_session: PEER_SESSION,
-        source_event_id: `agent.${PEER_SESSION}.${randomUUID()}`,
-        topic: "notifications.role.legion-other-reviewer",
-        dedupe_key: `agent.${controller}.${randomUUID()}`,
-        issued_at: Date.now(),
-        payload_summary: strayCard,
-        payload: "",
-        trace_id: randomUUID(),
-      })
-    ).toBe("received");
+    await listener.give(controller, {
+      event_id: randomUUID(),
+      source: "agent",
+      source_session: PEER_SESSION,
+      source_event_id: `agent.${PEER_SESSION}.${randomUUID()}`,
+      topic: "notifications.role.legion-other-reviewer",
+      dedupe_key: `agent.${controller}.${randomUUID()}`,
+      issued_at: Date.now(),
+      payload_summary: strayCard,
+      payload: "",
+      trace_id: randomUUID(),
+    });
     const strayTurn = await session.nextTurn("the model request the stray card wakes");
     expect(conversation(strayTurn.request)).toContain(strayCard);
     strayTurn.reply("Read the stray message.");
     await settles("the stray card's turn to settle");
     const peerCard = `PEER-CARD-${randomUUID().slice(0, 8)}`;
-    expect(
-      await listener.relay(controller, {
-        event_id: randomUUID(),
-        source: "agent",
-        source_session: PEER_SESSION,
-        source_event_id: `agent.${PEER_SESSION}.${randomUUID()}`,
-        topic: `notifications.agent.${controller}`,
-        dedupe_key: `agent.${controller}.${randomUUID()}`,
-        issued_at: Date.now(),
-        payload_summary: peerCard,
-        payload: "",
-        trace_id: randomUUID(),
-      })
-    ).toBe("received");
+    await listener.give(controller, {
+      event_id: randomUUID(),
+      source: "agent",
+      source_session: PEER_SESSION,
+      source_event_id: `agent.${PEER_SESSION}.${randomUUID()}`,
+      topic: `notifications.agent.${controller}`,
+      dedupe_key: `agent.${controller}.${randomUUID()}`,
+      issued_at: Date.now(),
+      payload_summary: peerCard,
+      payload: "",
+      trace_id: randomUUID(),
+    });
     const peerTurn = await session.nextTurn("the model request the peer's card wakes");
     expect(conversation(peerTurn.request)).toContain(peerCard);
     peerTurn.reply("Read the peer's message.");

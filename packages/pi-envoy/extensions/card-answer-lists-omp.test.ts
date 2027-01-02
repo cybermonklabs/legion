@@ -11,6 +11,7 @@ import {
   ownMessages,
   type Request,
 } from "@legion/pi-shared/test/omp-harness";
+import { STAND_IN_SESSION } from "@legion/pi-shared/test/omp-native-mail";
 import {
   type CardSession,
   createCardDeliveryFixture,
@@ -205,11 +206,11 @@ test.skipIf(skip)(
   async () => {
     const session = await startSession({ plugin: "untyped" });
     const sid = session.sid;
-    const registration = session.requests.find(
-      (request) => request.path === "/v1/interests/subscribe" && request.body.session_id === sid
+    const presence = session.requests.find(
+      (request) => request.path === STAND_IN_SESSION && request.body.session_id === sid
     );
-    expect(registration?.body.capabilities).toBeArray();
-    expect(registration?.body.capabilities).not.toContain(SHELL_INPUT_CAPABILITY);
+    expect(presence?.body.capabilities).toBeArray();
+    expect(presence?.body.capabilities).not.toContain(SHELL_INPUT_CAPABILITY);
     const send = personMessage("SEND", "text");
     await session.send("text", send);
     const turn = await session.nextTurn("the turn the plain-text Send started");

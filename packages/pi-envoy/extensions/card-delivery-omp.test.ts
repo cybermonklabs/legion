@@ -9,6 +9,7 @@ import {
   pluginCall,
   type Request,
 } from "@legion/pi-shared/test/omp-harness";
+import { STAND_IN_TOPICS } from "@legion/pi-shared/test/omp-native-mail";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
@@ -93,7 +94,7 @@ test.skipIf(skip)(
     }
     const registration = session.requests.find(
       ({ path, body }) =>
-        path === "/v1/interests/subscribe" &&
+        path === STAND_IN_TOPICS &&
         Array.isArray(body.topics) &&
         body.topics.includes(topic)
     );
@@ -417,7 +418,7 @@ test.skipIf(skip).each([
     await session.settled();
     await session.command({ type: "prompt", message: "Work on case k." });
     await session.nextTurn("the request that the compaction cuts");
-    await session.send("k1", { id, body: line ?? words }, { isGivenAgain: true, mode: "aside" });
+    await session.send("k1", { id, body: line ?? words }, { mode: "aside" });
     await session.until("the plugin to hand the Aside over", async () => {
       const { sessionFile } = await session.state();
       if (sessionFile === undefined) return undefined;

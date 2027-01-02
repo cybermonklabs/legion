@@ -1,25 +1,25 @@
 import { afterAll, afterEach, beforeAll } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Block,
   type Cleanup,
-  deleteRelayCapturingStreams,
   messageStream,
+  NATIVE_ENVOY_EXTENSION,
   natsConnection,
   ompRoot,
   type Request,
   type Rpc,
-  sendRelayFrame,
   serveStandin,
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { STAND_IN_SESSION, sendMail } from "@legion/pi-shared/test/omp-native-mail";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
-import { errors, headers, type NatsConnection } from "@nats-io/nats-core";
+import { errors, type NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
@@ -173,7 +173,7 @@ async function startSession(
   const {
     config = [],
     env = {},
-    extension = path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
+    extension,
     noWindowModel = false,
     prepare,
     teardown = cleanup,
@@ -251,6 +251,17 @@ async function startSession(
     registered: noWindowModel ? [NO_WINDOW_MODEL.provider] : [],
   });
 
+  const plugin =
+    extension === undefined ? NATIVE_ENVOY_EXTENSION : path.join(root, "packed-native-entry.ts");
+  if (extension !== undefined) {
+    await writeFile(
+      plugin,
+      `import envoyExtension from ${JSON.stringify(extension)};
+import { standInNative } from ${JSON.stringify(path.join(import.meta.dir, "omp-native-build.ts"))};
+export default (pi) => envoyExtension(pi, standInNative());
+`
+    );
+  }
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
   const closed: { error?: unknown } = {};
   const start = (args: readonly string[]): Rpc => {
@@ -258,7 +269,7 @@ async function startSession(
       binary,
       {
         extensions: [
-          extension,
+          plugin,
           ...(noWindowModel ? [path.join(import.meta.dir, "no-window-provider.ts")] : []),
         ],
         home,
@@ -290,18 +301,15 @@ async function startSession(
   let rpc: Rpc | undefined = start([]);
 
   const sid = await until(
-    "the session's registration with the listener",
+    "the session's way to Envoy",
     () => {
-      const subscribe = requests.find((request) => request.path === "/v1/interests/subscribe");
-      const id = subscribe?.body.session_id;
+      const id = requests.find((request) => request.path === STAND_IN_SESSION)?.body.session_id;
       return typeof id === "string" && id !== "" ? id : undefined;
     },
     closed
   );
   const connection: NatsConnection = await natsConnection(connect, nats, "the session's frames");
   teardown.push(() => connection.close());
-  await deleteRelayCapturingStreams(connection);
-  const encoder = new TextEncoder();
   const subject = `notifications.agent.${sid}`;
   const control = `agentstream.${sid}.control`;
 
@@ -334,9 +342,9 @@ async function startSession(
 
   let streamSeq = 0;
   let taken = 0;
-  const registrations = () =>
+  const openings = () =>
     requests.filter(
-      (request) => request.path === "/v1/interests/subscribe" && request.body.session_id === sid
+      (request) => request.path === STAND_IN_SESSION && request.body.session_id === sid
     ).length;
   const session: SurfaceSession = {
     home,
@@ -359,15 +367,12 @@ async function startSession(
     async relay(envelope, what) {
       streamSeq += 1;
       try {
-        await sendRelayFrame({
+        await sendMail(
           connection,
-          newHeaders: headers,
-          sessionID: sid,
-          subject,
-          payload: encoder.encode(envelope),
-          seq: streamSeq,
-          stopped: closed,
-        });
+          sid,
+          { id: randomUUID(), raw: envelope, seq: streamSeq },
+          closed
+        );
       } catch (error) {
         throw new Error(`${what} was taken by no session: ${String(error)}`);
       }
@@ -490,11 +495,11 @@ async function startSession(
       const ending = rpc;
       rpc = undefined;
       await ending?.end();
-      const before = registrations();
+      const before = openings();
       rpc = start(["--continue"]);
       await until(
-        "the resumed session's registration with the listener",
-        () => (registrations() > before ? true : undefined),
+        "the resumed session's way to Envoy",
+        () => (openings() > before ? true : undefined),
         closed
       );
     },
@@ -502,12 +507,12 @@ async function startSession(
       const state = RpcStateSchema.parse((await session.command({ type: "get_state" })).data);
       const sessionPath = state.sessionFile;
       if (sessionPath === undefined) throw new Error("get_state named no session file");
-      const before = registrations();
+      const before = openings();
       await session.command({ type: "new_session" });
       await session.command({ type: "switch_session", sessionPath });
       await until(
-        "this session's registration with the listener after the move back",
-        () => (registrations() > before ? true : undefined),
+        "this session's way to Envoy after the move back",
+        () => (openings() > before ? true : undefined),
         closed
       );
     },

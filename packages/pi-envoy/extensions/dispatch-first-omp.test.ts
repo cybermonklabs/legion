@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
 import {
   type Cleanup,
-  deliveryFor,
   isSummarization,
   messageStream,
   ompRoot,
@@ -73,7 +72,6 @@ async function runSession(
       machine_id: "dispatch-first-machine",
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, id),
     });
   });
   await writeStandinProfile(home, base, [

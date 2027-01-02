@@ -1,21 +1,12 @@
-import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import {
-  type Envelope,
-  EnvelopeSchema,
-  LISTENER_CALL_ATTEMPTS,
-  LISTENER_CALL_TIMEOUT_MS,
-} from "@legion/contracts";
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
-import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import {
   type Block,
   type Cleanup,
-  deleteRelayCapturingStreams,
-  deliveryFor,
   messageStream,
+  NATIVE_ENVOY_EXTENSION,
   natsConnection,
   type OmpNatsGuard,
   ompNatsGuard,
@@ -23,18 +14,23 @@ import {
   type Request,
   type Rpc,
   resumeId,
-  sendRelayFrame,
   serveStandin,
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import {
+  STAND_IN_ANSWERS,
+  STAND_IN_SESSION,
+  STAND_IN_TOKEN,
+  STAND_IN_TOPICS,
+  type StandInMail,
+  sendMail,
+} from "@legion/pi-shared/test/omp-native-mail";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { endsWhole, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
-import { createInbox, errors, headers, type NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
-import { LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
 import { readCardLines } from "./card-entries";
 
 export function createCardDeliveryFixture() {
@@ -65,7 +61,6 @@ export function createCardDeliveryFixture() {
 
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 
-const RELAY_STREAM = "card-delivery-stream";
 
 interface HeldAnswer<T> {
   readonly promise: Promise<T>;
@@ -214,9 +209,6 @@ const RpcStateSchema = z.object({
 
 type Plugin = "envoy" | "untyped";
 
-const PLUGIN_ENTRY =
-  process.env.LEGION_TEST_PI_ENVOY_ENTRY ?? path.join(import.meta.dir, "../extensions/envoy.ts");
-
 export function silentRanFile(root: string): string {
   return path.join(root, "silent-ran");
 }
@@ -336,12 +328,10 @@ export interface CardSession {
   topicCard(topic: string, label: string): Promise<void>;
   readonly agentSends: readonly Envelope[];
   agentFrame(envelope: Envelope): Promise<void>;
-  expectNoNativeRelay(id: string): Promise<void>;
   send(
     label: string,
     message?: PersonMessage,
     options?: {
-      readonly isGivenAgain?: boolean;
       readonly mode?: "aside" | "steer";
       readonly storedAt?: string;
     }
@@ -398,7 +388,6 @@ async function startSession(
     readonly silentCommand?: boolean;
     readonly heldCommand?: boolean;
     readonly answerNonToolCalls?: boolean;
-    readonly subagentDirect?: boolean;
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
     readonly showsSubagentNotices?: boolean;
@@ -428,13 +417,12 @@ async function startSession(
     endStartup("the row released it");
     startupHold?.resolve();
   };
-  let abandonedAttempts = 0;
   let setupHold = holdSetup ? Promise.withResolvers<void>() : undefined;
   const releaseSetup = setupHold?.resolve ?? (() => undefined);
   const turns: Turn[] = [];
   const sends = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
   const agentSends: Envelope[] = [];
-  const registrationsByTopic = new Map<string, Set<string>>();
+  const followed = new Map<string, readonly string[]>();
   const answerStandin: Parameters<typeof serveStandin>[1] = async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       if (options.answerNonToolCalls && (!Array.isArray(body.tools) || body.tools.length === 0)) {
@@ -443,7 +431,7 @@ async function startSession(
         });
       }
       endStartup(
-        "a model turn reached the stand-in while it still held the startup's registration: a " +
+        "a model turn reached the stand-in while it still held the startup's token trade: a " +
           "turn started inside the host's startup, or the host ended its startup at its " +
           "session_start cap (EXTENSION_HANDLER_TIMEOUT_MS, 30 s, Oh My Pi runner.ts:154)"
       );
@@ -528,38 +516,16 @@ async function startSession(
       return Response.json({ ...envelope, recipient });
     }
     const id = typeof body.session_id === "string" ? body.session_id : "";
-    const interest = { session_id: id, machine_id: "card-delivery-machine", dir: workspace };
-    if (url.pathname === "/v1/interests/subscribe") {
-      if (startupHold !== undefined && startupEnd === undefined) {
-        request.signal.addEventListener("abort", () => {
-          abandonedAttempts += 1;
-          if (abandonedAttempts >= LISTENER_CALL_ATTEMPTS) {
-            endStartup(
-              `the client gave up its registration call, all ${LISTENER_CALL_ATTEMPTS} of its ` +
-                `attempts of ${LISTENER_CALL_TIMEOUT_MS} ms (LISTENER_CALL_ATTEMPTS and ` +
-                "LISTENER_CALL_TIMEOUT_MS, contracts/src/envoy-session.ts), so session_start " +
-                "returned"
-            );
-          }
-        });
-        await startupHold.promise;
-      }
-      const topics = z.array(z.string()).parse(body.topics ?? []);
-      registrationsByTopic.set(id, new Set(topics));
-      return Response.json({
-        ...interest,
-        topics,
-        ...(options.subagentDirect ? { subagent_direct: true } : {}),
-        ...deliveryFor(url.pathname, body, id),
+    if (url.pathname === STAND_IN_TOKEN && startupHold !== undefined && startupEnd === undefined) {
+      request.signal.addEventListener("abort", () => {
+        endStartup("the client gave up its token trade, so session_start returned");
       });
+      await startupHold.promise;
     }
-    if (url.pathname === "/v1/interests/unsubscribe") {
-      const registeredTopics = registrationsByTopic.get(id);
-      for (const topic of z.array(z.string()).parse(body.topics ?? []))
-        registeredTopics?.delete(topic);
-      return Response.json({ ...interest, topics: [...(registeredTopics ?? [])] });
+    if (url.pathname === STAND_IN_TOPICS) {
+      followed.set(id, z.array(z.string()).parse(body.topics));
     }
-    return Response.json({ ...interest, topics: [] });
+    return Response.json({ session_id: id, topics: [] });
   };
   const { requests, base } = serveStandin(
     cleanup,
@@ -584,10 +550,10 @@ async function startSession(
 
   const extensionsFor = async (): Promise<string[]> => {
     const loaded: string[] = [];
-    if (plugin === "envoy") loaded.push(PLUGIN_ENTRY);
+    if (plugin === "envoy") loaded.push(NATIVE_ENVOY_EXTENSION);
     if (plugin === "untyped") {
       const facade = path.join(root, "untyped-host.ts");
-      await writeFile(facade, untypedHostExtension(PLUGIN_ENTRY, facade));
+      await writeFile(facade, untypedHostExtension(NATIVE_ENVOY_EXTENSION, facade));
       loaded.push(facade);
     }
     if (silentCommand) {
@@ -704,74 +670,34 @@ export default function (pi) {
     });
   };
 
-  const registrations = (): string[] =>
-    requests.flatMap((request) =>
-      request.path === "/v1/interests/subscribe" &&
-      typeof request.body.session_id === "string" &&
-      request.body.session_id !== ""
-        ? [request.body.session_id]
-        : []
+  const sessionsIn = (route: string): string[] =>
+    requests.flatMap(({ path: named, body }) =>
+      named === route && typeof body.session_id === "string" ? [body.session_id] : []
     );
-  const registered = (seen: number): Promise<string> =>
-    until("the session's registration with the listener", () => registrations()[seen], closed);
+  const startRoute = holdStartup ? STAND_IN_TOKEN : STAND_IN_SESSION;
+  const started = (seen: number): Promise<string> =>
+    until("the session's way to Envoy", () => sessionsIn(startRoute)[seen], closed);
   await start([]);
-  let sid = await registered(0);
+  let sid = await started(0);
 
-  const connection: NatsConnection = await natsConnection(connect, nats, "the card deliveries");
+  const connection = await natsConnection(connect, nats, "the card deliveries");
   cleanup.push(() => connection.close());
-  await deleteRelayCapturingStreams(connection);
-  const encoder = new TextEncoder();
   const stored = (): string => `notifications.agent.${sid}`;
 
-  const listener: Pick<NatsConnection, "request"> = {
-    request(subject, payload, options) {
-      const reply = createInbox();
-      const answers = connection.subscribe(reply);
-      const sent = options?.headers ?? headers();
-      void (async () => {
-        let delivered = 1;
-        for await (const answer of answers) {
-          if (answer.string() !== "nak") continue;
-          await Bun.sleep(Math.min(LISTENER_LONGEST_WAIT_MS, 1_000 * 2 ** (delivered - 1)));
-          if (connection.isClosed()) return;
-          delivered += 1;
-          sent.set(RelayHeader.delivered, String(delivered));
-          connection.publish(subject, payload, { headers: sent, reply });
-        }
-      })();
-      const timeout = options?.timeout ?? 1_000;
-      return connection.request(subject, payload, { timeout, headers: sent, noMux: true, reply });
-    },
-  };
-
   let streamSeq = 0;
-  const relayFrame = async (
+  const give = async (
     what: string,
-    envelope: string,
-    storedAt?: string,
-    subject = stored(),
-    over: Pick<NatsConnection, "request"> = connection
-  ): Promise<void> => {
+    raw: string,
+    mail: Omit<StandInMail, "id" | "raw" | "seq"> = {}
+  ): Promise<string> => {
     streamSeq += 1;
-    const within = Math.floor(timeLeft());
+    const id = randomUUID();
     try {
-      await sendRelayFrame({
-        connection: over,
-        newHeaders: headers,
-        sessionID: sid,
-        subject,
-        payload: encoder.encode(envelope),
-        seq: streamSeq,
-        ...(storedAt === undefined ? {} : { storedAt }),
-        withinMs: within,
-        stopped: closed,
-      });
+      await sendMail(connection, sid, { id, raw, seq: streamSeq, ...mail }, closed);
     } catch (error) {
-      throw new Error(
-        `${what} failed (its sends were bounded by the row's deadline, ${within} ms after they ` +
-          `began): ${String(error)}`
-      );
+      throw new Error(`${what} failed: ${String(error)}`, { cause: error });
     }
+    return id;
   };
 
   const claimed = new Set<number>();
@@ -794,14 +720,14 @@ export default function (pi) {
     },
     async card(label) {
       const summary = `CARD-${label}-${randomUUID().slice(0, 8)}`;
-      await relayFrame(
+      await give(
         `the session to take card ${label}`,
         forwardedRoleEnvelope(summary, `${label}-${randomUUID()}`)
       );
       return summary;
     },
     async topicCard(topic, label) {
-      await relayFrame(
+      await give(
         `the session to take topic card ${label}`,
         JSON.stringify({
           event_id: `evt-${label}`,
@@ -812,41 +738,27 @@ export default function (pi) {
           issued_at: Date.now(),
           payload_summary: label,
           trace_id: `trace-${label}`,
-        }),
-        undefined,
-        topic
+        })
       );
     },
     agentSends,
     async agentFrame(envelope) {
       const recipient = sid;
-      if (!registrationsByTopic.get(recipient)?.has(envelope.topic)) {
-        throw new Error(`consumer ${recipient} is not registered for ${envelope.topic}`);
+      if (envelope.topic !== stored() && !followed.get(recipient)?.includes(envelope.topic)) {
+        throw new Error(`${recipient} does not follow ${envelope.topic}`);
       }
-      await relayFrame(
+      await give(
         `the session ${recipient} to take agent message ${envelope.event_id}`,
-        JSON.stringify(envelope),
-        undefined,
-        envelope.topic,
-        listener
+        JSON.stringify(envelope)
       );
-    },
-    async expectNoNativeRelay(id) {
-      const refusal = await connection.request(deliverSubject(id), "").then(
-        () => undefined,
-        (error: unknown) => error
-      );
-      expect(refusal instanceof errors.RequestError && refusal.isNoResponders()).toBe(true);
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
-      const { isGivenAgain = false, mode = "steer", storedAt } = sendOptions;
+      const { mode = "steer", storedAt } = sendOptions;
       sends.set(message.id, { body: message.body, mode });
-      await relayFrame(
+      await give(
         `the session to take Send ${label}`,
         dispatchMessageEnvelope(sid, message.id, message.body, label, mode),
-        storedAt,
-        stored(),
-        isGivenAgain ? listener : connection
+        storedAt === undefined ? {} : { storedAt }
       );
       await until(
         `Dispatch's accept of Send ${label}`,
@@ -860,7 +772,7 @@ export default function (pi) {
     },
     async post(label, message = personMessage("POST", label)) {
       sends.set(message.id, { body: message.body, mode: "steer" });
-      await relayFrame(
+      await give(
         `the session to take post ${label}`,
         directPostEnvelope(sid, message.id, `FRAME-${label}`, label, "steer")
       );
@@ -876,17 +788,17 @@ export default function (pi) {
     },
     async issueMessage(label, message, issueOptions = {}) {
       const { storedAt, issueKey = "CARD-1", target } = issueOptions;
-      await relayFrame(
+      await give(
         `the session to take the message ${label} on ${issueKey}`,
         dispatchMessageEnvelope(sid, message.id, message.body, label, "steer", {
           issueKey,
           ...(target === undefined ? {} : { target }),
         }),
-        storedAt
+        storedAt === undefined ? {} : { storedAt }
       );
     },
     async btw(label, message) {
-      await relayFrame(
+      await give(
         `the session to take BTW ${label}`,
         dispatchMessageEnvelope(sid, message.id, message.body, label, "btw")
       );
@@ -904,41 +816,24 @@ export default function (pi) {
     },
     async lateBtw(label) {
       const body = `BTW-${label}-${randomUUID().slice(0, 8)}`;
+      const id = await give(
+        `the session to take the late BTW ${label}`,
+        dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw"),
+        { givenAgain: true }
+      );
       await until(
-        "the registration that asks for consumer delivery",
+        `the session to have handled the late BTW ${label}`,
         () =>
           requests.some(
             (request) =>
-              request.path === "/v1/interests/subscribe" && request.body.delivery !== undefined
+              request.path === STAND_IN_ANSWERS &&
+              request.body.id === id &&
+              request.body.word === "handled"
           )
             ? true
             : undefined,
         closed
       );
-      const frame = headers();
-      frame.set(RelayHeader.subject, stored());
-      streamSeq += 1;
-      frame.set(RelayHeader.streamSeq, String(streamSeq));
-      frame.set(RelayHeader.streamID, RELAY_STREAM);
-      frame.set(RelayHeader.delivered, "2");
-      frame.set(RelayHeader.storedAt, new Date().toISOString());
-      const inbox = createInbox();
-      const answers = connection.subscribe(inbox);
-      const words: string[] = [];
-      void (async () => {
-        for await (const word of answers) words.push(word.string());
-      })();
-      connection.publish(
-        deliverSubject(sid),
-        encoder.encode(dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw")),
-        { headers: frame, reply: inbox }
-      );
-      await until(
-        `the session's done for the late BTW ${label}`,
-        () => (words.includes("done") ? true : undefined),
-        closed
-      );
-      answers.unsubscribe();
       return body;
     },
     async command(command) {
@@ -994,9 +889,9 @@ export default function (pi) {
       live = undefined;
       if (ending !== undefined && signal !== undefined) process.kill(ending.pid, signal);
       await ending?.end();
-      const seen = registrations().length;
+      const seen = sessionsIn(startRoute).length;
       await start(["--resume", await resumeId(sessions)]);
-      sid = await registered(seen);
+      sid = await started(seen);
     },
     until: (what, probe) => until(what, probe, closed),
     releaseStartup,
@@ -1010,10 +905,10 @@ export default function (pi) {
     },
     releaseSetup,
     async heartbeats(count) {
-      const due = registrations().length + count;
+      const due = sessionsIn(STAND_IN_SESSION).length + count;
       await until(
         `${count} more heartbeats`,
-        () => (registrations().length >= due ? true : undefined),
+        () => (sessionsIn(STAND_IN_SESSION).length >= due ? true : undefined),
         closed
       );
     },

@@ -92,7 +92,7 @@ test.skipIf(skip)(
       },
     });
     await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
-    const opened = await session.until("the session's listener registration", () => sid);
+    const opened = await session.until("the session's way to Envoy", () => sid);
     const inbound = await controllerInbound(setup().nats);
     const { card, taken } = inbound.card(opened, "startup");
     await taken;
@@ -169,41 +169,25 @@ for (const variant of ["the start claim never answers", "the start command never
 }
 
 test.skipIf(skip)(
-  "a legacy notice is read once after registration returns and the controller lanes close when the role ends",
+  "a notice on the controller's topic is read once, and the session leaves the topic when its role ends",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const lane = legionControllerNoticeSubject(PROJECT);
     const inbound = await controllerInbound(setup().nats);
-    const registered: string[][] = [];
-    const unregistered: string[] = [];
-    let refusals = 0;
-    let lapsed = false;
-    let otherHolder: string | undefined;
+    let topics: readonly string[] = [];
     let sid: string | undefined;
-    const session = await startDaemonController(
-      {
-        onRoleClaim: (claimed) => {
-          sid = claimed;
-        },
-        onRegistration: (_claimed, topics) => {
-          if (!lapsed) {
-            registered.push([...topics]);
-            return undefined;
-          }
-          refusals += 1;
-          return Response.json(
-            { error: "consumer_error: this session has no consumer" },
-            { status: 503 }
-          );
-        },
-        onUnsubscribe: (topics) => unregistered.push(...topics),
-        roleHeldBy: () => otherHolder,
+    const session = await startDaemonController({
+      onRoleClaim: (claimed) => {
+        sid = claimed;
       },
-      { heartbeatMs: 250 }
-    );
+      onTopics: (_claimed, followed) => {
+        topics = followed;
+      },
+      fault: inbound.fault,
+    });
     const claimed = await session.until("the controller role's claim", () => sid);
-    await session.until("the registration that carries the lane", () =>
-      registered.some((topics) => topics.includes(lane)) ? true : undefined
+    await session.until("the session to follow the controller's topic", () =>
+      topics.includes(lane) ? true : undefined
     );
 
     session.deliver(START_MESSAGE);
@@ -228,23 +212,10 @@ test.skipIf(skip)(
       );
     await settled("the session settled after the start turn");
 
-    lapsed = true;
-    await session.until("a registration refused while the session has no consumer", () =>
-      refusals > 0 ? true : undefined
-    );
     const notice = inbound.storeNotice();
-    await session.until("a second refusal, with the notice stored behind it", () =>
-      refusals > 1 ? true : undefined
-    );
-    lapsed = false;
-    const lapsedUntil = registered.length;
-    await session.until("the registration the listener accepts again", () =>
-      registered.length > lapsedUntil ? true : undefined
-    );
-
     await notice.deliver(claimed);
-    await notice.deliver(claimed, 2);
-    await read("the notice stored while its registration had lapsed", notice.summary);
+    await notice.deliver(claimed, { givenAgain: true });
+    await read("the notice", notice.summary);
 
     const written = async (text: string): Promise<string[]> =>
       (await session.transcriptLines()).filter((line) => line.includes(text));
@@ -252,25 +223,10 @@ test.skipIf(skip)(
     expect(noticeWritten).toHaveLength(1);
     expect(noticeWritten[0]).toContain('"custom_message"');
 
-    otherHolder = "ses-controller-start-other";
-    await session.until("the lane taken out of the registry", () =>
-      unregistered.includes(lane) ? true : undefined
+    await inbound.loseRole(claimed, "ses-controller-start-other");
+    await session.until("the session to leave the controller's topic", () =>
+      topics.includes(lane) ? undefined : true
     );
-    const ended = registered.length;
-    const after = await session.until("a registration that no longer carries the lane", () =>
-      registered.slice(ended).find((topics) => !topics.includes(lane))
-    );
-    expect(after).toContain(`notifications.agent.${claimed}`);
-
-    const afterNotice = inbound.storeNotice();
-    await afterNotice.deliver(claimed);
-    const probe = `PROBE-${randomUUID().slice(0, 8)}`;
-    session.deliver(probe);
-    await read("the deliberate prompt after the role ended", probe);
-    expect(await written(afterNotice.summary)).toEqual([]);
-    for (const { request } of session.turns) {
-      expect(conversation(request)).not.toContain(afterNotice.summary);
-    }
   },
-  300_000
+  COLD_PANE_GUARD_MS
 );

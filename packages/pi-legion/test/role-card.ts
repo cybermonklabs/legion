@@ -2,23 +2,24 @@ import { randomUUID } from "node:crypto";
 import { roleTopic } from "@legion/contracts";
 import {
   type Cleanup,
-  deleteRelayCapturingStreams,
   natsConnection,
-  type RelayConnection,
   type Request,
   roleLaneEnvelope,
-  sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
-import { headers } from "@nats-io/nats-core";
+import {
+  type MailConnection,
+  STAND_IN_SESSION,
+  sendMail,
+} from "@legion/pi-shared/test/omp-native-mail";
 import { connect } from "@nats-io/transport-node";
 
 function sessionOf(requests: readonly Request[]): string {
   const named = requests
-    .filter((request) => request.path === "/v1/interests/subscribe")
+    .filter((request) => request.path === STAND_IN_SESSION)
     .map((request) => request.body.session_id)
     .filter((id): id is string => typeof id === "string" && id !== "")
     .at(-1);
-  if (named === undefined) throw new Error("the pane has not registered with the listener");
+  if (named === undefined) throw new Error("the pane has no way to Envoy yet");
   return named;
 }
 
@@ -27,8 +28,8 @@ export function roleCards(
   nats: string,
   role: string
 ): (requests: readonly Request[], summary: string) => Promise<void> {
-  let connection: RelayConnection | undefined;
-  let relayed = 0;
+  let connection: MailConnection | undefined;
+  let sent = 0;
   return async (requests, summary) => {
     if (connection === undefined) {
       const opened = await natsConnection(
@@ -37,20 +38,13 @@ export function roleCards(
         `the role message ${JSON.stringify(summary)}`
       );
       cleanup.push(() => opened.close());
-      await deleteRelayCapturingStreams(opened);
       connection = opened;
     }
-    relayed += 1;
-    const sessionID = sessionOf(requests);
-    await sendRelayFrame({
-      connection,
-      newHeaders: headers,
-      sessionID,
-      subject: `notifications.agent.${sessionID}`,
-      seq: relayed,
-      payload: new TextEncoder().encode(
-        roleLaneEnvelope(roleTopic(role), summary, `card-${relayed}-${randomUUID()}`)
-      ),
+    sent += 1;
+    await sendMail(connection, sessionOf(requests), {
+      id: randomUUID(),
+      raw: roleLaneEnvelope(roleTopic(role), summary, `card-${sent}-${randomUUID()}`),
+      seq: sent,
     });
   };
 }
