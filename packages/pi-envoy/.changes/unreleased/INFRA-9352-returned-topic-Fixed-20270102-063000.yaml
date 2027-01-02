@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A topic that Envoy takes off an Oh My Pi session, for example because a person
+  removed it, no longer comes back by itself. Before, a registration that was under way at that
+  moment could ask Envoy for the topic again. The session then followed it for good, though its
+  agent had been told that it does not. This also holds where two processes run one session. A
+  subscribe from after the removal still counts, and one that the removal overtakes is answered as
+  refused.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-9352

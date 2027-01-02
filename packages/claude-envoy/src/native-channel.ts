@@ -22,6 +22,7 @@ import {
   answeredByListener,
   changeOfNames,
   stepOfWishes,
+  takenOffIn,
   unlistedWishes,
 } from "@legion/envoy-client/host/session-mail-news"
 import { createToldSilences } from "@legion/envoy-client/host/session-outage"
@@ -133,7 +134,7 @@ interface LeftWay {
   readonly left: () => void
 }
 
-type FollowChange = Pick<TopicChange, "topic" | "kind">
+type FollowChange = Pick<TopicChange, "topic" | "kind"> & { readonly askedAt: number }
 
 const followedIn = (view: RecordView): readonly string[] =>
   savedFollows(view).state?.topics ?? unlistedWishes(view).follow
@@ -223,6 +224,13 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     settle(
       unsent,
       [...unsent.values()].filter((change) => savedHere.has(change) && !agrees(followed, change)),
+    )
+    const isTakenOff = takenOffIn(view)
+    settle(
+      unsaved,
+      [...unsaved.values()].filter(
+        ({ topic, kind, askedAt }) => kind === "follow" && isTakenOff(topic, askedAt),
+      ),
     )
     await current.registry.sync(view, host.knownTopics())
     host.asks(savedFollows(view).asked)
@@ -390,7 +398,8 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       if (relay !== undefined) return
       const changes = standing() === undefined ? unsent : unsaved
       for (const topic of topics) {
-        if (!topic.startsWith(ROLE_TOPIC_PREFIX)) changes.set(topic, { topic, kind })
+        if (!topic.startsWith(ROLE_TOPIC_PREFIX))
+          changes.set(topic, { topic, kind, askedAt: clock.now() })
       }
     },
     waiting() {
@@ -414,12 +423,13 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       const view = await takeSaved(current)
       if (view === undefined) return
       const followed = topics()
-      await current.registry.follow(followed, view)
+      const { isCut } = await current.registry.follow(followed, view)
       await current.session.saveAsked(host.asked())
       settle(
         unsaved,
         marked.filter(({ topic, kind }) => kind === "follow" && followed.includes(topic)),
       )
+      if (isCut) await takeSaved(current)
     },
     answeredByListener(topics) {
       if (relay === undefined || way === undefined) return

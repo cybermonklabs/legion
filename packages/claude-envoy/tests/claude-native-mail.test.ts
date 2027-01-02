@@ -1197,9 +1197,10 @@ test.each([
       ...listWritten("b"),
       takenOff: [{ topic: TEAM_TOPIC, reason }],
     })
+    const askedBefore = stays ? 0 : asksOf(native).length
     for (const run of [native, second])
       await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-    const asked = [...new Set([first, native])].flatMap(asksOf)
+    const asked = [...new Set([first, native])].flatMap(asksOf).slice(askedBefore)
     expect({
       asked: asked.filter((ask) => ask.includes(TEAM_TOPIC)),
       listed: [await isListedBy(native, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
@@ -1208,12 +1209,60 @@ test.each([
         await first.machine.shown("This session does not follow "),
       ],
     }).toEqual({
-      asked: [`follow ${TEAM_TOPIC}`, ...(stays ? [`follow ${TEAM_TOPIC}`] : [])],
+      asked: stays ? [`follow ${TEAM_TOPIC}`, `follow ${TEAM_TOPIC}`] : [],
       listed: [stays, stays],
       told: [0, stays ? 0 : 1],
     })
   },
 )
+
+test.each([
+  { when: "ends where Envoy takes it off before the ask is saved", order: "picked", stays: false },
+  {
+    when: "ends where Envoy takes it off while the ask waits for an earlier registration",
+    order: "waits",
+    stays: false,
+  },
+  { when: "is asked for where Envoy took it off before the ask", order: "after", stays: true },
+])("a topic of the relay that this process is asked for again $when", async ({ order, stays }) => {
+  const first = await startNative()
+  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  const { library } = first.envoy
+  await library.save({ ...firstList(TEAM_TOPIC), answered: library.changes.map(({ id }) => id) })
+  const envoy = new StandInEnvoy("legacy")
+  const second = await startSession({ envoy, machine: first.machine })
+  await relayOpens(envoy)
+  const earlier = library.changes.length
+  await tool(second, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })
+  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  const ends = () =>
+    library.save({ ...listWritten("b"), takenOff: [{ topic: TEAM_TOPIC, reason: "person" }] })
+  const asks = () => tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  let answer: unknown
+  if (order === "after") {
+    await ends()
+    answer = await asks()
+  } else {
+    const { tries, free } = await first.process.lockRecords()
+    const registering =
+      order === "waits" ? tool(first, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] }) : undefined
+    if (registering !== undefined) await until("its save to wait", () => tries.onRealClock > 0)
+    const ended = ends()
+    const asked = asks()
+    await until("the saves to wait", () => tries.onRealClock > TRIES_OF_A_HELD_LOCK)
+    await free()
+    await Promise.all([registering, ended])
+    answer = await asked
+  }
+  for (const run of [first, second])
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  expect({
+    asked: library.changes.slice(earlier).some(({ topic }) => topic === TEAM_TOPIC),
+    listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
+    told: await first.machine.shown("This session does not follow "),
+    isRefused: JSON.stringify(answer).includes("no longer holds it"),
+  }).toEqual({ asked: stays, listed: [stays, stays], told: 1, isRefused: !stays })
+})
 
 test.each([
   { where: "after a restart", isRestarted: true },

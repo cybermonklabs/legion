@@ -32,6 +32,7 @@ import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
 import {
   type ConfirmedOutcome,
   type DurableEffect,
+  type HostRecord,
   type HostRecordPayloads,
   projectRecords,
 } from "./records";
@@ -4725,7 +4726,12 @@ describe("what a start gives back", () => {
   };
 
   const handedTo = ({ handed }: World) => handed.map(({ kind, topic }) => `${kind} ${topic}`);
-  const registryOf = (world: World, mail: Process["mail"], handed: TopicChange[] = world.handed) =>
+  const registryOf = (
+    world: World,
+    mail: Process["mail"],
+    handed: TopicChange[] = world.handed,
+    ended: string[] = []
+  ) =>
     createNativeRegistry({
       sessionID: BINDING.sessionId,
       clientInstanceID: "instance",
@@ -4739,7 +4745,7 @@ describe("what a start gives back", () => {
       wasNative: () => true,
       clock: systemClock,
       began: () => undefined,
-      ended: () => undefined,
+      ended: (topics) => ended.push(...topics),
       roleMoved: () => undefined,
     });
 
@@ -5506,6 +5512,120 @@ describe("what a start gives back", () => {
     expect({ asked: handedTo(world), saved: await topicsOf(world) }).toEqual({
       asked: [],
       saved: ["alerts", role],
+    });
+  });
+
+  const byPerson = (topic: string) => ({ topic, reason: "person" }) as const;
+  const holdAsksOf = (world: World, ...topics: readonly string[]) => {
+    const isAsk = (batch: readonly HostRecord[]) =>
+      batch.some((record) =>
+        newsOf(record)?.changes?.some(
+          ({ topic, kind }) => kind === "follow" && topics.includes(topic)
+        )
+      );
+    const holds: PromiseWithResolvers<void>[] = [];
+    world.holdWrite = (batch) => {
+      if (!isAsk(batch)) return undefined;
+      const hold = Promise.withResolvers<void>();
+      holds.push(hold);
+      return hold.promise;
+    };
+    return holds;
+  };
+
+  test.each([
+    {
+      what: "stays away where Envoy takes it off for a person before the ask is saved",
+      between: { takenOff: [byPerson("deploys")] },
+      stays: false,
+    },
+    {
+      what: "stays away where Envoy takes it off for a person while another process saves the ask",
+      between: { takenOff: [byPerson("deploys")] },
+      asksBeside: true,
+      stays: false,
+    },
+    {
+      what: "stays away where Envoy takes it off for a person between the host's look and the registration",
+      between: { takenOff: [byPerson("deploys")] },
+      isSavedFirst: true,
+      stays: false,
+    },
+    {
+      what: "is asked for where only Envoy's list lacks it",
+      between: { list: newer("alerts") },
+      stays: true,
+    },
+    {
+      what: "is asked for where the session leaves it and asks for it again before the leave is saved",
+      between: "leave",
+      stays: true,
+    },
+  ] as const)("a followed topic that a registration asks Envoy for $what", async (row) => {
+    const world = new World(
+      follows("alerts", "deploys"),
+      native({ list: { topics: ["alerts"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    const isBeside = "asksBeside" in row;
+    const asking = isBeside ? (await world.openBeside()).mail : mail;
+    const ended: string[] = [];
+    const registry = registryOf(world, asking, world.handed, ended);
+    await registry.sync();
+    const save = () =>
+      row.between === "leave"
+        ? registry.unsubscribe({ sessionID: BINDING.sessionId, topics: ["deploys"] })
+        : mail.host.save(news(row.between));
+    const held = isBeside ? undefined : holdFirst(world, () => true);
+    const holds = isBeside ? holdAsksOf(world, "deploys") : [];
+    const saved = isBeside ? undefined : save();
+    if ("isSavedFirst" in row) held?.resolve();
+    await world.settle();
+    const registered = registry.follow(["alerts", "deploys"]);
+    await world.settle();
+    if (isBeside) await save();
+    held?.resolve();
+    for (const hold of holds) hold.resolve();
+    await Promise.all([saved, registered]);
+    await world.settle();
+    await registry.sync();
+    const asked = handedTo(world);
+    expect({ asked, ended, saved: await topicsOf(world), read: world.read }).toEqual({
+      asked: [
+        ...(row.between === "leave" ? ["unfollow deploys"] : []),
+        ...(row.stays ? ["follow deploys"] : []),
+      ],
+      ended: row.stays ? [] : ["deploys"],
+      saved: row.stays ? ["alerts", "deploys"] : ["alerts"],
+      read: row.stays ? [] : [refusedWords(byPerson("deploys"))],
+    });
+    const { options } = (await world.start()).mail;
+    const isAskedFor = options.changes.some(({ kind }) => kind === "follow");
+    expect(isAskedFor).toBe(row.stays);
+  });
+
+  test("an ask of more topics leaves out each one that Envoy takes off while it is saved, and saves the others", async () => {
+    const topics = ["alerts", "builds", "deploys"];
+    const world = new World(
+      follows(...topics),
+      native({ list: { topics: [], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    const registry = registryOf(world, (await world.openBeside()).mail);
+    const holds = holdAsksOf(world, ...topics);
+    const registered = registry.follow(topics);
+    for (const [turn, topic] of ["alerts", "builds"].entries()) {
+      await world.settle();
+      await mail.host.save(news({ takenOff: [byPerson(topic)] }));
+      holds[turn]?.resolve();
+    }
+    await world.settle();
+    holds[2]?.resolve();
+    await registered;
+    expect({ asked: handedTo(world), saved: await topicsOf(world), saves: holds.length }).toEqual({
+      asked: ["follow deploys"],
+      saved: ["deploys"],
+      saves: 3,
     });
   });
 
