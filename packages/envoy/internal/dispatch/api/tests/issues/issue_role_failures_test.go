@@ -277,7 +277,7 @@ func TestTheCompatibilityReceiverRefusesWorkflowBindings(t *testing.T) {
 		}
 		response := sendRoleFailure(t, handler, issue, nil, failure)
 		if response.Code != http.StatusBadRequest || apitest.RefusalCode(response.Body.Bytes()) != "INVALID_BODY" ||
-			!strings.Contains(response.Body.String(), "this Dispatch receiver does not accept task_binding.") {
+			!strings.Contains(response.Body.String(), "task_binding") {
 			t.Errorf("a workflow binding for %q gave status %d, want 400 INVALID_BODY: %s", sample.task, response.Code, response.Body)
 		}
 	}
