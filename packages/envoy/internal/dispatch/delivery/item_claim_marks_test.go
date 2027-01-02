@@ -552,7 +552,7 @@ func TestItemClaimMarksMarkedHeadRefreshesSynchronously(t *testing.T) {
 		values ($1, 904, 'new-build', 'work', 'main', 'open', $2, 'title')`, gadgetsRepo, hiddenIssue)
 	var keys []string
 	var unread bool
-	if err := tx.QueryRow(rig.ctx, `select item_claim_issue_keys, item_claims_unread from pull_request_heads where repo = $1 and number = 904`, gadgetsRepo).Scan(&keys, &unread); err != nil {
+	if err := tx.QueryRow(rig.ctx, `select item_claim_issue_keys, item_claims_unread from pull_request_items where repo = $1 and number = 904`, gadgetsRepo).Scan(&keys, &unread); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(keys, []string{hiddenIssue}) || unread {

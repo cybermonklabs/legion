@@ -21,10 +21,6 @@ func TestAPullRequestIsFoundThroughTheSearchKeyIndexesByEachKeyThatItsRowNames(t
 		keys                          []string
 	}{
 		{
-			name: "pull_request_heads", index: "pull_request_heads_search_keys", required: "head_sha, state", values: "'abc', 'open'",
-			keys: []string{"item_claim_issue_keys", "commit_keys", "commit_trailer_keys"},
-		},
-		{
 			name: "delivery_pull_requests", index: "delivery_pull_requests_search_keys",
 			required: "title, url, author, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys",
 			values:   "'', '', '', '{}', '{}', '{}', '{}'",

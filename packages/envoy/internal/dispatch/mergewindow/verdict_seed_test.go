@@ -365,7 +365,6 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 			match(row, "url", url)
 			match(row, "title", "feat: pull request "+n)
 			match(row, "pull_request_id", json.Number(strconv.FormatInt(mergewindowtest.PullRequestID(number), 10)))
-			matchClaims()
 			moveTime(row, "checked_at")
 			moveTime(row, "facts_at")
 		case "public.pull_request_items":
