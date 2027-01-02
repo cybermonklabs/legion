@@ -130,6 +130,7 @@ import {
   WRITE_CONFLICT,
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-internal";
 import {
   type AgentStateRow,
   type AnswerAskStateInput,
@@ -153,7 +154,6 @@ import {
   type IssueRuns,
   type IssueTreeRead,
   type MeInbox,
-  type MergeBotShadowV2,
   type MergeBotStagingsV2,
   type MilestoneInput,
   type MilestoneRead,
@@ -2682,7 +2682,7 @@ export class DispatchClient {
   }
 
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
-    return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+    return this.#json("GET", ["api", "internal", "merge-bot", "shadow"], undefined, { repo, day });
   }
 
   async issueTreeViewPage(

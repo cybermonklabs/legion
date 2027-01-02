@@ -16,8 +16,8 @@ import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/searc
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type { CollaboratorList } from "../../api/types";
-import * as readersPlace from "../doc/readers-place";
-import * as readersScroll from "../doc/readers-scroll";
+import * as readersPlace from "../../lib/readers-place";
+import * as readersScroll from "../../lib/readers-scroll";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
