@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "answer_writer.go",
         "binding.go",
+        "body_arms.go",
         "body_checks.go",
         "call.go",
         "cli.go",
@@ -15,6 +16,9 @@ go_library(
         "doc.go",
         "events.go",
         "input.go",
+        "input_decoder.go",
+        "input_huma.go",
+        "internal_address.go",
         "list_page.go",
         "mount.go",
         "mount_nohooks.go",
@@ -38,7 +42,10 @@ go_library(
         "write.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/contracts",
@@ -62,6 +69,7 @@ go_test(
     srcs = [
         "answers_test.go",
         "binding_test.go",
+        "body_arms_test.go",
         "client_shape_test.go",
         "composition_facts_test.go",
         "events_huma_test.go",

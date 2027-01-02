@@ -16,8 +16,11 @@ function showMilestone(row: MilestoneRead): string {
   );
   const parts = [
     `${row.id} ${row.name} (order ${row.order})`,
-    row.done_at ? `done at ${row.done_at}` : "open",
+    row.done_at ? `done at ${row.done_at}` : (row.status?.replaceAll("_", " ") ?? "open"),
   ];
+  if (!row.done_at && row.status === "blocked" && row.status_note) {
+    parts.push(row.status_note.replace(/\s+/g, " "));
+  }
   if (tasks.length > 0) parts.push(`tasks ${tasks.join(", ")}`);
   const issues = row.issues ?? [];
   if (issues.length > 0) parts.push(`issues ${issues.join(", ")}`);
@@ -54,7 +57,7 @@ export async function milestoneCommand(context: CommandContext): Promise<Dispatc
   const { args, client, actor, issue } = context;
   const action = stringArg(args, "action");
   const id = optionalString(args, "id");
-  const setFields = ["name", "order", "tasks", "issues"].filter(
+  const setFields = ["name", "order", "tasks", "issues", "status", "status_note"].filter(
     (field) => args[field] !== undefined
   );
   const waitForMilestones = optionalStringArray(args, "wait_for_milestones");

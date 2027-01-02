@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -140,6 +141,30 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 		t.Fatalf("commit the retry: %v", err)
 	}
 	requireText(t, service, artifactID, "later\n")
+}
+
+func TestAClosingRoomRefusesAWriteToADocumentOverTheCapAsTooLarge(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load live document: %v", err)
+	}
+	closing := make(chan struct{})
+	release := sync.OnceFunc(func() { close(closing) })
+	testcleanup.Add(t, release)
+	service.beforeFailedEviction = func(string) { <-closing }
+	cause := fmt.Errorf("loading room %q: %w", artifactID, ErrDocumentTooLarge)
+	service.failRoom(artifactID, cause)
+
+	if refused := refuseInTransaction(t, service, artifactID); refused != cause {
+		t.Errorf("a transaction's operation was refused with %v, want the room's cause alone, %v", refused, cause)
+	}
+	refused := service.awaitRoomRecovery(WithoutRecoveryWait(context.Background()), artifactID)
+	if code, _ := RefusalCode(refused); code != apicode.DocServiceUnavailable {
+		t.Errorf("a read that goes on without the document was refused with %v, want the code %v", refused, apicode.DocServiceUnavailable)
+	}
+	release()
+	awaitRecovered(t, service, artifactID)
 }
 
 // If this test fails because it is brittle, delete it.

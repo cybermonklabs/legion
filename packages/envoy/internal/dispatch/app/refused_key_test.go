@@ -3,10 +3,14 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -16,6 +20,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -56,6 +64,13 @@ type remarks struct {
 
 func newRemarks(t *testing.T) *remarks {
 	t.Helper()
+	served := openRemarks(t)
+	served.server = served.serving(t, remarkOperation(http.MethodPost, "/projects/{key}/scratch-remarks", routing.Policy{Versions: routing.OnlyV2}))
+	return served
+}
+
+func openRemarks(t *testing.T) *remarks {
+	t.Helper()
 	served := &remarks{database: storetest.Open(t)}
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee, visibility) values ('ACME', 'Acme', 'bob', 'public')`,
@@ -65,16 +80,26 @@ func newRemarks(t *testing.T) *remarks {
 			t.Fatal(err)
 		}
 	}
-	operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[remarkInput, remarkOutput]{
-		Huma: huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/scratch-remarks", Description: "Add a remark to a project.", DefaultStatus: http.StatusCreated},
-		Policy: routing.Policy{
-			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
-			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, Versions: routing.OnlyV2,
-		},
-	})
-	served.server = apptest.New(t, apptest.WithDatabase(served.database),
-		apptest.WithModule(apptest.Serving("scratch", routing.Bind(operation, served.add, scratchHooks))))
 	return served
+}
+
+func remarkOperation(method, path string, stated routing.Policy) routing.Operation[remarkInput, remarkOutput] {
+	return routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[remarkInput, remarkOutput]{
+		Huma: huma.Operation{Method: method, Path: path, Description: "Add a remark to a project.", DefaultStatus: http.StatusCreated},
+		Policy: stated.WithDefaults(routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
+			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
+		}),
+	})
+}
+
+func (served *remarks) serving(t *testing.T, operations ...routing.Operation[remarkInput, remarkOutput]) apptest.Server {
+	t.Helper()
+	bindings := make([]routing.Binding, len(operations))
+	for index, operation := range operations {
+		bindings[index] = routing.Bind(operation, served.add, scratchHooks)
+	}
+	return apptest.New(t, apptest.WithDatabase(served.database), apptest.WithModule(apptest.Serving("scratch", bindings...)))
 }
 
 func (served *remarks) add(ctx context.Context, in *remarkInput) (*remarkOutput, error) {
@@ -97,12 +122,16 @@ func (served *remarks) add(ctx context.Context, in *remarkInput) (*remarkOutput,
 }
 
 func (served *remarks) send(ctx context.Context, text, key string) *httptest.ResponseRecorder {
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/projects/ACME/scratch-remarks", strings.NewReader(`{"text":"`+text+`"}`))
+	return sendRemark(ctx, served.server, http.MethodPost, "/api/v2/projects/ACME/scratch-remarks", text, key)
+}
+
+func sendRemark(ctx context.Context, server apptest.Server, method, target, text, key string) *httptest.ResponseRecorder {
+	request := httptest.NewRequestWithContext(ctx, method, target, strings.NewReader(`{"text":"`+text+`"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(identity.UserHeader, "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	response := httptest.NewRecorder()
-	served.server.Mux.ServeHTTP(response, request)
+	server.Mux.ServeHTTP(response, request)
 	return response
 }
 
@@ -233,19 +262,20 @@ type keptWriteOutput struct {
 	}
 }
 
-// TestEachWriteThatHumaReadsKeepsItsKey sends each method of a write two times under one
-// Idempotency-Key. At /api/v2 a PUT and a DELETE take a key as a POST does, and not at /api/v1, so the
-// server asks who reads the request.
-func TestEachWriteThatHumaReadsKeepsItsKey(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility) values ('ACME', 'Acme', 'bob', 'public')`); err != nil {
+type keptWrites struct {
+	server   apptest.Server
+	database *store.Store
+	runs     atomic.Int32
+}
+
+func newKeptWrites(t *testing.T, methods ...string) *keptWrites {
+	t.Helper()
+	served := &keptWrites{database: storetest.Open(t)}
+	if _, err := served.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility) values ('ACME', 'Acme', 'bob', 'public')`); err != nil {
 		t.Fatal(err)
 	}
-	var runs atomic.Int32
 	set := routing.NewSet("scratch", routing.Policy{})
 	var bindings []routing.Binding
-	methods := []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete}
 	for _, method := range methods {
 		operation := routing.Declare(set, routing.Operation[keptWriteInput, keptWriteOutput]{
 			Huma: huma.Operation{Method: method, Path: "/projects/{key}/scratch-kept", Description: "Count a write."},
@@ -256,19 +286,245 @@ func TestEachWriteThatHumaReadsKeepsItsKey(t *testing.T) {
 		})
 		bindings = append(bindings, routing.Bind(operation, func(context.Context, *keptWriteInput) (*keptWriteOutput, error) {
 			output := &keptWriteOutput{}
-			output.Body.Runs = runs.Add(1)
+			output.Body.Runs = served.runs.Add(1)
 			return output, nil
 		}, scratchHooks))
 	}
-	server := apptest.New(t, apptest.WithDatabase(database), apptest.WithModule(apptest.Serving("scratch", bindings...)))
+	served.server = apptest.New(t, apptest.WithDatabase(served.database), apptest.WithModule(apptest.Serving("scratch", bindings...)))
+	return served
+}
+
+func sendKept(t *testing.T, server apptest.Server, method, target, body string, headers ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	var sent io.Reader
+	if body != "" {
+		sent = strings.NewReader(body)
+	}
+	request := httptest.NewRequestWithContext(t.Context(), method, target, sent)
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	request.Header.Set(identity.UserHeader, "alice")
+	for index := 0; index < len(headers); index += 2 {
+		request.Header.Set(headers[index], headers[index+1])
+	}
+	response := httptest.NewRecorder()
+	server.Mux.ServeHTTP(response, request)
+	return response
+}
+
+// TestEachWriteThatHumaReadsKeepsItsKey sends each method of a write two times under one
+// Idempotency-Key. At /api/v2 a PUT and a DELETE take a key as a POST does, and not at /api/v1, so the
+// server asks who reads the request.
+func TestEachWriteThatHumaReadsKeepsItsKey(t *testing.T) {
+	t.Parallel()
+	methods := []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete}
+	served := newKeptWrites(t, methods...)
 	for index, method := range methods {
 		for _, replayed := range []bool{false, true} {
-			request := httptest.NewRequestWithContext(t.Context(), method, "/api/v2/projects/ACME/scratch-kept", nil)
-			request.Header.Set(identity.UserHeader, "alice")
-			request.Header.Set(contracts.IdempotencyKeyHeader, "a-kept-"+strings.ToLower(method))
-			response := httptest.NewRecorder()
-			server.Mux.ServeHTTP(response, request)
+			response := sendKept(t, served.server, method, "/api/v2/projects/ACME/scratch-kept", "", contracts.IdempotencyKeyHeader, "a-kept-"+strings.ToLower(method))
 			remarkAnswered(t, method, response, http.StatusOK, fmt.Sprintf(`"runs":%d`, index+1), replayed)
 		}
+	}
+}
+
+var queriesThatHumaRefuses = []struct {
+	query string
+	code  apicode.Code
+}{
+	{"session=%zz", apicode.InvalidInput},
+	{"session=a;x", apicode.InvalidInput},
+	{"session=a&session=b", apicode.InvalidInput},
+	{"session=%00;bad", apicode.InvalidInput},
+	{"number=1", apicode.QueryKeyUnknown},
+}
+
+// TestAQueryIsRefusedBeforeItsKeyIsRead sends a write with a body and one without, whose queries Huma
+// refuses, under a key that holds an answer, under a text that is no key and in a new invocation. Each is
+// refused in the words of the request without a key, beside the steps of its invocation, of which none ran.
+func TestAQueryIsRefusedBeforeItsKeyIsRead(t *testing.T) {
+	t.Parallel()
+	bodies := map[string]string{http.MethodPatch: `{"text":"short"}`, http.MethodDelete: ""}
+	served := newKeptWrites(t, http.MethodPatch, http.MethodDelete)
+	const target = "/api/v2/projects/ACME/scratch-kept"
+	rows := func() (keys, invocations int) {
+		if err := served.database.Pool.QueryRow(t.Context(), `select (select count(*) from request_keys), (select count(*) from request_invocations)`).Scan(&keys, &invocations); err != nil {
+			t.Fatal(err)
+		}
+		return keys, invocations
+	}
+	for index, method := range []string{http.MethodPatch, http.MethodDelete} {
+		body, kept, invocation := bodies[method], "a-kept-"+strings.ToLower(method), "an-invocation-of-"+strings.ToLower(method)
+		first := fmt.Sprintf(`"runs":%d`, 2*index+1)
+		remarkAnswered(t, method, sendKept(t, served.server, method, target, body, contracts.IdempotencyKeyHeader, kept), http.StatusOK, first, false)
+		keysBefore, invocationsBefore := rows()
+		for _, refused := range queriesThatHumaRefuses {
+			unkeyed := sendKept(t, served.server, method, target+"?"+refused.query, body)
+			for why, headers := range map[string][]string{
+				"no key":                         nil,
+				"a key that holds an answer":     {contracts.IdempotencyKeyHeader, kept},
+				"a text that is no key":          {contracts.IdempotencyKeyHeader, "no key"},
+				"a new key in a new invocation":  {contracts.IdempotencyKeyHeader, "a-step", contracts.DispatchInvocationIDHeader, invocation, contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64)},
+				"a new invocation without a key": {contracts.DispatchInvocationIDHeader, invocation, contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64)},
+			} {
+				why = fmt.Sprintf("%s ?%s with %s", method, refused.query, why)
+				response := sendKept(t, served.server, method, target+"?"+refused.query, body, headers...)
+				remarkAnswered(t, why, response, http.StatusBadRequest, codeOf(refused.code.Name()), false)
+				if said := strings.Replace(response.Body.String(), `,"invocation_steps":[]`, "", 1); said != unkeyed.Body.String() {
+					t.Errorf("%s: answered %s, want what the request without a key is answered, %s", why, response.Body, unkeyed.Body)
+				}
+				if echoed := response.Header().Get(contracts.IdempotencyKeyHeader); echoed != "" {
+					t.Errorf("%s: the refusal names the key %q, want none, since nothing is kept under it", why, echoed)
+				}
+			}
+			if keys, invocations := rows(); keys != keysBefore || invocations != invocationsBefore {
+				t.Errorf("%s ?%s left %d keys and %d invocations, want the %d and %d before it", method, refused.query, keys, invocations, keysBefore, invocationsBefore)
+			}
+		}
+		remarkAnswered(t, method+" again", sendKept(t, served.server, method, target, body, contracts.IdempotencyKeyHeader, kept), http.StatusOK, first, true)
+		corrected := sendKept(t, served.server, method, target, body, contracts.IdempotencyKeyHeader, "a-step",
+			contracts.DispatchInvocationIDHeader, invocation, contracts.DispatchInvocationDigestHeader, strings.Repeat("b", 64))
+		remarkAnswered(t, method+" corrected, in the same invocation", corrected, http.StatusOK, fmt.Sprintf(`"runs":%d`, 2*index+2), false)
+	}
+}
+
+const (
+	hiddenDocument = "0c0f8f1e-55a7-4d8e-9a53-0d6a4c7d9b10"
+	noDocument     = "0c0f8f1e-55a7-4d8e-9a53-0d6a4c7d9b11"
+)
+
+type keptDocumentInput struct {
+	ID string `path:"id"`
+}
+
+// TestAQueryIsRefusedAfterWhatItsCallerMayNotDo sends queries that Huma refuses to a document that
+// the caller does not see and to one that does not exist, which must answer alike, and to a write whose
+// module refuses the caller the key.
+func TestAQueryIsRefusedAfterWhatItsCallerMayNotDo(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, visibility, owner) values ('ACME', 'Acme', 'bob', 'public', null), ('HIDDEN', 'Hidden', 'bob', 'private', 'bob')`,
+		`insert into artifacts (id, project_key, slug, name, kind, created_by) values ('` + hiddenDocument + `', 'HIDDEN', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"bob"}')`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := routing.NewSet("scratch", routing.Policy{})
+	policy := routing.Policy{
+		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindSingleton, Scope: routing.ScopeProject,
+		Versions: routing.OnlyV2, IDs: &routing.IDRoute{Reason: "a document's id"}, Refusals: []apicode.Refusal{core.DocumentMissingRefusal},
+	}
+	owner := func(_ context.Context, path routing.PathValues) (string, bool, error) {
+		if path.PathValue("id") == hiddenDocument {
+			return "HIDDEN", true, nil
+		}
+		return "", false, nil
+	}
+	held := routing.Bind(routing.Declare(set, routing.Operation[keptDocumentInput, keptWriteOutput]{
+		Huma: huma.Operation{Method: http.MethodDelete, Path: "/artifacts/{id}/scratch-held", Description: "Count a write of a document."}, Policy: policy,
+	}), func(context.Context, *keptDocumentInput) (*keptWriteOutput, error) { return &keptWriteOutput{}, nil }, routing.Hooks{Project: owner, DocumentOwner: owner})
+	refusing := scratchHooks
+	refusing.AuthorizeRequestKey = func(context.Context, *routing.Request) error {
+		return apicode.Refuse(apicode.AskAnswered, "the key is not yours")
+	}
+	remarked := routing.Bind(remarkOperation(http.MethodPost, "/projects/{key}/scratch-remarks", routing.Policy{Versions: routing.OnlyV2}),
+		func(_ context.Context, in *remarkInput) (*remarkOutput, error) {
+			return &remarkOutput{Body: in.Body}, nil
+		}, refusing)
+	server := apptest.New(t, apptest.WithDatabase(database), apptest.WithModule(apptest.Serving("scratch", held, remarked)))
+
+	keyed := []string{contracts.IdempotencyKeyHeader, "a-key", contracts.DispatchInvocationIDHeader, "an-invocation", contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64)}
+	for _, refused := range queriesThatHumaRefuses {
+		for why, headers := range map[string][]string{"no key": nil, "a key": keyed[:2], "a key and an invocation": keyed} {
+			of := func(document string) *httptest.ResponseRecorder {
+				return sendKept(t, server, http.MethodDelete, "/api/v2/artifacts/"+document+"/scratch-held?"+refused.query, "", headers...)
+			}
+			hidden, missing := of(hiddenDocument), of(noDocument)
+			if hidden.Code != missing.Code || !reflect.DeepEqual(hidden.Header(), missing.Header()) ||
+				strings.ReplaceAll(hidden.Body.String(), hiddenDocument, noDocument) != missing.Body.String() {
+				t.Errorf("?%s with %s: a hidden document answered %d %v %s, and a missing one %d %v %s", refused.query, why,
+					hidden.Code, hidden.Header(), hidden.Body, missing.Code, missing.Header(), missing.Body)
+			}
+		}
+		notTheirs := sendKept(t, server, http.MethodPost, "/api/v2/projects/ACME/scratch-remarks?"+refused.query, `{"text":"short"}`, keyed[:2]...)
+		remarkAnswered(t, "a key that the module refuses, with ?"+refused.query, notTheirs, http.StatusConflict, codeOf(apicode.AskAnswered.Name()), false)
+	}
+}
+
+type countedInput struct {
+	Project string `path:"key"`
+	Number  int    `query:"number" doc:"How many." minimum:"1" default:"1"`
+	Dry     bool   `query:"dry_run" doc:"Only try."`
+	Body    *scratchRemark
+}
+
+// TestHumaChecksNoQueryOfAWriteAfterItsKey reads the parameters of each write that takes a key and that
+// Huma reads: a key other than a switch or a plain text would be refused by Huma's schema once the
+// request's Idempotency-Key was looked up, unless PassedOver learns to judge it. A scratch write shows
+// that such a key is found.
+func TestHumaChecksNoQueryOfAWriteAfterItsKey(t *testing.T) {
+	t.Parallel()
+	set := routing.NewSet("scratch", routing.Policy{})
+	counted := routing.Bind(routing.Declare(set, routing.Operation[countedInput, keptWriteOutput]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/scratch-counted", Description: "Count a write."},
+		Policy: routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindSingleton,
+			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, Versions: routing.OnlyV2,
+		},
+	}), func(context.Context, *countedInput) (*keptWriteOutput, error) { return &keptWriteOutput{}, nil }, scratchHooks)
+	composition := app.BuildSets(append(app.Modules(), apptest.Serving("scratch", counted)), append(humadoc.Sets(), set), everyRouteDeps)
+	documents, err := composition.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stated := map[string]json.RawMessage{}
+	for _, document := range documents {
+		for path, methods := range readDocument(t, document.Bytes).Paths {
+			for method, operation := range methods {
+				stated[strings.ToUpper(method)+" "+path] = operation
+			}
+		}
+	}
+	type schema struct {
+		Type    string
+		Default any
+		Items   *schema
+	}
+	var late []string
+	for _, route := range composition.Routes {
+		if route.Route.Route.PassedOver == nil || !usecases.KeyedMethodForTest(route.Route.Route) {
+			continue
+		}
+		var operation struct {
+			Parameters []struct {
+				Name, In string
+				Required bool
+				Schema   json.RawMessage
+			}
+		}
+		if err := json.Unmarshal(stated[route.Key()], &operation); err != nil {
+			t.Fatalf("%s: read its operation: %v", route.Key(), err)
+		}
+		for _, parameter := range operation.Parameters {
+			if parameter.In != "query" {
+				continue
+			}
+			var checked schema
+			decoder := json.NewDecoder(bytes.NewReader(parameter.Schema))
+			decoder.DisallowUnknownFields()
+			unchecked := decoder.Decode(&checked) == nil
+			if checked.Items != nil {
+				checked = *checked.Items
+			}
+			if !unchecked || parameter.Required || checked.Type != "string" && checked.Type != "boolean" {
+				late = append(late, route.Key()+" ?"+parameter.Name)
+			}
+		}
+	}
+	if want := []string{"POST /api/v2/projects/{key}/scratch-counted ?number"}; !slices.Equal(late, want) {
+		t.Errorf("Huma's schema refuses a value of the query keys %q after the request's key was looked up, want those of the scratch write alone, %q: "+
+			"have inputShape.passedOver judge them", late, want)
 	}
 }

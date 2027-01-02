@@ -215,7 +215,10 @@ go_library(
         "yjs_state_testhook.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
@@ -1160,6 +1163,7 @@ go_test(
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/askstest",
         "//packages/envoy/internal/dispatch/asks/rows",

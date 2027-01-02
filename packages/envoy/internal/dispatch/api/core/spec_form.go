@@ -115,11 +115,6 @@ func (r specFormResult) refusing() []specform.SpecFormFinding {
 }
 
 func (r specFormResult) unread() []specform.SpecFormUnread {
-	type version struct {
-		artifactID string
-		version    int
-		line       string
-	}
 	var lists [][]specform.SpecFormUnread
 	total := 0
 	for _, document := range r.Documents {
@@ -129,11 +124,11 @@ func (r specFormResult) unread() []specform.SpecFormUnread {
 		}
 	}
 	unread := make([]specform.SpecFormUnread, 0, total)
-	kept := make(map[version]bool, total)
+	kept := make(map[specform.SpecFormUnread]bool, total)
 	for _, list := range lists {
 		for _, each := range list {
-			if key := (version{each.ArtifactID, each.Version, each.Line}); !kept[key] {
-				kept[key] = true
+			if !kept[each] {
+				kept[each] = true
 				unread = append(unread, each)
 			}
 		}

@@ -43,10 +43,9 @@ type Freshness int
 
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
-// routes, and the limited-token gate answers it 401 on every other route. On a route whose query
-// the /api/v2 decoder reads, Queries holds each whole query the judge may send. The judge is
-// answered 401 on any other query there, because a query key can name another document or ask for
-// more of an issue or an ask.
+// routes, and the limited-token gate answers it 401 on every other route. On a route of /api/v2,
+// Queries holds each whole query the judge may send. The judge is answered 401 on any other query
+// there, because a query key can name another document or ask for more of an issue or an ask.
 type JudgeAdmission struct {
 	Slug    string
 	Queries []url.Values
@@ -92,7 +91,10 @@ const (
 // limited credential may do there, how its body is bounded and keyed, its shape columns, its
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
+// (WithDefaults). SharedKeysOf is an address of /api/v2, served or ended, whose Idempotency-Keys the
+// operation shares, as "PUT /api/v2/words/{id}": a write that was sent there and is repeated here under its
+// key counts once. DryRunKey names the boolean key of a write's query that makes one request its dry run
+// (Request.DryRun). TestHook is a route that only a server with the test-hooks flag serves, at its
 // /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
 	Caller                  Caller
@@ -117,6 +119,7 @@ type Policy struct {
 	Delegation              DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DryRunKey               string
 	ResultsScope            bool
 	DeploysScope            bool
 	Judge                   *JudgeAdmission
@@ -132,12 +135,14 @@ type Policy struct {
 	NoRequestKey            bool
 	SessionOwnsKey          bool
 	RequiresRequestKey      bool
+	SharedKeysOf            string
 	NoWriteRecipients       bool
 	KeptAnswer              KeptAnswer
 	Resumes                 bool
 	AnswerHoldsSecret       bool
 	NoSession               bool
 	Versions                Versions
+	Programs                []Program
 	Undecoded               bool
 	Resource                string
 	Kind                    ResourceKind

@@ -96,6 +96,7 @@ type DepsInput struct {
 	PushPublicKey       string
 	PushEndpointOrigins []string
 	EnvoyURL            string
+	EnvoyDirectory      func(*envoy.Client) envoy.Directory
 	AgentRelay          acpview.Dial
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
@@ -241,7 +242,11 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
-		directory = envoy.New(envoyURL, options...)
+		client := envoy.New(envoyURL, options...)
+		directory = client
+		if input.EnvoyDirectory != nil {
+			directory = input.EnvoyDirectory(client)
+		}
 	}
 	agents := core.AgentsDeps(input.AgentsDepsInput)
 	if directory != nil && input.AgentRelay != nil {
@@ -745,7 +750,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
-		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument, join: s.Deps.JoinOpenAPI,
 		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
@@ -865,7 +870,23 @@ func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
 	if route.HasCases() {
 		return s.switchHandler(route)
 	}
+	if route.DryRunKey != "" {
+		return s.writeOrDryRun(route)
+	}
 	return s.routeLayers(route)
+}
+
+func (s *server) writeOrDryRun(route core.ApiRoute) http.HandlerFunc {
+	trial := route.ForDryRuns()
+	write := s.routeLayers(route)
+	dryRun := withMountedRoute(trial, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(trial))
+	return func(w http.ResponseWriter, r *http.Request) {
+		if route.AsksDryRun(r) {
+			dryRun(w, r)
+			return
+		}
+		write(w, r)
+	}
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {

@@ -58,13 +58,13 @@ If the route that takes its place does not exist yet, your feature is its first 
 1. **Write the route file** in the folder of its subject, such as `api/issues/` or `api/documents/`.
    Copy one that is near:
 
-   - a small kind that belongs to no project: `api/issues/route_api_v2_priorities+get.go`, with its `POST`, `PATCH` and `DELETE` beside it
+   - a small kind that belongs to no project: `api/delivery/route_api_v2_deploys+get.go`, with its `POST` beside it
 
    - a list of a person's own things, without pages: `api/graph/route_api_v2_definitions+get.go`
 
    - a list of things in projects: `api/issues/lists/route_api_v2_issues+get.go` for the row, and the block of code below for the read
 
-   - a change of one thing: `api/documents/route_api_v2_artifacts_{id}+patch.go`
+   - a change of one thing: `api/issues/route_api_v2_issues_{key}+patch.go`
 
    The file declares the route as one `core.RouteRow`, called its row in this page.
    It says who may call (`Caller`), what a caller gets to see (`Sight`, see below), what goes in (`Query`, `Body`) and out (`Shape`), and each way the handler can refuse (`Refusals`).
