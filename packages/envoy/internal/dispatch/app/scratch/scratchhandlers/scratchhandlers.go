@@ -24,7 +24,7 @@ type Form struct {
 
 // Forms is each scratch operation, with hooks.
 func Forms(hooks routing.Hooks) []Form {
-	return []Form{
+	return append([]Form{
 		{routing.Bind(scratchops.ReadPaint, readPaint, hooks), readPaintRow},
 		{routing.Bind(scratchops.CreatePaint, createPaint, hooks), createPaintRow},
 		{routing.Bind(scratchops.CreateTint, createTint, hooks), nil},
@@ -36,8 +36,7 @@ func Forms(hooks routing.Hooks) []Form {
 		{routing.Bind(scratchops.AddSwatch, addSwatch, hooks), addSwatchRow},
 		{routing.Bind(scratchops.ReadDrying, readDrying, hooks).WithInputReader(dryingWindowOf), readDryingRow},
 		{routing.Bind(scratchops.RecallPaint, recallPaint, hooks), recallPaintRow},
-		{routing.Bind(scratchops.StripPaints, stripPaints, hooks), stripPaintsRow},
-	}
+	}, hookForms(hooks)...)
 }
 
 // Bindings binds each scratch operation to its handler, with hooks.
@@ -87,15 +86,6 @@ func createVarnish(w http.ResponseWriter, r *http.Request) {
 	write(w, r, http.StatusCreated, paint, err)
 }
 
-func stripPaints(_ context.Context, in *scratchops.StripPaintsInput) (*scratchops.PaintOutput, error) {
-	return output(bare(in.Version()), nil)
-}
-
-func stripPaintsRow(w http.ResponseWriter, r *http.Request) {
-	request, _ := routing.RequestOf(r.Context())
-	write(w, r, http.StatusOK, bare(request.Version), nil)
-}
-
 func output(paint scratchops.Paint, err error) (*scratchops.PaintOutput, error) {
 	if err != nil {
 		return nil, err
@@ -123,8 +113,6 @@ func mix(in *scratchops.CreatePaintInput) (scratchops.Paint, error) {
 	by, err := sender(in.Callers())
 	return scratchops.Paint{Name: in.Body.Name, Finish: in.Body.Finish, Version: in.Version(), By: by}, err
 }
-
-func bare(version int) scratchops.Paint { return scratchops.Paint{Name: "bare", Version: version} }
 
 func sender(callers routing.Callers) (string, error) {
 	person, err := callers.Person()

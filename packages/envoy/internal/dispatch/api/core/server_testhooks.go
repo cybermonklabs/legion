@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -72,8 +73,9 @@ func (h TestHooks) BeforeSearchForAPI(ctx context.Context, database *store.Store
 	return err
 }
 
-// On is Enabled, for a file of both builds: the production build's TestHooks has no field.
-func (hooks TestHooks) On() bool { return hooks.Enabled }
+// Serves reports whether the server serves a route with mark: a test hook's only with the test-hooks
+// flag, and every other.
+func (hooks TestHooks) Serves(mark routing.TestHookMark) bool { return !mark.Marked() || hooks.Enabled }
 
 type serverTestHooks struct {
 	Fanout           *TestHookFanout    `json:"-" dispatch:"private"`

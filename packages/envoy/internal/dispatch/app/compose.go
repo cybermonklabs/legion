@@ -69,9 +69,13 @@ func (c Composition) mount(mux api.RouteMux, lifetime context.Context, register 
 	if set := deps.ProcessRoles; set == 0 || set.Has(roles.API) {
 		var operations []routing.Binding
 		for _, line := range c.built {
-			operations = append(operations, line.Operations...)
+			for _, binding := range line.Operations {
+				if deps.TestHooks.Serves(binding.Facts().Policy.TestHook) {
+					operations = append(operations, binding)
+				}
+			}
 		}
-		if err := mountOperations(background, deps.TestHooks.On(), operations); err != nil {
+		if err := mountOperations(background, operations); err != nil {
 			panic("app.MountAPI: an operation cannot be served: " + err.Error())
 		}
 	}
@@ -146,7 +150,7 @@ func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Compositio
 					module.Name, facts.Ref.Method, facts.Ref.Path, core.InternalPrefix))
 				continue
 			}
-			if facts.Policy.TestHook && !deps.TestHooks.On() {
+			if !deps.TestHooks.Serves(facts.Policy.TestHook) {
 				continue
 			}
 			for _, route := range api.OperationRoutes(binding) {
