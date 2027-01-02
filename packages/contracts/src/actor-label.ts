@@ -13,7 +13,7 @@ export function actorActText(person: string, act: ActorAct | WrittenActorAct | u
       : `${person}, through the command bar`;
   }
   if (act.session !== undefined && act.session !== "") {
-    return `${person}, acting through session ${act.session}`;
+    return `${person}, acting through agent ${act.session}`;
   }
   if (act.token_name !== undefined && act.token_name !== "") {
     return `${person}, acting through token ${act.token_name}`;

@@ -372,7 +372,7 @@ command with --force --refusal ${id.slice(0, 8)}`
     [
       "a session",
       { session: "session-9", token_name: "laptop" },
-      "acting through session session-9",
+      "acting through agent session-9",
     ],
     ["a token alone", { token_name: "laptop" }, "acting through token laptop"],
   ])("says that %s recorded an answer for the person", async (_who, act, words) => {

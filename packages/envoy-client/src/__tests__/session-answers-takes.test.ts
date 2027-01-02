@@ -258,7 +258,12 @@ describe("recoverSessionAnswersSnapshot", () => {
     const url = "https://dispatch.example";
     const directory = sessionDirectory(env, session);
     mkdirSync(directory, { recursive: true });
-    const items = [waiting, taken, sameId];
+    const throughAgent: SessionAnswer = {
+      ...sameId,
+      author: { ...sameId.author, act: { session: "0123456789abcdef" } },
+      text: "acting through session 0123456789abcdef",
+    };
+    const items = [waiting, taken, throughAgent];
     const reason = "Dispatch did not answer within 800 ms";
     const readAt = new Date(NOW - 60_000).toISOString();
     writeFileSync(
@@ -278,15 +283,19 @@ describe("recoverSessionAnswersSnapshot", () => {
       [
         `${SESSION_ANSWERS_MARKER}\nAs read at ${readAt}; this read failed: ${reason}.`,
         renderSessionAnswerItem(taken),
-        renderSessionAnswerItem(sameId),
+        renderSessionAnswerItem(throughAgent),
         leftOut(5),
       ].join("\n\n")
     );
-    const earlier = legacy.replace(
+    const earlierMarker = legacy.replace(
       SESSION_ANSWERS_MARKER,
       "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]"
     );
-    expect(earlier).not.toBe(legacy);
+    const earlier = earlierMarker.replace(
+      "user ben@example.com, acting through agent ",
+      "user ben@example.com, acting through session "
+    );
+    expect(earlier).not.toBe(earlierMarker);
     expect(recoverSessionAnswersSnapshot(earlier, options)).toEqual(snapshot);
     expect(recoverSessionAnswersSnapshot(`${earlier}\nExtra text.`, options)).toBeUndefined();
     expect(recoverSessionAnswersSnapshot(`${legacy}\nExtra text.`, options)).toBeUndefined();

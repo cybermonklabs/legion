@@ -631,7 +631,7 @@ test("a person's own token sends a switch recorded as them with the agent beside
       .getByTestId("agent-message-other")
       .filter({ hasText: "/model anthropic/model-b" });
     await expect(card).toBeVisible();
-    await expect(card).toContainText(`alice, acting through session ${agentSession}`);
+    await expect(card).toContainText(`alice, acting through agent ${agentSession}`);
   } finally {
     await alice.context.close();
     await bob.context.close();
