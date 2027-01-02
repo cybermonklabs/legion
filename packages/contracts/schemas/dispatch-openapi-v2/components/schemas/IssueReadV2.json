@@ -326,6 +326,12 @@
     },
     "verification_artifact_id": {
       "type": "string"
+    },
+    "pull_requests": {
+      "type": "array",
+      "items": {
+        "$ref": "#/components/schemas/IssuePullRequestV2"
+      }
     }
   },
   "required": [
