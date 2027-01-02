@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,7 +28,9 @@ func TestNoDeliveryWritesTheDeliveredLink(t *testing.T) {
 	seedExec(t, rig.database, "route the issue", `update issues set route = $2 where key = $1`, relayIssue, "session:"+routed)
 	got := map[string]string{}
 
-	lateEvent := appendEvent(t, rig.database, events.NewBroker().LeaveRecipients(), copiedComment(1))
+	lateEvent := insertUnmarkedEvent(t, rig.database, copiedComment(1))
+	storetest.WriteRecipientRows(t, rig.database, lateEvent.ID, model.PersonWordsEventTypesSQL,
+		[]storetest.RecipientRow{{Kind: model.RecipientKindSession, Addressee: late, Reason: model.RecipientReasonFollower, Place: 1}})
 	got[late] = writeTheCommentOf(t, rig.database, lateEvent)
 	publishWithoutACopy(t, rig.database, lateEvent)
 	deps := New(Deps{Store: rig.database}).deps
@@ -37,7 +39,6 @@ func TestNoDeliveryWritesTheDeliveredLink(t *testing.T) {
 		destinationsOf: []destination{{subject: contracts.LegacyAgentSubject(late), reason: model.RecipientReasonFollower}},
 		outcome:        outcome{reached: []string{contracts.LegacyAgentSubject(late)}},
 	}
-	sent.outcome.recipients = deps.lookupPathRecipients(sent)
 	deps.late.keep([]*batchEvent{sent}, false, nil)
 	if err := deps.late.record(t.Context()); err != nil {
 		t.Fatalf("record the late copy: %v", err)
