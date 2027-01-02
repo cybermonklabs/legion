@@ -2130,9 +2130,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
 	}
 	if !options.WithoutStep {
+		began := time.Now()
 		if err := testdispatchstep.Run(testwait.Context(t), binary, cmd); err != nil {
-			t.Fatalf("the step before the server: %v", err)
+			t.Fatalf("the step before the server, after %s: %v", time.Since(began).Round(time.Millisecond), err)
 		}
+		t.Logf("the step before the server took %s", time.Since(began).Round(time.Millisecond))
 	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")
