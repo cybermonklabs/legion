@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `GET /api/v2/nodes` lists the nodes of the graph that one of four parameters names, and each
+  item has one form for every kind of node. `ref=` reads up to 200 nodes by their `dispatch://`
+  address. `issue=` lists an issue's nodes of one `kind` (`constraint`, `decision`, `risk`,
+  `finding` or `lens`), or with `state=proposed` the ones that wait to be settled. `on=` lists the
+  lenses on a node, and `person=` the nodes of a person. A request that names none of the four, or
+  two of them, is `400 INVALID_INPUT`. `include=made_by` adds who wrote each node, whole.
+  An agent may now ask with `ref=`, `issue=` and `on=`, and a member who sees only some projects
+  with `issue=`. With `person=`, the next page has an address in `next`. A finding has the kind
+  `finding` in place of `lens_block`, and `limit` and `offset` come back only to a request that
+  sends `offset`.
+time: 2027-01-02T06:30:00Z
+custom:
+    Issue: INFRA-10583
