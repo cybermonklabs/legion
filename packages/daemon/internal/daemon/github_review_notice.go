@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -77,11 +79,7 @@ func branchReviewTask(ctx context.Context, launches *store.Store, snapshot dispa
 			!verificationBranchProducer(attempt.Definition) || attempt.Definition.Role != slot.Role {
 			continue
 		}
-		if len(attempt.Launches) == 0 {
-			continue
-		}
-		launch := &attempt.Launches[len(attempt.Launches)-1]
-		matches, err := reviewTaskBranch(ctx, launches, snapshot.Issue, attempt, launch, review)
+		matches, err := reviewTaskBranch(ctx, launches, snapshot, attempt, review)
 		if err != nil {
 			return nil, err
 		}
@@ -96,13 +94,14 @@ func branchReviewTask(ctx context.Context, launches *store.Store, snapshot dispa
 	return owner, nil
 }
 
-func reviewTaskBranch(ctx context.Context, launches *store.Store, issue string, attempt dispatch.WorkflowAttempt,
-	launch *dispatch.WorkflowLaunch, review wireevents.GitHubReviewSubmitted,
+func reviewTaskBranch(ctx context.Context, launches *store.Store, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
+	review wireevents.GitHubReviewSubmitted,
 ) (bool, error) {
-	if launch.BindingID == "" || launch.Session == "" || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
-		return false, nil
+	placement, launch := attempt.PreparedPlacement, (*dispatch.WorkflowLaunch)(nil)
+	if n := len(attempt.Launches); n > 0 {
+		launch = &attempt.Launches[n-1]
+		placement = launch.Placement
 	}
-	placement := launch.Placement
 	if placement == nil || !strings.EqualFold(placement.Repository, review.Repo) ||
 		placement.RepositoryID != 0 && placement.RepositoryID != review.RepositoryID ||
 		placement.PullID != 0 && placement.PullID != review.PullID {
@@ -112,14 +111,56 @@ func reviewTaskBranch(ctx context.Context, launches *store.Store, issue string, 
 		return placement.PullRequest == review.Number &&
 			placement.RepositoryID == review.RepositoryID && placement.PullID == review.PullID, nil
 	}
-	key := claim.TaskLaunch{Issue: issue, Task: attempt.TaskKey, Attempt: attempt.ID, Launch: launch.Number}
-	saved, err := launches.ReadTaskLaunch(ctx, key, attempt.TeamRun)
-	if errors.Is(err, store.ErrTaskCustodyChanged) {
-		return false, nil
+	if launch != nil && launch.BindingID != "" {
+		key := claim.TaskLaunch{Issue: snapshot.Issue, Task: attempt.TaskKey, Attempt: attempt.ID, Launch: launch.Number}
+		saved, err := launches.ReadTaskLaunch(ctx, key, attempt.TeamRun)
+		if errors.Is(err, store.ErrTaskCustodyChanged) {
+			return false, nil
+		}
+		if err != nil || saved.BindingID != launch.BindingID {
+			return false, err
+		}
+		if saved.Branch != nil {
+			return *saved.Branch == review.Branch, nil
+		}
+		if saved.Session != "" || saved.ProcessGeneration > 0 || saved.ProcessLocator != nil {
+			branch, err := legacyReviewBranch(ctx, launches.Pool(), snapshot, attempt, launch, saved, *placement)
+			return err == nil && branch != "" && branch == review.Branch, err
+		}
 	}
-	return err == nil && saved.BindingID == launch.BindingID && saved.Session == launch.Session &&
-		saved.EndedAt == nil && saved.ExecutionEndedAt == nil && saved.ScopeEnd == nil &&
-		saved.Branch != nil && *saved.Branch == review.Branch, err
+	recorded, err := launches.TaskLaunchBranches(ctx, snapshot.Issue)
+	if err != nil {
+		return false, err
+	}
+	chosen := taskbranch.Choose(snapshot, attempt, *placement, recorded)
+	if chosen.Pull != nil {
+		return chosen.Pull.Number == review.Number && strings.EqualFold(chosen.Pull.Repository, review.Repo), nil
+	}
+	return chosen.Branch != "" && chosen.Branch == review.Branch, nil
+}
+
+func legacyReviewBranch(ctx context.Context, pool store.TxPool, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
+	launch *dispatch.WorkflowLaunch, saved store.SavedTaskLaunch, placement report.Placement,
+) (string, error) {
+	issue := cmp.Or(attempt.TeamIssue, snapshot.Issue)
+	if placement.PlaceKey == "" {
+		return "", nil
+	}
+	switch placement.Workspace {
+	case "issue", "pod":
+		return claim.IssueBranch(issue), nil
+	case "worktree":
+		imported, err := readImportedTaskWorktree(ctx, pool, snapshot, attempt, issue, placement, launch)
+		if err != nil {
+			return "", err
+		}
+		spec := taskLaunchSpec{Placement: placement, ImportedWorktree: imported}
+		if saved.SandboxWorktree != "" {
+			spec.SandboxWorktree = &saved.SandboxWorktree
+		}
+		return spec.taskWorktree(issue).Name, nil
+	}
+	return "", nil
 }
 
 func (r *outbox) deliverGitHubReview(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
@@ -170,7 +211,10 @@ func (r *outbox) deliverGitHubReview(ctx context.Context, row record.OutboxRow, 
 	}
 	payload.Reason = gitHubReviewText(*review, head)
 	sent, err := r.sendGitHubReviewToBranch(ctx, client, snapshot, &row, payload, attempt)
-	if sent && err == nil || err != nil && !errors.Is(err, notify.ErrRefused) {
+	if errors.Is(err, notify.ErrHolderMoved) {
+		sent, err = r.sendGitHubReviewToBranch(ctx, client, snapshot, &row, payload, attempt)
+	}
+	if sent && err == nil || err != nil && !errors.Is(err, notify.ErrRefused) && !errors.Is(err, notify.ErrHolderMoved) {
 		return err
 	}
 	if first := row.FirstPublish; first != nil && first.Topic != "" {
@@ -243,45 +287,57 @@ func (r *outbox) deliverReviewArchitect(ctx context.Context, row record.OutboxRo
 	tree treeSnapshot, architect claim.Token,
 ) error {
 	role := string(architect)
-	holder, err := r.notices.RoleHolder(ctx, role)
-	if err != nil {
-		return err
-	}
-	if holder.State == notify.StateUnresponsive {
-		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrHolderUnresponsive)
-	}
-	if holder.Gone || holder.State != notify.StateLive || holder.Session == "" {
-		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrNoHolder)
-	}
-	topic := notify.RoleTopicPrefix + role
-	first := record.FirstPublish{Topic: topic, ReviewSession: holder.Session, Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: r.reviewSendKey(row)}
-	if err := r.heldBack(ctx, topic, first.DedupeKey); err != nil {
-		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
-	}
-	if row.FirstPublish != nil {
-		encoded, err := json.Marshal(notice)
+	for resent := false; ; resent = true {
+		holder, err := r.notices.RoleHolder(ctx, role)
 		if err != nil {
 			return err
 		}
-		first.Payload = string(encoded)
-		if _, err := r.replaceReviewPublish(ctx, row, first); err != nil {
-			return err
+		if holder.State == notify.StateUnresponsive {
+			return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrHolderUnresponsive)
 		}
-	} else {
-		first, _, err = r.firstPublish(ctx, row, first, notice, nil, nil)
+		if holder.Gone || holder.State != notify.StateLive || holder.Session == "" {
+			return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrNoHolder)
+		}
+		topic := notify.RoleTopicPrefix + role
+		first := record.FirstPublish{Topic: topic, ReviewSession: holder.Session, Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: r.reviewSendKey(row)}
+		if err := r.heldBack(ctx, topic, first.DedupeKey); err != nil {
+			return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
+		}
+		if row.FirstPublish != nil {
+			encoded, err := json.Marshal(notice)
+			if err != nil {
+				return err
+			}
+			first.Payload = string(encoded)
+			replaced, err := r.replaceReviewPublish(ctx, row, first)
+			if err != nil {
+				return err
+			}
+			row = replaced
+		} else {
+			first, _, err = r.firstPublish(ctx, row, first, notice, nil, nil)
+			if err != nil {
+				return err
+			}
+			pinned := first
+			row.FirstPublish = &pinned
+		}
+		if first.ReviewSession != holder.Session || first.Topic != topic {
+			return wait.Errorf("the GitHub review notice for %s has an earlier architect send to resolve", row.Issue)
+		}
+		err = r.reviewSender(ctx, notify.Message{Target: first.ReviewSession, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+			ReviewRole: role, Text: first.Message, Payload: first.Payload, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: true})
+		if errors.Is(err, notify.ErrHolderMoved) && !resent {
+			continue
+		}
+		if errors.Is(err, notify.ErrHolderMoved) {
+			return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, fmt.Errorf("%w: %w", notify.ErrNoHolder, err))
+		}
 		if err != nil {
 			return err
 		}
+		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{Holder: first.ReviewSession}, nil)
 	}
-	if first.ReviewSession != holder.Session || first.Topic != topic {
-		return wait.Errorf("the GitHub review notice for %s has an earlier architect send to resolve", row.Issue)
-	}
-	err = r.reviewSender(ctx, notify.Message{Target: first.ReviewSession, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-		ReviewRole: role, Text: first.Message, Payload: first.Payload, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: true})
-	if err != nil {
-		return err
-	}
-	return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{Holder: first.ReviewSession}, nil)
 }
 
 func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot,

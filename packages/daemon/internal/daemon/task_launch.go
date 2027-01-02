@@ -1133,12 +1133,18 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 func (w *workflowRuntime) importedTaskWorktree(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
 	issue string, placement report.Placement, retained *dispatch.WorkflowLaunch,
 ) (string, error) {
+	return readImportedTaskWorktree(ctx, w.bootStore.Pool(), snapshot, attempt, issue, placement, retained)
+}
+
+func readImportedTaskWorktree(ctx context.Context, pool store.TxPool, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
+	issue string, placement report.Placement, retained *dispatch.WorkflowLaunch,
+) (string, error) {
 	branchIssue, part, valid := claim.BranchTask(placement.PlaceKey)
 	if placement.Workspace != "worktree" || placement.Repository == "" || issue != snapshot.Issue ||
 		!valid || branchIssue != issue || part == "" {
 		return "", nil
 	}
-	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
+	stage, err := store.ReadTaskWorkflowImport(ctx, pool, issue)
 	if err != nil || !stage.Imported {
 		return "", err
 	}
