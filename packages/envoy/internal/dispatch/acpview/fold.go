@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	acp "github.com/coder/acp-go-sdk"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legionacp"
 )
@@ -716,14 +718,14 @@ func (f *fold) planChange(l line, entries []planEntry) {
 }
 
 func (f *fold) settings(l line) {
-	frame := settingsFrame{head: f.head("settings", l.number), Reported: true, Models: []string{}}
+	frame := settingsFrame{head: f.head("settings", l.number), Reported: true, Settable: true, Models: []string{}}
 	for _, option := range l.update.ConfigOptions {
 		current, _ := option.CurrentValue.(string)
 		switch option.Category {
-		case "model":
+		case acp.SessionConfigOptionCategoryModel:
 			frame.Model, frame.Models = current, values(option.Options)
 			f.learnModel(current)
-		case "thought_level":
+		case acp.SessionConfigOptionCategoryThoughtLevel:
 			frame.Thinking = &thinking{Level: current, Levels: values(option.Options)}
 		}
 	}

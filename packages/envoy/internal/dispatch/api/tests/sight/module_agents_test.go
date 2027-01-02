@@ -16,6 +16,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/agents/{session_id}/stream/history",
 	"GET /api/v2/known-sessions",
 	"PATCH /api/v2/agents/{session_id}",
+	"PATCH /api/v2/agents/{session_id}/settings",
 	"POST /api/v2/agents/{session_id}/interrupts",
 	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message",
 	"POST /api/v2/agents/{session_id}/rewinds",

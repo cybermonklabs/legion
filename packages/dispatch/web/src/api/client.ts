@@ -692,6 +692,19 @@ export function isMessageRouteRequest(request: Pick<WriteRequest, "method" | "pa
     request.method === "POST" && /^\/api\/v1\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
   );
 }
+
+export function agentSettingRequest(
+  sessionID: string,
+  input: Body<"/api/v2/agents/{session_id}/settings", "patch">
+) {
+  return writeRequest(
+    "patch",
+    "/api/v2/agents/{session_id}/settings",
+    { session_id: sessionID },
+    input
+  );
+}
+
 export function interruptRequest(
   sessionID: string,
   input: Body<"/api/v2/agents/{session_id}/interrupts", "post">

@@ -2,7 +2,6 @@ package contracts
 
 import (
 	"bytes"
-	"encoding/json"
 	"testing"
 )
 
@@ -20,25 +19,20 @@ func TestDispatchArtifactEventsProjectVersionAuthors(t *testing.T) {
 		{"artifact.removed", `{"artifact":` + artifact + `}`},
 	} {
 		t.Run(example.kind, func(t *testing.T) {
-			projection := ProjectableDispatchRelationships(example.kind)
-			if !DispatchWorkflowActorScoped(example.kind) || !projection.NeedsPayload() {
+			if !DispatchWorkflowActorScoped(example.kind) || !DispatchArtifactAttributionEvent(example.kind) {
 				t.Fatal("the actor and version authors must use recipient visibility")
 			}
 			for _, seesPrivate := range []bool{true, false} {
-				var fields map[string]json.RawMessage
-				if err := json.Unmarshal([]byte(example.payload), &fields); err != nil {
-					t.Fatal(err)
-				}
-				projected, err := projection.Apply(json.RawMessage(example.payload), fields, "PUBLIC", func(project string) bool {
+				projected, changed, err := RedactDispatchActors([]byte(example.payload), "PUBLIC", func(project string) bool {
 					return seesPrivate && project == "PRIVATE"
-				}, func() bool { return seesPrivate })
+				}, func(string) bool { return true })
 				if err != nil {
 					t.Fatal(err)
 				}
+				if changed == seesPrivate {
+					t.Fatalf("the event of a reader who sees the private project, %t, was changed: %t, to %s", seesPrivate, changed, projected)
+				}
 				if seesPrivate {
-					if projected != nil {
-						t.Fatalf("the authorized reader's event was changed: %s", projected)
-					}
 					continue
 				}
 				if bytes.Contains(projected, []byte("private-writer")) || bytes.Contains(projected, []byte("private-creator")) ||

@@ -33,11 +33,17 @@ import (
 type waitedRequest struct {
 	what, method, path, turn string
 	content                  string
+	body                     map[string]any
 }
 
 func (asked waitedRequest) of(t *testing.T, agent, login string) *http.Request {
 	t.Helper()
 	path := fmt.Sprintf(asked.path, agent)
+	if asked.body != nil {
+		request := apitest.NewDispatchRequest(t, asked.method, path, asked.body, login)
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		return request
+	}
 	if asked.turn == "" {
 		return apitest.NewDispatchRequest(t, asked.method, path, nil, login)
 	}
@@ -50,12 +56,15 @@ func waitedRequests(message string) []waitedRequest {
 	var requests []waitedRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		agent := version + "/agents/%s"
-		requests = append(requests, waitedRequest{version + ": a page of history", http.MethodGet, agent + "/stream/history?before=cursor", "", vaultWords},
-			waitedRequest{version + ": a page of history that gets no answer", http.MethodGet, agent + "/stream/history?before=unanswered", "", `"AGENT_HISTORY_NO_ANSWER"`})
+		requests = append(requests, waitedRequest{version + ": a page of history", http.MethodGet, agent + "/stream/history?before=cursor", "", vaultWords, nil},
+			waitedRequest{version + ": a page of history that gets no answer", http.MethodGet, agent + "/stream/history?before=unanswered", "", `"AGENT_HISTORY_NO_ANSWER"`, nil})
 		for turn, content := range map[string]string{"refused": vaultWords, "stopped": message, "unreadable": `"unreadable"`, "unanswered": `"timeout"`,
 			"unheard": `"no_responder"`, "unsent": `"STREAM_UNAVAILABLE"`} {
-			requests = append(requests, waitedRequest{version + ": a stop, " + turn, http.MethodPost, agent + "/interrupts", turn, content})
+			requests = append(requests, waitedRequest{version + ": a stop, " + turn, http.MethodPost, agent + "/interrupts", turn, content, nil})
 		}
+	}
+	for value, content := range map[string]string{"refused": vaultWords, "unanswered": `"timeout"`, "unheard": `"no_responder"`, "unsent": `"STREAM_UNAVAILABLE"`} {
+		requests = append(requests, waitedRequest{what: "a change of the model, " + value, method: http.MethodPatch, path: "/api/v2/agents/%s/settings", content: content, body: map[string]any{"model": value}})
 	}
 	return requests
 }
@@ -93,6 +102,18 @@ func (rig *privacyRig) changeWhileTheAgentAnswers(t *testing.T, requests []waite
 		}
 		return agentstream.Frame(fmt.Sprintf(`{"v":1,"outcome":"cannot_stop","reason":%q}`, vaultWords)), nil
 	}
+	rig.source.set = func(value string) error {
+		wait()
+		switch value {
+		case "unanswered":
+			return agentstream.ErrNoAnswer
+		case "unheard":
+			return agentstream.ErrNoResponder
+		case "unsent":
+			return errors.New("test transport is down")
+		}
+		return &agentstream.Refused{Reason: vaultWords}
+	}
 	answers := make([]*httptest.ResponseRecorder, len(requests))
 	var served sync.WaitGroup
 	for index, asked := range requests {
@@ -106,7 +127,7 @@ func (rig *privacyRig) changeWhileTheAgentAnswers(t *testing.T, requests []waite
 	change()
 	release()
 	served.Wait()
-	rig.source.history, rig.source.interrupt = history, nil
+	rig.source.history, rig.source.interrupt, rig.source.set = history, nil, nil
 	return answers
 }
 

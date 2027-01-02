@@ -40,6 +40,26 @@ func readFileTextRow(t *testing.T, store *Store, artifactID string) (fileTextRow
 	return row, true
 }
 
+func readSearchItemOf(t *testing.T, store *Store, artifactID string) (text, vector string, ok bool) {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(),
+		`select text, search::text from search_items where kind = 'document' and id = $1`, artifactID)
+	if err != nil {
+		t.Fatalf("read the search item of %s: %v", artifactID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := rows.Scan(&text, &vector); err != nil {
+			t.Fatalf("read the search item of %s: %v", artifactID, err)
+		}
+		ok = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the search item of %s: %v", artifactID, err)
+	}
+	return text, vector, ok
+}
+
 // requireFileText fails t unless artifactID's row of file_text is at version number in state,
 // holding text where state is "text" and none otherwise.
 func requireFileText(t *testing.T, store *Store, what, artifactID string, number int, state, text string) {

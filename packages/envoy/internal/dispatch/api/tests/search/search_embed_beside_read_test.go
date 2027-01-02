@@ -280,7 +280,7 @@ func heldReadSearch(t *testing.T, fail error, fallback time.Duration) heldBM25Re
 	apitest.CreateInteractionIssue(t, handler, "HELDREAD", "Sextant calibration", "The sextant drifts by a degree.")
 	testserver.AwaitBackgroundWrites(t, served)
 	apitest.DrainSearchItems(t, t.Context(), database)
-	api.ServerDepsForTest(served).SearchItemsWorkerRuns = true
+	api.ServerDepsForTest(served).TestHooks.SearchItemsWorkerRuns = true
 	embedded := make(chan struct{})
 	(*api.ServerQueryEmbeddingEndedForTest(served)) = sync.OnceFunc(func() { close(embedded) })
 	release := apitest.HoldLock(t, database, "lock table search_items in access exclusive mode")

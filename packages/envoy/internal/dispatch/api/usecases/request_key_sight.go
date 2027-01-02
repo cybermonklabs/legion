@@ -35,6 +35,7 @@ var keptAnswers = map[string]routing.KeptAnswer{
 	"POST /issues/{key}/result-carries/dry-run": routing.KeptDryRun,
 	"POST /issues/{key}/check-in/reminders":     routing.KeptReminder,
 
+	"PATCH /agents/{session_id}/settings":      routing.KeptAgent,
 	"POST /agents/{session_id}/comments":       routing.KeptNoProject,
 	"POST /agents/{session_id}/interrupts":     routing.KeptAgent,
 	"POST /agents/{session_id}/messages":       routing.KeptNoProject,
@@ -57,9 +58,7 @@ var keptAnswers = map[string]routing.KeptAnswer{
 	"PATCH /me/marks":                          routing.KeptMarks,
 	"PATCH /me/marks/{kind}/{id}":              routing.KeptMarks,
 	"PUT /members/{email}":                     routing.KeptNoProject,
-	"POST /priorities":                         routing.KeptNoProject,
 	"PATCH /priorities/{id}":                   routing.KeptNoProject,
-	"DELETE /priorities/{id}":                  routing.KeptNoProject,
 	"POST /search-records/{id}/opened-hits":    routing.KeptNoProject,
 	"PUT /settings/delivery":                   routing.KeptNoProject,
 	"DELETE /settings/new-issue":               routing.KeptNoProject,

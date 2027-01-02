@@ -384,7 +384,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	if parameters.Versions != nil {
 		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments)
 	} else {
-		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
+		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments)
 	}
 	if err != nil {
 		trace.recordPart(searchStepPage, clock.Now().Sub(pageStarted), outcome(err))
@@ -595,8 +595,8 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	pageStarted := boundClock.Now()
 	left := deadline.Sub(pageStarted)
-	if meaning && s.MeaningStatementBound > 0 {
-		left = s.MeaningStatementBound
+	if meaning {
+		left = cmp.Or(s.MeaningStatementBound, left)
 	}
 	var rows pgx.Rows
 	switch {
@@ -605,16 +605,12 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	case parameters.Versions != nil:
 		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
 	default:
-		var statementLimit time.Duration
-		if meaning {
-			statementLimit = s.MeaningStatementBound
-		}
-		if waited || queue != nil || statementLimit > 0 {
+		if waited || queue != nil {
 			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
 				return searchPage{}, SearchEndedAt(err, bound)
 			}
 		}
-		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, statementLimit)
+		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments)
 	}
 	if err != nil {
 		SearchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))

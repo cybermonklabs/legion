@@ -1012,9 +1012,9 @@ func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T)
 				slices.ContainsFunc(slices.Collect(maps.Keys(kept)), func(member string) bool { return namesIssuesIn(refusal.Body, member) })
 		})
 	}
-	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, namesIssues)
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, namesIssues)
 	checked := map[string]int{}
-	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(rig.Served)) {
+	for _, route := range testserver.ServedRoutes(rig.Served) {
 		if !namesIssues(route) {
 			continue
 		}

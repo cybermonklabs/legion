@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -17,26 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func readSearchItemOf(t *testing.T, store *Store, artifactID string) (text, vector string, ok bool) {
-	t.Helper()
-	rows, err := store.Pool.Query(context.Background(),
-		`select text, search::text from search_items where kind = 'document' and id = $1`, artifactID)
-	if err != nil {
-		t.Fatalf("read the search item of %s: %v", artifactID, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := rows.Scan(&text, &vector); err != nil {
-			t.Fatalf("read the search item of %s: %v", artifactID, err)
-		}
-		ok = true
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the search item of %s: %v", artifactID, err)
-	}
-	return text, vector, ok
-}
 
 // TestATextFilesTextIsADocumentItemOfTheSearchTable: a text file's file text reaches the search
 // table as the item of a document: its text the file's name, its slug and its file text, and its

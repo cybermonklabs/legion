@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "agent_interrupts.go",
         "agent_rewinds.go",
+        "agent_setting_change.go",
         "agent_settings.go",
         "ask_as_of.go",
         "bridge_access_testhooks.go",
@@ -96,6 +97,7 @@ go_library(
         "route_api_v2_agents_{session_id}_messages+get.go",
         "route_api_v2_agents_{session_id}_messages+post.go",
         "route_api_v2_agents_{session_id}_rewinds+post.go",
+        "route_api_v2_agents_{session_id}_settings+patch.go",
         "route_api_v2_broadcasts+get.go",
         "route_api_v2_broadcasts+post.go",
         "route_api_v2_broadcasts_{id}+get.go",
@@ -144,7 +146,10 @@ go_library(
         "write_queue.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/conversations",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",

@@ -55,6 +55,14 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
+	"PATCH /api/v2/agents/{session_id}/settings": {
+		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.InvalidInput},
+		{Name: "both model and thinking", Change: refusalBody("thinking", "high"), Code: apicode.InvalidInput},
+		{Name: "an empty model", Change: refusalBody("model", ""), Code: apicode.InvalidInput},
+		{Name: "a member that is no setting", Change: refusalBody("effort", "high"), Code: apicode.InvalidInput},
+		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
+		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+	},
 	"GET /api/v2/agents": {
 		{Name: "an after outside the order of session_id", Change: refusalAfterInTheOrderOfHeartbeats, Code: apicode.InvalidInput},
 		{Name: "the pods of no named session", Change: refusalQuery("include", "pod"), Code: apicode.InvalidInput},

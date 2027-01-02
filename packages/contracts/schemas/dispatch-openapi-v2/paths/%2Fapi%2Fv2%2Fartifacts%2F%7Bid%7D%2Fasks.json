@@ -228,7 +228,7 @@
     }
   },
   "post": {
-    "description": "Open a question ask on a project document, a bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high or blocking. asked_of names a signed-in person's email; otherwise the project default receives the ask. A limited member can name only themselves, the project owner, and people who wrote, acted, or were named on items the member can read in the project. Other emails are refused with 400 ASSIGNEE_NOT_ALLOWED. No question is opened for or handed to a person who can't read its project: where the person in asked_of can't, or the one whom an ask without asked_of would wait on, the answer is 400 ASSIGNEE_NOT_ALLOWED and nothing is written. A limited member's Markdown mention of anyone outside that set does not notify them or list them in people. dry_run=true opens nothing: it compares the question with those that a person already answered in the project or on the issue's parent, under the id in comparison, and answers 200 within 15 seconds. outcome is passed; refused, with at most 5 earlier questions in matches and the person the new one would go to in would_go_to; or not_made, with its reason. It refuses what the create refuses, and it keeps no answer under an Idempotency-Key. Then send the create without dry_run: comparison names the comparison, or with force the refusal that the ask goes past, and unread says that no result was heard. None of the three refuses the ask, and the answer's comparison {id, outcome, reason?, refusal_unknown?} is how the ask left the record of it. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the document's project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
+    "description": "Open a question ask on a project document, a bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high or blocking. asked_of names a signed-in person's email; otherwise the project default receives the ask. A limited member can name only themselves, the project owner, and people who wrote, acted, or were named on items the member can read in the project. Other emails are refused with 400 ASSIGNEE_NOT_ALLOWED. No question is opened for or handed to a person who can't read its project: where the person in asked_of can't, or the one whom an ask without asked_of would wait on, the answer is 400 ASSIGNEE_NOT_ALLOWED and nothing is written. A limited member's Markdown mention of anyone outside that set does not notify them or list them in people. dry_run=true opens nothing: it compares the question with those that a person already answered in the project or on the issue's parent, under the id in comparison, and answers 200 within 15 seconds. outcome is passed; refused, with at most 5 earlier questions in matches and the person the new one would go to in would_go_to; or not_made, with its reason. It refuses what the create refuses, and it keeps no answer under an Idempotency-Key. Then send the create without dry_run: comparison names the comparison, or with force the refusal that the ask goes past, and unread says that no result was heard. None of the three refuses the ask, and the answer's comparison {id, outcome, reason?, refusal_unknown?} is how the ask left the record of it. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the document's project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND. With the query dry_run=true the route checks the write as it would check it now, with image uploads planned before it in uploads, each {name, size, mime, header} and one more picture after pictures, in order: Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses it where the upload would be refused, and checks the question with every picture's line. An upload that the upload route would refuse as invalid, or whose name stands for a document of another kind or an issue's plan or Verification document, is 400 INVALID_INPUT naming uploads, and a name past the bound of a new artifact's name or reference key is 400 CAP_EXCEEDED. It answers the refusal the write or an upload would meet, and it stores neither the write nor an upload. A dry run holds no Idempotency-Key or invocation step and names no write recipients: a repeat checks again. A write whose uploads names any upload, without dry_run=true, is 400 INVALID_ASK. Only when every check passes does it compare the question as dry_run=true says above, so a refused dry run leaves no record of a comparison. A dry run gives each upload the address its upload to the document's project would get.",
     "operationId": "postApiV2ArtifactsByIdAsks",
     "parameters": [
       {
@@ -289,7 +289,7 @@
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/CreateAskInput"
+            "$ref": "#/components/schemas/CreateAskV2Input"
           }
         }
       },
@@ -465,6 +465,7 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "CAP_EXCEEDED": 400,
+      "DECISIONS_ARE_NODES": 409,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_RETIRED": 409,
@@ -481,6 +482,7 @@
       "INTERNAL": 500,
       "INVALID_ANCHOR": 400,
       "INVALID_ASK": 400,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,

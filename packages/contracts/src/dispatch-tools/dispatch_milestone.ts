@@ -62,6 +62,15 @@ export function dispatch_milestone() {
         .describe("Your honest delivery estimate in RFC 3339 format. Update it when facts change.")
         .optional(),
       clear_expected: z.boolean().describe("Clear the expected delivery time for set.").optional(),
+      status: z
+        .enum(["not_started", "under_way", "blocked"])
+        .nullable()
+        .optional()
+        .describe("Your milestone status. Use done to mark the milestone complete."),
+      status_note: z
+        .string()
+        .describe("The reason required for blocked, at most 200 characters.")
+        .optional(),
       due_date: z
         .string()
         .describe("A date a person gave you (YYYY-MM-DD). Pass an empty string to clear it.")

@@ -98,7 +98,7 @@ func fillSizeTemplate(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-var rulesWritingMessages = newRuleSet(RulesVersion, messageKindRules(), postBody, true)
+var rulesWritingMessages = newRuleSet(RulesVersion, messageKindRules(), postBody)
 
 func messageKindRules() map[string]rule {
 	rules := maps.Clone(versionRules)

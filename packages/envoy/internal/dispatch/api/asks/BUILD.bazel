@@ -4,6 +4,7 @@ go_library(
     name = "asks",
     srcs = [
         "approve_policy.go",
+        "ask_dry_runs.go",
         "ask_kit.go",
         "ask_rewrite.go",
         "ask_rewrite_stream.go",
@@ -57,7 +58,10 @@ go_library(
         "v2_projects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/asks",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
@@ -83,6 +87,7 @@ go_library(
         "//packages/envoy/internal/dispatch/draftstream",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/inbox/threads",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",

@@ -22,4 +22,8 @@ conversations.agentChangeInput held_messages.reason none
 conversations.agentInterruptInput turn_id none
 conversations.agentRewindInput cursor none
 conversations.agentRewindInput seq none
+conversations.agentSettingInput model none
+conversations.agentSettingInput thinking none
+map[string]jsontext.Value {key} none
+map[string]jsontext.Value {} none a frame or a history page of a test, which the relay passes on as text and nothing resolves
 path agents/{session_id} none

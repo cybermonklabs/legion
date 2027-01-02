@@ -19,7 +19,10 @@ go_library(
         "tool.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/acpview",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/acpclient",
         "//packages/envoy/acprelay",
@@ -56,6 +59,7 @@ go_test(
         "relay_test.go",
         "rewind_test.go",
         "sets_test.go",
+        "settings_test.go",
         "tool_test.go",
     ],
     args = [

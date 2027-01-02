@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"mime"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -19,43 +18,47 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 )
 
 // Request is what the chain read of one request before the operation's handler, from which the
 // binding fills a typed handler's input: the path values, the headers, the body's bytes (Raw), the API
 // version and the caller resolver, and the decoder's read at an address that the decoder reads
 // (Query, Values, Body, Members, File). Huma hands a typed handler a context alone, so the chain puts
-// the value there (WithRequest); a handler outside package api that takes the request itself reads it
-// from the request's context (RequestOf).
+// the value there (WithRequest), where RequestOf reads it.
 //
 // PathValue is the request's own PathValue. ReadInput is the input reader a module declares for a
-// request the decoder does not read. ErrorWriter answers an error as the server's error writer
-// does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
-// for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
-// typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
+// request the decoder does not read. Page is the page that the decoder opened for a list that declares
+// its orders (Policy.Orders), and OpenPage opens it where Huma read the query, for Chain.Page. Problem is
+// the server's refusal for an error that a typed handler returned, for ProblemFor; its error line names
+// operation as its site. Refused is told the refusal that a typed handler or its body's own check returned
+// ready-made, which Huma writes itself, so that the
 // server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
 // request's Idempotency-Key, with no answer kept under it, where the request was refused before its
 // handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
-// LeaveOut.
+// LeaveOut. DryRun says that the chain admitted the request as a dry run (Policy.DryRunKey): a handler
+// takes it from here alone, since a request that only its own input calls a dry run was admitted as the
+// write, and its answer is kept as the write's.
 type Request struct {
-	Query       any
-	Values      map[string][]string
-	Body        any
-	Members     map[string]json.RawMessage
-	Raw         []byte
-	File        *UploadFile
-	MediaType   string
-	PathValue   func(name string) string
-	Headers     http.Header
-	Version     int
-	Callers     Callers
-	ReadInput   func() (any, error)
-	ErrorWriter func(w http.ResponseWriter, r *http.Request, err error)
-	Problem     func(ctx context.Context, operation string, err error) *Problem
-	Refused     func(refusal *Problem)
-	DropAnswer  func()
-	LeaveOut    func(members ...string)
+	Query      any
+	Values     map[string][]string
+	Body       any
+	Members    map[string]json.RawMessage
+	Raw        []byte
+	Page       *keyset.Page
+	OpenPage   func(own func(url.Values) bool, order keyset.Order, limit int) (*keyset.Page, error)
+	File       *UploadFile
+	MediaType  string
+	PathValue  func(name string) string
+	Headers    http.Header
+	Version    int
+	Callers    Callers
+	ReadInput  func() (any, error)
+	Problem    func(ctx context.Context, operation string, err error) *Problem
+	Refused    func(refusal *Problem)
+	DropAnswer func()
+	LeaveOut   func(members ...string)
+	DryRun     bool
 
 	writer            http.ResponseWriter
 	address           *url.URL
@@ -83,16 +86,6 @@ func WithRequest(ctx context.Context, request *Request) context.Context {
 func RequestOf(ctx context.Context) (*Request, bool) {
 	request, ok := ctx.Value(requestKey{}).(*Request)
 	return request, ok
-}
-
-// LeaveOut names members of the answer, as JSON Pointers, that the records at a past time cannot
-// give: the answer omits each and lists it in Dispatch-As-Of-Absent. The operation's policy declares
-// them (Policy.AbsentFields), and a handler calls it before it writes its status. An answer of the
-// present gives every member.
-func LeaveOut(ctx context.Context, members ...string) {
-	if request, ok := RequestOf(ctx); ok && request.LeaveOut != nil {
-		request.LeaveOut(members...)
-	}
 }
 
 // Callers resolves the request's caller in each form a handler asks for. Each value is whatever
@@ -180,10 +173,8 @@ type Binding struct {
 	shape    inputShape
 	output   reflect.Type
 	hooks    Hooks
-	typed    bool
 	handled  bool
 	register func(api huma.API, facts OperationFacts)
-	handler  http.HandlerFunc
 	reader   func(*http.Request) (any, error)
 }
 
@@ -198,6 +189,14 @@ func (binding Binding) WithInputReader(read func(*http.Request) (any, error)) Bi
 // (OperationFacts.ServedBefore). The composition says so of it, and its module does not know.
 func (binding Binding) AtServedAddress() Binding {
 	binding.facts.ServedBefore = true
+	return binding
+}
+
+// HumaReadsV2 is binding at a served address, whose /api/v2 requests Huma reads from now on, with the
+// codes of a new address, while the decoder goes on reading those of /api/v1. So an operation of both
+// versions need not wait for the end of /api/v1.
+func (binding Binding) HumaReadsV2() Binding {
+	binding.facts.ServedBefore, binding.facts.HumaReadsV2 = true, true
 	return binding
 }
 
@@ -229,22 +228,16 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		}
 		return output, err
 	}
-	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
+	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
-			return handle(ctx, input, shape.complete)
+			return handle(ctx, input, func(value reflect.Value, request *Request) error {
+				if err := shape.complete(value, request); err != nil {
+					return err
+				}
+				return shape.openPage(facts.Policy, value, request)
+			})
 		}, func(ctx context.Context) (*O, error) {
 			return handle(ctx, new(I), shape.fill)
-		})
-	}}
-}
-
-// BindHandler binds a generated operation to a handler that takes the request and the writer the
-// chain gives it, and reads its input with Operation.Input; Huma's own read and write steps never run.
-func BindHandler[I, O any](op Operation[I, O], h http.HandlerFunc, hooks Hooks) Binding {
-	facts, shape := op.Facts(), op.input()
-	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, handled: h != nil, handler: h, register: func(api huma.API, facts OperationFacts) {
-		register[I, O](api, facts, shape, nil, func(context.Context) (*O, error) {
-			return nil, fmt.Errorf("%s %s: Huma reached the handler step of a generated operation", facts.Ref.Method, facts.Ref.Path)
 		})
 	}}
 }
@@ -281,36 +274,26 @@ func (binding Binding) Handled() bool { return binding.handled }
 // Layer is what the composition gives the policy layer: the chain that the server builds for an
 // operation; its read of a request into the request value; and which hooks a policy reads. Chain gets
 // the operation as it is registered at the version served, since the server reads the version and the
-// pattern from its path. TestHooks is the server's test-hooks flag, without which Compose serves
-// no test hook.
+// pattern from its path.
 type Layer struct {
-	Chain     func(OperationFacts) func(http.Handler) http.Handler
-	Request   func(*http.Request) *Request
-	Needs     func(OperationFacts) HookNeeds
-	TestHooks bool
+	Chain   func(OperationFacts) func(http.Handler) http.Handler
+	Request func(*http.Request) *Request
+	Needs   func(OperationFacts) HookNeeds
 }
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
-// serves its operation. Before it serves anything, it refuses a binding whose form does not match its
-// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, and
-// one whose input its reader at a version cannot read.
+// serves its operation. Before it serves anything, it refuses a binding whose input reader does not match
+// who reads its operation's request, one that lacks a lookup its policy reads, so no nil lookup is reached
+// at request time, and one whose input its reader at a version cannot read.
 //
-// Huma answers a typed operation as one that accepts application/json, since the server answers JSON
+// Huma answers an operation as one that accepts application/json, since the server answers JSON
 // whatever the client accepts; the handler reads the headers that the client sent. Two operations of
 // one served path are the mux's to refuse.
 func Compose(api huma.API, layer Layer, bindings []Binding) error {
 	for _, binding := range bindings {
 		facts := binding.facts
 		switch {
-		case binding.typed && facts.Generated:
-			return fmt.Errorf("%s %s of module %s is generated and bound to a typed handler: bind it with BindHandler",
-				facts.Ref.Method, facts.Ref.Path, facts.Module)
-		case !binding.typed && !facts.Generated:
-			return fmt.Errorf("%s %s of module %s is bound with BindHandler and was not made with Generated: bind it with Bind",
-				facts.Ref.Method, facts.Ref.Path, facts.Module)
-		}
-		switch {
-		case binding.typed && facts.needsReader() && binding.reader == nil:
+		case facts.needsReader() && binding.reader == nil:
 			return fmt.Errorf("%s %s of module %s: the decoder does not read its request, and its binding gives no input reader (WithInputReader)",
 				facts.Ref.Method, facts.Ref.Path, facts.Module)
 		case !facts.readByModule() && binding.reader != nil:
@@ -348,9 +331,6 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 		}
 	}
 	for _, binding := range bindings {
-		if binding.facts.Policy.TestHook && !layer.TestHooks {
-			continue
-		}
 		for _, version := range []int{1, 2} {
 			if facts, served := binding.facts.At(version); served {
 				binding.serve(api, layer, facts)
@@ -367,15 +347,15 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 	if facts.Reader == ReadByHuma {
 		registered.Huma.MaxBodyBytes = -1
 		registered.Huma.RejectUnknownQueryParameters = true
-		registered.Huma.Middlewares = append(huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+		registered.Huma.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
 				_ = huma.WriteErr(api, ctx, http.StatusBadRequest, err.Error(), err)
 				return
 			}
 			next(ctx)
-		}}, registered.Huma.Middlewares...)
+		}}
 	}
-	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
+	binding.register(layeredAPI{API: api, textChecked: facts.Body.TextChecked, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
 	}}, registered)
 }
@@ -396,10 +376,6 @@ func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Ope
 			}
 			raw = value.Raw
 			r = r.WithContext(WithRequest(r.Context(), value))
-		}
-		if !binding.typed {
-			binding.handler(w, r)
-			return
 		}
 		asked := r.WithContext(r.Context())
 		asked.Header = r.Header.Clone()
@@ -449,7 +425,16 @@ func (readContext) SetReadDeadline(time.Time) error { return nil }
 // layeredAPI mounts an operation behind the chain that chain builds around Huma's own work on it.
 type layeredAPI struct {
 	huma.API
-	chain func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+	textChecked bool
+	chain       func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+}
+
+// Unmarshal is the wrapped API's, which is not told the operation whose body it reads.
+func (api layeredAPI) Unmarshal(contentType string, data []byte, into any) error {
+	if api.textChecked {
+		return ReadJSONWithNUL(data, into)
+	}
+	return api.API.Unmarshal(contentType, data, into)
 }
 
 // Config is the wrapped API's, which Huma asks an API for outside the huma.API interface.
@@ -483,27 +468,10 @@ type Raw struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               []byte
 }
-
-// RawOrJSON is an answer that is JSON or bytes by request: Body holds a T, which Huma writes through its
-// JSON format, or a []byte, which Huma writes as it is.
-type RawOrJSON[T any] struct {
-	JSONOf[T]
-	Status             int
-	ContentType        string `header:"Content-Type" hidden:"true"`
-	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
-	Body               any
-}
-
-// JSONOf names the type of an answer's JSON where the output's Body does not. An output embeds it.
-type JSONOf[T any] struct{}
-
-func (JSONOf[T]) jsonType() reflect.Type { return reflect.TypeFor[T]() }
 
 // answerType is the type that output answers as JSON, or nil where it answers only bytes or a stream, or
 // nothing.
@@ -524,120 +492,3 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 // Stream is an answer whose body function sets its headers and status, then writes and flushes
 // each frame through the Huma context's BodyWriter.
 type Stream = huma.StreamResponse
-
-// Answer is one decoded answer of an operation: its status and headers, and its output, whose
-// body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
-// stream, its frames. A JSONOrEvents is one of the two: its Value, or the frames. WriteRecipients is
-// the write_recipients member that the server adds to a write's answer, as its JSON, which no output
-// type states; it is nil where the answer holds none.
-type Answer[O any] struct {
-	Status          int
-	Header          http.Header
-	Output          *O
-	Frames          [][]byte
-	WriteRecipients json.RawMessage
-}
-
-// Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
-// answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
-// write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
-// content type; a stream into its frames, each ending at a blank line. An answer 204 or 304 has no
-// body, and the output's stays empty.
-func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
-	return op.decode(status, header, body, true)
-}
-
-func (op Operation[I, O]) decode(status int, header http.Header, body []byte, strict bool) (Answer[O], error) {
-	answer := Answer[O]{Status: status, Header: header}
-	if status >= http.StatusBadRequest {
-		var refusal refusalform.ErrorBody
-		if err := json.Unmarshal(body, &refusal); err != nil {
-			return answer, fmt.Errorf("%s %s answered %d with no refusal body: %w", op.Huma.Method, op.Huma.Path, status, err)
-		}
-		return answer, NewProblem(status, refusal.Code, refusal.Error, json.RawMessage(body), header)
-	}
-	output := new(O)
-	value := reflect.ValueOf(output).Elem()
-	if field := value.FieldByName("Status"); field.IsValid() && field.Kind() == reflect.Int {
-		field.SetInt(int64(status))
-	}
-	if field := value.FieldByName("ContentType"); field.IsValid() && field.Kind() == reflect.String {
-		field.SetString(header.Get("Content-Type"))
-	}
-	bodyField := value.FieldByName("Body")
-	decodeInto := func(into any) error {
-		stated := body
-		if op.Huma.Method != http.MethodGet {
-			stated, answer.WriteRecipients = splitRecipients(body)
-		}
-		decoder := json.NewDecoder(bytes.NewReader(stated))
-		if strict {
-			decoder.DisallowUnknownFields()
-		}
-		if err := decoder.Decode(into); err != nil {
-			return fmt.Errorf("%s %s: decode its %d answer into %T: %w", op.Huma.Method, op.Huma.Path, status, into, err)
-		}
-		return nil
-	}
-	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
-	either, both := any(output).(jsonOrEvents)
-	switch {
-	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
-	case both && media != EventStreamType:
-		if err := decodeInto(either.json()); err != nil {
-			return answer, err
-		}
-	case bodyField.Kind() == reflect.Func:
-		answer.Frames = splitFrames(body)
-	case bodyField.Type() == reflect.TypeFor[[]byte]():
-		bodyField.SetBytes(body)
-	case bodyField.Kind() == reflect.Interface:
-		typ, err := answerType(value.Type())
-		if err != nil {
-			return answer, err
-		}
-		if media != "application/json" {
-			bodyField.Set(reflect.ValueOf(body))
-			break
-		}
-		decoded := reflect.New(typ)
-		if err := decodeInto(decoded.Interface()); err != nil {
-			return answer, err
-		}
-		bodyField.Set(decoded.Elem())
-	default:
-		if err := decodeInto(bodyField.Addr().Interface()); err != nil {
-			return answer, err
-		}
-	}
-	answer.Output = output
-	return answer, nil
-}
-
-func splitRecipients(body []byte) (stated, recipients []byte) {
-	var members map[string]json.RawMessage
-	if json.Unmarshal(body, &members) != nil || members[RecipientsMember] == nil {
-		return body, nil
-	}
-	recipients = members[RecipientsMember]
-	delete(members, RecipientsMember)
-	stated, err := json.Marshal(members)
-	if err != nil {
-		return body, nil
-	}
-	return stated, recipients
-}
-
-func splitFrames(body []byte) [][]byte {
-	var frames [][]byte
-	for len(body) > 0 {
-		end := bytes.Index(body, []byte("\n\n"))
-		if end < 0 {
-			frames = append(frames, body)
-			break
-		}
-		frames = append(frames, body[:end+2])
-		body = body[end+2:]
-	}
-	return frames
-}

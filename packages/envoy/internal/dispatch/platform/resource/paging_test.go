@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package resource_test
 
 import (
@@ -47,7 +49,7 @@ type thingsInput struct {
 	address url.URL
 }
 
-// Resolve takes the address of the request, which routing.Chain gives to an input of Dispatch.
+// Resolve takes the address of the request, from which the server opens the page of an input of Dispatch.
 func (in *thingsInput) Resolve(ctx huma.Context) []error {
 	in.address = ctx.URL()
 	return nil
@@ -109,7 +111,11 @@ func (list *things) serve(order keyset.Order) {
 	for _, path := range []string{"/things", "/stuff", "/things/{of}"} {
 		huma.Register(api, huma.Operation{Method: http.MethodGet, Path: path, OperationID: path, RejectUnknownQueryParameters: true},
 			func(ctx context.Context, in *thingsInput) (*thingsOutput, error) {
-				page, err := paging.Open(&in.address, in.Limit, in.Include...)
+				opened, err := keyset.Open(order, in.address.EscapedPath(), in.address.Query(), in.Limit)
+				if err != nil {
+					return nil, huma.Error400BadRequest(err.Error())
+				}
+				page, err := paging.Open(&opened, in.Include...)
 				if refused, ok := errors.AsType[*apicode.Refused](err); ok {
 					return nil, huma.NewError(refused.Code.Status(), fmt.Sprintf("%s of %s: %s", refused.Code.Name(), refused.Input, refused.Message))
 				} else if err != nil {
@@ -378,10 +384,10 @@ func TestAPageTokenFitsItsListAlone(t *testing.T) {
 	backwards := *list.page("/things?colour=red&limit=2", "").Next
 	list.serve(byName)
 	for address, want := range map[string]string{
-		strings.Replace(first, "red", "blue", 1):       "PAGE_TOKEN_FILTERS of page_token",
-		backwards:                                      "PAGE_TOKEN_FILTERS of page_token",
-		strings.Replace(first, "/things", "/stuff", 1): "PAGE_TOKEN_INVALID of page_token",
-		"/things?page_token=bad":                       "PAGE_TOKEN_INVALID of page_token",
+		strings.Replace(first, "red", "blue", 1):       keyset.ErrFilters.Error(),
+		backwards:                                      keyset.ErrFilters.Error(),
+		strings.Replace(first, "/things", "/stuff", 1): keyset.ErrToken.Error(),
+		"/things?page_token=bad":                       keyset.ErrToken.Error(),
 		"/things?include=text&limit=21":                "INVALID_INPUT of limit: limit must be one integer from 0 to 20 (default 20) with include=text, which renders each listed row",
 		"/things?include=text,size&limit=50":           "INVALID_INPUT of limit: limit must be one integer from 0 to 20 (default 20) with include=text or include=size, which render each listed row",
 		"/things?offset=0":                             "offset",
@@ -397,27 +403,6 @@ func TestAPageTokenFitsItsListAlone(t *testing.T) {
 	}
 	if none := list.page("/things?limit=0", ""); none.Items == nil || len(none.Items) != 0 || none.Total != 8 || none.Next != nil {
 		t.Errorf("limit=0 answers %+v, want no row, the count and no next page", none)
-	}
-}
-
-// TestEachRefusalHasTheCodeThatThePolicyNames holds that a list answers the refusals of its policy.
-func TestEachRefusalHasTheCodeThatThePolicyNames(t *testing.T) {
-	list := newThings(t, byName)
-	list.seed("")
-	addresses := map[apicode.Condition]string{
-		apicode.LimitOutOfBounds:           "/things?include=text&limit=21",
-		apicode.PageTokenUnreadable:        "/things?page_token=bad",
-		apicode.ContinuationOfOtherFilters: *list.page("/things?limit=2", "").Next + "&colour=red",
-	}
-	refusals := resource.PagedBy(byName).Refusals()
-	if len(refusals) != len(addresses) {
-		t.Errorf("the policy names %d refusals, want the %d of a page", len(refusals), len(addresses))
-	}
-	for _, refusal := range refusals {
-		address, want := addresses[refusal.Condition], refusal.Code.Name()+" of "
-		if w := list.get(address, ""); w.Code != refusal.Code.Status() || !strings.Contains(w.Body.String(), want) {
-			t.Errorf("GET %s answers %d %s, and the policy names %d %s", address, w.Code, w.Body, refusal.Code.Status(), refusal.Code.Name())
-		}
 	}
 }
 
@@ -455,7 +440,7 @@ func TestAPageWithAMemberOfEachRowIsSmaller(t *testing.T) {
 
 // TestAnEmptyListAnswersAnEmptyArray holds that items is never null, in an answer and in the document.
 func TestAnEmptyListAnswersAnEmptyArray(t *testing.T) {
-	page, err := resource.PagedBy(byName).Open(&url.URL{Path: "/things"}, 1)
+	page, err := resource.PagedBy(byName).Open(&keyset.Page{Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,11 +489,11 @@ func TestAListComposesWithItsPolicy(t *testing.T) {
 	}
 }
 
-// TestAPageWithoutAnAddressIsNotOpened holds that the list then fails, and names no next page that lacks
-// the request's other keys.
-func TestAPageWithoutAnAddressIsNotOpened(t *testing.T) {
-	if page, err := resource.PagedBy(byName).Open(nil, 1); err == nil {
-		t.Errorf("a page with no address opens as %+v", page)
+// TestAListWhosePageTheServerDidNotOpenFails holds that a list whose policy leaves out its order is no list of
+// one endless page.
+func TestAListWhosePageTheServerDidNotOpenFails(t *testing.T) {
+	if page, err := resource.PagedBy(byName).Open(nil); err == nil {
+		t.Errorf("a page that the server did not open is %+v", page)
 	}
 }
 
@@ -529,7 +514,7 @@ func TestAWrongOrderStopsTheStart(t *testing.T) {
 	if said := stops(byName); said != nil {
 		t.Errorf("a list by name is not declared: %v", said)
 	}
-	if page, err := (resource.Paging{}).Open(&url.URL{Path: "/things"}, 1); err == nil {
+	if page, err := (resource.Paging{}).Open(&keyset.Page{Limit: 1}); err == nil {
 		t.Errorf("a list with no order opens the page %+v", page)
 	}
 }

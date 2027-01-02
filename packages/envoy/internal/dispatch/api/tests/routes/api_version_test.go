@@ -31,11 +31,11 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 	ignore := func(apirefusal.Violation) {}
 	outer := &apirefusal.RoutePolicy{
 		Route: "GET /api/v2/outer", HandlerCodes: apicode.NewSet(apicode.InternalError),
-		LayerCodes: apicode.NewSet(), CheckLayer: true, Hooks: apirefusal.PolicyHooks{Report: ignore},
+		LayerCodes: apicode.NewSet(), Hooks: apirefusal.PolicyHooks{Report: ignore},
 	}
 	inner := &apirefusal.RoutePolicy{
 		Route: "POST /api/v2/inner", HandlerCodes: apicode.NewSet(apicode.InternalError),
-		LayerCodes: apicode.NewSet(apicode.OriginRefused), CheckLayer: true, Hooks: apirefusal.PolicyHooks{Report: ignore},
+		LayerCodes: apicode.NewSet(apicode.OriginRefused), Hooks: apirefusal.PolicyHooks{Report: ignore},
 	}
 	for _, row := range []struct {
 		name   string
@@ -102,7 +102,7 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 	}
 	hooked := apptest.Table(true)
 	index := slices.IndexFunc(hooked, func(route core.ApiRouteForTest) bool {
-		return route.TestHook.Marked() && !testserver.MadeUp(route) && route.Version == core.ApiV2ForTest && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
+		return route.TestHook.Marked() && route.Version == core.ApiV2ForTest && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
 	})
 	if index < 0 {
 		t.Fatal("no test hook is a GET under /api/v2 without a path parameter to answer a plain refusal")

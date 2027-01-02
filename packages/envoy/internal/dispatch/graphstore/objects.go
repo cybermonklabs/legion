@@ -53,10 +53,6 @@ func AskNode(id, project string, parties []string, who model.Actor, at time.Time
 	return objectNode(TypeAsk, id, project, parties, who, at)
 }
 
-func MessageNode(id, project string, parties []string, who model.Actor, at time.Time) Node {
-	return objectNode(TypeMessage, id, project, parties, who, at)
-}
-
 func objectNode(nodeType NodeType, id, project string, parties []string, who model.Actor, at time.Time) Node {
 	return Node{
 		Type: nodeType, ID: id,

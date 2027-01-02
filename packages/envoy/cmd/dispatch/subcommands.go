@@ -16,7 +16,6 @@ import (
 
 	"github.com/pmezard/go-difflib/difflib"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -219,10 +218,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		if *version != 0 && file.Version != *version {
 			continue
 		}
-		path, fix := *out, "`envoy-dispatch openapi`"
-		if file.Path == api.OpenAPITestHooksDocumentPath {
-			fix = "`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy"
-		}
+		path, fix := *out, file.WrittenBy
 		if path == "" {
 			found, err := committedOpenAPIPath(file.Path)
 			if err != nil {

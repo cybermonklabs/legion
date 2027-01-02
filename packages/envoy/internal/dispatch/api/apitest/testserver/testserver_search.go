@@ -20,10 +20,6 @@ func searchTestInput(options apitest.SearchTestOptions) search.SearchDepsInput {
 	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchReranking: options.Reranking, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted, SearchLiveMean: options.SearchLiveMean}
 }
 
-func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
-	deps.SearchItemsWorkerRuns = options.SearchItemsWorkerRuns
-}
-
 func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTest) {
 	(*api.ServerCutStatementBoundForTest(served)) = options.CutStatementBound
 	(*api.ServerSearchBesideWaitForTest(served)) = apitest.OnOneConnection

@@ -101,8 +101,10 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 				r.Body = routing.RequestBody{}
 				r.CLI[0].Bind = []routing.CLIBind{{CLIInput: routing.CLIInput{In: routing.PartBody, Name: "body"}, Item: true}}
 			}, `body input "body"`},
-			{"opaque-body", func(r *core.RouteRowForTest) {
-				r.Body = routing.RequestBody{Kind: routing.BodyBytes, Opaque: "The request contains file bytes."}
+			{"upload-body", func(r *core.RouteRowForTest) {
+				r.Body = routing.RequestBody{Kind: routing.BodyUpload, Type: struct {
+					Name string `json:"name"`
+				}{}}
 				r.CLI[0].Bind = []routing.CLIBind{{CLIInput: routing.CLIInput{In: routing.PartBody, Name: "body"}, Item: true}}
 			}, `body input "body"`},
 			{"other-state-arm", func(r *core.RouteRowForTest) { selectCLIArm(r, routing.PartBody, "state", "open", "reason") }, `body input "reason"`},

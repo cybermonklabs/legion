@@ -70,7 +70,6 @@ type RouteTour struct {
 	DocumentsDown               *atomic.Bool
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
-	beside                      []core.ApiRouteForTest
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -222,6 +221,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	}
 	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	agentStream.SetTakeBack(apitest.InterruptTestSession, nil, nil)
+	agentStream.SetAnswer(apitest.InterruptTestSession, nil)
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()

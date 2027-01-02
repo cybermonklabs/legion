@@ -139,6 +139,7 @@ type contextFrame struct {
 type settingsFrame struct {
 	head
 	Reported bool      `json:"reported"`
+	Settable bool      `json:"settable"`
 	Model    string    `json:"model,omitempty"`
 	Models   []string  `json:"models"`
 	Thinking *thinking `json:"thinking"`

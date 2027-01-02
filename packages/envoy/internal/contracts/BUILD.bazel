@@ -16,7 +16,6 @@ go_library(
         "dispatch_actor_json.go",
         "dispatch_check_state.go",
         "dispatch_child_event.go",
-        "dispatch_event_relationships.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "dispatch_issue_event.go",
@@ -46,7 +45,10 @@ go_library(
         "workflow_run.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/contracts",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -75,7 +77,6 @@ go_test(
         "dispatch_actor_json_test.go",
         "dispatch_artifact_event_test.go",
         "dispatch_check_state_test.go",
-        "dispatch_event_relationships_test.go",
         "dispatch_frame_test.go",
         "dispatch_issue_event_test.go",
         "dispatch_reference_test.go",

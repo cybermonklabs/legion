@@ -6,9 +6,5 @@ const (
 	SortClosed = "closed_at"
 )
 
-type Keys struct {
-	Sort       string
-	Descending bool
-}
-
-func (k Keys) Rank() bool { return k.Sort == SortRank }
+// RankOrder orders the issues i by rank, those of one rank by creation, and those of one time by key.
+const RankOrder = `i.rank asc, i.created_at asc, i.key collate "C" asc`

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "humadoc",
     srcs = [
@@ -12,8 +14,12 @@ go_library(
     ],
     embedsrcs = ["huma-output-places.txt"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/humadoc",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//packages/envoy/dispatchops/priorities",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/internal/dispatch/app/humaconfig",
@@ -29,6 +35,7 @@ go_test(
     timeout = "short",
     srcs = [
         "against_test.go",
+        "huma_reads_test.go",
         "humadoc_test.go",
         "join_test.go",
         "key_order_test.go",
