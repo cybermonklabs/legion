@@ -55,7 +55,21 @@ func startBusEnvoy(t *testing.T, sessions ...envoytest.Session) *busEnvoy {
 	server, natsURL := testnats.Start(t)
 	b := serveBusEnvoy(t, natsURL, sessions...)
 	b.server = server
+	b.addTheDurableAStopWaitsFor()
 	return b
+}
+
+func (b *busEnvoy) addTheDurableAStopWaitsFor() {
+	b.t.Helper()
+	testnats.CreateStreamOn(b.t, b.conn, bus.StreamConfig())
+	js, err := b.conn.JetStream()
+	if err != nil {
+		b.t.Fatalf("open JetStream: %v", err)
+	}
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		b.t.Fatalf("create the durable %s: %v", durable.Durable, err)
+	}
 }
 
 func serveBusEnvoy(t *testing.T, natsURL string, sessions ...envoytest.Session) *busEnvoy {
