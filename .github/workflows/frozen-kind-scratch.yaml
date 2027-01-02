@@ -14,4 +14,4 @@ jobs:
     with:
       commit: ${{ github.sha }}
       program: omp
-      cases: '["frozen-pod:paused"]'
+      cases: '["frozen-pod:paused", "frozen-pod:microvm-hypervisor"]'
