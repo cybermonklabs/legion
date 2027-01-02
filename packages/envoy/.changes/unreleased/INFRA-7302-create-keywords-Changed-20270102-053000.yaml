@@ -1,0 +1,6 @@
+component: Dispatch
+kind: Changed
+body: The check for related items that runs on a new issue, a new ask or a new question in a document answers faster where its words match many items. It puts the matches in order first, and looks up who may read them only from the top, until the list is full. The items and their order stay the same.
+time: 2027-01-02T05:30:00.000000000Z
+custom:
+  Issue: INFRA-7302

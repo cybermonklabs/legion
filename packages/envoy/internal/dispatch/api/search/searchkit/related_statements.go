@@ -2,7 +2,10 @@ package searchkit
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,7 +21,7 @@ const (
 
 var (
 	relatedKeywordMatchesQuery = relatedMatchesQOpener(relatedMatchesSeen) + relatedTermWeights(3) +
-		relatedKeywordMatches(relatedMatchesSeen) + `select kind, id, written_at, r from keyword_matches`
+		relatedKeywordMatches(relatedMatchesSeen)
 	relatedKeywordQuery          = relatedOpener(9, relatedKeywordSeen) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
 	relatedKeywordExcludingQuery = relatedOpener(9, relatedKeywordExcludingSeen) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(13), relatedKeywordExcludingSeen)
@@ -56,24 +59,65 @@ with q as (select $1::tsquery as tsq, $%d::jsonb as viewer),
 }
 
 func relatedKeywordMatches(seen int) string {
-	return `keyword_matches as (
-  select s.kind, s.id, s.written_at, s.c as r
-    from (` + relatedKeywordCoordination() + `) s, q
-   where ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
-     and ` + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
+	return `matched as materialized (` + relatedKeywordCoordination() + `),
+dated as materialized (
+  select i.key, i.updated_at from issues i
+   where i.key = any(array(select distinct m.issue_key from matched m where m.issue_key is not null))
 )
+-- The matches of each kind that the page can take. The tests of a match cost more than finding it, so
+-- each kind's matches are put in the page's order first and tested from the top, until enough passed or
+-- none are left. Without the offset 0, PostgreSQL tests each match before it sorts them.
+select found.kind, found.id, found.written_at, found.c
+  from unnest(array[` + relatedIndexedKinds + `]) ranked(kind)
+ cross join lateral (
+   select s.kind, s.id, s.written_at, s.c
+     from (select m.*, ` + relatedMatchDated + ` as updated_at
+             from matched m
+             left join dated d on d.key = m.issue_key
+            where m.kind = ranked.kind
+            order by m.c desc, updated_at desc, m.id
+           offset 0) s
+    where not ` + relatedMatchExcluded(seen+2) + `
+      and ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
+      and (s.kind <> 'document' or exists (select from artifacts a where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc'))
+      and ` + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
+    order by s.c desc, s.updated_at desc, s.id
+    limit ` + strconv.Itoa(contracts.SearchKindDepth) + `) found
 `
 }
 
+var relatedIndexedKinds = func() string {
+	quoted := make([]string, len(SearchIndexedKinds))
+	for index, kind := range SearchIndexedKinds {
+		quoted[index] = store.QuoteLiteral(kind)
+	}
+	return strings.Join(quoted, ", ")
+}()
+
+var relatedMatchDated = `case when m.issue_key is not null then d.updated_at
+                       when m.kind = 'comment' then (select c.created_at from comments c where c.id = ` + store.CastableUUID("m.id") + `)
+                       when m.kind = 'ask' then (select k.created_at from ` + askrows.Judged(askrows.ID, askrows.CreatedAt) + ` k where k.id = ` + store.CastableUUID("m.id") + `)
+                       else m.written_at end`
+
+func relatedMatchExcluded(owners int) string {
+	named := " = any(" + searchParam(owners) + "::text[])"
+	return `(case when s.issue_key is not null then 'issue:' || s.issue_key` + named + `
+               when s.kind = 'comment' then exists (select from comments c where c.id = ` + store.CastableUUID("s.id") + ` and 'document:' || c.artifact_id` + named + `)
+               when s.kind = 'ask' then exists (select from ` + askrows.Judged(askrows.ID, askrows.ArtifactID, askrows.BlockArtifactID) + ` k
+                                                 where k.id = ` + store.CastableUUID("s.id") + ` and 'document:' || coalesce(k.artifact_id, k.block_artifact_id)` + named + `)
+               else false end
+           or s.kind in ('document', 'ask') and s.kind || ':' || s.id` + named + `)`
+}
+
 func relatedKeywordCoordination() string {
-	return `select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
+	return `select s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
       from term_weights w
-     cross join lateral (select s.kind, s.id, s.written_at, s.node_kind, s.node_id from search_items s
+     cross join lateral (select s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id from search_items s
                           where s.search @@ w.tq and ` + searchOneProject.of("s.project_key") + relatedRawStatusCommentExclusion + `
                          offset 0) s
-     group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
+     group by s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id
     union all
-    select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at)
+    select s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at)
       from (select c.id, c.body from public.comments c
              where ` + refs.ViewerHidesProjectsSQL(searchViewer) + `
                and c.deleted_at is null and ` + refs.StatusCommentAuthorSQL("c.author") + `
@@ -85,8 +129,7 @@ func relatedKeywordCoordination() string {
                          offset 0) projected
       join term_weights w on projected.search @@ w.tq
      where ` + searchOneProject.of("s.project_key") + `
-     group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
-    offset 0`
+     group by s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id`
 }
 
 var relatedRawStatusCommentExclusion = `
