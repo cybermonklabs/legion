@@ -1501,7 +1501,7 @@ func TestOnlyAStopOfTheWorkEndsTheTurnThatAClaimWithoutAProcessOwes(t *testing.T
 			}
 			machine, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
 				Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
-				Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", SessionRun: supervise.SessionRun{OwesTurn: true},
+				Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", SessionRun: supervise.SessionRun{OwedTurnGeneration: 3},
 			})
 			if err != nil {
 				t.Fatalf("create the queued implementer: %v", err)
@@ -1516,8 +1516,8 @@ func TestOnlyAStopOfTheWorkEndsTheTurnThatAClaimWithoutAProcessOwes(t *testing.T
 			if err := runner.execute(t.Context(), row); err != nil {
 				t.Fatalf("the %s row = %v, want it finished", tc.request.Op, err)
 			}
-			if got := machine.Claim(); got.SessionRun.OwesTurn != tc.owes || got.State != supervise.StateQueued {
-				t.Errorf("the implementer is %s and owes a turn: %t, want it queued and owing a turn: %t", got.State, got.SessionRun.OwesTurn, tc.owes)
+			if got := machine.Claim(); got.SessionRun.OwesTurn() != tc.owes || got.State != supervise.StateQueued {
+				t.Errorf("the implementer is %s and owes a turn: %t, want it queued and owing a turn: %t", got.State, got.SessionRun.OwesTurn(), tc.owes)
 			}
 		})
 	}

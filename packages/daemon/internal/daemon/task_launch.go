@@ -2298,6 +2298,12 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 			return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
 		}
 	}
+	left := func(launch store.SavedTaskLaunch) bool { return launch.Claim != worker }
+	if slices.ContainsFunc(launches, left) {
+		if err := w.dropTurnsOf(ctx, snapshot, []string{task}, left); err != nil {
+			return false, err
+		}
+	}
 	// Read again: an end can have found the process of a launch that named none.
 	if launches, err = w.bootStore.TaskLaunches(ctx, snapshot.Issue, task); err != nil {
 		return false, err
