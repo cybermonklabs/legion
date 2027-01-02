@@ -640,6 +640,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 
 	t.Run("a list at a past time takes an unchanged ask from its row", func(t *testing.T) {
 		f.changeEachColumnOfTheIssue(t)
+		f.handARequestBackAfterAReply(t)
 		differ := requireListedAsTheEventsGive(t, f.database)
 		for column, times := range requireListedAsTheEventsGive(t, f.specForm.Database) {
 			differ[column] += times

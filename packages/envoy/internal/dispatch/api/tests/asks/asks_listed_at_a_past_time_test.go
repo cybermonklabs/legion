@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -97,6 +98,24 @@ func (f *askScopeFixture) changeEachColumnOfTheIssue(t *testing.T) {
 		if changed := apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, change, "alice"); changed.Code != http.StatusOK {
 			t.Fatalf("change %s by %v: status=%d body=%s", f.issue, change, changed.Code, changed.Body.String())
 		}
+	}
+}
+
+// handARequestBackAfterAReply leaves an approval request that names the reply it was handed back after.
+func (f *askScopeFixture) handARequestBackAfterAReply(t *testing.T) {
+	t.Helper()
+	doc := apitest.UploadDocument(t, f.handler, "/api/v1/issues/"+f.issue, "handed-back.md", "# Handed back\n\nOne.\n").Artifact.ID
+	testserver.AwaitSettled(t, f.database, doc)
+	request := apitest.RequestApproval(t, f.handler, doc).ID
+	if replied := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
+		"body": "Say two.", "ask_id": request,
+	}, "alice"); replied.Code != http.StatusCreated {
+		t.Fatalf("reply to the request: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+	apitest.ReviseDocument(t, f.handler, doc, "One.", "Two.", 2)
+	if handedBack := apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+doc+"/approval-requests",
+		map[string]any{"actor": apitest.SessionActor()}); handedBack.Code != http.StatusCreated {
+		t.Fatalf("hand the request back: status=%d body=%s", handedBack.Code, handedBack.Body.String())
 	}
 }
 
