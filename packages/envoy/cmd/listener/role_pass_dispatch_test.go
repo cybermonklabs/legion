@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1217,7 +1218,20 @@ type bucketOfTwoClaims struct {
 }
 
 func (kv bucketOfTwoClaims) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
-	return kv.claims[kv.reads.Add(1)%2], nil
+	read := kv.reads.Add(1)
+	callers := make([]uintptr, 40)
+	frames, names := runtime.CallersFrames(callers[:runtime.Callers(2, callers)]), []string{}
+	for {
+		frame, more := frames.Next()
+		if strings.Contains(frame.Function, "envoy") {
+			names = append(names, fmt.Sprintf("%s:%d", frame.Function[strings.LastIndex(frame.Function, "/")+1:], frame.Line))
+		}
+		if !more {
+			break
+		}
+	}
+	fmt.Printf("CLAIMREAD %d %d %s\n", read, read%2, strings.Join(names, " < "))
+	return kv.claims[read%2], nil
 }
 
 func TestAKeptEventWhoseHolderIsNotSettledIsAnsweredMaybeStored(t *testing.T) {
