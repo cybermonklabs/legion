@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -56,6 +57,13 @@ func StartPeer(t testing.TB) *Peer {
 		_ = command.Wait()
 	})
 	return &Peer{stop: stop, request: request, replies: bufio.NewReader(replies)}
+}
+
+// Install gives the editor's code the block schema as JSON. Before it, the code answers only what asks
+// for texts.
+func (p *Peer) Install(schema []byte) error {
+	_, err := p.Call(context.Background(), slices.Concat([]byte(`{"install":`), schema, []byte("}")))
+	return err
 }
 
 // Call answers one request of the script with the JSON of its answer. A context that ends during the
