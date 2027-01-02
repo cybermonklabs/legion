@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -20,8 +21,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/google/pprof/profile"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -48,6 +51,7 @@ type speedWindow struct {
 	served            []servedLine
 	probes            []readProbe
 	cgBefore, cgAfter map[string]map[string]int64
+	waits             *waitSampler
 }
 
 type servedLine struct {
@@ -286,7 +290,9 @@ func (w speedWindow) eachLines(path string) []string {
 }
 
 func plainSpans(each string) []eachSpan {
-	return slices.DeleteFunc(spansOf(each), func(span eachSpan) bool { return strings.HasPrefix(span.label, "sched ") })
+	return slices.DeleteFunc(spansOf(each), func(span eachSpan) bool {
+		return strings.HasPrefix(span.label, "sched ") || strings.HasPrefix(span.label, "qs ")
+	})
 }
 
 func sortedMicros(reads []time.Duration) string {
@@ -317,7 +323,7 @@ var tableUpkeep map[string]int64
 func (s *runServer) upkeepNow(t *testing.T) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
-	rows, err := s.memory.database.Pool.Query(t.Context(), `select relname, autovacuum_count, autoanalyze_count from pg_stat_user_tables`)
+	rows, err := s.memory.database.Pool.Query(t.Context(), `select relname, autovacuum_count, autoanalyze_count, vacuum_count, analyze_count from pg_stat_user_tables`)
 	if err != nil {
 		t.Logf("c29 upkeep: %v", err)
 		return counts
@@ -325,12 +331,13 @@ func (s *runServer) upkeepNow(t *testing.T) map[string]int64 {
 	defer rows.Close()
 	for rows.Next() {
 		var name string
-		var vacuums, analyzes int64
-		if err := rows.Scan(&name, &vacuums, &analyzes); err != nil {
+		var vacuums, analyzes, manualVacuums, manualAnalyzes int64
+		if err := rows.Scan(&name, &vacuums, &analyzes, &manualVacuums, &manualAnalyzes); err != nil {
 			t.Logf("c29 upkeep: %v", err)
 			return counts
 		}
 		counts[name+" vacuum"], counts[name+" analyze"] = vacuums, analyzes
+		counts[name+" manual vacuum"], counts[name+" manual analyze"] = manualVacuums, manualAnalyzes
 	}
 	return counts
 }
@@ -626,6 +633,10 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 	defer client.CloseIdleConnections()
 	from := s.output.Len()
 	server := s.command.Process.Pid
+	if *speedWaits {
+		window.waits = &waitSampler{}
+		beside.Go(func() { s.sampleWaits(ctx, stop, window.waits) })
+	}
 	window.cgBefore = cgroupStats(speedDirs)
 	started := time.Now()
 	var readErr error
@@ -833,7 +844,11 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 		}
 	}
 	s.writerDelay = speedFirstWord
-	s.launch(t, env...)
+	if *speedPin > 0 {
+		s.launchPinned(t, *speedPin, env...)
+	} else {
+		s.launch(t, env...)
+	}
 	s.model.set(speedDecision, 0)
 	s.model.setFirst(speedFirstStep)
 	if err := s.round(t, nil); err != nil {
@@ -967,9 +982,16 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 			t.Logf("c29 diag-f %s: %s", window.name, line)
 		}
 		splits := window.window.splits(fixed, marks, goWaits)
+		window.window.waits.attribute(splits)
 		t.Logf("c29 diag-f %s: %s", window.name, splitQuantiles(splits))
+		for _, line := range slices.Concat(coldTable(splits), window.window.waits.noteLines(), window.window.waits.classLines("every read", splits), window.window.waits.classLines("the 15 slowest reads", slowestSplits(splits, 15))) {
+			t.Logf("c29 diag-g %s: %s", window.name, line)
+		}
 		for i, split := range slowestSplits(splits, 15) {
 			t.Logf("c29 diag-f %s, slow read %d: %s", window.name, i+1, split)
+			for _, line := range split.spanLines(window.window.waits) {
+				t.Logf("c29 diag-g %s, slow read %d: %s", window.name, i+1, line)
+			}
 		}
 	}
 	t.Logf("c29 diag-f control, throttling: %s", throttleControl())
@@ -1196,6 +1218,21 @@ type readSplit struct {
 	probe                                            readProbe
 	matched                                          bool
 	schedSeen                                        int
+	seen                                             []spanSeen
+	startedNs                                        int64
+}
+
+type spanSeen struct {
+	label                                             string
+	start, spent                                      int64
+	pid                                               int32
+	cpu, waited                                       time.Duration
+	tracerAge                                         time.Duration
+	before, queued, uncached, fresh, cached, capacity int64
+	statementCPU                                      []time.Duration
+	classes                                           map[string]int
+	rounds                                            int
+	backendAge                                        time.Duration
 }
 
 func (w speedWindow) splits(path string, marks [][2]int64, waits []schedWait) []readSplit {
@@ -1215,9 +1252,11 @@ func (w speedWindow) splits(path string, marks [][2]int64, waits []schedWait) []
 			}
 			split.matched = true
 			split.server = time.Duration(line.elapsedNs)
+			split.startedNs = line.startedNs
 			spans := spansOf(line.each)
 			var statements []eachSpan
 			first, last := line.startedNs+line.elapsedNs, line.startedNs
+			split.seen = seenSpans(spans)
 			for _, span := range spans {
 				switch {
 				case strings.HasPrefix(span.label, "sched "):
@@ -1227,6 +1266,8 @@ func (w speedWindow) splits(path string, marks [][2]int64, waits []schedWait) []
 						split.backendWait += time.Duration(waited)
 						split.schedSeen++
 					}
+					continue
+				case strings.HasPrefix(span.label, "qs "):
 					continue
 				case span.label == "acquire":
 					split.pool += time.Duration(span.spent)
@@ -1397,4 +1438,448 @@ func (s *runServer) lockedReads(t *testing.T, path string, n int, hold time.Dura
 		lines = append(lines, window.splits(path, nil, nil)[0].String())
 	}
 	return lines, nil
+}
+
+var (
+	speedPin   = flag.Int("c29.pin", 0, "hold the server and its agent to this many of the test's CPUs, GOMAXPROCS the same, and Postgres to the others")
+	speedWaits = flag.Bool("c29.waits", false, "sample the state and wait event of Postgres's backends while the fixed read is timed")
+)
+
+const speedWaitsSQL = `select (extract(epoch from clock_timestamp()) * 1000000000)::int8, pid, coalesce((extract(epoch from backend_start) * 1000000000)::int8, 0),
+	coalesce(state, ''), coalesce(wait_event_type || ':' || wait_event, ''), backend_type,
+	case when backend_type <> 'client backend' or query ~* '^\s*(analyze|vacuum|create|drop|alter|truncate|reindex|cluster|refresh|comment|grant|revoke|lock|discard)'
+		then left(regexp_replace(query, '\s+', ' ', 'g'), 80) else '' end
+	from pg_stat_activity
+	where pid <> pg_backend_pid() and backend_type in ('client backend', 'autovacuum worker') and state is distinct from 'idle'`
+
+type waitSample struct {
+	at                      int64
+	pid                     int32
+	state, wait, kind, note string
+}
+
+type waitSampler struct {
+	samples []waitSample
+	rounds  []int64
+	starts  map[int32]int64
+	err     error
+}
+
+func (s *runServer) sampleWaits(ctx context.Context, stop <-chan struct{}, into *waitSampler) {
+	conn, err := s.memory.database.Pool.Acquire(ctx)
+	if err != nil {
+		into.err = err
+		return
+	}
+	defer conn.Release()
+	into.starts = map[int32]int64{}
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		before := time.Now().UnixNano()
+		rows, err := conn.Query(ctx, speedWaitsSQL)
+		if err != nil {
+			into.err = err
+			return
+		}
+		for rows.Next() {
+			var sample waitSample
+			var started int64
+			if err := rows.Scan(&sample.at, &sample.pid, &started, &sample.state, &sample.wait, &sample.kind, &sample.note); err != nil {
+				rows.Close()
+				into.err = err
+				return
+			}
+			into.starts[sample.pid] = started
+			into.samples = append(into.samples, sample)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			into.err = err
+			return
+		}
+		into.rounds = append(into.rounds, (before+time.Now().UnixNano())/2)
+	}
+}
+
+func seenSpans(spans []eachSpan) []spanSeen {
+	var seen []spanSeen
+	for _, span := range spans {
+		rest, ok := strings.CutPrefix(span.label, "sched ")
+		if !ok {
+			continue
+		}
+		var one spanSeen
+		var ran, waited, turns, age int64
+		if _, err := fmt.Sscan(rest, &one.pid, &ran, &waited, &turns, &age, &one.before, &one.queued, &one.uncached, &one.fresh, &one.cached, &one.capacity); err != nil {
+			continue
+		}
+		one.start, one.spent, one.cpu, one.waited, one.tracerAge = span.start, span.spent, time.Duration(ran), time.Duration(waited), time.Duration(age)*time.Microsecond
+		for _, other := range spans {
+			if other.start == span.start && other.spent == span.spent && !strings.HasPrefix(other.label, "sched ") && !strings.HasPrefix(other.label, "qs ") && !strings.HasPrefix(other.label, "q ") {
+				one.label = other.label
+			}
+		}
+		type mark struct {
+			order      int
+			ran, start int64
+		}
+		var marks []mark
+		for _, other := range spans {
+			words, ok := strings.CutPrefix(other.label, "qs ")
+			if !ok || other.start < span.start || other.start > span.start+span.spent {
+				continue
+			}
+			var order int
+			var cpu, wait int64
+			if _, err := fmt.Sscan(words, &order, &cpu, &wait); err == nil {
+				marks = append(marks, mark{order, cpu, other.start})
+			}
+		}
+		slices.SortFunc(marks, func(a, b mark) int { return cmp.Compare(a.order, b.order) })
+		for _, m := range marks {
+			one.statementCPU = append(one.statementCPU, time.Duration(m.ran))
+		}
+		seen = append(seen, one)
+	}
+	return seen
+}
+
+func (w *waitSampler) attribute(splits []readSplit) {
+	if w == nil || len(w.rounds) == 0 {
+		return
+	}
+	for i := range splits {
+		for j := range splits[i].seen {
+			span := &splits[i].seen[j]
+			from, to := span.start, span.start+span.spent
+			if started := w.starts[span.pid]; started > 0 {
+				span.backendAge = time.Duration(from - started)
+			}
+			low, _ := slices.BinarySearch(w.rounds, from)
+			high, _ := slices.BinarySearch(w.rounds, to)
+			span.rounds = high - low
+			span.classes = map[string]int{}
+			first, _ := slices.BinarySearchFunc(w.samples, from, func(sample waitSample, at int64) int { return cmp.Compare(sample.at, at) })
+			for _, sample := range w.samples[first:] {
+				if sample.at > to {
+					break
+				}
+				if sample.pid == span.pid {
+					span.classes[sampleClass(sample)]++
+				}
+			}
+		}
+	}
+}
+
+func sampleClass(sample waitSample) string {
+	switch {
+	case sample.state == "active" && sample.wait == "":
+		return "on a CPU"
+	case sample.wait == "":
+		return sample.state
+	default:
+		return sample.state + " " + sample.wait
+	}
+}
+
+func (w *waitSampler) noteLines() []string {
+	if w == nil {
+		return []string{"waits: not sampled"}
+	}
+	if w.err != nil {
+		return []string{"waits: UNKNOWN, the sampler stopped: " + w.err.Error()}
+	}
+	if len(w.rounds) == 0 {
+		return []string{"waits: UNKNOWN, no round was sampled"}
+	}
+	gaps := make([]int64, 0, len(w.rounds))
+	for i := 1; i < len(w.rounds); i++ {
+		gaps = append(gaps, w.rounds[i]-w.rounds[i-1])
+	}
+	lines := []string{fmt.Sprintf("waits: %d rounds, %d rows; the gap between rounds p50 %dµs p99 %dµs", len(w.rounds), len(w.samples), quantileOf(gaps, 0.5)/1000, quantileOf(gaps, 0.99)/1000)}
+	type note struct {
+		first, last int64
+		n           int
+	}
+	notes := map[string]*note{}
+	var order []string
+	for _, sample := range w.samples {
+		if sample.note == "" {
+			continue
+		}
+		key := sample.kind + ": " + sample.note
+		if notes[key] == nil {
+			notes[key] = &note{first: sample.at}
+			order = append(order, key)
+		}
+		notes[key].last = sample.at
+		notes[key].n++
+	}
+	for _, key := range order {
+		n := notes[key]
+		lines = append(lines, fmt.Sprintf("waits, maintenance or DDL seen: %d rounds from +%dms to +%dms: %s", n.n, (n.first-w.rounds[0])/1e6, (n.last-w.rounds[0])/1e6, key))
+	}
+	if len(order) == 0 {
+		lines = append(lines, "waits: no autovacuum worker and no DDL, VACUUM, ANALYZE or LOCK statement was seen")
+	}
+	return lines
+}
+
+func (w *waitSampler) lastNoteBefore(at int64) string {
+	if w == nil {
+		return ""
+	}
+	for i := len(w.samples) - 1; i >= 0; i-- {
+		if w.samples[i].at < at && w.samples[i].note != "" {
+			return fmt.Sprintf("%dms before it: %s: %s", (at-w.samples[i].at)/1e6, w.samples[i].kind, w.samples[i].note)
+		}
+	}
+	return "none seen before it"
+}
+
+func (r readSplit) spanLines(waits *waitSampler) []string {
+	us := func(d time.Duration) int64 { return d.Microseconds() }
+	var lines []string
+	for _, span := range r.seen {
+		label := span.label
+		if len(label) > 48 {
+			label = label[:48]
+		}
+		per := make([]string, len(span.statementCPU))
+		for i, cpu := range span.statementCPU {
+			per[i] = strconv.FormatInt(us(cpu), 10)
+		}
+		classes := make([]string, 0, len(span.classes))
+		seen := 0
+		for _, class := range slices.Sorted(maps.Keys(span.classes)) {
+			classes = append(classes, fmt.Sprintf("%s %d", class, span.classes[class]))
+			seen += span.classes[class]
+		}
+		age := "UNKNOWN"
+		if span.backendAge > 0 {
+			age = span.backendAge.Round(time.Millisecond).String()
+		}
+		lines = append(lines, fmt.Sprintf("%dµs %s: pid %d, backend started %s before (first seen by the tracer %s before), %d statements before on it; %d of %d texts not in pgx's cache (cache %d of %d), %d new to the backend; backend %dµs on a CPU (by result read: %s) and %dµs queued; samples: %s, not seen %d of %d rounds",
+			us(time.Duration(span.spent)), label, span.pid, age, span.tracerAge.Round(time.Millisecond), span.before, span.uncached, span.queued, span.cached, span.capacity, span.fresh,
+			us(span.cpu), strings.Join(per, " "), us(span.waited), strings.Join(classes, ", "), span.rounds-seen, span.rounds))
+	}
+	if waits != nil && r.matched {
+		lines = append(lines, "the last maintenance or DDL: "+waits.lastNoteBefore(r.startedNs))
+	}
+	return lines
+}
+
+func coldTable(splits []readSplit) []string {
+	var cpus []int64
+	for _, split := range splits {
+		if split.matched && split.schedSeen > 0 {
+			cpus = append(cpus, int64(split.backendCPU))
+		}
+	}
+	if len(cpus) == 0 {
+		return []string{"cold: UNKNOWN, no read has a backend's schedstat"}
+	}
+	threshold := time.Duration(max(int64(3*time.Millisecond), 2*quantileOf(cpus, 0.5)))
+	counts := map[string][2]int{}
+	kinds := []string{"a text new to its backend", "a text pgx prepared again (not new to the backend)", "every text prepared and seen before"}
+	for _, split := range splits {
+		if !split.matched || split.schedSeen == 0 {
+			continue
+		}
+		kind := kinds[2]
+		for _, span := range split.seen {
+			if span.fresh > 0 {
+				kind = kinds[0]
+				break
+			}
+			if span.uncached > 0 {
+				kind = kinds[1]
+			}
+		}
+		count := counts[kind]
+		if split.backendCPU >= threshold {
+			count[0]++
+		} else {
+			count[1]++
+		}
+		counts[kind] = count
+	}
+	lines := []string{fmt.Sprintf("cold: a spike is a read whose backends used %v or more of CPU (the larger of 3ms and twice the median %v)", threshold, time.Duration(quantileOf(cpus, 0.5)))}
+	for _, kind := range kinds {
+		lines = append(lines, fmt.Sprintf("cold: reads with %s: %d spikes, %d others", kind, counts[kind][0], counts[kind][1]))
+	}
+	return lines
+}
+
+func (w *waitSampler) classLines(name string, splits []readSplit) []string {
+	if w == nil || len(w.rounds) == 0 {
+		return nil
+	}
+	total := map[string]int{}
+	var all, rounds int
+	for _, split := range splits {
+		for _, span := range split.seen {
+			for class, n := range span.classes {
+				total[class] += n
+				all += n
+			}
+			rounds += span.rounds
+		}
+	}
+	parts := []string{fmt.Sprintf("%d rounds inside the reads' statements, not seen %d", rounds, rounds-all)}
+	for _, class := range slices.Sorted(maps.Keys(total)) {
+		parts = append(parts, fmt.Sprintf("%s %d", class, total[class]))
+	}
+	return []string{"waits of the own backends of " + name + ": " + strings.Join(parts, ", ")}
+}
+
+func allowedList() []int {
+	status, _ := os.ReadFile("/proc/self/status")
+	var cpus []int
+	for line := range strings.Lines(string(status)) {
+		list, ok := strings.CutPrefix(line, "Cpus_allowed_list:")
+		if !ok {
+			continue
+		}
+		for part := range strings.SplitSeq(strings.TrimSpace(list), ",") {
+			from, to, ranged := strings.Cut(part, "-")
+			if !ranged {
+				to = from
+			}
+			first, errFirst := strconv.Atoi(from)
+			last, errLast := strconv.Atoi(to)
+			if errFirst != nil || errLast != nil {
+				continue
+			}
+			for cpu := first; cpu <= last; cpu++ {
+				cpus = append(cpus, cpu)
+			}
+		}
+	}
+	return cpus
+}
+
+func setAffinity(tid int, cpus []int) error {
+	var mask [32]uint64
+	for _, cpu := range cpus {
+		mask[cpu/64] |= 1 << (uint(cpu) % 64)
+	}
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_SCHED_SETAFFINITY, uintptr(tid), uintptr(len(mask)*8), uintptr(unsafe.Pointer(&mask[0]))); errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+func pinProcess(pid int, cpus []int) error {
+	tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		tid, err := strconv.Atoi(task.Name())
+		if err != nil {
+			continue
+		}
+		if err := setAffinity(tid, cpus); err != nil {
+			return fmt.Errorf("thread %d of %d: %w", tid, pid, err)
+		}
+	}
+	return nil
+}
+
+func parentOf(pid int) int {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0
+	}
+	rest := string(raw)
+	if close := strings.LastIndexByte(rest, ')'); close >= 0 {
+		rest = rest[close+1:]
+	}
+	fields := strings.Fields(rest)
+	if len(fields) < 2 {
+		return 0
+	}
+	parent, _ := strconv.Atoi(fields[1])
+	return parent
+}
+
+func childrenOf(parent int) []int {
+	entries, _ := os.ReadDir("/proc")
+	var children []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err == nil && parentOf(pid) == parent {
+			children = append(children, pid)
+		}
+	}
+	return children
+}
+
+func allowedOf(pid int) string {
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return "UNKNOWN (" + err.Error() + ")"
+	}
+	for line := range strings.Lines(string(status)) {
+		if list, ok := strings.CutPrefix(line, "Cpus_allowed_list:"); ok {
+			return strings.TrimSpace(list)
+		}
+	}
+	return "UNKNOWN"
+}
+
+func (s *runServer) launchPinned(t *testing.T, n int, env ...string) {
+	t.Helper()
+	allowed := allowedList()
+	if n <= 0 || len(allowed) <= n {
+		t.Fatalf("c29 pinned: %d CPUs asked for the server, %d allowed to this test", n, len(allowed))
+	}
+	serverCPUs, otherCPUs := allowed[:n], allowed[n:]
+	var backend int
+	if err := s.memory.database.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatalf("c29 pinned: %v", err)
+	}
+	postmaster := parentOf(backend)
+	held := 0
+	for _, pid := range append([]int{postmaster}, childrenOf(postmaster)...) {
+		if err := pinProcess(pid, otherCPUs); err != nil {
+			t.Logf("c29 pinned: Postgres process %d: %v", pid, err)
+			continue
+		}
+		held++
+	}
+	if err := pinProcess(os.Getpid(), serverCPUs); err != nil {
+		t.Fatalf("c29 pinned: hold this test to the server's CPUs while it starts the server: %v", err)
+	}
+	s.launch(t, append(env, "GOMAXPROCS="+strconv.Itoa(n))...)
+	for range 3 {
+		if err := pinProcess(os.Getpid(), allowed); err != nil {
+			t.Logf("c29 pinned: give this test its CPUs back: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	var fresh int
+	if err := s.memory.database.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&fresh); err != nil {
+		t.Logf("c29 pinned: %v", err)
+	}
+	agent, _ := s.agentPID(t)
+	want := allowedOf(s.command.Process.Pid)
+	astray := 0
+	for _, pid := range []int{s.command.Process.Pid, agent} {
+		tasks, _ := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+		for _, task := range tasks {
+			tid, _ := strconv.Atoi(task.Name())
+			if allowedOf(tid) != want {
+				astray++
+			}
+		}
+	}
+	t.Logf("c29 pinned: the server %d may run on %s (GOMAXPROCS %d), its agent %d on %s, %d threads of the two elsewhere; Postgres's postmaster %d and %d of its processes on %s (a backend %d on %s); this test on %s",
+		s.command.Process.Pid, want, n, agent, allowedOf(agent), astray, postmaster, held, allowedOf(postmaster), fresh, allowedOf(fresh), allowedOf(os.Getpid()))
 }

@@ -4,12 +4,16 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -34,6 +38,37 @@ type timedSpan struct {
 	label      string
 	pid        uint32
 	ran        [3]int64
+	marked     [3]int64
+	marks      int
+	seenWords  string
+}
+
+type backendSeen struct {
+	first      time.Time
+	statements atomic.Int64
+	mu         sync.Mutex
+	texts      map[string]bool
+}
+
+var backendsSeen sync.Map
+
+type cachedStatements interface {
+	Get(sql string) *pgconn.StatementDescription
+	Len() int
+	Cap() int
+}
+
+func statementCacheOf(conn *pgx.Conn) cachedStatements {
+	field := reflect.ValueOf(conn).Elem().FieldByName("statementCache")
+	if !field.IsValid() {
+		return nil
+	}
+	value := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
+	if value.IsNil() {
+		return nil
+	}
+	cache, _ := value.Interface().(cachedStatements)
+	return cache
 }
 
 func backendSched(pid uint32) [3]int64 {
@@ -45,10 +80,33 @@ func backendSched(pid uint32) [3]int64 {
 	return ran
 }
 
-func withBackend(ctx context.Context, conn *pgx.Conn) context.Context {
+func withBackend(ctx context.Context, conn *pgx.Conn, texts []string) context.Context {
 	if span := timedSpanOf(ctx); span != nil && conn != nil && span.pid == 0 {
 		span.pid = conn.PgConn().PID()
+		loaded, _ := backendsSeen.LoadOrStore(span.pid, &backendSeen{first: time.Now(), texts: map[string]bool{}})
+		seen := loaded.(*backendSeen)
+		before := seen.statements.Add(1) - 1
+		uncached, cached, capacity := -1, -1, -1
+		if cache := statementCacheOf(conn); cache != nil {
+			uncached, cached, capacity = 0, cache.Len(), cache.Cap()
+			for _, text := range texts {
+				if cache.Get(text) == nil {
+					uncached++
+				}
+			}
+		}
+		fresh := 0
+		seen.mu.Lock()
+		for _, text := range texts {
+			if !seen.texts[text] {
+				seen.texts[text] = true
+				fresh++
+			}
+		}
+		seen.mu.Unlock()
+		span.seenWords = fmt.Sprintf("%d %d %d %d %d %d %d", time.Since(seen.first).Microseconds(), before, len(texts), uncached, fresh, cached, capacity)
 		span.ran = backendSched(span.pid)
+		span.marked = span.ran
 	}
 	return ctx
 }
@@ -94,7 +152,7 @@ func endStatements(ctx context.Context) {
 		span.timing.AddEach(span.label, span.started, spent)
 		if span.pid != 0 {
 			ran := backendSched(span.pid)
-			span.timing.AddEach(fmt.Sprintf("sched %d %d %d %d", span.pid, ran[0]-span.ran[0], ran[1]-span.ran[1], ran[2]-span.ran[2]), span.started, spent)
+			span.timing.AddEach(fmt.Sprintf("sched %d %d %d %d %s", span.pid, ran[0]-span.ran[0], ran[1]-span.ran[1], ran[2]-span.ran[2], span.seenWords), span.started, spent)
 		}
 	}
 }
@@ -103,7 +161,7 @@ func (requestTimer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pg
 	if data.SQL == ClearArguments {
 		return startTimed(ctx, 0)
 	}
-	return withBackend(startLabeled(ctx, 1, data.SQL), conn)
+	return withBackend(startLabeled(ctx, 1, data.SQL), conn, []string{data.SQL})
 }
 
 func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
@@ -113,14 +171,18 @@ func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQ
 func (requestTimer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	statements := 0
 	first := ""
+	var texts []string
 	if data.Batch != nil {
+		for _, queued := range data.Batch.QueuedQueries {
+			texts = append(texts, queued.SQL)
+		}
 		queued, _ := CallersStatements(data.Batch)
 		statements = len(queued)
 		if len(data.Batch.QueuedQueries) > 0 {
 			first = data.Batch.QueuedQueries[0].SQL
 		}
 	}
-	return withBackend(startLabeled(ctx, statements, "batch "+first), conn)
+	return withBackend(startLabeled(ctx, statements, "batch "+first), conn, texts)
 }
 
 func (requestTimer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
@@ -130,6 +192,12 @@ func (requestTimer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.T
 			started = time.Now()
 		}
 		span.timing.AddEach("q "+labelOf(data.SQL), started, time.Since(started))
+		if span.pid != 0 {
+			ran := backendSched(span.pid)
+			span.timing.AddEach(fmt.Sprintf("qs %d %d %d", span.marks, ran[0]-span.marked[0], ran[1]-span.marked[1]), started, time.Since(started))
+			span.marked = ran
+			span.marks++
+		}
 	}
 }
 
