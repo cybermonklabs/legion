@@ -64,6 +64,10 @@ create table public.document_block_text_compaction (
     check (num_nulls(whole_artifact, whole_block, whole_version) in (0, 3))
 );
 insert into public.document_block_text_compaction (singleton, paused) values (true, true);
+alter table only public.document_block_text_compaction enable row level security;
+create policy dispatch_row_security on public.document_block_text_compaction to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on public.document_block_text_compaction using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+revoke select, insert, update, delete on public.document_block_text_compaction from dispatch_app;
 
 comment on view public.document_block_text_store is
   'Write block texts through kept_text. kept_text omits shortened past texts. Read document_block_history for whole text and removals. Qualify columns by their relation alias.';

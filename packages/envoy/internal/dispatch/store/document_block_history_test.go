@@ -94,7 +94,8 @@ func TestABlockTextWrittenThroughTheViewMeetsItsCallersRowPolicy(t *testing.T) {
 					"grant select, insert, update, delete on document_block_texts, document_block_text_store to " + caller,
 					"grant " + caller + " to current_user",
 					"alter table document_block_texts enable row level security",
-					"create policy one_hidden on document_block_texts to " + caller + " using (artifact_id <> '" + hidden + "')",
+					"create policy caller_sees on document_block_texts to " + caller + " using (true)",
+					"create policy one_hidden on document_block_texts as restrictive to " + caller + " using (artifact_id <> '" + hidden + "')",
 					fmt.Sprintf("alter view document_block_text_store set (security_invoker = %t)", invoker),
 				} {
 					readerSQL(t, tx, statement)
