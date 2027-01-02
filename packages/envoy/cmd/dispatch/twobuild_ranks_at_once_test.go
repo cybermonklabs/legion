@@ -76,7 +76,10 @@ func TestRankWritesOfBothBuildsAreStoredWholeWithNoRankTwice(t *testing.T) {
 			rows:   `select id, attributes->>'title', attributes->>'rank' from priority_nodes where kind = 'priority'`,
 			create: func(title string) string { return fmt.Sprintf(`{"id":%q,"title":%q}`, title, title) },
 			hold: func(ctx context.Context, tx pgx.Tx, _, _ string) error {
-				_, err := prioritystore.LockRanks(ctx, tx)
+				if _, err := prioritystore.LockRanks(ctx, tx); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext($1))", "priority-rank")
 				return err
 			},
 			waitsInPostgres: firstWriteOfEachServer,
