@@ -149,6 +149,14 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 	if !ok {
 		return workflowstore.TaskNeed{}, notFound
 	}
+	var sibling bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues a join issues b on a.parent_key = b.parent_key where a.key = $1 and b.key = $2)`,
+		sourceIssue, ref.IssueKey).Scan(&sibling); err != nil {
+		return workflowstore.TaskNeed{}, err
+	}
+	if sibling {
+		return workflowstore.TaskNeed{}, notFound
+	}
 	accept := func(need workflowstore.TaskNeed) (workflowstore.TaskNeed, error) {
 		if need.Issue != sourceIssue && !pmdoc.CanIntroduceQualifiedPlanNeed() {
 			return workflowstore.TaskNeed{}, core.Errorf(apicode.PlanInput, "task %s names %q; this Dispatch build reads but cannot introduce needs into other issues", task.ID, reference)
