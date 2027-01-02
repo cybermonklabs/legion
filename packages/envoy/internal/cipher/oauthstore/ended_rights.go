@@ -31,25 +31,40 @@ func writeEndedCredential(ctx context.Context, tx pgx.Tx, credentialID, cause st
 	return writeEndedRight(ctx, tx, "credential", id.String(), cause)
 }
 
-// EndedRights answers each revoked right whose connections no copy of the broker has asked yet to be cut
-// (EndedRightsWritten).
-func (s *Store) EndedRights(ctx context.Context) ([]EndedRight, error) {
-	rows, err := s.pool.Query(ctx, `select number, kind, record, cause from ended_rights order by number`)
-	if err != nil {
-		return nil, fmt.Errorf("read the revoked rights: %w", err)
-	}
-	rights, err := pgx.CollectRows(rows, pgx.RowToStructByPos[EndedRight])
-	if err != nil {
-		return nil, fmt.Errorf("read the revoked rights: %w", err)
-	}
-	return rights, nil
-}
-
-// EndedRightsWritten forgets the revoked rights of numbers, once the end of each stands in the login's
-// database.
-func (s *Store) EndedRightsWritten(ctx context.Context, numbers []int64) error {
-	if _, err := s.pool.Exec(ctx, `delete from ended_rights where number = any($1)`, numbers); err != nil {
-		return fmt.Errorf("forget the revoked rights: %w", err)
-	}
-	return nil
+// HandOnEndedRights gives write the newest revoked rights whose connections no copy of the broker has asked
+// yet to be cut, at most limit of them, and forgets them once write has stored the end of each in the
+// login's database. It answers how many they were. Two copies that ask at the same time get different
+// rights. Where it fails, the rights stay for the next one, also those whose end write has stored.
+// It fails too where the database hears nothing from it for two seconds, so a copy that freezes keeps its
+// rights from no other one, and write has to end in less.
+func (s *Store) HandOnEndedRights(ctx context.Context, limit int, write func(context.Context, []EndedRight) error) (int, error) {
+	var rights []EndedRight
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = '2s'`); err != nil {
+			return fmt.Errorf("limit the hold on the revoked rights: %w", err)
+		}
+		rows, err := tx.Query(ctx, `select number, kind, record, cause from ended_rights order by number desc limit $1 for update skip locked`, limit)
+		if err != nil {
+			return fmt.Errorf("read the revoked rights: %w", err)
+		}
+		rights, err = pgx.CollectRows(rows, pgx.RowToStructByPos[EndedRight])
+		if err != nil {
+			return fmt.Errorf("read the revoked rights: %w", err)
+		}
+		if len(rights) == 0 {
+			return nil
+		}
+		if err := write(ctx, rights); err != nil {
+			return err
+		}
+		numbers := make([]int64, len(rights))
+		for i, right := range rights {
+			numbers[i] = right.Number
+		}
+		if _, err := tx.Exec(ctx, `delete from ended_rights where number = any($1)`, numbers); err != nil {
+			return fmt.Errorf("forget the revoked rights: %w", err)
+		}
+		return nil
+	})
+	return len(rights), err
 }

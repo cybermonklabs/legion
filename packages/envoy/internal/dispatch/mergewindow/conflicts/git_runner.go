@@ -33,6 +33,11 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 }
 
 func (g *gitRunner) executeTo(ctx context.Context, stdin []byte, stdout io.Writer, withRemote bool, args ...string) ([]byte, error) {
+	out, err := g.executeWhole(ctx, stdin, stdout, withRemote, args...)
+	return out, clipGitError(err)
+}
+
+func (g *gitRunner) executeWhole(ctx context.Context, stdin []byte, stdout io.Writer, withRemote bool, args ...string) ([]byte, error) {
 	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	if withRemote {
 		config = append(config, "-c", "protocol.https.allow=always", "-c", "remote.origin.url="+g.repo.url, "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none")
@@ -76,12 +81,18 @@ func (g *gitRunner) executeTo(ctx context.Context, stdin []byte, stdout io.Write
 				message = strings.ReplaceAll(message, secret, "[redacted]")
 			}
 		}
-		if len(message) > 2048 {
-			message = message[:2048]
-		}
 		return out, &GitError{Cause: failed.Cause, Message: message}
 	}
 	return out, err
+}
+
+const gitMessageBytes = 2048
+
+func clipGitError(err error) error {
+	if failed, ok := errors.AsType[*GitError](err); ok && len(failed.Message) > gitMessageBytes {
+		return &GitError{Cause: failed.Cause, Message: failed.Message[:gitMessageBytes]}
+	}
+	return err
 }
 
 func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {

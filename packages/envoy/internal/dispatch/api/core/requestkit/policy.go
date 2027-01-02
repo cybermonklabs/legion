@@ -10,8 +10,8 @@ import (
 var operationOnlyFields = []string{
 	"Caller", "Sight", "OwnerRules", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "FullMembersOnly", "OnRequestPool", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
-	"ApproveOnly", "ApproveStates", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients", "KeptAnswer",
-	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "SendsOnLaterPost", "OutsideTeam", "ProjectScopedCallers", "HidesRow",
+	"ApproveOnly", "ApproveStates", "ApproveApprovalAsks", "NoRequestKey", "SessionOwnsKey", "RequiresRequestKey", "SharedKeysOf", "NoWriteRecipients", "KeptAnswer",
+	"Delegation", "DelegationState", "DelegationRead", "DryRunKey", "TargetsPathIssue", "OutsideTeam", "ProjectScopedCallers", "HidesRow",
 }
 
 func DefaultRefusals(module string, defaults routing.Policy) []string {

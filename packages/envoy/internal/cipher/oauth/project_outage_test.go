@@ -53,12 +53,13 @@ var namedProjectEntries = []namedProjectEntry{
 			},
 		}
 	}},
-	{name: "machine-login-naming-a-project", start: func(t *testing.T, d *holdDispatch) namedProjectTrade {
-		f, key := newExchangeFixture(t, d.configure), newKey(t)
-		machine := f.devBoxToken(t, key, person)
-		form := func() url.Values { return exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox") }
+	{name: "sign-in-naming-a-project", start: func(t *testing.T, d *holdDispatch) namedProjectTrade {
+		f, key := newSignInFixtureWith(t, d.configure), newKey(t)
+		form := func() url.Values {
+			return signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1")
+		}
 		return namedProjectTrade{
-			exchangeFixture: f, dispatch: d, scope: oauthwire.ProjectScopePerson,
+			exchangeFixture: f.exchangeFixture, dispatch: d, scope: oauthwire.ProjectScopePerson,
 			unseen: "The token names a project its person cannot see: " + project + ".",
 			trade: func(t *testing.T) (int, map[string]any) {
 				t.Helper()
@@ -68,7 +69,7 @@ var namedProjectEntries = []namedProjectEntry{
 				t.Helper()
 				status, body := f.exchange(t, form(), key)
 				if status != http.StatusOK || body["access_token"] == nil {
-					t.Fatalf("the machine login's trade naming no project while Dispatch answers = %d %v; want a token", status, body["error"])
+					t.Fatalf("the sign-in's trade naming no project while Dispatch answers = %d %v; want a token", status, body["error"])
 				}
 			},
 		}

@@ -64,13 +64,14 @@ const myRepliesPage = `
 const myRepliesPageRows = `
 	),
 	page as (
-		select p.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
+		select p.thread_id, case kept.kind when 'message' then 'comment' else kept.kind end as kind,
+		       kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 		       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread,
-		       kept.version
+		       kept.version, kept.muted
 		from picked p
 		join lateral (
 			select u.kind, u.replied_at, u.dismissed_at, u.last_reply_id, u.issue_key,
-			       u.artifact_id, u.read_through, u.project_key, u.unread, u.version
+			       u.artifact_id, u.read_through, u.project_key, u.unread, u.version, u.muted
 			from user_threads u
 			where u.login = $1 and u.thread_id = p.thread_id
 			offset 0
@@ -98,7 +99,7 @@ const (
 		order by u.dismissed_at, u.thread_id
 		limit $5`
 	myAgentDismissedForwardCut = `
-		order by d.dismissed_at, d.message_id
+		order by d.dismissed_at, d.comment_id
 		limit $4
 	)`
 )
@@ -138,7 +139,7 @@ func myAgentDismissedForward(head string, before *myRepliesCursor, viewer string
 	if before != nil {
 		query, next = query+myAgentDismissedCursor, 7
 	}
-	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect(viewer)
+	return query + dismissedAbove("d.dismissed_at", "d.comment_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect(viewer)
 }
 
 var myDismissedReachesQuery = `
@@ -148,9 +149,9 @@ var myDismissedReachesQuery = `
 		  and (u.dismissed_at, u.thread_id) >= ($2::text::timestamptz, $3::uuid)
 		  and ` + inboxsql.ThreadVisible("u.project_key", "$4") + `
 	) or exists (
-		select 1 from user_agent_thread_dismissed d
-		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
-		  and case when ` + access.EveryRowSeen("$4") + ` then true else ` + myAgentRootListed("d.message_id", "$4") + ` end
+		select 1 from user_agent_comment_thread_dismissed d
+		where d.login = $1 and (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
+		  and case when ` + access.EveryRowSeen("$4") + ` then true else ` + myAgentRootListed("d.comment_id", "$4") + ` end
 	)`
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {
@@ -675,6 +676,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	var readThrough time.Time
 	var projectKey string
 	var version int64
+	var muted bool
 	var rootScope, replyScope *string
 	if err := scanned.Scan(
 		&row.ThreadID, &row.Kind, &row.Ref,
@@ -682,7 +684,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope,
+		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope, &muted,
 	); err != nil {
 		return displaymodel.MyReplyRow{}, false, fmt.Errorf("scan my reply: %w", err)
 	}
@@ -706,7 +708,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	}
 	row.Project = &projectKey
 	row.ReadThrough = &readThrough
-	row.Version = &version
+	row.Version, row.Muted = &version, &muted
 	if replyID != nil {
 		row.Reply.ID = *replyID
 	}

@@ -143,6 +143,8 @@ func (in inputs) notice(drop rolenotice.Drop) rolenotice.Notice {
 
 func (in inputs) agentSubject() string { return "notifications.agent." + in.sender }
 
+func (in inputs) ofNoProject() string { return "notifications.agent._." + in.sender }
+
 type built struct {
 	name    string
 	service bool
@@ -193,8 +195,8 @@ func requireReport(t *testing.T, b built, in inputs, wantKey func(key string) bo
 	t.Helper()
 	topic, key := b.letter.Topic, b.letter.SourceDedupeKey
 	if b.service {
-		if topic != in.agentSubject() || key != "" {
-			t.Errorf("%s: the letter goes to %q with source_dedupe_key %q, want the sender's agent subject and no key", b.name, topic, key)
+		if want := in.ofNoProject(); topic != want || key != "" {
+			t.Errorf("%s: the letter goes to %q with source_dedupe_key %q, want %q and no key", b.name, topic, key, want)
 		}
 		return
 	}
@@ -277,7 +279,11 @@ func TestLongSendersAddOnlyTheirIDToEachLettersBody(t *testing.T) {
 				if size > bound {
 					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, size, bound)
 				}
-				if want := in.agentSubject(); b.letter.Topic != want {
+				want := in.agentSubject()
+				if b.service {
+					want = in.ofNoProject()
+				}
+				if b.letter.Topic != want {
 					t.Errorf("%s: the topic is %q, want the sender's whole agent subject %q", b.name, b.letter.Topic, want)
 				}
 			}
@@ -359,8 +365,8 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 			if listener, _ := rolenotice.ListenerDeadLetter(n, sequence, in.reportTo); listener.SourceDedupeKey != rendered || listener.Topic != in.reportTo {
 				t.Fatalf("the listener's letter carries source_dedupe_key %q on %q, want %q on the report subject %q", listener.SourceDedupeKey, listener.Topic, rendered, in.reportTo)
 			}
-			if service := rolenotice.ServiceDeadLetter(n, in.noticeID, in.noticeID); service.SourceDedupeKey != "" || service.Topic != in.agentSubject() {
-				t.Fatalf("the role service's letter carries source_dedupe_key %q on %q, want none on the sender's agent subject %q", service.SourceDedupeKey, service.Topic, in.agentSubject())
+			if service := rolenotice.ServiceDeadLetter(n, in.noticeID, in.noticeID); service.SourceDedupeKey != "" || service.Topic != in.ofNoProject() {
+				t.Fatalf("the role service's letter carries source_dedupe_key %q on %q, want none on the sender's agent subject of no project %q", service.SourceDedupeKey, service.Topic, in.ofNoProject())
 			}
 		}},
 		{"service event id", noticeIDCap, func(in *inputs, v string) { in.noticeID = v }, expired, func(t *testing.T, in inputs, n rolenotice.Notice, rendered string) {

@@ -25,11 +25,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -352,6 +352,43 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	if duplicate, _, err := sub.Pending(); err != nil || duplicate != 0 {
 		t.Fatalf("the post-kill subscriber has %d additional messages (error %v)", duplicate, err)
 	}
+}
+
+// A direct post that an `api` process takes while no process holds the outbox is stored with its
+// attempt pending and sent by nobody. The `worker` that then takes the outbox sends it, once and
+// under the attempt's own key.
+func TestADirectPostWaitsForTheWorkerThatHoldsTheOutbox(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	database := storetest.Open(t)
+	_, natsURL := multiprocessNATS(t)
+	listener := startFakeListener(t, resumeSession)
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey, Env: listener.processEnv()}
+	serving := startTaggedRole(t, database, "direct-post-api", "api", options)
+	serving.waitHealthy(t)
+
+	var post struct {
+		ID string `json:"id"`
+	}
+	answer := serving.call(t, http.MethodPost, "/api/v2/agents/"+resumeSession.SessionID+"/comments",
+		`{"body":"Written while no worker runs.","delivery":"steer"}`, http.StatusCreated)
+	if err := json.Unmarshal(answer, &post); err != nil || post.ID == "" {
+		t.Fatalf("read the direct post's id: %v: %s", err, answer)
+	}
+	delivery := commentDelivery("the direct post",
+		model.CommentMentionIdempotencyKey(post.ID, "session:"+resumeSession.SessionID, "steer", 1))
+	states, sends := delivery.attempts(t, database), listener.sendsUnder(delivery.key)
+	if !slices.Equal(states, []string{"1:pending"}) || len(sends) != 0 {
+		t.Fatalf("with no worker, the direct post reads %v and the listener answered %+v; want attempt 1 pending and no send", states, sends)
+	}
+
+	worker := startTaggedRole(t, database, "direct-post-worker", "worker", options)
+	worker.waitHealthy(t)
+	holder := roleLogFields(t, worker, "dispatch outbox: took the publisher hold")["instance"]
+	testwait.Eventually(t, "the worker's live outbox hold", func() bool {
+		return workerHoldIs(t, database, outboxPublisherHold, holder)
+	})
+	requireDeliveredOnce(t, &dispatchPair{database: database, a: serving, b: worker}, listener, relayWait, delivery)
 }
 
 type splitRolePoll struct {

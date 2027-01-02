@@ -308,6 +308,46 @@ func (w *sightWalk) walkCheckIn() {
 		w.t.Fatalf("HIDDEN's reminder receipt has no event id or planted prompt: %s", recorded.Body)
 	}
 
+	steps := w.send(w.member, sightWrite{method: http.MethodGet, path: path + "/step-tasks?limit=200"})
+	w.sound(http.MethodGet + " " + sightIssueV2 + "/step-tasks")
+	apitest.RequireTaken(w.t, "read HIDDEN's tasks for the report", steps, http.StatusOK)
+	fields := testserver.TourCheckInReport("On time: the reminder was recorded.")
+	fields["doing"] = []any{"The walk sends this report."}
+	lines := []any{}
+	for _, task := range apitest.DecodeBody[struct {
+		Items []struct {
+			Task string `json:"task"`
+		} `json:"items"`
+	}](w.t, steps).Items {
+		lines = append(lines, map[string]any{"task": task.Task, "line": "The walk reports on it."})
+	}
+	fields["tasks"] = lines
+	report := sightWrite{step: "the assigned session reports at its check-in", method: http.MethodPost, pattern: sightReport,
+		path: path + "/check-in/reports", body: map[string]any{"check_in_id": id, "fields": fields}, sent: []string{issue, id}}
+	reportWithoutAccess := report
+	reportWithoutAccess.body = map[string]any{"check_in_id": id, "fields": fields,
+		"actor": map[string]any{"kind": "session", "id": testserver.SightHiddenAgentSession}}
+	reportWithoutAccess.sent = append(slices.Clone(report.sent), testserver.SightHiddenAgentSession)
+	for _, shared := range w.some(w.shared) {
+		hidden := w.try(shared, "", reportWithoutAccess)
+		absent := reportWithoutAccess
+		absent.path = w.f.NobodysEach(report.path)
+		if absent.path == report.path {
+			w.t.Fatal("the report's missing control still names HIDDEN's issue")
+		}
+		missing := w.send(shared, absent)
+		for _, response := range []*httptest.ResponseRecorder{hidden, missing} {
+			apitest.WantAccess(w.t, "send a report with the shared token", response, http.StatusNotFound, apicode.IssueNotFound)
+		}
+		w.judge.tells(w.routes["POST "+sightReport], shared.who, apitest.SightCall{Target: report.path, Sent: reportWithoutAccess.sent}, hidden, missing)
+	}
+	wrongReporter := w.send(other, report)
+	apitest.WantAccess(w.t, "send the report as another session with project access", wrongReporter, http.StatusForbidden, apicode.CheckInOtherSession)
+	if leaked := apitest.LeakedFields(wrongReporter.Body.String(), w.f.HiddenMarkers(), apitest.SightCall{Sent: report.sent}); len(leaked) != 0 {
+		w.t.Errorf("another session's report refusal exposes %v: %s", leaked, wrongReporter.Body)
+	}
+	apitest.RequireTaken(w.t, report.step, w.try(w.hiddenAgent, "", report), http.StatusCreated)
+
 	for _, change := range []struct {
 		state, step string
 		checkIn     any
@@ -401,7 +441,7 @@ func (w *sightWalk) sent(part int) {
 
 func (w *sightWalk) direct() {
 	w.t.Helper()
-	const pattern = "/agents/{session_id}/messages"
+	const messages, comments = "/agents/{session_id}/messages", "/agents/{session_id}/comments"
 	const post, get = http.MethodPost, http.MethodGet
 	const hidden = testserver.SightHiddenAgentSession
 	var outsidersAgent sightCaller
@@ -413,9 +453,13 @@ func (w *sightWalk) direct() {
 		outsidersAgent,
 		w.unseeing,
 	) {
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			on := version + "/agents/" + hidden + "/messages"
-			sent := w.try(writer, "", sightWrite{step: "a direct message to the hidden agent", method: post, pattern: version + pattern, path: on,
+		for _, one := range []struct{ version, pattern, step string }{
+			{"/api/v1", messages, "a direct message to the hidden agent"},
+			{"/api/v2", messages, "a direct message to the hidden agent"},
+			{"/api/v2", comments, "a direct comment to the hidden agent"},
+		} {
+			pattern, on := one.version+one.pattern, one.version+strings.Replace(one.pattern, "{session_id}", hidden, 1)
+			sent := w.try(writer, "", sightWrite{step: one.step, method: post, pattern: pattern, path: on,
 				body: map[string]any{"body": "A direct word.", "delivery": "btw"}, sent: []string{hidden}, pair: true})
 			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			message := sightMadeID(sent)
@@ -427,9 +471,9 @@ func (w *sightWalk) direct() {
 			if answered.Code != http.StatusCreated {
 				w.t.Errorf("seed the hidden agent's answer to %s: %d %.300s", writer.who, answered.Code, answered.Body.String())
 			}
-			w.try(writer, "", sightWrite{step: "the own direct message, once the hidden agent has answered it", method: get, pattern: version + "/messages/{id}", path: version + "/messages/" + message, sent: []string{hidden}, later: true})
-			w.try(writer, "", sightWrite{step: "the conversation with the hidden agent, once it has answered", method: get, pattern: version + pattern, path: on, sent: []string{hidden}, later: true})
-			w.try(w.member, "", sightWrite{step: "the conversation of " + writer.who + " with the hidden agent", method: get, pattern: version + pattern, path: on, sent: []string{hidden}, later: true})
+			w.try(writer, "", sightWrite{step: "the own direct message, once the hidden agent has answered it", method: get, pattern: one.version + "/messages/{id}", path: one.version + "/messages/" + message, sent: []string{hidden}, later: true})
+			w.try(writer, "", sightWrite{step: "the conversation with the hidden agent, once it has answered", method: get, pattern: pattern, path: on, sent: []string{hidden}, later: true})
+			w.try(w.member, "", sightWrite{step: "the conversation of " + writer.who + " with the hidden agent", method: get, pattern: pattern, path: on, sent: []string{hidden}, later: true})
 		}
 	}
 }

@@ -41,7 +41,7 @@ func statedColumns() map[string]columnsOfTable {
 		}},
 		"comments": {columns: map[string]string{
 			columnOnlyHere: "id issue_key body reply_to resolved suggestion ask_id search resolved_by resolved_at edited_at turn written_version replies_to_block answers node_kind node_address deleted_at deleted_by replies_to_quote replies_to_occurrence " +
-				"direct_session_id broadcast_id broadcast_position",
+				"direct_session_id broadcast_id broadcast_position moved answer_target note check_in_id check_in_due_at",
 			columnLater: "author created_at artifact_id anchor",
 			columnRowAccess: "project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties " +
 				"writer_project writer_person writer_recorded writer_decides writer_project_known writer_origin recipient_project recipient_person recipient_decided",

@@ -700,7 +700,7 @@ const TABLE_END: MomentEnd = {
   last: '[data-testid="issues-table-scroll"] [data-issue-row]',
 };
 
-const CONVERSATION_END: MomentEnd = { box: null, last: '[data-turn^="message:"]' };
+const CONVERSATION_END: MomentEnd = { box: null, last: '[data-turn^="comment:"]' };
 
 const CHORD_INDICATOR = '[data-testid="chord-indicator"]';
 

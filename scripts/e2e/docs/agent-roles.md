@@ -7,6 +7,8 @@ Call it as `scripts/e2e/agent-roles.sh --program NAME [--case CASE] [--run-dir D
 `NAME` is `claude`, `codex`, `omp` or the name of another ACP program.
 `scripts/e2e/agent-roles.sh --help` lists the cases and the settings.
 Without `--case`, `claude`, `codex` and `omp` run each case but `fourth-program`, and another program runs that one.
+`--case role-mail` also takes `--run RUN`, and each run has its line in `scripts/e2e/agent-roles.runs`.
+There, a line that begins with `go` needs Go and no copy of the system.
 
 ## What it reads
 
@@ -28,8 +30,10 @@ In a list with `;` or a pipe the text does not show whether an earlier command f
 [`staging-run.ts`](staging-run.md) makes, starts and cleans up the issue of each case.
 The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for the case of that name, `talk.md` for every other case with an issue.
 
-The script finds the daemon by its namespace and its Deployment, and the pods by their labels `legion.dev/issue` and `legion.dev/role=controller`.
-It needs exactly one running pod for each, with a container `roles` that has Bun.
+The script finds the daemon by its namespace and its Deployment.
+It finds the pod of the issue by the label `legion.dev/issue`, and the pod of the controller by `legion.dev/role=controller` and `legion.dev/project`.
+It needs exactly one running pod for each.
+The agents of the issue run in the container `roles`, the controller in the container `controller`, and both containers have Bun.
 
 The script finds out what the system can do, and keeps no list of it:
 
@@ -40,6 +44,11 @@ The script finds out what the system can do, and keeps no list of it:
 - It looks in the image for the program, for the Legion and Envoy plugins, and in the help of `dispatch`, `envoy` and `legion` for the command of each operation.
 
 - It looks in `legion config reference` for the setting of a program's configuration file, and in the daemon's database for the table of the ends of turns.
+  It reads that database with `psql` in the daemon's own pod, as the daemon's account and read-only.
+
+- It reads the `type` of the project's own role from `.legion/roles/NAME.md` in the repository on GitHub.
+  The daemon gives such a role the program of Legion's role of that type: the planner's for `planning`, the implementer's for `implementation`, the tester's for `testing` and the reviewer's for `review`.
+  For another type, `whole-issue` ends as `UNKNOWN`.
 
 The names of the commands are in the script's function `needs`, one line for each operation.
 When a command gets another name, change it there.
@@ -55,23 +64,63 @@ When a command gets another name, change it there.
 |`model-errors`|The model answers 529 until the last try, three times: plainly, with the daemon down for one try, and with a new pod between two tries. Then it answers 429, and then 401|The gateway has an answer 529 to the same agent for each try, each try names that status as its reason, the number of tries is the same in the three runs, the architect is told once each time with the error (a second message that names neither the error nor the agent is not seen), and both refusals have their reason in the daemon's record: 429 from the provider, and the failed authentication from the adapter|
 |`model-and-cost`|It has the implementer end a few turns|The daemon has each completed turn of the implementer's conversation, with the model of the configuration and a cost, and the gateway has a request with that model in the time of the turn|
 |`missing-capability`|It takes one entry after another out of the program's configuration file|The program does not start, and the error names the entry. Without `session/load`, the architect does not start|
+|`role-mail`|`moved`: it gives the implementer a new conversation, while another session claims its role each second without force. `dead`: it ends the implementer's pod from outside, so that nobody stops its session at Envoy, has Legion give it a new conversation, and writes to its role before the first turn of that conversation ends. `moved` and `dead` share one issue when both run. The other runs are those of the test `TestRoleMail`|`moved`: the implementer's newest session has the role at the end. The other session never got it, and at least one of its claims came after the old `envoy-agent` ended and before the new session had the role. `dead`: the daemon saw the pod end from outside, the old session was still registered at Envoy when the message was sent, and the message is in the first turn of the new conversation. If that turn ended before the message was sent, the run is `UNKNOWN`. Each test ran to its end and passed|
 |`fourth-program`|It asks the daemon about the program with its one new file and without it, and a person watches the agent, writes to it and stops a turn|The daemon takes the program with the file and refuses it without, its configuration names a file with the same content, no file of ours names the program, the report counts, and the live view shows, writes and stops|
 
 A turn that fails its authentication is refused by the ACP adapter and not by the provider, so the status 401 stands for a refusal of the adapter.
 The judge reads the code and the words of the error to see that it was so.
 
+The runs of `role-mail` other than `moved` have the real `envoy-agent`, listener and NATS server, and a stand-in for the launcher (`packages/envoy/internal/beside/rolemail_test.go`).
+They need no staging, no program and no settings, only Go:
+
+|Run|What happens|What must hold|
+|---|---|---|
+|`replaced`|Session B replaces A, and its claim of the role is held back until session C has replaced B and has the role. Another session claims the role each second|The late claim is refused, and C has the role at the end|
+|`deferred`|Three messages of the role are open, and the launcher refuses the first for now|The agent sees the first before the third|
+|`refused`|The launcher refuses a message for good, and `envoy-agent` is killed before Envoy has the refusal|After the restart, the sender hears of the refusal|
+|`window`|16 messages are open, the launcher takes the first and refuses the others for now, and a 17th comes|The agent sees the second before the 17th|
+|`later`|The launcher has three messages, the turn fails after it saved the first, and then it refuses the second for now|The agent sees the second before the third|
+
+`TestRoleMailSeesItsFaults` plants two faults, and the same judgement must name each: the old session ends before the new one has its answer, and no message waits for an earlier one.
+
 `whole-issue` stops after its first look when the daemon refuses a role, when the image lacks a command, or when the project does not run each role on the program.
 The project must then be configured before the case can show more.
+
+## On a copy of the system
+
+With `STAGING_RUN_TARGET=scratch`, the script works on a copy of the whole system that `scripts/e2e/agent-system.ts` runs on the same machine.
+It reads the namespace and the Deployment of the daemon from the file that `AGENT_SYSTEM` names.
+Each address must be one of this machine or of the copy: a Dispatch with an `https` address is refused.
+
+[`model-route.ts`](../lib/model-route.ts) is the program for `AGENT_ROLES_MODEL`.
+It stands between the agents and the model, answers the requests of one agent with a status on order, and lists the requests that it saw.
+Start it before the copy, and give its address to the copy as the model and to the script as `MODEL_ROUTE_URL`:
+
+```bash
+bun scripts/e2e/lib/model-route.ts serve 18999 "$MODEL_GATEWAY_URL" &
+export MODEL_ROUTE_URL=http://127.0.0.1:18999 AGENT_ROLES_MODEL=$PWD/scripts/e2e/lib/model-route.ts
+bun scripts/e2e/agent-system.ts --binaries DIR --program omp --model "$MODEL_ROUTE_URL" -- \
+  scripts/e2e/agent-roles.sh --program omp --case model-errors
+```
+
+It knows an agent by the session in its request: `metadata.user_id` of Oh My Pi and Claude Code, the header or the cache key of Codex.
+`scripts/e2e/lib/model-route.ts --self-test` checks it without a model.
 
 ## What it changes on staging
 
 Before it changes anything, the script compares the configuration of the daemon with the `STAGING_RUN_*` settings.
-It goes on only if the daemon works for that Dispatch and for that project alone, the Dispatch has an address of staging, and the repository is staging's test repository.
+When the daemon reaches that Dispatch at another address, for example inside the cluster, `AGENT_ROLES_DISPATCH_URL` names it.
+The script goes on only if the daemon works for that Dispatch and for that project alone, the Dispatch has an address of staging, and the repository is staging's test repository.
 Else it ends as `UNKNOWN`, so a wrong `AGENT_ROLES_DAEMON` pauses or stops no other daemon.
 
 `whole-issue` pauses the project for a moment, and resumes it at the end if the controller did not.
-When the case breaks off after the order to pause, it first waits up to 15 minutes for the controller to end that turn, because the pause can come later than the break.
-End the script with `Ctrl-C`, which no further case follows: `kill` on its process ID ends only the script, and the running case goes on to its own end.
+When the case breaks off after the order to pause, it resumes the project at once if it is paused.
+Then it waits up to 15 minutes for the controller to end that turn, because the pause can come later than the break, and looks again.
+End the script with `Ctrl-C`, which no further case follows.
+`kill` on its process ID lets the running case go on to its own end.
+`Ctrl-C` and the limit of `timeout` reach the running case too.
+Then the end takes at most about 3 minutes: each wait is at most 1 minute, each call 30 seconds, and the last reading of the issue is left out.
+Give `timeout` a `--kill-after` of 240 seconds or more, or the project can stay paused.
 `model-errors` scales the daemon's Deployment to zero for the time of one try, and deletes the pod of its own issue.
 It puts both the daemon and the model route back, also when it breaks off.
 So these two cases need a time in which nobody else uses the project.

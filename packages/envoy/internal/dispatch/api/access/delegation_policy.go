@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"net/http"
+	"reflect"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -27,6 +28,8 @@ func DelegationPolicyFaults(table []core.ApiRoute) []string {
 func delegationFault(route core.ApiRoute) string {
 	operation, state, body := route.Delegation, route.DelegationState, route.Body
 	switch {
+	case route.DryRunKey != "":
+		return dryRunFault(route)
 	case operation == "" && state == "" && !route.DelegationRead:
 		return ""
 	case route.DelegationRead && (operation != "" || state != ""):
@@ -51,9 +54,27 @@ func delegationFault(route core.ApiRoute) string {
 	return ""
 }
 
+func dryRunFault(route core.ApiRoute) string {
+	if route.DelegationRead || route.Delegation != "" || route.DelegationState != "" {
+		return "states a dry run beside another delegation grant"
+	}
+	if route.Method == http.MethodGet || route.Kind == routing.KindComputation {
+		return "states a dry run and stores nothing without one"
+	}
+	if !route.Decoded() {
+		return "states a dry run, and the decoder does not read it"
+	}
+	query, err := route.QuerySchema()
+	if key, declared := query.Field(route.DryRunKey); err != nil || !declared || query.Type.FieldByIndex(key.Index).Type.Kind() != reflect.Bool {
+		return fmt.Sprintf("states a dry run by %s, which is no boolean of its query", route.DryRunKey)
+	}
+	return ""
+}
+
 var (
 	delegationCommentMembers      = []string{"body", "actor", "anchor", "reply_to", "reply_to_block", "quote", "occurrence", "ask_id", "turn"}
 	delegationCommentReplyMembers = []string{"body", "actor", "target", "attempt", "reply_to_block", "quote", "occurrence"}
+
 	delegationMessageMembers      = []string{"body", "actor", "in_reply_to", "in_reply_to_block", "quote", "occurrence"}
 	delegationMessageReplyMembers = []string{"body", "actor", "attempt", "in_reply_to_block", "quote", "occurrence"}
 	delegationResolveMembers      = []string{"actor"}
@@ -65,6 +86,8 @@ func DelegationMembers(operation routing.DelegationWrite) []string {
 		return delegationCommentMembers
 	case routing.DelegationCommentReply:
 		return delegationCommentReplyMembers
+	case routing.DelegationDirectReply:
+		return core.DelegationDirectReplyMembers
 	case routing.DelegationIssueMessage:
 		return delegationMessageMembers
 	case routing.DelegationMessageReply:

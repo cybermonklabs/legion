@@ -420,7 +420,10 @@ func summaryEligibility(unmet []*string) model.IssueEligibility {
 			seen = append(seen, *key)
 		}
 	}
-	return issuekit.EligibilityOf(store.UnmetBlockers{Seen: seen, Unseen: len(seen) < len(unmet)})
+	eligibility := model.NewIssueEligibility(seen)
+	eligible := len(unmet) == 0
+	eligibility.Eligible = &eligible
+	return eligibility
 }
 
 func (r *IssueSummaryRow) ResolveWith(actors issuekit.ActorDecodeCache) (displaymodel.IssueSummary, error) {

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -36,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -123,6 +123,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
+	{name: docs.MovedPostsLease},
 	{name: docs.ObjectNodesLease, doneSQL: `select exists (select from graph_nodes where kind = 'artifact' and id = ` + takeoverNodelessDoc + `)`},
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
@@ -163,6 +164,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
+	{name: "rewrite-links", otherTest: bootRepairTakeoverTest},
 }
 
 func (row workerTakeover) passRan() lineWant {
@@ -510,6 +512,9 @@ var workerAloneWork = []workerAloneRow{
 		`select count(*) filter (where done_at > started_at) > 0 and bool_and(done_at is not null) from key_fills`)},
 	{job: jobSessionTuples, wait: 5 * time.Second, seed: (*workerAloneRig).seedSessionTuples, check: workerAloneSQL(
 		`select not exists (select from session_tuple_marks)`)},
+	{job: jobItemClaimMarks, seed: (*workerAloneRig).seedItemClaimMarks, check: workerAloneSQL(`select
+		exists (select from pull_request_heads where repo = 'acme/alone' and number = 41 and item_claims_unread is false)
+		and not exists (select from pull_request_item_claim_marks where repo = 'acme/alone' and number = 41)`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
 		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
@@ -533,7 +538,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
-		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+		`select (bm25_level_counts('search_items_bm25_ask'))[1] < 9`)},
 	{job: jobSearchIndexWriteOut, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchNotes, check: workerAloneSQL(
 		`select not exists (select from search_items_unwritten where id like 'noted-%')`)},
 	{job: jobSearchPagesWarm, unitTests: []string{
@@ -600,7 +605,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestReconcileFindsALostEvent",
 	}},
 	{job: jobMergeBot, unitTests: []string{"TestMergeBotStagingRuntime"}},
-	{job: jobMergeGroupCancel, unitTests: []string{"TestMergeGroupCancelInTwoDispatchProcesses"}},
 	{job: jobPushSender, seed: (*workerAloneRig).seedPush, check: (*workerAloneRig).checkPush},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},

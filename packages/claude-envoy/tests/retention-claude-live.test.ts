@@ -645,15 +645,12 @@ describe.skipIf(skipped)("over NATS", () => {
         const transcriptBefore = await readFile(transcript, "utf8")
         const requestsBefore = setup.standin.messages.length
         const noticesBefore = countGapNotices(transcriptBefore)
-        const attemptedBefore = obs.attemptedRegistrations()
-        const deniedBefore = obs.denied()
         const aliveBefore = child.alive()
         expect(aliveBefore).toBe(true)
 
-        await relay.tick()
-        await relay.tick()
-        await until("heartbeat subscribe after idle ticks", () =>
-          obs.attemptedRegistrations() > attemptedBefore ? true : undefined,
+        expect([await relay.tick(), await relay.tick()]).toEqual(["received", "received"])
+        await until("the refused confirmation of the saved gap", () =>
+          obs.denied() > 0 ? true : undefined,
         )
         const configDir = setup.env["CLAUDE_CONFIG_DIR"] as string
         const hostFile = claudeHostRecordsPath(configDir, setup.session)
@@ -667,19 +664,14 @@ describe.skipIf(skipped)("over NATS", () => {
         expect(requestsAfter - requestsBefore).toBe(0)
         expect(noticesAfter - noticesBefore).toBe(0)
 
-        expect(obs.denied()).toBeGreaterThan(deniedBefore)
         expect(obs.acknowledged()).toBe(false)
         console.log(
           "RETENTION_IDLE_DENIAL",
           "claude",
           round,
-          "attemptedBefore",
-          attemptedBefore,
-          "attemptedAfter",
+          "attempted",
           obs.attemptedRegistrations(),
-          "deniedBefore",
-          deniedBefore,
-          "deniedAfter",
+          "denied",
           obs.denied(),
         )
 
@@ -859,14 +851,28 @@ describe.skipIf(skipped)("over NATS", () => {
           obs.attemptedRegistrations(),
         )
 
+        await child.turn("Private check 2, after the refusal")
         const exitCode = await child.end()
         expect(exitCode).toBe(0)
+        expect(setup.standin.messages.length - requestsBefore).toBe(1)
+        const added = (await readFile(transcript, "utf8")).slice(transcriptBefore.length)
+        expect(added.split("\n").filter((row) => row.includes('"plugin":"claude-envoy"'))).toEqual(
+          [],
+        )
         console.log("RETENTION_COMPLETION", "claude", round, exitCode)
       } else {
         await child.turn(`Private check ${round}`)
         await modConnected(setup, cut)
+        if (round === 1) {
+          const records = claudeHostRecordsPath(
+            setup.env["CLAUDE_CONFIG_DIR"] as string,
+            setup.session,
+          )
+          await waitForSavedPosition(records, setup.session, 0)
+        }
 
         if (round === 3) {
+          await until("the confirmed gap", () => (obs.confirmed() ? true : undefined))
           const transcript = await transcriptOf(setup)
           const transcriptText = await readFile(transcript, "utf8")
 

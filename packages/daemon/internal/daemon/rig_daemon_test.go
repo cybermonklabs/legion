@@ -416,7 +416,7 @@ func (r *rigDaemon) rigRecord() rigDaemonRecord {
 	t.Helper()
 	issue := r.issue(r.key)
 	var read stepRecordsRead
-	if err := r.dispatchAPI().call(http.MethodGet, "/api/v1/issues/"+r.key+"/steps", nil, &read, http.StatusOK); err != nil {
+	if err := r.dispatchAPI().call(http.MethodGet, stepTasksPath(r.key), nil, &read, http.StatusOK); err != nil {
 		t.Fatalf("read the steps of %s: %v", r.key, err)
 	}
 	steps := []rigDaemonStep{}

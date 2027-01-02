@@ -8,9 +8,9 @@ import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input
 import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { useKeymap } from "../features/shell/keymap";
+import { useKeymap } from "../hooks/keymap";
 import { causedByReader } from "./focus-place";
+import { KeymapProvider } from "./KeymapProvider";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 afterEach(cleanup);
@@ -805,6 +805,27 @@ test("with onCreate, a search that matches no option offers a Create row that En
     await user.keyboard("{Enter}");
     expect(created).toEqual(["urgent"]);
     expect((search as HTMLInputElement).value).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+function CreatingHost() {
+  const [options, setOptions] = useState(["docs", "later"]);
+  return <Host onCreate={(value) => setOptions((was) => [...was, value])} options={options} />;
+}
+
+test("a created option is the one marked once the host lists it among the others", async () => {
+  const user = userEvent.setup();
+  const view = render(<CreatingHost />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    await user.keyboard("urgent{Enter}");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByRole("combobox", { name: "Search labels" })).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "urgent" }).id
+    );
   } finally {
     view.unmount();
   }

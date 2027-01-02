@@ -301,6 +301,68 @@ func TestOKLineEscapesControlCharactersInThePath(t *testing.T) {
 	}
 }
 
+const colouredRecord = "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=\x1b[32momp/18.18.6\x1b[0m omp-session-id=taken omp-resume-in-cwd=taken vwsd=runnable daemon-api-version=3"
+
+func TestParseResultReadsAColouredOmpVersionWithoutItsEscapes(t *testing.T) {
+	t.Parallel()
+	result, err := ParseResult(colouredRecord + "\n")
+	expected := Result{
+		OmpPath: "/opt/omp/bin/omp", Contract: 3, SessionStorage: "skipped", ExtensionsDiscovered: true,
+		AgentModels: "resolved", Capabilities: "checked", ModelFallback: "off", OmpVersion: "omp/18.18.6",
+		SessionID: "taken", ResumeInCWD: "taken", VwsdRunnable: true,
+	}
+	if err != nil || result != expected {
+		t.Fatalf("ParseResult = %+v, %v, want %+v", result, err, expected)
+	}
+	for name, record := range map[string]string{
+		"a bell":               strings.Replace(colouredRecord, "\x1b[32m", "\x07", 1),
+		"an unfinished escape": strings.Replace(colouredRecord, "\x1b[0m", "\x1b[", 1),
+	} {
+		if _, err := ParseResult(record + "\n"); err == nil || err.Error() != "malformed probe-image: OK record" {
+			t.Errorf("ParseResult with %s = %v, want the malformed record error", name, err)
+		}
+	}
+}
+
+func TestParseResultRefusesAnEscapeOutsideTheOmpVersion(t *testing.T) {
+	t.Parallel()
+	const malformed = "malformed probe-image: OK record"
+	for _, testCase := range []struct{ name, old, new, want string }{
+		{"before the contract's digits", "daemon-api-version=3", "daemon-api-version=\x1b[1m3", ErrUnconfirmedContract.Error()},
+		{"between the contract's digits", "daemon-api-version=3", "daemon-api-version=4\x1b[0m95", ErrUnconfirmedContract.Error()},
+		{"after the contract", "daemon-api-version=3", "daemon-api-version=3\x1b[0m", ErrUnconfirmedContract.Error()},
+		{"in the path", "/opt/omp/bin/omp", "/opt/omp/\x1b[0mbin/omp", malformed},
+		{"in session-storage", "session-storage=skipped", "session-storage=ski\x1b[0mpped", malformed},
+		{"in a mark's name", " extensions=", " exten\x1b[0msions=", malformed},
+		{"in agent-models", "agent-models=resolved", "agent-models=re\x1b[0msolved", malformed},
+		{"between two marks", "capabilities=checked ", "capabilities=checked\x1b[0m ", malformed},
+		{"in model-fallback", "model-fallback=off", "model-fallback=o\x1b[0mff", malformed},
+		{"in omp-session-id", "omp-session-id=taken", "omp-session-id=\x1b[32mtaken", malformed},
+		{"in omp-resume-in-cwd", "omp-resume-in-cwd=taken", "omp-resume-in-cwd=taken\x1b[0m", malformed},
+		{"in vwsd", "vwsd=runnable", "vwsd=\x1b[0mrunnable", malformed},
+	} {
+		record := strings.Replace(colouredRecord, testCase.old, testCase.new, 1)
+		if result, err := ParseResult(record + "\n"); err == nil || err.Error() != testCase.want {
+			t.Errorf("ParseResult with an escape %s = %+v, %v, want %q", testCase.name, result, err, testCase.want)
+		}
+	}
+}
+
+func TestStripANSIRemovesOnlyControlSequences(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct{ in, want string }{
+		{"\x1b[32momp/18.18.6\x1b[0m", "omp/18.18.6"},
+		{"\x1b[1;32momp\x1b[m/18.18.6", "omp/18.18.6"},
+		{"omp/18.18.6", "omp/18.18.6"},
+		{"omp/18.18.6 [built 2026-12-30]", "omp/18.18.6 [built 2026-12-30]"},
+		{"\x1bomp", "\x1bomp"},
+	} {
+		if got := StripANSI(testCase.in); got != testCase.want {
+			t.Errorf("StripANSI(%q) = %q, want %q", testCase.in, got, testCase.want)
+		}
+	}
+}
+
 func TestOKLineKeepsTheOmpVersionOneToken(t *testing.T) {
 	for _, testCase := range []struct{ name, version, want string }{
 		{"spaces and a tab", " omp 18.18.6 \t(sami build) ", "omp_18.18.6_(sami_build)"},

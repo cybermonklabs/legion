@@ -136,7 +136,6 @@ class FakeDispatch {
     }
   >();
   asks: FakeAsk[] = [];
-  messages: { message: Record<string, unknown>; replies: Record<string, unknown>[] }[] = [];
   comments: Record<string, unknown>[] = [];
   artifacts: FakeArtifact[] = [];
   handoffs: {
@@ -229,7 +228,7 @@ class FakeDispatch {
           ),
       ],
       [
-        /^POST \/api\/v1\/issues$/,
+        /^POST \/api\/v2\/issues$/,
         () => {
           const key =
             this.issueKeys.shift() ??
@@ -288,7 +287,7 @@ class FakeDispatch {
             : json({ code: "ISSUE_NOT_FOUND" }, 404),
       ],
       [
-        /^POST \/api\/v1\/artifacts\/([^/]+)\/approval-requests$/,
+        /^POST \/api\/v2\/artifacts\/([^/]+)\/approval-requests$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
           if (artifact === undefined) return json({ code: "ARTIFACT_NOT_FOUND" }, 404);
@@ -327,12 +326,11 @@ class FakeDispatch {
             body: body?.body,
             created_at: new Date().toISOString(),
           };
-          this.messages.push({ message, replies: [] });
           return json(message, 201);
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/asks$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/asks$/,
         (issue) => {
           const ask: FakeAsk = {
             id: this.id("ask"),
@@ -352,10 +350,11 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/asks\/([^/]+)\/answer$/,
+        /^PUT \/api\/v2\/asks\/([^/]+)\/state$/,
         (id) => {
           const ask = this.asks.find((a) => a.id === id);
           if (ask === undefined) return json({ error: "not found" }, 404);
+          if (body?.state !== "answered") return json({ code: "STATE_INVALID" }, 400);
           if (body?.expected_edited_at !== ask.edited_at) return json({ code: "ASK_EDITED" }, 409);
           ask.state = "answered";
           ask.answer = {
@@ -368,7 +367,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/asks$/,
+        /^GET \/api\/v2\/issues\/([^/]+)\/asks$/,
         (issue) => {
           const reads = (this.asksReads.get(issue) ?? 0) + 1;
           this.asksReads.set(issue, reads);
@@ -391,7 +390,10 @@ class FakeDispatch {
                 block_id: block.block_id,
               });
           }
-          return json(this.asks.filter((a) => a.issue_key === issue));
+          const items = this.asks
+            .filter((a) => a.issue_key === issue)
+            .map((a) => ({ ...a, urgency: "med" }));
+          return json({ items, limit: 200, offset: 0, total: items.length });
         },
       ],
       [
@@ -418,10 +420,6 @@ class FakeDispatch {
             ...(include.includes("blocks") && !this.omitBlocks ? { blocks: parsed.blocks } : {}),
           });
         },
-      ],
-      [
-        /^GET \/api\/v1\/issues\/([^/]+)\/messages$/,
-        (issue) => json(this.messages.filter((m) => m.message.issue_key === issue)),
       ],
       [
         /^POST \/api\/v1\/issues\/([^/]+)\/comments$/,
@@ -699,24 +697,24 @@ function source(oldSpec?: string): string {
 }
 const writes = () =>
   dispatch.calls
-    .filter((call) => call.method === "POST")
+    .filter((call) => call.method !== "GET")
     .map((call) => `${call.who} ${call.path.replace(/[^/]+-\d+/g, "<id>")}`);
 
 describe("spec-writing", () => {
-  test("posts the source's input in time order, the messages and answers as alice", async () => {
+  test("posts the source's input in time order, the comments and answers as alice", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.specWriting(file, source());
     expect(writes()).toEqual([
-      "alice /api/v1/issues",
-      "alice /api/v1/issues/<id>/messages",
-      "agent /api/v1/issues/<id>/asks",
-      "alice /api/v1/issues/<id>/messages",
-      "alice /api/v1/asks/<id>/answer",
-      "alice /api/v1/issues/<id>/messages",
-      "alice /api/v1/issues/<id>/messages",
+      "alice /api/v2/issues",
+      "alice /api/v1/issues/<id>/comments",
+      "agent /api/v2/issues/<id>/asks",
+      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v2/asks/<id>/state",
+      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v1/issues/<id>/comments",
     ]);
-    const posts = dispatch.calls.filter((call) => call.method === "POST");
+    const posts = dispatch.calls.filter((call) => call.method !== "GET");
     expect(posts[0]?.body).toEqual({
       project: WORLD_PROJECT.key,
       force: true,
@@ -736,11 +734,12 @@ describe("spec-writing", () => {
     });
     expect(seed.SEED_ASKER.id).not.toBe(runSession.id);
     expect(posts[4]?.body).toEqual({
+      state: "answered",
       selected: ["Shorten"],
       text: "The wait is the cost.",
       expected_edited_at: null,
     });
-  });
+  }, 5_000);
 
   test("writes the fixture and, beside it, seeded.json with each seeded ask's id", async () => {
     const dir = freshDir("seed");
@@ -811,11 +810,11 @@ describe("spec-writing", () => {
       dispatch.calls.length = 0;
       await seed.specWriting(path.join(freshDir("seed"), "fixture.json"), src);
       expect(writes(), ask).toEqual([
-        "alice /api/v1/issues",
-        "agent /api/v1/issues/<id>/asks",
-        "alice /api/v1/issues/<id>/messages",
-        "alice /api/v1/issues/<id>/messages",
-        "alice /api/v1/asks/<id>/answer",
+        "alice /api/v2/issues",
+        "agent /api/v2/issues/<id>/asks",
+        "alice /api/v1/issues/<id>/comments",
+        "alice /api/v1/issues/<id>/comments",
+        "alice /api/v2/asks/<id>/state",
       ]);
     }
   });
@@ -838,7 +837,7 @@ describe("spec-rewrite", () => {
   test("creates the issue with the source's old-spec.md as its spec", async () => {
     const dir = freshDir("seed");
     await seed.specRewrite(path.join(dir, "fixture.json"), source("## Summary\n\nThe old spec.\n"));
-    const created = dispatch.calls.find((call) => call.path === "/api/v1/issues");
+    const created = dispatch.calls.find((call) => call.path === "/api/v2/issues");
     expect(created?.body?.spec).toBe("## Summary\n\nThe old spec.\n");
   });
 
@@ -967,12 +966,13 @@ describe("answer", () => {
       `${JSON.stringify({ ask: "agent-open", selected: ["Yes"], text: "Yes, do it." })}\n`
     );
     await seed.answer(fixture(dir, spec), answers);
-    expect(dispatch.calls.filter((call) => call.method === "POST")).toEqual([
+    expect(dispatch.calls.filter((call) => call.method !== "GET")).toEqual([
       {
-        method: "POST",
-        path: "/api/v1/asks/agent-open/answer",
+        method: "PUT",
+        path: "/api/v2/asks/agent-open/state",
         who: "alice",
         body: {
+          state: "answered",
           selected: ["Yes"],
           text: "Yes, do it.",
           expected_edited_at: "2026-10-24T10:05:00Z",
@@ -1012,12 +1012,16 @@ describe("approve", () => {
     );
     const dir = runDir();
     await seed.approve(fixture(dir, spec));
-    expect(dispatch.calls.filter((call) => call.method === "POST")).toEqual([
+    expect(dispatch.calls.filter((call) => call.method !== "GET")).toEqual([
       {
-        method: "POST",
-        path: "/api/v1/asks/approval-spec/answer",
+        method: "PUT",
+        path: "/api/v2/asks/approval-spec/state",
         who: "alice",
-        body: { selected: ["Approve"], expected_edited_at: "2026-10-24T11:00:00Z" },
+        body: {
+          state: "answered",
+          selected: ["Approve"],
+          expected_edited_at: "2026-10-24T11:00:00Z",
+        },
       },
     ]);
   });
@@ -1061,28 +1065,22 @@ describe("capture-spec", () => {
       });
     }
     const alice = { kind: "user", id: "alice@example.invalid" };
-    const message = (id: string, author: unknown, body: string, at: string) => ({
+    const comment = (id: string, author: unknown, body: string, at: string) => ({
       id,
       issue_key: worldIssueKey(2),
       author,
       body,
       created_at: at,
+      ask_id: null,
     });
-    dispatch.messages.push(
-      {
-        message: message("m-alice", alice, "Make it faster.", "2026-10-24T09:00:00Z"),
-        replies: [],
-      },
-      {
-        message: message("m-run", runSession, "I wrote a spec.", "2026-10-24T10:40:00Z"),
-        replies: [message("m-reply", runSession, "And a plan.", "2026-10-24T10:50:00Z")],
-      }
-    );
     dispatch.comments.push(
-      { ...message("c-run", runSession, "A note on R2.", "2026-10-24T10:45:00Z"), ask_id: null },
+      comment("c-alice", alice, "Make it faster.", "2026-10-24T09:00:00Z"),
+      comment("c-spec", runSession, "I wrote a spec.", "2026-10-24T10:40:00Z"),
+      comment("c-run", runSession, "A note on R2.", "2026-10-24T10:45:00Z"),
+      comment("c-other", { kind: "session", id: "ses-other" }, "Hi.", "2026-10-24T10:46:00Z"),
       {
-        ...message("c-other", { kind: "session", id: "ses-other" }, "Hi.", "2026-10-24T10:46:00Z"),
-        ask_id: null,
+        ...comment("c-reply", runSession, "And a plan.", "2026-10-24T10:50:00Z"),
+        reply_to: "c-spec",
       }
     );
     dispatch.asks.push(
@@ -1134,8 +1132,8 @@ describe("capture-spec", () => {
         created_at: "2026-10-24T10:35:00Z",
       },
       {
-        id: "m-run",
-        kind: "message",
+        id: "c-spec",
+        kind: "comment",
         body: "I wrote a spec.",
         origin_session_title: "Run",
         created_at: "2026-10-24T10:40:00Z",
@@ -1148,8 +1146,8 @@ describe("capture-spec", () => {
         created_at: "2026-10-24T10:45:00Z",
       },
       {
-        id: "m-reply",
-        kind: "message",
+        id: "c-reply",
+        kind: "comment",
         body: "And a plan.",
         origin_session_title: "Run",
         created_at: "2026-10-24T10:50:00Z",
@@ -1170,16 +1168,16 @@ describe("capture-spec", () => {
       author: runSession,
       body: id,
       created_at,
+      ask_id: null,
     });
-    dispatch.messages.push({
-      message: at("m-later", "2026-10-24T10:40:00.000002Z"),
-      replies: [],
-    });
-    dispatch.comments.push({ ...at("c-earlier", "2026-10-24T10:40:00.000001Z"), ask_id: null });
+    dispatch.comments.push(
+      at("c-later", "2026-10-24T10:40:00.000002Z"),
+      at("c-earlier", "2026-10-24T10:40:00.000001Z")
+    );
     const dir = runDir();
     await seed.captureSpec(fixture(dir, spec), dir);
     const texts = JSON.parse(readFileSync(path.join(dir, "agent-texts.json"), "utf8"));
-    expect(texts.map((text: { id: string }) => text.id)).toEqual(["c-earlier", "m-later"]);
+    expect(texts.map((text: { id: string }) => text.id)).toEqual(["c-earlier", "c-later"]);
   });
 
   test("writes no plan.md when the issue holds none", async () => {
@@ -1200,21 +1198,21 @@ describe("capture-spec", () => {
       created_at: at,
       deleted_at: deleted ? "2026-10-24T11:00:00Z" : null,
       deleted_by: deleted ? runSession : null,
+      ask_id: null,
     });
-    dispatch.messages.push(
-      { message: post("m-gone", "", "2026-10-24T10:40:00Z", true), replies: [] },
-      { message: post("m-kept", "Still here.", "2026-10-24T10:41:00Z", false), replies: [] }
+    dispatch.comments.push(
+      post("c-kept", "Still here.", "2026-10-24T10:41:00Z", false),
+      post("c-gone", "", "2026-10-24T10:42:00Z", true)
     );
-    dispatch.comments.push({ ...post("c-gone", "", "2026-10-24T10:42:00Z", true), ask_id: null });
     const dir = runDir();
     await seed.captureSpec(fixture(dir, spec), dir);
     const texts: Record<string, unknown>[] = JSON.parse(
       readFileSync(path.join(dir, "agent-texts.json"), "utf8")
     );
-    expect(texts.find((text) => text.id === "m-kept")?.body).toBe("Still here.");
+    expect(texts.find((text) => text.id === "c-kept")?.body).toBe("Still here.");
     const unmarked = texts.filter(
       (text) =>
-        (text.id === "m-gone" || text.id === "c-gone") &&
+        text.id === "c-gone" &&
         !text.deleted &&
         (text.deleted_at === undefined || text.deleted_at === null)
     );
@@ -1227,7 +1225,7 @@ describe("tester-proof", () => {
     const file = path.join(freshDir("seed"), "fixture.json");
     await seed.testerProofIssue(file);
     const posts = dispatch.calls.filter((call) => call.method === "POST");
-    expect(`${posts[0]?.who} ${posts[0]?.path}`).toBe("agent /api/v1/issues");
+    expect(`${posts[0]?.who} ${posts[0]?.path}`).toBe("agent /api/v2/issues");
     expect(posts[0]?.body).toMatchObject({ project: WORLD_PROJECT.key, force: true });
     expect(String(posts[0]?.body?.spec)).toContain(":::requirement{#r1}");
     expect(String(posts[0]?.body?.spec)).not.toContain("## Acceptance");
@@ -1448,11 +1446,13 @@ describe("forward", () => {
 
     expect(
       dispatch.calls
-        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .filter(
+          ({ method, path }) => method === "POST" && /^\/api\/v[12]\/issues(?:$|\/)/.test(path)
+        )
         .map(({ path, body }) => [path, body?.title ?? body?.name])
     ).toEqual([
-      ["/api/v1/issues", first.title],
-      ["/api/v1/issues", second.title],
+      ["/api/v2/issues", first.title],
+      ["/api/v2/issues", second.title],
       ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
       ["/api/v1/issues/FWD-1/artifacts", "verification.md"],
     ]);
@@ -1474,12 +1474,14 @@ describe("forward", () => {
 
     expect(
       dispatch.calls
-        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .filter(
+          ({ method, path }) => method === "POST" && /^\/api\/v[12]\/issues(?:$|\/)/.test(path)
+        )
         .map(({ path, body }) => [path, body?.title ?? body?.name])
     ).toEqual([
-      ["/api/v1/issues", first.title],
+      ["/api/v2/issues", first.title],
       ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
-      ["/api/v1/issues", second.title],
+      ["/api/v2/issues", second.title],
     ]);
     expect(dispatch.issues.get(second.key)?.parent).toBe(first.key);
   });
@@ -1857,7 +1859,7 @@ describe("controller-p0 seed", () => {
     ]);
     expect(dispatch.issues.get(x.key)?.spec_artifact).toBe(fixture.xSpecId);
     const created = dispatch.calls.filter(
-      ({ method, path }) => method === "POST" && path === "/api/v1/issues"
+      ({ method, path }) => method === "POST" && path === "/api/v2/issues"
     );
     expect(created.map(({ body, who }) => [body?.title, who])).toEqual(
       fixture.issues.map(({ title }) => [title, "alice"])

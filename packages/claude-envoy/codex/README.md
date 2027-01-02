@@ -136,12 +136,16 @@ An older thread whose rollout is deleted stops nothing: what the record says is 
 An older thread's rollout that is there and cannot be read, or has lost a row that the records name, stops all messages as the running thread's does.
 One that is damaged from its first row, or whose first row names a history that nothing can go on from, does not: the session goes on without what lies behind it, and the log names the rollout.
 The plugin reads no rollout that Codex has compressed. With Codex's `local_thread_store_compression` on (it is off by default), a session that needs such an older rollout takes no messages, and the log names the file.
-Only the root's hooks take from the inbox: PostToolUse takes each waiting item, and UserPromptSubmit takes only the notices that no messages come and that they come again.
+Only the root agent's hooks take items from the inbox.
+PostToolUse takes each waiting item.
+UserPromptSubmit takes status lines, including shell output and notices about message delivery.
 A hook is the root's where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
 A spawned sub-agent, the inline `/review` delegate and a hosted worker (from Codex source analysis; no run has tested one), which Codex runs with the root's `session_id` but their own rollouts, take nothing; so does a call with no transcript path. Their messages wait for the root's next tool call or the turn-end sweep.
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
 counts after its final reply posts.
-A `!` line is plain input, not a shell command.
+In a terminal session, a `!` line runs as a shell command in the session's working directory.
+The next prompt or tool call in the same thread can read the output.
+The launcher runs shell commands in a managed Legion session. Older workers receive the line as text.
 An earlier release kept takes as empty files in `turns/<encoded-session>.taken/` and queue runs in the inbox's `sent/`; the hook still reads those marker files.
 The first start with host records imports the messages that the rollouts show, the old queue runs, and each marked take whose attempt the old `turns/<encoded-session>.json` names.
 A managed Legion worker writes a marker only when no host-record file exists for the thread. This version still writes a `sent/` entry for each queue run: the live view names a queued input's message by it, and each opening of the records imports the runs that they lack.

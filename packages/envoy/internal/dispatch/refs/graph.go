@@ -23,14 +23,20 @@ import (
 //
 // A document's read also lists the edges at its current blocks: on "in", every edge pointing at
 // one of them, and on "out", every link one of them holds; each such edge names that block as
-// GraphEdge.Block. A comment's or a message's read does the same with the item's blocks. A
-// document's, comment's or message's own mention of a target one of its blocks also cites is
-// listed from that block alone (heldByABlock), so each link shows once, where its block holds it.
+// GraphEdge.Block. A comment's read does the same with the item's blocks. A document's or
+// comment's own mention of a target one of its blocks also cites is listed from that block alone
+// (heldByABlock), so each link shows once, where its block holds it. A message's read, and a read
+// of a message's block, is the read of the comment with the same id, or of its block
+// (MovedPostTarget): no edge that starts at a message or at one of its blocks is listed
+// (releaseOneEdge), and an edge that ends at one is listed at the comment, or at its block.
 // A reply that names a current block of the item read is listed once, under that block: its
-// replies_to edge to the item itself (a comment's thread root, the message a message answers) is
-// not listed.
+// replies_to edge to the item itself (a comment's thread root) is not listed.
 // A reply whose answers names the comment its replies_to names is listed once, by replies_to,
 // wherever replies_to is listed.
+// A direct post, a comment of no issue and no document, counts as no reference of what its text
+// names, for a reader of its conversation too: on "in" no mention and no link of a kind that the
+// block schema declares is listed from one. Its replies_to and answers edges are listed, and "out"
+// reads what the post itself names.
 type Query struct {
 	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
 	// excerpt is cut around as references (itemExcerpt).
@@ -135,10 +141,6 @@ type edgeRow struct {
 
 //carry:part edge_statement.go
 
-// itemRead is the item whose blocks' edges a query's read lists with its own: an ask, a comment
-// or a message, named by its uuid as the item's own edges name it (canonical, lowercase), as
-// every item that holds blocks is. An ask, comment or message reference whose id is no such uuid
-// names no item with blocks.
 func itemRead(query Query) (ItemKind, bool) {
 	kind := ItemKind(query.Kind)
 	if !slices.Contains(itemKinds, kind) {
@@ -151,7 +153,7 @@ func itemRead(query Query) (ItemKind, bool) {
 }
 
 // blockKindAt is the storage kind of the blocks a read of a node of kind lists edges at: a
-// document's blocks, or an ask's, a comment's or a message's.
+// document's blocks, or an ask's or a comment's.
 func blockKindAt(kind string) string {
 	if item := ItemKind(kind); slices.Contains(itemKinds, item) {
 		return item.BlockKind()
@@ -199,7 +201,8 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		return nil, err
 	}
 	lookups := rows
-	atKind := blockKindAt(query.Kind)
+	readKind, _ := MovedPostTarget(query.Kind, query.ID)
+	atKind := blockKindAt(readKind)
 	for _, row := range rows {
 		if row.atBlock != nil {
 			lookups = append(lookups, edgeRow{otherKind: atKind, otherID: *row.atBlock})
@@ -212,7 +215,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	edges := make([]resolvedEdge, 0, len(rows))
 	for _, row := range rows {
 		node, found := nodes[[2]string{row.otherKind, row.otherID}]
-		if !found {
+		if !found || (query.Direction == "in" && node.direct && isTextLink(row.kind)) {
 			continue
 		}
 		edge := edgeOf(row, node, query)
@@ -284,11 +287,12 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 const EdgesTag = "/* refs.Edges */"
 
 // readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
-// narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
-// ask's parts among them (see Query) — and every inbound read lists an item's mention from the
-// block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
-// an ask citing the document from a part included (asksCitingTheDocument). The statement it
-// sends opens with `select` and then EdgesTag.
+// narrow. A read of a message, or of a block of one, is the read of the comment, or the comment's
+// block, with the same id (MovedPostTarget). A document's, comment's or ask's read adds the edges
+// at its blocks — an ask's parts among them (see Query) — and every inbound read lists an item's
+// mention from the block holding it (heldByABlock). A whole-document read lists each citer by its
+// item instead, an ask citing the document from a part included (asksCitingTheDocument). The
+// statement it sends opens with `select` and then EdgesTag.
 //
 // An inbound read's arm over the node's blocks reads the node's current block ids once, and then
 // each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
@@ -297,7 +301,9 @@ const EdgesTag = "/* refs.Edges */"
 // node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
 // the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
 // anchored document, and it grew with every block link of that kind in the database. The arm over
-// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
+// the node itself (nodeEdges) reads the links that the tables of comments, asks, documents and
+// components hold from those tables, by their keys, and the other links from graph_edges by
+// to_kind and to_id, which reach each arm's index.
 //
 // Every arm carries the visibility predicate of the end it answers, bound from the registry
 // (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
@@ -342,6 +348,7 @@ const EdgesTag = "/* refs.Edges */"
 // graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan does
 // (check c-read-cost).
 func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
+	query.Kind, query.ID = MovedPostTarget(query.Kind, query.ID)
 	argument, err := readerAccess(who)
 	if err != nil {
 		return nil, err
@@ -455,23 +462,3 @@ func QueueItemNode(b *pgx.Batch, who model.Actor, kind ItemKind, id string) (fun
 		return node.GraphNode, found
 	}, nil
 }
-
-//carry:part target_nodes.go
-
-//carry:part node_reads.go
-
-//carry:part node_loaders.go
-
-//carry:part node_addresses.go
-
-//carry:part node_loaders.go
-
-//carry:part node_addresses.go
-
-//carry:part node_loaders.go
-
-//carry:part node_addresses.go
-
-//carry:part node_reads.go
-
-//carry:part node_addresses.go

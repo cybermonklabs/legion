@@ -7,12 +7,14 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
+import { displayTree } from "../../__tests__/display-trees";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { artifactBlocksQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { type ConversationNode, conversationTreeKey } from "../conversation-tree/conversation-wire";
 import { conversationPage, KEY, treeNode } from "../conversation-tree/tree-fixtures";
 import {
@@ -24,7 +26,6 @@ import {
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { stepRecord } from "../steps/step-record-fixture";
 import { IssuePage } from "./IssuePage";
 
@@ -127,7 +128,7 @@ const REFUSED = { status: 500 };
 let issue: IssueDetails = ISSUE;
 let blocks: readonly ArtifactBlock[] = [];
 let readBlocks: () => Promise<Response>;
-let names: () => Promise<Response | undefined>;
+let names: (refs: readonly string[]) => Promise<Response | undefined>;
 let tree: () => Promise<readonly ConversationNode[] | Response>;
 let treeReads = 0;
 let spies: Mock<(...args: never[]) => unknown>[] = [];
@@ -147,10 +148,11 @@ beforeEach(() => {
       params.id === PLAN.id ? readBlocks() : Response.json({ blocks: [] })
     ),
     http.get("/api/v1/reference-targets", async ({ request }) => {
-      const refused = await names();
+      const refs = new URL(request.url).searchParams.getAll("ref");
+      const refused = await names(refs);
       if (refused !== undefined) return refused;
       return Response.json({
-        targets: new URL(request.url).searchParams.getAll("ref").map((ref) => {
+        targets: refs.map((ref) => {
           const id = ref.split("#b-")[1] ?? "";
           const words = STEP_WORDS[id];
           return {
@@ -184,7 +186,6 @@ beforeEach(() => {
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ] as never;
 });
@@ -660,7 +661,7 @@ test("an address that names a step scrolls to its runs once the written plan is 
   const into = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
-    if (this.querySelector(":scope > div > button[aria-expanded]") !== null) {
+    if (this.matches('[data-testid="plan-runs"]')) {
       landed.push(this.closest("[hidden]") === null);
     }
   });
@@ -674,4 +675,29 @@ test("an address that names a step scrolls to its runs once the written plan is 
   } finally {
     into.mockRestore();
   }
+});
+
+const SHORT = `:::plan_task{#t1 serves="${requirement(VIEW_IDS.r1)}"}\n${STEP_WORDS.t1}`;
+
+test.each([
+  [
+    "cut inside a long opener",
+    `:::plan_task{#t1 serves="${`${SPEC_BLOCK} `.repeat(20)}`,
+    false,
+    "t1",
+  ],
+  ["a short opener before its words", SHORT, false, STEP_WORDS.t1],
+  ["a short opener before its words, with its body's tree", SHORT, true, STEP_WORDS.t1],
+] as const)("a step named %s reads as its words or its id", async (_, name, tree, words) => {
+  blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
+  const text_tree = tree ? displayTree(STEP_WORDS.t1) : undefined;
+  names = async (refs) =>
+    Response.json({
+      targets: refs.map((ref) => ({ gone: false, kind: "block", name, ref, text_tree })),
+    });
+  await planWords(openPlan());
+  await waitFor(() => expect(stepsUnder(VIEW_ROWS.r1)).toEqual(["t1"]));
+  const step = part()?.querySelector('[data-view-step="t1"]');
+  await waitFor(() => expect(step?.textContent).toBe(words));
+  expect(step?.innerHTML).not.toContain(":::");
 });

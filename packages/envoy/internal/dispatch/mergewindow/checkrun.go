@@ -608,12 +608,8 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 		basis = "in a group the merge bot tests or merges"
 	}
 	holder := w.otherName(q, basis)
-	sentence := fmt.Sprintf("%s. #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.",
+	return fmt.Sprintf("%s. #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.",
 		w.conflictClause(p, h.Layer, filesText(h.Files, max(h.FileCount, len(h.Files))), holder, w.headOfNumber(h.Layer) == p.Head), h.Number, w.s.DefaultBranch)
-	if w.runningHolder(q) {
-		sentence += " " + w.runningSentence(q)
-	}
-	return sentence
 }
 
 const (
@@ -691,44 +687,6 @@ func (w *window) conflictClause(p PullRequest, layer int, files, other string, o
 		return fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s", layer, other, files)
 	}
 	return fmt.Sprintf("#%d would add a conflict to %s in %s", p.Number, other, files)
-}
-
-func (w *window) runningSentence(q int) string {
-	n := w.prs[q].Number
-	var shown []string
-	show := func(check RunningCheck) {
-		if check.Evidence == "" {
-			shown = append(shown, check.Name+" shows it")
-		} else {
-			shown = append(shown, fmt.Sprintf("%s has no run yet, and %s shows it", check.Name, check.Evidence))
-		}
-	}
-	for _, check := range w.running[q].checks {
-		show(check)
-	}
-	if w.s.Bot != nil {
-		take, _ := w.botTake(q)
-		if take.OwnCI.Name != "" {
-			show(take.OwnCI)
-		}
-		hidden := readsAsNoPublicIssue(w.prs[q].Rank, w.s.Private)
-		for _, check := range take.Checks {
-			if hidden {
-				shown = append(shown, check+" shows it")
-				continue
-			}
-			shown = append(shown, fmt.Sprintf("%s shows it, and a before_merge result of its issue waits for it", check))
-		}
-		switch {
-		case len(shown) > 0 || !take.Running:
-		case hidden:
-			shown = append(shown, "a check it needs shows it")
-		default:
-			shown = append(shown, "a before_merge result of its issue waits for it")
-		}
-	}
-	return fmt.Sprintf("#%d's CI still runs at its head: %s. #%d holds as a running holder until its limit ends at %s, and the first window pass after then ends that hold.",
-		n, strings.Join(shown, "; "), n, w.running[q].ends.UTC().Format(time.RFC3339))
 }
 
 // pathCode makes author-controlled paths inert Markdown. A delimiter longer than any run of

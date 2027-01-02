@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"encoding/json"
+	"errors"
 
 	"fmt"
 
@@ -32,15 +33,17 @@ import (
 type KeyedReplay func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte)
 
 type KeyedRoute struct {
-	Replay  KeyedReplay `json:"-" dispatch:"private"`
-	Resumes bool        `json:"-" dispatch:"private"`
+	Replay     KeyedReplay `json:"-" dispatch:"private"`
+	Resumes    bool        `json:"-" dispatch:"private"`
+	NeedsPoint bool        `json:"-" dispatch:"private"`
+
 	// A mode with its own replay must reach its handler to check current authority.
 	Unkeyed                bool                                                             `json:"-" dispatch:"private"`
 	NeverKeyed             bool                                                             `json:"-" dispatch:"private"`
 	Refuse                 func(http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
 	Reread                 keyedReread                                                      `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                `json:"-" dispatch:"private"`
-	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)  `json:"-" dispatch:"private"`
 	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
 }
@@ -48,7 +51,7 @@ type KeyedRoute struct {
 func (row RouteRow) Keyed() KeyedRoute {
 	keyed := row.Recovery.Keyed
 	keyed.Resumes = keyed.Resumes || row.Resumes
-	keyed.Reread, keyed.authorizeStoredSuccess = row.Reread, row.AuthorizeStoredSuccess
+	keyed.Reread, keyed.AuthorizeStoredSuccess = row.Reread, row.AuthorizeStoredSuccess
 	keyed.withholdsStoredSuccess = row.WithholdsStoredSuccess
 	return keyed
 }
@@ -65,13 +68,13 @@ func (row RouteRow) ReleasesRefusals() bool {
 // JudgingKeptSuccess is route with judge deciding who gets a kept success and what, as a row's
 // AuthorizeStoredSuccess does.
 func (route KeyedRoute) JudgingKeptSuccess(judge func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)) KeyedRoute {
-	route.authorizeStoredSuccess = judge
+	route.AuthorizeStoredSuccess = judge
 	return route
 }
 
 // JudgesStoredSuccess is whether the route itself decides who gets this kept success.
 func (route KeyedRoute) JudgesStoredSuccess(held HeldRequestKey) bool {
-	return route.authorizeStoredSuccess != nil && held.Kept && held.Succeeded()
+	return route.AuthorizeStoredSuccess != nil && held.Kept && held.Succeeded()
 }
 
 func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route KeyedRoute, err error, recovery json.RawMessage) {
@@ -93,6 +96,10 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 	var current map[string]json.RawMessage
 	if err := json.Unmarshal(encoded, &current); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read a replayed resource: %w", err))
+		return
+	}
+	if current == nil {
+		s.WriteHandlerError(w, r, errors.New("a replayed resource is null"))
 		return
 	}
 	var answer map[string]json.RawMessage
@@ -187,6 +194,8 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyReused
 	case held.Problem != nil && held.atSuccessStatus():
 		return KeyAnswered
+	case route.NeedsPoint && held.Succeeded() && held.Recovery == nil:
+		return KeyCommitted
 	case route.Resumes:
 		return held.resumedState()
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
@@ -260,7 +269,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	if held.Kept && !ended {
 		kept := held.Response
 		if route.JudgesStoredSuccess(held) {
-			judged, allowed := route.authorizeStoredSuccess(w, r, held.Response)
+			judged, allowed := route.AuthorizeStoredSuccess(w, r, held.Response)
 			if !allowed {
 				return
 			}

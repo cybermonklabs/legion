@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -127,6 +128,7 @@ func TestALegacyMoveCutsTheLegacyAccountsConnectionsUnderTheMovedName(t *testing
 // and one with only the old name of the setting, which the releases before the rename read.
 type legacyMoveStand struct {
 	*rightsStand
+	account    string
 	legacy     *oidctest.Issuer
 	legacyKey  *oidctest.Key
 	pods       *podpersontest.Cluster
@@ -140,16 +142,18 @@ type unmovingCopy struct {
 	name string
 }
 
-// legacyMoveCopies is how the copies of a legacy move stand run: build makes them, and uncut has them cut no
-// connection, as a stack without the cut runs them.
+// legacyMoveCopies is how the copies of a legacy move stand run: build makes them, uncut has them cut no
+// connection, as a stack without the cut runs them, and account is the legacy account, moveLegacyAccount
+// where it is empty.
 type legacyMoveCopies struct {
-	build cmdtest.Command
-	uncut bool
+	build   cmdtest.Command
+	uncut   bool
+	account string
 }
 
 func newLegacyMoveStand(t *testing.T, copies legacyMoveCopies) *legacyMoveStand {
 	t.Helper()
-	s := &legacyMoveStand{legacy: oidctest.New(t), pods: podpersontest.New()}
+	s := &legacyMoveStand{account: cmp.Or(copies.account, moveLegacyAccount), legacy: oidctest.New(t), pods: podpersontest.New()}
 	s.legacyKey = s.legacy.PublishKey(t, "legacy-key")
 	google, api, directory := startFakeGoogle(t), s.pods.Serve(t, requesterMintedToken), startPodPersonDirectory(t)
 	s.rightsStand = newRightsStandWith(t, copies.build, func(r *rightsStand) {
@@ -160,10 +164,10 @@ func newLegacyMoveStand(t *testing.T, copies legacyMoveCopies) *legacyMoveStand 
 		r.env = append(slices.Concat(r.env, google.env()),
 			"BROKER_K8S_OIDC_ISSUER=central="+r.cluster.URL()+",legacy="+s.legacy.URL(),
 			"BROKER_EXCHANGE_K8S_ISSUER=central,legacy",
-			withEntry(r.env, "BROKER_EXCHANGE_ACCOUNTS", moveLegacyAccount+"====legacy"),
+			withEntry(r.env, "BROKER_EXCHANGE_ACCOUNTS", s.account+"====legacy"),
 			withEntry(r.env, "BROKER_SERVICE_LOGINS", "move-fixture="+moveRegistrar),
-			withEntry(r.env, "BROKER_POD_REGISTRARS", moveRegistrar+"="+moveLegacyAccount),
-			"BROKER_SERVICES=move-fixture="+moveLegacyAccount,
+			withEntry(r.env, "BROKER_POD_REGISTRARS", moveRegistrar+"="+s.account),
+			"BROKER_SERVICES=move-fixture="+s.account,
 			"BROKER_PERSON_ROSTER_GROUPS=engineering="+podPersonEngineering,
 			"BROKER_PERSON_POD_ISSUER=central",
 			"BROKER_PERSON_POD_API="+api,
@@ -172,13 +176,13 @@ func newLegacyMoveStand(t *testing.T, copies legacyMoveCopies) *legacyMoveStand 
 			"BROKER_PERSON_DOMAIN=example.com",
 			"BROKER_DIRECTORY_ACCOUNT="+podPersonGroupReader,
 			"BROKER_DIRECTORY_URL="+directory,
-			legacyMoveSetting+"="+moveLegacyAccount)
+			legacyMoveSetting+"="+s.account)
 	})
 	s.registrar = accountToken(t, s.cluster, s.key, moveRegistrar)
 	unset := slices.DeleteFunc(s.envWithoutAHub(offersNative, startsOnNative, namesPrograms), func(setting string) bool {
 		return strings.HasPrefix(setting, legacyMoveSetting+"=")
 	})
-	oldName := startBroker(t, brokerOptions{Binary: s.binary, Env: append(slices.Clone(unset), removedMoveSetting+"="+moveLegacyAccount)})
+	oldName := startBroker(t, brokerOptions{Binary: s.binary, Env: append(slices.Clone(unset), removedMoveSetting+"="+s.account)})
 	oldName.AwaitRecord(t, "broker: a removed setting is set, and the broker ignores it", map[string]any{"setting": removedMoveSetting})
 	s.unmoving = []unmovingCopy{
 		{brokerProcess: startBroker(t, brokerOptions{Binary: s.binary, Env: unset}), name: "without-the-setting"},
@@ -201,14 +205,14 @@ func legacyPodUID(session string) string { return "legacy-pod-of-" + session }
 
 func (s *legacyMoveStand) legacyForm(t *testing.T, session string) url.Values {
 	t.Helper()
-	return with(exchangeForm(mintPodToken(t, s.legacy, s.legacyKey, moveLegacyAccount, exchangeAudience, legacyPodUID(session)), session), oauthwire.FormPaths, "legacy native")
+	return with(exchangeForm(mintPodToken(t, s.legacy, s.legacyKey, s.account, exchangeAudience, legacyPodUID(session)), session), oauthwire.FormPaths, "legacy native")
 }
 
 // legacyName is a name that a pod of the legacy account registers and trades under, and its token.
 func (s *legacyMoveStand) legacyName(t *testing.T, session string) (pathSession, string) {
 	t.Helper()
-	p := pathSession{pathStand: s.pathStand, name: session, account: moveLegacyAccount, proof: proofKey(t)}
-	newLiveBroker(s.brokers[0].Addr, p.proof).registered(t, mintPodToken(t, s.legacy, s.legacyKey, moveLegacyAccount, enrolmentAudience, legacyPodUID(session)), session, s.registrar)
+	p := pathSession{pathStand: s.pathStand, name: session, account: s.account, proof: proofKey(t)}
+	newLiveBroker(s.brokers[0].Addr, p.proof).registered(t, mintPodToken(t, s.legacy, s.legacyKey, s.account, enrolmentAudience, legacyPodUID(session)), session, s.registrar)
 	token, _, _ := p.tokenFor(t, s.brokers[0], s.legacyForm(t, session))
 	return p, token
 }
@@ -271,11 +275,11 @@ func (s *legacyMoveStand) requireActive(t *testing.T, broker *brokerProcess, tok
 // token is live, its connection signs in still, and it trades under the name again at broker.
 func (s *legacyMoveStand) requireKept(t *testing.T, kept rightSession, broker *brokerProcess) {
 	t.Helper()
-	s.requireHolder(t, kept.name, moveLegacyHolder)
+	s.requireHolder(t, kept.name, "account:"+s.account)
 	s.requireActive(t, broker, kept.token, true, "the legacy token of "+kept.name)
 	s.requireStays(t, kept.conn, kept.since, kept.name)
 	kept.tokenFor(t, broker, s.legacyForm(t, kept.name))
-	s.requireHolder(t, kept.name, moveLegacyHolder)
+	s.requireHolder(t, kept.name, "account:"+s.account)
 }
 
 // endsOf counts the ended rights and the cuts of the tokens under session. A copy that cuts moves each ended

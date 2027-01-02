@@ -148,6 +148,7 @@ const (
 	sightCheckInList = "GET /api/v2/agents/{session_id}/check-ins"
 	sightIssueV2     = "/api/v2/issues/{key}"
 	sightReminder    = sightIssueV2 + "/check-in/reminders"
+	sightReport      = sightIssueV2 + "/check-in/reports"
 	sightCheckInWord = "plantedCheckInPrompt"
 )
 
@@ -292,6 +293,19 @@ func (p sightPlanter) exec(what, query string, args ...any) bool {
 		return false
 	}
 	return true
+}
+
+func (p sightPlanter) change(what, query string, args ...any) {
+	p.t.Helper()
+	var rows int64
+	var err error
+	p.turn.apart(func() {
+		changed, failure := p.tour.Database.Pool.Exec(context.Background(), query, args...)
+		rows, err = changed.RowsAffected(), failure
+	})
+	if err != nil || rows == 0 {
+		p.t.Errorf("seed %s: %d rows changed, %v", what, rows, err)
+	}
 }
 
 func (p sightPlanter) keep(kind string, ids ...string) {

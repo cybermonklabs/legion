@@ -12,10 +12,10 @@ import { routeAnswer } from "../../test/route-answers";
 
 const bun = hostTool("bun") ?? "bun";
 const ENTRY = dispatchEntry();
-const ROUTE = "/api/v1/projects/CORE/delivery-rank";
-const ACROSS_ROUTE = "/api/v1/delivery-rank";
-const OPERATION = "POST /api/v1/projects/{key}/delivery-rank";
-const ACROSS_OPERATION = "POST /api/v1/delivery-rank";
+const ROUTE = "/api/v2/projects/CORE/delivery-rank";
+const ACROSS_ROUTE = "/api/v2/delivery-rank";
+const OPERATION = "POST /api/v2/projects/{key}/delivery-rank";
+const ACROSS_OPERATION = "POST /api/v2/delivery-rank";
 const SESSION = "delivery-rank-session";
 const AT = "2026-12-08T00:00:00Z";
 const TOKEN = fixtureSecret("dsp");

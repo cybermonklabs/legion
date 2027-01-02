@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "wakepace",
     srcs = [
+        "hold.go",
         "pacer.go",
         "wakepace.go",
     ],
@@ -14,6 +15,7 @@ go_test(
     name = "wakepace_test",
     srcs = [
         "estimate_test.go",
+        "hold_test.go",
         "kept_test.go",
         "pacer_test.go",
         "wakepace_test.go",

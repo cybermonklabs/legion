@@ -32,9 +32,9 @@ const OwnerComputesAdmittedDeliveryRank ownerrule.Rule = "compute an admitted pr
 // project's issue.
 const OwnerReadsProjectRankOrder ownerrule.Rule = "read an admitted project's committed delivery-rank order"
 
-// OwnerPublishesRankOrders gives each project whose delivery-rank order a write moves its new order, a project that the
-// writer does not see too. The order goes into that project's own event, and the writer's answer names no such project.
-const OwnerPublishesRankOrders ownerrule.Rule = "publish the delivery-rank orders that a write moves"
+// OwnerFindsMovedRankOrders finds the projects whose delivery-rank order an issue write can move through its blockers,
+// a project hidden from the writer too, so that its stored order does not stay old. The writer learns no name of them.
+const OwnerFindsMovedRankOrders ownerrule.Rule = "find the projects whose delivery order an issue write moves"
 
 // OwnerReadsIssueInheritance permits scalar inheritance from hidden ancestors of a visible issue without disclosing their identities.
 const OwnerReadsIssueInheritance ownerrule.Rule = "read inherited values of a visible issue"
@@ -42,7 +42,3 @@ const OwnerReadsIssueInheritance ownerrule.Rule = "read inherited values of a vi
 // OwnerCountsIssueRuns counts the stored facts of an issue's runs, those of a hidden item too, and answers the number alone. A page compares
 // the number that a route gave it with the one of its live view, so both count the same rows.
 const OwnerCountsIssueRuns ownerrule.Rule = "count the stored facts of a visible issue's runs"
-
-// OwnerReadsIssueEligibility decides what holds a visible issue on all of its blockers. It names the unmet ones that the
-// reader sees, and of the others it tells only that one of them holds the issue, neither which nor how many.
-const OwnerReadsIssueEligibility ownerrule.Rule = "decide what holds a visible issue"

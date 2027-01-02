@@ -44,14 +44,17 @@ var ExpectedItemsQuery = `
 	union all
 	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
 	       a.name, a.slug,
-	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(f.text),
-	       search_vector('', search_document_text(f.text))::text
+	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(searched.text, searched.cut),
+	       search_vector('', search_document_text(searched.text, searched.cut))::text
 	  from artifacts a
 	  cross join lateral (
 	    select v.number, v.created_at from artifact_versions v
 	     where v.artifact_id = a.id
 	     order by v.number desc limit 1) latest
 	  join file_text f on f.artifact_id = a.id and f.number = latest.number and f.state = 'text'
+	  cross join lateral (
+	    select left(f.text, n) as text, n < length(f.text) as cut from generate_series(65536, 0, -1) n
+	     where octet_length(left(f.text, n)) <= 65536 limit 1) searched
 	 where a.kind = 'file' and a.project_key is not null
 	union all
 	select 'comment', c.id::text,
@@ -60,6 +63,7 @@ var ExpectedItemsQuery = `
 	       c.issue_key, c.author::text, coalesce(c.edited_at, c.created_at), 'comment', c.id::text, '', '',
 	       search_text(c.body), coalesce(c.search, ''::tsvector)::text
 	  from comments c
+	 where c.issue_key is not null or c.artifact_id is not null
 	union all
 	select 'ask', k.id::text,
 	       coalesce((select i.project_key from issues i where i.key = k.issue_key),
@@ -67,10 +71,4 @@ var ExpectedItemsQuery = `
 	       k.issue_key, k.author::text, coalesce(k.edited_at, k.created_at), 'ask', k.id::text, '', '',
 	       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
 	       coalesce(k.search, ''::tsvector)::text
-	  from asks k
-	union all
-	select 'message', m.id::text, (select i.project_key from issues i where i.key = m.issue_key), m.issue_key,
-	       m.author::text, coalesce(m.edited_at, m.created_at), 'message', m.id::text, '', '',
-	       search_text(m.body), coalesce(m.search, ''::tsvector)::text
-	  from messages m
-	 where m.issue_key is not null`
+	  from asks k`

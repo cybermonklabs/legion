@@ -25,56 +25,8 @@
   },
   {
     "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "agents",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "artifacts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "conversation",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "doc",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "refs",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "shell",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
-    "to": "writes",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
     "from": "agents",
     "to": "conversation",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agents",
-    "to": "doc",
     "owner": "INFRA-7732"
   },
   {
@@ -140,12 +92,6 @@
   {
     "rule": "feature-cycle",
     "from": "architecture",
-    "to": "shell",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "architecture",
     "to": "writes",
     "owner": "INFRA-7732"
   },
@@ -183,12 +129,6 @@
     "rule": "feature-cycle",
     "from": "artifacts",
     "to": "refs",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "artifacts",
-    "to": "shell",
     "owner": "INFRA-7732"
   },
   {
@@ -266,12 +206,6 @@
   {
     "rule": "feature-cycle",
     "from": "conversation",
-    "to": "conversation-tree",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "conversation",
     "to": "doc",
     "owner": "INFRA-7732"
   },
@@ -338,12 +272,6 @@
   {
     "rule": "feature-cycle",
     "from": "conversation-tree",
-    "to": "doc",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "conversation-tree",
     "to": "inbox",
     "owner": "INFRA-7732"
   },
@@ -404,12 +332,6 @@
   {
     "rule": "feature-cycle",
     "from": "dashboard",
-    "to": "agents",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "dashboard",
     "to": "ask-body",
     "owner": "INFRA-7732"
   },
@@ -453,12 +375,6 @@
     "rule": "feature-cycle",
     "from": "dashboard",
     "to": "refs",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "dashboard",
-    "to": "shell",
     "owner": "INFRA-7732"
   },
   {
@@ -855,18 +771,6 @@
     "rule": "feature-cycle",
     "from": "issue-page",
     "to": "activity",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "issue-page",
-    "to": "agent-view",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "issue-page",
-    "to": "agents",
     "owner": "INFRA-1196"
   },
   {
@@ -1436,12 +1340,6 @@
   {
     "rule": "feature-cycle",
     "from": "settings",
-    "to": "doc",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "settings",
     "to": "issue-page",
     "owner": "INFRA-1196"
   },
@@ -1520,12 +1418,6 @@
   {
     "rule": "feature-cycle",
     "from": "threads",
-    "to": "doc",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "threads",
     "to": "inbox",
     "owner": "INFRA-7732"
   },
@@ -1574,67 +1466,7 @@
   {
     "rule": "feature-cycle",
     "from": "writes",
-    "to": "agent-view",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "agents",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "ask-body",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
     "to": "conversation",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "conversation-tree",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "doc",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "inbox",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "issue",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "priorities",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "project",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "writes",
-    "to": "shell",
     "owner": "INFRA-7732"
   },
   {

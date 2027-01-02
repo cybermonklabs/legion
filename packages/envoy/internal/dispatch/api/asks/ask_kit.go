@@ -201,7 +201,7 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 		conversationkit.PartialWriteRecipients(ctx)
 		started := AskRewriteRun{Run: *run, model: with}
 		if asked := run.Waiting; asked != nil {
-			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
+			started.waiting = &waitingSideQuestion{post: asked.Post, question: asked.Question, deadline: asked.Until}
 		}
 		core.GoReserved(ctx, worker, func() { Of(k.server).runAskRewrite(k.PostContext(), started) })
 	}
@@ -259,6 +259,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 }
 
 func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	// arch: receives id=web-conversations at="Dispatch server"
 	s.AskRoutes().Create(w, r, s.askIssue(r), conversationkit.KeepOpenedAsk(recovery))
 }
 

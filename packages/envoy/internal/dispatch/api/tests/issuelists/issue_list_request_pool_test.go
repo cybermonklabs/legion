@@ -82,6 +82,7 @@ type listReader struct {
 // each other, beside a request pool: with row security off, with it off and a member limited, and with it on. It asks for the
 // whole list in blocks of two issues, for a page, for the list at a past time and for each filter that follows an issue's
 // parents. An issue keeps what it inherits from above a parent that its reader doesn't see, and no answer names that parent.
+// Up to the past time, the last event of each issue is one that each of its readers sees.
 // A limited member is told of no strategic priority, and a filter by one answers them as one that nobody made. Each answer is
 // the one that the same route gives on the pool of the tables' owner, and the database role shows that the route's own
 // statements ran as a request. At the end, rows are hidden from the role of requests one table after the other, and each
@@ -114,6 +115,8 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 		apitest.RequireTaken(t, "make the priority "+priority,
 			rig.AsPerson(t, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": priority}), http.StatusCreated)
 	}
+
+	seedComponentModel(t, rig.Database, second)
 
 	present := worldOfWork{}
 	issue := func(title string, filed filedWork, fields map[string]any) string {
@@ -166,8 +169,24 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 	filedByAgent := apitest.CreatedIssue(t, "file an agent's issue", rig.Serve(rig.Caller.Presenting(t, http.MethodPost, "/api/v2/issues", apitest.ScopedToken,
 		map[string]any{"project": first, "title": "Filed by an agent", "force": true}))).Key
 	present[filedByAgent] = filedWork{first, "", noPriority, nil, false}
-	parked := issue("Moved to the backlog", filedWork{first, "", noPriority, nil, false}, map[string]any{"status": "todo"})
-	patch(parked, map[string]any{"status": "backlog"})
+	equips := issue("Sets a repository and components", filedWork{second, "", noPriority, nil, false}, map[string]any{
+		"components": map[string]any{"mode": "explicit", "ids": []string{"platform"}}})
+	apitest.SeedExec(t, rig.Database, "name a component that the model no longer has", `
+		insert into issue_component_members (issue_key, project_key, component_id) values ($1, $2, 'retired-thing')`, equips, second)
+	equipped := issue("Below it, in the first project", filedWork{first, equips, noPriority, nil, false}, map[string]any{
+		"spec": "# Spec\n\nIt follows " + equips + ".\n"})
+	apitest.RequireTaken(t, "ask on "+equipped, rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+equipped+"/asks",
+		map[string]any{"question": "What follows " + equips + "?"}), http.StatusCreated)
+	patch(equipped, map[string]any{"rank": map[string]any{"before": blocked}})
+	parked := []string{
+		issue("Moved to the backlog", filedWork{first, "", noPriority, nil, false}, map[string]any{"status": "todo"}),
+		issue("Moved to the backlog below the second project", filedWork{first, equips, noPriority, nil, false}, map[string]any{"status": "todo"}),
+	}
+	for _, key := range parked {
+		patch(key, map[string]any{"status": "backlog"})
+	}
+	patch(equips, map[string]any{"repo": "example/gadgets"})
+	patch(root, map[string]any{"labels": []string{"urgent"}})
 	apitest.SeedExec(t, rig.Database, "route an issue", `update issues set route = 'role:sre' where key = $1`, routed)
 	pinned := []string{root, top}
 	apitest.SeedExec(t, rig.Database, "pin an issue of each project", `
@@ -393,11 +412,19 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 			}
 		}
 		for _, row := range rowsOf(t, who, answerOf(t, who, reader, list+"?moved=true")) {
-			if moved := row.MovedBy != nil; moved != (row.Key == parked) {
+			if moved := row.MovedBy != nil; moved != slices.Contains(parked, row.Key) {
 				t.Errorf("%s: %s tells who moved it: %t", who, row.Key, moved)
 			}
 			if closing := row.CancelledCloseSeq != 0; closing != slices.Contains(cancelled, row.Key) {
 				t.Errorf("%s: %s names a cancelled closing: %t", who, row.Key, closing)
+			}
+			if row.Key == equipped && (row.PrimaryArtifactID == "" || row.OpenAsks != 1 || row.RankRevision == nil || *row.RankRevision == 0) {
+				t.Errorf("%s: %s lacks its document, its ask or the revision of its rank: %+v", who, row.Key, row)
+			}
+			set, ownRepo := row.Components, row.ResolvedRepo != nil && *row.ResolvedRepo == "example/gadgets"
+			if row.Key == equips && (!ownRepo || set.Mode != "explicit" || !slices.Equal(set.IDs, []string{"platform"}) || !slices.Equal(set.Unknown, []string{"retired-thing"})) ||
+				row.Key == equipped && (ownRepo || set.Mode != "inherit") {
+				t.Errorf("%s: %s has the repository %v and the components %+v", who, row.Key, row.ResolvedRepo, set)
 			}
 		}
 		query := url.Values{"advances": {reef}, "limit": {"2"}}
@@ -458,7 +485,7 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 		{"issue_links", `issue_key = '` + blocked + `'`, now, counted(func(row displaymodel.IssueSummary) bool { return len(row.BlockedBy) != 0 })},
 		{"issue_components", `issue_key = '` + top + `'`, now, counted(func(row displaymodel.IssueSummary) bool { return row.Components.Reason != nil })},
 		{"priority_members", `issue_key like '` + first + `-%'`, now, counted(func(row displaymodel.IssueSummary) bool { return len(row.Advances) != 0 })},
-		{"events", `issue_key = '` + parked + `'`, now, counted(func(row displaymodel.IssueSummary) bool { return row.MovedBy != nil })},
+		{"events", `issue_key in ('` + strings.Join(parked, `', '`) + `')`, now, counted(func(row displaymodel.IssueSummary) bool { return row.MovedBy != nil })},
 		{"issues", `project_key = '` + first + `'`, now, counted(func(displaymodel.IssueSummary) bool { return true })},
 	} {
 		held := hidden.held(rowsOf(t, "before "+hidden.table+" is hidden", member.send(rig.Handler, hidden.path)))

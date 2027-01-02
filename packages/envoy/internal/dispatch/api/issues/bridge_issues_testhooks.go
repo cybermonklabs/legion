@@ -6,11 +6,7 @@ import (
 	"net/http"
 
 	apicontext "context"
-
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,15 +15,6 @@ import (
 
 type EntryJSONFieldsForTest struct {
 	Out []byte
-}
-
-func FinalIssueStateForTest(ctx apicontext.Context, tx pgx.Tx, key string) (model.Issue, error) {
-	answer := core.StatusChangeAnswer{}
-	answer.Issue.Key = key
-	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return (&issueStateRun{}).queueFinalIssueState(ctx, tx, b, &answer)
-	})
-	return answer.Issue, err
 }
 
 type HandoffBodyForTest = handoffBody
@@ -64,8 +51,6 @@ func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *IssueTre
 }
 
 type IssueTreeQueryForTest = IssueTreeQuery
-
-const MaxRoleHolderSessionBytesForTest = maxRoleHolderSessionBytes
 
 func NewStatusChangeRunForTest(f StatusChangeRunFieldsForTest) *StatusChangeRun {
 	return &StatusChangeRun{CallerName: f.CallerName, Key: f.Key, Moved: f.Moved, Resumed: f.Resumed}
@@ -121,9 +106,27 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWrit
 	return v.deleteNewIssueSettings
 }
 
-var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
+type PendingRankOrderForTest = pendingRankOrder
 
-var ServerPublishPendingRankOrdersForTest = (*Server).publishPendingRankOrders
+var ServerReadPendingRankOrderForTest = (*Server).readPendingRankOrder
+
+var ServerPublishRankOrderForTest = (*Server).publishRankOrder
+
+var ServerPublishOwedRereadForTest = (*Server).publishOwedReread
+
+func ServerPublishRankOrdersForTest(s *Server, ctx apicontext.Context) error {
+	for {
+		waiting, err := s.projectsAwaitingRankOrder(store.WithSystemWork(ctx))
+		if err != nil || len(waiting) == 0 {
+			return err
+		}
+		for _, project := range waiting {
+			if err := s.serveRankOrder(ctx, project); err != nil {
+				return err
+			}
+		}
+	}
+}
 
 type StatusChangeRunFieldsForTest struct {
 	CallerName string

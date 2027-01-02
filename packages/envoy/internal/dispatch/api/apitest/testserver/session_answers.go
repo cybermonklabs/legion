@@ -208,7 +208,7 @@ func (f *AnswersFixture) PublishOutboxItself(t *testing.T) {
 			Store: f.Database, Publisher: apitest.AcceptingPublisher{}, Broker: f.Deps.Events,
 			Listen:     f.Database.Pool.Listener,
 			RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
-			Intents: api.ServerBackgroundForTest(f.Served).RelayIntent,
+			Intents: api.ServerBackgroundForTest(f.Served).RelayIntent, OwnSubjectEvents: api.ServerBackgroundForTest(f.Served).OwnSubjectEvents,
 		}).Run(ctx)
 	}()
 	defer func() {
@@ -224,6 +224,7 @@ func (f *AnswersFixture) PublishedRecipient(t *testing.T, eventType, id, session
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 		select e.id, $3, $4, $5, 1, true, false, e.created_at
 		from events e where e.type = $1 and e.payload->>'id' = $2
+		on conflict (event_id, addressee_kind, md5(addressee)) do update set reason = excluded.reason, at_commit = excluded.at_commit
 	`, eventType, id, model.RecipientKindSession, session, model.RecipientReasonPublished)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("write the published row of %s on the %s of %s: %v %v", session, eventType, id, tag, err)

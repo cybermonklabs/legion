@@ -1,0 +1,7 @@
+kind: Fixed
+body: |
+    The image probe removes ANSI control sequences, such as colours, from the Oh My Pi version before it writes its success record.
+    The daemon removes them from the Oh My Pi version in that record, and from no other field, before it validates the record, so it again accepts a worker image whose `omp --version` prints in colour.
+time: 2027-01-01T10:51:43Z
+custom:
+    Issue: INFRA-759

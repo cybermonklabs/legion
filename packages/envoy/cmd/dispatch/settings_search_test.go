@@ -19,8 +19,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if boot.MeaningVectorArms != on {
 				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: MeaningVectorArms = %v, want %v", value, boot.MeaningVectorArms, on)
 			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectorArms != on {
-				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed MeaningVectorArms = %t, want %t", value, options.MeaningVectorArms, on)
+			arms := core.MeaningVectorArmsOff
+			if on {
+				arms = core.MeaningVectorArmsOn
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectorArms != arms {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed MeaningVectorArms = %d, want %d", value, options.MeaningVectorArms, arms)
 			}
 		}
 		for _, value := range []string{"ON", "On", " on", "1", "true", "yes", "enabled"} {
@@ -125,12 +129,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_MEAN": value}, `DISPATCH_SEARCH_KEYWORD_MEAN="`+value+`" (expected index or live)`)
 		}
 	},
+	"DISPATCH_SEARCH_CONDITION_STOP": func(t *testing.T) {
+		for value, stops := range map[string]bool{"": true, "off": false, "on": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_CONDITION_STOP": value})
+			if options := appContextOptions(boot, routes.AppContextOptions{}); boot.SearchConditionStops != stops || options.SearchConditionStops != stops {
+				t.Errorf("DISPATCH_SEARCH_CONDITION_STOP=%q: SearchConditionStops = %v, and the router is handed %v, want %v", value, boot.SearchConditionStops, options.SearchConditionStops, stops)
+			}
+		}
+	},
 })
 
 func TestTheBootHoldsTheMeaningSlotsToTheSystemPool(t *testing.T) {
 	t.Parallel()
 	const slots, pool, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_ROLES"
-	const besideTheSystemPool = store.IndexBuildConnections + 8
+	const besideTheSystemPool = store.IndexBuildConnections + 4
 	fits := (defaultSharedPoolSize - besideTheSystemPool) / searchkit.MeaningSlotConnections
 	over := strconv.Itoa(fits + 1)
 	enough := (fits+1)*searchkit.MeaningSlotConnections + besideTheSystemPool
@@ -170,12 +182,12 @@ func TestTheBootHoldsTheMeaningSlotsToTheSystemPool(t *testing.T) {
 
 // TestTheDefaultMeaningSlotsFitTheDefaultPoolOfEveryRoleSet: with neither setting given, no role set
 // is refused or warned. The most slots the boot then accepts is a fifth of the system pool the
-// process opens, 40 connections, or 34 where the roles include worker.
+// process opens, 44 connections, or 38 where the roles include worker.
 func TestTheDefaultMeaningSlotsFitTheDefaultPoolOfEveryRoleSet(t *testing.T) {
 	t.Parallel()
 	const slots, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_ROLES"
 	for set, most := range map[string]int{
-		"api": 8, "api,rooms": 8, "api,worker": 6, "all": 6, "rooms": 0, "worker": 0, "rooms,worker": 0,
+		"api": 8, "api,rooms": 8, "api,worker": 7, "all": 7, "rooms": 0, "worker": 0, "rooms,worker": 0,
 	} {
 		t.Run(set, func(t *testing.T) {
 			t.Parallel()

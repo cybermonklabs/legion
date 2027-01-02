@@ -47,6 +47,8 @@ var IssueStatusOutsidePlace = len(model.IssueStatuses) + 1
 
 var IssueStatusCase = IssueStatusOrderSQL("i.status", false)
 
+const IssueKeyQuery = `select key from issues where key = $1`
+
 const IssueClaimColumns = `i.claimed_by, i.claimed_at`
 
 const IssueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0)`
@@ -85,20 +87,11 @@ func IssueCandidateChildren(parent, columns, alias, seen string) string {
 
 const IssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
 
-var IssueAdvancesTerms = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, prioritystore.AdvancesLiveJoin)
+var IssueAdvancesTerms = core.AdvancesTerms(prioritystore.AdvancesLiveJoin)
 
-var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, IssueAdvancesLiveAtCut)
+var issueAdvancesTermsAtCut = core.AdvancesTerms(IssueAdvancesLiveAtCut)
 
 const IssueAdvancesLiveAtCut = `priorities_live_at_cut live on live.id = cu.to_id`
-
-var issueAdvancesWalk = `advances_chain as (
-		select s.key as start, s.key as issue_key, 0 as depth
-		from subjects s
-		union all
-		select c.start, p.parent_key, c.depth + 1
-		from advances_chain c join issues p on p.key = c.issue_key
-		where p.parent_key is not null and c.depth < ` + core.ParentDepthCapSQL + `
-	)`
 
 const PrioritiesLiveAtCutTerm = `priorities_live_at_cut as (
 		select stated.id from (
@@ -365,6 +358,11 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 		if form.Visible {
 			viewerParam = "$2"
 			progress = IssueProgressLateralOf(form.AtCut, IssueChildSeen(viewerParam))
+			advances = core.AdvancesTermsSeen(prioritystore.AdvancesLiveJoin, viewerParam)
+			if form.AtCut {
+				advances = PrioritiesLiveAtCutTerm + `,
+		` + core.AdvancesTermsSeen(IssueAdvancesLiveAtCut, viewerParam)
+			}
 		}
 		if !form.Progress {
 			progress = ""
@@ -377,23 +375,6 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 func IssueRowFormAt(ctx context.Context, progress bool) IssueRowForm {
 	_, atCut := asof.CutFrom(ctx)
 	return IssueRowForm{Progress: progress, AtCut: atCut, Eligibility: core.ContextAPIVersion(ctx) == core.ApiV2}
-}
-
-// EligibilityApart takes the eligibility out of the row where its statement on q may run in a database role of requests, and
-// reports whether it did. The caller then reads what holds the issue beside the row, on all of its blockers
-// (store.ReadUnmetBlockers).
-func (form IssueRowForm) EligibilityApart(q core.Queryer) (row IssueRowForm, apart bool) {
-	apart = form.Eligibility && store.MayRunAsRequest(q)
-	form.Eligibility = form.Eligibility && !apart
-	return form, apart
-}
-
-// EligibilityOf is the eligibility of an issue that unmet holds. It names the blockers that the reader sees and counts one
-// that the reader does not see.
-func EligibilityOf(unmet store.UnmetBlockers) model.IssueEligibility {
-	eligibility := model.NewIssueEligibility(unmet.Seen)
-	*eligibility.Eligible = !unmet.Hold()
-	return eligibility
 }
 
 func (form IssueRowForm) Scan(row pgx.Row) (model.Issue, model.IssueProgress, error) {
@@ -561,17 +542,9 @@ func (s *Server) LoadIssueWithProgress(ctx context.Context, q core.Queryer, key 
 }
 
 func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRowForm, visibility ...any) (model.Issue, model.IssueProgress, error) {
-	form, apart := form.EligibilityApart(q)
 	issue, progress, err := form.Scan(q.QueryRow(ctx, IssueRowStatements[form], append([]any{key}, visibility...)...))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
-	}
-	if apart {
-		unmet, err := store.ReadUnmetBlockers(ctx, q, key)
-		if err != nil {
-			return model.Issue{}, model.IssueProgress{}, err
-		}
-		issue.IssueEligibility = EligibilityOf(unmet)
 	}
 	rows, err := q.Query(ctx, IssueExternalLinksStatement, key)
 	if err != nil {

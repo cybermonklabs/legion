@@ -50,6 +50,7 @@ This package has no `AGENTS.md`.
   As the path goes back to the relay, the native host lets a Stop that is under way end, gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
   The relay's copy of such a message waits for that end (`untilEnded` of the session's transport) and then reads the record, and no other message waits.
   A Stop on the relay therefore asks that host too (`stopUnfinished`), and the waiting copy counts as withdrawn only where the record says so.
+  It also ends each saved card of a person that has not shown yet (`openSavedCards`).
   The next native path and the end of the session close that host first, and then the record decides as after a restart.
   A harness takes up an attempt that this session accepted before only where the host says so: the records hold no end, no Stop and no line of it, and no other copy of it is open.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
@@ -87,6 +88,9 @@ This package has no `AGENTS.md`.
   The library also gets back the newest record of projects that the host saved, and `lost` only where the host has none.
   If such a record stands when the host finds that its record of messages was lost, or is saved after that, the host itself tells once what may be missing.
   The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
+  Envoy can tell one loss twice, in a page and with a list.
+  The second line is left out where the first one covers its time (`tellsLoss`) and the agent surely has not read that one (`isUnread` of the harness).
+  Where the page's line still waits for the agent, the list's line is saved as owed all the same, and the record of the page's line ends both (`linesToCome`): a program that stops before that tells the loss at its next start.
   If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
   Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
   A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
@@ -104,6 +108,7 @@ This package has no `AGENTS.md`.
 
 - A session's outages (`src/host/session-outage.ts`): one memory of who told that no messages arrive, for each session of a program and for both paths.
   A silence is told by the path controller, by the library's heartbeat or by the library's mail.
+  The library counts a message that waits for the agent behind a long tool call as silent mail, so the host tells no silent mail while the harness has one (`isHanded`), and tells it after the last of them where it still stands.
   The agent reads one line when the first of them tells it, and that messages arrive again once each has told its end: a heartbeat can be answered while the session's mail still stands still.
   The session's record names an outage before its line shows, and the end after that shows, so a program that resumes the session tells an end that is still owed: for the session's own mail, and for a role once it holds that role again.
   The line of an end carries the id of its outage, and a program that resumes the session first looks in the conversation for the ends that the record still owes, so a kill between the line and its save repeats nothing.
@@ -170,7 +175,7 @@ This package has no `AGENTS.md`.
   A session without a server for the native path opens none and starts its relay itself.
   The mail host stays open until the library has stopped, since the library's last receipts need the host's answers.
   Where another session takes this one's place, that session's record names this one before this one ends: a stop in between then loses no mail.
-  An end that Envoy did not take is not sent again, since the new session names the old one at each start until Envoy has answered for it.
+  An end that Envoy did not take is not sent again, since the new session names the old one at each start until Envoy has answered for it or the old one has run again.
   The old session ends once the new one is open, each role that moves has a word there, and the old host has answered each call that it had open: its answers do not count any more after its end.
   It waits five seconds for the opening, and five more for the rest.
   A further session that replaces the new one opens only once that move is over, or after ten seconds, since until then the role is still on its way and the ids of that move are missing.
@@ -201,7 +206,7 @@ This package has no `AGENTS.md`.
   because the second is to replace the first at the same address and an installed command has to outlive that.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
-  The broker gives a token a past time only to a trade that names one, so a read command asks `GET /api/v1/whoami` for the past time of its token only where it did not trade that token itself or named one.
+  The broker gives a token a past time only to a trade that names one, so a read command asks `GET /api/v2/me` for the past time of its token only where it did not trade that token itself or named one.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
   Every Dispatch and listener HTTP attempt, including the local proxy's upstream request, disables connection reuse: Bun can replay an idempotent request after a kept connection breaks, but its one-use proof is already spent.
   Only an explicit retry in the client or proxy can send another attempt, with a fresh proof and the original idempotency key where the write has one.
@@ -220,6 +225,16 @@ This package has no `AGENTS.md`.
 It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host package.
 
 ## Invariants
+
+- The shell runner accepts one command at a time for each session.
+Each host supplies the session identity, working directory and shell environment.
+  Hosts check the sender before invoking the runner.
+  The runner checks for a managed worker, shutdown and a session change before execution.
+  The command releases its place when it exits.
+  A slow handover to the agent cannot hold the reply or block the next command.
+  If the session closed before the report was ready, the reply says that the agent did not receive the output.
+  A timeout or host shutdown stops the command's process group.
+  Stopping a model turn does not.
 
 - Every inbound envelope renders through `renderInbound`, which never throws on a frame: a throw would fail every delivery of it.
   On the native path a card writes its sender's role with that role's project, which it reads from the sender's claim: the message's own project is the one it was sent to.
@@ -288,8 +303,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Each follow and each removal of a topic takes the next number of its process (`createTopicTurns` in `src/host/removals.ts`), and both spellings of an issue's topic share one.
   A request ends a follow only where the topic was not followed again since that removal, and an answer of the listener ends a saved unfollow only where it was not followed again since the call was sent.
   The check and the change are one step.
-  A topic that is taken over from another process of the session takes no number, since only its follow time can say whether a removal is the later word (`takeOver`).
-  It stays where a removal was asked for no more than `FOLLOW_CLOCK_ALLOWANCE_MS` after it, since a topic too many is better than a lost one.
+  A topic that another process of the session brought takes no number here, since only the saved time of its ask can say whether a removal is the later word.
+  It stays where a removal was asked for no more than `FOLLOW_CLOCK_ALLOWANCE_MS` after that ask, since a topic too many is better than a lost one.
   A call of the agent is counted from when it is asked for, not from when its turn comes.
   In Oh My Pi a follow that was carried out keeps the number of its ask beside the one of its landing, the agent's unfollow compares with the former at its turn, and what it ends gets a new number then.
   A follow that the program makes for a role, a notice or a start is no ask of the agent, so an unfollow that waits does not leave the topic to it.
@@ -349,8 +364,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   It looks only in the row of the session that the call was for, so where the process has moved on, it looks once it is back.
   A registration that was answered cannot arrive after the unfollow, since an unsubscribe goes out after each registration asked for before it.
   Each other topic that came back can be a follow of another process, so it stays, and the next start takes it out if no saved follow names it.
-  One loss is left: where a late call was possible, and another process follows the topic before that look, its follow goes off the row.
-  The other process's own next heartbeat puts it back, so while that process runs the topic is off for at most one heartbeat.
+  One loss is left: where a late call was possible, and another process of the session follows the topic before that look, its follow goes off the row.
+  While that other process runs, its own next heartbeat puts the topic back; where it has ended, nothing does, and the topic stays off the row, without a word to the agent, until the next start of the session.
   A list without a follow has no mark, and so has one that was saved while the row could not be read, so the next start asks the row again.
   An older plugin that runs in between keeps the mark, so a follow that it could not save is lost at the next start of the newer one.
 
@@ -359,7 +374,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The file of `envoy-agent` with what the agent asked for (`envoy-asked.json`) shows that this happened, and Legion names it to the plugin in `ENVOY_ASKED_FILE`.
   Before the plugin restores its follows, it makes its saved list new (`takeFollowsOfEnvoyAgent` in `src/host/saved-follows.ts`).
   It keeps the saved topics that the row still has, adds those that the file names, and owes an unfollow for each one that the agent was still leaving.
+  A saved topic that was asked for after the time of that file stays too, also where the row lacks it or the agent had left it through `envoy-agent` before.
   It reads the row, saves the list and then marks the file with `taken_over`, in this order.
+  Claude Code saves the list only while the records still give the same one, and makes it again otherwise, since another process can follow or leave a topic in between.
+  Oh My Pi saves it without that look.
   The list names the state of the file that it was made from (its words and its time), and a second list from the same state counts for nothing.
   So a process that ends before the mark, or a second one that is late, takes back nothing that the agent did since.
   A topic that the new list lacks and does not name as left is no leave for another running process of the session: that one keeps it, and saves it again at its next read.
@@ -378,10 +396,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   On the native path the mail host names its own waits too (`held` in `src/host/session-mail-host.ts`): those of a person's message, and of no other.
   It reads the records before it asks for the message's row, since a host can wait for its records in that question too, and such a wait does not count.
   One session has one reporter for both paths, since a second one would erase the first one's number.
-  The number goes out once a message has waited 10 seconds, again when it changes, and as 0 when no message waits, at a clean end, and once at each start.
-  An end waits only for a 0 that it owes, and tries that 0 again after a failure while the process runs.
-  A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends a count above 0 only once the earlier one's last request is answered, so a late 0 cannot erase it.
-  Its own 0 goes out at once when that last request is a 0 too, and it takes over a 0 that the earlier one still owed.
+  The number goes out once a message has waited 10 seconds, again when it changes, as 0 when no message waits, and once at each start.
+  An end sends nothing: Dispatch shows the number only while the session is live, and keeps the last report until the session's next start reports the present value.
+  So at a stop or a leave the host ends the reporter before it lets any wait go, or the waits it lets go would send a smaller number.
+  Oh My Pi can change the session's id before it tells the plugin, as when another process takes the session's file; the reporter of the id it left then sends nothing.
+  A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends its first report only once the earlier one's last request is answered, so Dispatch keeps the newer value.
   No delivery waits for that report, and a Dispatch without the route (404, 405 or `API_ROUTE_ENDED`) or one that refuses the session with 403 hears nothing more until the next start.
 
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
@@ -413,6 +432,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
   Every page of open requests is read before a report goes out, since each report moves the later rows up.
 
+- Where only Dispatch's list brings a request that is older than 72 hours or has no time, the agent is told which of its topics the request ended, since no message says it any more (`carryOutListed` in `src/host/removals.ts`).
+  In the first 72 hours the list says nothing to the agent, since the message itself still comes, so a message that is lost in a younger gap ends its topic without a word.
+  The agent is told once the end is saved, since a word from before the save could name a topic that stays, so a kill between the two loses the word.
+
+- A person's request can come before Envoy's first list, and it says nothing about the topics that it does not name.
+  So its follow change does not count as a list (`givesList` in `src/host/saved-follows.ts`), since a follow that still waits for Envoy would otherwise end at the next start.
+
 - A follow counts as later than a person's request where the host made it after Dispatch's `created_at` of the request, with `FOLLOW_CLOCK_ALLOWANCE_MS` for the difference of the two clocks.
   So a topic that the agent follows within two seconds after a person asked to remove it can still be ended by that removal, whichever of the two reaches the session first.
   The agent then sees the removal as a message after the answer to its follow, and a later follow stays.
@@ -425,16 +451,52 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The native path saves no relay position, so at a start the time comes from the saved line with the name that the agent used (`lastAskAt` of `savedFollows`).
   That line counts for each topic that the name stands for, and the time in a relay position counts where it is later.
   A saved line with a name has the time of the ask, also where the line waits for the relay's position, since a request from between the two would otherwise count as older.
-  A process that brings topics back after another one's removal saves them all in one write, each with its own time, so a stop during that save leaves none of them out.
-  Four lines still have the time of their writing: that of a follow made while an earlier follow is being saved, that of a name from the native path that is saved once more on the relay, that of a repeated follow on Oh My Pi's relay (`followAlways`), and that of the names that a session hands over to the native path (`saveAsked`).
-  At a start, a saved ask that lies ahead of the clock counts as now, and the time in a relay position does not, so that on the relay a start with a clock that is behind keeps the topic.
-  Three orders with a wrong clock still end wrongly.
+  A process that brings topics back after another one's removal saves them all in one write, each with its own time, so a stop of the process leaves out all of them or none.
+  A crash of the machine inside that write can leave the first of them alone in the file of Claude Code.
+  The times are taken when the save is asked for, and asks from several times become several lines of one write (`linesByAsk`).
+  A name whose ask is not known, such as one from an older file, gets a line with the time 0 and not with the time of its writing.
+  On the native path an ask for names that the session was asked for before saves one more such line for each of them (`saveRepeatedAsk`).
+  On Oh My Pi's relay all names of one ask share a line (`followAlways`).
+  Claude Code saves none on the relay, so there only the first ask counts after a start and for another process.
+  Claude Code and Codex save such a line also where only another process had saved the name, since a request from between the two asks would otherwise end the topic there.
+  The ask does not wait for the line of `saveRepeatedAsk`, a failed save is only logged, and each line is written only while the saved list still holds its name, its topic was not left since its last saved ask and no line has the time of that ask for it yet.
+  No such ask is left out because another one was saved shortly before, since a request from between the two would end the topic after a start.
+  A topic that a role asked for has no name, so its line lists it as `unnamed`, and the time counts in the same way.
+  On the native path this holds for the topic of a task subagent too, since there the session has one list for both.
+  A topic that only Envoy's list brought has no ask, so an older request ends it, in a running process as after a start.
+  A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
+
+- A follow has three times, and only the ask decides about a person's request.
+  The time in a relay position says from when mail counts, and the time of the line that took a topic out says when it was left.
+  A request is judged in the step that saves its removal (`claimIn`), by the asks that the records hold at that moment (`lastAskAt`) and by those of this process (`isAskedAfter`).
+  So no process keeps a time of another one in memory, and an ask that the other one has just saved counts.
+  The first try does not know the saved asks, so where they change the answer it saves nothing, and the next try has them.
+  A saved ask counts only where it is later than the one of this process.
+  The line that this process saved has exactly its own time, and the rule for another process's ask would keep a topic that a person asked to end a second later.
+  A saved ask that lies ahead of the clock counts as made when this process began, since every new request would be older than it.
+  Once the clock has passed the time of such an ask, it counts with that time again.
+  Where Envoy's list leaves a topic out, the time of its ask stays, since nobody here ended the topic, and the list can bring it back.
+  An unfollow of the agent and a person's removal forget it where the saved list holds the topic.
+
+- At a start, a saved ask that lies ahead of the clock counts as now, and the time in a relay position does not, so that on the relay a start with a clock that is behind keeps the topic.
+  Five orders with a wrong clock still end wrongly.
   On the native path, after a follow with a clock that ran ahead, a request from before the next start is passed over after that start.
   On the native path, a start with a clock that is behind ends a topic by a request from before the follow.
-  On the relay, after a follow with a clock that ran ahead, requests are passed over until the clock has caught up.
-  An ask for a name that the agent has asked for already saves no line on that path, so after a start only the first ask counts.
-  A topic that only a role or Envoy's list brought has no such line, so an older request still ends it after a start.
-  A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
+  After a follow on the relay with a clock that ran ahead, requests are passed over until the clock has caught up, also after a start on the native path.
+  On the relay, a request from between two follows ends the topic after a start with a clock that is behind that request.
+  Where the clock goes back by more than the time since a follow, a topic that one of two processes leaves comes back through the other one.
+
+- Some orders still end wrongly.
+  An ask that another process has not saved yet does not count, so a request that is carried out before that save can end the topic.
+  A line from an older release can have the time of its writing, so a request from between the ask and that line is passed over.
+  After the clock was set back, a saved ask from before counts as the later one where another process made it, or this one before its last start.
+  On the native path, a request from between the agent's ask and a later one of its task subagent leaves the topic to both.
+  A role that is claimed while Envoy's list already has its topic asks for nothing, so that topic has no time.
+  While Envoy's list lacks a topic, an unsubscribe of the agent saves nothing, and a person's removal is saved without an end of the ask.
+  So where the list then brings the topic back, a request from before the ask leaves it.
+  After a saved ask that lay ahead of the clock, a request from between the start of the process and that time leaves the topic once the clock has passed it.
+  A removal counts from the person's request, which can be up to `FOLLOW_CLOCK_ALLOWANCE_MS` before the follow that it ends, so the start of that follow can count for the next one of the topic, and mail from between the two is shown after a start.
+  Where two processes of a session run, one can save an older list of Envoy's after the other has saved a newer one, and a topic that was followed in between goes with no word to the agent.
 
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides whether a copy is a message that a host with records already holds: against the records, a delivery in work, a line whose record a crash lost, and a line of an earlier release.
@@ -515,7 +577,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So neither Envoy's answer to that unfollow nor a list from before that answer ends the topic, also where the listener's answer to a registration has closed the open change before (`answeredByListener`).
   Nor does Envoy's word that such a topic was changed elsewhere (`changed_elsewhere`), since that change is the session's own unfollow, and the agent hears nothing of it.
   Any other reason of Envoy ends it.
-  A new list does not take it off, and the next registration asks Envoy for it, or the session would lose a topic that its agent was told it follows.
+  The agent is told of that end, unless an open unfollow makes it the session's own (`isOwnEnd` in `noticesOf`).
+  It is no own end where a spelling of the topic that the session still follows ends with it.
+  A new list does not take it off, or the session would lose a topic that its agent was told it follows, and Envoy is asked for it at once.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.
 
@@ -529,13 +593,65 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Until Envoy's answer, an end from elsewhere is passed over as well.
   The host cannot tell such an end from the session's own unfollow, so the topic stays, and no message is lost by that.
 
+- The line that saves a list of Envoy also holds a follow of each topic that the session follows and that list lacks (`made` of `stepOfNews`), and the host hands it to Envoy right after the save.
+  A role's topic and the session's own addresses get none, since they are not asked for as follows.
+  That is one place for all hosts, and it waits for no heartbeat, in which a message of the topic could be missing.
+  The follow has the mark `wasFollowed`, since it only repeats what the saved list has: a person's end that comes while it is open ends the topic, also where the person ends its other spelling.
+  It names nothing in `asked`, so it is no new ask of the agent.
+  A line that makes such a follow is saved only while its topic is still saved, and is made again otherwise, so a topic that another process ends meanwhile does not come back.
+  A line that only hands on an open follow needs no such check, since an end that comes meanwhile is later than that follow.
+
+- A follow that Envoy has not answered with a list (`unansweredAsk` of `savedFollows`) counts as asked only for the process whose library has it, since another process that saved it can have ended before it was sent.
+  The host keeps the ids of the changes that its library has (`atLibrary` in `session-mail-host.ts`): from the opening, from each hand-on, and those that the library made.
+  Where a list, a registration or a waiting follow of the session names a topic that Envoy lacks and that has such a follow, the host hands on that same change, and saves nothing new.
+  A registration and a waiting follow say so with `unless-asked` (`change` in `session-mail-host.ts`).
+  Without it a follow is a new change each time, with an answer of its own.
+  Each spelling of a topic has its own such follow, and one in the other spelling counts only where the topic has none of its own (`unansweredAskOf`).
+  Two topics can therefore name one follow, and it goes to the library once.
+  It does so once, so neither a list nor a registration repeats the ask in this process, also where the listener's answer has closed it.
+  Of two live processes each asks once, and Envoy's list holds the topic once, since a call names topics to add and no ids.
+  This is about follows only: an unfollow that a process saved and did not send is given to Envoy by the next start.
+
+- A topic that was left after a follow of it was asked for stays ended, also where Envoy gets that follow only then (`leftSinceAsked` in `savedFollows`).
+  The follow can wait in the library of a process that hears nothing of the end in another one, and that library still sends it.
+  Only a saved end that is later than the follow counts, and only an unfollow of the session on either path or a person's unsubscribe request.
+  An end that comes in Envoy's own news does not count, since Envoy's next answer can have the topic again.
+  A topic that the saved list only lacks does not count as left: a follow from before the first list has no saved topic, and another process can save that first list without it.
+  Nor does the session's own address, which the relay keeps apart from the list.
+  `savedFollows` works it out from the order of the lines, and nothing is saved for it, so an older process of the session reads the same record.
+  Such a follow does not bring the topic back into the saved list.
+  Where Envoy's list has the topic while that follow is open, or in the answer to that follow, the host saves one unfollow and hands it on.
+  The agent hears nothing of that.
+  A start gives the library an unfollow in place of such a follow, and leaves every other open follow as it is (`changedOnRelay`).
+  It saves that only while the records still give the same answer, and works it out again otherwise, since another process can follow the topic again in between.
+
+- Some cases stay in which such a topic comes back, and the agent can leave it again.
+  A topic that was left through `envoy-agent` while a follow of it was open comes back, since the line of that takeover does not say which of the two was later.
+  A follow that the listener's answer has closed counts only with Envoy's own answer to it, so a list that another process hears before that answer brings the topic back.
+  That answer does not count either where the topic was followed on the relay and left once more after the follow, or where the library made the follow itself, since `savedFollows` has no id of the follow then.
+  A topic that a person takes off Envoy's list directly comes back where Envoy gets an older follow after that, since the saved line does not tell such an end from any other end of Envoy.
+  Three more orders need a second process that acts in the same moments:
+  Two processes have the same open follow, Envoy has answered one of them and then the unfollow, and the other one gives Envoy its copy after that.
+  A process registers by a read of the record from before another process followed the topic and left it.
+  A process saves a change once more after another one had Envoy's answer to it and left the topic, and the session then starts again.
+
+- Envoy's answer to the newest ask of a topic is its word on that ask, where its newest list lacks the topic (`isAskOver` in `stepOfNews`).
+  The topic ends, also where it had been left and followed again before, and where the listener's answer had closed the ask.
+  The agent is told once: with Envoy's reason where the answer names the topic, and as changed elsewhere where nothing in the answer does.
+  The library leaves the list out of an answer that changes nothing in the last one that it gave, so the host keeps that one (`listOfLibrary`) and ends the topic only where the saved list lacks it too, since another process can have saved an older or a newer one.
+  Where another process follows a topic on the relay after the list was saved, nothing tells this process, so its next registration asks.
+
 - Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts for the next list (`standing` in `stepOfNews`).
   The topic was followed on the relay since, and an older open follow would keep it against a person who takes it off.
+  An open unfollow does not count either where a later open change of the topic is a follow, also where the same news answers that follow.
+  That unfollow can still reach Envoy afterwards, and Envoy's next list without the topic then makes a new follow of it.
+  Another process can hear of that end first, as changed elsewhere: the topic stays there too, and Envoy is asked for it again (`isAskedAgain`).
+  Any other reason of Envoy ends it there, and the agent is told, since the open unfollow is not the cause.
 
 - The place of Envoy's list (`at` in `native.list`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
   Only a `bigint` needs one, since JSON has none: `listSeq` and `cameBy` are saved as digits (`session-mail-news.ts`).
   Nothing here compares it, since only the library can judge by it whether the list still counts; the host reads `untold` there, the topics of the list of which the agent has not heard yet.
-  `projectRecord` is the library's own record of its projects: it is kept whole too, and nothing here acts on it.
+  `projectRecord` is the library's own record of its projects: it is kept whole too, and the host reads it only for a saved card: whether its project is lost (`hasLost`), and whether the session before a move had the project by name (`hadByName`).
   The changes that the library made itself (`libraryChanges`) stand in front of every open change of the host, although they are saved later: the last change of a topic counts, and an end that the agent made while the list was on its way has to stay the last.
   A change that is saved again while it waits replaces the earlier copy whole and keeps its place, also in `libraryChanges`, since the last change of a topic counts.
   So the save that tells the agent of a topic that was added again can take `wasFollowed` off every follow of it that waits.
@@ -545,6 +661,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   In Oh My Pi an unfollow of the agent or of a person ends that time sooner, once the listener has confirmed it.
   Only a follow after such an end moves the time forward: a second process can follow a topic that is still followed, and a message from before its follow must still be shown.
   From then on the time of the ended follow no longer counts, also where a process that has not read of the end saves it once more.
+  Oh My Pi saves the position of a new follow before its line, so at that line a time from the leave or later counts as the one of the new follow.
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
   In Oh My Pi the agent's unfollow changes nothing until its turn, so one that is stopped before then leaves every topic and every name as it was.
@@ -596,6 +713,19 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   It then names that session and the ones that it had replaced in this process, each with only a path and `connectedAt: "not-known"`.
   Where that read only waits for a store, as in Claude Code and Codex, the new session waits with it.
   Where the replaced session's process has ended and its record does not answer, the new session names that session alone, and its next start reads the record again (`nameReplacedBefore`).
+
+- A person can go back to a session that another one has replaced, so the new one names it only while it has not run again.
+  On a host that can go native, a session's own record says when it starts (`starts`) and when another session takes its place (`leftId`, new each time), and the new session's entry for it holds that `leftId`.
+  Before the new session opens the native path it reads the record of each replaced session that Envoy has not answered for, one after the other, until 16 of them stay named.
+  Where that record has a start after that `leftId`, the new session marks that session and the ones that it had itself replaced as `returned`, and its opening names none of them to Envoy.
+  The request for a token still names them: a name there only chooses the path of a session that has none yet, and moves no mail.
+  The records of a returned session are still read for a message that Envoy gives again, since it can have handled that one before, and a message for it that Envoy has already put into the new session's own mailbox shows in the new session.
+  The order of the rows decides, and not their times or the program that wrote them: a second program on the older session can have started before the switch, and a session that ends writes to its record after the new one has named it.
+  In Oh My Pi's database such a record is the whole conversation, so a session on the relay reads none, and the first opening after a switch does not read the one that was just left, which cannot have run again.
+  After a time on the relay it can have, so the opening reads it then.
+
+- A session that ran on the relay without a topic has an empty list after its move, not a lost one (`relayHadNoTopic`).
+  The position that the relay saves says so, and only where the records were never lost and no name of a topic waits.
 
 - On the native path only a `save` of the library ends `wholeListAsked` (`wholeList: "over"`): by `listAskIsOver`, or by a list whose gap has `followsSlept`.
   A gap of a page does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
@@ -1494,7 +1624,10 @@ The service refuses a token while another connection of the session holds anothe
 The dial ends at the first such refusal, the host hears `sign-in-refused` once until a sign-in stands, and the next tries wait 5, 10, 20 and then every 30 seconds (`mail-dial.ts`).
 A standing connection whose own redial is refused like that says nothing of it, and the host hears `mail-silent`.
 
-Each loss stands in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`, `session-projects.ts`).
+Each loss stands in `projectRecord`, which the host saves whole (`project-record.ts`, `session-projects.ts`).
+Beside the library only `hasLost` and `hadByName` read it, for a card that the host saved.
+So that file stands outside `src/native`: a session on the relay reads it too, and loads nothing of the native path.
+The native path takes it through `src/native/project-record.ts`, the name that `biome.json` lists among the decisions about mail.
 The record also holds the projects of the last rights and the words of the service, and each change of it goes into the write of the list or the page that told of it.
 A loss ends with the first list under the program's own rights, and one of a project that those rights lack, or about which a word is still open, stays open.
 The rights at the time of the service's answer decide that, also where that list waits for the host's topics and the rights change meanwhile.
@@ -1809,15 +1942,73 @@ A longer order that no start stands for and no walk met has not been played.
 Its tables vary where the message lies, what the host says of it and when, which sessions run again, which calls or answers are lost or late, where the connection breaks and whether the message's project goes.
 In each play the mail behind that message has to come in order, once, or twice where an operator gives it again, and the place has to reach the end.
 
+### Messages that the session stores itself
+
+`SessionMail.sends` (`own-sends.ts`) stores a message to an agent or to a team's topic in the log, and asks the role service to store one to a role.
+The bytes of a message, what each answer means and every number are the contract's (`packages/contracts/src/envoy-native-session-send.ts`), which the library in Go reads too.
+A stack has to give its sessions the right to this, and a stack that does not refuses each such message.
+`sends.isAllowed` says what the session's present token says of it (`envoy_sends`), and a host that reads `false` there sends through the listener.
+
+It stands at the connection, beside the live view, and the mail's `step` knows nothing of it.
+So the order search of session mail has no message of this kind in it, and `native-own-sends.test.ts` has the cases of its own.
+
+`send` gives one answer, and no later than ten seconds after the call.
+`stored` and `refused` are the last word.
+`kept` says that nobody knows yet whether the message is stored: the library sends the same message again by itself until it knows, and `later` has the last word.
+An agent that sent a kept message again by itself would send it twice, so its host says that there is no need to.
+
+- A second call with the key of an earlier one for the same receiver is that message.
+  It gets that message's answer, also under other rights and without a connection, where that one waits, is stored or may be stored.
+  Otherwise nothing of it is stored, and the call is a new message.
+  The library knows the last 1,000 keys of messages that are or may be stored, and a session that starts anew knows none.
+  Then only the reader's own check of the key is left.
+
+- A message that is refused or given up says whether a try of it had no answer (`may_be_stored`).
+  Its agent then hears that it may have arrived, and not that it did not.
+
+- Each try has the same id, by which the log knows a message again for 72 hours after it has stored it.
+  The library goes on after that too, since a message with an end to its tries could get lost in a long outage.
+  So a message can be stored a second time where its first answer got lost and no later try came through for three days.
+
+- Each try on one connection has the same reply address, so a late answer to an earlier one still counts.
+
+- A message gets its address and its bytes under the rights of the connection that it goes out on.
+  One to an agent or a team keeps them once a try of it may have been stored.
+  One that is said without a connection has none until then, since rights that have ended could put a private title on a topic that others read.
+  Where the session has lost a project since it said the message, a new form of the message carries the session's id alone, since the title can be about that project.
+  A message that is said without a connection counts as said under the projects of the last connection and of the one that it first goes out on.
+
+- The room for a message is decided once, when it is said, and without a connection for its body under the projects of the last connection.
+  So a message that was answered `kept` is never refused because the store is full.
+
+- The hub says on the connection that it refuses a subject, and names nothing but that subject.
+  It ends each message that is on its way there, since a message that waited for an answer would wait forever.
+
+- The address and the body of a message to a role hold the session's rights.
+  Under other rights it is formed anew with its id, by which the role service knows it again.
+  A message to an agent or a team that may be stored keeps its bytes, and the hub refuses it where the session has lost the right to its subject.
+
+- Messages that an outage kept go out in the order in which they were said.
+  Otherwise one that is kept can be stored after a later one.
+
+- The messages are in memory alone.
+  The log of the program names each one once it is kept, and again once it is stored, so a line of the first kind without one of the second names a message that can be lost.
+
+The connection outlives the mail while a message is kept, and dials again where it breaks, for eleven minutes at most.
+It serves those messages alone then: the live view and the session's mail have ended with the `close`.
+A host for which a person waits calls `sends.close` with a shorter time, and shows the messages that it gives up.
+On the old path the library has no connection, so it gives them up at once.
+
 ### What a host relies on
 
 `SessionMailOpening` (`mail-open.ts`) is all that the library asks of a host: what it has saved, `signIn`, `presence`, `log`, and the `SessionMailHost` (`host.ts`) that takes its mail.
-`SessionMail` (`mail-options.ts`) is all that a host can ask of the library.
+`SessionMail` (`mail-options.ts`) is all that a host can ask of a library that runs.
 
 | From | To | What crosses the boundary |
 | --- | --- | --- |
-| Host | Library | What it has saved (`SessionMailOptions`), its changes of topics, the roles that it wants, the end, and one answer for each item that it was given |
+| Host | Library | What it has saved (`SessionMailOptions`), its changes of topics, the roles that it wants, the messages that it sends, the end, and one answer for each item that it was given |
 | Library | Host | `give` with one message, one gap or one message that cannot be read, `save` with news of the list, `wholeList` with a question for its topics, and notices in `tell` and `tellSession` |
+| Library | Log and role service | Each message that the session stores itself, until an answer says that it is stored or refused |
 | Library | Service | The calls `list`, `mail`, `receipt`, `refuse`, `read` and `heartbeat`, each under the context of the connection's rights |
 | Service | Library | Each answer on the inbox of that context, and each stored copy on the session's live name |
 
@@ -1882,6 +2073,10 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   A copy that the relay brings waits for it.
   The debt itself holds the message's id, its time and the session that it was for, so that a `/clear` of Claude Code can hand it on.
   It ends once it has shown, with a Stop, or with its project.
+  The session can lose the project while its program does not run.
+  So the card waits for the session's list on the native path, and for the token's rights on the relay, and ends unseen where its project is gone (`hasLost`).
+  After a `/clear` the new session's record does not name the projects of the one before, so the debt says whether that one had this project by name (`wasNamed`).
+  A saved command does not run: the card shows it, and its sender hears that from an answer that the record owes, also where the program stops between the two.
 
 - `handOn` is for a plugin whose subagents have their mail through the session.
   It gives `undefined` for mail that is the session's alone.
@@ -1929,6 +2124,8 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - Receipts that have no answer are a line in the log alone, since new messages come all the while.
 
 - `startsFirst` is true only on an empty conversation, when this program starts the session's id for the first time.
+  The record keeps that as `firstStart`, so a start that ended before Envoy had stored a list counts as none, also where the person has written since.
+  A session that has been on the relay is no such session (`over`), since mail can wait for it there.
 
 - `earlierHere` names only the sessions that this process had before this one: a process that is gone may have shown mail of any other.
 

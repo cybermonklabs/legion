@@ -87,7 +87,7 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 // A function answers whether a project is private: the policy on projects hides that project from the request that asks.
 var visibleProjectsForCredential = `
 		with deployment as (
-			select public.dispatch_privacy_active() as private
+			select ` + privacyActiveSQL + ` as private
 		), person as (
 			select credential.person,
 				case when credential.person is null then null
@@ -582,7 +582,7 @@ func RoleClause(roleExpr, viewerParam string) string {
 // a session is a party, and every session party passes both SessionClause and
 // SessionContentClause, or AddressedSessionClause in a conversation that a viewer who is not open began
 // or holds with its own agent. A party "reader:session:<id>" excuses that session from seeing the others
-// (DirectMessageClause); it is no party itself, and the session's person is not excused.
+// (CommentPartiesSQL); it is no party itself, and the session's person is not excused.
 // Every such conversation is a session's content: a file of its conversation
 // and that file's node, an ask or a comment on such a file, and a direct message to or from it with
 // every reply under it. What a session writes there can hold whatever it read, which no rule over
@@ -597,8 +597,8 @@ func RoleClause(roleExpr, viewerParam string) string {
 // parties are the session alone, and its conversation, with what another agent wrote there that the
 // viewer may write to. Once another person uses the session, each of them reads it as one that nobody holds.
 //
-// A conversation that names no party - null parties, a direct message whose node Dispatch does not
-// hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
+// A conversation that names no party - null parties, a direct post that no row
+// holds, or an empty list - says nothing of who may read it: it passes an open viewer while no
 // project is private, as every conversation did before one could be (R9), and no viewer but the
 // server's once one is. A node of the graph store that names neither a project nor parties has a
 // rule of its own (StoreNodeClause); the reads of references show one that stands on another node to

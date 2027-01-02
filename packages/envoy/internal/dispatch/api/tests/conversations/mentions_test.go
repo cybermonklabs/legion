@@ -666,8 +666,8 @@ func TestAMentionInAnIssueMessageReachesThePerson(t *testing.T) {
 	}
 	row := mentionInboxThread(t, f.inbox(t, apitest.MentionCarol, inbox.StateUnread), root.ID)
 	requireMentionNewest(t, "inbox.Read for the message root", row, root.ID, "reply", body, mentionAlice, written.CreatedAt, 1)
-	if row.Kind != "message" || row.Reply.ID != written.ID || row.ReadThrough == nil || row.ReadThrough.Before(parent.CreatedAt) {
-		t.Errorf("message thread = %+v, want the root's thread with only the newest reply unread", row)
+	if row.Kind != "comment" || row.Reply.ID != written.ID || row.ReadThrough == nil || row.ReadThrough.Before(parent.CreatedAt) {
+		t.Errorf("message thread = %+v, want the root's comment thread with only the newest reply unread", row)
 	}
 	f.threadRowCount(t, apitest.MentionCarol, parent.ID, 0)
 	f.threadRowCount(t, apitest.MentionCarol, written.ID, 0)
@@ -763,6 +763,14 @@ func TestAMentionInV2WritesReachesThePerson(t *testing.T) {
 	ask := apitest.DecodeBody[model.Ask](t, askResponse)
 	f.threadRowCount(t, apitest.MentionCarol, ask.ID, 1)
 
+	for _, id := range []string{comment.ID, message.ID, ask.ID} {
+		response := f.Request(t, apitest.MentionCarol, http.MethodGet, "/api/v2/me/marks?kind=thread&id="+id, nil, http.StatusOK)
+		marks := apitest.DecodeBody[core.PageForTest[apiinbox.MarkV2ForTest]](t, response)
+		if marks.Total != 1 || len(marks.Items) != 1 || marks.Items[0].ID != id || marks.Items[0].ReadThrough == nil {
+			t.Errorf("missing stored mark for a reader mentioned without writing in %s: %+v", id, marks)
+		}
+	}
+
 	answerResponse := f.Request(t, apitest.MentionBob, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state",
 		map[string]any{"state": "answered", "text": "The logs are ready for " + apitest.CarolLink, "expected_edited_at": nil}, http.StatusOK)
 	apitest.RequireMentionPeople(t, answerResponse, apitest.MentionCarol)
@@ -840,7 +848,7 @@ func TestARevokedPersonCannotReadTheirMentionedThread(t *testing.T) {
 			url.QueryEscape(row.DismissedAt.Format(time.RFC3339Nano)+","+retired.ID)
 		f.Request(t, login, http.MethodGet, positions[login], nil, http.StatusOK)
 	}
-	document := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	document := "/api/v2/artifacts/" + issue.PrimaryArtifactID
 	f.Request(t, apitest.MentionBob, http.MethodGet, document, nil, http.StatusOK)
 	check(apitest.MentionBob, 1)
 	apitest.AccessWrite(t, database, "remove Bob from the access list", func(tx pgx.Tx) error {

@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -27,9 +29,10 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 	}
 }
 
-// readAfterPage completes a page's hits with what their asks, comments and messages hold beyond
-// the page's own statement: the marks of edited and deleted posts and, for a route
-// (parameters.display), the asks' states and answers and the authors. All of it comes from the one
+// readAfterPage completes a page's hits with what their asks, comments and files hold beyond the
+// page's own statement: the marks of edited and deleted posts and, for a route
+// (parameters.display), the asks' states and answers, the authors, and which files are longer than
+// what a search reads of them. All of it comes from the one
 // snapshot of openPageItems. The display trees are read once that snapshot has ended, since each is
 // named by the hash of a text that the hits hold by then.
 func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult) error {
@@ -70,12 +73,22 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	return err
 }
 
+// FileBytesSearched is how many bytes of each uploaded file a search reads, and 0 for a search that
+// reads no file: every one of a server that lets no file into the search table, one at a past time and
+// one that leaves out documents.
+func (s *Server) FileBytesSearched(parameters SearchParameters) int {
+	if s.Deps.Store.FileSearch == store.FileSearchOff || parameters.Versions != nil || parameters.Kinds&(1<<searchDocumentKind) != 0 {
+		return 0
+	}
+	return filetext.SearchLimit
+}
+
 type pageItems struct {
-	hits                     map[[2]string]*displaymodel.SearchResult
-	asks, comments, messages []string
-	asksRead, asksResolved   []string
-	atTheCut                 *asksAtTheCut
-	reads                    searchReads
+	hits                      map[[2]string]*displaymodel.SearchResult
+	asks, comments, documents []string
+	asksRead, asksResolved    []string
+	atTheCut                  *asksAtTheCut
+	reads                     searchReads
 }
 
 func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
@@ -87,8 +100,8 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 			items.asks = append(items.asks, hit.ID)
 		case "comment":
 			items.comments = append(items.comments, hit.ID)
-		case "message":
-			items.messages = append(items.messages, hit.ID)
+		case "document":
+			items.documents = append(items.documents, hit.ID)
 		default:
 			continue
 		}
@@ -102,8 +115,10 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 // the reader may no longer read keeps what the page had and gets nothing newer.
 func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *texttrees.Reader) (*pageItems, error) {
 	items := pageItemsOf(results)
-	posts, asked := len(items.comments)+len(items.messages) > 0, display && len(items.asks) > 0
-	if !posts && !asked {
+	posts, asked := len(items.comments) > 0, display && len(items.asks) > 0
+	fileBytes := s.FileBytesSearched(parameters)
+	files := display && fileBytes > 0 && len(items.documents) > 0
+	if !posts && !asked && !files {
 		return items, nil
 	}
 	snapshot, viewer, err := s.openSnapshot(ctx, reads)
@@ -116,15 +131,18 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 		if posts {
 			credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 			if display {
-				batch.Queue(searchShownPostsQuery, items.comments, items.messages, sees, credential).Query(items.attachShownPosts)
+				batch.Queue(searchShownPostsQuery, items.comments, sees, credential).Query(items.attachShownPosts)
 			} else {
-				batch.Queue(searchPostMarksQuery, items.comments, items.messages, sees).Query(items.stampSearchPostMarks)
+				batch.Queue(searchPostMarksQuery, items.comments, sees).Query(items.stampSearchPostMarks)
 			}
 		}
 		if asked {
 			asks.QueueEndings(batch, items.asks, parameters.Who, viewer, func(found asks.Ended) {
 				items.attachAskState(found, trees)
 			})
+		}
+		if files {
+			batch.Queue(searchLongFilesQuery, items.documents, access.VisibilityArgument(viewer), fileBytes).Query(items.markLongFiles(fileBytes))
 		}
 		if cut, atCut := asof.CutFrom(ctx); atCut && asked {
 			items.atTheCut = queueAsksAtTheCut(batch, items.asks, cut)
@@ -205,6 +223,19 @@ func (p *pageItems) attachShownPosts(rows pgx.Rows) error {
 	return nil
 }
 
+func (p *pageItems) markLongFiles(searched int) func(pgx.Rows) error {
+	return func(rows pgx.Rows) error {
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("read which files of the search are longer than it reads: %w", err)
+		}
+		for _, id := range ids {
+			p.hits[[2]string{"document", id}].FileBytesSearched = searched
+		}
+		return nil
+	}
+}
+
 func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttrees.Reader) error {
 	if len(items.asksResolved) == 0 {
 		return nil
@@ -226,18 +257,17 @@ func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, tr
 	return nil
 }
 
+var searchLongFilesQuery = `
+		select a.id::text from artifacts a
+		  join file_text f on f.artifact_id = a.id and f.state = 'text'
+		  join artifact_versions v on v.artifact_id = f.artifact_id and v.number = f.number
+		where a.id = any($1::uuid[]) and v.size > $3 and ` + access.DocumentClause("a", "$2")
+
 var searchPostMarksQuery = `
 		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c
 		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)
-		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$3") + `
-		union all
-		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by from messages m
-		where m.id = any($2::uuid[]) and (m.edited_at is not null or m.deleted_at is not null)
-		  and ` + access.IssueProjectClause("m.issue_key", "$3")
+		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")
 
 var searchShownPostsQuery = `
-		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by, c.author, ` + refs.ScopeColumn("comment", "c.id", "$4") + ` from comments c
-		where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$3") + `
-		union all
-		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by, m.author, ` + refs.ScopeColumn("message", "m.id", "$4") + ` from messages m
-		where m.id = any($2::uuid[]) and ` + access.IssueProjectClause("m.issue_key", "$3")
+		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c
+		where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")

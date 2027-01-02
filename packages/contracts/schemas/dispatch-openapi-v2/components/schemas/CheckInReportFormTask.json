@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "description": "The first line of the task's text in the plan, or empty where the plan gives none that the caller may read.",
+      "type": "string"
+    },
+    "state_from": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TimelineRun"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The record that the task's state comes from: its newest run past planning that began. The issue's timeline (include=timeline) marks the same task under_way, as it is not done."
+    },
+    "task": {
+      "description": "The task's id in the issue's plan, which fields.tasks[].task and fields.blocked[].what name.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "name",
+    "state_from"
+  ],
+  "type": "object"
+}

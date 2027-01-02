@@ -83,11 +83,8 @@ const shellHandlers: RequestHandler[] = [
     () =>
       new Response("event: end\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
   ),
-  http.get("/api/v1/issues/:key/artifacts/:slug/text", () =>
-    Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
-  ),
-  http.get("/api/v1/projects/:key/artifacts/:slug/text", () =>
-    Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
+  http.get("/api/v2/:owners/:key/artifacts", () =>
+    Response.json({ items: [], limit: 50, offset: 0, total: 0 })
   ),
   http.get("/api/v2/priorities", () =>
     Response.json(
@@ -97,7 +94,7 @@ const shellHandlers: RequestHandler[] = [
       })
     )
   ),
-  http.get("/api/v1/reference-reads", async ({ request }) => {
+  http.get("/api/v2/reference-reads", async ({ request }) => {
     const reads = new URL(request.url).searchParams.getAll("read");
     const started = takeSentRead(reads);
     const items = await (started ?? Promise.all(reads.map((read) => answerSingleRead(read))));
@@ -108,7 +105,6 @@ const shellHandlers: RequestHandler[] = [
 const SINGLE_READS = [
   "asks/*",
   "comments/*",
-  "issues/*/messages/*",
   "issues/*/summary",
   "projects/*/artifacts/*/summary",
   "reference-targets",
@@ -155,8 +151,6 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
         return api.getAsk(second);
       case "comments/*":
         return api.getComment(second);
-      case "issues/*/messages/*":
-        return api.getMessage(second, fourth);
       case "issues/*/summary":
         return api.getIssueSummary(second);
       case "projects/*/artifacts/*/summary":

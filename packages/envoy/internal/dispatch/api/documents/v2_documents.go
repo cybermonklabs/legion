@@ -122,6 +122,7 @@ type projectArtifactsV2Query struct {
 }
 
 type agentArtifactsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Slug           string            `query:"slug"`
 	Sort           routing.QuerySort `query:"sort" enum:"created_at" default:"created_at"`
@@ -137,6 +138,9 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	shape.Given("slug", query.Slug != "")
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
+	if core.RefuseAtCut(w, r, refuseListWithoutSlugAtCut(r.Context(), query.Slug)) {
+		return
+	}
 	if query.Slug == "" {
 		if _, ok := s.ActingPersonWithCredential(w, r); !ok {
 			return
@@ -162,6 +166,14 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	list.Sort(query.Sort)
 	s.AnswerArtifactList(w, r, list, query.PageQuery, nil)
+}
+
+func refuseListWithoutSlugAtCut(ctx context.Context, slug string) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut || slug != "" {
+		return nil
+	}
+	return apicode.Refuse(apicode.AsOfNotServed,
+		"a list with no slug: a conversation's files are read one at a time at a past time; send the request with slug=<slug>")
 }
 
 func refuseListTextAtCut(ctx context.Context, include []string) error {
@@ -309,8 +321,8 @@ const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/commen
 
 func (s *Server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis conversationkit.CommentListBasis, query core.PageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		artifactID, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\nlimit=%d\noffset=%d\n",
+		artifactID, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, basis.Owed, query.Limit, query.Offset)
 	core.WriteReader(hash, who)
 	return s.ListETag(hash, trees)
 }
@@ -334,14 +346,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
 	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
-		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
-		if err != nil {
-			return nil, err
-		}
-		reader := s.ReadDisplayTrees(r.Context(), trees)
-		reads := texttrees.ShapedComments(listed.Items, reader)
-		reader.Resolve()
-		return core.NewPage(reads, listed.Total, query), nil
+		return conversationkit.Of(s.Server).CommentListPageV2(r.Context(), who, owner, "", artifact.ID, trees, basis, query)
 	})
 }
 
@@ -350,7 +355,7 @@ func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
-	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r), recovery)
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r), nil, recovery)
 }
 
 func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -576,6 +581,7 @@ func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type artifactVersionV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	Download       bool     `query:"download"`
 	Include        []string `query:"include,comma" enum:"blocks"`
 	TaskIdentities bool     `query:"task-identities"`

@@ -5,6 +5,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { signOutItem } from "./__tests__/account-menu";
+import { answerProjectDocuments } from "./__tests__/document-rows";
 import { answerDoneReads, doneIssue, pagesWithFacts } from "./__tests__/done-reads";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { nextFrame } from "./__tests__/frames";
@@ -39,10 +40,10 @@ import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
-import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { writesOf } from "./features/writes/useWrites";
 import { plainWrite } from "./features/writes/write-kind";
+import { MD_VIEWPORT_QUERY } from "./hooks/useDialog";
 import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
@@ -642,20 +643,6 @@ test("project routes render the project page and a project document route", asyn
     api,
     "listProjectArchitectureSources"
   ).mockResolvedValue([]);
-  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue({
-    created_at: "2026-09-10T00:00:00Z",
-    created_by: { id: "alice", kind: "user" },
-    id: "artifact-1",
-    issue_key: null,
-    kind: "doc" as const,
-    name: "Design notes",
-    primary: false,
-    project: "CORE",
-    ref_key: "CORE/design-notes",
-    session_id: null,
-    slug: "design-notes",
-    versions: [],
-  });
   const artifact = {
     created_at: "2026-09-10T00:00:00Z",
     created_by: { id: "alice", kind: "user" as const },
@@ -671,7 +658,7 @@ test("project routes render the project page and a project document route", asyn
     versions: [],
   };
   const documentReads = [
-    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
+    ...answerProjectDocuments(artifact),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "",
       token: "sha256:design-notes",
@@ -732,7 +719,6 @@ test("project routes render the project page and a project document route", asyn
     for (const read of documentReads) read.mockRestore();
     listProjectArchitectureSources.mockRestore();
     getInbox.mockRestore();
-    getProjectArtifact.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();
     listProjectArtifacts.mockRestore();
@@ -1616,7 +1602,7 @@ test("a live view stays mounted when the route changes", async () => {
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

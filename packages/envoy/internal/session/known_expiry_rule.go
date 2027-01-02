@@ -151,9 +151,11 @@ func (e *KnownExpiry) Reconcile(read ExpiryRead) {
 
 // end records owed, which has left the stream unread, as lost. The loss stands for all of its set that left before it and
 // with it. The next message behind it that is still stored takes its place. An open set goes on only where more can wait
-// behind owed than the record says.
+// behind owed than the record says. The record's own copy of owed says that, since the end of an earlier message can have
+// taken the note off it (open).
 func (e *KnownExpiry) end(owed ExpiryCandidate, read ExpiryRead) {
 	at := slices.IndexFunc(e.Owed, func(held ExpiryCandidate) bool { return held.Key() == owed.Key() })
+	owed = e.Owed[at]
 	next, waits := owed.next(read.First)
 	waits = waits && owed.StreamID == read.StreamID
 	if waits {
@@ -176,7 +178,7 @@ func (e *KnownExpiry) end(owed ExpiryCandidate, read ExpiryRead) {
 		return
 	}
 	set := e.openSet(owed)
-	if set == nil && owed.Shown == nil {
+	if owed.Shown == nil {
 		set = e.open(owed)
 	}
 	if set != nil {
@@ -457,9 +459,10 @@ func (e *KnownExpiry) openSet(owed ExpiryCandidate) *ExpiryOpenSet {
 }
 
 // open returns the open set of owed's access facts, which stands for what can wait behind owed. A new one begins at owed.
-// From then on the record does not name all that can wait behind an earlier message of the set, unless it names all that
-// waits behind owed. Where owed is not noted, it does not do so for a later message either: owed can have taken the place
-// of one that the record named behind that one (Owe).
+// From this call on, whether the set is new or not, the record does not name all that can wait behind an earlier message
+// of the set, unless it names all that waits behind owed. Where owed is not noted, it does not do so for a later message
+// either: owed can have taken the place of one that the record named behind that one (Owe), and mail can wait unnamed
+// behind owed (Covers).
 func (e *KnownExpiry) open(owed ExpiryCandidate) *ExpiryOpenSet {
 	if !owed.Noted || len(owed.Behind) > 0 {
 		for i, held := range e.Owed {

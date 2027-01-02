@@ -1,7 +1,7 @@
 /** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
  *  reload; needs a session reply delivered live */
 
-import type { Message } from "@legion/contracts";
+import type { Comment } from "@legion/contracts";
 import type { CreateBroadcastV2Input } from "@legion/contracts/dispatch-api-v2";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import {
@@ -26,18 +26,18 @@ import {
   toggleAgentGroup,
 } from "./agents";
 import {
-  createAgentMessage,
   createAsk,
   createComment,
+  createDirectPost,
   createIssue,
-  createMessage,
   createProject,
   disconnectLiveSockets,
   getAgentStates,
-  listAgentMessages,
+  getComment,
+  listAgentComments,
   putAgentState,
   queuedEnvelopesOf,
-  replyToMessageDelivery,
+  replyToDirectPost,
 } from "./api";
 import { recordClipboard } from "./clipboard";
 import { setDefaultFont } from "./default-font";
@@ -253,7 +253,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     const sent = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().endsWith(`/api/v1/agents/${planner.session_id}/messages`) &&
+        response.url().endsWith(`/api/v2/agents/${planner.session_id}/comments`) &&
         response.status() === 201
     );
     const composer = plannerCard.getByRole("textbox", { name: "Comment" });
@@ -266,11 +266,11 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       input: { body: sentBody, delivery: "btw" },
       key: expect.any(String),
     });
-    const message = (await request.json()) as { id: string };
+    const post = (await request.json()) as { id: string };
     await expect.poll(getSentMessages).toMatchObject([{ target_session: planner.session_id }]);
 
-    await replyToMessageDelivery(
-      message.id,
+    await replyToDirectPost(
+      post.id,
       { attempt: 1, body: "The implementation is ready." },
       { id: planner.session_id, kind: "session" }
     );
@@ -339,7 +339,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     const sent = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().endsWith(`/api/v1/agents/${planner.session_id}/messages`)
+        response.url().endsWith(`/api/v2/agents/${planner.session_id}/comments`)
     );
     await composer.fill(body);
     await composer.press("Control+Enter");
@@ -362,12 +362,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     await expect(conversation.getByText(QUEUED("Planner"), { exact: true })).toBeVisible();
     await expect(conversation).not.toContainText("Failed");
     await expect
-      .poll(
-        async () =>
-          (await listAgentMessages(planner.session_id)).find(
-            (stored) => stored.message.id === message.id
-          )?.message.deliveries
-      )
+      .poll(async () => (await getComment(message.id)).comment.deliveries)
       .toEqual([expect.objectContaining({ delivery: "steer", state: "queued" })]);
     expect(
       (await getSentMessages()).filter((send) => send.target_session === planner.session_id)
@@ -376,14 +371,14 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     const queued = await queuedEnvelopesOf(message.id);
     expect(queued).toEqual([
       expect.objectContaining({
-        dedupe_key: `agent.${planner.session_id}.${message.id}:steer`,
+        dedupe_key: `agent.${planner.session_id}.${message.id}:session:${planner.session_id}:steer`,
         source: "dispatch",
         subject: `notifications.agent.${planner.session_id}`,
       }),
     ]);
     expect(JSON.parse(queued[0]?.payload ?? "null")).toMatchObject({
       delivery: { mode: "steer" },
-      event: { payload: { id: message.id }, type: "message.created" },
+      event: { payload: { id: message.id }, type: "comment.created" },
     });
   } finally {
     await alice.close();
@@ -396,16 +391,16 @@ test("Agents shows the newest exchange, folds the older ones, and lets the viewe
 }, testInfo) => {
   await setLiveSessions([planner]);
   const plannerActor = { id: planner.session_id, kind: "session" as const };
-  const first = await createAgentMessage(planner.session_id, {
+  const first = await createDirectPost(planner.session_id, {
     body: "First question",
     delivery: "btw",
   });
-  const firstAnswer = (await replyToMessageDelivery(
+  const firstAnswer = (await replyToDirectPost(
     first.id,
     { attempt: 1, body: "First answer" },
     plannerActor
-  )) as Message;
-  await createAgentMessage(planner.session_id, { body: "Second question", delivery: "btw" });
+  )) as Comment;
+  await createDirectPost(planner.session_id, { body: "Second question", delivery: "btw" });
   await putAgentState(planner.session_id, { read_through: firstAnswer.created_at });
 
   const alice = await asUser(browser, "alice");
@@ -493,10 +488,10 @@ test("a session's untargeted reply lands in the open conversation", async ({ bro
     { body: "Looking at it." },
     { actor: { id: planner.session_id, kind: "session" }, as: "agent" }
   );
-  const root = await createMessage(issue.key, {
+  const root = await createComment(issue.key, {
     body: "Can this ship?",
     delivery: "btw",
-    target: `session:${planner.session_id}`,
+    mentions: [{ target: `session:${planner.session_id}` }],
   });
 
   const alice = await asUser(browser, "alice");
@@ -508,9 +503,9 @@ test("a session's untargeted reply lands in the open conversation", async ({ bro
     const conversation = plannerCard.getByRole("list", { name: "Conversation with Planner" });
     await expect(conversation).toContainText("Can this ship?");
 
-    await createMessage(
+    await createComment(
       issue.key,
-      { body: "Once the build is green.", in_reply_to: root.id },
+      { body: "Once the build is green.", reply_to: root.id },
       { actor: { id: planner.session_id, kind: "session" }, as: "agent" }
     );
     await expect(conversation).toContainText("Once the build is green.");
@@ -530,10 +525,10 @@ test("a reconnect picks up a Clear made from another device", async ({ browser }
     { body: "Looking at it." },
     { actor: { id: planner.session_id, kind: "session" }, as: "agent" }
   );
-  await createMessage(issue.key, {
+  await createComment(issue.key, {
     body: "Can this ship?",
     delivery: "btw",
-    target: `session:${planner.session_id}`,
+    mentions: [{ target: `session:${planner.session_id}` }],
   });
 
   const alice = await asUser(browser, "alice");
@@ -560,46 +555,46 @@ test("opening a row marks read the newer of two replies written in one milliseco
 }) => {
   await setLiveSessions([planner]);
   const plannerActor = { id: planner.session_id, kind: "session" as const };
-  const askA = await createAgentMessage(planner.session_id, {
+  const askA = await createDirectPost(planner.session_id, {
     body: "Question A",
     delivery: "aside",
   });
-  const followUp = await createAgentMessage(planner.session_id, {
+  const followUp = await createDirectPost(planner.session_id, {
     body: "Follow-up on A",
     delivery: "aside",
-    in_reply_to: askA.id,
+    reply_to: askA.id,
   });
-  const answerA = (await replyToMessageDelivery(
+  const answerA = (await replyToDirectPost(
     askA.id,
     { attempt: 1, body: "Answer A" },
     plannerActor
-  )) as Message;
-  const askB = await createAgentMessage(planner.session_id, {
+  )) as Comment;
+  const askB = await createDirectPost(planner.session_id, {
     body: "Question B",
     delivery: "aside",
   });
-  const answerB = (await replyToMessageDelivery(
+  const answerB = (await replyToDirectPost(
     askB.id,
     { attempt: 1, body: "Answer B" },
     plannerActor
-  )) as Message;
+  )) as Comment;
   const second = Math.floor((Date.now() - 120_000) / 1000) * 1000;
   const at = (offsetSeconds: number, fraction = "") =>
     `${new Date(second + offsetSeconds * 1000).toISOString().slice(0, 19)}${fraction}Z`;
   const replyA = at(0, ".123456");
   const replyB = at(0, ".1235");
-  await setCreatedAt("messages", askA.id, at(-60));
-  await setCreatedAt("messages", askB.id, at(-30));
-  await setCreatedAt("messages", answerA.id, replyA);
-  await setCreatedAt("messages", answerB.id, replyB);
-  await setCreatedAt("messages", followUp.id, at(30));
+  await setCreatedAt("comments", askA.id, at(-60));
+  await setCreatedAt("comments", askB.id, at(-30));
+  await setCreatedAt("comments", answerA.id, replyA);
+  await setCreatedAt("comments", answerB.id, replyB);
+  await setCreatedAt("comments", followUp.id, at(30));
   expect(
-    (await listAgentMessages(planner.session_id)).map((read) => [
-      read.message.body,
-      (read.replies ?? [])
+    (await listAgentComments(planner.session_id)).map((row) => [
+      row.body,
+      (row.replies ?? [])
         .filter((reply) => reply.author.id === planner.session_id)
         .map((reply) => reply.created_at),
-      read.unread,
+      row.unread,
     ])
   ).toEqual([
     ["Question A", [replyA], true],
@@ -641,8 +636,8 @@ test("on a phone the top bar keeps Peek, the Inbox count, which holds the new re
   await setLiveSessions([planner]);
   const plannerActor = { id: planner.session_id, kind: "session" as const };
   for (const body of ["Question A", "Question B"]) {
-    const ask = await createAgentMessage(planner.session_id, { body, delivery: "aside" });
-    await replyToMessageDelivery(ask.id, { attempt: 1, body: `Answer to ${body}` }, plannerActor);
+    const ask = await createDirectPost(planner.session_id, { body, delivery: "aside" });
+    await replyToDirectPost(ask.id, { attempt: 1, body: `Answer to ${body}` }, plannerActor);
   }
   const alice = await asUser(browser, "alice");
   try {
@@ -694,7 +689,7 @@ test("a role with no break in it ends in an ellipsis inside its pill and stays i
       };
     });
     expect(read).toEqual({ cut: true, inside: true, sideways: false });
-    await expect(words).toHaveAttribute("title", role);
+    await expect(words.locator("..")).toHaveAttribute("title", role);
   } finally {
     await alice.close();
   }

@@ -2,14 +2,11 @@ package legionkit
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -18,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -201,94 +199,116 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			return nil, err
 		}
 	}
-	author, err := json.Marshal(actor)
+	createdAt, err := writequeue.ReadNow(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	var createdAt time.Time
-	if err := tx.QueryRow(ctx, `select now()`).Scan(&createdAt); err != nil {
-		return nil, err
+	ids := make([]string, len(notices))
+	for index := range ids {
+		ids[index] = conversationkit.CommentRowID()
 	}
-	messages := make([]model.Message, len(notices))
-	nodes := make([]graphstore.Uncaused, len(notices))
-	for i, notice := range notices {
-		target := "session:" + notice.Session
-		message := model.Message{
-			ID: uuid.NewString(), IssueKey: issue, Author: actor, Target: &target,
-			Body: notice.Body, CreatedAt: createdAt,
+	slices.Sort(ids)
+	writer := &core.Server{Deps: core.Deps{Events: broker}}
+	queue := writequeue.New(tx, writequeue.Hooks{})
+	defer queue.Discard()
+	planned := make([]struct {
+		comment model.Comment
+		reads   core.CommentReads
+		stored  conversationkit.CommentStoreWrite
+	}, len(notices))
+	for index, notice := range notices {
+		mention := conversationkit.MentionForTarget("session:"+notice.Session, taskNoticeDelivery)
+		comment := model.Comment{
+			ID: ids[index], IssueKey: issue, Author: actor, Body: notice.Body,
+			Mentions: []model.Mention{mention}, Deliveries: []model.CommentDelivery{},
 		}
-		node, err := conversationkit.PlanMessageNode(ctx, tx, message.ID, message.IssueKey, nil, actor, message.Target, createdAt)
+		if issue == nil {
+			comment.DirectSessionID = &notice.Session
+		}
+		reads, err := conversationkit.ReadNewComment(ctx, tx, comment)
 		if err != nil {
 			return nil, err
 		}
-		messages[i], nodes[i] = message, node
-	}
-	nodeOrder := slices.Clone(nodes)
-	slices.SortFunc(nodeOrder, func(a, b graphstore.Uncaused) int {
-		return strings.Compare(a.Nodes[0].ID, b.Nodes[0].ID)
-	})
-	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-		for _, node := range nodeOrder {
-			graphstore.QueueNodes(batch, node)
+		reads.CreatedAt = createdAt
+		if issue == nil {
+			reads.Project, reads.Parties = graphstore.CommentScope("", "", notice.Session, actor)
 		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-
-	emitted := make([]model.Event, 0, len(notices))
-	for i, notice := range notices {
-		message := messages[i]
-		target := *message.Target
-		index, err := refs.PlanNewItemIndex(refs.ItemMessage, message.Body, text.Origins{}, nil)
+		stored, err := conversationkit.QueueCommentRow(ctx, tx, queue, &comment, graphstore.VisibilityProject, "", reads)
 		if err != nil {
 			return nil, err
 		}
-		delivery, session := "aside", ""
-		if notice.sourceID != 0 {
-			delivery, session = "btw", notice.Session
+		stored.Cause = cause
+		planned[index].comment, planned[index].reads, planned[index].stored = comment, reads, stored
+	}
+	emitted := make([]*model.Event, 0, len(notices))
+	for index, notice := range notices {
+		comment, reads, stored := planned[index].comment, planned[index].reads, planned[index].stored
+		mention := comment.Mentions[0]
+		if err := core.QueueExec(queue, `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+			values ($1, $2, $3, $4)`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
+			return nil, err
 		}
-		intent := conversationkit.DeliveryIntentInsert{
-			PostKind: model.IntentPostMessage, PostID: message.ID, Target: target, Attempt: 1,
-			EventOwner: conversationkit.MessageEventOwnerKey(message, target), Addressee: notice.Session,
-			Reason: model.IntentReasonDirect, Delivery: delivery, DedupeID: model.MessageIdempotencyKey(message.ID, delivery),
+		attemptOf := core.AttemptDelivery{QueuesUnknownSession: true, RequestedBy: &actor, CreatedAt: &createdAt}
+		var attempt model.CommentDelivery
+		if err := conversationkit.QueueMentionAttempt(queue, comment.ID, mention, attemptOf, &attempt); err != nil {
+			return nil, err
 		}
-		if notice.DedupeID != "" {
-			intent.DedupeID = notice.DedupeID
+		indexing, err := refs.PlanItemIndex(reads.Item.Index, refs.ItemComment, comment.ID, comment.Body, text.Origins{}, createdAt, nil, nil)
+		if err != nil {
+			return nil, err
 		}
-		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-			batch.Queue("insert task notice message", `
-				insert into messages (id, issue_key, author, body, target, created_at)
-				values ($1, $2, $3, $4, $5, $6)`, message.ID, issue, author, message.Body, target, createdAt)
-			index.For(message.ID, createdAt).Queue(batch)
-			payload := (conversationkit.MessageReplyThread{}).Payload(message, model.ReferenceChanges{})
-			if err := broker.QueueAppend(batch, conversationkit.MessageEvent(message, model.MessageCreated, actor, payload), func(event model.Event) {
-				emitted = append(emitted, event)
-			}); err != nil {
-				return err
-			}
-			if issue != nil {
-				refs.QueueStamp(batch, "message", message.ID)
-			}
-			graphstore.QueueCaused(batch, nodes[i], cause)
-			batch.Queue("claim task notice delivery", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
-				values ($1, 1, $2, $3, 'pending', now(), $4)`, message.ID, delivery, session, author)
-			if notice.sourceID == 0 {
-				var intents []string
-				conversationkit.QueueLatestEventDeliveryIntent(batch, intent, &intents)
-			}
+		if err := queue.Queue(func(batch *store.WriteBatch) error {
+			indexing.Queue(batch)
 			return nil
 		}); err != nil {
 			return nil, err
 		}
-		if notice.sourceID != 0 {
-			if _, _, err := conversationkit.InsertDeliveryIntentTx(ctx, tx, intent, &notice.sourceID, notice.sourceSeq, createdAt); err != nil {
+		event, err := conversationkit.Of(writer).QueueCommentCreated(ctx, tx, queue, core.CommentOwner(comment), &comment, "", conversationkit.CommentThreadTarget{}, "",
+			model.ReferenceChanges{}, conversationkit.CommentResolution{Mentions: comment.Mentions}, stored, reads)
+		if err != nil {
+			return nil, err
+		}
+		emitted = append(emitted, event)
+		if notice.sourceID == 0 {
+			if err := queue.Queue(func(batch *store.WriteBatch) error {
+				var intents []string
+				conversationkit.QueueLatestEventDeliveryIntent(batch, taskNoticeIntent(comment, notice), &intents)
+				return nil
+			}); err != nil {
 				return nil, err
 			}
 		}
 	}
-	return emitted, nil
+	if err := queue.Send(ctx); err != nil {
+		return nil, err
+	}
+	for index, notice := range notices {
+		if notice.sourceID == 0 {
+			continue
+		}
+		comment := planned[index].comment
+		if _, _, err := conversationkit.InsertDeliveryIntentTx(ctx, tx, taskNoticeIntent(comment, notice), &notice.sourceID, notice.sourceSeq, createdAt); err != nil {
+			return nil, err
+		}
+	}
+	return core.AppendedEvents(emitted...), nil
+}
+
+const taskNoticeDelivery = "aside"
+
+func taskNoticeIntent(comment model.Comment, notice TaskNoticeMessage) conversationkit.DeliveryIntentInsert {
+	mode := taskNoticeDelivery
+	target := "session:" + notice.Session
+	key := notice.DedupeID
+	if key == "" {
+		key = model.CommentMentionIdempotencyKey(comment.ID, target, mode, 1)
+	}
+	return conversationkit.DeliveryIntentInsert{
+		PostKind: model.IntentPostComment, PostID: comment.ID, Target: target, Attempt: 1,
+		EventOwner: conversationkit.CommentEventOwnerKey(comment), Addressee: notice.Session,
+		Reason: model.IntentReasonMention, Delivery: mode, DedupeID: key,
+	}
 }
 
 func taskDependentNoticeBody(notice workflowstore.TaskDependentNotice) string {

@@ -39,12 +39,17 @@ const (
 	searchAuthorMax = 320
 )
 
+const SearchMessageKindName = "message"
+
 func parseSearchKinds(values []string) (searchkit.SearchKinds, bool) {
 	if len(values) == 0 {
 		return 0, true
 	}
 	var asked searchkit.SearchKinds
 	for _, value := range values {
+		if value == SearchMessageKindName {
+			value = searchkit.SearchIndexedKinds[searchkit.SearchCommentKind]
+		}
 		index := slices.Index(searchkit.SearchIndexedKinds[:], value)
 		if index < 0 {
 			return 0, false
@@ -162,7 +167,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	kinds, known := parseSearchKinds(query["kind"])
 	if !known {
-		core.WriteError(w, r, apicode.InvalidQuery, "kind must be one of "+strings.Join(searchkit.SearchIndexedKinds[:], ", "))
+		core.WriteError(w, r, apicode.InvalidQuery, "kind must be one of "+strings.Join(searchkit.SearchIndexedKinds[:], ", ")+", "+SearchMessageKindName)
 		return
 	}
 
@@ -217,7 +222,7 @@ func searchQueryTooComplex(err error) bool {
 }
 
 func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchkit.SearchParameters) (displaymodel.SearchResponse, error) {
-	parameters.VectorArms = r.Header.Get(searchkit.MeaningVectorArmsHeader) == "on"
+	parameters.VectorArms = searchkit.MeaningVectorArmsAsked(r.Header)
 	parameters.RerankAsked = r.Header.Get(searchkit.RerankerHeader) == "on"
 	ctx := r.Context()
 	span := searchkit.Of(s.Server).SearchSpan(ctx)
@@ -240,6 +245,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	response.Query.Operators = engine.Operators()
+	response.FileBytesSearched = searchkit.Of(s.Server).FileBytesSearched(parameters)
 	trace := searchkit.SearchTraceOf(ctx)
 	if trace != nil && trace.Shape == searchkit.SearchShapeIssueKey {
 		response.Query.Operators = []string{}

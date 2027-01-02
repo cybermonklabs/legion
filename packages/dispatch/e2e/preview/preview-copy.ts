@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import type { Actor } from "@legion/contracts";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
+import { everyRow } from "@legion/contracts/whole-list";
 import type { Result } from "../../web/src/api/paths";
 
 type Scope = { public_projects: string[]; issues: string[] };
@@ -9,9 +10,9 @@ type Writer = { login: string } | { as: "agent"; actor: Actor };
 type Row<T> = Extract<T, readonly unknown[]>[number];
 type Issue = Result<"/api/v1/issues/{key}", "get">;
 type Comment = Row<Result<"/api/v1/issues/{key}/comments", "get">>;
-type Ask = Row<Result<"/api/v1/issues/{key}/asks", "get">>;
+type AskPage = Result<"/api/v2/issues/{key}/asks", "get">;
+type Ask = Awaited<ReturnType<typeof prodAsks>>[number];
 type Artifact = Result<"/api/v1/issues/{key}/artifacts", "get">[number];
-type Thread = Row<Result<"/api/v1/issues/{key}/messages", "get">>;
 type Checks = Result<"/api/v1/issues/{key}/results", "get">;
 type Blocks = Result<"/api/v1/artifacts/{id}/blocks", "get">;
 type DocumentText = Result<"/api/v1/issues/{key}/artifacts/{slug}/text", "get">;
@@ -65,11 +66,11 @@ function checkScope(): void {
   }
 }
 
-async function prod<T>(path: string): Promise<T> {
+async function prod<T>(path: string, version: "v1" | "v2" = "v1"): Promise<T> {
   const named = /^issues\/([A-Z][A-Z0-9]*)-[0-9]+/.exec(path);
   if (named && !scope.public_projects.includes(named[1]))
     throw new ScopeRefused(`a read of ${path} names project ${named[1]}`);
-  const child = Bun.spawn(["dispatch", "api", "--path", `/api/v1/${path}`], {
+  const child = Bun.spawn(["dispatch", "api", "--path", `/api/${version}/${path}`], {
     stderr: "pipe",
     stdin: "ignore",
     stdout: "pipe",
@@ -82,6 +83,28 @@ async function prod<T>(path: string): Promise<T> {
   if (code !== 0)
     throw new Error(`production GET ${path}: dispatch api exited ${code}: ${error.trim()}`);
   return JSON.parse(text) as T;
+}
+
+async function prodAsks(key: string) {
+  const asks = await everyRow(
+    ({ offset }) =>
+      prod<AskPage>(`issues/${key}/asks?include=thread&limit=20&offset=${offset}`, "v2"),
+    (ask) => ask.id,
+    `the asks of ${key} kept changing while they were read`
+  );
+  return asks.map((ask) => api.wholeAsk(ask));
+}
+
+function endOf(kind: string): "resolved" | "retracted" {
+  switch (kind) {
+    case "resolved":
+      return "resolved";
+    case "retracted":
+    case "withdrawn":
+      return "retracted";
+    default:
+      throw new Error(`no request ends an ask as ${kind}`);
+  }
 }
 
 function writerOf(
@@ -237,11 +260,10 @@ async function anchorOn(
 async function copyIssue(key: string): Promise<void> {
   const t = tally(key);
   const issue = await prod<Issue>(`issues/${key}`);
-  const [comments, asks, artifacts, threads] = await Promise.all([
+  const [comments, asks, artifacts] = await Promise.all([
     prod<Comment[]>(`issues/${key}/comments`),
-    prod<Ask[]>(`issues/${key}/asks?thread=1`),
+    prodAsks(key),
     prod<Artifact[]>(`issues/${key}/artifacts`),
-    prod<Thread[]>(`issues/${key}/messages`),
   ]);
   const checks: NonNullable<Checks["checks"]> = issue.verification_artifact_id
     ? ((await prod<Checks>(`issues/${key}/results`)).checks ?? [])
@@ -438,7 +460,7 @@ async function copyIssue(key: string): Promise<void> {
                 key,
                 "resolution",
                 {
-                  kind: resolution.kind === "withdrawn" ? "retracted" : resolution.kind,
+                  kind: endOf(resolution.kind),
                   reason: rewrite(resolution.reason ?? ""),
                 },
                 writer,
@@ -511,44 +533,6 @@ async function copyIssue(key: string): Promise<void> {
           (_, w) => api.resolveComment(copy, w)
         );
         if (sent !== undefined) count(t.copied, "comment resolution");
-      });
-    }
-  }
-
-  for (const thread of threads) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
-      at(message.created_at, `message ${message.id.slice(0, 8)}`, async () => {
-        if (skipped.has(message.in_reply_to ?? "")) {
-          count(t.left_out, "message under an item not copied");
-          skipped.add(message.id);
-          return;
-        }
-        if (!admitted(key, "message", message)) {
-          skipped.add(message.id);
-          return;
-        }
-        const inReplyTo = message.in_reply_to ? ids.get(message.in_reply_to) : undefined;
-        if (message.in_reply_to && !inReplyTo)
-          throw new Error("the message it answers is not in the copy");
-        const delivery =
-          message.in_reply_to || !message.target ? undefined : message.deliveries?.[0]?.delivery;
-        if (!message.in_reply_to && message.target && !delivery)
-          throw new Error(`its root targets ${message.target} with no recorded delivery mode`);
-        const body = {
-          body: rewrite(message.body),
-          delivery,
-          in_reply_to: inReplyTo,
-          target: delivery === undefined ? undefined : message.target,
-        };
-        const row = await written(key, "message", body, writerOf(message.author), (b, w) =>
-          api.createMessage(key, b, w)
-        );
-        if (row === undefined) {
-          skipped.add(message.id);
-          return;
-        }
-        ids.set(message.id, row.id);
-        count(t.copied, "message");
       });
     }
   }
