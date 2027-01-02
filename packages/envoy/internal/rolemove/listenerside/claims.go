@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/rolemove/atleader"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/rolelease"
@@ -38,13 +39,14 @@ func (c *claimsRead) catchUp(ctx context.Context, cutoff string, after []rolemov
 			return own.Store.Kind == rolemove.StoreClaims && c.held[cutoff].seq < own.Revision
 		})
 	}
+	var patience atleader.Patience
 	for compared := 0; ; {
 		if err := c.readOn(ctx); err != nil {
 			return err
 		}
 		if !holds() {
-			if pause(ctx) != nil {
-				return fmt.Errorf("the leader of %s shows nothing of a write that it confirmed before: %w", c.from.stream, ctx.Err())
+			if err := patience.Pause(ctx); err != nil {
+				return fmt.Errorf("the leader of %s shows nothing of a write that it confirmed before: %w", c.from.stream, err)
 			}
 			continue
 		}
@@ -204,6 +206,8 @@ func (s *Side) register(ctx context.Context, holders []rolemove.Holder, again bo
 	reads.SetLimit(atOnce)
 	for i, name := range names {
 		reads.Go(func() error {
+			ctx, cancel := context.WithTimeout(ctx, atleader.AnswerLimit)
+			defer cancel()
 			record, err := s.sessions(ctx, name)
 			if errors.Is(err, nats.ErrKeyNotFound) {
 				return nil
