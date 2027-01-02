@@ -151,21 +151,16 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 			return Readiness{Reason: LeftOutNotMergeable}, nil, nil
 		}
 		answered := answeredMergeable(pr)
-		if r := readyBeforeIssue(answered, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
-			return r, nil, nil
-		}
 		if !found && !peerPending {
-			a, ok := conflictOnlyAdmission(seen.evaluation, *s, pr, answered, member, base)
-			if !ok && r.Reason == LeftOutFactNotRead {
-				return r, nil, nil
+			if a, ok := conflictOnlyAdmission(seen.evaluation, *s, pr, answered, member, base); ok {
+				found, gate = true, &a
 			}
-			if !ok {
-				return Readiness{}, nil, errNoWindowAdmission
-			}
-			found = true
-			if r := readyBeforeIssue(answered, &a, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
-				return r, nil, nil
-			}
+		}
+		if clean := readyBeforeIssue(answered, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !clean.Ready {
+			return clean, nil, nil
+		}
+		if !found && !peerPending && r.Reason == LeftOutFactNotRead {
+			return r, nil, nil
 		}
 	}
 	if !found && !peerPending {
