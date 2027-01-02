@@ -85,13 +85,8 @@ func reasoningWrites(t *testing.T, database *store.Store) (nodes, tuples int64) 
 
 func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aNewLensFindingOrRiskUnderADeletedDocumentIsRefusedOn)
-}
-
-func aNewLensFindingOrRiskUnderADeletedDocumentIsRefusedOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	d := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
 	address := "dispatch://" + rig.Issue + "/artifact/" + d.Slug
 	ld := rig.Invoke(address, graphstore.LensKindPreMortem, "alice", nil)
@@ -131,13 +126,8 @@ func aNewLensFindingOrRiskUnderADeletedDocumentIsRefusedOn(t *testing.T, routes 
 
 func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aWriteOnANodeThatStandsOnADeletedDocumentIsRefusedOn)
-}
-
-func aWriteOnANodeThatStandsOnADeletedDocumentIsRefusedOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	d := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
 	testserver.AwaitSettled(t, rig.Database, d.ID)
 	address := "dispatch://" + rig.Issue + "/artifact/" + d.Slug

@@ -253,7 +253,7 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 		for key, value := range extra {
 			body[key] = value
 		}
-		written := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/constraints", body, "alice")
+		written := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+issue+"/constraints", body, "alice")
 		apitest.WantStatus(t, "write a constraint", written, http.StatusCreated)
 		return apitest.DecodeBody[issues.ConstraintReadForTest](t, written).Address
 	}
@@ -1335,7 +1335,7 @@ func TestARequirementNamesWhatInformedItBesideItsSource(t *testing.T) {
 		t.Fatalf("set [] leaves informed_by %v at revision %s (was %s), want none at a new revision", got, cleared.Revision, replaced.Revision)
 	}
 
-	authorOnly := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/constraints", map[string]any{
+	authorOnly := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/constraints", map[string]any{
 		"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": graphstore.VisibilityAuthor,
 	}, "alice")
 	apitest.WantStatus(t, "alice writes a constraint she alone reads", authorOnly, http.StatusCreated)
@@ -1477,7 +1477,7 @@ func TestARefusedWriteNamesTheRevisionItsNodeKeeps(t *testing.T) {
 func TestARequirementStandsUnderAndIsInformedByOnlyAConstraintItsWriterMayName(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
-	written := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/constraints", map[string]any{
+	written := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/constraints", map[string]any{
 		"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": graphstore.VisibilityAuthor,
 	}, "alice")
 	apitest.WantStatus(t, "alice writes a constraint she alone reads", written, http.StatusCreated)

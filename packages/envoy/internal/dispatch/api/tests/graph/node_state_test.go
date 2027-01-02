@@ -55,13 +55,8 @@ func newestStateTuple(t *testing.T, database *store.Store, kind, id string) grap
 // If this test fails because it is brittle, delete it.
 func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRestOn)
-}
-
-func theStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRestOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	ctx := context.Background()
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", nil)
 
@@ -98,15 +93,11 @@ func theStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRestOn(t *testing
 		requireNodeState(t, rig.Handler, rig.Requirement, state)
 	}
 	apitest.RequireRefused(t, routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, graphstore.StateGone, "alice"),
-		http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateGone)
+		http.StatusConflict, apicode.NodeStateNotWritable.Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateGone)
 	requireNodeState(t, rig.Handler, rig.Requirement, graphstore.StateLive)
-	settleRefused := apicode.NodeStateNotWritable
-	if routes.Version == "v2" {
-		settleRefused = apicode.NodeNotProposed
-	}
 	apitest.RequireRefused(t,
 		routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, graphstore.StateSettled, "alice"),
-		http.StatusConflict, settleRefused.V1Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateSettled)
+		http.StatusConflict, apicode.NodeNotProposed.Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateSettled)
 
 	before := apitest.StateTupleCount(t, rig.Database)
 	apitest.RequireRefused(t, routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, "propsed", "alice"),
@@ -132,13 +123,8 @@ func theStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRestOn(t *testing
 // If this test fails because it is brittle, delete it.
 func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aLensTakenGoneTakesItsFindingsAndRisksGoneOn)
-}
-
-func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	ctx := context.Background()
 	const bobSession = "ses_bob_agent_00001"
 	bobToken := testserver.PersonalTokenOwnedBy(t, rig.Database, "bob")
@@ -471,13 +457,7 @@ func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, 
 
 func TestAStateWriteKeepsTheCauseOfTheBlockItMoves(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aStateWriteKeepsTheCauseOfTheBlockItMovesOn)
-}
-
-func aStateWriteKeepsTheCauseOfTheBlockItMovesOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	ctx := context.Background()
 	cause := func() int64 {
 		t.Helper()
@@ -536,13 +516,8 @@ func aStateWriteKeepsTheCauseOfTheBlockItMovesOn(t *testing.T, routes apitest.No
 // If this test fails because it is brittle, delete it.
 func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theStateRouteRefusesABlockOfACommentInWordsThatAreTrueOn)
-}
-
-func theStateRouteRefusesABlockOfACommentInWordsThatAreTrueOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	ctx := context.Background()
 	comment := apitest.CreateThreadComment(t, rig.Handler, rig.Issue, map[string]any{"body": "The first remark.\n\nThe second remark."}, "alice")
 	node := "comment/" + comment.ID + "#b1"
@@ -564,7 +539,7 @@ func theStateRouteRefusesABlockOfACommentInWordsThatAreTrueOn(t *testing.T, rout
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
 		response := routes.WriteStateAs(t, rig.Handler, rig.Issue, block, state, "alice")
 		t.Run(state+" on the comment's block", func(t *testing.T) {
-			apitest.RequireRefused(t, response, http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, block, graphstore.StateLive, state, graphstore.KindComment)
+			apitest.RequireRefused(t, response, http.StatusConflict, apicode.NodeStateNotWritable.Name(), refs.BlockNodeKind, block, graphstore.StateLive, state, graphstore.KindComment)
 		})
 	}
 	if afterRows, afterTuples := stored(); afterRows != rows || afterTuples != tuples {
@@ -573,7 +548,7 @@ func theStateRouteRefusesABlockOfACommentInWordsThatAreTrueOn(t *testing.T, rout
 	requireNodeState(t, rig.Handler, block, graphstore.StateLive)
 	apitest.RequireRefused(t,
 		routes.SettleAs(t, rig.Handler, rig.Issue, block, "alice"),
-		http.StatusConflict, apicode.NodeNotProposed.V1Name(), refs.BlockNodeKind, block, graphstore.StateLive)
+		http.StatusConflict, apicode.NodeNotProposed.Name(), refs.BlockNodeKind, block, graphstore.StateLive)
 }
 
 // If this test fails because it is brittle, delete it.

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -164,26 +163,8 @@ func issueKeyBodyRows() []issueKeyRow {
 		rows = append(rows, issueKeyAnswered(route, "issue", http.StatusOK, "", inboxBase, setting(fields)))
 	}
 	rows = append(rows,
-		issueKeyAnswered("POST /api/v1/issues/{key}/risks", "lens", http.StatusNotFound, "NOT_FOUND", issueBase, setting(map[string]any{
-			"lens": "dispatch://$", "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
-		})),
 		issueKeyAnswered("POST /api/v1/issues/{key}/status-change", "parent", http.StatusOK, "", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
 			"status": "done", "dry_run": true, "parent": "$",
-		})),
-		issueKeyRefused("POST /api/v1/issues/{key}/risks", "prevented_by", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
-			return map[string]any{"lens": lens}
-		}), setting(map[string]any{
-			"heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": block,
-		})),
-		issueKeyRefused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "to", http.StatusNotFound, "NOT_FOUND", lensBase(func(string) map[string]any {
-			return map[string]any{}
-		}), setting(map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": block,
-		})),
-		issueKeyRefused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "from", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
-			return map[string]any{"to": lens}
-		}), setting(map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerRetargetForTest, "from": block,
 		})),
 		issueKeyRefused("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", "prevented_by", http.StatusBadRequest, "ARTIFACT_INPUT", premortemBase, setting(map[string]any{
 			"dry_run": true, "prevented_by": []any{map[string]any{"risk": 1, "checks": []any{block}, "reason": "It holds."}},
@@ -289,7 +270,6 @@ func premortemBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRoute
 
 func issueKeyPathRows() []issueKeyRow {
 	person, agent := testserver.TourPerson("alice"), testserver.TourBearer("agent-token")
-	lens, check := "dispatch://lens/"+uuid.NewString(), "dispatch://lens/"+uuid.NewString()
 	return apitest.JoinRows("issueKeyPathRows", issueKeyRow.caseName, []issueKeyRow{
 		issueKeyPathRow("PATCH /api/v1/issues/{key}", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"title": "A title for an issue not yet created"}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/comments", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"body": "A remark on an issue not yet created."}))),
@@ -308,21 +288,6 @@ func issueKeyPathRows() []issueKeyRow {
 		issueKeyPathRow("PUT /api/v1/issues/{key}/plans/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, issueKeyPathAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"generation": 1, "source": "default", "tasks": []any{}, "actor": issueKeyDaemon(unborn)}
 		})),
-		issueKeyPathRow("POST /api/v1/issues/{key}/constraints", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"standard": "A standard", "reference": "Its notes"}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/risks", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{
-			"lens": lens, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": check,
-		}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/pointers", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", lens),
-			issueKeyFixedBody(map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": check}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/findings", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", lens),
-			issueKeyFixedBody(map[string]any{"text": "A finding on an issue not yet created."}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/state", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", lens),
-			issueKeyFixedBody(map[string]any{"state": graphstore.StateOvertaken}))),
-		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/settle", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", lens), issueKeyFixedBody(map[string]any{}))),
-		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/findings", map[string]any{"text": "A finding under a node not yet created."}),
-		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": check}),
-		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
-		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/settle", map[string]any{}),
 		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath,
 			issueKeyFixedBody(map[string]any{"name": "notes.md", "content": "A note on an issue not yet created."}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("slug", "spec"),

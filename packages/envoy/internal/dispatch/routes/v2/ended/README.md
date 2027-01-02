@@ -14,6 +14,8 @@ Its one line says what took the route's place, in one of these forms:
 
 - `none`: no route.
 
+The `/api/v2` form of an ended `/api/v1` route has a file here too when `/api/v2` served the call at another address: the `410` of the `/api/v1` address names what the line names.
+
 A request at an ended route gets `410 API_ROUTE_ENDED`, whose text names what the line names.
 A test refuses a file for a route that Dispatch still serves, and a line that names a route it does not serve.
 

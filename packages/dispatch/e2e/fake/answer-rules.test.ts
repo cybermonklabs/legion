@@ -582,9 +582,11 @@ test("a refused keyed reply names its key; a 4xx refusal is kept for the key and
 
 test("a keyed graph write releases a 4xx refusal so the next attempt sees the new answer", async () => {
   const running = fake();
-  for (const version of ["v1", "v2"]) {
-    const path = `/api/${version}/issues/CORE-12/constraints`;
-    const send = () => post(running, path, "{}", { "idempotency-key": `constraint-${version}` });
+  for (const { path, key } of [
+    { path: "/api/v1/issues/CORE-12/artifacts/spec/premortem-convert", key: "convert" },
+    { path: "/api/v2/issues/CORE-12/constraints", key: "constraint" },
+  ]) {
+    const send = () => post(running, path, "{}", { "idempotency-key": key });
     const refuse = (error: string) =>
       rule(running, {
         method: "POST",
@@ -594,7 +596,7 @@ test("a keyed graph write releases a 4xx refusal so the next attempt sees the ne
     expect((await refuse("First refusal")).status).toBe(201);
     const first = await send();
     expect(first.status).toBe(400);
-    expect(first.headers.get("idempotency-key")).toBe(`constraint-${version}`);
+    expect(first.headers.get("idempotency-key")).toBe(key);
     expect(await first.json()).toMatchObject({ error: "First refusal" });
 
     expect((await refuse("Second refusal")).status).toBe(201);

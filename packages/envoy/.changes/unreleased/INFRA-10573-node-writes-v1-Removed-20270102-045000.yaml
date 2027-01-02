@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves six writes of `/api/v1`. Each answers `410 API_V1_ENDED`. Use `/api/v2`, where a refusal is an RFC 9457 problem under `application/problem+json` that still holds `code` and `error`, an unknown issue is `404 ISSUE_NOT_FOUND`, and a query key that the route does not declare is refused:
+  - `POST /api/v1/issues/{key}/nodes/{id}/state` and `POST /api/v1/issues/{key}/nodes/{id}/settle`: `POST /api/v2/issues/{key}/node-operations`, which the `410` names. Until every program uses it, `PUT /api/v2/issues/{key}/nodes/{id}/state` takes both: `{"state": "settled"}` settles a proposed node.
+  - `POST /api/v1/issues/{key}/nodes/{id}/pointers`: `POST /api/v2/issues/{key}/nodes/{id}/pointers`.
+  - `POST /api/v1/issues/{key}/nodes/{id}/findings`: `POST /api/v2/issues/{key}/nodes/{id}/findings`.
+  - `POST /api/v1/issues/{key}/constraints`: `POST /api/v2/issues/{key}/constraints`.
+  - `POST /api/v1/issues/{key}/risks`: `POST /api/v2/issues/{key}/risks`.
+time: 2027-01-02T04:50:00Z
+custom:
+  Issue: INFRA-10573

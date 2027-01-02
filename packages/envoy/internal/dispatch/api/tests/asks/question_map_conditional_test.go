@@ -1689,7 +1689,7 @@ func TestACopyOfAHiddenQuestionReadsAsOneOfNoQuestion(t *testing.T) {
 	refusal := func(document, login string) *httptest.ResponseRecorder {
 		t.Helper()
 		address := apitest.QmArtifactRefKey(t, db, document) + "#c1"
-		return apitest.NodeRoutes{Version: "v1"}.WriteStateAs(t, handler, open.Key, address, graphstore.StateProposed, login)
+		return apitest.WriteStateAs(t, handler, open.Key, address, graphstore.StateProposed, login)
 	}
 	for _, copied := range copies {
 		written := refusal(copied.document, "bob")

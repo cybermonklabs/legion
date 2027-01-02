@@ -40,13 +40,8 @@ func sameMakerAndChange(a, b model.GraphNode) bool {
 
 func TestTheStateRouteWritesAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theStateRouteWritesAnOwedSpecsDecisionAndRefusesItsOtherBlocksOn)
-}
-
-func theStateRouteWritesAnOwedSpecsDecisionAndRefusesItsOtherBlocksOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewOwedSpecRig(t)
-	rig.Routes = routes
 	decided := apitest.WantStatus(t, "proposed on the owed version's decision d1",
 		routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("d1"), graphstore.StateProposed, "alice"), http.StatusOK)
 	before := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, decided)
@@ -66,13 +61,8 @@ func theStateRouteWritesAnOwedSpecsDecisionAndRefusesItsOtherBlocksOn(t *testing
 
 func TestAWriteOnABlockTheOwedVersionDroppedIsRefused(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aWriteOnABlockTheOwedVersionDroppedIsRefusedOn)
-}
-
-func aWriteOnABlockTheOwedVersionDroppedIsRefusedOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewOwedSpecRig(t)
-	rig.Routes = routes
 	ctx := context.Background()
 	node := rig.RefKey + "#r9"
 	var rows int
@@ -114,13 +104,8 @@ func TestANewBlockOfASpecThatShrankAnswersOnceThePassRan(t *testing.T) {
 
 func TestAnOwedSpecsBlockIsNotFoundForACallerWhoMayNotSeeIt(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, anOwedSpecsBlockIsNotFoundForACallerWhoMayNotSeeItOn)
-}
-
-func anOwedSpecsBlockIsNotFoundForACallerWhoMayNotSeeItOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewOwedSpecRig(t)
-	rig.Routes = routes
 	other := testserver.CreateProjectIssue(t, rig.Handler, "OWED", "Another issue of the project", ":::requirement{#r7}\nAnother issue's requirement.\n:::\n")
 	requireNodeNotFound := func(name, key string, response *httptest.ResponseRecorder) {
 		t.Helper()
@@ -149,13 +134,7 @@ func TestAnOwedDecisionWhoseVersionCannotBeReadAsksForARetry(t *testing.T) {
 
 func TestThePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, thePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocksOn)
-}
-
-func thePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocksOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
-	rig.Routes = routes
 	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.WantStatus(t, "write a constraint", rig.Post("/constraints",
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, "alice"), http.StatusCreated))
 	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.PostLens(
@@ -208,7 +187,7 @@ func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
 			}
 			entries = append(entries, map[string]any{"risk": risk, "checks": checks, "reason": fmt.Sprintf("Risk %d's checks.", risk)})
 		}
-		return rig.Post("/artifacts/"+document.Artifact.Slug+"/premortem-convert", map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice")
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts/"+document.Artifact.Slug+"/premortem-convert", map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice")
 	}
 	storeCounts := func() (counts [2]int) {
 		t.Helper()
@@ -399,13 +378,8 @@ func TestAReferencesReadOfADecisionTheOwedVersionDroppedIsRefused(t *testing.T) 
 
 func TestAnOwedSpecsBlockACallerMayNotSeeAnswersAsABlockTheSpecDoesNotHold(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, anOwedSpecsBlockACallerMayNotSeeAnswersAsABlockTheSpecDoesNotHoldOn)
-}
-
-func anOwedSpecsBlockACallerMayNotSeeAnswersAsABlockTheSpecDoesNotHoldOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewOwedSpecRig(t)
-	rig.Routes = routes
 	requireAsNobodys := func(what string, hidden, nobody *httptest.ResponseRecorder, status int, code string, names ...string) {
 		t.Helper()
 		t.Run(what, func(t *testing.T) {
@@ -451,13 +425,7 @@ func withHiddenBlock(t *testing.T, database *store.Store, nodeID string, fn func
 
 func TestAnOwedSpecsCheckIsNotFoundAsARisksPreventedByForACallerWhoMayNotSeeIt(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, anOwedSpecsCheckIsNotFoundAsARisksPreventedByForACallerWhoMayNotSeeItOn)
-}
-
-func anOwedSpecsCheckIsNotFoundAsARisksPreventedByForACallerWhoMayNotSeeItOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
-	rig.Routes = routes
 	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.PostLens(
 		map[string]any{"on": "dispatch://" + rig.Issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
 	risk := func(login string) *httptest.ResponseRecorder {
@@ -579,7 +547,7 @@ func TestAPointerIntoAnOwedDocumentTheCallerMayNotSeeIsRefusedAsBefore(t *testin
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
 	upload := func(login string) *httptest.ResponseRecorder {
-		return rig.Post("/artifacts", map[string]any{"name": "checks.md", "content": apitest.CheckServing("c1", rig.Address("r1"))}, login)
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts", map[string]any{"name": "checks.md", "content": apitest.CheckServing("c1", rig.Address("r1"))}, login)
 	}
 	apitest.WithHiddenDocument(t, rig.Database, rig.RefKey, func() {
 		requireNoDocumentHolds(t, "bob's upload serving r1 of the spec alice keeps to herself", upload("bob"), "INVALID_MARKDOWN", rig.Address("r1"))

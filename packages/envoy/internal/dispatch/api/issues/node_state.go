@@ -249,33 +249,14 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 	routing.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
 }
 
-type nodeStateInput struct {
-	Actor *model.Actor `json:"actor"`
-	State string       `json:"state" required:"true" enum:"live,gone,proposed,overtaken"`
-}
-
 func stateRefusal(target stateTarget, held, asked string) error {
-	refused := func(why string) error {
-		return core.Errorf(apicode.NodeStateNotWritable, "the %s %s is %s and takes no %s here: %s",
-			target.kind, target.address, held, asked, why)
+	if asked != graphstore.StateGone || slices.Contains(refs.StandingKinds(), target.kind) {
+		return nil
 	}
-	switch {
-	case asked == graphstore.StateSettled:
-		return refused("a proposed node is settled by POST /api/v1/issues/{key}/nodes/{id}/settle alone")
-	case asked == graphstore.StateGone && !slices.Contains(refs.StandingKinds(), target.kind):
-		return refused("a document's own write removes its block and its own routes take out an issue, a document, an ask, " +
+	return core.Errorf(apicode.NodeStateNotWritable, "the %s %s is %s and takes no %s here: %s",
+		target.kind, target.address, held, asked,
+		"a document's own write removes its block and its own routes take out an issue, a document, an ask, "+
 			"a comment or a message, so this route writes gone only on a lens, a finding, a risk or a constraint")
-	}
-	return nil
-}
-
-func (s *Server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
-	var input nodeStateInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.writeNodeStateFrom(w, r, input.Actor, input.State)
 }
 
 func (s *Server) writeNodeStateFrom(w http.ResponseWriter, r *http.Request, actor *model.Actor, asked string) {
@@ -336,14 +317,6 @@ func conversationStateAllowed(ctx context.Context, tx pgx.Tx, stored graphstore.
 		return core.Errorf(apicode.NodeStateNotWritable, "%s", err.Error())
 	}
 	return nil
-}
-
-func (s *Server) settleNode(w http.ResponseWriter, r *http.Request) {
-	var input core.ActorInput
-	if !s.DecodeOptionalJSON(w, r, &input) {
-		return
-	}
-	s.settleNodeFrom(w, r, input.Actor)
 }
 
 func (s *Server) settleNodeFrom(w http.ResponseWriter, r *http.Request, actor *model.Actor) {
@@ -499,7 +472,5 @@ func (s *Server) proposedFootnotes(ctx context.Context, route string, targets []
 	documents.WarnUnread(route)
 	return called, err
 }
-
-// written (writeNodeState, refuseDeletedStandingDocument), as the pointer route's write out of
 
 type ProposedExcerptRead graphkit.GraphExcerptRead

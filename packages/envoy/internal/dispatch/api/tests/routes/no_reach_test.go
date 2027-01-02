@@ -482,10 +482,8 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	spec := "dispatch://" + issue.Key + "/spec"
 	owned.tradeoff = reasoned(apitest.NodeRoutes{}.Lenses(issue.Key), map[string]any{"on": spec, "kind": "trade-off"})
 	owned.premortem = reasoned(apitest.NodeRoutes{}.Lenses(issue.Key), map[string]any{"on": spec, "kind": graphstore.LensKindPreMortem})
-	owned.constraint = reasoned("/api/v1/issues/"+issue.Key+"/constraints", map[string]any{"standard": "A standard of this project", "reference": "Its own notes"})
-	if proposed := apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/issues/"+issue.Key+apitest.NodePath(owned.tradeoff.storeAddress(), "state"),
-		map[string]any{"state": graphstore.StateProposed}, "alice"); proposed.Code != http.StatusOK {
+	owned.constraint = reasoned(apitest.NodeRoutes{}.Under(issue.Key, "/constraints"), map[string]any{"standard": "A standard of this project", "reference": "Its own notes"})
+	if proposed := apitest.WriteStateAs(t, handler, issue.Key, owned.tradeoff.storeAddress(), graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
 		t.Fatalf("seed the proposed trade-off analysis: status=%d body=%s", proposed.Code, proposed.Body.String())
 	}
 	return owned
@@ -550,9 +548,6 @@ type reasoningProbe struct {
 
 func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
 	under, underV2 := "/api/v1/issues/"+owned.otherIssue, "/api/v2/issues/"+owned.otherIssue
-	node := func(of lensOrConstraint, route string) string {
-		return under + apitest.NodePath(of.storeAddress(), route)
-	}
 	nodeV2 := func(of lensOrConstraint, route string) string {
 		return underV2 + apitest.NodePath(of.storeAddress(), route)
 	}
@@ -563,23 +558,15 @@ func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
 	return map[string]reasoningProbe{
 		"POST /api/v2/issues/{key}/lenses": {target: underV2 + "/lenses", refused: "NOT_FOUND",
 			body: map[string]any{"on": "dispatch://" + owned.issue + "/spec", "kind": "trade-off"}},
-		"POST /api/v1/issues/{key}/risks":               {target: under + "/risks", refused: "NOT_FOUND", body: risk},
 		"POST /api/v2/issues/{key}/risks":               {target: underV2 + "/risks", refused: "NOT_FOUND", body: risk},
-		"POST /api/v1/issues/{key}/nodes/{id}/findings": {target: node(owned.tradeoff, "findings"), refused: "NOT_FOUND", body: finding},
 		"POST /api/v2/issues/{key}/nodes/{id}/findings": {target: nodeV2(owned.tradeoff, "findings"), refused: "NOT_FOUND", body: finding},
-		"POST /api/v1/issues/{key}/nodes/{id}/pointers": {target: node(owned.tradeoff, "pointers"), refused: "NOT_FOUND", body: pointer},
 		"POST /api/v2/issues/{key}/nodes/{id}/pointers": {target: nodeV2(owned.tradeoff, "pointers"), refused: "NOT_FOUND", body: pointer},
-		"POST /api/v1/issues/{key}/nodes/{id}/state": {target: node(owned.premortem, "state"), refused: "NOT_FOUND",
-			body: map[string]any{"state": graphstore.StateOvertaken}},
-		"POST /api/v1/issues/{key}/nodes/{id}/settle": {target: node(owned.tradeoff, "settle"), refused: "NOT_FOUND",
-			body: map[string]any{}},
 		"PUT /api/v2/issues/{key}/nodes/{id}/state": {target: nodeV2(owned.tradeoff, "state"), refused: "NOT_FOUND",
 			body: map[string]any{"state": graphstore.StateSettled}},
 		"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {
 			target: under + "/artifacts/" + owned.slug + "/premortem-convert", refused: "ARTIFACT_NOT_FOUND",
 			body: map[string]any{"prevented_by": []any{}, "dry_run": true},
 		},
-		"POST /api/v1/issues/{key}/constraints": {target: under + "/constraints", body: constraint},
 		"POST /api/v2/issues/{key}/constraints": {target: underV2 + "/constraints", body: constraint},
 		"GET /api/v1/issues/{key}/constraints":  {target: under + "/constraints"},
 		"GET /api/v2/issues/{key}/constraints":  {target: underV2 + "/constraints"},

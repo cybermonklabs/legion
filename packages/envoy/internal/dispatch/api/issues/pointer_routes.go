@@ -65,15 +65,6 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 	return findEndUnderIssue(ctx, q, who, key, address)
 }
 
-func (s *Server) writePointer(w http.ResponseWriter, r *http.Request) {
-	var input pointerInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.writePointerFrom(w, r, input)
-}
-
 func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input pointerInput) {
 	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {

@@ -128,15 +128,6 @@ func namedOrNull(text string) *string {
 	return &text
 }
 
-func (s *Server) writeConstraint(w http.ResponseWriter, r *http.Request) {
-	var input constraintInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.writeConstraintFrom(w, r, input)
-}
-
 func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, input constraintInput) {
 	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {

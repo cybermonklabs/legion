@@ -11,10 +11,10 @@ body: |-
   version while the index is owed; a process parses each owed version once, on its first such
   read, and keeps the 32 it read last. Every other block of the document, an earlier version's row
   standing for it or not, answers `409 BLOCK_INDEX_OWED` with `Retry-After`, naming the
-  document and the owed version. The routes are `POST /api/v1/issues/{key}/nodes/{id}/state`,
-  `/settle`, `/findings` and `/pointers` (the node and its `to` and `from`),
-  `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`),
-  `POST /api/v1/issues/{key}/risks` (`lens`, `prevented_by`), the pre-mortem conversion's checks
+  document and the owed version. The routes are `PUT /api/v2/issues/{key}/nodes/{id}/state`,
+  and under `/api/v2/issues/{key}/nodes/{id}` the `POST`s of `findings` and `pointers` (the node and
+  its `to` and `from`), `POST /api/v2/issues/{key}/lenses` (`on`, `triggered_by`),
+  `POST /api/v2/issues/{key}/risks` (`lens`, `prevented_by`), the pre-mortem conversion's checks
   (`POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` and
   `envoy-dispatch premortem-convert`), `GET /api/v1/lenses?on=` and an unpinned
   `GET /api/v1/references` or `GET /api/v2/references` read. `rebuild-refs` marks every document

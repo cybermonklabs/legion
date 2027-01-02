@@ -40,17 +40,17 @@ func TestATokenWritesALensInAPrivateProjectForAPersonWhoSeesIt(t *testing.T) {
 	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
 	state := map[string]any{"state": graphstore.StateOvertaken}
 	apitest.RequireTaken(t, "the state that the member's token writes on its lens",
-		rig.Send(t, apitest.NamingToken, http.MethodPost, apitest.StatePath(issue, lens.Address, "state"), state), http.StatusOK)
+		rig.Send(t, apitest.NamingToken, http.MethodPut, apitest.StatePath(issue, lens.Address), state), http.StatusOK)
 	reads := "/api/v1/references?to=" + lens.Address
 	apitest.RequireTaken(t, "the member's token's read of the lens", rig.Send(t, apitest.NamingToken, http.MethodGet, reads, nil), http.StatusOK)
 	unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
 	for _, write := range []struct {
-		path string
-		body any
-	}{{path + "/lenses", body}, {apitest.StatePath(issue, lens.Address, "state"), state}} {
-		answer := rig.Send(t, unlisted, http.MethodPost, write.path, write.body)
+		method, path string
+		body         any
+	}{{http.MethodPost, path + "/lenses", body}, {http.MethodPut, apitest.StatePath(issue, lens.Address), state}} {
+		answer := rig.Send(t, unlisted, write.method, write.path, write.body)
 		if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != apicode.ProjectScope.V1Name() {
-			t.Errorf("POST %s by the unlisted person's token: %d %s, want 403 %s", write.path, answer.Code, answer.Body, apicode.ProjectScope.V1Name())
+			t.Errorf("%s %s by the unlisted person's token: %d %s, want 403 %s", write.method, write.path, answer.Code, answer.Body, apicode.ProjectScope.V1Name())
 		}
 	}
 	apitest.RequireTaken(t, "the unlisted person's token's read of the lens", rig.Send(t, unlisted, http.MethodGet, reads, nil), http.StatusNotFound)

@@ -1,0 +1,2 @@
+v2 problem v2 NODE_NOT_PROPOSED 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#node_not_proposed","title":"Conflict","status":409,"detail":"m","code":"NODE_NOT_PROPOSED","error":"m"}
+v2 v2 NODE_NOT_PROPOSED 409, v1 none	409	application/json	{}	{"code":"NODE_NOT_PROPOSED","error":"m"}
