@@ -80,7 +80,7 @@ func (a *Asks) rewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 				return err
 			}
 		}
-		if reworded, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who); err != nil {
+		if reworded, event, err = a.rewordHeld(joined, tx, ledger, lock, current.Ask, edit, who); err != nil {
 			return &EditRefused{err}
 		}
 		if at, err = ledger.Now(joined); err != nil {

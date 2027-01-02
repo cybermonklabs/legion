@@ -56,6 +56,14 @@ func (writer IssueWriter) provesReportSession() bool {
 		CredentialProvesSession(writer.Caller) && writer.Credential.Session == writer.Caller.ID
 }
 
+// ProvenSession is the session that the writer's own credential proves, and empty where it proves none.
+func (writer IssueWriter) ProvenSession() string {
+	if !writer.provesReportSession() {
+		return ""
+	}
+	return writer.Caller.ID
+}
+
 type RunReportRead struct {
 	report.Receipt
 	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`

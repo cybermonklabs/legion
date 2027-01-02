@@ -304,7 +304,7 @@ func (p *unreadableProof) seedShort(t *testing.T, issue, direct string) []unread
 	} else {
 		message.readable = unreadablePrefixed(t, direct)
 		if err := unreadableTryExec(t, p.server, unreadableStatement{
-			`insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+			`insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, $4, true)`,
 			[]any{message.readable, issue, author, "A message of the public issue that a short id names."},
 		}); err != nil {
 			message.unmade = "the public issue's message: " + err.Error()

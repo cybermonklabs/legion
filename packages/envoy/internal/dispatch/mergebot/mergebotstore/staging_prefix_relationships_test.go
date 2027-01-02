@@ -140,16 +140,12 @@ func TestABatchOfTheLargestGroupIsStoredFromItsStartToItsEnd(t *testing.T) {
 
 func TestEachKeyThatNamesTheHeadsRefusesTheLargestGroup(t *testing.T) {
 	t.Parallel()
-	downFile := func(name string) string {
-		t.Helper()
-		text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".down.sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(text)
+	downFile, err := fs.ReadFile(store.Migrations(), "migrations/20261225193812_merge_bot_stagings_indexes.down.sql")
+	if err != nil {
+		t.Fatal(err)
 	}
-	restoredByDownFile := func(index string) string {
-		for statement := range strings.SplitSeq(downFile("20261225193812_merge_bot_stagings_indexes"), ";") {
+	restore := func(index string) string {
+		for statement := range strings.SplitSeq(string(downFile), ";") {
 			if strings.HasPrefix(strings.TrimSpace(statement), "create index "+index+" ") {
 				return "drop index " + index + ";" + statement
 			}
@@ -157,32 +153,28 @@ func TestEachKeyThatNamesTheHeadsRefusesTheLargestGroup(t *testing.T) {
 		return ""
 	}
 	for _, key := range []struct {
-		index, write string
-		stack        bool
-		verdict      mergebot.StagingVerdict
-		restore      func(index string) string
+		index   string
+		stack   bool
+		verdict mergebot.StagingVerdict
 	}{
-		{"merge_bot_stagings_unknown_unit", "end", false, mergebot.StagingUnknown, restoredByDownFile},
-		{"merge_bot_stagings_unknown_prefix", "end", true, mergebot.StagingUnknown, restoredByDownFile},
-		{"merge_bot_stagings_cooldown", "end", false, mergebot.StagingCancelledThrice, restoredByDownFile},
-		{"merge_bot_stagings_unit_cooldown", "end", true, mergebot.StagingCancelledThrice, restoredByDownFile},
-		{"merge_bot_staging_prefixes_pkey", "build", false, mergebot.StagingUnknown, func(string) string {
-			return downFile("20270101032400_drop_merge_bot_staging_prefix_index") + downFile("20261225193813_merge_bot_staging_prefixes_key")
-		}},
+		{"merge_bot_stagings_unknown_unit", false, mergebot.StagingUnknown},
+		{"merge_bot_stagings_unknown_prefix", true, mergebot.StagingUnknown},
+		{"merge_bot_stagings_cooldown", false, mergebot.StagingCancelledThrice},
+		{"merge_bot_stagings_unit_cooldown", true, mergebot.StagingCancelledThrice},
 	} {
 		t.Run(key.index, func(t *testing.T) {
 			t.Parallel()
 			s, pool := openStore(t)
-			restore := key.restore(key.index)
-			if restore == "" {
+			restored := restore(key.index)
+			if restored == "" {
 				t.Fatal("nothing restores the key")
 			}
-			if _, err := pool.Exec(t.Context(), restore); err != nil {
+			if _, err := pool.Exec(t.Context(), restored); err != nil {
 				t.Fatal(err)
 			}
 			write, err := storeBatch(t, s, batchOf(t, "acme/widgets", 64, key.stack), 101, key.verdict)
-			if write != key.write || !store.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) || !strings.Contains(err.Error(), `"`+key.index+`"`) {
-				t.Errorf("the write %q fails with %v; want the %s refused by %s", write, err, key.write, key.index)
+			if write != "end" || !store.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) || !strings.Contains(err.Error(), `"`+key.index+`"`) {
+				t.Errorf("the write %q fails with %v; want the end refused by %s", write, err, key.index)
 			}
 		})
 	}

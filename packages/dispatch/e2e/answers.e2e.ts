@@ -6,6 +6,7 @@ import {
   createIssue,
   createProject,
   editArtifact,
+  editAsk,
   getArtifactText,
   getAsk,
   getIssue,
@@ -33,6 +34,7 @@ import { drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
 import { onBody } from "./keyboard-issue";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { expectClearPresses } from "./press-areas";
 import { answeredReplyPreview } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";
@@ -87,7 +89,7 @@ test("Show more keeps the focus while the next page of answers is read", async (
   const loaded = [...firstPage, oldest.id];
   const lastId = firstPage.at(-1);
   if (lastId === undefined) throw new Error("the answer-page seed holds no newest-page row");
-  const nextPage = /\/api\/v1\/me\/answers\?(?:[^#]*&)?offset=50(?:&|$)/u;
+  const nextPage = /\/api\/v2\/me\/answers\?(?:[^#]*&)?offset=50(?:&|$)/u;
   const { held } = await holdFirstRequest(page, nextPage, { method: "GET" });
   await page.goto(DONE);
   const older = inboxRow(page, oldest.id);
@@ -641,7 +643,9 @@ test("on a touch screen 1280 px wide, a tap on the lower edge of Show 1 earlier 
     if (above === null || below === null) throw new Error("a control of the record is not drawn");
     const x = below.x + below.width / 2;
     await page.touchscreen.tap(x, above.y + above.height - 1);
-    await expect(turn.locator("details[open]")).toContainText("Ship");
+    const history = turn.locator('[data-ask-history="answers"]');
+    await expect(history).toBeVisible();
+    await expect(history).toContainText("Ship");
     await expect(change).toBeVisible();
 
     const moved = await change.boundingBox();
@@ -652,6 +656,78 @@ test("on a touch screen 1280 px wide, a tap on the lower edge of Show 1 earlier 
     await context.close();
   }
 });
+
+for (const [width, height] of [
+  [1280, 28],
+  [820, 28],
+  [390, 36],
+] as const) {
+  // SLOW(>=2s): two questions reworded and one answered twice, then their folds on two pages.
+  test(`by touch at ${width} px the folds of a question's earlier wordings and answers are ${height} px high and take a press of 44 px over nothing`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Reworded questions" });
+    const ask = async (question: string) => {
+      const made = await createAsk(issue.key, { options: shipOrHold, question: "Ship?" }, session);
+      return editAsk(made.id, { question }, session);
+    };
+    const open = await ask("Ship it this week?");
+    await createComment(
+      issue.key,
+      { body: `See dispatch://${issue.key}/ask/${open.id}.` },
+      session
+    );
+    const changed = await ask("Ship it tonight?");
+    const first = await answerAsk(changed.id, {
+      expected_edited_at: changed.edited_at,
+      selected: ["Ship"],
+    });
+    if (first.answer === null) throw new Error("the first answer is not in its write's response");
+    await answerAsk(changed.id, {
+      expected_answer_at: first.answer.at,
+      expected_edited_at: changed.edited_at,
+      selected: ["Hold"],
+    });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      const wordings = "Show 1 previous version";
+      const readFolds = async (card: Locator, path: string, words: readonly string[]) => {
+        const folds = card.getByRole("button", {
+          name: /^Show 1 (previous version|earlier answer)$/,
+        });
+        for (const turned of ["none", "90deg"]) {
+          await expect(folds, `the folds of ${path}`).toHaveText([...words]);
+          const where = `on ${path} at ${width} px, turned ${turned}`;
+          for (const fold of await folds.all()) {
+            await expect(fold.locator("svg"), where).toHaveCSS("rotate", turned);
+            expect((await fold.boundingBox())?.height, where).toBeCloseTo(height, 1);
+          }
+          await expectClearPresses(folds, where);
+          await expect(card.locator("[data-ask-history]")).toHaveCount(
+            turned === "none" ? 0 : words.length
+          );
+          if (turned === "none") for (const fold of await folds.all()) await fold.tap();
+        }
+      };
+      await page.goto("/");
+      await selectRow(page, open.id);
+      const card = inboxPane(page).getByTestId(`ask-${open.id}`);
+      await expect(card.getByRole("button", { name: "Referenced by (1)" })).toBeVisible();
+      await readFolds(card, "the Inbox", [wordings]);
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const turn = page.locator(`[data-turn="ask:${changed.id}"]`);
+      await expect(turn.getByRole("button", { exact: true, name: "Change answer" })).toBeVisible();
+      await readFolds(turn, "the Conversation", [wordings, "Show 1 earlier answer"]);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 test("changing a decision block's answer rewrites the block in the document", async ({
   browser,

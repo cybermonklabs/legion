@@ -1,7 +1,7 @@
 // Command baseline makes, judges and proves the baseline of Dispatch's migration set: the file
 // from which an empty database builds the schema and rows of the files it covers
 // (pgmigrate.Baseline). The set can lack those files: cut then reads them from Git history, and
-// stops at any other migration that main deleted.
+// stops at any other ordinary migration that main deleted.
 //
 // A file that the newest baseline covers can be gone from the set. envoy-dispatch migrate and a
 // boot then refuse a database with rows in schema_migrations that lacks the version of such a file,
@@ -26,12 +26,16 @@
 //
 // inventory judges a deployed database's schema_migrations, read as the COPY text of its version,
 // name, checksum and applied_checksum, with the runner's own judgment and plan against this
-// binary's embedded set or the set in --migrations (inventory.go).
+// binary's embedded set or the set in --migrations (inventory.go). Where the set lacks the file of a
+// row, inventory prints how the row differs from what the newest baseline names for that version,
+// and does not judge it: the file can accept more texts than the baseline names.
 //
 // prove compares a database each baseline of this binary's set builds with one the runner of the
 // commit it was cut from built, and a database the newest baseline's release migrated and this
 // binary moved forward with one this binary migrated from empty; the commits are the ones each
-// baseline's header pins, so the proof reads no variable (prove.go).
+// baseline's header pins, so the proof reads no variable. Where this set lacks a covered file that
+// the release did not run, the runner of the source commit runs between the two, because this
+// binary cannot apply that file (prove.go).
 //
 // It exits 0 when it took or printed the next step of a cut, the database is eligible or the proof
 // holds; 1 on a finding: a database that is not eligible, a cut that would add no file, or a proof
@@ -52,15 +56,18 @@
 // guards declares the statements that a cut repeats in its baseline (guardStatements). pg_dump
 // writes each row policy, and each GRANT and REVOKE on an object in the database that a clean server
 // shows, with the exceptions below; the baseline repeats from the files what no dump holds, such as
-// the statements that make the roles dispatch_reader, dispatch_app and dispatch_row_limited where
-// the server has none, the one that lets the server's role act as dispatch_app, those that revoke
-// rights from these roles, the one of 20261224031500_role_statement_timeout that gives the server's
-// role its statement_timeout in the database, the one of 20261230125920_one_process_maintenance that
-// gives the database its max_parallel_maintenance_workers (from the first cut that covers that
-// file), and those of 20261130131125_pull_request_texts that refuse a database whose encoding is not
-// UTF8 or whose collation folds ASCII letters in another way than C. An entry with afterRights runs
-// after the dumped rights; of the others, one that names a role runs before the baseline's first
-// object, and one that names none after the baseline's objects and before those rights.
+// the statements that make the roles dispatch_reader, dispatch_app, dispatch_open and
+// dispatch_row_limited where the server has none, those that let the server's role act as
+// dispatch_app and dispatch_open, those that revoke rights from these roles, the one of
+// 20261229080403_role_for_build_step_two that gives a right to dispatch_dump_reader where an
+// administrator made that role, the one of 20261224031500_role_statement_timeout that gives the
+// server's role its statement_timeout in the database, the one of
+// 20261230125920_one_process_maintenance that gives the database its
+// max_parallel_maintenance_workers, and those of 20261130131125_pull_request_texts that refuse a
+// database whose encoding is not UTF8 or whose collation folds ASCII letters in another way than C.
+// An entry with afterRights runs after the dumped rights; of the others, one that names a role runs
+// before the baseline's first object, and one that names none after the baseline's objects and
+// before those rights.
 //
 // So the two that revoke the rights of dispatch_reader on the tables and sequences of schema
 // public run after every object and before the dumped rights, because a default right that names
@@ -73,14 +80,15 @@
 // before the baseline's first object, so the only tables of Dispatch that they reach are
 // schema_migrations and index_build_declarations, whose rights the baseline's dump does not hold:
 // the cut leaves those two tables out of it, because the runner makes them. The default rights
-// that this file gives dispatch_app are repeated too, after every object, because an object made
-// after them would take rights that the files do not give it; the cut takes them out of the dump:
-// pg_dump writes them FOR ROLE the role that the cut runs as, which another server can lack.
+// that this file gives dispatch_app, and 20261229080400_open_role gives dispatch_open, are repeated
+// too, after every object, because an object made after them would take rights that the files do not
+// give it; the cut takes them out of the dump: pg_dump writes them FOR ROLE the role that the cut
+// runs as, which another server can lack.
 //
-// The blocks of 20261229060001_check_scope_trigger_owners and
-// 20261230112931_search_upkeep_function_owners refuse a server where another role holds EXECUTE on a
-// trigger function of schema public, or PUBLIC holds it on one of the block's own functions. They
-// stand last in the baseline that the cut writes, after the dumped rights: before them these
+// The blocks of 20261229060001_check_scope_trigger_owners, 20261230085001_delivery_trigger_owners
+// and 20261230112931_search_upkeep_function_owners refuse a server where another role holds EXECUTE
+// on a trigger function of schema public, or PUBLIC holds it on one of the block's own functions.
+// They stand last in the baseline that the cut writes, after the dumped rights: before them these
 // functions are still open to PUBLIC. So they judge the end state: where a later covered file opens
 // one of their functions, or gives a role any trigger function of schema public, the baseline
 // refuses every empty database, and the proof fails.
@@ -89,8 +97,10 @@
 // forms. One is a block whose work the dump holds whole, where a repeat would do harm: the block of
 // 20261228210345_dispatch_reader_task_workflow_columns could give back a right that a later covered
 // file takes. One is a function or a procedure whose text holds a REVOKE, where no migration calls
-// it, or where a new migration on main makes the same REVOKE outside of it and the cut comes after a
-// deploy of that migration. One is a REVOKE on an object that is gone under its old name in the end.
+// it, or where a new migration on main makes the same REVOKE outside of it and the cut comes after
+// a deploy of that migration. The runner itself calls dispatch_equal_request_roles of
+// 20261229080400_open_role after each run, so the function does the same work in a database that
+// the baseline built. One is a REVOKE on an object that is gone under its old name in the end.
 //
 // refuseUnknownKinds refuses each statement of a covered file that no baseline is known to carry.
 // A clean server shows nothing of a statement that acts on what a server or a deployment had
@@ -151,7 +161,7 @@
 // name of such an object, in capitals or not, and the words DROP, RENAME or SET SCHEMA, the cut
 // refuses and asks for a decision: guards if the object still has that name after the block, else
 // dumpedBlocks, with a new migration that repeats the REVOKE where the block only gave the object
-// another name or schema.
+// another name or schema, or where the REVOKE names an object that is left.
 //
 // It does not follow SET SCHEMA or DROP SCHEMA outside a block, or an object that goes with another
 // one through CASCADE: the first replay of the baseline then fails, or, where a later file makes an
@@ -162,12 +172,28 @@
 // not in guards, which would repeat it too, also if the command names guards. Then add its file to
 // the list in TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt, and to the names after roles
 // in that test's call of declaredForNothing, because the cut does not ask for this declaration.
+// Where the REVOKE also names an object that is left, that object loses it: a new migration must
+// repeat the REVOKE for each such object, because for a function no proof shows that it is lost.
+//
+// It reads names alone, so three more forms mislead it. It takes a temporary table for the table of
+// that name in public. After a later file renames the type of an argument, it repeats the REVOKE on
+// the function with the old type, and does not know the function in a DROP that gives the new one.
+// The first replay then stops with "does not exist" too, but the function is still there: a new
+// migration must also repeat the REVOKE with the new type, because no proof shows that it is lost.
+// And it does not read a block that dumpedBlocks or guards holds, so it misses a rename there.
 //
 // The proof finds a lost REVOKE on a table or a sequence from the rights in two databases, one built
 // by the source commit's set and one by the baseline, where new tables and sequences are open to
 // PUBLIC and to each role that the baseline makes: the baseline may give no right that the set does
-// not. It refuses a lost one on a function too, but where a newer file names the function, it only
-// prints the REVOKE for the reviewer of the cut.
+// not. Where the newest baseline holds a REVOKE from another role, the proof asks the new one for the
+// same text. It refuses a lost REVOKE on a function too, but where a newer file names the function, it
+// only prints the REVOKE for the reviewer of the cut.
+//
+// The proof misses two losses. One is a REVOKE on a function where both its file and a later file
+// that hides it are newer than the newest baseline: the proof asks for it through plainRevokes, which
+// also writes it, so one fault there is in both. The other is a statement that a person declares
+// later for a file that the newest baseline covers: where the source commit lacks that file, the
+// proof asks only for what that baseline holds.
 //
 // refuseWhatNoBaselineCarries refuses a replay that made what no baseline carries: each line that
 // lostWithRunnerTables found (lost), a change of schema public's owner or comment, and what

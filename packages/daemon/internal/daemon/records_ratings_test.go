@@ -176,9 +176,9 @@ func (r *ownerStepsRig) vRecordsHold(walks []vRecordsWalk) error {
 }
 
 func (w vRecordsWalk) recordsHold(read stepRecordsRead) error {
-	if len(read.Tasks) != 1 || read.Tasks[0].Task != w.task {
+	if len(read) != 1 || read[0].Task != w.task {
 		var tasks []string
-		for _, task := range read.Tasks {
+		for _, task := range read {
 			tasks = append(tasks, task.Task)
 		}
 		return fmt.Errorf("%s's read lists the tasks %v, want its plan's one task %s", w.key, tasks, w.task)
@@ -241,7 +241,7 @@ func vRecordsPlansHold(read projectPlansRead, walks []vRecordsWalk, steps map[st
 	if err := finishedHold(read, want); err != nil {
 		return err
 	}
-	for place, got := range read.Issues {
+	for place, got := range read {
 		if err := walks[len(walks)-1-place].planHolds(got); err != nil {
 			return err
 		}

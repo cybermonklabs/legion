@@ -22,15 +22,10 @@ function scratch(): string {
   return directory;
 }
 
-// The file that the shims group passes with its owner while INFRA-7737 moves its importers.
-const API_TYPES = `${SRC}/api/types.ts`;
-
-// A git repository whose index holds files, each at its path from the root. It holds API_TYPES,
-// declaring a name, unless files gives that path null.
-function repository(files: Record<string, string | null>): string {
+// A git repository whose index holds files, each at its path from the root.
+function repository(files: Record<string, string>): string {
   const root = scratch();
-  for (const [path, text] of Object.entries({ [API_TYPES]: "export type Zz = 1;\n", ...files })) {
-    if (text === null) continue;
+  for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   }
@@ -89,7 +84,7 @@ describe("the shims group", () => {
       [`${SRC}/zz-cjs.cts`]: 'module.exports = require("./api/client");\n',
     });
     const result = await shims.run(root);
-    expect(result.filesRead).toBe(5);
+    expect(result.filesRead).toBe(4);
     expect(result.hits.map((hit) => hit.path).sort()).toEqual([
       `${SRC}/zz-cjs.cts`,
       `${SRC}/zz-shim.ts`,
@@ -97,7 +92,6 @@ describe("the shims group", () => {
     expect(result.counts).toEqual({
       "re-export-only files": 2,
       "chunk facades": 0,
-      "passes with an owner": 0,
     });
   });
 
@@ -115,7 +109,6 @@ describe("the shims group", () => {
     expect(result.counts).toEqual({
       "re-export-only files": 0,
       "chunk facades": 1,
-      "passes with an owner": 0,
     });
   });
 
@@ -205,43 +198,6 @@ describe("the shims group", () => {
     expect(result.hits).toHaveLength(1);
     expect(result.hits[0]?.path).toBe("packages/proof-editor/package.json");
     expect(result.hits[0]?.detail).toContain('"./zz/*"');
-  });
-
-  test("web/src/api/types.ts passes with its owner, and a re-export-only file at another path is still a hit", async () => {
-    const root = repository({
-      [API_TYPES]: 'export type { Issue } from "@legion/contracts";\n',
-      [`${SRC}/api/client.ts`]: "export const api = 1;\n",
-      [`${SRC}/api/zz-types.ts`]: 'export type { Issue } from "@legion/contracts";\n',
-    });
-    const result = await shims.run(root);
-    expect(result.hits.map((hit) => hit.path)).toEqual([`${SRC}/api/zz-types.ts`]);
-    expect(result.notes).toEqual([
-      {
-        path: API_TYPES,
-        detail:
-          "re-exports only; it passes with the owner INFRA-7737 while that issue's parts move its importers",
-      },
-    ]);
-    expect(result.counts).toEqual({
-      "re-export-only files": 1,
-      "chunk facades": 0,
-      "passes with an owner": 1,
-    });
-  });
-
-  test("the pass of web/src/api/types.ts is a hit when that file does not exist", async () => {
-    const root = repository({
-      [API_TYPES]: null,
-      [`${SRC}/api/client.ts`]: "export const api = 1;\n",
-    });
-    const result = await shims.run(root);
-    expect(result.hits).toEqual([
-      {
-        path: API_TYPES,
-        detail:
-          "the pass with the owner INFRA-7737 names a file that does not exist: remove the pass from census/groups/shims.ts",
-      },
-    ]);
   });
 });
 

@@ -10,6 +10,7 @@
 # TYPE envoy_fanout_partition_lag_seconds gauge
 # TYPE envoy_fanout_partition_late_seconds gauge
 # TYPE envoy_fanout_partition_mail_ended_total counter
+# TYPE envoy_fanout_partition_sessions_set_aside_total counter
 # TYPE envoy_fanout_partition_stopped gauge
 # TYPE envoy_fanout_quiet_copies_limit gauge
 # TYPE envoy_fanout_quiet_copies_setting gauge
@@ -289,6 +290,60 @@ envoy_fanout_partition_mail_ended_total{partition="5"}
 envoy_fanout_partition_mail_ended_total{partition="6"}
 envoy_fanout_partition_mail_ended_total{partition="7"}
 envoy_fanout_partition_mail_ended_total{partition="other"}
+envoy_fanout_partition_sessions_set_aside_total{partition="0",cause="connections_changed"}
+envoy_fanout_partition_sessions_set_aside_total{partition="0",cause="copy_unclear"}
+envoy_fanout_partition_sessions_set_aside_total{partition="0",cause="mailbox_refuses"}
+envoy_fanout_partition_sessions_set_aside_total{partition="0",cause="other"}
+envoy_fanout_partition_sessions_set_aside_total{partition="0",cause="rights_unreadable"}
+envoy_fanout_partition_sessions_set_aside_total{partition="0",cause="window_full"}
+envoy_fanout_partition_sessions_set_aside_total{partition="1",cause="connections_changed"}
+envoy_fanout_partition_sessions_set_aside_total{partition="1",cause="copy_unclear"}
+envoy_fanout_partition_sessions_set_aside_total{partition="1",cause="mailbox_refuses"}
+envoy_fanout_partition_sessions_set_aside_total{partition="1",cause="other"}
+envoy_fanout_partition_sessions_set_aside_total{partition="1",cause="rights_unreadable"}
+envoy_fanout_partition_sessions_set_aside_total{partition="1",cause="window_full"}
+envoy_fanout_partition_sessions_set_aside_total{partition="2",cause="connections_changed"}
+envoy_fanout_partition_sessions_set_aside_total{partition="2",cause="copy_unclear"}
+envoy_fanout_partition_sessions_set_aside_total{partition="2",cause="mailbox_refuses"}
+envoy_fanout_partition_sessions_set_aside_total{partition="2",cause="other"}
+envoy_fanout_partition_sessions_set_aside_total{partition="2",cause="rights_unreadable"}
+envoy_fanout_partition_sessions_set_aside_total{partition="2",cause="window_full"}
+envoy_fanout_partition_sessions_set_aside_total{partition="3",cause="connections_changed"}
+envoy_fanout_partition_sessions_set_aside_total{partition="3",cause="copy_unclear"}
+envoy_fanout_partition_sessions_set_aside_total{partition="3",cause="mailbox_refuses"}
+envoy_fanout_partition_sessions_set_aside_total{partition="3",cause="other"}
+envoy_fanout_partition_sessions_set_aside_total{partition="3",cause="rights_unreadable"}
+envoy_fanout_partition_sessions_set_aside_total{partition="3",cause="window_full"}
+envoy_fanout_partition_sessions_set_aside_total{partition="4",cause="connections_changed"}
+envoy_fanout_partition_sessions_set_aside_total{partition="4",cause="copy_unclear"}
+envoy_fanout_partition_sessions_set_aside_total{partition="4",cause="mailbox_refuses"}
+envoy_fanout_partition_sessions_set_aside_total{partition="4",cause="other"}
+envoy_fanout_partition_sessions_set_aside_total{partition="4",cause="rights_unreadable"}
+envoy_fanout_partition_sessions_set_aside_total{partition="4",cause="window_full"}
+envoy_fanout_partition_sessions_set_aside_total{partition="5",cause="connections_changed"}
+envoy_fanout_partition_sessions_set_aside_total{partition="5",cause="copy_unclear"}
+envoy_fanout_partition_sessions_set_aside_total{partition="5",cause="mailbox_refuses"}
+envoy_fanout_partition_sessions_set_aside_total{partition="5",cause="other"}
+envoy_fanout_partition_sessions_set_aside_total{partition="5",cause="rights_unreadable"}
+envoy_fanout_partition_sessions_set_aside_total{partition="5",cause="window_full"}
+envoy_fanout_partition_sessions_set_aside_total{partition="6",cause="connections_changed"}
+envoy_fanout_partition_sessions_set_aside_total{partition="6",cause="copy_unclear"}
+envoy_fanout_partition_sessions_set_aside_total{partition="6",cause="mailbox_refuses"}
+envoy_fanout_partition_sessions_set_aside_total{partition="6",cause="other"}
+envoy_fanout_partition_sessions_set_aside_total{partition="6",cause="rights_unreadable"}
+envoy_fanout_partition_sessions_set_aside_total{partition="6",cause="window_full"}
+envoy_fanout_partition_sessions_set_aside_total{partition="7",cause="connections_changed"}
+envoy_fanout_partition_sessions_set_aside_total{partition="7",cause="copy_unclear"}
+envoy_fanout_partition_sessions_set_aside_total{partition="7",cause="mailbox_refuses"}
+envoy_fanout_partition_sessions_set_aside_total{partition="7",cause="other"}
+envoy_fanout_partition_sessions_set_aside_total{partition="7",cause="rights_unreadable"}
+envoy_fanout_partition_sessions_set_aside_total{partition="7",cause="window_full"}
+envoy_fanout_partition_sessions_set_aside_total{partition="other",cause="connections_changed"}
+envoy_fanout_partition_sessions_set_aside_total{partition="other",cause="copy_unclear"}
+envoy_fanout_partition_sessions_set_aside_total{partition="other",cause="mailbox_refuses"}
+envoy_fanout_partition_sessions_set_aside_total{partition="other",cause="other"}
+envoy_fanout_partition_sessions_set_aside_total{partition="other",cause="rights_unreadable"}
+envoy_fanout_partition_sessions_set_aside_total{partition="other",cause="window_full"}
 envoy_fanout_partition_stopped{partition="0",cause="hub_refused"}
 envoy_fanout_partition_stopped{partition="0",cause="loss_look"}
 envoy_fanout_partition_stopped{partition="0",cause="other"}

@@ -200,7 +200,7 @@ func (f answerSurvivesFixture) measure(t *testing.T) answerSurvivesState {
 		t.Fatalf("read alice's Inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
 	}
 	owed := apitest.DocumentOwesSettlement(t, f.database, f.artifactID)
-	read := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/artifacts/"+f.artifactID+"/text", nil, "alice")
+	read := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/artifacts/"+f.artifactID+"?include=text", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the document's text: status=%d body=%s", read.Code, read.Body.String())
 	}

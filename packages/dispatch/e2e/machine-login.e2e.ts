@@ -3,8 +3,9 @@
 import type { RecordResponse } from "@legion/contracts";
 import type { Browser } from "@playwright/test";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
-import type { FakeMachineLogin, FakeSignIn } from "./fake-broker";
 import {
+  type FakeMachineLogin,
+  type FakeSignIn,
   fakeBrokerDecisions,
   setBrokerDeviceGrant,
   setMachineLogins,

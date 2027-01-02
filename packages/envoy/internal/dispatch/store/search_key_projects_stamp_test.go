@@ -196,7 +196,7 @@ func TestTheRestampGivesAKeySearchStampedBeforeItTheProjectsOfItsKey(t *testing.
 
 // TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes: the stamp of search_records reads the projects of a key
 // with the text of text.WrittenKeyProjectsSQL, the subquery of the server's rule of the list of search records and of the
-// expected keys.
+// expected keys, and it does so for a search that lists an issue and what references it too.
 func TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -208,6 +208,17 @@ func TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes(t *testing.T) 
 	if !strings.Contains(body, read) {
 		t.Errorf("the stamp of search_records does not read the projects of a key as\n%s\nbut as:\n%s", read, body)
 	}
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	const listed = "97000000-0000-4000-8000-000000000001"
+	changeRow(t, database, insertPersonSearch, listed, "ALPHA-1", `{"project_count":1}`, "references")
+	var keys string
+	if err := database.Pool.QueryRow(t.Context(), `select filter_project_keys::text || ' ' || filter_projects_truncated::text from search_records where id = $1`, listed).Scan(&keys); err != nil {
+		t.Fatal(err)
+	}
+	if keys != "{ALPHA} false" {
+		t.Errorf("a search that lists ALPHA-1 and what references it is stamped %s, want {ALPHA} false", keys)
+	}
+	requireRowSecurityExpectedKeys(t, database, []string{"search_records"})
 }
 
 func tableLocksOf(t *testing.T, db *Store, file string) string {

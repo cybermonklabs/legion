@@ -149,12 +149,12 @@ func newTwoWakingParents(t *testing.T) *twoWakingParents {
 	r.client = typedPlanDispatchClient(t, cfg)
 	createIssue := func(title, parent string) string {
 		t.Helper()
-		body := map[string]any{"project": cfg.Project, "title": title, "labels": []string{"legion"}}
+		body := map[string]any{"project": cfg.Project, "title": title, "labels": []string{"legion"}, "force": true}
 		if parent != "" {
 			body["parent"] = parent
 		}
 		var issue scratchIssue
-		dispatchCall(t, r.board.base, http.MethodPost, "/api/v1/issues", body, &issue)
+		dispatchCall(t, r.board.base, http.MethodPost, "/api/v2/issues", body, &issue)
 		return issue.Key
 	}
 	selectPlan := func(issue, child string) {

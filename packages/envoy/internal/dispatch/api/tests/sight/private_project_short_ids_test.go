@@ -54,7 +54,7 @@ func privateShortIDItems(rig *testserver.PrivateDocumentRig) []shortIDItem {
 			rig.Private.Issue, issue + "/ask/", "a2"},
 		{"a comment of the private project's issue", "comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
 			rig.Private.Issue, issue + "/comment/", "c2"},
-		{"a message of the private project's issue", "message", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+		{"a message of the private project's issue", "message", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, $4, true)`,
 			rig.Private.Issue, issue + "/message/", "d2"},
 		{"an ask on the private project's handbook", "ask", `insert into asks (id, artifact_id, author, question) values ($1::uuid, $2::uuid, $3::jsonb, $4)`,
 			rig.Private.Document, handbook + "/ask/", "a3"},
@@ -91,7 +91,7 @@ func TestAShortIDAPrivateItemSharesNamesTheItemTheCallerReads(t *testing.T) {
 			rig.Private.Document, rig.Public.Document, "a5000002"},
 		{"comment", `insert into comments (id, artifact_id, author, body) values ($1::uuid, $2::uuid, $3::jsonb, $4)`,
 			rig.Private.Document, rig.Public.Document, "c5000002"},
-		{"message", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+		{"message", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, $4, true)`,
 			rig.Private.Issue, rig.Public.Issue, "d5000002"},
 	} {
 		hidden, twin := apitest.ChosenID(item.prefix, 1), apitest.ChosenID(item.prefix, 2)

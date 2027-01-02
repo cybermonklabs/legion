@@ -159,7 +159,7 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 			Rank    string `json:"rank"`
 			LastSeq int64  `json:"last_seq"`
 		}
-		r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+member.key, nil, http.StatusOK, &listed)
+		r.dispatchAgent(http.MethodGet, "/api/v2/issues/"+member.key, nil, http.StatusOK, &listed)
 		issue := record.Issue{
 			Key: member.key, Repo: r.repo, DefaultBranch: "main", GitHubRepo: r.repo, Tree: tree.root().key, Project: r.cfg.Project,
 			Title: "Approved version news " + tree.name, Phase: member.phase, Generation: 1, Status: "in_progress",

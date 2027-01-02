@@ -205,6 +205,7 @@ go_deps.module_override(
     patch_strip = 1,
     patches = [
         "//patches:pg_query_go-parser-headers.patch",
+        "//patches:pg_query_go-thread-exit-key.patch",
         "//patches:pg_query_go-protobuf-without-native.patch",
     ],
     path = "github.com/pganalyze/pg_query_go/v6",
@@ -507,10 +508,6 @@ deb_package(
     executables = {"wget": "usr/bin/wget"},
     lock = "//bazel/deb:wget.lock.json",
 )
-
-biome_scope = use_repo_rule("//bazel/sh:biome_tree.bzl", "biome_scope")
-
-biome_scope(name = "biome_scope")
 
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 

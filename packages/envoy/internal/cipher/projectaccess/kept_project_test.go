@@ -183,6 +183,9 @@ func TestAKeptPublicProjectServedDuringAnOutageIsLoggedAndCounted(t *testing.T) 
 			t.Fatalf("Access(OrKeptPublic, PUB, ada) during the outage = %+v, %v; want a saved public answer", kept, err)
 		}
 	}
+	if kept, err := r.client.Access(projectaccess.Fresh(projectaccess.OrKeptPublic(t.Context())), "PUB", keptAda); !projectaccess.Unanswered(err) {
+		t.Fatalf("Access(Fresh, OrKeptPublic, PUB, ada) during the outage = %+v, %v; want the failure of a read that Dispatch did not answer", kept, err)
+	}
 	warnings := r.warned(projectaccess.KeptProjectMessage, keptAda)
 	asked := answer.AskedAt.UTC().Format(time.RFC3339Nano)
 	if len(warnings) != 1 || warnings[0]["project"] != "PUB" || warnings[0]["kept"] != "public" ||

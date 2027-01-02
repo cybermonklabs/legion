@@ -7,8 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,6 +52,22 @@ func requireDaemonDelegationToken(t *testing.T, response ciphertest.TokenRespons
 	}
 	if scope, _ := body["scope"].(string); scope != "" {
 		t.Errorf("delegated OAuth scope = %q, want empty", scope)
+	}
+}
+
+// TestDispatchHasADelegatedLoginWhenTheDaemonGetsIt tells Dispatch what the broker's introspection says of the login: the
+// agent that the daemon acts for, and that agent's person.
+func TestDispatchHasADelegatedLoginWhenTheDaemonGetsIt(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewLogins(t)
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithLogins(projectaccess.NewLogins(clock.Real(), projectaccess.New(dispatch.URL, dispatch.Account, nil))))
+	requireDaemonDelegationToken(t, f.Response)
+	want := []oauthwire.IssuedLogin{
+		{Session: ciphertest.DelegationDaemonSession, Person: ciphertest.DelegationDaemonPerson, Projects: []string{ciphertest.DelegationProject}, ProjectScope: oauthwire.ProjectScopeNamed},
+		{Session: f.Subject.Session, Person: f.Subject.Person, Projects: []string{ciphertest.DelegationProject}, ProjectScope: oauthwire.ProjectScopeNamed},
+	}
+	if got := dispatch.Recorded(); !reflect.DeepEqual(got, want) {
+		t.Errorf("as the daemon gets the agent's login, Dispatch has the logins %+v, want %+v", got, want)
 	}
 }
 

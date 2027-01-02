@@ -96,7 +96,7 @@ func seedMapMessage(t *testing.T, database *store.Store, issueKey string) string
 	t.Helper()
 	message := uuid.NewString()
 	apitest.SeedExec(t, database, "a message of "+issueKey, `
-		insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, 'A message.')
+		insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, 'A message.', true)
 	`, message, issueKey, apitest.IdPrefixAuthor)
 	return message
 }

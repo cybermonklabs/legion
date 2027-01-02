@@ -280,7 +280,7 @@ func (w *workflowRuntime) letWaitingRetrosGo(issue string, goes func(attempt str
 
 func taskCustodyRefusal(err error) bool {
 	var refused *dispatch.Error
-	return errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound)
+	return dispatch.Missing(err) || errors.As(err, &refused) && refused.Status == http.StatusConflict
 }
 
 func dispatchForbidden(err error) bool {

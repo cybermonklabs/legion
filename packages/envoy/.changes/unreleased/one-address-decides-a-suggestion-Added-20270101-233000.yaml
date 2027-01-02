@@ -10,7 +10,7 @@ body: |-
   on a decided suggestion is `409 ALREADY_ACTIONED`.
   It answers the comment with its `words_revision` and its `deliveries`, and `lost` is true where a
   change made at the same time has taken the accepted text out of the document again.
-  `PUT /api/v2/comments/{id}/state` and the routes of `/api/v1` are as they were.
+  `PUT /api/v2/comments/{id}/state` and the routes of `/api/v1` decide as they did.
 time: 2027-01-01T23:30:00Z
 custom:
     Issue: INFRA-10465

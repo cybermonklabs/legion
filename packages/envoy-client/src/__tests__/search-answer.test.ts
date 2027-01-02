@@ -458,6 +458,19 @@ describe("searchAnswer: a count that stopped at its cap", () => {
     expect(details).toMatchObject({ total: 300, total_capped: true, reachable: 300 });
   });
 
+  test("a list whose pages reach all that was counted up to the cap does not say that time ran out", () => {
+    const search: SearchResponse = {
+      ...fakeSearchResponse([hit], { ...page, reachable: 1000 }),
+      total_capped: true,
+    };
+    const { text } = searchAnswer(search, "LEGION-2", undefined, "http://dispatch.test");
+
+    expect(text.split("\n").slice(0, 2)).toEqual([
+      '1 result for "LEGION-2" (showing 1-1 of 1000+, 9 ms)',
+      "The pages reach the first 1000 of the 1000+; narrow the search to reach the rest.",
+    ]);
+  });
+
   test("an exact count of the same size shows no + and its details carry no total_capped", () => {
     const { text, details } = searchAnswer(
       fakeSearchResponse([hit], page),
