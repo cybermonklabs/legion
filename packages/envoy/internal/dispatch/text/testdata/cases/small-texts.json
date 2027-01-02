@@ -1,0 +1,387 @@
+[
+  {
+    "name": "an indented line under a table",
+    "text": "| a | b |\n| --- | --- |\n| 1 | 2 |\n    CORE-1\n",
+    "refused": true,
+    "blocks": [["text", "| a | b |\n| --- | --- |\n| 1 | 2 |\n    CORE-1"]],
+    "code": ["CORE-1"],
+    "go": {"why": "takes each line under a table for a row", "code": []}
+  },
+  {
+    "name": "an indented line under a table, after a tab",
+    "text": "| a | b |\n| --- | --- |\n| 1 | 2 |\n\tCORE-1 and CORE-2\n",
+    "refused": true,
+    "blocks": [["text", "| a | b |\n| --- | --- |\n| 1 | 2 |\n\tCORE-1 and CORE-2"]],
+    "code": ["CORE-1", "CORE-2"],
+    "go": {"why": "takes each line under a table for a row", "code": []}
+  },
+  {
+    "name": "an indented link under a table",
+    "text": "| a | b |\n| --- | --- |\n| 1 | 2 |\n    see [w](dispatch://CORE-1)\n",
+    "refused": true,
+    "blocks": [["text", "| a | b |\n| --- | --- |\n| 1 | 2 |\n    see [w](dispatch://CORE-1)"]],
+    "code": ["CORE-1"],
+    "go": {"why": "takes each line under a table for a row", "code": [], "links": ["[w](dispatch://CORE-1)"]}
+  },
+  {
+    "name": "an indented line under a table without rows",
+    "text": "| a |\n| --- |\n    CORE-1\n",
+    "refused": true,
+    "blocks": [["text", "| a |\n| --- |\n    CORE-1"]],
+    "code": ["CORE-1"],
+    "go": {"why": "takes each line under a table for a row", "code": []}
+  },
+  {
+    "name": "an indented row under a table",
+    "text": "| a | b |\n| --- | --- |\n| 1 | 2 |\n    | CORE-1 | 3 |\n",
+    "refused": true,
+    "blocks": [["text", "| a | b |\n| --- | --- |\n| 1 | 2 |\n    | CORE-1 | 3 |"]],
+    "code": ["CORE-1"],
+    "go": {"why": "takes each line under a table for a row", "code": []}
+  },
+  {
+    "name": "an indented line under a table in a quote",
+    "text": "> | a |\n> | --- |\n> | 1 |\n>     CORE-1\n",
+    "refused": true,
+    "blocks": [["text", "> | a |\n> | --- |\n> | 1 |\n>     CORE-1"]],
+    "code": ["CORE-1"],
+    "go": {"why": "takes each line under a table for a row", "code": []}
+  },
+  {
+    "name": "an indented line under a table in a list item",
+    "text": "- | a |\n  | --- |\n  | 1 |\n      CORE-1\n",
+    "refused": true,
+    "blocks": [["text", "- | a |\n  | --- |\n  | 1 |\n      CORE-1"]],
+    "code": ["CORE-1"],
+    "go": {"why": "takes each line under a table for a row", "code": []}
+  },
+  {
+    "name": "an ask on an indented line under a table",
+    "text": "| a | b |\n| --- | --- |\n| 1 | 2 |\n    :::ask{#q1}\n",
+    "refused": true,
+    "blocks": [["text", "| a | b |\n| --- | --- |\n| 1 | 2 |\n    :::ask{#q1}"]]
+  },
+  {
+    "name": "a line of three spaces under a table",
+    "text": "| a | b |\n| --- | --- |\n| 1 | 2 |\n   CORE-1\n",
+    "blocks": [["table", "| a | b |\n| --- | --- |\n| 1 | 2 |\n   CORE-1"]]
+  },
+  {
+    "name": "an indented line past a blank line under a table",
+    "text": "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n    CORE-1\n",
+    "blocks": [["table", "| a | b |\n| --- | --- |\n| 1 | 2 |"], ["code_block", "    CORE-1"]],
+    "code": ["CORE-1"]
+  },
+  {
+    "name": "a backtick in a bare address",
+    "text": "See https://example.com/a`b then\nCORE-1 and c`d.\n",
+    "blocks": [["paragraph", "See https://example.com/a`b then\nCORE-1 and c`d."]],
+    "go": {"why": "looks for code spans before it reads links", "code": ["CORE-1"]}
+  },
+  {
+    "name": "a backtick in the address of a link",
+    "text": "See [the\npage](https://example.com/a`b) and CORE-1, then `code`.\n",
+    "blocks": [["paragraph", "See [the\npage](https://example.com/a`b) and CORE-1, then `code`."]],
+    "links": ["[the\npage](https://example.com/a`b)"],
+    "go": {"why": "looks for code spans before it reads links", "code": ["CORE-1"]}
+  },
+  {
+    "name": "a backtick in the title of a link",
+    "text": "See [page](/a \"x ` y\") and CORE-1, then `code`.\n",
+    "blocks": [["paragraph", "See [page](/a \"x ` y\") and CORE-1, then `code`."]],
+    "links": ["[page](/a \"x ` y\")"],
+    "go": {"why": "looks for code spans before it reads links", "code": ["CORE-1"]}
+  },
+  {
+    "name": "a backtick in the address of a picture",
+    "text": "See ![page](/a`b) and CORE-1, then `code`.\n",
+    "blocks": [["paragraph", "See ![page](/a`b) and CORE-1, then `code`."]],
+    "links": ["![page](/a`b)"],
+    "go": {"why": "looks for code spans before it reads links", "code": ["CORE-1"]}
+  },
+  {
+    "name": "a backtick in the title of a picture",
+    "text": "See ![page](/a \"x ` y\") and CORE-1, then `code`.\n",
+    "blocks": [["paragraph", "See ![page](/a \"x ` y\") and CORE-1, then `code`."]],
+    "links": ["![page](/a \"x ` y\")"],
+    "go": {"why": "looks for code spans before it reads links", "code": ["CORE-1"]}
+  },
+  {
+    "name": "a backtick in the label of a footnote",
+    "text": "See[^a`b] CORE-1 and `code`.\n\n[^a`b]: note\n",
+    "blocks": [["paragraph", "See[^a`b] CORE-1 and `code`."], ["footnote_definition", "[^a`b]: note"]],
+    "go": {"why": "looks for code spans before it reads footnotes", "code": ["CORE-1"]}
+  },
+  {
+    "name": "a backtick in a link definition",
+    "text": "[w]: /a`b\nCORE-1 and `code` [w]\n",
+    "refused": true,
+    "blocks": [["text", "[w]: /a`b\nCORE-1 and `code` [w]"]],
+    "links": ["[w]"],
+    "go": {"why": "looks for code spans before it reads definitions", "code": ["CORE-1"]}
+  },
+  {
+    "name": "a line of = under a link definition, then an indented line",
+    "text": "[w]: /a\n===\n    CORE-1\n",
+    "refused": true,
+    "blocks": [["text", "[w]: /a\n===\n    CORE-1"]],
+    "go": {"why": "takes the line of = for the underline of a heading", "code": ["CORE-1"]}
+  },
+  {
+    "name": "a backtick in each of two cells",
+    "text": "| Tick | Issue |\n| --- | --- |\n| a ` b | CORE-1 ` c |\n",
+    "blocks": [["table", "| Tick | Issue |\n| --- | --- |\n| a ` b | CORE-1 ` c |"]],
+    "go": {"why": "looks for code spans over the cells of a row", "code": ["CORE-1"]}
+  },
+  {
+    "name": "a table with a row of too many cells",
+    "text": "| a | b |\n| --- | --- |\n| `x | CORE-1` | z |\n",
+    "refused": true,
+    "blocks": [["text", "| a | b |\n| --- | --- |\n| `x | CORE-1` | z |"]],
+    "go": {"why": "looks for code spans over the cells of a row", "code": ["CORE-1"]}
+  },
+  {
+    "name": "a backtick in a paragraph and one in the table under it",
+    "text": "a ` b\n| CORE-1 ` | c |\n| --- | --- |\n| 1 | 2 |\n",
+    "blocks": [["paragraph", "a ` b"], ["table", "| CORE-1 ` | c |\n| --- | --- |\n| 1 | 2 |"]],
+    "go": {"why": "takes the start of a paragraph for the start of the table under it, and looks for code spans over both", "blocks": [["text", "a ` b\n| CORE-1 ` | c |\n| --- | --- |\n| 1 | 2 |"]], "code": ["CORE-1"]}
+  },
+  {
+    "name": "a backtick in front matter",
+    "text": "---\ntitle: a ` b\n---\n\nCORE-1 and `code`.\n",
+    "blocks": [["frontmatter", "---\ntitle: a ` b\n---"], ["paragraph", "CORE-1 and `code`."]]
+  },
+  {
+    "name": "an indented line in a directive of an unknown type",
+    "text": ":::word\n    CORE-1\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::word\n    CORE-1\n:::"]],
+    "code": ["CORE-1"],
+    "go": {"why": "opens no block at a directive that it does not know", "code": []}
+  },
+  {
+    "name": "an indented line in a directive with a label",
+    "text": ":::note[label]\n    CORE-1\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::note[label]\n    CORE-1\n:::"]],
+    "code": ["CORE-1"],
+    "go": {"why": "opens no block at a directive that it does not know", "code": []}
+  },
+  {
+    "name": "an indented line under a callout",
+    "text": ":::callout{kind=\"note\" title=\"T\"}\nText.\n:::\n    CORE-1\n",
+    "blocks": [["callout", ":::callout{kind=\"note\" title=\"T\"}\nText.\n:::"], ["code_block", "    CORE-1"]],
+    "code": ["CORE-1"]
+  },
+  {
+    "name": "block HTML",
+    "text": "<div>\n`CORE-1`\n</div>\n\nCORE-2\n",
+    "refused": true,
+    "blocks": [["text", "<div>\n`CORE-1`\n</div>"], ["text", "CORE-2"]]
+  },
+  {
+    "name": "a details element around a code span",
+    "text": "<details>\n\nCORE-1 `CORE-2`\n\n</details>\n",
+    "refused": true,
+    "blocks": [["text", "<details>"], ["text", "CORE-1 `CORE-2`"], ["text", "</details>"]],
+    "code": ["CORE-2"]
+  },
+  {
+    "name": "CRLF line endings",
+    "text": "CORE-1\r\n\r\n    CORE-2\r\n\r\n| a |\r\n| --- |\r\n| `CORE-3` |\r\n",
+    "blocks": [["paragraph", "CORE-1"], ["code_block", "    CORE-2"], ["table", "| a |\r\n| --- |\r\n| `CORE-3` |"]],
+    "code": ["CORE-2", "CORE-3"]
+  },
+  {
+    "name": "front matter that nothing closes",
+    "text": "---\n- a\n- CORE-1\n\n    CORE-2\n",
+    "blocks": [["hr", "---"], ["paragraph", "- a\n- CORE-1"], ["code_block", "    CORE-2"]],
+    "code": ["CORE-2"]
+  },
+  {
+    "name": "an indented line behind a byte order mark",
+    "text": "\ufeff    CORE-1\n",
+    "blocks": [["code_block", "\ufeff    CORE-1"]],
+    "code": ["CORE-1"],
+    "go": {"why": "keeps the mark as text when it splits a body", "blocks": [["paragraph", "\ufeff    CORE-1"]]}
+  },
+  {
+    "name": "the spellings of a link",
+    "text": "[a](/u) [b](</u v>) [c](/u \"t\") ![d](/u 't') [e](/u (t)) [f](/u\n\"t\")\n",
+    "blocks": [["paragraph", "[a](/u) [b](</u v>) [c](/u \"t\") ![d](/u 't') [e](/u (t)) [f](/u\n\"t\")"]],
+    "links": ["[a](/u)", "[b](</u v>)", "[c](/u \"t\")", "![d](/u 't')", "[e](/u (t))", "[f](/u\n\"t\")"]
+  },
+  {
+    "name": "brackets that are no link",
+    "text": "\\[a](/u) [b] (/u) `[c](/u)` [d](/u v)\n",
+    "blocks": [["paragraph", "\\[a](/u) [b] (/u) `[c](/u)` [d](/u v)"]]
+  },
+  {
+    "name": "links by reference",
+    "text": "[w] and [x][w] and [w][] and ![w]\n\n[w]: /u\n",
+    "refused": true,
+    "blocks": [["text", "[w] and [x][w] and [w][] and ![w]"], ["text", "[w]: /u"]],
+    "links": ["[w]", "[x][w]", "[w][]", "![w]"]
+  },
+  {
+    "name": "links in a cell",
+    "text": "| a |\n| --- |\n| [w](/u) \\| [x](/v) |\n",
+    "blocks": [["table", "| a |\n| --- |\n| [w](/u) \\| [x](/v) |"]],
+    "links": ["[w](/u)", "[x](/v)"]
+  },
+  {
+    "name": "links in a heading, a quote, a list and a callout",
+    "text": "# [a](/u)\n\n> [b](/u)\n\n- [c](/u)\n\n:::callout{kind=\"note\" title=\"T\"}\n[d](/u)\n:::\n",
+    "blocks": [["heading", "# [a](/u)"], ["blockquote", "> [b](/u)"], ["bullet_list", "- [c](/u)"], ["callout", ":::callout{kind=\"note\" title=\"T\"}\n[d](/u)\n:::"]],
+    "links": ["[a](/u)", "[b](/u)", "[c](/u)", "[d](/u)"]
+  },
+  {
+    "name": "a link in the words of a link",
+    "text": "[a [b](/u) c](/v)\n",
+    "blocks": [["paragraph", "[a [b](/u) c](/v)"]],
+    "links": ["[b](/u)"]
+  },
+  {
+    "name": "a picture in the words of a link",
+    "text": "[![a](/p)](/u)\n",
+    "blocks": [["paragraph", "[![a](/p)](/u)"]],
+    "links": ["[![a](/p)](/u)", "![a](/p)"]
+  },
+  {
+    "name": "an escaped bracket and an entity in a link",
+    "text": "[a \\] &amp; b](/u&amp;v\\))\n",
+    "blocks": [["paragraph", "[a \\] &amp; b](/u&amp;v\\))"]],
+    "links": ["[a \\] &amp; b](/u&amp;v\\))"]
+  },
+  {
+    "name": "an address that opens a bracket and does not close it",
+    "text": "[x]([y](/u \"t\")\n",
+    "blocks": [["paragraph", "[x]([y](/u \"t\")"]],
+    "links": ["[y](/u \"t\")"],
+    "go": {"why": "takes an address with an open bracket", "links": ["[x]([y](/u \"t\")"]}
+  },
+  {
+    "name": "a link in front matter",
+    "text": "---\ntitle: \"[a](/u)\"\n---\n\n[b](/u)\n",
+    "blocks": [["frontmatter", "---\ntitle: \"[a](/u)\"\n---"], ["paragraph", "[b](/u)"]],
+    "links": ["[b](/u)"],
+    "go": {"why": "knows no front matter where it looks for links", "links": ["[a](/u)", "[b](/u)"]}
+  },
+  {
+    "name": "a link in a footnote",
+    "text": "a[^n]\n\n[^n]: [b](/u)\n\nc\n",
+    "blocks": [["paragraph", "a[^n]"], ["footnote_definition", "[^n]: [b](/u)"], ["paragraph", "c"]],
+    "links": ["[b](/u)"],
+    "go": {"why": "knows no footnotes where it looks for links", "links": ["[^n]"]}
+  },
+  {
+    "name": "an answered ask",
+    "text": ":::ask{#q1 state=\"answered\" selected=\"[&#x22;A&#x22;]\" answer=\"Ship CORE-1.\"}\nWhich?\n:::\n\nCORE-2\n",
+    "blocks": [["ask", ":::ask{#q1 state=\"answered\" selected=\"[&#x22;A&#x22;]\" answer=\"Ship CORE-1.\"}\nWhich?\n:::"], ["paragraph", "CORE-2"]],
+    "questions": [["q1", ""]],
+    "answers": ["[&#x22;A&#x22;]", "Ship CORE-1."],
+    "decision": ["1", "ask"]
+  },
+  {
+    "name": "a copied ask behind front matter",
+    "text": "---\ntitle: a\n---\n\n:::ask{#q1 copied_from=\"7e57ab1e-0000-4000-8000-000000000001\"}\nWhich?\n:::\n",
+    "blocks": [["frontmatter", "---\ntitle: a\n---"], ["ask", ":::ask{#q1 copied_from=\"7e57ab1e-0000-4000-8000-000000000001\"}\nWhich?\n:::"]],
+    "questions": [["q1", "7e57ab1e-0000-4000-8000-000000000001"]],
+    "decision": ["2", "ask"]
+  },
+  {
+    "name": "an ask in a quote and one in a list item",
+    "text": "Lead.\n\n> :::ask{#q1}\n> Which?\n> :::\n\n- item\n\n  :::ask{#q2}\n  Which?\n  :::\n",
+    "blocks": [["paragraph", "Lead."], ["blockquote", "> :::ask{#q1}\n> Which?\n> :::"], ["bullet_list", "- item\n\n  :::ask{#q2}\n  Which?\n  :::"]],
+    "questions": [["q1", ""], ["q2", ""]],
+    "decision": ["2", "blockquote"]
+  },
+  {
+    "name": "an ask in a footnote",
+    "text": "a[^n]\n\n[^n]: b\n\n    :::ask{#q1}\n    Which?\n    :::\n",
+    "blocks": [["paragraph", "a[^n]"], ["footnote_definition", "[^n]: b\n\n    :::ask{#q1}\n    Which?\n    :::"]],
+    "questions": [["q1", ""]],
+    "decision": ["2", "footnote_definition"],
+    "go": {"why": "knows no footnotes where it looks for links", "links": ["[^n]"]}
+  },
+  {
+    "name": "an ask under a table",
+    "text": "| a | b |\n| --- | --- |\n| 1 | 2 |\n:::ask{#q1}\nWhich?\n:::\n",
+    "blocks": [["table", "| a | b |\n| --- | --- |\n| 1 | 2 |"], ["ask", ":::ask{#q1}\nWhich?\n:::"]],
+    "questions": [["q1", ""]],
+    "decision": ["2", "ask"]
+  },
+  {
+    "name": "an ask above a link definition",
+    "text": ":::ask{#q1}\nWhich?\n:::\n\n[a]: http://x\n",
+    "refused": true,
+    "blocks": [["text", ":::ask{#q1}\nWhich?\n:::"], ["text", "[a]: http://x"]],
+    "questions": [["q1", ""]],
+    "decision": ["1", "ask"]
+  },
+  {
+    "name": "an ask under block HTML",
+    "text": "<div>x</div>\n\n:::ask{#q1}\nWhich?\n:::\n",
+    "refused": true,
+    "blocks": [["text", "<div>x</div>"], ["text", ":::ask{#q1}\nWhich?\n:::"]],
+    "questions": [["q1", ""]],
+    "decision": ["2", "ask"]
+  },
+  {
+    "name": "an ask that nothing closes",
+    "text": ":::ask{#q1}\nWhich?\n",
+    "refused": true,
+    "blocks": [["text", ":::ask{#q1}\nWhich?"]],
+    "questions": [["q1", ""]],
+    "decision": ["1", "ask"]
+  },
+  {
+    "name": "two asks of one id",
+    "text": ":::ask{#q1}\nWhich?\n:::\n\n:::ask{#q1}\nWhich?\n:::\n",
+    "blocks": [["ask", ":::ask{#q1}\nWhich?\n:::"], ["ask", ":::ask{#q1}\nWhich?\n:::"]],
+    "questions": [["q1", ""]],
+    "decision": ["1", "ask"]
+  },
+  {
+    "name": "an ask without an id",
+    "text": ":::ask{urgency=\"med\"}\nWhich?\n:::\n",
+    "blocks": [["ask", ":::ask{urgency=\"med\"}\nWhich?\n:::"]],
+    "decision": ["1", "ask"]
+  },
+  {
+    "name": "an ask between lone carriage returns",
+    "text": "a\r\r:::ask{#q1}\rWhich?\r:::\r",
+    "blocks": [["paragraph", "a"], ["ask", ":::ask{#q1}\rWhich?\r:::"]],
+    "questions": [["q1", ""]],
+    "decision": ["2", "ask"],
+    "go": {"why": "reads no lone carriage return as the end of a line where it looks for asks", "questions": []}
+  },
+  {
+    "name": "a table under a paragraph, and a line under the table",
+    "text": "Lead.\n| a |\n| --- |\n| 1 |\nafter\n\nEnd.\n",
+    "blocks": [["paragraph", "Lead."], ["table", "| a |\n| --- |\n| 1 |\nafter"], ["paragraph", "End."]],
+    "go": {"why": "takes the start of a paragraph for the start of the table under it", "blocks": [["text", "Lead.\n| a |\n| --- |\n| 1 |\nafter"], ["text", "End."]]}
+  },
+  {
+    "name": "two lists and a rule",
+    "text": "- a\n- b\n\n* c\n\n---\n\n1. d\n",
+    "blocks": [["bullet_list", "- a\n- b"], ["bullet_list", "* c"], ["hr", "---"], ["ordered_list", "1. d"]]
+  },
+  {
+    "name": "a definition that nothing uses",
+    "text": "a\n\n[w]: /u\n\nb\n",
+    "refused": true,
+    "blocks": [["text", "a"], ["text", "[w]: /u"], ["text", "b"]]
+  },
+  {
+    "name": "indented first lines and blank lines with spaces",
+    "text": "  a\n  \n\t\n   # b  \n",
+    "blocks": [["paragraph", "  a"], ["heading", "   # b"]]
+  },
+  {
+    "name": "a leaf directive",
+    "text": "::leaf{#x}\n\na\n",
+    "refused": true,
+    "blocks": [["text", "::leaf{#x}"], ["text", "a"]]
+  }
+]
