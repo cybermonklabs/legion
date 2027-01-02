@@ -76,6 +76,7 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
 	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
 	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	built.TestHooks.Routes = boot.RouteHooks
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"

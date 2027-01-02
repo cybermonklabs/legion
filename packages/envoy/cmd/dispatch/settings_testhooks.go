@@ -42,6 +42,7 @@ type bootTestSettings struct {
 	DeliveryCommit           string
 	GoingFrozenSearch        *core.GoingFrozenSearch
 	RoomFaults               roombus.FaultSettings
+	RouteHooks               core.TestRouteHooks
 }
 
 var testSettingRows = []setting{
@@ -163,6 +164,10 @@ var testSettingRows = []setting{
 		Description: "How long a test process's shutdown waits for the requests in flight before its document service settles the documents owed with requests still running, in place of the eleven seconds a deployment waits; a positive Go duration of at most `11s`, so the document service's budget after it still ends at least five seconds inside the thirty-second stop grace, for an end-to-end test whose request holds the drain."},
 	{Name: "DISPATCH_TEST_DELIVERY_COMMIT", Default: "every delivery write commits", Required: "no",
 		Description: "What a test process does inside the transaction of every write that makes a delivery - a comment with a mention, the edit that adds one, a message to a target, a broadcast, either Retry - after its write batch and before its commit: `hold` logs one line `test hold: delivery write held before commit` naming the post and blocks until the request ends, so an end-to-end run can kill the process between its delivery intents and its commit; `rollback` fails there, so the write rolls back. Unset, every such write commits. For an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_ROUTE_DELAY", Required: "no",
+		Description: "`<METHOD> <pattern>=<Go duration>`: every request of that route of the API table waits the duration before the route's handler runs, inside the time its request line and `envoy_dispatch_http_request_duration_seconds` record, for a load test that must see a slow route fail its judge. A positive Go duration and a route the table mounts, or the server refuses to start. For a load test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_PLANT_ITEM", Required: "no",
+		Description: "`<METHOD> <pattern>=<issue key>`: every 2xx JSON answer of that route of the API table holds one item more, the issue as the server itself reads it, as a member `planted` of an object answer or one element more of an array answer, whoever asked, for a load test's access probe that must count it as a leak. A route the table mounts and an issue key, or the server refuses to start. For a load test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_POOL_BUDGET", Required: "no",
 		Integer:     &integerRule{Min: int64(store.MinBudget()), Max: math.MaxInt, Expected: fmt.Sprintf("a whole number of connections, at least store.MinBudget's %d", store.MinBudget())},
 		Description: fmt.Sprintf("How many connections a test process may open to Postgres in all, the test hooks' own listener among them: its pools are scaled to fit, each scaled down toward, never below, the smallest size that still serves its callers, so the processes a test suite starts fit a test server too small for production's pool sizes. A whole number, at least %d, the budget with every pool at its smallest; unset keeps production's sizes, which a deployment never changes.", store.MinBudget())},
@@ -316,6 +321,8 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", &boot.EnvoyCallDeadline))
 	problems.invalid("DISPATCH_TEST_OIDC_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_OIDC_GIVE_UP", &boot.OIDCGiveUp))
 	problems.invalid("DISPATCH_TEST_DELIVERY_COMMIT", testHookDeliveryCommit(env, &boot.DeliveryCommit))
+	problems.invalid(routeDelaySetting, testRouteDelay(env, &boot.RouteHooks))
+	problems.invalid(plantItemSetting, testPlantItem(env, &boot.RouteHooks))
 	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor))

@@ -13,7 +13,7 @@ const contextEndLine = "dispatch: test hook: a request's context ended while its
 
 func (s *server) routeOwnHandler(route core.ApiRoute) http.HandlerFunc {
 	if s.Deps.TestHooks.Enabled {
-		return s.reportsContextEnd(route.Handler)
+		return s.reportsContextEnd(s.withTestRouteHooks(route))
 	}
 	return route.Handler
 }

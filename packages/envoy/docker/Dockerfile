@@ -132,7 +132,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=build /out/envoy-listener /usr/local/bin/envoy-listener
 COPY --from=build /out/envoy-probe /usr/local/bin/envoy-probe
 COPY --from=build /out/envoy-admin /usr/local/bin/envoy-admin
-COPY --from=build /out/envoy-dispatch /usr/local/bin/envoy-dispatch
+# The load test's controls set DISPATCH_TEST_ROUTE_DELAY and DISPATCH_TEST_PLANT_ITEM, which only
+# the build with -tags testhooks takes. This image is never a deployment's.
+COPY --from=dispatchd-test /out/dispatchd-test /usr/local/bin/envoy-dispatch
 COPY --from=build /out/envoy-broker /usr/local/bin/envoy-broker
 COPY --from=build /out/agent-secrets /usr/local/bin/agent-secrets
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra

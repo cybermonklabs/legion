@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -39,6 +40,21 @@ type TestHooks struct {
 	// a rollback. register wires it into the server's own seam (Server.BeforeDeliveryCommit),
 	// which takes the transaction too.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	// Routes are the hooks a load test sets on a route of the table; its zero value sets none.
+	Routes TestRouteHooks
+}
+
+// TestRouteHooks are the two faults a load test puts into the server to see its judge fail. A route
+// is "<METHOD> <pattern>", as the table mounts it; empty is none.
+type TestRouteHooks struct {
+	// DelayRoute's every request waits Delay before the route's handler runs, inside the time its
+	// access-log line and its series record (cmd/dispatch: DISPATCH_TEST_ROUTE_DELAY).
+	DelayRoute string
+	Delay      time.Duration
+	// PlantRoute's every 2xx JSON answer holds PlantIssue as the server itself reads it, whatever
+	// the caller may read (cmd/dispatch: DISPATCH_TEST_PLANT_ITEM).
+	PlantRoute string
+	PlantIssue string
 }
 
 type ServerHooks struct {
