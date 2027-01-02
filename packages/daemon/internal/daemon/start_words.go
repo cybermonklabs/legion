@@ -29,7 +29,7 @@ func startCarriesNews(payload record.SuperviseRequest) bool {
 // noNews is the payload of a start's stored text that holds no news of the design.
 const noNews = "null"
 
-const tellPhaseOpening record.SuperviseOp = "tell_phase_opening"
+const tellPhaseOpening = record.TellPhaseOpening
 
 // taskOfStartRow is the task of a start row as the machine takes it, without its news and its kept decisions.
 func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseRequest) supervise.RequestDeliver {
@@ -124,7 +124,7 @@ func (r *outbox) phaseOpeningMessage(issue string, payload record.SuperviseReque
 	payload.Op = tellPhaseOpening
 	message := startAgentMessage(payload, token)
 	if held != nil && supervise.SaidReady(held.State) {
-		message.Session, message.Generation = held.Session, held.Launch
+		message.Of.Session, message.Of.Generation = held.Session, held.Launch
 	}
 	return record.NewOutboxRow(issue, message, r.now().UTC())
 }
@@ -321,9 +321,10 @@ func finishPhaseOpening(tree, credit string) error {
 }
 
 func (r *outbox) sendPhaseOpening(ctx context.Context, row record.OutboxRow, message record.AgentMessage, machine *supervise.Machine) error {
-	held, request := machine.Claim(), message.Of.Request
-	if message.Of.Agent != held.Token || message.Session == "" || message.Generation == 0 ||
-		held.Session != message.Session || held.Generation != message.Generation || !supervise.SaidReady(held.State) {
+	held, of := machine.Claim(), message.Of
+	request := of.Request
+	if of.Agent != held.Token || of.Session == "" || of.Generation == 0 ||
+		held.Session != of.Session || held.Generation != of.Generation || !supervise.SaidReady(held.State) {
 		return finishPhaseOpening(request.Tree, "")
 	}
 	first, err := r.startText(ctx, row, *message.Of, machine)
@@ -338,12 +339,12 @@ func (r *outbox) sendPhaseOpening(ctx context.Context, row record.OutboxRow, mes
 		return finishPhaseOpening(request.Tree, "")
 	}
 	sent := false
-	err = machine.SendReportReturn(ctx, row.Issue, message.Generation, message.Session, func() error {
+	err = machine.SendReportReturn(ctx, row.Issue, of.Generation, of.Session, func() error {
 		owed, err := r.phaseOpeningStillOwed(ctx, row.Issue, request, held, carried.Openings)
 		if err != nil || !owed {
 			return err
 		}
-		err = r.reportSender(ctx, notify.Message{Target: message.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+		err = r.reportSender(ctx, notify.Message{Target: of.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			Text: first.Message, IdempotencyKey: first.DedupeKey, LiveOnly: true})
 		sent = err == nil
 		return err
