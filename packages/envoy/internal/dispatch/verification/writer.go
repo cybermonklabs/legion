@@ -121,7 +121,7 @@ func (w *Writer) CatchUp(ctx context.Context) error {
 				or exists (
 					select 1 from check_run_verdicts v
 					where v.repo = heads.repo and v.head_sha = heads.head_sha and v.check_name = $3
-					  and v.confirmed and v.app_id <> $2))`,
+					  and v.confirmed and false))`,
 			w.repos(), w.AppID, checknames.DispatchVerificationCheck)
 		if err != nil {
 			return fmt.Errorf("mark the undecided heads owed: %w", err)
