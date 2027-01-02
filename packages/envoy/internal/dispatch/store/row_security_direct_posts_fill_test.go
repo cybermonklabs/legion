@@ -3,7 +3,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -112,10 +111,15 @@ func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 }
 
 func stepsOfTheReleaseBefore() []string {
+	steps := slices.DeleteFunc(keyFillSteps(), func(step string) bool { return strings.HasPrefix(step, "direct_posts") })
+	return append(steps, stepsThatLeft()...)
+}
+
+func stepsThatLeft() []string {
 	var steps []string
-	for _, fill := range leftThrough(RowSecurityClasses, "").keyFills() {
-		if step := cmp.Or(fill.progress, fill.table); !strings.HasPrefix(step, "direct_posts") {
-			steps = append(steps, step)
+	for name, table := range withLeftTables(RowSecurityClasses, droppedTables) {
+		if table.Leaving != "" {
+			steps = append(steps, name)
 		}
 	}
 	return steps
