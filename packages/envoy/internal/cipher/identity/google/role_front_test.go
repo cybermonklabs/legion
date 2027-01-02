@@ -76,3 +76,37 @@ func TestWithTheRoleFrontOffAMachineReadsNoRole(t *testing.T) {
 		t.Fatalf("a machine whose context names another service's role, with the front off = %+v, %v; want its entry's service", got, err)
 	}
 }
+
+func TestAVMFamilyTheFrontLeavesOutKeepsItsList(t *testing.T) {
+	t.Parallel()
+	front, err := rolefront.Enforce(roleGroupForm, "wp-")
+	if err != nil {
+		t.Fatalf("rolefront.Enforce: %v", err)
+	}
+	for _, c := range []struct {
+		name     string
+		families []identity.RoleFamily
+		decides  bool
+	}{
+		{name: "every family", decides: true},
+		{name: "the vm family alone", families: []identity.RoleFamily{identity.RoleVMs}, decides: true},
+		{name: "every family but vm", families: []identity.RoleFamily{identity.RolePowers, identity.RoleRegistrars, identity.RoleServices, identity.RoleExchange}},
+	} {
+		config := google.Config{Machines: machines, SignInDomain: signInDomain}.WithShared(identity.Shared{RoleFront: identity.NewRoleFront(front, c.families...)}).(google.Config)
+		p, err := google.New(config)
+		if err != nil {
+			t.Fatalf("google.New: %v", err)
+		}
+		got, err := machineUnder(p, context.Background(), googleToken(poolAccount, true, "", ""), "example-pool-1")
+		if c.decides && !errors.Is(err, identity.ErrNoFrontReading) {
+			t.Errorf("%s: a machine trade with no reading = %+v, %v; want %v", c.name, got, err, identity.ErrNoFrontReading)
+		}
+		if !c.decides && (err != nil || got.Fleet != poolService) {
+			t.Errorf("%s: a machine trade with no reading = %+v, %v; want its entry's service: BROKER_VM_SERVICES decides", c.name, got, err)
+		}
+		workload := "wp-example-pool@example-project.iam.gserviceaccount.com"
+		if _, err := machineUnder(p, context.Background(), googleToken(workload, true, "", ""), "example-pool-1"); !errors.Is(err, identity.ErrWorkloadPrincipal) {
+			t.Errorf("%s: a workload principal's machine token = %v, want %v whatever the families", c.name, err, identity.ErrWorkloadPrincipal)
+		}
+	}
+}
