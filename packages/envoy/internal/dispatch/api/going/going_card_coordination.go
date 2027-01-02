@@ -34,8 +34,8 @@ func shortCardPerson(author model.Actor) string {
 var shortCardStopQuery = `select coalesce(
   (select coalesce(last.data->>'code', $2) from (` + graphstore.LastPartSQL("part.name, part.data", "$1::uuid") + `) last
      where last.name in (` + graphstore.TerminalFrameNamesSQL + `)),
-  case when exists (select 1 from going_request_facts newer where newer.card_person = r.card_person
-    and newer.created_at >= r.created_at and (newer.created_at, newer.id::uuid) > (r.created_at, r.id::uuid)) then $3 else '' end)
+  case when exists (select 1 from ` + graphstore.LiveRunsSQL(graphstore.CardPersonSQL("node.made_by")+` = r.card_person
+    and node.made_at >= r.created_at and (node.made_at, node.id::uuid) > (r.created_at, r.id::uuid)`) + ` newer) then $3 else '' end)
 from ` + graphstore.RunFactsSQL("$1::uuid") + ` r`
 
 func (s *Server) shortCardStop(ctx context.Context, id string) (string, error) {

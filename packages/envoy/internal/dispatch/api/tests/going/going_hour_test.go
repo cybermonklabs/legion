@@ -292,7 +292,7 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, rig.Database.Pool, `analyze graph_nodes`); err != nil {
 		t.Fatalf("analyze the graph catalogue before planning the sweep: %v", err)
 	}
-	const index = "graph_nodes_interaction_live"
+	const index = "graph_nodes_short_answer_live"
 	apitest.SeedExec(t, rig.Database, "runs for the planner to weigh the index against", `
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		select $1, gen_random_uuid()::text, $1, $2, case when n % 10 = 0 then $3 else $4 end,

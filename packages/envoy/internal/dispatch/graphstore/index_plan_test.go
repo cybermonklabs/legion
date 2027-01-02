@@ -1193,7 +1193,10 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // nodes at proposed under one issue (api/node_state.go, issueProposedQuery), which holds the few
 // rows at that state alone, graph_nodes_interaction_live the sweep's reads of the overdue runs and
 // of the runs past the hour (api/going.go, goingOverdueRuns and goingRunsPastTheHour), which holds
-// the interaction nodes of the source going_requests not gone, about an hour of runs, graph_nodes_hidden the read of
+// the interaction nodes of the source going_requests not gone, about an hour of runs,
+// and which the release before sends, graph_nodes_short_answer_live the same reads of this release and its
+// check for a newer run of one person (shortCardStopQuery),
+// graph_nodes_hidden the read of
 // the nodes of a kind that refs.VisibleKind can refuse, which each set of hidden nodes of a search
 // at a past time reads (20261207023303, api's searchAsOfHiddenNode), and graph_nodes_unlike_absent
 // the read of the rows of a list of nodes that answer otherwise than a node the store holds no row
@@ -1212,6 +1215,10 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 		name: "graph_nodes_interaction_live", table: "graph_nodes",
 		keys:      "made_at",
 		predicate: "kind = 'interaction' and state <> 'gone' and attributes->>'source' = 'going_requests'",
+	},
+	{
+		name: "graph_nodes_short_answer_live", table: "graph_nodes",
+		keys: normaliseKeys("(made_at, (" + CardPersonSQL("made_by") + "))"), predicate: "attributes->>'source' = 'going_requests' and state <> 'gone'",
 	},
 	{
 		name: "graph_nodes_hidden", table: "graph_nodes",

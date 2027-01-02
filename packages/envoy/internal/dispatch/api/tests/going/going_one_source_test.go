@@ -339,8 +339,9 @@ func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 	}
 }
 
-// TestAShortAnswerIsReadByItsKey asks for one answer while 200 others stand that the planner's statistics
-// do not know. A statement that looks for the answer among those that stand reads each of them.
+// TestAShortAnswerIsReadByItsKey asks for one answer among older and newer ones of another person, agent runs and answers
+// that are gone. The planner's statistics know none of them, and graph_nodes_interaction_live has kept the pages of many
+// answers that were removed. A statement that looks for one answer among many then reads each of them.
 func TestAShortAnswerIsReadByItsKey(t *testing.T) {
 	t.Parallel()
 	sent := &storetest.StatementArgsRecorder{}
@@ -349,23 +350,34 @@ func TestAShortAnswerIsReadByItsKey(t *testing.T) {
 	rig := testserver.GoingRoutesRig{Handler: handler, Server: testserver.DirectServer(deps), Database: database}
 	pool := database.Pool
 	issue := apitest.CreateInteractionIssue(t, handler, "KEY", "One", "")
-	nodes := func(kind, state, attributes string, count int) {
+	nodes := func(kind, state, attributes, from string, count int) {
 		t.Helper()
 		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 			mustExecOneSource(t, tx, `set local session_replication_role = replica`)
 			mustExecOneSource(t, tx, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, attributes)
-				select $1, gen_random_uuid()::text, $1, 'author', $2, now() - interval '1 minute', '{"kind":"user","id":"bob"}', 0, $3::jsonb from generate_series(1, $4)`,
-				kind, state, attributes, count)
+				select $1, gen_random_uuid()::text, $1, 'author', $2, now() + $4::text::interval, '{"kind":"user","id":"bob"}', 0, $3::jsonb from generate_series(1, $5)`,
+				kind, state, attributes, from, count)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	nodes(graphstore.KindComment, graphstore.StateLive, `{}`, 5000)
-	if err := testdb.ExecSetupMaintenance(t.Context(), pool, `analyze graph_nodes`); err != nil {
+	const answer, before, after = `{"source":"going_requests","words":"why","ends_at":"2126-12-01T10:01:00Z"}`, "-1 minute", "1 minute"
+	nodes(graphstore.KindComment, graphstore.StateLive, `{}`, before, 5000)
+	nodes(graphstore.KindInteraction, graphstore.StateLive, answer, before, 5000)
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		mustExecOneSource(t, tx, `set local session_replication_role = replica`)
+		mustExecOneSource(t, tx, `delete from graph_nodes where kind = $1 and id not in (select id from graph_nodes where kind = $1 limit 5)`, graphstore.KindInteraction)
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	nodes(graphstore.KindInteraction, graphstore.StateLive, `{"source":"going_requests","words":"why","ends_at":"2026-12-01T10:01:00Z"}`, 200)
+	if err := testdb.ExecSetupMaintenance(t.Context(), pool, `vacuum (analyze) graph_nodes`); err != nil {
+		t.Fatal(err)
+	}
+	nodes(graphstore.KindInteraction, graphstore.StateLive, answer, before, 200)
+	nodes(graphstore.KindInteraction, graphstore.StateLive, `{"source":"going_runs"}`, before, 500)
+	nodes(graphstore.KindInteraction, graphstore.StateGone, answer, before, 500)
 
 	asked := rig.Ask(t, "alice", map[string]any{"words": "Which answer is it?"})
 	apitest.WantStatus(t, "ask", asked, http.StatusCreated)
@@ -376,11 +388,19 @@ func TestAShortAnswerIsReadByItsKey(t *testing.T) {
 	}
 	apitest.WantStatus(t, "write for the answer", apitest.RequestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": "Written for the answer."}, "alice", run), http.StatusCreated)
+	nodes(graphstore.KindInteraction, graphstore.StateLive, answer, after, 200)
+	if err := apiMoveGoing.SweepGoingRequestsForTest(t.Context(), pool, nil); err != nil {
+		t.Fatal(err)
+	}
 
+	const live = 5 + 200 + 1 + 200
+	most := map[string]float64{"the list of the overdue answers": live, "the list of the answers past the hour": 0}
 	for name, statements := range map[string][]storetest.RecordedStatement{
+		"the list of the overdue answers":           sent.Matching("order by r.ends_at, r.id"),
+		"the list of the answers past the hour":     sent.Matching("order by r.created_at, r.id"),
 		"the read of the answer":                    sent.Matching("created_at, ends_at", "reading.viewer"),
 		"the state of its stream":                   {{SQL: apiMoveGoing.GoingRunStateOfForTest, Args: []any{run, nil}}},
-		"the check for a newer answer":              sent.Matching("newer.card_person"),
+		"the check for a newer answer":              sent.Matching(") newer) then"),
 		"the read of the answer that a write names": sent.Matching("select author, now() < ends_at"),
 	} {
 		if len(statements) == 0 {
@@ -388,9 +408,13 @@ func TestAShortAnswerIsReadByItsKey(t *testing.T) {
 			continue
 		}
 		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), pool, statements[0].SQL, nil, statements[0].Args...)
+		limit, listed := most[name]
+		if !listed {
+			limit = 1
+		}
 		for _, scan := range explaintest.ScanReads(t, plan) {
-			if scan.Relation == "graph_nodes" && scan.RowsRead > 1 {
-				t.Errorf("%s: %s, want the one node of the answer", name, scan)
+			if scan.Relation == "graph_nodes" && scan.RowsRead > limit {
+				t.Errorf("%s: %s, want %.0f", name, scan, limit)
 			}
 		}
 	}

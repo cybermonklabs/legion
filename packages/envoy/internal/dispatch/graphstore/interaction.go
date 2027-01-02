@@ -241,6 +241,24 @@ func RunFactsSQL(run string) string {
 	return `(select * from (select * from going_request_nodes where id = (` + run + `)::text offset 0) node where state <> '` + StateGone + `')`
 }
 
+// LiveRunsSQL reads id, created_at and ends_at of the live short answers whose graph_nodes row node meets the SQL condition
+// where, which an order by can follow. The read names no kind and tests it outside, so that only
+// graph_nodes_short_answer_live fits. With the kind in it, the planner can take graph_nodes_pkey and read every interaction.
+func LiveRunsSQL(where string) string {
+	return `(select id, made_at as created_at, (attributes ->> '` + AttributeEndsAt + `')::timestamptz as ends_at
+		from (select node.kind, node.id, node.made_at, node.attributes from graph_nodes node
+			where node.attributes ->> '` + AttributeSource + `' = '` + SourceGoingRequests + `' and node.state <> '` + StateGone + `' and ` + where + ` offset 0) node
+		where kind = '` + KindInteraction + `')`
+}
+
+// CardPersonSQL is the person of a short answer's writer, the jsonb SQL expression madeBy, as the view going_request_nodes
+// gives it in card_person. The index graph_nodes_short_answer_live holds this expression.
+func CardPersonSQL(madeBy string) string {
+	return `coalesce(lower(btrim(case when ` + madeBy + ` ->> 'kind' = 'user' then ` + madeBy + ` ->> 'id' else ` + madeBy + ` ->> 'owner' end,
+		E' \t\n\x0b\f\r\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000') collate "C"),
+		coalesce(` + madeBy + ` ->> 'kind', '') || ':' || coalesce(` + madeBy + ` ->> 'id', ''))`
+}
+
 // TerminalFrameNamesSQL is the SQL list of the two frame names that end a run's stream
 // (going.Event.Terminal). The stream (api/going.go) and the graph read of a run's own address
 // (refs' interactionFrames) read the run's ending by it.
