@@ -432,6 +432,8 @@ type v2IssueListRead struct {
 	window      keyset.Page
 	known       *core.RouteRoster
 	include     apiissues.IssueListIncludes
+
+	restrictAdvances func([]any)
 }
 
 func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
@@ -440,7 +442,7 @@ func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context
 	if !atCut && !read.include.InSnapshot() && !read.filters.ChangedAfter && read.routeStatus == "" && !emptyProjectPage {
 		return r.Context(), model.Viewer{}, nil
 	}
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer)
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer, read.restrictAdvances)
 	if err != nil || read.ref == nil {
 		return ctx, viewer, err
 	}

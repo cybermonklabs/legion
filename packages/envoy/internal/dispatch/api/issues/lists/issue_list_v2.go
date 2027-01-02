@@ -109,13 +109,16 @@ func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model
 	return ctx, viewer, nil
 }
 
-func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
+func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, common []any, argument *[]byte, restrictAdvances func([]any)) (context.Context, model.Viewer, error) {
 	ctx, viewer, err := issueListSnapshotViewer(r, tx)
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
 	*argument = access.VisibilityArgument(viewer)
 	common[issueListViewerArgument] = *argument
+	if !viewer.Open && restrictAdvances != nil {
+		restrictAdvances(common)
+	}
 	return ctx, viewer, nil
 }
 

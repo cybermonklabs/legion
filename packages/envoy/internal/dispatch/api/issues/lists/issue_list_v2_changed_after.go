@@ -228,7 +228,7 @@ func (s *Server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request,
 	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), read.include, link)
 }
 
-func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64, restrictAdvances func()) {
+func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
 	ctx := r.Context()
 	horizon, _, err := s.SinceHorizon(ctx, changedAfterSinceWait)
 	if err != nil {
@@ -243,9 +243,6 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			return snapshotCtx, err
 		}
 		ctx = snapshotCtx
-		if !viewer.Open {
-			restrictAdvances()
-		}
 		if len(read.projects) > 0 && !viewer.All {
 			read.projects = slices.DeleteFunc(slices.Clone(read.projects), func(project string) bool { return !viewer.Reads(project) })
 			read.common[0] = read.projects

@@ -109,6 +109,41 @@ func TestHistoricalIssueListReadsAccessInItsSnapshot(t *testing.T) {
 	}
 }
 
+func TestIssueListAdvancesFilterUsesTheSnapshotsMembership(t *testing.T) {
+	t.Parallel()
+	for _, filter := range []string{"as_of", "route_status=no_holder", "route_status=no_holder&continuation=true"} {
+		t.Run(filter, func(t *testing.T) {
+			t.Parallel()
+			probe := &listAccessChange{marker: "priorities_live_at_cut as ("}
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
+				Tracer: probe, EnvoyURL: testserver.RosterListenerURL(t, &apitest.FakeRoster{}),
+			})
+			apitest.CreateTestProject(t, handler, "OPEN")
+			apitest.CreateTestPriority(t, handler, map[string]any{"id": "delivery", "title": "Delivery"}, "alice")
+			issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "OPEN", "title": "A delivery issue", "advances": []string{"delivery"}})
+			testserver.SeedMember(t, database, deps, "bob", "full", "")
+			target := "/api/v2/issues?advances=any"
+			if filter == "as_of" {
+				target = testserver.WithAsOf(t, target, apitest.DatabaseCut(t, database))
+			} else {
+				apitest.WantStatus(t, "route the delivery issue", apitest.DispatchRequest(t, handler, http.MethodPatch,
+					"/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice"), http.StatusOK)
+				target += "&" + filter
+			}
+			first := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
+			apitest.WantStatus(t, target, first, http.StatusOK)
+			if page := apitest.DecodeBody[issuePageAtCut](t, first); !slices.Equal(page.keys(), []string{issue.Key}) {
+				t.Fatalf("GET %s must match %s for a full member, got %s", target, issue.Key, first.Body.String())
+			}
+			response := probe.get(t, handler, target, func() { testserver.SeedMember(t, database, deps, "bob", "limited", "OPEN") })
+			apitest.WantStatus(t, target, response, http.StatusOK)
+			if page := apitest.DecodeBody[issuePageAtCut](t, response); len(page.Items) != 0 || page.Total != 0 {
+				t.Fatalf("GET %s disclosed a match for advances=any after the membership changed: %s", target, response.Body.String())
+			}
+		})
+	}
+}
+
 func TestIssueRouteStatusHidesAHolderRevokedBeforeTheSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{

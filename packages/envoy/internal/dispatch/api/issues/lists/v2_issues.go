@@ -365,10 +365,17 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
-	if !viewer.Open && filters.ChangedAfter == nil {
+	routeStatus := filters.RouteStatus
+	var restrictAdvances func([]any)
+	if atCut || routeStatus != "" || filters.ChangedAfter != nil {
+		restrictAdvances = func(common []any) {
+			const advancesSlot = 10
+			common[advancesSlot] = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own)
+			common[advancesSlot+1], common[advancesSlot+2] = false, false
+		}
+	} else if !viewer.Open {
 		advances, noAdvances, anyAdvances = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own), false, false
 	}
-	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
 	unclaimed := filters.Claim == "unclaimed"
 	var claimRoster *core.RouteRoster
@@ -441,7 +448,8 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		}
 	}
 	if atCut {
-		read := v2IssueListRead{order: order, common: shared(), keys: keySet, ref: ref, page: filters.PageQuery, window: window}
+		read := v2IssueListRead{order: order, common: shared(), keys: keySet, ref: ref,
+			page: filters.PageQuery, window: window, restrictAdvances: restrictAdvances}
 		s.answerIssueListV2AtCut(w, r, cut, read)
 		return
 	}
@@ -466,14 +474,11 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.PageQuery,
 		known: claimRoster, include: include, window: window,
+		restrictAdvances: restrictAdvances,
 	}
 	switch {
 	case filterSet.ChangedAfter:
-		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter, func() {
-			const advancesSlot = 10
-			common[advancesSlot] = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own)
-			common[advancesSlot+1], common[advancesSlot+2] = false, false
-		})
+		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 		return
 	case filters.Continuation:
 		read.continued = v2IssueListTextKey{filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true}
@@ -507,6 +512,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.PageQuery, window: read.window,
 		listed: claimRoster, include: include,
+		restrictAdvances: restrictAdvances,
 	}
 	if plain.texts.board {
 		plain.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}

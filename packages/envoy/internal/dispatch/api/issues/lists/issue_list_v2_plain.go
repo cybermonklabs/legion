@@ -262,6 +262,8 @@ type v2PlainRead struct {
 	fetched     *core.RouteRoster
 	fetchErr    error
 	include     apiissues.IssueListIncludes
+
+	restrictAdvances func([]any)
 }
 
 func (read v2PlainRead) text(count, routes bool) (string, error) {
@@ -305,7 +307,7 @@ func (read *v2PlainRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Con
 	if !read.include.InSnapshot() && read.routeStatus == "" {
 		return r.Context(), nil
 	}
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer)
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer, read.restrictAdvances)
 	if err != nil {
 		return ctx, err
 	}
