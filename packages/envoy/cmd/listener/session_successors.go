@@ -9,10 +9,13 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const sessionSuccessorsPattern = "/v1/sessions/{session}/successors"
@@ -53,7 +56,7 @@ func sessionSuccessors(ctx context.Context, d *listenerDeps, sessionID string, s
 		return listenerwire.SessionSuccessors{SessionID: sessionID, Successors: []string{}}, nil
 	}
 	sanitize := scope != nil || hold.mayHide()
-	principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
+	principal, successors, err := handoverSuccessors(ctx, d, sessionID, sanitize)
 	readPending := errors.Is(err, session.ErrKnownSessionsUnavailable)
 	if err != nil && !readPending {
 		return none, successorFailure(logger, sessionID, err, sanitize)
@@ -103,8 +106,9 @@ func successorFailure(logger *logging.Logger, sessionID string, err error, sanit
 
 var errSuccessorUnchecked = errors.New("a session in its chain of successors could not be checked")
 
-func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Client, known *session.KnownSessions, sessionID string) (string, []string, error) {
-	principal, state, err := recordedPrincipal(ctx, clk, known, sessionID)
+func handoverSuccessors(ctx context.Context, d *listenerDeps, sessionID string, withoutLists bool) (string, []string, error) {
+	lists := sessionLists{d: d, off: withoutLists, read: map[string]listedSession{}}
+	principal, state, err := lists.principal(ctx, sessionID)
 	if err == nil && state == principalUnavailable {
 		return "", nil, session.ErrKnownSessionsUnavailable
 	}
@@ -116,7 +120,7 @@ func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Cli
 	for from := []string{sessionID}; len(from) > 0; {
 		var next []string
 		for _, replaced := range from {
-			listed, err := client.HandoverSuccessors(ctx, replaced)
+			listed, err := lists.successors(ctx, replaced)
 			if err != nil {
 				if replaced != sessionID {
 					err = successorUnchecked{err: err}
@@ -128,7 +132,7 @@ func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Cli
 					continue
 				}
 				named[successor] = true
-				other, state, err := recordedPrincipal(ctx, clk, known, successor)
+				other, state, err := lists.principal(ctx, successor)
 				if err != nil {
 					return "", nil, successorUnchecked{err: err}
 				}
@@ -145,6 +149,83 @@ func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Cli
 	}
 	slices.Sort(successors)
 	return principal, successors, nil
+}
+
+type listedSession struct {
+	node      mailrules.HandoverNode
+	principal string
+}
+
+type sessionLists struct {
+	d    *listenerDeps
+	off  bool
+	read map[string]listedSession
+}
+
+func (l sessionLists) last(ctx context.Context, sessionID string) (listedSession, error) {
+	if listed, ok := l.read[sessionID]; ok || l.off || !native.ValidNativeSessionID(sessionID) {
+		return listed, nil
+	}
+	entry, err := lastListEntry(ctx, l.d.client, sessionID)
+	if err != nil {
+		return listedSession{}, err
+	}
+	listed := listedSession{node: entry.node(sessionID)}
+	if entry != nil && listed.node.OnNewPath {
+		side := l.d.consumers.askSide(ctx, sessionID, nil)
+		switch {
+		case side.Lack == sessionpath.LacksRead:
+			return listedSession{}, fmt.Errorf("read which path serves session %s: %w", sessionID, &sideNotKnownError{lack: side.Lack})
+		case side.Moved && side.Side == sessionpath.Old:
+			listed.node.OnNewPath, listed.node.To = false, ""
+		default:
+			rights, err := entry.rights(sessionID)
+			if err != nil {
+				return listedSession{}, err
+			}
+			listed.principal = oauthwire.Principal(rights.OnBehalfOf, rights.Scope, rights.Projects, rights.ReadOnly)
+		}
+	}
+	l.read[sessionID] = listed
+	return listed, nil
+}
+
+func (l sessionLists) principal(ctx context.Context, sessionID string) (string, principalRecord, error) {
+	listed, err := l.last(ctx, sessionID)
+	switch {
+	case err != nil:
+		return "", principalUnavailable, err
+	case listed.principal != "":
+		return listed.principal, principalRecorded, nil
+	}
+	return recordedPrincipal(ctx, l.d.clk(), l.d.known, sessionID)
+}
+
+func (l sessionLists) successors(ctx context.Context, replaced string) ([]string, error) {
+	recorded, err := l.d.client.HandoverSuccessors(ctx, replaced)
+	if err != nil {
+		return nil, err
+	}
+	listed, err := l.successor(ctx, replaced)
+	if err != nil || listed == "" {
+		return recorded, err
+	}
+	return append(recorded, listed), nil
+}
+
+func (l sessionLists) successor(ctx context.Context, replaced string) (string, error) {
+	first, err := l.last(ctx, replaced)
+	if err != nil || first.node.To == "" {
+		return "", err
+	}
+	way, err := handoverWay(first.node, func(next string) (mailrules.HandoverNode, error) {
+		listed, err := l.last(ctx, next)
+		return listed.node, err
+	})
+	if err != nil || mailrules.FollowHandovers(replaced, way).End == "" {
+		return "", err
+	}
+	return first.node.To, nil
 }
 
 func shownSuccessors(ctx context.Context, scope *edgeScope, sessions *session.SessionRegistry, successors []string) ([]string, error) {
