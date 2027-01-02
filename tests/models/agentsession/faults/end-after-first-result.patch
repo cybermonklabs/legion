@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -508,8 +508,7 @@
+@@ -497,8 +497,7 @@ module agentsession {
      val t = oRunning
      val ends = t > 0 and oTurnOf(c) == t and
        anyIn(log, e => e.kind == "tool_planned" and e.turn == t and e.status == "ends_turn" and

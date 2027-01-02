@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_stop.qnt
 +++ b/tests/models/agentsession/protocol_stop.qnt
-@@ -7,7 +7,7 @@
+@@ -8,7 +8,7 @@
    // begun to settle, and the inputs waiting now become stop inputs too. Each request revokes the
    // reservations no launcher has consumed, and asks the children again.
    action stopRequest: bool = all {

@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -447,10 +447,10 @@
+@@ -448,10 +448,10 @@
    action claimLaunch(t: Process): bool = all {
      reservedLaunch.contains(t),
      not(claimedLaunch.contains(t)),
