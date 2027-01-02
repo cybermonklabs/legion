@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import { focusableIn } from "../../components/focus-place";
-import { appKeymap, type KeyBinding, useKeymap } from "../../hooks/keymap";
+import { appKeymap, type KeyBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
@@ -400,19 +400,44 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
   ];
 }
 
-export function useTreeKeys(keys: TreeKeys): void {
+const READING: ReadonlySet<string> = new Set([
+  "tree-first",
+  "tree-fold",
+  "tree-fold-toggle",
+  "tree-last",
+  "tree-leave",
+  "tree-letters",
+  "tree-next",
+  "tree-next-link",
+  "tree-next-question",
+  "tree-previous",
+  "tree-unfold",
+  "tree-unfold-all",
+  "tree-zoom-in",
+  "tree-zoom-out",
+]);
+
+export function readingBindings(keys: () => TreeKeys): KeyBinding[] {
+  return treeBindings(keys).filter(({ id }) => READING.has(id));
+}
+
+export function useTreeKeys(
+  keys: TreeKeys,
+  scope: KeymapScope = TREE_SCOPE,
+  bindingsOf: (keys: () => TreeKeys) => KeyBinding[] = treeBindings
+): void {
   const latest = useRef(keys);
   latest.current = keys;
   const bindings = useRef<KeyBinding[] | null>(null);
-  bindings.current ??= treeBindings(() => latest.current);
-  useKeymap(TREE_SCOPE, bindings.current);
-  useSelectionBarKeys(TREE_SCOPE, { asks: false });
+  bindings.current ??= bindingsOf(() => latest.current);
+  useKeymap(scope, bindings.current);
+  useSelectionBarKeys(scope, { asks: false });
   const { list } = keys;
   useEffect(() => {
     if (list === null) return undefined;
     let leaveScope: (() => void) | null = null;
     const enter = () => {
-      leaveScope ??= appKeymap.pushScope(TREE_SCOPE);
+      leaveScope ??= appKeymap.pushScope(scope);
     };
     const leave = (event: FocusEvent) => {
       if (event.relatedTarget instanceof Node && list.contains(event.relatedTarget)) return;
@@ -427,5 +452,5 @@ export function useTreeKeys(keys: TreeKeys): void {
       list.removeEventListener("focusout", leave);
       leaveScope?.();
     };
-  }, [list]);
+  }, [list, scope]);
 }

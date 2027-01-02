@@ -19,7 +19,8 @@ export type KeymapScope =
   | "answers"
   | "ask"
   | "threads"
-  | "tree";
+  | "tree"
+  | "graph";
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
 

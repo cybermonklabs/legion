@@ -33,6 +33,7 @@ export type IssueRoute =
   | { key: string; kind: "handoff"; handoffId: string }
   | { key: string; kind: "dashboard" }
   | { key: string; kind: "threads"; record?: string }
+  | { key: string; kind: "graph"; node?: string }
   | ({
       key: string;
       kind: "artifact";
@@ -76,6 +77,7 @@ export const ISSUE_TABS = [
   "decisions",
   "dashboard",
   "collaborators",
+  "graph",
 ] as const;
 export type IssueTab = Exclude<(typeof ISSUE_TABS)[number], "steps"> | "threads";
 
@@ -123,7 +125,7 @@ export function issueTabForRoute(
   if (route.kind === "conversation") {
     return "conversation";
   }
-  if (route.kind === "dashboard" || route.kind === "threads") {
+  if (route.kind === "dashboard" || route.kind === "threads" || route.kind === "graph") {
     return route.kind;
   }
   if (route.kind === "artifact") {
@@ -248,6 +250,14 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
     const record = decodedSegment(thread[1] ?? "");
     return record === undefined ? undefined : { key, kind: "threads", record };
   }
+  if (target === "graph") {
+    return { key, kind: "graph" };
+  }
+  const graph = target.match(/^graph\/([^/?#\s]+)$/);
+  if (graph !== null) {
+    const node = decodedSegment(graph[1] ?? "");
+    return node === undefined ? undefined : { key, kind: "graph", node };
+  }
   const artifact = target.match(issueDocumentPathPattern);
   if (artifact !== null) {
     return artifactRoute(key, artifact[1] ?? "", new URLSearchParams(search).get("v"));
@@ -370,6 +380,11 @@ export function buildIssuePath(route: IssueRoute): string {
     return route.record === undefined
       ? `${issue}/threads`
       : `${issue}/threads/${encodeURIComponent(route.record)}`;
+  }
+  if (route.kind === "graph") {
+    return route.node === undefined
+      ? `${issue}/graph`
+      : `${issue}/graph/${encodeURIComponent(route.node)}`;
   }
   if (route.kind === "artifact") {
     const artifact = `${issue}/artifacts/${encodeURIComponent(route.slug)}`;

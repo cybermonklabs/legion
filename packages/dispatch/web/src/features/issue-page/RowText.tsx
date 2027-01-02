@@ -1,5 +1,6 @@
 import type { DisplayTree } from "@legion/contracts";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { withoutDirectiveLines } from "../../lib/directive-lines";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -121,12 +122,6 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
 const ROW_CHIP = "data-row-chip";
 
 const POST_DELETED = "data-post-deleted";
-
-const DIRECTIVE_LINE = /^[ \t]*:{3,}(?:[a-z_][^\n]*)?[ \t]*$\n?/gmu;
-
-export function withoutDirectiveLines(text: string): string {
-  return text.includes(":::") ? text.replace(DIRECTIVE_LINE, "") : text;
-}
 
 function dropDirectiveLines(root: HTMLElement): void {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

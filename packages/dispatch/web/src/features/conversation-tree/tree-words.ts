@@ -1,5 +1,14 @@
-import { isProposalKind, type RowKind } from "./assemble";
+import { isProposalKind, type RowKind, type TreeRow } from "./assemble";
 import type { NodeState } from "./conversation-wire";
+
+export const GRAPH_WORDS = {
+  absent: "This node is not in the graph of this issue.",
+  earlier: "Show earlier comments",
+  empty: "This issue has no node yet.",
+  failed: "The graph could not be read.",
+  label: "Graph",
+  loading: "Loading the graph…",
+} as const;
 
 export const TREE_WORDS = {
   blankLine: "Write a new line",
@@ -17,6 +26,7 @@ export const TREE_WORDS = {
     answer: "answer",
     check: "check",
     constraint: "constraint",
+    node: "node",
     post: "post",
     question: "question",
     requirement: "requirement",
@@ -95,6 +105,10 @@ export const TREE_WORDS = {
     undo: "Undo",
   },
 } as const;
+
+export function kindWord({ kind, sign }: Pick<TreeRow, "kind" | "sign">): string {
+  return sign?.name ?? TREE_WORDS.kinds[kind];
+}
 
 export function stateWord(kind: RowKind, state: NodeState): string {
   return state === "gone" && isProposalKind(kind) ? TREE_WORDS.rejected : TREE_WORDS.states[state];
