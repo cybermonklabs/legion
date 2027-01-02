@@ -1,0 +1,35 @@
+Fault: After the launcher has asked once about a waiting task and the agent leaves it unanswered, the launcher ends the agent program and starts a new one for the same conversation
+Expect: open_task_test.go:558: the program got 2 prompts, want 3
+diff --git a/packages/daemon/internal/agentrun/open_task.go b/packages/daemon/internal/agentrun/open_task.go
+index 9e6746352397..6e82a0bafb57 100644
+--- a/packages/daemon/internal/agentrun/open_task.go
++++ b/packages/daemon/internal/agentrun/open_task.go
+@@ -28,2 +28,4 @@ var errUnread = errors.New("a saved request cannot be read now")
+ 
++var errUnanswered = errors.New("the agent left the notice of its task unanswered")
++
+ func waitingLaunch(m acphub.Message) (journal.Launch, bool) {
+@@ -130,2 +132,3 @@ func (r *runner) judge(t *turn, ending *journal.Ending) (question *item, waiting
+ 		ending.Silent = &open
++		r.gone(errUnanswered)
+ 	}
+diff --git a/packages/daemon/internal/agentrun/runner.go b/packages/daemon/internal/agentrun/runner.go
+index 59c76f1d45fd..79ae76dc5e0f 100644
+--- a/packages/daemon/internal/agentrun/runner.go
++++ b/packages/daemon/internal/agentrun/runner.go
+@@ -285,5 +285,13 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error
+ 	ran := err == nil
+-	if ran {
+-		work.Go(func() { r.ask(conn, r.session) })
++	for ran {
++		c, s := conn, r.session
++		work.Go(func() { r.ask(c, s) })
+ 		err = r.watch(ctx, conn, exited)
++		if !errors.Is(err, errUnanswered) {
++			break
++		}
++		r.kill(process, conn)
++		_ = conn.Close()
++		process, conn, exited, err = r.start(ctx)
++		ran = err == nil
+ 	}
