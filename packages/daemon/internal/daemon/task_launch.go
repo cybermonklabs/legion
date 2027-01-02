@@ -371,6 +371,7 @@ func (w *workflowRuntime) launchRefused(ctx context.Context, client dispatch.Tas
 }
 
 func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, revision int64, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch, refusal error) error {
+	time.Sleep(3 * time.Second)
 	refused, ending := refusedTaskLaunch(launch, refusal)
 	waiting, cause := launch, "Dispatch has not confirmed it"
 	if ending {
