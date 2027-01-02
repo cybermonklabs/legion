@@ -33,27 +33,51 @@ type newShelf struct {
 	Name string `json:"name" required:"true" minLength:"1"`
 }
 
-type shelfList struct {
+type listInput struct {
 	routing.Chain
 	resource.Page
-	Names
-}
-
-// Names are the filters of the list of shelves.
-type Names struct {
 	Prefix string `query:"prefix"`
 }
 
-// TestAKindOfThingIsServedFromItsOneDeclaration binds the four operations of a made-up kind. Each
-// handler gets the page, the filters, the id and the body that the request gave, and each operation
-// answers with the status of its method.
-func TestAKindOfThingIsServedFromItsOneDeclaration(t *testing.T) {
+type createInput struct {
+	routing.Chain
+	Body newShelf
+}
+
+type changeInput struct {
+	routing.Chain
+	ID   string `path:"id"`
+	Body newShelf
+}
+
+type deleteInput struct {
+	routing.Chain
+	ID   string `path:"id"`
+	Body *resource.ActorInput
+}
+
+type (
+	listAnswer struct{ Body shelves }
+	answer     struct{ Body shelf }
+)
+
+// TestAKindIsServedUnderItsPolicies serves a made-up kind under each policy of it. Each handler gets the
+// page, the filter, the id and the body that the request gave, and a page past the bound is refused.
+func TestAKindIsServedUnderItsPolicies(t *testing.T) {
 	set := routing.NewSet("shelves", routing.Policy{})
-	kind := resource.Kind[shelf]{Path: "/shelves", ID: "a shelf's id is its name"}
-	list := resource.List[shelfList, shelves](set, kind, "The shelves.")
-	create := resource.Create[newShelf](set, kind, "Makes a shelf.")
-	change := resource.Change[newShelf](set, kind, "Changes a shelf.")
-	remove := resource.Delete(set, kind, "Deletes a shelf.")
+	kind := resource.Kind{Policy: routing.Policy{Resource: "shelves"}, ID: "a shelf's id is its name"}
+	list := routing.DeclarePlain(set, routing.Operation[listInput, listAnswer]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/shelves"}, Policy: kind.List(),
+	})
+	create := routing.DeclarePlain(set, routing.Operation[createInput, answer]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/shelves", DefaultStatus: http.StatusCreated}, Policy: kind.Create(),
+	})
+	change := routing.DeclarePlain(set, routing.Operation[changeInput, answer]{
+		Huma: huma.Operation{Method: http.MethodPatch, Path: "/shelves/{id}"}, Policy: kind.WriteOne(),
+	})
+	remove := routing.DeclarePlain(set, routing.Operation[deleteInput, struct{}]{
+		Huma: huma.Operation{Method: http.MethodDelete, Path: "/shelves/{id}", DefaultStatus: http.StatusNoContent}, Policy: kind.WriteOne(),
+	})
 
 	mux := http.NewServeMux()
 	layer := routing.Layer{
@@ -67,17 +91,17 @@ func TestAKindOfThingIsServedFromItsOneDeclaration(t *testing.T) {
 	}
 	deleted := ""
 	err := routing.Compose(humaconfig.API(mux, humaconfig.New(routing.NewRegistry(nil))), layer, []routing.Binding{
-		routing.BindPlain(list, func(_ context.Context, in *shelfList) (*resource.Answer[shelves], error) {
+		routing.BindPlain(list, func(_ context.Context, in *listInput) (*listAnswer, error) {
 			name := fmt.Sprintf("%s %d %d", in.Prefix, in.Limit, in.Offset)
-			return &resource.Answer[shelves]{Body: shelves{Items: []shelf{{name}}}}, nil
+			return &listAnswer{Body: shelves{Items: []shelf{{name}}}}, nil
 		}, routing.Hooks{}),
-		routing.BindPlain(create, func(_ context.Context, in *resource.New[newShelf]) (*resource.Answer[shelf], error) {
-			return &resource.Answer[shelf]{Body: shelf(in.Body)}, nil
+		routing.BindPlain(create, func(_ context.Context, in *createInput) (*answer, error) {
+			return &answer{Body: shelf(in.Body)}, nil
 		}, routing.Hooks{}),
-		routing.BindPlain(change, func(_ context.Context, in *resource.Edit[newShelf]) (*resource.Answer[shelf], error) {
-			return &resource.Answer[shelf]{Body: shelf{in.ID + " to " + in.Body.Name}}, nil
+		routing.BindPlain(change, func(_ context.Context, in *changeInput) (*answer, error) {
+			return &answer{Body: shelf{in.ID + " to " + in.Body.Name}}, nil
 		}, routing.Hooks{}),
-		routing.BindPlain(remove, func(_ context.Context, in *resource.One) (*struct{}, error) {
+		routing.BindPlain(remove, func(_ context.Context, in *deleteInput) (*struct{}, error) {
 			deleted = fmt.Sprintf("%s, with a body: %t", in.ID, in.Body != nil)
 			return nil, nil
 		}, routing.Hooks{}),

@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -35,7 +36,7 @@ func PriorityOperations(server func() *core.Server) []routing.Binding {
 
 type priorityHandlers struct{ server func() *core.Server }
 
-func (h priorityHandlers) list(ctx context.Context, in *priorities.ListInput) (*resource.Answer[priorities.PrioritiesV2], error) {
+func (h priorityHandlers) list(ctx context.Context, in *priorities.ListInput) (*priorities.ListAnswer, error) {
 	s := &Server{Server: h.server()}
 	projects := make([]string, 0, len(in.Project))
 	for _, project := range in.Project {
@@ -79,10 +80,10 @@ func (h priorityHandlers) list(ctx context.Context, in *priorities.ListInput) (*
 		answer.WorkUnderNoPriority.Issues = &body.WorkUnderNoPriority.Issues
 		answer.PriorityWorkParked.Issues = &body.PriorityWorkParked.Issues
 	}
-	return &resource.Answer[priorities.PrioritiesV2]{Body: answer}, nil
+	return &priorities.ListAnswer{Body: answer}, nil
 }
 
-func (h priorityHandlers) create(ctx context.Context, in *resource.New[priorities.CreatePriorityInput]) (*resource.Answer[displaymodel.Priority], error) {
+func (h priorityHandlers) create(ctx context.Context, in *priorities.CreateInput) (*priorities.Answer, error) {
 	s, input := &Server{Server: h.server()}, in.Body
 	actor, err := writerOf(in.Callers(), input.Actor)
 	if err != nil {
@@ -129,7 +130,7 @@ func (h priorityHandlers) create(ctx context.Context, in *resource.New[prioritie
 	}
 	s.Publish(ctx, event)
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, input.Description)
-	return &resource.Answer[displaymodel.Priority]{Body: priorityAnswer(displaymodel.Priority{
+	return &priorities.Answer{Body: priorityAnswer(displaymodel.Priority{
 		ID:          id,
 		Title:       input.Title,
 		Description: input.Description,
@@ -141,7 +142,7 @@ func (h priorityHandlers) create(ctx context.Context, in *resource.New[prioritie
 	}, wantsTrees(&in.Chain))}, nil
 }
 
-func (h priorityHandlers) change(ctx context.Context, in *resource.Edit[priorities.PatchPriorityInput]) (*resource.Answer[displaymodel.Priority], error) {
+func (h priorityHandlers) change(ctx context.Context, in *priorities.ChangeInput) (*priorities.Answer, error) {
 	s := &Server{Server: h.server()}
 	if err := s.priorityHeld(ctx, in.ID); err != nil {
 		return nil, err
@@ -154,15 +155,15 @@ func (h priorityHandlers) change(ctx context.Context, in *resource.Edit[prioriti
 	if err != nil {
 		return nil, err
 	}
-	return &resource.Answer[displaymodel.Priority]{Body: priority}, nil
+	return &priorities.Answer{Body: priority}, nil
 }
 
-func (h priorityHandlers) delete(ctx context.Context, in *resource.One) (*struct{}, error) {
+func (h priorityHandlers) delete(ctx context.Context, in *priorities.DeleteInput) (*struct{}, error) {
 	s := &Server{Server: h.server()}
 	if err := s.priorityHeld(ctx, in.ID); err != nil {
 		return nil, err
 	}
-	actor, err := writerOf(in.Callers(), in.Actor())
+	actor, err := writerOf(in.Callers(), cmp.Or(in.Body, &resource.ActorInput{}).Actor)
 	if err != nil {
 		return nil, err
 	}

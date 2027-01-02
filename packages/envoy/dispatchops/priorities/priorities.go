@@ -4,6 +4,9 @@ package priorities
 
 import (
 	"encoding/json"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	wire "github.com/sjawhar/envoy/dispatchwire/issues"
@@ -17,33 +20,54 @@ import (
 // Operations is the module's set.
 var Operations = routing.NewSet("priorities", routing.Policy{})
 
-var priority = resource.Kind[displaymodel.Priority]{
-	Path: "/priorities",
+var priority = resource.Kind{
 	Policy: routing.Policy{
-		Caller: routing.Caller{Kind: routing.CallerSignedIn},
-		Sight:  routing.SightOpenOnly,
-		Scope:  routing.ScopeDeployment,
+		Resource: "priorities",
+		Caller:   routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:    routing.SightOpenOnly,
+		Scope:    routing.ScopeDeployment,
 	},
 	ID:      "a priority id, a slug of its own and no uuid at all",
 	Missing: apicode.Refusal{Condition: apicode.PriorityMissing, Code: apicode.PriorityNotFound},
 }
 
-var (
-	List = resource.List[ListInput, PrioritiesV2](Operations, priority,
-		"The live priorities in rank order, each beside the work that advances it, and the two faults of that work. "+
-			"limit=0 answers no priority and, without include, the faults' counts alone.")
+var List = routing.DeclarePlain(Operations, routing.Operation[ListInput, ListAnswer]{
+	Huma: huma.Operation{
+		Method:      http.MethodGet,
+		Path:        "/priorities",
+		Description: "The live priorities in rank order, each beside the work that advances it, and the two faults of that work. limit=0 answers no priority and, without include, the faults' counts alone.",
+	},
+	Policy: priority.List(),
+})
 
-	Create = resource.Create[CreatePriorityInput](Operations, priority,
-		"Write one priority, at the last place of the order.",
-		inputInvalid, idHeld)
+var Create = routing.DeclarePlain(Operations, routing.Operation[CreateInput, Answer]{
+	Huma: huma.Operation{
+		Method:        http.MethodPost,
+		Path:          "/priorities",
+		DefaultStatus: http.StatusCreated,
+		Description:   "Write one priority, at the last place of the order.",
+	},
+	Policy: priority.Create(inputInvalid, idHeld),
+})
 
-	Change = resource.Change[PatchPriorityInput](Operations, priority,
-		"Write each of title, description, owner and rank that the body names, at least one, and leave the others alone.",
-		inputInvalid, rankInvalid, changedSinceRead)
+var Change = routing.DeclarePlain(Operations, routing.Operation[ChangeInput, Answer]{
+	Huma: huma.Operation{
+		Method:      http.MethodPatch,
+		Path:        "/priorities/{id}",
+		Description: "Write each of title, description, owner and rank that the body names, at least one, and leave the others alone.",
+	},
+	Policy: priority.WriteOne(inputInvalid, rankInvalid, changedSinceRead),
+})
 
-	Delete = resource.Delete(Operations, priority,
-		"Delete a priority. Its state becomes gone and its acts stay, so they still name who ended it and when.")
-)
+var Delete = routing.DeclarePlain(Operations, routing.Operation[DeleteInput, struct{}]{
+	Huma: huma.Operation{
+		Method:        http.MethodDelete,
+		Path:          "/priorities/{id}",
+		DefaultStatus: http.StatusNoContent,
+		Description:   "Delete a priority. Its state becomes gone and its acts stay, so they still name who ended it and when.",
+	},
+	Policy: priority.WriteOne(),
+})
 
 var (
 	inputInvalid     = apicode.Refusal{Condition: apicode.PriorityInputInvalid, Code: apicode.PriorityInput}
@@ -52,18 +76,33 @@ var (
 	changedSinceRead = apicode.Refusal{Condition: apicode.PriorityWrittenSinceRead, Code: apicode.PriorityChanged}
 )
 
-// ListInput is what a request for the list names.
 type ListInput struct {
 	routing.Chain
 	resource.Page
-	Filters
-}
-
-// Filters are the priorities' own part of that request.
-type Filters struct {
 	Project []string `query:"project,explode" doc:"Counts the work and the faults of these projects alone. It leaves out no priority."`
 	Include []string `query:"include" enum:"fault_issues" doc:"fault_issues adds to each fault its issues."`
 }
+
+type CreateInput struct {
+	routing.Chain
+	Body CreatePriorityInput
+}
+
+type ChangeInput struct {
+	routing.Chain
+	ID   string `path:"id"`
+	Body PatchPriorityInput
+}
+
+type DeleteInput struct {
+	routing.Chain
+	ID   string `path:"id"`
+	Body *resource.ActorInput
+}
+
+type ListAnswer struct{ Body PrioritiesV2 }
+
+type Answer struct{ Body displaymodel.Priority }
 
 type PrioritiesV2 struct {
 	dispatchwire.Page[displaymodel.PriorityRow] `dispatch:"private"`
