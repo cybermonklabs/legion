@@ -12,6 +12,7 @@ go_library(
         "credential_requests.go",
         "grants.go",
         "huma.go",
+        "me.go",
         "modules.go",
         "modules_testhooks.go",
         "openapi.go",

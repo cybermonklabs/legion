@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/dispatchops/me"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -23,59 +24,26 @@ var tokenScopesInvalidRefusal = apicode.Refusal{Condition: apicode.TokenScopesIn
 
 func v2TokenIDs() *routing.IDRoute { return &routing.IDRoute{Reason: "a personal agent token id"} }
 
-type MeV2 struct {
-	Kind           string   `json:"kind" enum:"user,agent"`
-	Person         *string  `json:"person"`
-	Session        *string  `json:"session"`
-	Service        *string  `json:"service"`
-	Project        *string  `json:"project"`
-	ProjectScope   *string  `json:"project_scope"`
-	ProjectLost    bool     `json:"project_lost,omitempty" description:"True for a token that was held to one project and lost it. Dispatch refuses it everything in a private project and, unlike a token that was never held to one, every write that belongs to the whole deployment. The lost project is not named. Absent for every other credential, and from a Dispatch older than the field."`
-	Scopes         []string `json:"scopes"`
-	Cut            *string  `json:"cut"`
-	MemberKind     *string  `json:"member_kind" enum:"full,restricted"`
-	SignInRequired bool     `json:"sign_in_required"`
-	Admin          bool     `json:"admin"`
-	Origins        []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
-}
-
-func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	r, viewer, resolved, err := s.RequestViewerOf(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	me := MeOf(r, actor, human)
-	me.MemberKind = MemberKindOf(viewer, resolved)
-	me.Admin = s.AdminReaches(r, viewer, "")
-	me.Origins = s.Deps.WhoamiOrigins
-	routing.WriteJSON(w, http.StatusOK, me)
-}
-
-func MeOf(r *http.Request, actor model.Actor, human bool) MeV2 {
-	me := MeV2{Kind: "agent", Project: actor.Project, ProjectLost: core.TieOf(actor).Lost(), Service: actor.Service, Scopes: WhoamiScopes(actor.Credential)}
+func MeOf(r *http.Request, actor model.Actor, human bool) me.MeV2 {
+	who := me.MeV2{Kind: "agent", Project: actor.Project, ProjectLost: core.TieOf(actor).Lost(), Service: actor.Service, Scopes: WhoamiScopes(actor.Credential)}
 	switch {
 	case human:
-		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
+		who.Kind, who.Person, who.Project, who.Service = "user", new(actor.ID), nil, nil
 	case actor.Owner != nil && (actor.Credential == nil || !actor.Credential.ResultsOnly):
-		me.Person = new(model.CanonicalLogin(*actor.Owner))
+		who.Person = new(model.CanonicalLogin(*actor.Owner))
 	}
 	if !human && actor.Kind == "session" && actor.ID != "" {
-		me.Session = new(actor.ID)
+		who.Session = new(actor.ID)
 	}
 	if actor.Credential != nil && !actor.Credential.Cut.IsZero() {
-		me.Cut = new(core.CutText(actor.Credential.Cut))
+		who.Cut = new(core.CutText(actor.Credential.Cut))
 	}
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
-		me.ProjectScope = new(actor.Credential.ProjectScope)
+		who.ProjectScope = new(actor.Credential.ProjectScope)
 	}
 	_, broker := ciphertoken.Presented(r)
-	me.SignInRequired = core.SignInRefusal(actor, broker) != nil
-	return me
+	who.SignInRequired = core.SignInRefusal(actor, broker) != nil
+	return who
 }
 
 type agentTokensV2Query struct {

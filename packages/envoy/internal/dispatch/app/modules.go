@@ -59,6 +59,7 @@ var modules = []Module{
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
 	{Name: "credential-requests", Build: credentialRequests},
 	{Name: "grants", Build: grants},
+	{Name: "me", Build: meModule, Served: []string{"GET /me"}},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {

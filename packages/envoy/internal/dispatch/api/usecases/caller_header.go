@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"bufio"
+	"github.com/sjawhar/envoy/dispatchops/me"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -153,7 +154,7 @@ func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // connection's deadlines reaches it through this wrapper.
 func (w *callerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func callerHeaderValue(me apiaccess.MeV2) string {
+func callerHeaderValue(me me.MeV2) string {
 	field := requestkit.AppendSFText(append(make([]byte, 0, 160), "kind="...), me.Kind)
 	for _, member := range [...]struct {
 		key   string
