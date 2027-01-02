@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  Dispatch no longer knows the setting `DISPATCH_NATIVE_REMOVAL_STEP`, of which it read nothing.
+  Unset it before you move to this release: `envoy-dispatch config check` exits nonzero while the
+  variable is set, `envoy-dispatch migrate` names it in a `WARNING` line and goes on, and the server
+  ignores it.
+time: 2027-01-02T04:31:24Z
+custom:
+  Issue: INFRA-9354

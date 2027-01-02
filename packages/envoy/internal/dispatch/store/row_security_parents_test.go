@@ -20,7 +20,7 @@ func TestEveryTableStatesWhereItsProtectionComesFrom(t *testing.T) {
 
 func TestTheRegistryRefusesATableWithoutAStatedSource(t *testing.T) {
 	t.Parallel()
-	source := rowOf("messages", "p.id = t.message_id")
+	source := rowOf("comments", "p.id = t.comment_id")
 	quoted := RowSecurityTable{Class: RowSecurityLink, Owner: deploymentOwned, Targets: from{source}, EachTarget: true}
 	for _, row := range []struct {
 		name, refusal string
@@ -31,7 +31,7 @@ func TestTheRegistryRefusesATableWithoutAStatedSource(t *testing.T) {
 		{"a parent's home project alone", "takes only its home project", RowSecurityTable{Class: RowSecurityProject, Parents: from{source}}},
 		{"a target's home project alone", "takes only its home project", quoted},
 		{"the second projects of another edge", "takes only its home project", RowSecurityTable{Class: RowSecurityLink, Parents: from{source},
-			Targets: from{secondProjectOf(rowOf("messages", "p.id = t.reply_id"))}, EachTarget: true}},
+			Targets: from{secondProjectOf(rowOf("comments", "p.id = t.reply_id"))}, EachTarget: true}},
 		{"the second projects of the same edge", "", RowSecurityTable{Class: RowSecurityLink, Parents: from{source},
 			Targets: secondProjectsOf(from{source}), EachTarget: true}},
 		{"a home project alone, with the reason", "", RowSecurityTable{Class: RowSecurityProject, Parents: from{source}, HomeOnly: "it copies nothing"}},
@@ -44,7 +44,7 @@ func TestTheRegistryRefusesATableWithoutAStatedSource(t *testing.T) {
 	} {
 		classes := RowSecurityList{
 			"issues":   {Class: RowSecurityProject, Placed: "itself"},
-			"messages": {Class: RowSecurityLink, Owner: deploymentOwned, Targets: secondProjectsOf(from{rowOf("messages", "p.id = t.in_reply_to")}), EachTarget: true},
+			"comments": {Class: RowSecurityLink, Owner: deploymentOwned, Targets: secondProjectsOf(from{rowOf("comments", "p.id = t.answers")}), EachTarget: true},
 			"copy":     row.copy,
 		}
 		err := classes.refuseUnstatedSource("copy")
@@ -58,11 +58,11 @@ func TestTheRegistryNamesEachFaultOfATable(t *testing.T) {
 	t.Parallel()
 	err := RowSecurityList{
 		"issues":   {Class: RowSecurityProject, Placed: "itself"},
-		"messages": {Class: RowSecurityLink, Owner: deploymentOwned, Targets: secondProjectsOf(from{rowOf("messages", "p.id = t.in_reply_to")}), EachTarget: true},
+		"comments": {Class: RowSecurityLink, Owner: deploymentOwned, Targets: secondProjectsOf(from{rowOf("comments", "p.id = t.answers")}), EachTarget: true},
 		"copy": {Class: RowSecurityLink, Owner: deploymentOwned, Parents: from{rowOf("issues", "p.key = t.issue_key")},
-			Targets: from{rowOf("messages", "p.id = t.message_id"), rowOf("messages", "p.id = t.reply_id")}, EachTarget: true},
+			Targets: from{rowOf("comments", "p.id = t.comment_id"), rowOf("comments", "p.id = t.reply_id")}, EachTarget: true},
 	}.refuseUnstatedSource("copy")
-	for _, fault := range []string{"falls to its owner", "takes only its home project where p.id = t.message_id", "takes only its home project where p.id = t.reply_id"} {
+	for _, fault := range []string{"falls to its owner", "takes only its home project where p.id = t.comment_id", "takes only its home project where p.id = t.reply_id"} {
 		if err == nil || !strings.Contains(err.Error(), fault) {
 			t.Errorf("the registry answers %v, want also %q", err, fault)
 		}

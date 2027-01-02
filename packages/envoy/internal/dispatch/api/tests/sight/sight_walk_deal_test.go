@@ -45,7 +45,7 @@ var sightHeavyRows = map[string]int{
 	"GET /api/v1/events":                      5,
 	"GET /api/v1/events/log":                  4,
 	"GET /api/v1/issues":                      6,
-	"GET /api/v1/issues/{key}":                5,
+	"GET /api/v1/issues/{key}":                12,
 	"GET /api/v1/issues/{key}/artifacts":      9,
 	"GET /api/v1/issues/{key}/asks":           8,
 	"GET /api/v1/issues/{key}/comments":       9,

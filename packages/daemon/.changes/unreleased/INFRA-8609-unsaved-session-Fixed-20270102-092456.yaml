@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  An agent gets its later tasks also when the daemon ended just after Dispatch gave it a task.
+  If the daemon ended after Dispatch confirmed the task and before it saved the agent's session, and the agent then reported that task, the daemon never saw the report as that agent's, and each later task of the agent waited without end.
+time: 2027-01-02T09:24:56Z
+custom:
+  Issue: INFRA-8609

@@ -170,7 +170,26 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
+func LockClickHouseMigration() Take {
+	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
+}
+
+// LockGitHubGraphQLSlot takes installation's key of the GraphQL lane bulk names, for the session
+// of that lane's connection it is taken on.
+func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
+	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
+}
+
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
+}
+
+func LockWorkflowTaskAttemptKeysFill() Take {
+	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
+}
+
 func LockSessionOwners(logins []string) Take {
 	t := take(&SessionOwner, Exclusive, Transaction, "", logins)
 	t.keys = logins
@@ -406,6 +425,10 @@ func LockMeaningGraphBuilds() Take {
 	return take(&MeaningGraphBuilds, Shared, Session, "", MeaningGraphBuildsKey)
 }
 
+// LockGitHubSnippetCache takes the lock of the snippet cache's publication, of the deletion of a
+// name's files when the name passes to another repository, and of the cache's prune.
+func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
+
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {
 	return TakeOf(&MergeBotStagingStart, Exclusive, Transaction, repo)
@@ -416,16 +439,11 @@ func LockCILaneControls() Take {
 	return take(&CILaneControls, Exclusive, Transaction, "")
 }
 
-// LockCILoss takes the lock of one receipt debt, receipt being its copy stream, its stream epoch
-// and the receipted object's key, joined by colons.
-func LockCILoss(receipt string) Take {
-	return TakeOf(&CILoss, Exclusive, Transaction, receipt)
-}
-
-// LockCILosses takes the locks of receipts in one statement, each key once and in the order of the
-// keys.
+// LockCILosses takes the locks of receipt debts in one statement, each key once and in the order of
+// the keys. Each of receipts is a debt's copy stream, its stream epoch and the receipted object's key,
+// joined by colons.
 func LockCILosses(receipts []string) Take {
-	return Take{row: &CILoss, statement: CILoss.Statements[1], args: []any{receipts},
+	return Take{row: &CILoss, statement: CILoss.Statements[0], args: []any{receipts},
 		keys: distinctKeys(append([]string{}, receipts...))}
 }
 
@@ -433,7 +451,7 @@ func LockCILosses(receipts []string) Take {
 // granted, one for each place of receipts. Read them through Query; it goes out alone, never in a
 // batch.
 func TryCILosses(receipts []string) Take {
-	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
+	return answeringGrants(&CILoss, CILoss.Statements[1], receipts)
 }
 
 // LockGitHubSendAllowances takes the locks of the GitHub send shares keys in one statement, each

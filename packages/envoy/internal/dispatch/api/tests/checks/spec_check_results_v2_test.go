@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
@@ -30,11 +29,6 @@ import (
 
 func v2ResultsPath(project string) string {
 	return "/api/v2/projects/" + project + "/spec-check-results"
-}
-
-func postV2Result(t *testing.T, rig *testserver.SpecResultsRig, project, token string, body any) *httptest.ResponseRecorder {
-	t.Helper()
-	return rig.Serve(rig.Caller.Presenting(t, http.MethodPost, v2ResultsPath(project), token, body))
 }
 
 func readV1SpecResults(t *testing.T, rig *testserver.SpecResultsRig, project, query string) []json.RawMessage {
@@ -116,10 +110,10 @@ func seedSpecRows(t *testing.T, rig *testserver.SpecResultsRig, seed func(ctx co
 func TestAV2ResultWriteStoresWhatTheV1WriteStores(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRig(t)
-	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)))
+	apitest.Stored201(t, rig.Serve(rig.Caller.Presenting(t, http.MethodPost, "/api/v1/projects/"+apitest.SpecResultsProject+"/results", rig.Token(nil), apitest.PassOf(apitest.ProbeCheck))))
 	body := apitest.PassOf(apitest.ProbeCheck)
 	body["zz_undeclared"] = "a member the route does not declare"
-	written := postV2Result(t, rig, apitest.SpecResultsProject, rig.Token(nil), body)
+	written := rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), body)
 	answered := apitest.Stored201(t, written)
 
 	stored := readV1SpecResults(t, rig, apitest.SpecResultsProject, "commit="+apitest.SpecResultsCommit)
@@ -246,7 +240,7 @@ func TestAV2ResultWriteAnswersOneCodeForAGitHubReadThatFailed(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			setUp(rig.Github)
-			refused := postV2Result(t, rig, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck))
+			refused := rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck))
 			rig.RefusedWith(t, refused, http.StatusBadGateway, apicode.GitHubUnreadable.Name())
 		})
 	}
@@ -259,14 +253,14 @@ func TestAResultsTokenCallsTheV2ResultWriteAndNotTheV2Read(t *testing.T) {
 	named.Projects = []string{apitest.SpecResultsProject}
 	const session = "a-session-token-of-the-project"
 	rig.Broker.Says(session, named)
-	rig.RefusedWith(t, postV2Result(t, rig, apitest.SpecResultsProject, session, apitest.PassOf(apitest.ProbeCheck)),
+	rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, session, apitest.PassOf(apitest.ProbeCheck)),
 		http.StatusForbidden, apicode.ResultsScopeRequired.Name())
 	path := v2ResultsPath(apitest.SpecResultsProject) + "?commit=" + apitest.SpecResultsCommit
 	response := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, path, rig.Token(nil), nil))
 	if why := apitest.NotTheGatesRefusal(response, apicode.ResultsOnlyToken.Name(), ""); why != "" {
 		t.Errorf("GET %s %s, want 403 %s", path, why, apicode.ResultsOnlyToken.Name())
 	}
-	apitest.Stored201(t, postV2Result(t, rig, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)))
+	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)))
 }
 
 func TestTheV2ResultsAreTheV1ResultsPageByPage(t *testing.T) {

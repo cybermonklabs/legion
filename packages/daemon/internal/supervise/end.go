@@ -43,9 +43,18 @@ func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	if !owed {
-		return nothingToDo(m, ctx, ev)
+		return dropStoppedTurn(m, ctx, ev)
 	}
 	return endSession(m, ctx, ev)
+}
+
+func dropStoppedTurn(m *Machine, ctx context.Context, ev Event) error {
+	request := ev.(RequestEnd)
+	if !request.dropsTurn() || endFenced(m.claim, request) || m.leftTree(request, m.claim.Tree) ||
+		m.endNamesAnotherStart(request) || !m.dropTurn() {
+		return nil
+	}
+	return m.persist(ctx)
 }
 
 func endSession(m *Machine, ctx context.Context, ev Event) error {
@@ -72,8 +81,15 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		kind, cut = releaseEnd, "the daemon ended the session in its turn: the project release's bound passed"
 	}
 	release := request.Release && !request.ProjectRelease
+	if m.claim.State == StateWorking && !m.deadTurn() && !request.CutsTurn {
+		m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
+		return ErrInTurn
+	}
+	if request.dropsTurn() {
+		m.dropTurn()
+	}
 	if m.claim.State == StateWorking {
-		if !m.deadTurn() && request.CutsTurn {
+		if !m.deadTurn() {
 			m.log.Info("supervise: the end cuts the claim's turn off", "reason", reason, "projectRelease", request.ProjectRelease)
 			if m.compacting == nil {
 				if err := m.interrupted(ctx, cut, ordinaryEnd); err != nil {
@@ -81,10 +97,6 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 				}
 			}
 			return m.endNow(ctx, kind, release)
-		}
-		if !m.deadTurn() {
-			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
-			return ErrInTurn
 		}
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
@@ -251,6 +263,9 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 		m.claim.ArchitectExitStep = ""
 	}
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
+	if kind == closeEnd || kind == exitEnd {
+		m.dropTurn()
+	}
 	if kind == askedStopEnd {
 		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
 		m.stopRow = 0

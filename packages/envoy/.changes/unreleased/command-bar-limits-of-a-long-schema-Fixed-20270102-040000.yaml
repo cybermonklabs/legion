@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The command bar's agent reads the limits of this server from the whole schema.
+  A schema above 1 MiB was cut before the limits were taken from it, and the agent got
+  an error in their place.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10462

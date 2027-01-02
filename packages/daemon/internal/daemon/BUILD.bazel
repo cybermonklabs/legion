@@ -25,6 +25,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/agenthistory",
+        "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -208,7 +209,7 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    shards = 112,  # keep
+    shards = 109,  # keep
     shared_inner = True,  # keep
     tags = [
         "cpu:10",
@@ -390,6 +391,7 @@ go_test(
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -459,6 +461,29 @@ go_tagged_test(
     tools = [
         "jj",
         "quint",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "issue_create_standin_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(["TestIssueCreateStandinRoutesOwnRole"]),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    gotags = ["e2e"],
+    images = [],
+    race = "off",
+    services = [],
+    tools = [
+        "git",
+        "jj",
     ],
 )
 
