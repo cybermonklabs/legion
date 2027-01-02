@@ -1437,7 +1437,6 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 	if err != nil {
 		return nil, err
 	}
-
 	if leaderless(info) && at == atStart {
 		if info, err = awaitLedStream(ctx, logger, js, afterOpen, Stream); err != nil {
 			return nil, err

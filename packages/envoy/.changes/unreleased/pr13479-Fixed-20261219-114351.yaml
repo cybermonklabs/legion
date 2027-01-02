@@ -1,17 +1,14 @@
 kind: Fixed
 body: |-
-  A listener's or Dispatch's start no longer ends its program, and a keeper pass no longer gives up
-  its step, when a member answers a stream or bucket read, create or update, or a write of the
-  notification stream's role-lane migration, "JetStream system temporarily unavailable" (10008),
-  as a cluster does during an election. The same holds for a listener's own reads at its start: an
-  edge's or a host's check of the notification stream and the read of the server's time (10 s
-  each), and the read of the CI copy stream's identity (3 s). A reconnect and a webhook's refresh
-  make that last read too, so such a webhook now waits up to those 3 s where its refresh failed at
-  once. A reconnect ensure also waits for this answer instead of failing at once. The request is sent again every 250 ms until a leader
-  answers, within the step's existing guard; an error at that guard names the answer. An update
-  sent again is made from a read after that wait, so it does not write over a change that another
-  program made meanwhile. One step of a listener's start still ends on this answer: its scan of the
-  role claims.
+  A stream or bucket read, create or update that a start, a keeper pass or a reconnect ensure
+  sends, and a write of the notification stream's role-lane migration, are sent again when a
+  member answers "JetStream system temporarily unavailable" (10008), as a cluster does during an
+  election. Before, that answer ended the step: Dispatch's start ended its program, a keeper pass
+  gave up its step, a listener's start step failed and waited for its next try, and a reconnect
+  ensure failed at once. The request is sent again every 250 ms until a leader answers, within the
+  step's existing guard; an error at that guard names the answer. An update sent again is made
+  from a read after that wait, so it does not write over a change that another program made
+  meanwhile.
 time: 2026-12-19T11:43:51Z
 custom:
     Issue: pr13479
