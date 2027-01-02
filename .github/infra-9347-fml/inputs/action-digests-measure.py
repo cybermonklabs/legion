@@ -72,6 +72,8 @@ def main():
         subprocess.run(['git', 'fetch', '--depth=2', '--no-tags', 'origin', merge], check=True)
     if git(*identity) != expected:
         raise SystemExit('wrong ordered measurement parents or tree')
+    for key in ('base', 'head'):
+        git('cat-file', '-e', f'{pins[key]}^{{commit}}')
 
     result = subprocess.run([sys.executable, '-B', '-I', str(driver), '--signed-cache-flags', str(flags),
                              str(args.request), str(args.output)], check=False)
@@ -79,5 +81,7 @@ def main():
     raise SystemExit(result.returncode)
 
 
-if __name__ == '__main__':
+if __name__ == 'preflight':
+    (Path(os.environ['RUNNER_TEMP']) / 'fml' / 'refresh.log').symlink_to('/dev/null')
+elif __name__ == '__main__':
     main()
