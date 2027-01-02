@@ -463,6 +463,6 @@ async function markTaken(file: string, state: string, asked: object): Promise<vo
   }
 }
 
-function formsOf(topic: string): readonly string[] {
+export function formsOf(topic: string): readonly string[] {
   return topicForms(normalizeSubscriptionTopic(topic));
 }

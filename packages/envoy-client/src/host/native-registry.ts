@@ -9,7 +9,7 @@ import type { NativeClock } from "../native/clock";
 import { type EnvoyClient, listenerRoleKey, type RoleInfo, UNNAMED_HOLDER } from "../transport";
 import { isOwnSubject } from "./follows";
 import type { RecordView } from "./records";
-import { savedFollows } from "./saved-follows";
+import { formsOf, savedFollows } from "./saved-follows";
 import { notAtEnvoy, unlistedWishes } from "./session-mail-news";
 import { roleKey } from "./session-outage";
 import type { RegistrationAnswer, SessionRegistry } from "./session-registry";
@@ -38,7 +38,10 @@ export interface NativeRegistryOptions {
 
 export interface NativeRegistry extends SessionRegistry {
   sync(view?: RecordView, knownTopics?: readonly string[]): Promise<void>;
-  follow(topics: readonly string[], view?: RecordView): Promise<RegistrationAnswer>;
+  follow(
+    topics: readonly string[],
+    view?: RecordView
+  ): Promise<RegistrationAnswer & { readonly isCut: boolean }>;
   roleAnswered(role: RoleName, isHeld: boolean): void;
   roles(): readonly RoleName[];
   claimUnderWay(role: string): string | undefined;
@@ -118,13 +121,19 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     async follow(topics, given) {
       const view = given ?? (await options.view());
       const atEnvoy = new Set(followsIn(view));
+      const saved = new Set([...atEnvoy, ...(known ?? [])]);
       for (const topic of notAtEnvoy(view)) atEnvoy.delete(topic);
       const wanted = topics.filter((topic) => !atEnvoy.has(topic) && isFollow(topic));
+      let isCut = false;
       if (wanted.length > 0) {
-        await native.change(wanted.map((topic) => ({ topic, kind: "follow" })));
+        const wasSaved = (topic: string) => formsOf(topic).some((form) => saved.has(form));
+        const made = await native.change(
+          wanted.map((topic) => ({ topic, kind: "follow", wasSaved: wasSaved(topic) }))
+        );
+        isCut = made.isCut === true;
         for (const topic of wanted) known?.add(topic);
       }
-      return { ...interest(topics), subagentDirect: true };
+      return { ...interest(topics), subagentDirect: true, isCut };
     },
     async unsubscribe(input) {
       if (input.sessionID !== sessionID) {

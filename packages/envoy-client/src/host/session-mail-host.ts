@@ -93,8 +93,10 @@ import {
   savedListOf,
   stepOfNews,
   stepOfWishes,
+  type TopicWish,
   topicOrder,
   wholeListStep,
+  withoutTakenOff,
 } from "./session-mail-news";
 import {
   COMMAND_NOT_RUN,
@@ -266,9 +268,9 @@ export interface OpenSessionMail {
   readonly options: SessionMailOptions;
   readonly removals: Pick<Removals, "connected" | "start"> | undefined;
   change(
-    wanted: readonly Pick<TopicChange, "topic" | "kind">[],
+    wanted: readonly TopicWish[],
     handOn: (changes: readonly TopicChange[]) => void
-  ): Promise<{ readonly refused: readonly string[] }>;
+  ): Promise<{ readonly refused: readonly string[]; readonly isCut?: boolean }>;
   saveAsked(asked: readonly string[]): Promise<void>;
   releaseRole(role: RoleName): void;
   tellGrant(role: RoleName, text?: string): void;
@@ -587,11 +589,17 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return empty.value;
   };
 
-  const append = async (...news: readonly NewRecord[]): Promise<void> => {
+  const appendWhile = async (
+    may: ((current: RecordView) => boolean) | undefined,
+    ...news: readonly NewRecord[]
+  ): Promise<boolean> => {
     const saved = news.map(({ kind, payload }) =>
       hostRecord(binding, kind, payload, now(), newId())
     );
-    await ask(savesOnce(records, binding, saved));
+    return (await ask(savesOnce(records, binding, saved, may))).kind !== "refused";
+  };
+  const append = async (...news: readonly NewRecord[]): Promise<void> => {
+    await appendWhile(undefined, ...news);
   };
 
   const untilGone = ({ signal }: OpenMail, count: () => () => void): (() => void) => {
@@ -2274,10 +2282,22 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const wishes = wanted.filter(({ topic }) => topic !== "");
       const refused = wanted.flatMap(({ topic }) => (topic === "" ? [topic] : []));
       if (wishes.length === 0) return { refused };
-      const { step, changes } = stepOfWishes(await view(), wishes, newId);
-      await keep(step);
-      handOn(changes);
-      return { refused };
+      const saveAsks = async (wanted: readonly TopicWish[]): Promise<number> => {
+        const current = await view();
+        const asked = withoutTakenOff(current, wanted);
+        if (asked.length === 0) return 0;
+        const { step, changes } = stepOfWishes(current, asked, newId);
+        let left = asked;
+        const isSaved = await appendWhile((now) => {
+          left = withoutTakenOff(now, asked);
+          return left.length === asked.length;
+        }, step);
+        if (!isSaved) return saveAsks(left);
+        showOwed();
+        handOn(changes);
+        return asked.length;
+      };
+      return { refused, isCut: (await saveAsks(wishes)) < wishes.length };
     });
   if (setup.removals !== undefined) {
     const { handOn, ...removalHost } = setup.removals;

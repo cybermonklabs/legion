@@ -414,12 +414,13 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       const view = await takeSaved(current)
       if (view === undefined) return
       const followed = topics()
-      await current.registry.follow(followed, view)
+      const { isCut } = await current.registry.follow(followed, view)
       await current.session.saveAsked(host.asked())
       settle(
         unsaved,
         marked.filter(({ topic, kind }) => kind === "follow" && followed.includes(topic)),
       )
+      if (isCut) await takeSaved(current)
     },
     answeredByListener(topics) {
       if (relay === undefined || way === undefined) return

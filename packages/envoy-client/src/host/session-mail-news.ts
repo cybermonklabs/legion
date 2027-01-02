@@ -17,7 +17,7 @@ import {
   type NativeSessionPayload,
   type Notice,
 } from "./records-native";
-import { followChange, type SavedFollows, savedFollows } from "./saved-follows";
+import { followChange, formsOf, type SavedFollows, savedFollows } from "./saved-follows";
 import type { SessionMailOptions, SessionNews, SessionWord } from "./session-mail";
 import {
   addedBackWords,
@@ -399,6 +399,21 @@ export function stepOfNews(
   return follows === undefined && Object.keys(payload).length === 0
     ? undefined
     : step(payload, follows);
+}
+
+export type TopicWish = Pick<TopicChange, "topic" | "kind"> & { readonly wasSaved?: boolean };
+
+export function withoutTakenOff(
+  view: RecordView,
+  wishes: readonly TopicWish[]
+): readonly TopicWish[] {
+  const { state, leftSinceListed } = savedFollows(view);
+  const followed = new Set(state?.topics);
+  return wishes.filter(
+    ({ topic, wasSaved }) =>
+      wasSaved !== true ||
+      formsOf(topic).some((form) => followed.has(form) || leftSinceListed.has(form))
+  );
 }
 
 export function stepOfWishes(
