@@ -94,8 +94,8 @@ func (w *sightWalk) ofOthers(inside sightInside) []string {
 		select id::text from going_requests where author->>'id' <> $1
 		union all select id::text from going_runs where author_login <> $1
 		union all select id::text from definitions where $2 and person <> $3
-		union all select id::text from messages where $2 and issue_key is null
-			and author->>'id' <> $3 and author->>'id' <> all($4) and coalesce(target, '') <> all($5)
+		union all select id::text from comments where $2 and direct_session_id is not null
+			and author->>'id' <> $3 and author->>'id' <> all($4) and coalesce(answer_target, 'session:' || direct_session_id) <> all($5)
 		union all select id::text from artifacts where $2 and issue_key is null and session_id <> all($4)`,
 		caller, inside.reader.limited, inside.person, inside.agents, addresses)
 	if err != nil {
