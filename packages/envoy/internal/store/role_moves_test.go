@@ -192,6 +192,40 @@ func TestAReleaseWhoseRoleMovesIsDoneWhereTheRoleIsServed(t *testing.T) {
 	}
 }
 
+func TestAReleaseBesideAMovingGroupFreesAClaimThatOnlyTheLeaderKnows(t *testing.T) {
+	t.Parallel()
+	const role, holder = "legion-controller", "ses_release_copy_behind"
+	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
+	guardByMoves(t, reg)
+	read := reg.roleKV
+	reg.roleKV = bus.NewKeyValue(roleCopyBehindKV{KeyValue: read.Legacy(), leader: read, role: role}, read.WatchHandle(), read.Streams())
+	release := RoleReleaseAuthority{ClientInstanceID: roleClaimInstance}
+
+	_, err := reg.Remove(t.Context(), holder, []string{contracts.RoleTopicPrefix + role}, release, nil)
+
+	claim, readErr := reg.RoleClaimFromLeader(t.Context(), role)
+	if err != nil || readErr != nil || claim.HolderSessionID != "" {
+		t.Errorf("the release answered %v and the claim stands as %+v (%v), want it free", err, claim, readErr)
+	}
+}
+
+type roleCopyBehindKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+	role   string
+}
+
+func (kv roleCopyBehindKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.role {
+		return nil, natsgo.ErrKeyNotFound
+	}
+	return kv.KeyValue.Get(key)
+}
+
+func (kv roleCopyBehindKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
 func TestARenewalDuringWhichItsRoleMovesDoesNotCount(t *testing.T) {
 	t.Parallel()
 	const first, second, holder = "legion-controller", "legion-planner", "ses_moving_renewal"
