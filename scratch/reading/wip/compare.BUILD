@@ -30,6 +30,7 @@ go_test(
     timeout = "short",
     srcs = [
         "causes_test.go",
+        "code_forms_test.go",
         "code_test.go",
         "documents_test.go",
         "generated_test.go",

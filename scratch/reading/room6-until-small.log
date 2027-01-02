@@ -1,0 +1,121 @@
+legion-remote-test: 13:27:34Z +0s ref 60835fee6b407d33e3167a64b49033b0f1ab291e, run 20270102T132206Z-60835fee6b40-d3cd, class build, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2, 8 CPUs visible, kernel 4.19.0-gvisor, AppArmor none
+legion-remote-test: 13:27:34Z +0s bucket: theorem-build-io-us-central1, this pod's BUILD_IO_BUCKET
+legion-remote-test: 13:27:34Z +0s image holds 20 of the 21 apt packages, not postgresql-client-18
+legion-remote-test: 13:27:37Z +3s deb set: postgresql-client-18 from gs://theorem-build-io-us-central1/out/legion/assets/debs/d13c5d8dcf6892a5358f378f22cde42e8eb3395e07447cf703fb380cc4fb1e06.tar, installed by apt from its signed PGDG index, nothing fetched
+legion-remote-test: 13:27:37Z +3s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+legion-remote-test: 13:27:38Z +4s asset copy: go1.27.5.linux-amd64.tar.gz from gs://theorem-build-io-us-central1/out/legion/assets/sha256/174b28eaedab…, no fetch from go.dev
+go version go1.27.5 linux/amd64
+legion-remote-test: 13:27:40Z +6s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 02edb411aecc…): downloading
+legion-remote-test: 13:27:41Z +7s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 13:27:41Z +7s toolchain: go1.27.5, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.53.0, tmux 3.5a, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e
+legion-remote-test: 13:27:41Z +7s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 13:28:04Z +30s source: from the build I/O bucket over Private Google Access, no fetch from github.com: in/legion-remote-test/src/history-b31216acb54cf2a005c183c4292decfe125b1f6a-20270102.bundle, in/legion-remote-test/src/run-6ae942eb4b2004f5a0ccdac56e7ed252a64906716ab4522e61e9674a46a60000.bundle and 1 tip pack(s); 259197 non-blob objects across the staged histories
+legion-remote-test: 13:28:10Z +36s checked out 60835fee6b407d33e3167a64b49033b0f1ab291e Dispatch: give the settlement's case without an answer its own name (INFRA-8402)
+legion-remote-test: 13:28:10Z +36s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 13:28:11Z +37s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1255, shared_preload_libraries [pg_textsearch], nats-server 2.15.4 with JetStream
+legion-remote-test: 13:28:11Z +37s the sidecar allows 10 prepared transactions
+legion-remote-test: 13:28:15Z +41s go cache: restored gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/sh.tar.gz, generation 1798896477446184: 96141472 compressed bytes, 3945 entries, in 4 s; expired test results and refreshed trim.txt
+legion-remote-test: 13:28:23Z +49s go module cache: gs://theorem-build-io-us-central1/out/legion/gomod/781f7304d87e055efe8bfddad0663335445cb2c33a9f72ce0c6b6df821d33ae0.tar as the command's first GOPROXY, file:///work/gomodproxy
+legion-remote-test: 13:28:23Z +49s setup done: since the pod started its network received 1224095282 bytes and sent 1969851 bytes, every interface but lo
+legion-remote-test: 13:28:23Z +49s running in . as uid 1000: cd packages/envoy; T="$TMPDIR"; export GOWORK=off GOFLAGS=-p=8
+show(){ echo "=== STEP $1 $2"; grep -v '^=== \(RUN\|PAUSE\|CONT\)\|^ok \|no test files\|cloned from dispatch\|go: downloading' $3 | cut -c1-${5:-700} | head -${4:-120}; }
+D=./internal/dispatch
+go mod download > /dev/null 2>&1
+go test -vet=off -gcflags=-e -tags testhooks -run '^$' $D/docs/... $D/pmdoc $D/doctext/... > $T/types 2>&1; show TYPES $? $T/types 200
+go vet -tags testhooks $D/... > $T/vet 2>&1; V=$?; show VET $V $T/vet 200
+go build ./... > $T/build 2>&1; B=$?; show BUILD $B $T/build
+[ $V = 0 ] && [ $B = 0 ] || { echo "=== STOPPED"; exit 0; }
+go test -tags testhooks $D/docs/roomtext $D/doctext/... $D/pmdoc $D/refs $D/versions > $T/small 2>&1; show SMALL $? $T/small 260
+go test -tags testhooks -c -o $T/docs.test $D/docs && cd $D/docs
+timeout 2700 $T/docs.test -test.timeout 44m -test.v > $T/docs 2>&1; echo "=== STEP DOCS $?"
+grep -c '^--- PASS' $T/docs; grep '^--- FAIL\|^panic\|^    --- FAIL' $T/docs | cut -c1-200 | head -300
+echo "=== DETAIL"; python3 - $T/docs <<'P'
+import re,sys
+t=open(sys.argv[1],errors='replace').read().split('\n')
+out=[];cur=None
+for l in t:
+    m=re.match(r'^\s*--- (FAIL|PASS|SKIP): (\S+)',l)
+    if m: cur=m[1]=='FAIL'; n=0
+    if l.startswith('=== ') : continue
+    if cur and n<14 and 'cloned from dispatch' not in l: out.append(l[:600]); n+=1
+print('\n'.join(out[:2500]))
+P
+tail -60 $T/docs | cut -c1-300
+legion-remote-test: the test command runs on CPUs 0-7
+=== STEP TYPES 0
+=== STEP VET 0
+=== STEP BUILD 0
+=== STEP SMALL 1
+--- FAIL: TestAPieceKeepsItsReferencesToFootnotesOutsideIt (0.70s)
+    gocopy_test.go:501: with more marks in its label than a text can hold: Source is [{Path:0 Type:paragraph SavedID: From:0 To:413 Typed:<nil>} {Path:1 Type:bullet_list SavedID: From:415 To:420 Typed:<nil>} {Path:1.0 Type:list_item SavedID: From:415 To:420 Typed:<nil>} {Path:1.0.0 Type:paragraph SavedID: From:417 To:420 Typed:<nil>}], want that of the piece without footnotes outside it, []
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/doctext	7.651s
+--- FAIL: TestEveryFunctionOfPmdocHasAClass (0.34s)
+    callers_test.go:68: name pmdoc.HasSecondMarker once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.KeepsItsFrame once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.Layout.Blocks once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.Layout.FootnoteLabels once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.Layout.Incremental once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.Layout.WithoutReading once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.LayoutOf once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.ListsBefore once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.OffsetsIn once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.RenderedDocument.Assembled once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.RenderedDocument.UnitRange once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.ShapeOf once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.TextReading.CountedBy once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.TextReading.Grown once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+--- FAIL: TestEveryCallThatGoesHasATask (8.07s)
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/ci_check.go	checkWords.of	pmdoc.RenderWithBlockOffsets
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/edit_batches.go	Service.finishBatch	pmdoc.RenderedDocument.RunsTo
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/image_links_fit.go	wholeRendering	docs.renderTreeWithLayout
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/mutation.go	Service.writtenRendering	pmdoc.Layout.Reading
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/mutation.go	Service.writtenRendering	pmdoc.Layout.WithReading
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/mutation.go	renderedTree.serving	pmdoc.Node.RendersAs
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/preloaded_edit.go	Service.bringForward	pmdoc.RenderedDocument.ReadChanges
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/preloaded_edit.go	Service.bringForward	pmdoc.RenderedDocument.RunsTo
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/room_text.go	roomRendering.publish	pmdoc.Layout.Reading
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/roomtext/room.go	isRead	pmdoc.Layout.Reading
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/roomtext/room.go	isRead	pmdoc.TextReading.Known
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/roomtext/step.go	Text.At	pmdoc.Layout.WithReading
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/roomtext/step.go	countedBy	pmdoc.Layout.Reading
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/roomtext/step.go	countedBy	pmdoc.Layout.WithReading
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/roomtext/step.go	countedBy	pmdoc.TextReading.CountedBy
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/roomtext/step.go	written	pmdoc.Layout.WithoutReading
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/roomtext/step.go	written	pmdoc.LayoutOf
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/roomtext/step.go	written	pmdoc.RenderWithLayout
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/settlement_version.go	settlement.storeReading	pmdoc.Layout.Reading
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/ask_text.go	Service.askedFrom	docs.renderDocumentTree
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/ask_text.go	Service.askedFrom	docs.renderTokenTree
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/close_prepare.go	Service.stageCloseVersion	docs.renderTreeWithLayout
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/close_prepare.go	renderBeforeClose	docs.renderTreeWithOffsets
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/document_reads.go	Service.TextWithBlocks	docs.renderDocumentTree
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/document_reads.go	Service.TextWithTokenAndBlocks	docs.renderDocumentTree
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/document_reads.go	Service.indexedDocument	docs.renderDocumentTree
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/document_reads.go	Service.latestTextUnder	docs.renderTokenTree
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/document_reads.go	documentBlocks	docs.renderDocumentTree
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/edit_batches.go	renderedAfter	pmdoc.RenderedDocument.RunsTo
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/edit_batches.go	splicedRendering	pmdoc.Layout.Splice
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/mutation.go	writtenRendering	pmdoc.Layout.Reading
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/mutation.go	writtenRendering	pmdoc.Layout.WithReading
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/mutation.go	writtenRendering	pmdoc.Node.RendersAs
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/preloaded_edit.go	Service.readPreloaded	pmdoc.Layout.WithReading
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/preloaded_edit.go	preloadedEdit.bringForward	pmdoc.Layout.WithReading
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/preloaded_edit.go	preloadedEdit.bringForward	pmdoc.RenderedDocument.ReadChanges
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/rebuild.go	Service.RebuildDocument	docs.renderTreeWithOffsets
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/rebuild_source.go	storedText	docs.renderTreeWithOffsets
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/reference_excerpts.go	versionTree	pmdoc.ParseRendering
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/replica.go	roomRendering.splice	pmdoc.Layout.Splice
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/replica.go	roomRendering.withSettledReading	pmdoc.Layout.WithReading
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/settlement_read.go	settlement.readLocked	docs.renderTreeWithLayout
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/settlement_version.go	settlement.commitVersion	docs.renderTreeWithLayout
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/settlement_version.go	settlement.versionAgain	docs.renderTreeWithLayout
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/shadow.go	roomShadow.renderLocked	docs.renderFragmentMarkdown
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/tree.go	documentMarkdownValidWithOffsets	pmdoc.ValidDocument.RenderWithBlockOffsets
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/tree.go	documentRenderingValidWithLayout	pmdoc.ValidDocument.RenderWithLayout
+    callers_test.go:99: the call is gone: take it out of testdata/calls/reading.json: internal/dispatch/docs/version_writes.go	Service.snapshotVersion	pmdoc.OtherRenderer
+    callers_test.go:99: the call is gone: take it out of testdata/calls/uploads.json: internal/dispatch/docs/image_links_fit.go	fitWithoutImageLinks	docs.renderTree
+    callers_test.go:99: the call is gone: take it out of testdata/calls/uploads.json: internal/dispatch/docs/image_links_fit.go	fitWithoutImageLinks	docs.renderTreeWithLayout
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/doctext/callers	8.085s
+FAIL

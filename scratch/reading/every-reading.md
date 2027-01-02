@@ -8,5 +8,7 @@ Post on the task's thread once the labels are built on the joined head. In each 
 - An approval carries: TestAnApprovalCarriesOverTheOtherWritersSpelling, TestACodecWithoutAnAnswerLeavesAnApprovalAndItsVersionAlone, TestATextInBothSpellingsIsTheSameDocument
 - Questions (implementer-11): TestAQuestionsWordsGoThroughTheCodec, TestAQuestionThatReadsBackWithTheSameWordsIsTaken, TestADecidedWordingWithoutAnAnswerIsPutBackLater, TestACopiedQuestionGetsItsOwnIDInTheVersion
 - Quotes (implementer-11): TestAQuoteFindsTheSamePlaceWithEitherCopy, TestAQuoteIsSoughtInTheDocumentAsItStandsAfterTheReading, TestAQuoteThatNobodyReadIsNotRefusedAsNotFound
-- Still to name: the checks (reading-checks), the size limit (edits-rules, judgeStored), the refusals (reading-refusals), one test for each form of the answer about code (R3), among them a reference on an indented line under a table.
+- A reference in code, one row for each form of R3: TestTheEditorChangesTheAnswerAboutCodeInEachNamedForm (package doctext/compare, both real copies; the first row is the indented line under a table)
+- Checks (implementer-11, reading-checks): TestTheWordsOfACheckDoNotDependOnItsSpelling, TestAJoinedApprovalHoldsWhenTheWriterChanges
+- Still to name: a document with an indented line under a table whose reference makes no link in the index (package refs or docs, with the real code); the size limit (edits-rules, judgeStored); the refusals (reading-refusals, implementer-16: server-refusals.test.ts and the adapter's Go tests).
 - At the join: change the tests of reading-stored and reading-words in package docs from doctexttest.Respelled() to editorsCopy(t) where their text has one spelling for each copy.
