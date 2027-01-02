@@ -284,7 +284,7 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 }
 
 const newestPullRequestHeadQuery = `
-	select coalesce(read_via, repo), case when read_via is null then '' else repo end, number, head_sha from pull_request_heads
+	select coalesce(read_via, repo), case when read_via is null then '' else repo end as pull_repo, number, head_sha from pull_request_heads
 	where issue_key = $1 and state in ('open', 'merged')
 	order by state = 'open' desc, ` + NewestMergeFirst + `
 	limit 1`
