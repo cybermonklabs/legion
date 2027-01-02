@@ -224,6 +224,9 @@ func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, befo
 	after.connected = after.connected && answered
 	flushRead(ctx, conn, subject, before, after, nil)
 	err := confirmedAcross(subject, before, after)
+	if uncertain, ok := errors.AsType[*publishUncertain](err); ok {
+		uncertain.sent = sendLink{conn: conn, reconnects: before.reconnects}
+	}
 	if err == nil && reusedError(before.lastError) {
 		if p := openPublishIn(ctx); p != nil && p.conn == conn {
 			if heard := p.uncertain(); heard != nil {

@@ -392,6 +392,63 @@ func TestARepeatForADefiniteRefusalKeepsTheLoginItsConnectionGave(t *testing.T) 
 	}
 }
 
+func TestARepeatForADefiniteRefusalGivesNoVerdictOnceItsSendsConnectionLoggedInAgain(t *testing.T) {
+	t.Parallel()
+	const subject = "logins.asked"
+	refused, allowed := loginGrants(subject)
+	for _, row := range []struct {
+		name        string
+		reconnected bool
+	}{
+		{"a connection that logged in again as another user since the send", true},
+		{"a connection still on the link that carried the send", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server := testnats.StartGranted(t, testnats.GrantedUser{User: "refused", Password: "refused", Grant: refused},
+				testnats.GrantedUser{User: "allowed", Password: "allowed", Grant: allowed})
+			var user atomic.Pointer[string]
+			first := "allowed"
+			user.Store(&first)
+			login := nats.UserInfoHandler(func() (string, string) {
+				name := *user.Load()
+				return name, name
+			})
+			conn, err := Dial("relogin", []string{server.URL()}, noEnvironment, WithCredential(login, nil))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(conn.Close)
+			answerOn(t, server.AdminURL, subject)
+			sent := sendLink{conn: conn, reconnects: conn.Stats().Reconnects}
+			if row.reconnected {
+				next := "refused"
+				user.Store(&next)
+				if err := conn.ForceReconnect(); err != nil {
+					t.Fatalf("reconnect: %v", err)
+				}
+				testwait.Until(t, "the connection to log in again", func() (string, bool) {
+					reconnects := conn.Stats().Reconnects
+					return fmt.Sprintf("%d reconnects, connected %t", reconnects, conn.IsConnected()), reconnects > sent.reconnects && conn.IsConnected()
+				})
+			}
+			uncertain := &publishUncertain{subject: subject, violation: fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject), sent: sent}
+			_, definite, verdict := definiteRepeat(testwait.Context(t), definiteOwner(nil, conn), uncertain, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+				return askDefinitely(ctx, nc, &nats.Msg{Subject: subject}, nil)
+			})
+			if row.reconnected {
+				if definite {
+					t.Fatalf("the repeat of a send that went out as allowed, on a connection that has logged in as refused since, gave the verdict %v, want no verdict: the repeat would log in as refused", verdict)
+				}
+				return
+			}
+			if !definite || verdict != nil {
+				t.Fatalf("the repeat of a send on the link that carried it gave definite=%t and %v, want the answer to a repeat as the user that sent it", definite, verdict)
+			}
+		})
+	}
+}
+
 func loginGrants(subject string) (refused, allowed testnats.Grant) {
 	everything := testnats.GrantRules{Allow: []string{">"}}
 	refused = testnats.Grant{Publish: testnats.GrantRules{Allow: []string{"_INBOX.>"}}, Subscribe: everything}

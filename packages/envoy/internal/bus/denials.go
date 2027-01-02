@@ -140,6 +140,21 @@ var ErrPublishUncertain = errors.New("NATS refused a publish to this subject whi
 type publishUncertain struct {
 	subject   string
 	violation error
+	sent      sendLink
+}
+
+type sendLink struct {
+	conn       *nats.Conn
+	reconnects uint64
+}
+
+type sendLinkKey struct{}
+
+func withSendLink(ctx context.Context, err error) context.Context {
+	if uncertain, ok := errors.AsType[*publishUncertain](err); ok && uncertain.sent.conn != nil {
+		return context.WithValue(ctx, sendLinkKey{}, uncertain.sent)
+	}
+	return ctx
 }
 
 func (e *publishUncertain) Error() string {
@@ -179,10 +194,11 @@ var openPublishes struct {
 }
 
 type openPublish struct {
-	conn    *nats.Conn
-	matches func(subject string) bool
-	heard   chan struct{}
-	reading *definiteInbox
+	conn       *nats.Conn
+	matches    func(subject string) bool
+	heard      chan struct{}
+	reading    *definiteInbox
+	reconnects uint64
 
 	armed     bool
 	closed    bool
@@ -202,6 +218,7 @@ func openPublishOn(conn *nats.Conn, matches func(subject string) bool) *openPubl
 		p.closed = true
 		return p
 	}
+	p.reconnects = conn.Stats().Reconnects
 	openPublishes.mu.Lock()
 	defer openPublishes.mu.Unlock()
 	if openPublishes.on == nil {
@@ -332,7 +349,7 @@ func (p *openPublish) uncertain() error {
 	if p.violation == nil {
 		return nil
 	}
-	return &publishUncertain{subject: p.subject, violation: p.violation}
+	return &publishUncertain{subject: p.subject, violation: p.violation, sent: sendLink{conn: p.conn, reconnects: p.reconnects}}
 }
 
 type openPublishKey struct{}
@@ -669,7 +686,7 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
 	if repeat == nil || owner == nil || !errors.Is(err, ErrPublishUncertain) {
 		return none, false, nil
 	}
-	answer, verdict := definiteCall(ctx, owner, repeat)
+	answer, verdict := definiteCall(withSendLink(ctx, err), owner, repeat)
 	if errors.Is(verdict, errNoDefiniteAnswer) {
 		return none, false, nil
 	}
@@ -695,7 +712,7 @@ func probedRefusal(ctx context.Context, owner *Client, write *nats.Msg, err erro
 	if !inert || owner == nil || !errors.Is(err, ErrPublishUncertain) {
 		return nil
 	}
-	_, probed := owner.definiteRequest(ctx, &nats.Msg{Subject: write.Subject, Data: body}, nil)
+	_, probed := owner.definiteRequest(withSendLink(ctx, err), &nats.Msg{Subject: write.Subject, Data: body}, nil)
 	if !errors.Is(probed, ErrPublishDenied) {
 		return nil
 	}
@@ -949,6 +966,7 @@ var (
 	errLoginUnrecorded = errors.New("bus: the connection logs in with a credential callback whose answer the bus did not record, so a connection for a definite answer could log in as another user")
 	errLoginChanged    = errors.New("bus: the credential callback now gives another login than the connection gave, so a connection for a definite answer would log in as another user")
 	errLoginUnplaced   = errors.New("bus: the connection's servers carry more than one login and the connection is not connected, so no connection for a definite answer can log in as it did")
+	errLoginMoved      = errors.New("bus: the connection that carried the send has logged in again since, maybe as another user, so no connection for a definite answer can log in as the send did")
 )
 
 type loginRecord struct {
@@ -1066,10 +1084,14 @@ func (c *Client) definiteURL() string {
 	return ""
 }
 
-func (c *Client) sameLogin(o *nats.Options) error {
+func (c *Client) sameLogin(o *nats.Options, sent sendLink) error {
 	login, one := poolLogin(append([]string{o.Url}, o.Servers...))
-	if !one {
+	pinned := !one
+	if pinned {
 		connected := c.definiteURL()
+		if sent.conn != nil {
+			connected = sent.conn.ConnectedUrl()
+		}
 		if login, one = poolLogin([]string{connected}); connected == "" || !one {
 			return errLoginUnplaced
 		}
@@ -1078,7 +1100,14 @@ func (c *Client) sameLogin(o *nats.Options) error {
 	if login != "" {
 		o.UserInfo = nil
 	}
-	return c.logins.present(o)
+	varies := pinned || o.UserInfo != nil || o.TokenHandler != nil || o.UserJWT != nil
+	if err := c.logins.present(o); err != nil {
+		return err
+	}
+	if varies && sent.conn != nil && (!sent.conn.IsConnected() || sent.conn.Stats().Reconnects != sent.reconnects) {
+		return errLoginMoved
+	}
+	return nil
 }
 
 func (c *Client) definiteConn(ctx context.Context) (*nats.Conn, <-chan error, error) {
@@ -1086,8 +1115,9 @@ func (c *Client) definiteConn(ctx context.Context) (*nats.Conn, <-chan error, er
 		return nil, nil, errNoDefiniteDial
 	}
 	refused := make(chan error, 1)
+	sent, _ := ctx.Value(sendLinkKey{}).(sendLink)
 	own := func(o *nats.Options) error {
-		if err := c.sameLogin(o); err != nil {
+		if err := c.sameLogin(o, sent); err != nil {
 			return err
 		}
 		o.AllowReconnect = false
