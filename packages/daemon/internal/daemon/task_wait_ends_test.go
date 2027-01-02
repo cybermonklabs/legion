@@ -275,6 +275,30 @@ func TestAWaitEndsWhenWhatTheDaemonMissesComesLater(t *testing.T) {
 	})
 }
 
+func TestAWaitThatDispatchTakesLateEndsAloneAndTheNextOneStands(t *testing.T) {
+	t.Parallel()
+	const nextID = "0d9b3b6e-4a0f-4f0e-9a55-6c0f3f6a7b21"
+	r := newLiveWaitRig(t)
+	late := r.snapshot.People
+	r.snapshot.People = nil
+	r.declared()
+	r.runsTurn("turn-2")
+	r.passes(1)
+	r.snapshot.People = late
+	r.passes(1)
+	r.wantEnded("when Dispatch has the wait of turn-1 in turn-2", report.WaitEndInterrupted)
+	next := *late.Waits[0].TaskWait
+	next.ID, next.WakeAt = nextID, r.now.Add(time.Hour)
+	r.snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{ID: nextID, Current: true, TaskWait: &next}}}
+	r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Saved: []string{nextID}})
+	r.rests()
+	r.passes(2)
+	r.ends(3, shimwire.LauncherTurnEnd{Turn: "turn-3", Compaction: true})
+	r.rests()
+	r.passes(2)
+	r.wantEnded("while the wait of turn-2 stands", report.WaitEndInterrupted)
+}
+
 func TestAWaitForItsOwnJobEndsWithTheAgent(t *testing.T) {
 	t.Parallel()
 	yes, no := true, false

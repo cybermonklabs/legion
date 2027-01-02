@@ -62,7 +62,7 @@ const WORDS = {
   change: "Change answer",
   throughToken: "answered through your token",
   agentFilter: /^An agent, through your token/,
-  approval: "An approval can't be changed",
+  approval: "An approval request's answer can't be changed",
   closed: "Closed, so it can't be changed",
   reopened: "Open again: answer it from the Inbox",
   replaced: "Changed since",

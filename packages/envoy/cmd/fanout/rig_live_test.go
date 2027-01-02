@@ -115,14 +115,19 @@ func (n *side) createLogStores(t *testing.T) {
 
 func (n *side) createPrivateProjects(t *testing.T) {
 	t.Helper()
-	const projects = "$KV." + topology.PrivateProjectsBucket + "."
 	testnats.CreateStreamOn(t, n.conn, nats.StreamConfig{
-		Name: "KV_" + topology.PrivateProjectsBucket, Subjects: []string{projects + ">"}, Storage: nats.MemoryStorage, MaxMsgsPerSubject: 1,
+		Name: "KV_" + topology.PrivateProjectsBucket, Subjects: []string{"$KV." + topology.PrivateProjectsBucket + ".>"}, Storage: nats.MemoryStorage, MaxMsgsPerSubject: 1,
 		Metadata: map[string]string{bus.StreamIDMetadataKey: "projects"},
 	})
-	for _, key := range []string{"SECRET", bus.PrivateProjectsSyncedKey} {
+	n.statePrivateProjects(t, "SECRET")
+}
+
+// statePrivateProjects writes the whole list: each private project, and then the key without which no list counts.
+func (n *side) statePrivateProjects(t *testing.T, private ...string) {
+	t.Helper()
+	for _, key := range append(private, bus.PrivateProjectsSyncedKey) {
 		err := testwait.Until(t, "a leader of the private projects", func() (error, bool) {
-			_, err := kvpublish.Update(testnats.Context(t), n.conn, projects+key, []byte(start.Format(time.RFC3339)), 0)
+			_, err := kvpublish.Update(testnats.Context(t), n.conn, "$KV."+topology.PrivateProjectsBucket+"."+key, []byte(start.Format(time.RFC3339)), 0)
 			return err, !errors.Is(err, nats.ErrNoResponders)
 		})
 		if err != nil {

@@ -189,16 +189,6 @@ func TestARestartLeavesAnotherWritersResumeRecord(t *testing.T) {
 	}
 }
 
-func anotherListener(t *testing.T) *SessionConsumers {
-	t.Helper()
-	consumers, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect another listener: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	return consumers
-}
-
 func restartWhoseCreateFails(t *testing.T, consumers *SessionConsumers, session string, filters []string) {
 	t.Helper()
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
