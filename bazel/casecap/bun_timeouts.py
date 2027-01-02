@@ -327,6 +327,301 @@ def parse_sources(sources, compiler):
     return json.loads(raw)
 
 
+HELPER_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+INHERIT = {"inherit": True}
+UNREAD = {"opaque": "an argument after a spread", "resolved": None, "rawText": None}
+
+
+def helper_module(path, specifier, tracked, exports):
+    """The tracked source file that `specifier`, imported by the file at `path`, names: a relative path,
+    with or without its extension or as a directory's index, a `.js` name standing for its `.ts` source,
+    or an export of a workspace package (workspace_exports). None for any other module."""
+    if specifier.startswith(("./", "../")) or specifier in (".", ".."):
+        stem = posixpath.normpath(posixpath.join(posixpath.dirname(path), specifier))
+        names = [stem, re.sub(r"\.([cm]?)js(x?)$", r".\1ts\2", stem)]
+        names += [stem + suffix for suffix in HELPER_SUFFIXES]
+        names += [f"{stem}/index{suffix}" for suffix in HELPER_SUFFIXES]
+    else:
+        names = [exports.get(specifier)]
+    return next((name for name in names if name in tracked and SOURCE.search(name)), None)
+
+
+def helper_argument(arguments, index):
+    """The argument that a call gives a helper's parameter at index, as bun-timeout-ast.cjs reads it, or
+    None where the call gives none. Where a spread comes first, which argument that is is unknown."""
+    if any("spread" in argument for argument in arguments[:index + 1]):
+        return {"raw": "...", "guard": UNREAD}
+    return arguments[index] if index < len(arguments) else None
+
+
+def bound_part(part, arguments):
+    """A part of the name of a helper's case (its title, or the title of a describe around it) for a call
+    with these arguments: a parameter takes the call's argument."""
+    if "param" not in part:
+        return part
+    argument = helper_argument(arguments, part["param"])
+    if argument is None:
+        return {"text": "undefined"}
+    if "param" in argument:
+        return {"param": argument["param"]}
+    if "title" in argument:
+        return {"literal": argument["title"]}
+    return {"text": argument["raw"]}
+
+
+def bound_guard(guard, arguments, defaults):
+    """The guard of a helper's case for a call with these arguments. A parameter takes the call's
+    argument, or its default where the call gives none or gives undefined; `fallback` is the guard where
+    that is undefined too, as a parameter of an inner helper whose default then applies."""
+    if "param" not in guard:
+        return guard
+    index = guard["param"]
+    default = defaults[index] if index < len(defaults) else None
+    fallback = default if default and "inherit" not in default else guard.get("fallback", INHERIT)
+    argument = helper_argument(arguments, index)
+    if argument is None:
+        return fallback
+    if "param" in argument:
+        return {"param": argument["param"], "fallback": fallback}
+    view = argument["guard"] if "guard" in argument else {
+        "opaque": json.dumps(argument["title"], ensure_ascii=False), "resolved": None, "rawText": None}
+    if "param" in view:
+        return {"param": view["param"], "fallback": INHERIT}
+    return fallback if "inherit" in view else view
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def helper_case(path, site, row, defaults):
+    """The row that a helper call (site) registers in the file at path, as the scan reads a row written
+    there: the describe path around the call, the helper's describe path and title for the call's
+    arguments, and the guard the helper gives it (bound_guard). A guard the helper fixes, a literal or a
+    constant, is that number at the call; a number the call passes is a literal; anything else is one
+    this scan cannot read, which only an unchanged call may keep."""
+    arguments = site["args"]
+    parts = [*(bound_part(part, arguments) for part in row["scopes"]), bound_part(row["title"], arguments)]
+    guard = bound_guard(row["guard"], arguments, defaults)
+    if "param" in guard:
+        guard = UNREAD
+    labels = [*site["scopes"], *(part.get("literal", part.get("text", "")) for part in parts)]
+    value = guard.get("value")
+    raw = None if "inherit" in guard else guard.get("raw", guard.get("opaque")) or "?"
+    case = {
+        "kind": "row",
+        "table": False,
+        "computed": site["computed"] or any("literal" not in part for part in parts),
+        "identity": labels,
+        "id": [path, *labels],
+        "raw": raw,
+        "literal": value,
+        "resolved": value if value is not None else guard.get("resolved"),
+        "preloadMode": None,
+        "map": None,
+        "line": site["line"],
+        "order": site["order"],
+        "helper": list(row["index"]),
+        "rawText": guard.get("rawText"),
+        "plain": site["plain"],
+    }
+    case["text"] = hashlib.sha256(
+        compact([site["text"], case["helper"], labels, raw, value, case["rawText"]]).encode()).hexdigest()
+    return case
+
+
+def with_helper_cases(answer, cases):
+    """A copy of a scanned answer with the rows its helper calls register (helper_case) among its calls, in
+    the order of the source. Each row of a describe path and title that a helper call registers too is
+    numbered again in that order, as Bun numbers the cases of one name."""
+    if not cases:
+        return answer
+    pending = sorted(cases, key=lambda case: (case["order"], case["helper"]))
+    merged, at = [], 0
+    for call in answer["calls"]:
+        while at < len(pending) and pending[at]["order"] < call["order"]:
+            merged.append(dict(pending[at]))
+            at += 1
+        merged.append(dict(call))
+    merged += [dict(case) for case in pending[at:]]
+    shared = {compact(["row", *case["identity"]]) for case in cases}
+    counts = defaultdict(int)
+    for call in merged:
+        identity = call.pop("identity") if "identity" in call else json.loads(call["key"])[:-1]
+        tag = compact([call["kind"], *identity])
+        if tag in shared:
+            counts[tag] += 1
+            call["key"] = compact([*identity, counts[tag]])
+    return {
+        **answer,
+        "calls": merged,
+        "computedNames": answer.get("computedNames") or any(case["computed"] for case in cases),
+        "staticRows": [*answer.get("staticRows", ()), *(case["id"] for case in cases if not case["computed"])],
+    }
+
+
+class HelperCases:
+    """The rows that calls of helpers register. A helper is a function, declared or bound to a const, whose
+    body registers Bun cases (bun-timeout-ast.cjs); a call of one at the top of a file or in a describe
+    callback registers those cases where it is called, with the guard the helper gives them. So each such
+    row is compared where it is called, as a row written there is. A helper may be in the same file or in
+    one that the file imports (helper_module), directly or through re-exports, and may call other helpers;
+    the files that hold them are read at the side (base or head) of the call even where nothing else reads
+    them. A call of a function this scan does not find, in a file it cannot read or of a shape it does
+    not take (a method, a function that a call returns), registers nothing here."""
+
+    def __init__(self, scanned, before_ids, after_ids, contexts, fetch, parse, changed=frozenset()):
+        self.contexts, self.changed, self.modules = contexts, changed, {}
+        self.sides = {"base": before_ids, "head": after_ids}
+        self.answers = {(side, path): scanned[key] for side, ids in self.sides.items() for path, key in ids.items()}
+        read = set()
+        for _ in range(64):
+            self.missing = set()
+            self.reach()
+            wanted = self.missing - read
+            if not wanted:
+                break
+            read |= wanted
+            self.read(wanted, fetch, parse)
+        else:
+            raise ValueError("UNKNOWN: the helpers that register Bun cases import each other more than 64 files deep")
+        self.templates = {}
+        self.cases = {(side, path): self.site_cases(side, path) for side, ids in self.sides.items() for path in ids}
+        self.scanned, self.before, self.after = dict(scanned), dict(before_ids), dict(after_ids)
+        for path in before_ids.keys() | after_ids.keys():
+            keys = {side: self.sides[side].get(path) for side in self.sides}
+            linked = {
+                side: with_helper_cases(scanned[key], self.cases[(side, path)])
+                for side, key in keys.items() if key is not None
+            }
+            if keys["base"] is not None and keys["base"] == keys["head"] and linked["base"] != linked["head"]:
+                keys = {side: f"linked-{side}:{path}" for side in self.sides}
+                self.before[path], self.after[path] = keys["base"], keys["head"]
+            for side, answer in linked.items():
+                self.scanned[keys[side]] = answer
+
+    def reach(self):
+        """Look up every helper that a call at the top of a file calls, directly or through other helpers,
+        and every helper a changed file exports; self.missing then holds the files not read yet."""
+        found = []
+        for (side, path), answer in list(self.answers.items()):
+            if self.sides[side].get(path) is None:
+                continue
+            helpers = answer.get("helpers") or {}
+            refs = [site["callee"] for site in helpers.get("sites", ())]
+            if path in self.changed:
+                refs += helpers.get("exports", {}).values()
+            found += [(side, self.function(side, path, ref)) for ref in refs]
+        seen = set()
+        while found:
+            side, helper = found.pop()
+            if helper is None or (side, *helper[:2]) in seen:
+                continue
+            seen.add((side, *helper[:2]))
+            found += [(side, self.function(side, helper[0], registration["callee"]))
+                      for registration in helper[2]["registrations"] if registration["kind"] == "call"]
+
+    def module(self, side, path, specifier):
+        place = (side, path, specifier)
+        if place not in self.modules:
+            self.modules[place] = helper_module(path, specifier, *self.contexts[side])
+        return self.modules[place]
+
+    def read(self, wanted, fetch, parse):
+        texts = {side: fetch(side, {path for other, path in wanted if other == side}) for side in self.sides}
+        inputs, keys = {}, {}
+        for side, path in wanted:
+            text = texts[side].get(path)
+            if text is None:
+                continue
+            twin = texts["head" if side == "base" else "base"].get(path)
+            keys[(side, path)] = f"helper:{path}" if twin == text else f"helper-{side}:{path}"
+            inputs[keys[(side, path)]] = [path, text]
+        found = parse(inputs)
+        for place, key in keys.items():
+            self.answers[place] = found[key]
+
+    def answer(self, side, path):
+        found = self.answers.get((side, path))
+        if found is None:
+            self.missing.add((side, path))
+        return found
+
+    def function(self, side, path, ref, depth=0):
+        """(file, name, helper) of the helper that ref names in the file at path, or None."""
+        if depth > 64:
+            return None
+        if "local" in ref:
+            answer = self.answer(side, path)
+            found = answer and (answer.get("helpers") or {}).get("functions", {}).get(ref["local"])
+            return (path, ref["local"], found) if found else None
+        module = self.module(side, path, ref["module"])
+        return None if module is None else self.export(side, module, ref["name"], depth + 1)
+
+    def export(self, side, path, name, depth):
+        answer = self.answer(side, path)
+        helpers = (answer or {}).get("helpers") or {}
+        if name in helpers.get("exports", {}):
+            return self.function(side, path, helpers["exports"][name], depth)
+        for star in helpers.get("stars", ()) if name != "default" and depth <= 64 else ():
+            module = self.module(side, path, star)
+            found = module and self.export(side, module, name, depth + 1)
+            if found:
+                return found
+        return None
+
+    def template(self, side, path, name, helper, stack=()):
+        """The rows a helper registers, in its order, with the names and guards its parameters give them.
+        A helper that a helper it calls calls again adds no rows the second time."""
+        place = (side, path, name)
+        if not stack and place in self.templates:
+            return self.templates[place]
+        rows = []
+        for index, registration in enumerate(helper["registrations"]):
+            if registration["kind"] == "row":
+                rows.append({"index": (index,), "scopes": registration["scopes"], "title": registration["title"],
+                             "guard": registration["guard"]})
+                continue
+            found = self.function(side, path, registration["callee"])
+            if found is None or (side, found[0], found[1]) in (*stack, place):
+                continue
+            arguments, defaults = registration["args"], found[2].get("defaults", [])
+            for row in self.template(side, *found, (*stack, place)):
+                rows.append({
+                    "index": (index, *row["index"]),
+                    "scopes": registration["scopes"] + [bound_part(part, arguments) for part in row["scopes"]],
+                    "title": bound_part(row["title"], arguments),
+                    "guard": bound_guard(row["guard"], arguments, defaults),
+                })
+        if not stack:
+            self.templates[place] = rows
+        return rows
+
+    def site_cases(self, side, path):
+        cases = []
+        for site in (self.answers[(side, path)].get("helpers") or {}).get("sites", ()):
+            found = self.function(side, path, site["callee"])
+            if found is not None:
+                cases += [helper_case(path, site, row, found[2].get("defaults", []))
+                          for row in self.template(side, *found)]
+        return cases
+
+    def hands_on(self):
+        """Whether a changed file gives other files a helper that registers Bun cases, at either side: then
+        the rows that its callers register can change with no change to those callers."""
+        for (side, path), answer in list(self.answers.items()):
+            if path not in self.changed or self.sides[side].get(path) is None:
+                continue
+            helpers = answer.get("helpers") or {}
+            if helpers.get("stars"):
+                return True
+            for ref in helpers.get("exports", {}).values():
+                found = self.function(side, path, ref)
+                if found is not None and self.template(side, *found):
+                    return True
+        return False
+
+
 def timeout_compiler():
     local = Path("node_modules/typescript/lib/typescript.js")
     if os.environ.get("GITHUB_ACTIONS") != "true" and local.is_file():
@@ -1148,12 +1443,15 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         if scope is not None and (commands_changed or changed & preload_sources):
             scope = None  # Other sources can inherit the changed command default.
             preload_sources.update(source_candidates())
-        additional = preload_sources - relevant
-        head.update(shaped_manifests(head_texts(additional & head_files, preloaded, rejected), problems, ""))
-        old.update({path: head[path] for path in additional & head.keys() & old_files - changed})
-        old.update(shaped_manifests(
-            git_files(base, (changed | (old_files - head_files)) & additional & old_files, problems),
-            problems, f"{base}:"))
+
+        def read_sources(paths):
+            head.update(shaped_manifests(head_texts(paths & head_files, preloaded, rejected), problems, ""))
+            old.update({path: head[path] for path in paths & head.keys() & old_files - changed})
+            old.update(shaped_manifests(
+                git_files(base, (changed | (old_files - head_files)) & paths & old_files, problems),
+                problems, f"{base}:"))
+
+        read_sources(preload_sources - relevant)
         for read in (manifest_commands, config_values):
             current, previous = dict(read(head)), dict(read(old))
             for key in current.keys() | previous.keys():
@@ -1163,7 +1461,29 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         inputs, before_ids, after_ids = syntax_inputs(old_files, old, head)
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
-        scanned = parse_sources(inputs, timeout_compiler()) if inputs else {}
+        compilers = []
+
+        def parse(sources):
+            if sources and not compilers:
+                compilers.append(timeout_compiler())
+            return parse_sources(sources, compilers[0]) if sources else {}
+
+        def fetch(side, paths):
+            if side == "head":
+                return head_texts(paths & head_files, preloaded, rejected)
+            unchanged = (paths & old_files & head_files) - changed
+            texts = head_texts(unchanged, preloaded, rejected)
+            texts.update(git_files(base, (paths & old_files) - unchanged, problems))
+            return texts
+
+        contexts = {"base": (old_files, old_exports), "head": (head_files, head_exports)}
+        linked = HelperCases(parse(inputs), before_ids, after_ids, contexts, fetch, parse, changed)
+        if scope is not None and linked.hands_on():
+            scope = None
+            read_sources(source_candidates() - head.keys())
+            inputs, before_ids, after_ids = syntax_inputs(old_files, old, head)
+            linked = HelperCases(parse(inputs), before_ids, after_ids, contexts, fetch, parse, changed)
+        scanned, before_ids, after_ids = linked.scanned, linked.before, linked.after
         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_commands)
         by_file = defaultdict(list)
         if introduced:

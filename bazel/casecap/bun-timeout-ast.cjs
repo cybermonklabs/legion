@@ -512,7 +512,8 @@ function scan(file, text) {
   }
   function plainOf(node, api) {
     for (;;) {
-      if (plainHead(node) !== api || !ts.isExpressionStatement(node.parent)) return false;
+      if ((api !== null && plainHead(node) !== api) || !ts.isExpressionStatement(node.parent))
+        return false;
       const block = node.parent.parent;
       const statements = block.statements ?? [];
       if (statements.slice(0, statements.indexOf(node.parent)).some(stops)) return false;
@@ -560,6 +561,267 @@ function scan(file, text) {
       calledAtOnce(parent)
     );
   }
+  const helperNodes = new Map();
+  const helperSymbols = new Map();
+  function findHelpers(node) {
+    let fn;
+    let name;
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      fn = node;
+      name = node.name;
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      node.parent.flags & ts.NodeFlags.Const
+    ) {
+      const value = ts.skipOuterExpressions(node.initializer);
+      if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) {
+        fn = value;
+        name = node.name;
+      }
+    }
+    if (fn) {
+      helperNodes.set(fn, `${name.text}@${fn.getStart(source)}`);
+      const own = symbol(name);
+      if (own) helperSymbols.set(own, fn);
+    }
+    ts.forEachChild(node, findHelpers);
+  }
+  findHelpers(source);
+  function moduleRef(statement, name) {
+    const module = simple(statement.moduleSpecifier);
+    return module &&
+      !/^(?:node|bun):|^bun$/.test(module) &&
+      !statement.importClause?.isTypeOnly
+      ? { module, name }
+      : null;
+  }
+  function refOf(own, depth = 0) {
+    if (!own || depth > 8) return null;
+    const fn = helperSymbols.get(own);
+    if (fn) return { local: helperNodes.get(fn) };
+    const declaration = own.declarations?.[0];
+    if (!declaration) return null;
+    if (ts.isImportSpecifier(declaration) && !declaration.isTypeOnly)
+      return moduleRef(
+        declaration.parent.parent.parent,
+        simple(declaration.propertyName ?? declaration.name)
+      );
+    if (ts.isImportClause(declaration)) return moduleRef(declaration.parent, "default");
+    if (
+      ts.isVariableDeclaration(declaration) &&
+      declaration.parent.flags & ts.NodeFlags.Const &&
+      declaration.initializer
+    )
+      return helperRef(declaration.initializer, depth + 1);
+    return null;
+  }
+  function helperRef(expr, depth = 0) {
+    const inner = ts.skipOuterExpressions(expr);
+    if (ts.isIdentifier(inner)) return refOf(symbol(inner), depth);
+    if (ts.isPropertyAccessExpression(inner) && ts.isIdentifier(inner.expression)) {
+      const declaration = symbol(inner.expression)?.declarations?.[0];
+      if (declaration && ts.isNamespaceImport(declaration))
+        return moduleRef(declaration.parent.parent, inner.name.text);
+    }
+    return null;
+  }
+  function ownerOf(node) {
+    for (let parent = node.parent; parent; parent = parent.parent) {
+      if (!ts.isFunctionLike(parent)) continue;
+      if (helperNodes.has(parent)) return parent;
+      let outer = parent;
+      while (transparent(outer.parent)) outer = outer.parent;
+      const call = outer.parent;
+      if (!ts.isCallExpression(call)) return null;
+      if (call.expression === outer) continue;
+      const name = calleeBinding(call.expression)?.name?.split(".")[0];
+      if (name !== "describe" && roots.has(name)) return null;
+    }
+    return source;
+  }
+  function paramIndex(expr, fn) {
+    if (!fn || fn === source || !expr) return -1;
+    const inner = ts.skipOuterExpressions(expr);
+    const own = ts.isShorthandPropertyAssignment(inner)
+      ? types.getShorthandAssignmentValueSymbol(inner)
+      : ts.isIdentifier(inner)
+        ? symbol(inner)
+        : undefined;
+    const declaration = own?.valueDeclaration;
+    return declaration &&
+      ts.isParameter(declaration) &&
+      declaration.parent === fn &&
+      ts.isIdentifier(declaration.name) &&
+      !declaration.dotDotDotToken
+      ? fn.parameters.indexOf(declaration)
+      : -1;
+  }
+  function partOf(expr, fn) {
+    if (!expr) return { text: "" };
+    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr))
+      return { literal: expr.text };
+    const index = paramIndex(expr, fn);
+    return index >= 0 ? { param: index } : { text: expr.getText(source) };
+  }
+  function scopesWithin(node, fn) {
+    const parts = [];
+    for (let parent = node.parent; parent && parent !== fn; parent = parent.parent) {
+      if (!ts.isFunctionLike(parent)) continue;
+      let outer = parent;
+      while (transparent(outer.parent)) outer = outer.parent;
+      const call = outer.parent;
+      const api = ts.isCallExpression(call) && call.expression !== outer
+        ? calleeBinding(call.expression)?.name
+        : undefined;
+      if (api?.split(".")[0] !== "describe") continue;
+      const [title] = call.arguments;
+      parts.unshift(
+        title && (api.split(".").includes("each") || title === outer)
+          ? { text: title.getText(source) }
+          : partOf(title, fn)
+      );
+    }
+    return parts;
+  }
+  function guardOf(expr, fn, fixed) {
+    if (!expr) return { inherit: true };
+    const index = paramIndex(expr, fn);
+    if (index >= 0) return { param: index };
+    const inner = ts.skipOuterExpressions(expr);
+    if (ts.isIdentifier(inner) && inner.text === "undefined" && !symbol(inner)?.valueDeclaration)
+      return { inherit: true };
+    const raw = expr.getText(source);
+    const value = fixed ? resolvedOf(inner) : literalOf(inner);
+    if (value !== null && value > 0 && value < 2 ** 32) return { value, raw };
+    const bindings = ts.isFunctionLike(inner) ? null : bindingsOf(fn, [expr]);
+    return {
+      opaque: ts.isFunctionLike(inner) ? "a function" : raw,
+      resolved: resolvedOf(inner),
+      rawText:
+        bindings === null
+          ? null
+          : digest([expr, ...bindings].map((part) => part.getText(source)).join("\0")),
+    };
+  }
+  function argumentOf(argument, fn) {
+    if (ts.isSpreadElement(argument)) return { spread: argument.getText(source) };
+    const index = paramIndex(argument, fn);
+    if (index >= 0) return { param: index };
+    if (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument))
+      return { title: argument.text };
+    const inner = ts.skipOuterExpressions(argument);
+    if (ts.isFunctionLike(inner)) return { raw: "a function", guard: { opaque: "a function" } };
+    let guard;
+    if (ts.isObjectLiteralExpression(inner)) {
+      const props = inner.properties.filter((prop) => simple(prop.name) === "timeout");
+      const unread = inner.properties.some((prop) => !simple(prop.name));
+      const [prop] = props;
+      guard =
+        unread || props.length > 1
+          ? { opaque: argument.getText(source) }
+          : !prop
+            ? { inherit: true }
+            : ts.isPropertyAssignment(prop)
+              ? guardOf(prop.initializer, fn, false)
+              : ts.isShorthandPropertyAssignment(prop)
+                ? guardOf(prop, fn, false)
+                : { opaque: argument.getText(source) };
+    } else {
+      guard = guardOf(argument, fn, false);
+    }
+    return { raw: argument.getText(source), guard };
+  }
+  const functions = new Map();
+  const sites = [];
+  function registrations(fn) {
+    if (!functions.has(fn)) functions.set(fn, []);
+    return functions.get(fn);
+  }
+  function helperCall(node, scopes, dirty) {
+    const callee = helperRef(node.expression);
+    const owner = callee && ownerOf(node);
+    if (!owner) return;
+    const fn = owner === source ? null : owner;
+    const args = node.arguments.map((argument) => argumentOf(argument, fn));
+    if (fn) {
+      registrations(fn).push({
+        kind: "call",
+        order: node.getStart(source),
+        scopes: scopesWithin(node, fn),
+        callee,
+        args,
+      });
+      return;
+    }
+    const bindings = bindingsOf(node);
+    sites.push({
+      callee,
+      args,
+      scopes,
+      computed: dirty,
+      line: lineOf(node),
+      order: node.getStart(source),
+      text: digest([node, ...(bindings ?? [])].map((part) => part.getText(source)).join("\0")),
+      plain: bindings !== null && plainOf(node, null),
+    });
+  }
+  function helperRow(node, title, operand, spreadRaw, table, label) {
+    const owner = ownerOf(node);
+    if (!owner || owner === source) return;
+    registrations(owner).push({
+      kind: "row",
+      order: node.getStart(source),
+      scopes: scopesWithin(node, owner),
+      title: table ? { text: label } : partOf(title, owner),
+      guard:
+        spreadRaw === undefined ? guardOf(operand, owner, true) : { opaque: spreadRaw },
+    });
+  }
+  function exportsOf() {
+    const exported = Object.create(null);
+    const stars = [];
+    const marked = (node, kind) => node.modifiers?.some((modifier) => modifier.kind === kind);
+    for (const statement of source.statements) {
+      if (
+        ts.isFunctionDeclaration(statement) &&
+        helperNodes.has(statement) &&
+        marked(statement, ts.SyntaxKind.ExportKeyword)
+      ) {
+        const name = marked(statement, ts.SyntaxKind.DefaultKeyword)
+          ? "default"
+          : statement.name.text;
+        exported[name] = { local: helperNodes.get(statement) };
+      } else if (
+        ts.isVariableStatement(statement) &&
+        marked(statement, ts.SyntaxKind.ExportKeyword)
+      ) {
+        for (const declaration of statement.declarationList.declarations) {
+          const ref = ts.isIdentifier(declaration.name) && refOf(symbol(declaration.name));
+          if (ref) exported[declaration.name.text] = ref;
+        }
+      } else if (ts.isExportDeclaration(statement) && !statement.isTypeOnly) {
+        if (!statement.exportClause) {
+          const module = statement.moduleSpecifier && simple(statement.moduleSpecifier);
+          if (module && module !== "bun:test") stars.push(module);
+          continue;
+        }
+        if (!ts.isNamedExports(statement.exportClause)) continue;
+        for (const item of statement.exportClause.elements) {
+          if (item.isTypeOnly) continue;
+          const ref = statement.moduleSpecifier
+            ? moduleRef(statement, (item.propertyName ?? item.name).text)
+            : refOf(types.getExportSpecifierLocalTargetSymbol(item));
+          if (ref) exported[item.name.text] = ref;
+        }
+      } else if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+        const ref = helperRef(statement.expression);
+        if (ref) exported.default = ref;
+      }
+    }
+    return { exports: exported, stars };
+  }
   function inspect(node, scopes = [], dirty = false) {
     if (!ts.isCallExpression(node))
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
@@ -579,8 +841,10 @@ function scan(file, text) {
       if (unresolved) computedNames = true;
       problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
     }
-    if (!roots.has(root) || (root === "jest" && jestHelpers.has(modifier)))
+    if (!roots.has(root) || (root === "jest" && jestHelpers.has(modifier))) {
+      if (!api) helperCall(node, scopes, dirty);
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
+    }
     if (
       members.length &&
       !unresolved &&
@@ -726,6 +990,7 @@ function scan(file, text) {
       preloadMode: kind === "default" ? preloadMode(node) : null,
       map: kind === "hook" ? hookMap(operand) : null,
       line: lineOf(node),
+      order: node.getStart(source),
       text: digest([node, ...(bindings ?? [])].map((part) => part.getText(source)).join("\0")),
       rawText,
       plain:
@@ -733,6 +998,7 @@ function scan(file, text) {
         bindings !== null &&
         plainOf(node, api),
     });
+    if (kind === "row") helperRow(node, title, operand, spreadRaw, table, label);
     node.arguments.forEach((arg) => {
       inspect(arg, scopes, dirty);
     });
@@ -751,6 +1017,21 @@ function scan(file, text) {
     staticRows: calls
       .filter((call) => call.kind === "row" && !call.computed)
       .map((call) => call.id),
+    helpers: {
+      functions: Object.fromEntries(
+        [...functions].map(([fn, found]) => [
+          helperNodes.get(fn),
+          {
+            defaults: fn.parameters.map((parameter) =>
+              parameter.initializer ? guardOf(parameter.initializer, null, true) : null
+            ),
+            registrations: found.sort((left, right) => left.order - right.order),
+          },
+        ])
+      ),
+      ...exportsOf(),
+      sites,
+    },
   };
 }
 
