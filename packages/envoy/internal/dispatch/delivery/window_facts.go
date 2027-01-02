@@ -622,7 +622,7 @@ func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*W
 	var followed bool
 	var mergeQueue *bool
 	err := q.QueryRow(ctx, `
-		select w.repo, b.default_branch, coalesce(tip.sha, ''), w.followed_branch = b.default_branch, required_checks, w.read_at, required_check_apps, merge_queue,
+		select w.repo, w.followed_branch, w.followed_commit, true, required_checks, w.read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, coalesce(private, false), complete_read_at, github_readiness_complete_at
 		from merge_window_repositories w join repository_default_branches b using (repo)
