@@ -725,7 +725,7 @@ func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, message record.IntakeMes
 		return failedEventOwner{}, false, err
 	}
 	if !agentEvent(message, project) {
-		return failedEventOwner{}, false, nil
+		return failedEventOwner{}, !projectEvent(subject), nil
 	}
 	owner, found, err := failedEventClaim(ctx, tx, message, decoded, project)
 	return owner, err == nil && !found, err
@@ -742,27 +742,45 @@ func gitHubEvent(message record.IntakeMessage) bool {
 
 // agentEvent says the failed message is for one agent: a wake report, on the shared wake subject or
 // one of the project's own, a hand-off, or a stored notice about a message for a role. The claim that
-// holds the role or the session it names owns it (failedEventClaim), and where no claim holds it,
-// nobody does. Every other event that names no issue, such as a project event, is the project's own:
-// its failure keeps its record and is retried.
+// holds the role or the session it names owns it, or for the controller an operator launched, the
+// project's controllers row (failedEventClaim). Where neither holds it, nobody does.
 func agentEvent(message record.IntakeMessage, project string) bool {
 	return intakeSubject(message.Project, message.Subject) == legionWakeSubject || message.Consumer == handoffConsumerName(project) ||
 		strings.HasPrefix(message.Subject, keptNoticePrefix)
 }
 
+// projectEvent says subject, read as the intake reads it (intakeSubject), is a Dispatch project event
+// the intake reads for ranks: notifications.dispatch.project.<project>.project.updated or
+// .project.access_changed. The project owns it: its failure keeps its record and is retried. Every
+// other event that names no issue and is for no agent has no owner.
+func projectEvent(subject string) bool {
+	rest, found := strings.CutPrefix(subject, projectTopicPrefix)
+	return found && slices.ContainsFunc(projectRankEventTypes, func(eventType string) bool {
+		key, found := strings.CutSuffix(rest, "."+eventType)
+		return found && claim.IsProjectKey(key)
+	})
+}
+
 // droppedAtOnce says a failed event that no one owns is dropped at its first failure, whatever failed:
-// a GitHub event, or a wake report, hand-off or stored notice that no claim holds. A Dispatch issue
-// event that no Legion issue owns waits until the intake read it back from Dispatch, since until then a
-// later delivery can still bring its issue into a Legion tree (messageOutcome.droppingUnowned).
+// a GitHub event, a wake report, hand-off or stored notice that no claim holds, or any other event that
+// names no issue and is no project event. A Dispatch issue event that no Legion issue owns waits until
+// the intake read it back from Dispatch, since until then a later delivery can still bring its issue
+// into a Legion tree (messageOutcome.droppingUnowned).
 func droppedAtOnce(message record.IntakeMessage) bool {
 	return !strings.HasPrefix(intakeSubject(message.Project, message.Subject), subjectforms.IssueTopicPrefix)
 }
 
 // failedEventClaim finds the claim that holds the role or the session an agent's event names, and
 // whether one does. The owner it returns names no issue where the claim holds none of the project's,
-// as the project's controller does: nobody is told of that event's give-up.
+// as the project's controller does: nobody is told of that event's give-up. Where no claim holds it,
+// the controller an operator launched holds the controller's role and the session it registered in
+// the project's controllers row, with no issue either.
+//
+// A hand-off the daemon cannot trust (handoffOn) is for the session its subject names. A claim that
+// holds that session owns it, with no issue, so nobody is told of its give-up.
 func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, decoded decodedMessage, project string) (failedEventOwner, bool, error) {
 	var session, role string
+	var untrusted bool
 	switch {
 	case intakeSubject(message.Project, message.Subject) == legionWakeSubject:
 		wake, ok := decoded.Fact.(ListenerWake)
@@ -782,6 +800,8 @@ func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessa
 	case message.Consumer == handoffConsumerName(project):
 		if handoff, err := handoffOn(message.Subject, project, message.Payload); err == nil {
 			session = handoff.TargetSession
+		} else if named, ok := handoffSubjectSession(message.Subject, project); ok {
+			session, untrusted = named, true
 		}
 	case strings.HasPrefix(message.Subject, keptNoticePrefix):
 		role = keptNoticeRole(message.Subject, message.Project)
@@ -800,13 +820,31 @@ func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessa
 	} else {
 		recipient, found, err = pods.ClaimBySession(ctx, tx, session)
 	}
-	if err != nil || !found {
+	if err != nil {
 		return failedEventOwner{}, false, err
 	}
-	if !claim.KeyOfProject(message.Project, recipient.Issue) {
+	if !found {
+		held, err := operatorControllerHolds(ctx, tx, message.Project, project, role, session)
+		return failedEventOwner{}, held, err
+	}
+	if untrusted || !claim.KeyOfProject(message.Project, recipient.Issue) {
 		return failedEventOwner{}, true, nil
 	}
 	return failedEventOwner{issue: recipient.Issue, claim: recipient.Token, role: recipient.Role}, true, nil
+}
+
+// operatorControllerHolds says the controller an operator launched for projectKey, whose token is
+// project, holds role or session: it holds no claim, and the project's controllers row names the
+// session it registered. A row that no controller registered with names no session and holds nothing.
+func operatorControllerHolds(ctx context.Context, tx pgx.Tx, projectKey, project, role, session string) (bool, error) {
+	if role != "" && role != string(claim.ControllerToken(project)) {
+		return false, nil
+	}
+	registered, err := record.NewStore().ControllerSession(ctx, tx, projectKey)
+	if err != nil || registered == "" {
+		return false, err
+	}
+	return role != "" || session == registered, nil
 }
 
 // keptNoticeRole reads, from the subject of a stored notice to project's daemon,

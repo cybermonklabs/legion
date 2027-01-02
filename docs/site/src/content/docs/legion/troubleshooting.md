@@ -2656,15 +2656,20 @@ failure sweep, within a few minutes, with the same warning and `retired=true`; a
 consumer gave up stays for an operator to discard.
 
 A wake report, a hand-off and a stored notice about a message for a role are each for one agent:
-the claim that holds the role or the session it names. Where a claim of an issue holds it, its
-give-up keeps its record and that agent is told with an `event-given-up` notice. Where no claim
-holds it, no agent can act on it, so the daemon drops it at its first failure, whatever failed,
-with the same warning; a hand-off the daemon cannot trust names no session it can use, so it is
-dropped too. Where the claim that holds it is of no issue, as the project's controller's is, its
-give-up keeps its record and nobody is told. A project event (`project.updated`,
-`project.access_changed`) and the rank event of a watched issue of another project name no agent
-and no issue: the project owns them, so their give-up keeps its record for an operator, and nobody
-is told. The controller is not told of give-ups.
+the claim that holds the role or the session it names, or the controller an operator launched with
+`legion controller start`, which holds no claim but holds the controller's role and the session it
+registered. Where a claim of an issue holds it, its give-up keeps its record and that agent is told
+with an `event-given-up` notice. Where the project's controller holds it, whether the daemon or an
+operator launched it, its failure keeps its record and is retried, and its give-up keeps its record
+and nobody is told. A hand-off the daemon cannot trust is for the session its subject names: where a
+claim holds that session, the daemon gives the hand-off up as undecodable at its first delivery,
+keeps its record and tells nobody. Where no claim and no registered controller holds the event, no
+agent can act on it, so the daemon drops it at its first failure, whatever failed, with the same
+warning. A project event (`project.updated`, `project.access_changed`) and the rank event of a
+watched issue of another project name no agent and no issue: the project owns them, so their
+give-up keeps its record for an operator, and nobody is told. Any other failed event whose subject
+names no issue has no owner either, and the daemon drops it at its first failure with the same
+warning. The controller is not told of give-ups.
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,

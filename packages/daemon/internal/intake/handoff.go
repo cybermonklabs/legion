@@ -214,7 +214,7 @@ func handoffOn(subject, token string, data []byte) (Handoff, error) {
 	if err != nil {
 		return Handoff{}, err
 	}
-	session, ok := strings.CutPrefix(subject, listenerwire.LegionHandoffSubject(token, ""))
+	session, ok := handoffSubjectSession(subject, token)
 	switch {
 	case handoff.Project != token:
 		return Handoff{}, fmt.Errorf("the hand-off names project %q on this daemon's subject", handoff.Project)
@@ -222,6 +222,12 @@ func handoffOn(subject, token string, data []byte) (Handoff, error) {
 		return Handoff{}, fmt.Errorf("the hand-off for session %q came on subject %s", handoff.TargetSession, subject)
 	}
 	return handoff, nil
+}
+
+// handoffSubjectSession reads the session that a hand-off subject of project token names,
+// notifications.legion.<token>.agents.<session>, and whether subject is one of them.
+func handoffSubjectSession(subject, token string) (string, bool) {
+	return strings.CutPrefix(subject, listenerwire.LegionHandoffSubject(token, ""))
 }
 
 func handoffConsumerName(token string) string {
