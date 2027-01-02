@@ -455,7 +455,7 @@ test("an Agent conversation offers no Mute: its head, its More and m leave it al
   doneReads({ answers: () => answersPage([]), dismissed: [thread] });
   const restoreViewport = besideTheColumn();
   restores.push(
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([])
   );
   const { unmount } = renderInbox("/");

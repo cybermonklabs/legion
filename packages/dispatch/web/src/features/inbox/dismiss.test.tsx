@@ -570,8 +570,7 @@ test.each([
     restores.push(
       mark,
       spyOn(api, "getAsk").mockReturnValue(new Promise(() => {})),
-      spyOn(api, "getComment").mockReturnValue(new Promise(() => {})),
-      spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}))
+      spyOn(api, "getComment").mockReturnValue(new Promise(() => {}))
     );
     renderInbox(client);
     const both = [row, "reply:c9"].sort();
