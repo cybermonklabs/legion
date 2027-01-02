@@ -3749,6 +3749,49 @@ test("with 20 labels the line draws no chip it hides and the count names every c
   }
 });
 
+test("a narrower line hides the labels in the frame that tells the width, so no drawn frame shows the old count", async () => {
+  const sizes = installLabelResizeObserver();
+  const room = { width: 480 };
+  const layout = layOutLabels(room);
+  const host = labelLine();
+  const errors = spyOn(console, "error");
+  try {
+    const box = host.draw(TWENTY_LABELS);
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 480 px of room").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+    await act(nextFrame);
+
+    room.width = 200;
+    let drawnInThatFrame = "";
+    // act holds the work React schedules for a later task until its end, as a frame does until it is drawn.
+    sizes.resize(box, () => {
+      const drawn = labelsDrawn(room.width);
+      drawnInThatFrame = box.classList.contains("invisible")
+        ? "hidden while the labels are read"
+        : `${drawn.shown.length - drawn.hidden.length} drawn whole, count ${drawn.count}`;
+    });
+    expect(drawnInThatFrame, "the frame that tells the narrower width").toBe(
+      "hidden while the labels are read"
+    );
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 200 px of room").toEqual({
+      count: "+19 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 1),
+    });
+    expect(errors.mock.calls.flat().map(String).join("\n")).not.toContain("flushSync");
+  } finally {
+    errors.mockRestore();
+    host.unmount();
+    layout.restore();
+    sizes.restore();
+  }
+});
+
 function installLabelResizeObserver(reportFreshInFrame = false) {
   const original = globalThis.ResizeObserver;
   const live = new Set<ObserverStub>();
@@ -3798,7 +3841,7 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
     newlyObserved(target: Element) {
       return [...live].some((observer) => observer.targets.get(target) === true);
     },
-    resize(target: Element) {
+    resize(target: Element, inTheSameFrame?: () => void) {
       const root = document.documentElement;
       const first = new Set([target]);
       if (reportFreshInFrame && [...live].some((observer) => observer.targets.get(root) === true)) {
@@ -3823,6 +3866,7 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
             }
           }
         }
+        inTheSameFrame?.();
       });
     },
     restore() {

@@ -223,7 +223,7 @@ export function HeaderLabels({
           const now = element.getBoundingClientRect().width;
           if (now === width) return;
           width = now;
-          setFit(null);
+          flushSync(() => setFit(null));
           return;
         }
         const entry = entries.find((entry) => entry.target === element);
