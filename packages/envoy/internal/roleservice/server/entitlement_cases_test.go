@@ -99,12 +99,13 @@ func TestAPrivateProjectsMessageReachesOnlyASessionThatMaySeeTheProject(t *testi
 
 func startMailPrograms(t *testing.T) *programs {
 	t.Helper()
-	p, keys := newHub(t, hubServers, func(servers []string) string { return strings.Join(servers, ",") })
+	p := newHub(t, hubServers, func(servers []string) string { return strings.Join(servers, ",") })
 	p.makeMailStores(t)
-	p.makeRoleStores(t)
+	p.makeRoleStores(t, roles.GroupListener)
 	secret := filepath.Join(p.dir, "sign-in")
 	require.NoError(t, os.WriteFile(secret, []byte("example"), 0o600))
-	p.startAuthService(t, keys,
+	p.startAuthService(t, testpg.URL(t),
+		"BROKER_SIGNIN=",
 		"BROKER_SIGNIN_ISSUER=https://signin.example",
 		"BROKER_SIGNIN_CLIENT_ID=example-client",
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE="+secret,
@@ -115,13 +116,11 @@ func startMailPrograms(t *testing.T) *programs {
 		"BROKER_NATS_NATIVE_INSTALL=example-host 1.2.3",
 	)
 	p.startDispatch(t)
-	p.startRoleService(t)
+	p.startRoleService(t, p.tokenFile(t, roleServiceAccount, hubAudience, ""))
 	p.startListener(t)
 	p.open = p.newSession(t, "ses_open", openWorkerAccount, daemonAccount)
 	p.leaveTo(t, roles.Group{Side: roles.GroupService})
-	everywhere, err := native.RoleServiceDispatchScope(dispatchIdentity)
-	require.NoError(t, err)
-	p.dispatch = p.newSender(t, native.RoleCallerDispatch, dispatchIdentity, "", everywhere, p.serviceCredential(t, dispatchAccount))
+	p.dispatch = p.newDispatch(t)
 	p.startMailServices(t)
 	return p
 }

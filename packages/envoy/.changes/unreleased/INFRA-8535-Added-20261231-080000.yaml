@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Each move of a group of roles from the listeners to the role service gets a record of its own, a cutoff, in the stores and streams that the group leaves. This release fixes the names of the cutoffs. A listener takes the cutoff among its role claims for no claim: it names no holder, the reaper leaves it alone, and no log line speaks of it. `envoy-role-service` leaves the cutoffs in its leases and in its four streams of role mail where they are. No cutoff is written yet.
+time: 2026-12-31T08:00:00Z
+custom:
+  Issue: INFRA-8535
