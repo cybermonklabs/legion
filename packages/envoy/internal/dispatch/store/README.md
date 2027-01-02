@@ -902,6 +902,8 @@ An unknown cursor form is a Write.
 
 At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only where the record holds a write, and the mark of a request's `Idempotency-Key` is such a step.
 So a transaction of bookkeeping alone marks no key.
+The mark stores the answer of the request too, where the handler handed it over for this transaction (`core.HandOver`).
+After that hand-over, `Commit` refuses each other transaction of the request that wrote (`ErrWriteAfterAnswer`), since the stored answer would not hold what it did.
 The question whether the credential of the request still stands (`WithBeforeWrite`) is one too, and comes before that mark.
 The check before a request's write (`WithBeforeWrite`) follows no record: it runs before the transaction takes a connection, unless the transaction begins read-only.
 The step of the Legion fence (`WithFenceStep`) does not follow the record: it runs first, in each transaction that did not begin read-only, and asks PostgreSQL whether the transaction wrote, so a transaction of bookkeeping alone is fenced too.

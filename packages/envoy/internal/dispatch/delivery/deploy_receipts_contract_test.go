@@ -43,7 +43,7 @@ func TestEveryOrderAndEveryRetryOfReceiptsNeverMovesCurrentBack(t *testing.T) {
 		post := func(i int, retry bool) {
 			deploy := routeDeploy(program, i+1)
 			deploy.DeployedAt = receiptOrderBase.Add(offsets[i])
-			stored, err := RecordReceiptDeploy(ctx, pool, broker, deploy, receiptOfRun(fmt.Sprintf("k%d", i), 1))
+			stored, err := RecordReceiptDeploy(ctx, pool, broker, deploy, receiptOfRun(fmt.Sprintf("k%d", i), 1), nil)
 			if err != nil {
 				t.Fatalf("order %v, receipt %d: %v", order, i, err)
 			}
@@ -94,7 +94,7 @@ func TestReceiptsAtOnceLeaveTheLatestCompletionCurrent(t *testing.T) {
 			for i := range work {
 				deploy := routeDeploy("race", i+1)
 				deploy.DeployedAt = receiptOrderBase.Add(time.Duration(i) * time.Second)
-				answer, err := RecordReceiptDeploy(ctx, pool, broker, deploy, receiptOfRun(fmt.Sprintf("k%d", i), 1))
+				answer, err := RecordReceiptDeploy(ctx, pool, broker, deploy, receiptOfRun(fmt.Sprintf("k%d", i), 1), nil)
 				mu.Lock()
 				if err != nil {
 					t.Errorf("receipt %d: %v", i, err)
@@ -156,7 +156,7 @@ func TestAReceiptAfterPlainPostsIsComparedWithTheProvedBuild(t *testing.T) {
 		t.Helper()
 		deploy := routeDeploy("renderer", commit)
 		deploy.DeployedAt = at
-		stored, err := RecordReceiptDeploy(ctx, pool, broker, deploy, receiptOfRun(key, 1))
+		stored, err := RecordReceiptDeploy(ctx, pool, broker, deploy, receiptOfRun(key, 1), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,7 +165,7 @@ func TestAReceiptAfterPlainPostsIsComparedWithTheProvedBuild(t *testing.T) {
 	proved := receipt("proved", 1, receiptOrderBase)
 	plain := routeDeploy("renderer", 2)
 	plain.DeployedAt = receiptOrderBase.Add(time.Hour)
-	history, created, err := RecordDeploy(ctx, pool, broker, plain)
+	history, created, err := RecordDeploy(ctx, pool, broker, plain, nil)
 	if err != nil || !created || history.OrderOutcome != string(OrderUnresolved) || pointerOf(t, ctx, pool, "renderer") != proved.Deploy.ID {
 		t.Fatalf("the plain post answered %+v, %t, %v, current %d", history, created, err, pointerOf(t, ctx, pool, "renderer"))
 	}
@@ -190,7 +190,7 @@ func TestAnotherWritersRowIsNotAdopted(t *testing.T) {
 	admitReceipts(t, ctx, pool)
 	legacy := routeDeploy("renderer", 1)
 	legacy.URL = "https://example.test/apply"
-	row, _, err := RecordDeploy(ctx, pool, broker, legacy)
+	row, _, err := RecordDeploy(ctx, pool, broker, legacy, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestAnotherWritersRowIsNotAdopted(t *testing.T) {
 		change(&post)
 		receipt := receiptOfRun("adopt", 1)
 		receipt.Adopts = &row.ID
-		answer, err := RecordReceiptDeploy(ctx, pool, broker, post, receipt)
+		answer, err := RecordReceiptDeploy(ctx, pool, broker, post, receipt, nil)
 		refused := (*DeployAdoptionRefused)(nil)
 		if !errors.As(err, &refused) {
 			t.Fatalf("%s: adoption answered %+v, %v; want a refusal", name, answer, err)
@@ -219,7 +219,7 @@ func TestAnotherWritersRowIsNotAdopted(t *testing.T) {
 	}
 	receipt := receiptOfRun("adopt", 1)
 	receipt.Adopts = &row.ID
-	answer, err := RecordReceiptDeploy(ctx, pool, broker, legacy, receipt)
+	answer, err := RecordReceiptDeploy(ctx, pool, broker, legacy, receipt, nil)
 	if err != nil || answer.Deploy.ID != row.ID || answer.Outcome != OrderCurrent {
 		t.Fatalf("the right writer's adoption answered %+v, %v", answer, err)
 	}
@@ -247,7 +247,7 @@ func TestTheSwitchKeepsEveryCurrentRow(t *testing.T) {
 	for generation := int64(1); generation <= 2; generation++ {
 		deploy := routeDeploy("generation", 1)
 		deploy.Generation = &generation
-		if _, _, err := RecordDeploy(ctx, pool, broker, deploy); err != nil {
+		if _, _, err := RecordDeploy(ctx, pool, broker, deploy, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

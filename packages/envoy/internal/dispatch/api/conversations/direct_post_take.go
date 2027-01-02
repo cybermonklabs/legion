@@ -325,7 +325,12 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
+	answer := conversationkit.PostAnswer(r, core.AcceptedCommentDelivery{CommentDelivery: accepted, Body: comment.Body})
+	err = core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer, Events: []model.Event{appended}})
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -337,5 +342,5 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	s.PublishAt(ctx, committed, appended)
-	conversationkit.AnswerPost(w, r, http.StatusOK, core.AcceptedCommentDelivery{CommentDelivery: accepted, Body: comment.Body})
+	core.WriteJSON(w, http.StatusOK, answer)
 }

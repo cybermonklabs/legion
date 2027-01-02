@@ -188,22 +188,26 @@ func inboxDismissSeenOf[Drawn any](drawn map[string]Drawn, rows []string) []Draw
 func (s *Server) dismissInboxUnder(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) {
-	dismissed, events, committed, err := s.dismissInboxThreads(r, actor, plan, rows, scope)
+	var response inboxDismissResponse
+	events, committed, err := s.dismissInboxThreads(r, actor, plan, rows, scope, func(tx pgx.Tx, dismissed int, appended []model.Event) error {
+		response.Dismissed = dismissed
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: response, Events: appended})
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.PublishAt(r.Context(), committed, events...)
-	routing.WriteJSON(w, http.StatusOK, inboxDismissResponse{Dismissed: dismissed})
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) dismissInboxThreads(
-	r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
-) (int, []model.Event, time.Time, error) {
+	r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope, last lastMarkStep,
+) ([]model.Event, time.Time, error) {
 	ctx := r.Context()
 	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
-		return 0, nil, time.Time{}, err
+		return nil, time.Time{}, err
 	}
 	scope.credential = credential
 	login := model.CanonicalLogin(actor.ID)
@@ -211,19 +215,19 @@ func (s *Server) dismissInboxThreads(
 		return readInboxDismissThreads(ctx, tx, actor, login, plan, rows, scope)
 	})
 	if err != nil {
-		return 0, nil, time.Time{}, err
+		return nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	changed, dismissed, events, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, read, scope.credential)
 	if err != nil {
-		return 0, nil, time.Time{}, err
+		return nil, time.Time{}, err
 	}
-	answered, appended, committed, err := s.commitInboxMarks(ctx, tx, changed, events)
+	appended, committed, err := s.commitInboxMarks(ctx, tx, changed, events, last)
 	if err != nil {
-		return 0, nil, time.Time{}, err
+		return nil, time.Time{}, err
 	}
 	accesslog.NoteInboxDismissed(ctx, dismissed)
-	return answered, appended, committed, nil
+	return appended, committed, nil
 }
 
 func (s *Server) dismissInboxThreadsIn(

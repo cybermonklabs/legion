@@ -6,11 +6,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -168,6 +171,115 @@ func TestAnEditedBlockAskPublishesItsDocumentEventsBeforeItsOwn(t *testing.T) {
 			t.Fatalf("published the anchor refresh as event %d and ask.edited as %d, want the refresh appended first", refreshed.ID, event.ID)
 		}
 		return
+	}
+}
+
+func TestAKeyedWriteOfAnAskNamesTheEventsOfItsDocument(t *testing.T) {
+	t.Parallel()
+	asSession := func(method, target string, body map[string]any) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder {
+		return func(t *testing.T, handler http.Handler, key string) *httptest.ResponseRecorder {
+			body["actor"] = apitest.SessionActor()
+			return apitest.KeyedSessionRequest(t, handler, method, target, body, key)
+		}
+	}
+	asPerson := func(method, target string, body map[string]any) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder {
+		return func(t *testing.T, handler http.Handler, key string) *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, handler, method, target, body, "alice", key)
+		}
+	}
+	type seeded struct{ issue, document, ask string }
+	for _, write := range []struct {
+		name, event                  string
+		of                           func(seeded) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder
+		ofApproval, leavesTheAnchors bool
+	}{
+		{name: "a reword", event: "ask.edited", of: func(s seeded) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder {
+			return asSession(http.MethodPatch, "/api/v2/asks/"+s.ask, map[string]any{"question": "Which transport ships first?"})
+		}},
+		{name: "an answer", event: "ask.answered", of: func(s seeded) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder {
+			return asPerson(http.MethodPut, "/api/v2/asks/"+s.ask+"/state",
+				map[string]any{"state": "answered", "expected_edited_at": nil, "text": "The first one."})
+		}},
+		{name: "a resolve", event: "ask.resolved", of: func(s seeded) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder {
+			return asSession(http.MethodPut, "/api/v2/asks/"+s.ask+"/state", map[string]any{"state": "resolved", "reason": "No longer needed."})
+		}},
+		{name: "a retraction", event: "ask.resolved", of: func(s seeded) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder {
+			return asSession(http.MethodPut, "/api/v2/asks/"+s.ask+"/state", map[string]any{"state": "retracted", "reason": "Asked in error."})
+		}},
+		{name: "a decline", event: "ask.resolved", of: func(s seeded) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder {
+			return asPerson(http.MethodPut, "/api/v2/asks/"+s.ask+"/state", map[string]any{"state": "declined", "reason": "Not now."})
+		}},
+		{name: "a new ask that quotes the document", event: "ask.opened", of: func(s seeded) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder {
+			return asSession(http.MethodPost, "/api/v2/issues/"+s.issue+"/asks", map[string]any{
+				"kind": "question", "question": "Is this still true?", "anchor": map[string]any{"artifact": "spec", "quote": "Context"},
+			})
+		}},
+		{name: "a request for approval", event: "ask.opened", of: func(s seeded) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder {
+			return asSession(http.MethodPost, "/api/v2/artifacts/"+s.document+"/approval-requests", map[string]any{})
+		}, leavesTheAnchors: true},
+		{name: "an approval", event: "ask.answered", of: func(s seeded) func(*testing.T, http.Handler, string) *httptest.ResponseRecorder {
+			return asPerson(http.MethodPut, "/api/v2/asks/"+s.ask+"/state",
+				map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{"Approve"}})
+		}, ofApproval: true, leavesTheAnchors: true},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			issue, ask := apitest.SeedBlockAsk(t, handler, "An ask of a document", "decision", apitest.TransportAsk, "Which transport?")
+			anchored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+				"body": "Say which one.", "anchor": map[string]any{"artifact": "spec", "quote": "Which transport?"},
+			}, "alice")
+			if anchored.Code != http.StatusCreated {
+				t.Fatalf("anchor a comment on the words of the ask: status=%d body=%s", anchored.Code, anchored.Body.String())
+			}
+			comment := apitest.DecodeBody[model.Comment](t, anchored).ID
+			apitest.SeedExec(t, database, "an anchor that the next write of the document refreshes",
+				`update comments set anchor = jsonb_set(anchor, '{quote}', '"Which"') where id = $1`, comment)
+			if write.ofApproval {
+				ask = apitest.RequestApproval(t, handler, issue.PrimaryArtifactID).ID
+			}
+			var before int64
+			if err := database.Pool.QueryRow(t.Context(), `select max(id) from events`).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+
+			send := write.of(seeded{issue: issue.Key, document: issue.PrimaryArtifactID, ask: ask})
+			named := func(what string, answered *httptest.ResponseRecorder) []int64 {
+				if answered.Code/100 != 2 {
+					t.Fatalf("%s answers %d %s", what, answered.Code, answered.Body.String())
+				}
+				return apitest.DecodeBody[struct {
+					Recipients model.WriteRecipients `json:"write_recipients"`
+				}](t, answered).Recipients.EventIDs
+			}
+			first := named("the write", send(t, handler, "the-write"))
+			rows, err := database.Pool.Query(t.Context(), `select id, type from events where id > $1 order by id`, before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored []int64
+			var types []string
+			var id int64
+			var kind string
+			if _, err := pgx.ForEachRow(rows, []any{&id, &kind}, func() error {
+				stored, types = append(stored, id), append(types, kind)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(types, "comment.anchor_refreshed") == write.leavesTheAnchors || !slices.Contains(types, write.event) {
+				t.Fatalf("UNKNOWN: the write stored %v, want %s, and the refresh of the comment's anchor: %v", types, write.event, !write.leavesTheAnchors)
+			}
+			slices.Sort(first)
+			if !slices.Equal(first, stored) {
+				t.Fatalf("the answer names the events %v, want each that the write stored, %v %v", first, stored, types)
+			}
+			repeat := named("the repeat", send(t, handler, "the-write"))
+			slices.Sort(repeat)
+			if !slices.Equal(repeat, stored) {
+				t.Fatalf("the repeat names the events %v, want those of the first answer, %v", repeat, stored)
+			}
+		})
 	}
 }
 

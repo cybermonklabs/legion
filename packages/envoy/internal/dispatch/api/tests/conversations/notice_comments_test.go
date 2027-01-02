@@ -4,7 +4,6 @@ package conversations_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -376,18 +375,11 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 func TestANoticeRouteRecoversOneCommentAfterALostAnswer(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewNoticeReceiverRig(t)
-	ctx := context.Background()
-	if _, err := rig.Database.Pool.Exec(ctx, `create function lose_notice_answer() returns trigger language plpgsql as $$ begin raise exception 'the test loses the answer'; end $$;
-		create trigger lose_notice_answer before update on request_keys for each row when (new.idempotency_key='lost-notice' and new.status is not null) execute function lose_notice_answer()`); err != nil {
-		t.Fatal(err)
-	}
 	input := rig.Input("one complete notice\n\n<!-- legion-outbox:7 -->")
 	first := rig.Send("notice-daemon", "lost-notice", input)
 	apitest.WantStatus(t, "answer", first, 201)
 	id := apitest.DecodeBody[model.Comment](t, first).ID
-	if _, err := rig.Database.Pool.Exec(ctx, `drop trigger lose_notice_answer on request_keys; update request_keys set leased_at=now()-interval '1 hour' where idempotency_key='lost-notice'`); err != nil {
-		t.Fatal(err)
-	}
+	apitest.LoseAnswer(t, rig.Database, "lost-notice")
 	again := rig.Send("notice-daemon", "lost-notice", input)
 	apitest.WantStatus(t, "answer", again, 201)
 	if got := apitest.DecodeBody[model.Comment](t, again).ID; got != id {

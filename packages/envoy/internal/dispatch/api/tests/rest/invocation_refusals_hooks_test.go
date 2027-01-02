@@ -270,16 +270,10 @@ func repeatACommittedStop(t *testing.T, state string, prepare func(*store.Store)
 	stop := func() *httptest.ResponseRecorder {
 		return send(http.MethodPost, apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, "stop")
 	}
-	apitest.SeedExec(t, database, "lose the stop's answer", `
-		create function lose_answer() returns trigger language plpgsql as 'begin return null; end';
-		create trigger lose_answers before update on request_keys for each row
-			when (new.status is not null) execute function lose_answer()`)
 	if response := stop(); response.Code != http.StatusOK {
 		t.Fatalf("the stop: %d %s, want 200", response.Code, response.Body)
 	}
-	apitest.SeedExec(t, database, "keep answers again and lapse the stop's lease", `
-		drop trigger lose_answers on request_keys;
-		update request_keys set leased_at = now() - interval '1 hour' where status is null`)
+	apitest.LoseAnswer(t, database, "stop")
 
 	later := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, "later")
 	read := send(http.MethodGet, "/me/invocations/committed-stop", nil, "")

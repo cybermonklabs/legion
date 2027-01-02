@@ -13,18 +13,21 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
@@ -341,6 +344,73 @@ func TestTheSwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
 		}
 		apitest.WantAccess(t, "the owner gives the project back", f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
 			map[string]any{"owner": apitest.AccessFull}, apitest.AccessOwner), http.StatusOK, apicode.Code{})
+	}
+}
+
+func TestARepeatOfTheSwitchToPrivateAsksEnvoysListItself(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	var listed atomic.Bool
+	waiting := make(chan struct{})
+	held, release := apitest.HeldUntilReleased(t)
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
+		AwaitPrivateListed: func(context.Context, string) (string, error) {
+			if asked.Add(1) == 1 {
+				close(waiting)
+				<-held
+			}
+			if !listed.Load() {
+				return model.ProjectPrivate, errors.New("no key")
+			}
+			return model.ProjectPrivate, nil
+		}})
+	(*api.ServerRequestKeyRenewalForTest(f.Served)) = apitest.PastTheRun
+	f.Project(t, "SECRET")
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, f.Handler, http.MethodPut, "/api/v2/projects/SECRET/access",
+			map[string]any{"visibility": model.ProjectPrivate}, apitest.AccessOwner, "the-switch")
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- send() }()
+	testwait.Receive(t, "the first switch to wait for Envoy's list", waiting)
+	events := apitest.EventHead(t, f.Database)
+	apitest.WantAccess(t, "a repeat while the first server holds the key", send(), http.StatusConflict, apicode.KeyInFlight)
+	apitest.SeedExec(t, f.Database, "the lease of the first server lapses",
+		`update request_keys set leased_at = now() - interval '2 minutes' where idempotency_key = 'the-switch'`)
+
+	repeat := func(what string, status int, code apicode.Code, wantAsked int32) *httptest.ResponseRecorder {
+		t.Helper()
+		answer := send()
+		apitest.WantAccess(t, what, answer, status, code)
+		if now := asked.Load(); now != wantAsked {
+			t.Errorf("after %s Envoy's list has been asked %d times, want %d", what, now, wantAsked)
+		}
+		return answer
+	}
+	repeat("the repeat while the list is behind", http.StatusConflict, apicode.PrivateListBehind, 2)
+	listed.Store(true)
+	type switched struct {
+		Visibility string                 `json:"visibility"`
+		Recipients *model.WriteRecipients `json:"write_recipients"`
+	}
+	answer := repeat("the repeat once the list holds the project", http.StatusOK, apicode.Code{}, 3)
+	record := apitest.DecodeBody[switched](t, answer)
+	if !apitest.Replayed(answer) || record.Visibility != model.ProjectPrivate || record.Recipients == nil || len(record.Recipients.EventIDs) != 1 {
+		t.Errorf("the repeat answers %s, want the private project and the event of the switch", answer.Body.String())
+	}
+	apitest.SeedExec(t, f.Database, "give the project to somebody else for a while", `update projects set owner = $1 where key = 'SECRET'`, apitest.AccessFull)
+	if refused := repeat("the repeat of a caller who may no longer see the project", http.StatusNotFound, apicode.ProjectNotFound, 3); strings.Contains(refused.Body.String(), apitest.AccessFull) {
+		t.Errorf("the refusal names the project's owner: %s", refused.Body.String())
+	}
+	apitest.SeedExec(t, f.Database, "give the project back", `update projects set owner = $1 where key = 'SECRET'`, apitest.AccessOwner)
+	release()
+	first := apitest.AwaitResponse(t, answered)
+	apitest.WantAccess(t, "the first server, back again", first, http.StatusOK, apicode.Code{})
+	if last := repeat("the next repeat", http.StatusOK, apicode.Code{}, 3); !apitest.Replayed(last) || !reflect.DeepEqual(apitest.DecodeBody[switched](t, last), record) {
+		t.Errorf("the next repeat answers %s, want the first server's answer %s", last.Body.String(), first.Body.String())
+	}
+	if now := apitest.EventHead(t, f.Database); now != events {
+		t.Errorf("the repeats moved the last event from %d to %d, want nothing written", events, now)
 	}
 }
 

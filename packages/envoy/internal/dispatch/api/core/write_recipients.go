@@ -80,11 +80,8 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 			return
 		}
 	}
-	object := len(encoded) > 0 && encoded[0] == '{'
-	keyed, keepsAnswer := w.ResponseWriter.(*KeyedAnswer)
-	keepsAnswer = keepsAnswer && !keyed.Unkeyed
-	preferred := wantsWriteRecipients(w.request)
-	if !object && !keepsAnswer && !preferred {
+	_, keepsAnswer := keptAnswer(w.ResponseWriter)
+	if !isObject(encoded) && !keepsAnswer && !wantsWriteRecipients(w.request) {
 		mergeWriteVary(w.Header(), []string{"Prefer"})
 		if status == http.StatusNoContent {
 			w.ResponseWriter.WriteHeader(status)
@@ -97,31 +94,42 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 	if !w.capture.Complete {
 		recipients.Known = false
 	}
-	if object {
-		routing.WriteJSON(w.ResponseWriter, status, RecipientJSON{Body: encoded, Recipients: recipients})
+	w.writeNamed(w.ResponseWriter, status, body, encoded, recipients)
+}
+
+func isObject(encoded []byte) bool { return len(encoded) > 0 && encoded[0] == '{' }
+
+func keptAnswer(w http.ResponseWriter) (*KeyedAnswer, bool) {
+	keyed, kept := w.(*KeyedAnswer)
+	return keyed, kept && !keyed.Unkeyed
+}
+
+func (w *WriteRecipientWriter) writeNamed(to http.ResponseWriter, status int, body any, encoded []byte, recipients *model.WriteRecipients) {
+	if isObject(encoded) {
+		routing.WriteJSON(to, status, RecipientJSON{Body: encoded, Recipients: recipients})
 		return
 	}
-	mergeWriteVary(w.Header(), []string{"Prefer"})
-	if keepsAnswer {
+	mergeWriteVary(to.Header(), []string{"Prefer"})
+	if keyed, keepsAnswer := keptAnswer(to); keepsAnswer {
 		keyed.Recipients = recipients
 		if status == http.StatusNoContent {
-			w.ResponseWriter.WriteHeader(status)
+			to.WriteHeader(status)
 		} else {
-			w.Header().Set("Content-Type", "application/json")
-			w.ResponseWriter.WriteHeader(status)
-			if _, err := w.ResponseWriter.Write(append(encoded, '\n')); err != nil {
+			to.Header().Set("Content-Type", "application/json")
+			to.WriteHeader(status)
+			if _, err := to.Write(append(encoded, '\n')); err != nil {
 				slog.Warn("dispatch: write json failed", "error", err)
 			}
 		}
 		return
 	}
-	if preferred {
-		w.Header().Set("Preference-Applied", routing.RecipientPreference)
+	if wantsWriteRecipients(w.request) {
+		to.Header().Set("Preference-Applied", routing.RecipientPreference)
 	}
 	if status == http.StatusNoContent {
 		status = http.StatusOK
 	}
-	routing.WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, WriteRecipientFields: writeRecipientFields{Recipients: recipients}})
+	routing.WriteJSON(to, status, writeValueResponse{Value: body, WriteRecipientFields: writeRecipientFields{Recipients: recipients}})
 }
 
 func (s *Server) subjectInterests(envoy func() context.Context, selected []model.WriteEventDestinations) map[string][]listenerwire.InterestRow {

@@ -538,6 +538,7 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 		t.Fatal(err)
 	}
 	s := &api.ServerForTest{Server: &core.Server{}}
+	s.Deps.Store = &store.Store{}
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/OLD-1/status-change", nil)
 	route := core.NewRecoverableWriteForTest(core.RecoverableWriteFieldsForTest{Replay: api.ServerReplayStatusChangeFuncForTest(s)}).On(s.Server)

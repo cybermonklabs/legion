@@ -95,8 +95,9 @@ const receiptKeyIs = `repo = $5 and program = $6 and receipt_repository_id = $1 
 // pointer and appends the events of the write, in one transaction under the pair's writer lock.
 // A key that is stored answers its own row with no second row and no event. A completion later than
 // the incumbent's promotes the row and owes fan-out; any other outcome stores history alone.
+// last, nil where the caller has none, is the last step of a write that stores a row or claims one.
 func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker,
-	deploy model.Deploy, receipt ApplyReceipt,
+	deploy model.Deploy, receipt ApplyReceipt, last func(pgx.Tx, StoredReceipt) error,
 ) (StoredReceipt, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -136,11 +137,17 @@ func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.B
 		if err := claimReceipt(ctx, tx, adopted.ID, receipt, outcome); err != nil {
 			return StoredReceipt{}, err
 		}
+		adopted.OrderOutcome = string(outcome)
+		claimed := StoredReceipt{Deploy: adopted, Receipt: receipt, Status: ReceiptAlreadyStore, Outcome: outcome}
+		if last != nil {
+			if err := last(tx, claimed); err != nil {
+				return StoredReceipt{}, err
+			}
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return StoredReceipt{}, err
 		}
-		adopted.OrderOutcome = string(outcome)
-		return StoredReceipt{Deploy: adopted, Receipt: receipt, Status: ReceiptAlreadyStore, Outcome: outcome}, nil
+		return claimed, nil
 	}
 	outcome := receiptOutcome(incumbent, backed, deploy.DeployedAt)
 	row, err := insertReceiptDeploy(ctx, tx, deploy, receipt, outcome)
@@ -161,12 +168,18 @@ func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.B
 			return StoredReceipt{}, err
 		}
 	}
+	row.OrderOutcome = string(outcome)
+	stored = StoredReceipt{Deploy: row, Receipt: receipt, Status: ReceiptStored, Outcome: outcome}
+	if last != nil {
+		if err := last(tx, stored); err != nil {
+			return StoredReceipt{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return StoredReceipt{}, err
 	}
 	broker.Publish(written...)
-	row.OrderOutcome = string(outcome)
-	return StoredReceipt{Deploy: row, Receipt: receipt, Status: ReceiptStored, Outcome: outcome}, nil
+	return stored, nil
 }
 
 // StoredDeployReceipt reads the row a durable key already names and compares the facts the post

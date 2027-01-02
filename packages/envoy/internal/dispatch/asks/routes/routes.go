@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -78,6 +79,8 @@ type Kit interface {
 	// SignedIn returns the canonical login of a person who has signed in, and refuses any other.
 	SignedIn(ctx context.Context, login string) (string, error)
 
+	HandOver(w http.ResponseWriter, r *http.Request, tx pgx.Tx, status int, body any, events []model.Event, later ...string) error
+	PartialRecipients(ctx context.Context)
 	Wrote(ctx context.Context, askID string, texts []string, committed time.Time, events ...model.Event)
 	// Trees reads the display trees of an answer, or none where wanted is false.
 	Trees(ctx context.Context, wanted bool) *texttrees.Reader
@@ -85,6 +88,7 @@ type Kit interface {
 	// suggests it for the ask, which was stored at the time committed. end stops a search that nobody
 	// waits for.
 	Offer(r *http.Request, question string) (offered func(ask asks.Ask, committed time.Time) *displaymodel.Suggestions, end func())
+	NotOffered() *displaymodel.Suggestions
 
 	// RewriteModel is the model that a request rewords an ask with, and false where the deployment
 	// has none.
@@ -252,6 +256,45 @@ func (h *Routes) decode(w http.ResponseWriter, r *http.Request, input any) bool 
 		h.Kit.Refuse(w, r, err)
 	}
 	return err == nil
+}
+
+type outcome struct {
+	routes *Routes
+	w      http.ResponseWriter
+	r      *http.Request
+	status int
+	shape  func(ctx context.Context, tx pgx.Tx, reads *asks.Reads, written asking.Written) (any, error)
+	body   any
+}
+
+func (o *outcome) handOver(ctx context.Context, tx pgx.Tx, reads *asks.Reads, written asking.Written) (err error) {
+	if o.shape != nil {
+		if o.body, err = o.shape(ctx, tx, reads, written); err != nil {
+			return err
+		}
+	}
+	return o.routes.Kit.HandOver(o.w, o.r, tx, o.status, o.body, written.Events)
+}
+
+func (o *outcome) send() {
+	if o.status == http.StatusNoContent {
+		o.w.WriteHeader(o.status)
+		return
+	}
+	o.routes.Kit.Answer(o.w, o.status, o.body)
+}
+
+func (h *Routes) shapedOutcome(w http.ResponseWriter, r *http.Request) *outcome {
+	return &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(_ context.Context, _ pgx.Tx, _ *asks.Reads, written asking.Written) (any, error) {
+		return h.shaped(r, written.Ask), nil
+	}}
+}
+
+func (h *Routes) outcomeV2(w http.ResponseWriter, r *http.Request, position model.AnchorPosition) *outcome {
+	return &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, _ pgx.Tx, reads *asks.Reads, written asking.Written) (any, error) {
+		written.Position = position
+		return h.WrittenV2(ctx, r, reads, written)
+	}}
 }
 
 func (h *Routes) shaped(r *http.Request, ask asks.Ask) displaymodel.ShapedAsk {

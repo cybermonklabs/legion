@@ -110,11 +110,18 @@ func ReleaseHeld(t testing.TB) {
 
 func LoseAnswer(t *testing.T, database *store.Store, key string) {
 	t.Helper()
+	LoseAnswerWithin(t, database, key, 2*time.Minute)
+}
+
+// LoseAnswerWithin takes the stored answer out of key, or out of the key of the invocation's step that key names. Its
+// server renewed the lease of the key the time leasedAgo ago.
+func LoseAnswerWithin(t *testing.T, database *store.Store, key string, leasedAgo time.Duration) {
+	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
 		update request_keys set status = null, headers = null, response = null,
-		       leased_at = now() - interval '2 minutes'
-		where idempotency_key = $1
-	`, key)
+		       leased_at = now() - make_interval(secs => $2)
+		where idempotency_key = coalesce((select physical_key from request_invocation_steps where step_key = $1), $1)
+	`, key, leasedAgo.Seconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("lose %s's answer: %v (%d rows)", key, err, tag.RowsAffected())
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -66,12 +67,13 @@ func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recover
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		attempt.last = func(tx pgx.Tx, answer core.WriteAnswer) error { return core.HandOver(w, r, tx, answer) }
 		answer, err := attempt.write(r.Context())
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		(&Server{Server: s.Server}).WriteStatusChangeAnswer(w, r, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 	})
 }
 
@@ -99,6 +101,7 @@ type issueStateRun struct {
 	outliving   context.Context
 	adviceRoute string
 	recovery    core.RecoveryHandle[core.IssueStateRecovery]
+	last        func(tx pgx.Tx, answer core.WriteAnswer) error
 	facts       checkkit.IssueGitHubFacts
 }
 
@@ -243,10 +246,10 @@ func (run *issueStateRun) attempt(
 		return core.StatusChangeAnswer{}, discovery, err
 	}
 	if planned.noOp {
-		return core.StatusChangeAnswer{Issue: planned.plan.Named, Changed: []core.StatusChangeEntry{}}, nil, nil
+		return projectedStatusChange(ctx, tx, core.StatusChangeAnswer{Issue: planned.plan.Named, Changed: []core.StatusChangeEntry{}}), nil, nil
 	}
 	if run.change.DryRun {
-		return planned.plan.DryRunAnswer(), nil, nil
+		return projectedStatusChange(ctx, tx, planned.plan.DryRunAnswer()), nil, nil
 	}
 	answer, err := run.apply(ctx, documentCtx, tx, ledger, planned)
 	if err != nil {
@@ -608,7 +611,18 @@ func (run *issueStateRun) apply(
 	}); err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
-	if err := ledger.CommitReading(ctx, issuekit.Of(s).GoingIssueCommit(ctx, "field", planned.plan.Named, run.key, http.StatusOK)); err != nil {
+	going := issuekit.Of(s).GoingIssueCommit(ctx, "field", planned.plan.Named, run.key, http.StatusOK)
+	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx, appended []model.Event) error {
+		if going != nil {
+			if err := going(ctx, tx); err != nil {
+				return err
+			}
+		}
+		planned.answer = projectedStatusChange(ctx, tx, planned.answer)
+		return run.last(tx, core.WriteAnswer{
+			Status: http.StatusOK, Body: planned.answer, Events: slices.Concat(appended, core.AppendedEvents(planned.appended...)),
+		})
+	}); err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
 	return planned.answer, nil

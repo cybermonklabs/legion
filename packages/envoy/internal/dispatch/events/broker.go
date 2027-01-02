@@ -313,6 +313,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet, &openedEventID); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
+		batch.NoteEvent(event.ID)
 		if ownerProject != nil {
 			event.Project = *ownerProject
 		}
@@ -528,6 +529,7 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 			if err := rows.Scan(&event.ID, &event.Seq, &event.CreatedAt); err != nil {
 				return fmt.Errorf("insert event: %w", err)
 			}
+			a.batch.NoteEvent(event.ID)
 			event.Project = *project
 			appended(event)
 			index++

@@ -263,12 +263,7 @@ func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pg
 		}
 		appended = append(appended, event)
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), appended...)
-	routing.WriteJSON(w, http.StatusOK, record)
+	s.CommitAnswer(w, r, tx, http.StatusOK, record, appended...)
 }
 
 const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +

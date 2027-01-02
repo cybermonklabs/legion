@@ -101,6 +101,7 @@ var (
 	SightArtifactNowStatementForTest = sightkit.SightArtifactNowStatementForTest
 	SightIssueNowStatementForTest    = sightkit.SightIssueNowStatementForTest
 	SightIssueStatementForTest       = sightkit.SightIssueStatementForTest
+	ReportBrokenHandOverForTest      = sightkit.ReportBrokenHandOverForTest
 	SightRowsForTest                 = sightkit.SightRowsForTest
 	UnaddressedForTest               = sightkit.UnaddressedForTest
 	ViewerFromForTest                = sightkit.ViewerFromForTest

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -21,7 +23,7 @@ import (
 
 func patchDefaultRepositoryV2(t *testing.T, handler http.Handler, project string, value any) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_repository": value}, "alice")
+	return apitest.KeyedRequest(t, handler, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_repository": value}, "alice", uuid.NewString())
 }
 
 func patchedDefaultRepository(t *testing.T, what string, response *httptest.ResponseRecorder) (string, bool) {
@@ -64,6 +66,13 @@ func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 		t.Fatalf("the set answered default_repository %s (present %v), want \"acme/widgets\"", got, present)
 	}
 	requireReads("the set", "/repos/acme/widgets")
+	var recorded bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select exists (select from project_repository_ids where project = 'CORE' and repo = 'acme/widgets')
+			and exists (select from repository_default_branches where repo = 'acme/widgets')
+	`).Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("the set recorded what GitHub answers of its repository: %v, %v, want true", recorded, err)
+	}
 	core := testserver.V2ProjectMembers(t, handler, "CORE")
 	if got := string(core["default_repository"]); got != `"acme/widgets"` {
 		t.Fatalf("GET /api/v2/projects lists CORE's default_repository %s, want \"acme/widgets\": %v", got, core)

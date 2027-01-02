@@ -252,7 +252,7 @@ func TestADocumentWriteThatAnInstallRefusesAtItsCommitKeepsItsRoom(t *testing.T)
 		_, err = service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: "Agent's words.", After: "First."}},
 			model.Actor{Kind: "session", ID: "agent-session"}, nil)
 		if err == nil {
-			err = ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
+			err = ledger.CommitReading(ctx, func(context.Context, pgx.Tx, []model.Event) error {
 				if len(answers) == 0 {
 					installRespellingSchema(t)
 				}
@@ -306,7 +306,7 @@ func TestARebuildThatAnInstallRefusesAtItsCommitLeavesNoOwnership(t *testing.T) 
 		if !service.roomOwners.Owns(room) {
 			t.Fatal("the rebuild took no ownership, so its refusal has none to forget")
 		}
-		err = ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
+		err = ledger.CommitReading(ctx, func(context.Context, pgx.Tx, []model.Event) error {
 			installRespellingSchema(t)
 			return nil
 		})

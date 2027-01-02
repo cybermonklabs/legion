@@ -305,7 +305,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	}
 	const privateReportText = "private-report-body-for-the-sight-walk"
 	privateReport := testserver.SeedStepReportRead(t, f.Rig, seeds.reportIssue, apitest.SightControl, `{"summary":"`+privateReportText+`"}`)
-	if _, err := legion.RaiseFence(t.Context(), tour.Database.Pool, apitest.SightHidden, 1, apitest.SightHiddenSession, legion.RaiseHooks{}); err != nil {
+	if _, err := legion.RaiseFence(t.Context(), tour.Database.Pool, apitest.SightHidden, 1, apitest.SightHiddenSession, nil, legion.RaiseHooks{}); err != nil {
 		t.Fatalf("raise HIDDEN's fence to 1: %v", err)
 	}
 	reportPaths := privateReport.Paths()

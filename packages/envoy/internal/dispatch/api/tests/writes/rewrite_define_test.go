@@ -2818,23 +2818,13 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 			}
 			counted("the repeat of the answered Define", 1)
 
-			if _, err := rig.Database.Pool.Exec(ctx, `
-				create function lose_define_answer() returns trigger language plpgsql as $$
-				begin raise exception 'the test loses the answer'; end $$;
-				create trigger lose_define_answer before update on request_keys
-					for each row when (new.idempotency_key = 'define-lost' and new.status is not null)
-					execute function lose_define_answer()`); err != nil {
-				t.Fatalf("refuse to keep the answer: %v", err)
-			}
 			first := send("define-lost")
 			if first.Code != http.StatusCreated {
 				t.Fatalf("the Define whose answer is lost: %d %s, want 201", first.Code, first.Body.String())
 			}
 			lost := saved("the Define whose answer is lost", first)
 			counted("the Define whose answer is lost", 2)
-			if _, err := rig.Database.Pool.Exec(ctx, `drop trigger lose_define_answer on request_keys`); err != nil {
-				t.Fatal(err)
-			}
+			apitest.LoseAnswer(t, rig.Database, "define-lost")
 			var status *int
 			var point string
 			if err := rig.Database.Pool.QueryRow(ctx, `

@@ -182,12 +182,7 @@ func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request, rec
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(ctx, changed...)
-	routing.WriteJSON(w, http.StatusOK, answer)
+	s.CommitAnswer(w, r, tx, http.StatusOK, answer, changed...)
 }
 
 func (s *Server) replayNodeOperations(w http.ResponseWriter, r *http.Request, point core.NodeOperationsRecovery, _ []byte) {

@@ -137,6 +137,14 @@ func (k AskKit) SignedIn(ctx context.Context, login string) (string, error) {
 	return core.AllowedLogin(ctx, k.Database(), login)
 }
 
+func (k AskKit) HandOver(w http.ResponseWriter, r *http.Request, tx pgx.Tx, status int, body any, events []model.Event, later ...string) error {
+	return core.HandOver(w, r, tx, core.WriteAnswer{Status: status, Body: body, Events: events, Later: later})
+}
+
+func (k AskKit) PartialRecipients(ctx context.Context) { conversationkit.PartialWriteRecipients(ctx) }
+
+func (k AskKit) NotOffered() *displaymodel.Suggestions { return searchkit.ReplayedSuggestions() }
+
 func (k AskKit) Wrote(ctx context.Context, askID string, texts []string, committed time.Time, events ...model.Event) {
 	k.PublishAt(ctx, committed, events...)
 	graphkit.Of(k.Server).StoreDisplayTrees(ctx, askID, texts...)
@@ -198,7 +206,6 @@ func (k askKit) ReserveRewrite() (*duty.Reservation, error) {
 func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model, refused error) {
 	if run := requested.Run; run != nil {
 		k.PublishAt(ctx, requested.CommittedAt, requested.Events...)
-		conversationkit.PartialWriteRecipients(ctx)
 		started := AskRewriteRun{Run: *run, model: with}
 		if asked := run.Waiting; asked != nil {
 			started.waiting = &waitingSideQuestion{post: asked.Post, question: asked.Question, deadline: asked.Until}

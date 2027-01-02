@@ -175,12 +175,9 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		if err := tx.Commit(ctx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		if s.CommitAnswer(w, r, tx, http.StatusCreated, started) {
+			s.GoingRunEvents.NotifyRunChanged(started.ID)
 		}
-		s.GoingRunEvents.NotifyRunChanged(started.ID)
-		routing.WriteJSON(w, http.StatusCreated, started)
 	}
 }
 
@@ -231,12 +228,15 @@ func (s *Server) getGoingRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) {
-	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
-		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-		reader.Text(&answer.WordsTree, answer.Words)
-		reader.Resolve()
-		routing.WriteJSON(w, http.StatusOK, answer)
+	answer, err := s.readGoingRunWithPlan(r.Context(), s.Deps.Store.Pool, id, caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	answer.shape(reader)
+	reader.Resolve()
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 type stopGoingRunStateInput struct {
@@ -249,7 +249,16 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.Deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, goingStoppedByPerson); err != nil {
+	var stopped *goingRunWithPlan
+	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, goingStoppedByPerson, func(tx pgx.Tx) error {
+		answer, err := s.readGoingRunWithPlan(r.Context(), tx, id, caller)
+		if err != nil {
+			return err
+		}
+		texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
+		stopped = &answer
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer})
+	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {
@@ -258,7 +267,11 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.GoingRunEvents.NotifyRunChanged(id)
-	s.writeGoingRun(w, r, id, caller)
+	if stopped == nil {
+		s.writeGoingRun(w, r, id, caller)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, *stopped)
 }
 
 // The kept answer of a stop holds the run's plan, with the titles of the items that it changes. A stopped run doesn't

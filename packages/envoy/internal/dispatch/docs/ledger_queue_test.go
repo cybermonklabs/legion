@@ -214,7 +214,7 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 	stop := func(context.Context, pgx.Tx) error { return errStopped }
 	commit := func(_ *testing.T, ctx context.Context, ledger *Ledger) error { return ledger.Commit(ctx) }
 	commitAborted := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
-		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx, _ []model.Event) error {
 			var refused *pgconn.PgError
 			if _, err := tx.Exec(ctx, `select 1/0`); !errors.As(err, &refused) {
 				return fmt.Errorf("the statement that aborts the rebuild's transaction answered %v", err)
@@ -223,7 +223,7 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 		})
 	}
 	commitRefused := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
-		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx, _ []model.Event) error {
 			for _, statement := range []string{
 				`create temporary table refused_commit (id int unique deferrable initially deferred) on commit drop`,
 				`insert into refused_commit values (1), (1)`,
@@ -238,7 +238,7 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 	commitCanceled := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		return ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
+		return ledger.CommitReading(ctx, func(context.Context, pgx.Tx, []model.Event) error {
 			cancel()
 			return nil
 		})
@@ -246,7 +246,7 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 	commitAfterItsClientLeft := func(t *testing.T, _ context.Context, ledger *Ledger) error {
 		written := make(chan struct{})
 		request := aborttest.Serve(t, func(ctx context.Context) error {
-			return ledger.CommitReading(ctx, func(ctx context.Context, _ pgx.Tx) error {
+			return ledger.CommitReading(ctx, func(ctx context.Context, _ pgx.Tx, _ []model.Event) error {
 				close(written)
 				<-ctx.Done()
 				return nil

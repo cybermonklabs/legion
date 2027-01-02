@@ -155,6 +155,8 @@ type inboxReadResponse struct {
 	Marked int `json:"marked"`
 }
 
+type lastMarkStep func(tx pgx.Tx, changed int, appended []model.Event) error
+
 type inboxReadThreads struct {
 	threads       []string
 	projects      map[string]string
@@ -240,19 +242,23 @@ func (s *Server) markInboxReadUnder(
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	marked, events, committed, err := s.markInboxReadThreads(r, actor, *readThrough, scope)
+	var response inboxReadResponse
+	events, committed, err := s.markInboxReadThreads(r, actor, *readThrough, scope, func(tx pgx.Tx, marked int, appended []model.Event) error {
+		response.Marked = marked
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: response, Events: appended})
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.PublishAt(r.Context(), committed, events...)
-	routing.WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 // markInboxReadThreads is the one transaction: it reads the threads, takes their owners and
 // their projects, writes the three marks and appends one event per project and per session it
-// touched. It answers how many threads it marked and the events to publish once it has
-// committed. Its opening takes every lock up to step 5 and runs again after each wait, but it
+// touched. It gives last how many threads it marked, and answers the events to publish once it
+// has committed. Its opening takes every lock up to step 5 and runs again after each wait, but it
 // reads the threads only once: a thread that comes while the press waits stays as it is.
 //
 // This comment is where the lock order of the Inbox's marks is written down. Every route that
@@ -435,12 +441,12 @@ func (s *Server) markInboxReadUnder(
 // the last node row its transaction takes, then its own event, and then what that node states with
 // its changed_by_run under that event (graphstore.QueueCaused).
 func (s *Server) markInboxReadThreads(
-	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
-) (int, []model.Event, time.Time, error) {
+	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope, last lastMarkStep,
+) ([]model.Event, time.Time, error) {
 	ctx := r.Context()
 	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
-		return 0, nil, time.Time{}, err
+		return nil, time.Time{}, err
 	}
 	scope.credential = credential
 	login := model.CanonicalLogin(actor.ID)
@@ -449,7 +455,7 @@ func (s *Server) markInboxReadThreads(
 			inboxReadReplyThreads, inboxReadAgentThreads, readThrough, scope)
 	})
 	if err != nil {
-		return 0, nil, time.Time{}, err
+		return nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 
@@ -458,7 +464,7 @@ func (s *Server) markInboxReadThreads(
 	if len(read.threads) > 0 {
 		projects, err := writeInboxThreadMarks(ctx, tx, login, read, inboxReadMarkThreads, []any{readThrough})
 		if err != nil {
-			return 0, nil, time.Time{}, fmt.Errorf("mark the inbox's threads read: %w", err)
+			return nil, time.Time{}, fmt.Errorf("mark the inbox's threads read: %w", err)
 		}
 		marked += projects.marked
 		for _, project := range projects.keys {
@@ -470,14 +476,14 @@ func (s *Server) markInboxReadThreads(
 	if len(read.replies) > 0 {
 		sessions, roots, err := s.markInboxReadAgentReplies(ctx, tx, login, read)
 		if err != nil {
-			return 0, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		marked += roots
 		for _, session := range sessions {
 			events = append(events, userAgentStateEvent(actor, session))
 		}
 	}
-	return s.commitInboxMarks(ctx, tx, marked, events)
+	return s.commitInboxMarks(ctx, tx, marked, events, last)
 }
 
 func (s *Server) beginInboxMarks(
@@ -525,24 +531,27 @@ func (s *Server) beginInboxMarks(
 }
 
 func (s *Server) commitInboxMarks(
-	ctx context.Context, tx pgx.Tx, changed int, events []model.Event,
-) (int, []model.Event, time.Time, error) {
+	ctx context.Context, tx pgx.Tx, changed int, events []model.Event, last lastMarkStep,
+) ([]model.Event, time.Time, error) {
 	if len(events) == 0 {
-		return 0, nil, time.Time{}, tx.Rollback(ctx)
+		return nil, time.Time{}, tx.Rollback(ctx)
 	}
 	appended := make([]model.Event, 0, len(events))
 	for _, event := range events {
 		written, err := s.AppendEvent(ctx, tx, event)
 		if err != nil {
-			return 0, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		appended = append(appended, written)
 	}
+	if err := last(tx, changed, appended); err != nil {
+		return nil, time.Time{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, nil, time.Time{}, err
+		return nil, time.Time{}, err
 	}
 	committed := s.Deps.Events.CommitReturned()
-	return changed, appended, committed, nil
+	return appended, committed, nil
 }
 
 func readInboxReadThreads(

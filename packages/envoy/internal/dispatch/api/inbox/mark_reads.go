@@ -126,10 +126,12 @@ func (row totalledRow) Scan(columns ...any) error {
 	return row.CollectableRow.Scan(append([]any{row.total}, columns...)...)
 }
 
-func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
+func (s *Server) marksPage(
+	ctx context.Context, q core.Queryer, actor model.Actor, kind string, ids []string, limit, offset int,
+) ([]MarkV2, int, error) {
 	stored, paged := pagedMarksOf[kind]
 	if !paged {
-		marks, err := s.marksOf(ctx, actor, kind, nil)
+		marks, err := s.marksOf(ctx, q, actor, kind, nil)
 		if ids != nil {
 			wanted := map[string]bool{}
 			for _, id := range ids {
@@ -153,7 +155,7 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 	}
 	seen := list + ` and ` + stored.seen(fmt.Sprintf("$%d", len(args)+1))
 	statement, args := core.HeldStatement(ctx, stored.pageOf(list, stored.id), stored.pageOfSeen(seen), args...)
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read a page of the %s marks: %w", kind, err)
 	}
@@ -179,9 +181,9 @@ var storedMarksOf = map[string]storedMarks{
 	},
 }
 
-func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]MarkV2, error) {
+func (s *Server) marksOf(ctx context.Context, q core.Queryer, actor model.Actor, kind string, only *string) ([]MarkV2, error) {
 	if kind == "agent" {
-		states, err := s.LoadUserAgentStates(ctx, actor.ID, only)
+		states, err := s.LoadUserAgentStates(ctx, q, actor.ID, only)
 		if err != nil {
 			return nil, err
 		}
@@ -197,7 +199,7 @@ func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, on
 	}
 	statement, args := core.HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order,
 		model.CanonicalLogin(actor.ID), only)
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
 	}
@@ -253,13 +255,13 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 	return mark, nil
 }
 
-func (s *Server) MarkOf(ctx context.Context, actor model.Actor, kind, id string) (MarkV2, error) {
+func (s *Server) MarkOf(ctx context.Context, q core.Queryer, actor model.Actor, kind, id string) (MarkV2, error) {
 	var marks []MarkV2
 	var err error
 	if _, paged := pagedMarksOf[kind]; paged {
-		marks, _, err = s.marksPage(ctx, actor, kind, []string{id}, 1, 0)
+		marks, _, err = s.marksPage(ctx, q, actor, kind, []string{id}, 1, 0)
 	} else {
-		marks, err = s.marksOf(ctx, actor, kind, &id)
+		marks, err = s.marksOf(ctx, q, actor, kind, &id)
 	}
 	switch {
 	case err != nil:

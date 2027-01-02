@@ -495,19 +495,12 @@ func TestAnUploadAnUnchangedAnswerAndADirectReadAreChargedToTheirSession(t *test
 
 	t.Run("the replay of a keyed upload whose run committed and never stored its answer", func(t *testing.T) {
 		rig := newSharesRig(t)
-		rig.options.Store = tracedStore(t, settleNeverLands{})
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload whose answer was never stored", "A spec")
 		target := "/api/v1/issues/" + issue.Key + "/artifacts"
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
 		measured.Send(t, multipartUpload(t, target), namedSession)
-		lapsed, err := stored.Pool.Exec(context.Background(), `
-			update request_keys set leased_at = now() - interval '2 minutes'
-			where idempotency_key = $1 and status is null and committed_at is not null and recovery is not null
-		`, "a-keyed-multipart-upload")
-		if err != nil || lapsed.RowsAffected() != 1 {
-			t.Fatalf("lapse the key of a run that committed and stored no answer: %d rows, %v; want its one row", lapsed.RowsAffected(), err)
-		}
+		apitest.LoseAnswer(t, stored, "a-keyed-multipart-upload")
 		measured.Send(t, multipartUpload(t, target), namedSession)
 	})
 
@@ -783,7 +776,6 @@ func TestARepeatByAnotherCredentialIsChargedToTheSessionItNames(t *testing.T) {
 	} {
 		t.Run("a personal token repeats a broker token's write that committed and is still in flight: "+unsettled.name, func(t *testing.T) {
 			rig := newSharesRig(t)
-			rig.options.Store = tracedStore(t, settleNeverLands{})
 			broker := testserver.NewBrokerTokenRigOn(t, rig.options)
 			issue := apitest.CreateInteractionIssue(t, broker.Handler, "ACT", "A run that has not stored its answer", "A spec")
 			caller := testserver.NewBrokerCaller(t)
@@ -795,6 +787,7 @@ func TestARepeatByAnotherCredentialIsChargedToTheSessionItNames(t *testing.T) {
 			first := caller.Presenting(t, http.MethodPost, path, token, unsettled.body)
 			first.Header.Set("Idempotency-Key", key)
 			apitest.MeasureCharges(broker.Handler, rig.logged, rig.charged, "session", http.StatusCreated).Send(t, first, apitest.BrokerTestSession)
+			apitest.LoseAnswerWithin(t, broker.Database, key, 0)
 			repeat := chargedRequest(t, http.MethodPost, path, personal.Token, unsettled.body)
 			repeat.Header.Set("Idempotency-Key", key)
 			kind, charged := "token", personal.ID
@@ -816,7 +809,6 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 	namedActor := map[string]any{"kind": "session", "id": namedSession}
 	t.Run("a repeat answered KEY_IN_FLIGHT after its run committed, and KEY_COMMITTED once the lease lapsed", func(t *testing.T) {
 		rig := newSharesRig(t)
-		rig.options.Store = tracedStore(t, settleNeverLands{})
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed review whose answer was never stored", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
@@ -828,18 +820,13 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 			return req
 		}
 		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated).Send(t, write(), namedSession)
+		apitest.LoseAnswerWithin(t, stored, key, 0)
 		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusConflict).Send(t, write(), namedSession)
 		byThePerson := write()
 		byThePerson.Header.Del("Authorization")
 		byThePerson.Header.Set("X-Dispatch-User", "alice")
 		apitest.MeasureCharges(handler, rig.logged, rig.charged, "person", http.StatusConflict).Send(t, byThePerson, "alice")
-		lapsed, err := stored.Pool.Exec(context.Background(), `
-			update request_keys set leased_at = now() - interval '2 minutes'
-			where idempotency_key = $1 and status is null and committed_at is not null
-		`, key)
-		if err != nil || lapsed.RowsAffected() != 1 {
-			t.Fatalf("lapse the key of a run that committed and stored no answer: %d rows, %v; want its one row", lapsed.RowsAffected(), err)
-		}
+		apitest.LoseAnswer(t, stored, key)
 		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusConflict).Send(t, write(), namedSession)
 	})
 
@@ -1207,7 +1194,7 @@ func (body *lapsingBody) Read(p []byte) (int, error) {
 type settleNeverLands struct{}
 
 func (settleNeverLands) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, "update request_keys set status = $4") {
+	if !strings.Contains(data.SQL, "update request_keys set charged_session = nullif($5, ''), status = $6") {
 		return ctx
 	}
 	ended, end := context.WithCancel(ctx)

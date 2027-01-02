@@ -160,12 +160,7 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
-	routing.WriteJSON(w, http.StatusCreated, roleFailureRecorded{
+	s.CommitAnswer(w, r, tx, http.StatusCreated, roleFailureRecorded{
 		Issue: issue, EventID: event.ID, Seq: event.Seq, CreatedAt: event.CreatedAt, Failure: failure,
-	})
+	}, event)
 }

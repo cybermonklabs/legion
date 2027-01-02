@@ -118,16 +118,19 @@ func (s *Server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.NoIdentity, "unauthorized")
 		return
 	}
+	digest := sha256.Sum256([]byte(body.Endpoint))
+	registration := pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])}
 	err = pushstore.Put(ctx, pool, pushstore.Subscription{
 		Endpoint: body.Endpoint, Login: actor.ID, P256dh: body.Keys.P256dh, Auth: body.Keys.Auth,
 		Origin: origin, DeviceLabel: body.DeviceLabel, SessionGeneration: generation,
-	}, s.Deps.PushCanonicalOrigin, s.Deps.PushFormerOrigins, pushWaitingIDs)
+	}, s.Deps.PushCanonicalOrigin, s.Deps.PushFormerOrigins, pushWaitingIDs, func(tx store.Tx) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: registration})
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	digest := sha256.Sum256([]byte(body.Endpoint))
-	routing.WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])})
+	routing.WriteJSON(w, http.StatusOK, registration)
 }
 
 func (s *Server) currentBrowserSession(r *http.Request, login string, generation int64, found bool) bool {
@@ -176,9 +179,5 @@ func (s *Server) deletePushSubscription(w http.ResponseWriter, r *http.Request) 
 		core.WriteError(w, r, apicode.PushSubscriptionNotFound, "no push subscription with this id")
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	s.CommitAnswer(w, r, tx, http.StatusNoContent, nil)
 }

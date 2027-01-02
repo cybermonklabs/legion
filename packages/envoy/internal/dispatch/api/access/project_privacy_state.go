@@ -103,11 +103,7 @@ func (s *Server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.PrivacyRevisionStale, "the revision is not the project's open privacy preparation")
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, projectPrivacyAck{Project: key, Store: storeName, Revision: input.Revision, Held: input.Held})
+	s.CommitAnswer(w, r, tx, http.StatusOK, projectPrivacyAck{Project: key, Store: storeName, Revision: input.Revision, Held: input.Held})
 }
 
 const (

@@ -76,7 +76,11 @@ func scanConnection(row pgx.Row, principal auth.Principal, extra ...any) (Connec
 	return c, err
 }
 
-func (s *Connections) Unlink(ctx context.Context, principal auth.Principal, provider Provider) (Connection, error) {
+// Unlink ends the GitHub connection of principal, asks provider to revoke its token, and is the account as the
+// transaction left it. last is the last step of that transaction, nil for none, and takes the same account.
+func (s *Connections) Unlink(
+	ctx context.Context, principal auth.Principal, provider Provider, last func(tx pgx.Tx, account Connection) error,
+) (Connection, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Connection{}, fmt.Errorf("begin GitHub disconnect: %w", err)
@@ -101,11 +105,20 @@ func (s *Connections) Unlink(ctx context.Context, principal auth.Principal, prov
 	}); err != nil {
 		return Connection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
 	}
+	account, err := s.AccountOn(ctx, tx, principal)
+	if err != nil {
+		return Connection{}, fmt.Errorf("read the account after the GitHub disconnect: %w", err)
+	}
+	if last != nil {
+		if err := last(tx, account); err != nil {
+			return Connection{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Connection{}, fmt.Errorf("commit GitHub disconnect: %w", err)
 	}
 	s.revoke(ctx, provider, principal, githubUserID, sealed, "an unlinked GitHub account's token")
-	return s.Account(ctx, principal)
+	return account, nil
 }
 
 func (s *Connections) revoke(ctx context.Context, provider Provider, principal auth.Principal, githubUserID *int64, sealed *string, what string) {

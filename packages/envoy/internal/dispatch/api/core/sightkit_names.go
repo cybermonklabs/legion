@@ -39,6 +39,8 @@ type (
 	DeletedDocument             = sightkit.DeletedDocument
 	FencedWrite                 = sightkit.FencedWrite
 	FencedWriteKey              = sightkit.FencedWriteKey
+	HandedAnswer                = sightkit.HandedAnswer
+	HandedAnswerKey             = sightkit.HandedAnswerKey
 	HeldCaller                  = sightkit.HeldCaller
 	HeldCallerKey               = sightkit.HeldCallerKey
 	HeldMessages                = sightkit.HeldMessages
@@ -92,6 +94,7 @@ const (
 	AgentRosterScope                    = sightkit.AgentRosterScope
 	AnyProgram                          = sightkit.AnyProgram
 	CommitAnswerBound                   = sightkit.CommitAnswerBound
+	CommitWithoutAnswer                 = sightkit.CommitWithoutAnswer
 	CredentialBrokerToken               = sightkit.CredentialBrokerToken
 	CredentialPersonalToken             = sightkit.CredentialPersonalToken
 	CredentialServiceToken              = sightkit.CredentialServiceToken
@@ -100,6 +103,9 @@ const (
 	InternalPrefix                      = sightkit.InternalPrefix
 	IssueHeldQuery                      = sightkit.IssueHeldQuery
 	KnownSessionIDMax                   = sightkit.KnownSessionIDMax
+	LaterAnswer                         = sightkit.LaterAnswer
+	LaterDeliveries                     = sightkit.LaterDeliveries
+	LaterEvents                         = sightkit.LaterEvents
 	LegionDaemon                        = sightkit.LegionDaemon
 	LegionDaemonSessionPrefix           = sightkit.LegionDaemonSessionPrefix
 	LegionTool                          = sightkit.LegionTool
@@ -134,6 +140,7 @@ const (
 )
 
 var (
+	ErrWriteAfterAnswer           = sightkit.ErrWriteAfterAnswer
 	ErrIssueClosed                = sightkit.ErrIssueClosed
 	ErrNoAdmittedCaller           = sightkit.ErrNoAdmittedCaller
 	ErrServiceTokenOffItsRoute    = sightkit.ErrServiceTokenOffItsRoute
@@ -151,6 +158,10 @@ var (
 	inboxRecipientVisibleQuery    = sightkit.InboxRecipientVisibleQuery
 	seenAskStatement              = sightkit.SeenAskStatement
 )
+
+func NewHandedAnswer(w http.ResponseWriter, r *http.Request) *sightkit.HandedAnswer {
+	return sightkit.NewHandedAnswer(w, r)
+}
 
 func ActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue string, project string, run string) (string, error) {
 	return sightkit.ActiveTaskTeamRun(ctx, q, issue, project, run)
@@ -663,6 +674,8 @@ func ViewerReadRefusal(err error) error {
 func WithProtectedProjects(frame []byte, protected access.ProtectedProjects) ([]byte, error) {
 	return sightkit.WithProtectedProjects(frame, protected)
 }
+
+func leaveOut(ctx context.Context, events ...model.Event) { sightkit.LeaveOut(ctx, events...) }
 
 func WithholdWriteRecipients(ctx context.Context) {
 	sightkit.WithholdWriteRecipients(ctx)

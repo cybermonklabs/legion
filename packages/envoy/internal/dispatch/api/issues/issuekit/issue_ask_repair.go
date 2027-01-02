@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -35,7 +37,13 @@ func (r *IssueAskRepair) Add(other IssueAskRepair) {
 	r.LeftResolved += other.LeftResolved
 }
 
-func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
+// AskRepairLast is the last step of the transaction that repairs the asks of an issue. It gets the asks that the repair
+// restored and the events that it appended, and an error of it stores nothing.
+type AskRepairLast func(tx pgx.Tx, restored []string, appended []model.Event) error
+
+// RepairIssueAsksOf withdraws the open asks of a closed issue, or restores the withdrawn ones of an open issue. A repair
+// that changes something takes last, where it is not nil, just before its commit.
+func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string, last AskRepairLast) (IssueAskRepair, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (repair IssueAskRepair, err error) {
 		var fenced pgx.Tx
 		var lock store.OwnerLock
@@ -54,7 +62,7 @@ func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 			},
 			Work: func(ctx context.Context, _ pgx.Tx) (err error) {
 				defer fenced.Rollback(ctx)
-				repair, err = s.repairIssueAsksTx(ctx, fenced, lock, issueKey, closed)
+				repair, err = s.repairIssueAsksTx(ctx, fenced, lock, issueKey, closed, last)
 				return err
 			},
 		})
@@ -62,7 +70,9 @@ func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 	})
 }
 
-func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.OwnerLock, issueKey string, closed bool) (IssueAskRepair, error) {
+func (s *Server) repairIssueAsksTx(
+	ctx context.Context, tx pgx.Tx, lock store.OwnerLock, issueKey string, closed bool, last AskRepairLast,
+) (IssueAskRepair, error) {
 	var repair IssueAskRepair
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
@@ -138,11 +148,15 @@ func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.Ow
 	default:
 		return repair, nil
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := ledger.CommitReading(ctx, func(_ context.Context, tx pgx.Tx, appended []model.Event) error {
+		if last == nil {
+			return nil
+		}
+		return last(tx, restored, slices.Concat(appended, core.AppendedEvents(events...)))
+	}); err != nil {
 		return IssueAskRepair{}, err
 	}
 	s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(events...)...)
-	s.Hooks.AfterAskRepair(ctx, restored)
 	if repair.Changed() {
 		s.Log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}

@@ -81,7 +81,7 @@ func TestANewRunNotesTheProjectsThatItsCallerSees(t *testing.T) {
 			if tc.seen != nil {
 				unseen = pgx.ErrNoRows
 			}
-			if err := Stop(t.Context(), pool, run.ID, atSignIn(sourcesAsker), "ended"); !errors.Is(err, unseen) {
+			if err := Stop(t.Context(), pool, run.ID, atSignIn(sourcesAsker), "ended", nil); !errors.Is(err, unseen) {
 				t.Errorf("the caller stops the run that notes %v: %v, want %v", tc.want, err, unseen)
 			}
 		})
@@ -111,7 +111,7 @@ func TestEarlierTurnsGoNoFurtherThanTheirAskerSees(t *testing.T) {
 	if _, err := Append(ctx, pool, run.ID, claimed.LeaseToken, []Frame{{Name: "reply", Data: []byte(`{"text":"The chart is due on Friday."}`)}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Stop(ctx, pool, run.ID, atSignIn(sourcesAsker), "ended"); err != nil {
+	if err := Stop(ctx, pool, run.ID, atSignIn(sourcesAsker), "ended", nil); err != nil {
 		t.Fatal(err)
 	}
 	next, err := createRun(ctx, pool, sourcesAsker, &run.ID)
@@ -139,7 +139,7 @@ func TestNobodyGetsARunOfAnEarlierShapeWhileSomethingIsHidden(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := Stop(ctx, pool, run.ID, atSignIn(login), "ended"); err != nil {
+		if err := Stop(ctx, pool, run.ID, atSignIn(login), "ended", nil); err != nil {
 			t.Fatal(err)
 		}
 		return run.ID

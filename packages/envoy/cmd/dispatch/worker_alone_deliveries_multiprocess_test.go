@@ -553,7 +553,7 @@ func (r *workerAloneRig) seedDeployFanOut() {
 	if _, created, err := delivery.RecordDeploy(r.ctx, r.db.Pool, events.NewBroker(), model.Deploy{
 		Repo: "acme/fan-out", Program: "worker-alone", Commit: strings.Repeat("5", 40),
 		DeployedAt: time.Now().UTC(), Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
-	}); err != nil || !created {
+	}, nil); err != nil || !created {
 		r.t.Fatalf("seed the deploy whose live check needs an announcement: created %t, %v", created, err)
 	}
 }

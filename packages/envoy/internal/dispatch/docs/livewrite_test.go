@@ -173,7 +173,7 @@ func TestAnUnsentLiveCommitKeepsOtherEditorsPendingUpdates(t *testing.T) {
 				if _, err := service.SnapshotVersion(joined, artifactID, canceled); err != nil {
 					return err
 				}
-				return ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
+				return ledger.CommitReading(ctx, func(context.Context, pgx.Tx, []model.Event) error {
 					write, flush = ledger.live[artifactID], ledger.flushFor(artifactID)
 					close(lastBatch)
 					<-resume
@@ -948,7 +948,7 @@ func TestJoinedClosePreparationRollsBackAfterReadBackFails(t *testing.T) {
 		t.Fatalf("prepare pending document work: %v", err)
 	}
 	refused := errors.New("read-back failed")
-	if err := ledger.CommitReading(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := ledger.CommitReading(context.Background(), func(ctx context.Context, tx pgx.Tx, _ []model.Event) error {
 		var count int
 		if err := tx.QueryRow(ctx, `select count(*) from asks where id = $1`, projected[0].ID).Scan(&count); err != nil {
 			return err
