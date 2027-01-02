@@ -484,11 +484,7 @@ func TestTheVerificationDecisionCountsNoAcceptanceOfWorkItDidNotTake(t *testing.
 		t.Fatalf("while accept needs nothing: the decision %+v; want no acceptance counted", before)
 	}
 	selectPlan(t, r.TaskSettlementFixture, 2, acceptTask())
-	if evidence := r.evidence(t); !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool {
-		return deciding.Receipt == receipt.ID
-	}) {
-		t.Fatalf("with accept made to need review: the merge gate decides from %+v; want accept's report %s among them", evidence.Basis.Reports, receipt.ID)
-	}
+	r.gateDecidesFrom(t, "with accept made to need review", receipt.ID)
 	gated, decided := r.gated(t), r.decided(t)
 	want := []verificationMissing{refusedAcceptance("accept", receipt.ID, tookNoWork), noTaskAcceptance}
 	if !gatePasses(gated) || decided.Pass || !slices.Equal(decided.Missing, want) ||
@@ -529,6 +525,16 @@ func (r taskVerificationRig) evidence(t *testing.T) workflowstore.MergeEvidence 
 		t.Fatalf("decide the task evidence at the head: %v", err)
 	}
 	return evidence
+}
+
+func (r taskVerificationRig) gateDecidesFrom(t *testing.T, when string, receipts ...string) {
+	t.Helper()
+	evidence := r.evidence(t)
+	for _, receipt := range receipts {
+		if !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool { return deciding.Receipt == receipt }) {
+			t.Fatalf("%s: the merge gate decides from %+v; want the report %s among them", when, evidence.Basis.Reports, receipt)
+		}
+	}
 }
 
 func qualityTask() map[string]any {
@@ -613,11 +619,7 @@ func TestTheVerificationDecisionCountsAnAcceptanceLaunchedOnThisPullRequest(t *t
 	}) {
 		t.Fatalf("accept's attempt is %+v; want its report naming no pull request, from a launch placed on #70, and no saved inputs", a)
 	}
-	if evidence := r.evidence(t); !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool {
-		return deciding.Receipt == accepted.ID
-	}) {
-		t.Fatalf("the merge gate decides from %+v; want accept's report %s among them", evidence.Basis.Reports, accepted.ID)
-	}
+	r.gateDecidesFrom(t, "with accept launched on #70", accepted.ID)
 	gated, decided := r.gated(t), r.decided(t)
 	if accepts := countedKinds(decided, "acceptance"); !gatePasses(gated) || !decided.Pass || len(accepts) != 1 || accepts[0].ID != accepted.ID {
 		t.Fatalf("with accept launched on #70: the gate answers %+v and the decision %+v; want both passing, with accept's report %s counted",
@@ -639,11 +641,7 @@ func TestTheVerificationDecisionRefusesAnyAcceptanceItCannotCount(t *testing.T) 
 	_, accepted, owner := r.accept(t)
 	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "notes"))
 	reported := r.reports71(t, attempt, r.ConfirmAt(t, attempt, owner, taskVerificationHead), owner, "")
-	if evidence := r.evidence(t); !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool {
-		return deciding.Receipt == reported.ID
-	}) {
-		t.Fatalf("the merge gate decides from %+v; want notes' report %s among them", evidence.Basis.Reports, reported.ID)
-	}
+	r.gateDecidesFrom(t, "with notes reporting #71", reported.ID)
 	gated, decided := r.gated(t), r.decided(t)
 	want := []verificationMissing{{Kind: "acceptance", Detail: "task notes (acceptance): report " + reported.ID + " names " +
 		apitest.SettlementRepo + "#71, not #70"}}
@@ -699,11 +697,7 @@ func TestTheVerificationDecisionNamesTheGatesMissingAcceptanceWhereNoneCounts(t 
 	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "accept"))
 	reported := r.reports71(t, attempt, r.ConfirmAt(t, attempt, owner, taskVerificationHead), owner, "")
 	r.ConfirmAt(t, testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "notes")), owner, taskVerificationHead)
-	if evidence := r.evidence(t); !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool {
-		return deciding.Receipt == reported.ID
-	}) {
-		t.Fatalf("the merge gate decides from %+v; want accept's report %s among them", evidence.Basis.Reports, reported.ID)
-	}
+	r.gateDecidesFrom(t, "with accept reporting #71", reported.ID)
 	gated, decided := r.gated(t), r.decided(t)
 	want := []verificationMissing{refusedAcceptance("accept", reported.ID, namesPull71), noTaskAcceptance, gateNeedsAcceptance}
 	if !gated.Read || gated.AcceptancePassed || decided.Pass || !slices.Equal(decided.Missing, want) || len(countedKinds(decided, "acceptance")) != 0 {
@@ -738,12 +732,7 @@ func TestTheVerificationDecisionRefusesAStaleAcceptanceBesideAValidOne(t *testin
 	_, accepted, owner := r.accept(t)
 	_, stale := r.acceptTaskAsTheDaemonLaunchesIt(t, "notes", owner)
 	selectPlan(t, r.TaskSettlementFixture, 2, map[string]any{"id": "notes", "role": "acceptance", "needs": []string{"review"}})
-	evidence := r.evidence(t)
-	for _, receipt := range []string{accepted.ID, stale.ID} {
-		if !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool { return deciding.Receipt == receipt }) {
-			t.Fatalf("with notes made to need review: the merge gate decides from %+v; want report %s among them", evidence.Basis.Reports, receipt)
-		}
-	}
+	r.gateDecidesFrom(t, "with notes made to need review", accepted.ID, stale.ID)
 	gated, decided := r.gated(t), r.decided(t)
 	want := []verificationMissing{refusedAcceptance("notes", stale.ID, tookNoWork)}
 	if accepts := countedKinds(decided, "acceptance"); !gatePasses(gated) || decided.Pass || !slices.Equal(decided.Missing, want) ||
