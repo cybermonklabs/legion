@@ -75,11 +75,15 @@ export function CheckInDivider({
             return (
               <li data-check-in-reminder={head.id} data-check-in-times={run.length} key={head.id}>
                 <p className="font-semibold">
-                  <AgentName
-                    inline
-                    sessionId={head.session_id}
-                    storedTitle={head.session_title === "" ? undefined : head.session_title}
-                  />{" "}
+                  {head.session_id === "" ? (
+                    <AgentName actor={{ id: "dispatch", kind: "system" }} />
+                  ) : (
+                    <AgentName
+                      inline
+                      sessionId={head.session_id}
+                      storedTitle={head.session_title === "" ? undefined : head.session_title}
+                    />
+                  )}{" "}
                   ·{" "}
                   {run.map((reminder, index) => (
                     <span key={reminder.id}>

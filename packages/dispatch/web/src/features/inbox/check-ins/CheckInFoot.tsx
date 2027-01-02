@@ -105,10 +105,13 @@ function FootMenu({
     focusOwnStop(landing.thread);
   });
   const agents = useAgentText(checkIn);
-  const agent = agents.sessionText(
-    checkIn.session_id,
-    checkIn.session_title === "" ? undefined : checkIn.session_title
-  );
+  const agent =
+    checkIn.session_id === ""
+      ? agents.label({ id: "dispatch", kind: "system" })
+      : agents.sessionText(
+          checkIn.session_id,
+          checkIn.session_title === "" ? undefined : checkIn.session_title
+        );
   const paused = checkIn.state === "paused";
   const note = opened === null ? checkInWriteNote(write) : undefined;
   return (

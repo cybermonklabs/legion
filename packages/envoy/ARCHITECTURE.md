@@ -4332,9 +4332,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The reads that list who holds or held a role of an issue (`role-holder-set`, `role-holder-session-set`, `runs` and `collaborators`, and the v1 forms) leave out each agent that the reader does not see (`SessionHidden`, `internal/dispatch/api/core/actor_origins.go`).
   The list of one session per role is made from the rest, so a role that only such an agent holds reads as vacant.
   The comment about a send that reached no holder of its role gives a cause only in Dispatch's own words, and points to the server's log for any other (`rolesend.Account.Own`), because everybody who reads the issue reads it, and a text of Envoy, of the listener or of a failed try can name the agent that holds the role.
-  The Legion daemon of a project is the exception to the rule of ids, because its id holds the project's key: where it stands as an actor, a reader who does not see the project gets the system actor `dispatch`, and `dispatch` as the session of an `act` (`contracts.DispatchAgents.HideOrigins`).
-  A field that holds that id and no more holds `dispatch` for such a reader, and so does a sentence that Dispatch writes about the holder of a claim (`core.ActorToldTo`).
   The events view of the live socket takes the same out of each frame, by one question for the events that it sends together, and judges a queued frame again when its reader's access changes.
+
+- The Legion daemon of a project is the exception to the rule of ids, because its id holds the project's key: where it stands as an actor, a reader who does not see the project gets the system actor `dispatch`, and `dispatch` as the session of an `act` (`contracts.DispatchAgents.HideOrigins`).
+  For that reader, the API empties `session_id` in `check_in`, `check_in_reminders`, and the payloads of `check_in.changed` and `check_in.reminded` where it names that daemon.
+  The same rule applies to `previous_session_id` when `check_in.changed` names a former session.
+  The generic API projection writes `dispatch` for a standalone hidden daemon id, as does Dispatch when it names that daemon as the holder of a claim (`core.ActorToldTo`).
 
 - The listener's frame also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the listener does not know.
   Inside the network, a reply with a quote of an unknown source waits while the session's project check is missing or too old; an edge listener cuts such a quote and passes the reply at once.

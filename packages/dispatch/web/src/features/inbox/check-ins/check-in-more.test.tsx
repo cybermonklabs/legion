@@ -3,6 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { MemoryRouter } from "react-router-dom";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCheckInQuery } from "../../../api/check-ins";
 import { whoAmIQuery } from "../../../api/queries";
@@ -11,6 +12,8 @@ import { issue } from "../../margin/margin-fixture";
 import { writesOf } from "../../writes/useWrites";
 import { HeadMenuSectionContext } from "../head-acts";
 import { AskMoreMenu } from "../head-more";
+import { CheckInDivider } from "./CheckInDivider";
+import { CheckInFoot } from "./CheckInFoot";
 import { CheckInMoreSection } from "./CheckInMoreSection";
 
 const checkIn = {
@@ -202,6 +205,61 @@ test("a check-in move that fails says so in More, where the arrow keys and r rea
     await waitFor(() => expect(more).toHaveAttribute("aria-expanded", "false"));
     expect(more).toHaveFocus();
     expect(sent).toBe(2);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("the check-in footer names a hidden daemon as dispatch", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <CheckInFoot
+        checkIn={{ ...checkIn, session_id: "", session_title: "" }}
+        issueKey={issue.key}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    await userEvent.setup().click(view.getByRole("button"));
+    expect(await screen.findByRole("menuitem", { name: "Agent: dispatch…" })).toBeVisible();
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("only the visible writer in the reminder history links to an agent", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hidden = {
+    due_at: checkIn.now,
+    id: "1",
+    recorded_at: checkIn.now,
+    session_id: "",
+    session_title: "",
+    text: checkIn.prompt,
+    thread_id: checkIn.thread_id,
+  };
+  const visible = {
+    ...hidden,
+    id: "2",
+    session_id: checkIn.session_id,
+    session_title: checkIn.session_title,
+  };
+  const view = render(
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <QueryClientProvider client={client}>
+        <CheckInDivider reminders={[hidden, visible]} unanswered={false} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await userEvent.setup().click(view.getByRole("button", { name: /^2 check-ins/ }));
+    const history = within(view.getByRole("list"));
+    expect(history.getAllByRole("link").map((link) => link.textContent)).toEqual(["Release bot"]);
+    expect(history.getByText(/^dispatch\s+·/)).toBeVisible();
   } finally {
     view.unmount();
     client.clear();
