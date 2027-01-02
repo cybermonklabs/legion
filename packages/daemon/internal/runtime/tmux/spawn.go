@@ -492,7 +492,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		}
 	}
 	resumedByID := spec.ResumeSession
-	if backend == runtime.BackendCodex {
+	if backend == runtime.BackendCodex && spec.AgentProgram == "" {
 		root, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir}, nil, "")
 		if err != nil {
 			return runtime.Locator{}, err
@@ -500,7 +500,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		if _, err := runtime.CodexHome(root, spec); err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
-	} else if spec.ResumeSessionFile != "" || spec.AgentProgram == "" && spec.ResumeSession != "" {
+	} else if backend != runtime.BackendCodex && (spec.ResumeSessionFile != "" || spec.AgentProgram == "" && spec.ResumeSession != "") {
 		if backend == runtime.BackendClaude {
 			spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
 		}
@@ -546,6 +546,8 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
+	} else if backend == runtime.BackendCodex && !signsIn && r.dispatchToken != "" {
+		broker = append(broker, "DISPATCH_TOKEN_FILE="+r.dispatchToken)
 	}
 	files := secretFiles(r.stateDir, spec)
 	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
