@@ -161,6 +161,23 @@ func TestAnInsertWithNoOwnerTakesTheDefaultAssignee(t *testing.T) {
 	}
 }
 
+func TestTheBootsFillWaitsForABusyProjectWithNoConnection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full') on conflict (email) do update set member_kind = 'full'`, ownerFallback); err != nil {
+		t.Fatalf("seed the fallback: %v", err)
+	}
+	insertOwnerlessProjects(t, database, "STRAY")
+	busy := store.ProjectOwner("STRAY")
+	storetest.RequireWaitWithoutConnection(t, database, busy, "the fill of a project's owner", func(ctx context.Context) error {
+		return EnsureProjectOwners(ctx, database.Pool, ownerFallback, giveByUpdate)
+	})
+	if got := projectOwner(t, database, "STRAY"); got != ownerFallback {
+		t.Errorf("project STRAY owner = %q, want %q", got, ownerFallback)
+	}
+}
+
 func giveByUpdate(ctx context.Context, tx pgx.Tx, key, owner string) (func(), error) {
 	_, err := tx.Exec(ctx, `update projects set owner = $2 where key = $1 and owner is null`, key, owner)
 	return nil, err

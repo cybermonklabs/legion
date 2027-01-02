@@ -14,7 +14,7 @@ import (
 )
 
 func (s *sideServers) rewrite(request sidebyside.Request) sidebyside.Request {
-	request.Target = s.rewriteText(request.Target)
+	request.Target, request.Form = request.Form.Of(s.rewriteText(request.Target)), nil
 	header := http.Header{}
 	for name, values := range request.Header {
 		for _, value := range values {
@@ -190,7 +190,7 @@ func (s *sideServers) learnText(recorded, got string) {
 			}
 			continue
 		}
-		if _, known := s.ids[mine[k].Text]; !known {
+		if _, known := s.ids[mine[k].Text]; !known && mine[k].SameForm(theirs[k]) {
 			s.ids[mine[k].Text] = theirs[k].Text
 		}
 	}

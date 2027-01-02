@@ -196,6 +196,7 @@ import {
   COMMIT_ID_RULE_WORDS,
   COMMIT_ID_SHA1,
   COMMIT_ID_SHA256,
+  DISPATCH_ASK_OPTIONS_MAX,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_HANDOFF_BODY_MAX,
@@ -973,6 +974,12 @@ const ResultCarryReasonMax = ${RESULT_CARRY_REASON_MAX}
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
 // cut cannot drift apart.
 const PriorityIDMax = ${PRIORITY_ID_MAX}
+
+// DispatchAskOptionsMax is the most options one ask may offer. Generated from
+// DISPATCH_ASK_OPTIONS_MAX in packages/contracts; the server enforces it, names it in its refusal,
+// and publishes it through GET /api/v1/limits, and the ask tools' schemas, which the CLI checks
+// before any request, state it.
+const DispatchAskOptionsMax = ${DISPATCH_ASK_OPTIONS_MAX}
 
 // DispatchBlockUnits is the longest one block of a comment, comment edit, message, broadcast or
 // ask part may be, in UTF-16 units. Generated from DISPATCH_BLOCK_UNITS in packages/contracts;
@@ -1832,10 +1839,6 @@ func GithubResourceSubject(owner string, repo string, resourceType string, resou
 
 const GhostWisprTopicPrefix = "notifications.ghostwispr."
 
-func GhostWisprSubject(sessionId string, kind string) string {
-	return GhostWisprTopicPrefix + sessionId + "." + kind
-}
-
 // AgentStreamSubjectPrefix roots the live agent conversation stream. Generated from
 // AGENT_STREAM_SUBJECT_PREFIX in packages/contracts so the session that publishes its own turns
 // and the Dispatch relay that forwards them to a browser cannot drift apart. It sits outside
@@ -1899,10 +1902,6 @@ func AgentStreamFramesSubject(sessionID string) string {
 
 func AgentStreamControlSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".control"
-}
-
-func WhatsappSubject(phone, jid, kind string) string {
-	return "notifications.whatsapp." + phone + "." + jid + "." + kind
 }`;
 
 function title(text: string) {

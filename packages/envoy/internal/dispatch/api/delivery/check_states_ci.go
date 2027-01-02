@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 
@@ -159,7 +159,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 	}
 	reads, failed := checkkit.ReadCIRecords(ctx, records, owner, name, read.numbers, head.Sha)
 	var overflowed error
-	held := make(map[int]cistore.State, len(reads))
+	held := make(map[int]cirecord.State, len(reads))
 	deadlines := make(map[int]prExpiry, len(reads))
 	for _, recordRead := range reads {
 		switch {
@@ -264,7 +264,7 @@ func incompleteCISuite(gap cievents.Gap) bool {
 }
 
 func ciRecordReadsCounted(ctx context.Context) (context.Context, func() (listings, gets int64)) {
-	counted, count := cistore.WithReadCount(ctx)
+	counted, count := cirecord.WithReadCount(ctx)
 	return counted, func() (int64, int64) { return count.Listings(), count.Gets() }
 }
 
@@ -286,5 +286,5 @@ func checkStatesBridgeAnswer(answer checkkit.CheckStateCI, hasFallback bool, che
 const ciCaseFailure = string(cievidence.ConclusionFailure)
 
 func ciReadSettles(err error) bool {
-	return err == nil || errors.Is(err, cistore.ErrRecordOverflowed)
+	return err == nil || errors.Is(err, cirecord.ErrRecordOverflowed)
 }

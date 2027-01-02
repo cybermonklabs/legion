@@ -40,7 +40,7 @@ func (r *ownerStepsRig) upload(name, markdown, token string) stored {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", body, http.StatusCreated, &answer)
+	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/artifacts", body, http.StatusCreated, &answer)
 	if answer.Artifact.ID == "" || answer.Version.Number == 0 {
 		r.t.Fatalf("Dispatch answered the upload of %s on %s with no document or no version: %+v", name, r.key, answer)
 	}
@@ -68,7 +68,7 @@ type liveDocument struct {
 func (r *ownerStepsRig) live(artifact string) liveDocument {
 	r.t.Helper()
 	var read liveDocument
-	r.person(http.MethodGet, "/api/v1/artifacts/"+artifact+"/text?blocks=true", nil, http.StatusOK, &read)
+	r.person(http.MethodGet, "/api/v2/artifacts/"+artifact+"?include=text,blocks", nil, http.StatusOK, &read)
 	if read.Version == nil || read.Token == "" {
 		r.t.Fatalf("the read of %s names no version or no token: %+v", artifact, read)
 	}
@@ -110,7 +110,7 @@ func (r *ownerStepsRig) approval(artifact string) review {
 			LatestVersion int    `json:"latest_version"`
 		} `json:"approval"`
 	}
-	r.person(http.MethodGet, "/api/v1/artifacts/"+artifact, nil, http.StatusOK, &read)
+	r.person(http.MethodGet, "/api/v2/artifacts/"+artifact, nil, http.StatusOK, &read)
 	if read.Approval == nil || read.Approval.Version == nil {
 		return review{}
 	}
@@ -119,7 +119,7 @@ func (r *ownerStepsRig) approval(artifact string) review {
 
 func (r *ownerStepsRig) planReview(artifact string, version int) {
 	r.t.Helper()
-	r.person(http.MethodPost, "/api/v1/artifacts/"+artifact+"/plan-reviews", map[string]any{"version": version}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v2/artifacts/"+artifact+"/plan-reviews", map[string]any{"version": version}, http.StatusCreated, nil)
 }
 
 type plannersPlan struct {
@@ -151,15 +151,15 @@ func (r *ownerStepsRig) readPlan(artifact, owner string) plannersPlan {
 		}
 		read.blocks[block.ID] = entry
 	}
-	var comments []struct {
+	var comments wholeList[struct {
 		Body   string `json:"body"`
 		Anchor *struct {
 			ArtifactID string `json:"artifact_id"`
 			Quote      string `json:"quote"`
 			Orphaned   bool   `json:"orphaned"`
 		} `json:"anchor"`
-	}
-	r.person(http.MethodGet, "/api/v1/issues/"+r.key+"/comments?artifact="+artifact, nil, http.StatusOK, &comments)
+	}]
+	r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/comments?limit=200&artifact="+artifact, nil, http.StatusOK, &comments)
 	for _, comment := range comments {
 		if comment.Anchor != nil && comment.Anchor.ArtifactID == artifact {
 			read.comments = append(read.comments, comment.Body+" on "+strconv.Quote(comment.Anchor.Quote)+" orphaned "+strconv.FormatBool(comment.Anchor.Orphaned))
@@ -171,7 +171,7 @@ func (r *ownerStepsRig) readPlan(artifact, owner string) plannersPlan {
 			PlanTasks int    `json:"plan_tasks"`
 		} `json:"requirements"`
 	}
-	r.person(http.MethodGet, "/api/v1/issues/"+r.key+"/coverage", nil, http.StatusOK, &coverage)
+	r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/coverage", nil, http.StatusOK, &coverage)
 	for _, requirement := range coverage.Requirements {
 		read.served[requirement.BlockID] = requirement.PlanTasks
 	}
@@ -191,7 +191,7 @@ func (r *ownerStepsRig) holdsPlan(after, artifact, owner string, want plannersPl
 func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
 	r.t.Helper()
 	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v2/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	r.worker(claim.RoleArchitect)
 	if err := registerGateFact(r.t.Context(), r.apply, r.dispatch.base, r.dispatch.token, r.key, record.DesignStepSpec, spec, version); err != nil {
 		r.t.Fatal(err)

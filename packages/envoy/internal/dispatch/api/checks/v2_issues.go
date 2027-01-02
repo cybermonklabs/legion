@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
@@ -31,6 +32,7 @@ const (
 
 type issueChecksV2Query struct {
 	core.PageQuery `dispatch:"private"`
+	core.AsOfQuery `dispatch:"private"`
 	At             string  `query:"at"`
 	Results        string  `query:"results" enum:"standing"`
 	Comparisons    string  `query:"comparisons" enum:"none"`
@@ -60,12 +62,15 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if checkkit.RefuseCommitAtCut(w, r) {
+		return
+	}
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
 	query := core.V2Query[issueChecksV2Query](r)
-	view := checkkit.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true}
+	view := checkkit.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true, PlaceAtACut: placeInPage(query.PageQuery)}
 	if query.Check != nil {
 		view.Check = *query.Check
 		if view.Standing || view.Check == "" {
@@ -95,6 +100,16 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, issueChecksV2{
 		Page: core.PageOf(checks, query.PageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
+}
+
+func placeInPage(page core.PageQuery) func(index int) string {
+	at := asof.ElementsOf("/items")
+	return func(index int) string {
+		if index < page.Offset || index-page.Offset >= page.Limit {
+			return ""
+		}
+		return at(index - page.Offset)
+	}
 }
 
 func comparedNothingV2(ctx context.Context, reader *checkkit.ComparisonReader, check displaymodel.CheckBlock) string {

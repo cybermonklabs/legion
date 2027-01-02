@@ -84,13 +84,18 @@ func TestTheRoomStateIsReadInTheProjectWhereItsDocumentStands(t *testing.T) {
 }
 
 // TestAMembersWritesReachTheRoomStateOfAPrivateDocument runs the statements of a save, of a replaced history and of a
-// removal as a member of the private project, and then as somebody outside it.
+// removal as a member of the private project, and then as somebody outside it. A save also marks the document for
+// compaction, in a table that is closed to requests: the test opens it, since it asks about the room's state alone.
 func TestAMembersWritesReachTheRoomStateOfAPrivateDocument(t *testing.T) {
 	t.Parallel()
 	for _, open := range []bool{false, true} {
 		t.Run(map[bool]string{false: "a limited member", true: "a full member"}[open], func(t *testing.T) {
 			t.Parallel()
-			_, request := openRoomStatePolicy(t)
+			database, request := openRoomStatePolicy(t)
+			if err := storetest.RunScript(t.Context(), database.Pool, `alter table doc_compaction_owed disable row level security;
+				grant select, insert on doc_compaction_owed to dispatch_app`); err != nil {
+				t.Fatal(err)
+			}
 			member, outsider := roomStateReader(t, "olga", open, "OLD", "PUB"), roomStateReader(t, "eve", true, "PUB")
 			replace := func(head int64) func(context.Context, pgx.Tx) error {
 				return func(ctx context.Context, tx pgx.Tx) error {

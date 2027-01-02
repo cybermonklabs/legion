@@ -107,7 +107,7 @@ test("a milestone whose tasks are all finished but that is not marked done is fi
     runs: [timelineRun("implement", -3, -1)],
   });
   const finished = milestoneStanding(milestone({ tasks: ["a"] }), [a], new Map(), NOW, UTC);
-  expect(finished.state).toEqual({ kind: "finished" });
+  expect(finished.state).toEqual({ from: "tasks", kind: "finished" });
   expect(finished.done).toBe(1);
   const unread = milestoneStanding(milestone({ tasks: ["a", "z"] }), [a], new Map(), NOW, UTC);
   expect(unread.state).toEqual({ finish: undefined, kind: "open" });

@@ -60,6 +60,7 @@ func TestFanoutTakesWhatTheOperatorNames(t *testing.T) {
 	args := fanoutArgs()
 	args.NativeNatsUrls = pulumi.ToStringArray([]string{fanoutNativeURL})
 	args.InstructionsFrom, args.QuietCopies = pulumi.StringRef("2030-01-31T09:00:00Z"), pulumi.IntRef(64)
+	args.SourceCheck = true
 	args.Replicas, args.Cpu, args.Memory = pulumi.IntRef(1), pulumi.StringRef("1"), pulumi.StringRef("2Gi")
 	args.MetricsNamespaces = []string{"example-metrics"}
 	m, err := runFanout(args)
@@ -73,6 +74,7 @@ func TestFanoutTakesWhatTheOperatorNames(t *testing.T) {
 	require.Equal(t, fanoutNativeURL, env["NATIVE_NATS_URLS"])
 	require.Equal(t, "2030-01-31T09:00:00Z", env["ENVOY_FANOUT_INSTRUCTIONS_FROM"])
 	require.Equal(t, "64", env["ENVOY_FANOUT_QUIET_COPIES"])
+	require.Equal(t, "true", env["ENVOY_FANOUT_SOURCE_CHECK"])
 	policy := normalizedProperty(m.Named(t, networkPolicyType, "example-fanout").Inputs["spec"]).(map[string]any)
 	require.Equal(t, []any{map[string]any{
 		"from":  []any{map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "example-metrics"}}}},

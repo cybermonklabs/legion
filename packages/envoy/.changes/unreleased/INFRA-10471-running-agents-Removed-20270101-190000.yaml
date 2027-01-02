@@ -1,0 +1,15 @@
+kind: Removed
+body: |-
+  `GET /api/v2/agents` lists the running sessions alone. It no longer takes `ids`, `role` and
+  `include`: each is `400 QUERY_KEY_UNKNOWN`. Its rows have no `state` of `gone` or `unknown`, no
+  `pod` and no `asks`, and the page has no `unread`. Other reads answer what those gave:
+  - a session by its id, or the holders of a role: `GET /api/v2/agents/states`.
+  - whether Dispatch knows a session that has ended: `GET /api/v2/known-sessions`.
+  - the pod of each session: `GET /api/v2/agents/pods`.
+  - how many open asks of a session wait on you and on an agent: `GET /api/v2/me/asks/by-session`.
+
+  The order by `session_id` without `sort`, `after`, `limit=0` and the count of `open_asks` stay. In the
+  OpenAPI document of `/api/v2`, the schemas are named `Agent` and `PageOfAgentResponse` again.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-10471

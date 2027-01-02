@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto"
 import type { FileHandle } from "node:fs/promises"
+import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
+import { settledWithin } from "@legion/envoy-client/registration-lane"
 import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
@@ -345,6 +347,17 @@ function recordedFollowing(directory: string, warn: (text: string) => void): () 
     notRecorded(error)
     return () => undefined
   }
+}
+
+export async function stopFollowing(
+  follower: TranscriptFollower | undefined,
+  stream: Pick<CodexAgentStream, "stop"> | undefined,
+): Promise<void> {
+  if (follower !== undefined && (await follower.withFile(async () => true)) === true) {
+    await settledWithin(follower.read(), SHUTDOWN_SETTLE_MS)
+  }
+  follower?.stop()
+  stream?.stop()
 }
 
 export function followRollout(options: RolloutFollowing): TranscriptFollower {

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -35,6 +36,7 @@ type taskLaunchSpec struct {
 	DefaultBranch       string
 	RepositoryRole      *stepplan.PlanRole
 	Way                 *agentWay
+	Worker              claim.Token
 }
 
 func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
@@ -47,7 +49,21 @@ func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
 }
 
 func (task taskLaunchSpec) usesTaskWorktree() bool {
-	return task.Placement.Workspace == "worktree" && (task.SandboxWorktree == nil || *task.SandboxWorktree != "")
+	return (task.Placement.Workspace == "worktree" || task.usesMergeCopy()) && (task.SandboxWorktree == nil || *task.SandboxWorktree != "")
+}
+
+func (task taskLaunchSpec) usesMergeCopy() bool {
+	p := task.Placement
+	return task.mergeCopyAgent() && p.Repository != "" && p.PullRequest > 0 && commitid.Valid(p.Revision) && !commitid.Zero(p.Revision)
+}
+
+func (task taskLaunchSpec) mergeCopyAgent() bool {
+	role, place := taskRuntimeRole(task.Definition.Role), task.Placement.Workspace
+	return (role == claim.RoleMerger || role == claim.RoleRetro) && !task.Outside && task.Worker != "" && (place == "" || place == "issue")
+}
+
+func (task taskLaunchSpec) mergeCopy(issue string) string {
+	return workspace.NativeTaskWorktree(issue, "merge-copy:"+string(task.Worker))
 }
 
 func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
@@ -55,7 +71,11 @@ func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
 	if task.SandboxWorktree != nil {
 		name = *task.SandboxWorktree
 	}
-	if name == "" {
+	switch {
+	case name != "":
+	case task.usesMergeCopy():
+		name = task.mergeCopy(issue)
+	default:
 		name = workspace.NativeTaskWorktree(issue, task.Placement.PlaceKey)
 	}
 	return runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}

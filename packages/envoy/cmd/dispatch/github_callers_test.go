@@ -34,12 +34,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -575,32 +573,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				sweeper.Run(ctx, time.Hour, sweepLeases)
 			})
 		}},
-		{"merge_group_cancel", "the merge-group cancel worker's pass", "merge_group_cancel", func(t *testing.T) {
-			cancelBoot := boot
-			cancelBoot.MergeGroupCancels = []mergecancel.Entry{{Repo: "acme/cancelled", Workflow: "ci.yaml"}}
-			cancelBoot.CancelApp = &auth.AppConfig{ID: 4343, ClientID: "Iv1.cancel", PEM: pemText}
-			client, err := cancelBoot.mergeGroupCancelClient(ratelimit.New(database.Pool), counter, nil)
-			if err != nil || client == nil {
-				t.Fatalf("build the merge-group cancel client: %v, %v", client, err)
-			}
-			now := time.Now()
-			if _, err := mergecancel.RecordEvent(t.Context(), database.Pool, mergecancel.Delivery{
-				Key: "callers-cancel", GUID: "callers-cancel", Repo: "acme/cancelled", Workflow: "ci.yaml",
-				Action: mergecancel.ChecksRequested, HeadRef: mergecancel.QueueRefPrefix + "main/pr-1-cancelled",
-				HeadSHA: fmt.Sprintf("%040d", 1), BaseRef: "main", BaseSHA: fmt.Sprintf("%040d", 2), IssuedAt: now,
-			}, now); err != nil {
-				t.Fatalf("record the merge-group event: %v", err)
-			}
-			if _, err := mergecancel.RecordRun(t.Context(), database.Pool, mergecancel.RunRecord{
-				Repo: "acme/cancelled", Workflow: "ci.yaml", ID: 1, Attempt: 1, Event: "merge_group",
-				HeadBranch: strings.TrimPrefix(mergecancel.QueueRefPrefix, "refs/heads/") + "main/pr-1-cancelled",
-				HeadSHA:    fmt.Sprintf("%040d", 1), Status: "in_progress", UpdatedAt: now,
-			}, now); err != nil {
-				t.Fatalf("record the asking run: %v", err)
-			}
-			worker := &mergecancel.Worker{DB: database.Pool, GitHub: client, Entries: cancelBoot.MergeGroupCancels}
-			worker.Pass(t.Context())
-		}},
 		{"merge_bot", "the merge bot's pull request and removal-event reads (Bot.GitHub)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.GitHub.PullRequest(t.Context(), "acme/widgets", 1)
 			_, _, _ = bot.GitHub.RemovalEvent(t.Context(), "acme/widgets", 1, fmt.Sprintf("%040d", 1))
@@ -623,8 +595,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.RunJobs(t.Context(), "acme/bot-run-jobs", 25)
 		}},
-		{"merge_bot_branch_head", "the landing's read of the default branch's head (Bot.StagingGitHub's BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.(mergebot.LandReads).BranchHead(t.Context(), "acme/bot-branch-head", "main")
+		{"merge_bot_branch_head", "the landing's and the staging access's read of the default branch's head (Bot.StagingGitHub.BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.BranchHead(t.Context(), "acme/bot-branch-head", "main")
+		}},
+		{"merge_bot_workflows_tree", "the staging access's read of a commit's workflows directory (Bot.StagingGitHub.WorkflowsTree)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.WorkflowsTree(t.Context(), "acme/bot-workflows-tree", fmt.Sprintf("%040d", 27))
 		}},
 		{"merge_bot_commit", "the landing's read of a commit's tree and parents (Bot.StagingGitHub's Commit)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.(mergebot.LandReads).Commit(t.Context(), "acme/bot-commit", fmt.Sprintf("%040d", 28))

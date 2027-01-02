@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
 
@@ -577,7 +578,11 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 				if len(seen.calls) != 1 || !strings.HasPrefix(seen.calls[0], "GET /") {
 					t.Errorf("the origin took the calls %q (exit %d, stderr %q), want exactly one GET", seen.calls, exit, stderr)
 				}
-				requireAirlockCaller(t, user, "fixture-omp-session")
+				if c.program == "git" {
+					requireAirlockCaller(t, user, "fixture-omp-session")
+				} else if user != cipheraddr.AirlockProxyUser {
+					t.Errorf("%s sent the proxy user %q, want %q: HTTPS_PROXY's credential fits one Base64 line", c.name, user, cipheraddr.AirlockProxyUser)
+				}
 				if c.program != "git" && (exit != 0 || !strings.Contains(stdout, "reached-origin\n")) {
 					t.Errorf("exit %d, stdout %q, stderr %q; want the origin's answer", exit, stdout, stderr)
 				}

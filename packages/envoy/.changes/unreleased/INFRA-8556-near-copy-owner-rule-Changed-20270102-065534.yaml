@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The near-copy check before an issue create reads its candidates from `search_items` and
+  `search_items_queue` as the tables' owner, under the owner rule `store.OwnerReadsNearCopies`, which
+  `POST /api/v1/issues` and `POST /api/v2/issues` declare, and it takes its snapshot from the store of
+  its route. This prepares for closing those tables to the role of requests: a create route on the
+  request pool still gets a checked create. The candidates stay held to what the creator sees, so a
+  near copy that the creator may not see is named nowhere. No answer changes.
+time: 2027-01-02T06:55:34Z
+custom:
+  Issue: INFRA-8556

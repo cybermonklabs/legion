@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A project create no longer writes a row of `project_rank_orders`, and no longer answers `409 PROJECT_EXISTS` for a key that only has a row in that table. Nothing reads the setting: every project orders its issues by their rank.
+time: 2027-01-02T03:06:29Z
+custom:
+  Issue: project-create-no-rank-setting

@@ -694,7 +694,7 @@ dispatch_cli() {
 
 make_issue() {
   local session=$1 title=$2
-  dispatch_person GET /api/v1/whoami || return 1
+  dispatch_person GET /api/v2/me || return 1
   if ! dispatch_api POST /api/v2/projects \
     "$(jq -cn --arg k "$dispatch_project" --arg s "$session" --arg a "$dispatch_person_login" \
       '{key:$k,name:$k,default_assignee:$a,actor:{id:$s,kind:"session"}}')"; then

@@ -132,6 +132,15 @@ package toolspec
       `Arguments: []ToolField{\n${fields}\n}`,
       `Example: json.RawMessage(${goString(JSON.stringify(spec.example))})`,
     ];
+    if (spec.nearest !== undefined) {
+      const { name, why } = spec.nearest;
+      parts.push(`Nearest: &ToolNearest{Name: ${goString(name)}, Why: ${goString(why)}}`);
+    }
+    if (spec.replaces !== undefined) parts.push(`Replaces: ${goString(spec.replaces)}`);
+    if (spec.until !== undefined) {
+      const { ends, deletedBy } = spec.until;
+      parts.push(`Until: &ToolEnd{Ends: ${goString(ends)}, DeletedBy: ${goString(deletedBy)}}`);
+    }
     files[`dispatch_tool_${spec.name}_generated.go`] = `${header}
 ${renderImports(packages)}
 

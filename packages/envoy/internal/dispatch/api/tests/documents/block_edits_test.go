@@ -32,7 +32,7 @@ func TestDocumentEditsAddressBlocksByID(t *testing.T) {
 	const ask = ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n"
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Block edits", "# Title\n\n"+ask+"\nContext ends with no drift.\n\n1. only\n")
 	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "decision", "Which transport?")
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	var listID string
 	for _, block := range blocks {
 		if block.Type == "ordered_list" {
@@ -1094,7 +1094,7 @@ func TestDocumentEditsDeleteTableHeaderRowInPlace(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Table row edit", "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 | new |\n")
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	var tableID string
 	for _, block := range blocks {
 		if block.Type == "table" {
@@ -1120,7 +1120,7 @@ func TestDocumentEditsDeleteTableHeaderRowInPlace(t *testing.T) {
 	if text.Markdown != want {
 		t.Fatalf("after header-row deletion = %q, want %q", text.Markdown, want)
 	}
-	blocks = apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks = apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	for _, block := range blocks {
 		if block.Type == "table" {
 			if block.ID != tableID {
@@ -1137,7 +1137,7 @@ func TestDocumentEditsRejectInvalidTableIndicesWithoutChangingDocument(t *testin
 	handler := testserver.NewTestHandler(t)
 	const markdown = "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 | new |\n"
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Table index edit", markdown)
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	var tableID string
 	for _, block := range blocks {
 		if block.Type == "table" {
@@ -1196,7 +1196,7 @@ func TestDocumentEditsDeleteTableColumnInPlace(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Table column edit", "| Key | Value | Notes |\n| --- | --- | --- |\n| A10 | old | first |\n| A11 | new | second |\n")
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	var tableID string
 	for _, block := range blocks {
 		if block.Type == "table" {
@@ -1222,7 +1222,7 @@ func TestDocumentEditsDeleteTableColumnInPlace(t *testing.T) {
 	if text.Markdown != want {
 		t.Fatalf("after column deletion = %q, want %q", text.Markdown, want)
 	}
-	blocks = apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks = apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	for _, block := range blocks {
 		if block.Type == "table" {
 			if block.ID != tableID {
@@ -1238,7 +1238,7 @@ func TestDocumentEditsCanonicalizeRaggedTableBeforeColumnDeletion(t *testing.T) 
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ragged table column edit", "| One | Two | Three |\n| --- | --- | --- |\n| first | second | third |\n| only |\n")
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	var tableID string
 	for _, block := range blocks {
 		if block.Type == "table" {
@@ -1280,7 +1280,7 @@ func TestDocumentEditsRejectDeletionOfLastTableRowOrColumn(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, test.project, "Last table "+test.name+" edit", "| Key |\n| --- |\n| A10 |\n")
-			blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+			blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 			var tableID string
 			for _, block := range blocks {
 				if block.Type == "table" {
@@ -1319,7 +1319,7 @@ func TestDocumentEditsExplainCascadedBlockInAtomicBatch(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	const markdown = "- Parent\n  - Child\n"
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Cascaded block edit", markdown)
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	var parentID, childID string
 	for _, block := range blocks {
 		if block.Type != "bullet_list" {
@@ -1364,7 +1364,7 @@ func TestDocumentEditsProtectLiveCellAnchorsAndListThemOnTheirTable(t *testing.T
 	handler := testserver.NewTestHandler(t)
 	const markdown = "| Key | Status | Keep |\n| --- | --- | --- |\n| A10 | blocked | first |\n| A11 | later | second |\n"
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Table anchors", markdown)
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	var tableID string
 	for _, block := range blocks {
 		if block.Type == "table" {
@@ -1396,7 +1396,7 @@ func TestDocumentEditsProtectLiveCellAnchorsAndListThemOnTheirTable(t *testing.T
 		ID string `json:"id"`
 	}](t, commentResponse)
 
-	blocks = apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks = apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	foundTable := false
 	for _, block := range blocks {
 		if block.Type == "table" {
@@ -1471,7 +1471,7 @@ func TestDocumentEditsExplainCascadedTableInAtomicBatch(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	const markdown = "| Key |\n| --- |\n| A10 |\n"
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Cascaded table edit", markdown)
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	var tableID string
 	for _, block := range blocks {
 		if block.Type == "table" {
@@ -1532,7 +1532,7 @@ func TestDocumentEditsChargeAConditionalBatchItsPaddingOnce(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Conditional table padding", "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 | new |\n")
 	var tableID string
-	for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")) {
+	for _, block := range apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice") {
 		if block.Type == "table" {
 			tableID = block.ID
 		}

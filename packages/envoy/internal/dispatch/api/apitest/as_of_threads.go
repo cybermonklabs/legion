@@ -126,11 +126,14 @@ const DeliveredPosts = `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
 		select id, 'session:' || session, 1, 'btw', session, 'sent', at from post
 	), sent as (
-		insert into messages (id, issue_key, author, body, target, created_at)
-		select message_id, $1, author, 'A message.', 'session:' || session, at from post
+		insert into comments (id, issue_key, author, body, created_at, moved)
+		select message_id, $1, author, 'A message.', at, true from post
+	), addressed as (
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		select message_id, 'session:' || session, 'btw', session from post
 	), attempted as (
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
-		select message_id, 1, 'btw', session, 'sent', at from post
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at, queues_unknown_session)
+		select message_id, 'session:' || session, 1, 'btw', session, 'sent', at, true from post
 	), written as (
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select $1, coalesce((select max(seq) from events where issue_key = $1), 0) + row_number() over (order by g, e.n), e.type, author, e.payload, false, at

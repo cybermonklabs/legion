@@ -259,7 +259,12 @@ test("the issue event decoder preserves both status authority values", () => {
 });
 
 test("the status role event decoder preserves each known permission", () => {
-  for (const status_role of ["controller", "managing_parent", "person"] as const) {
+  for (const status_role of [
+    "controller",
+    "managing_parent",
+    "managing_architect",
+    "person",
+  ] as const) {
     expect(IssueEventPayloadSchema.parse({ status: "backlog", status_role })).toEqual({
       status: "backlog",
       status_role,
@@ -511,6 +516,8 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
     emits: ["step.recorded", "plan.recorded", "milestone.recorded"],
     emits_fields: [
       "handoff.recorded:waits_for",
+      "milestone.recorded:expected_change",
+      "milestone.recorded:status_change",
       "result.recorded:request_id",
       "result.recorded:attempt_id",
       "result.recorded:ran",

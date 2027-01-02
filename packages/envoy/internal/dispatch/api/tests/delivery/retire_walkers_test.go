@@ -145,7 +145,7 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
 	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 	apitest.SettleIssue(t, documents, issue.Key)
-	apitest.RequireTaken(t, "write into notes.md", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
+	apitest.RequireTaken(t, "write into notes.md", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Not settled yet.\n"}},
 	}), http.StatusOK)
 	before := apitest.LatestVersion(t, database, notes.ID).Number

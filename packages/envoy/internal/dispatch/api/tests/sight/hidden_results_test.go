@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -172,6 +174,62 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 				if check.ResultCount != nil && *check.ResultCount != len(check.Results) {
 					t.Errorf("GET %s counts %d results of %s to %s and shows %d", path, *check.ResultCount, block, reader, len(check.Results))
 				}
+			}
+		}
+	}
+}
+
+// TestTheChecksAtAPastTimeFollowTheIssue reads the checks of an issue at a past time at
+// /api/v2/issues/{key}/checks as each of three callers, and holds each answer, with the members it names as
+// left out, to what /api/v1/issues/{key}/results gives the same caller at that time.
+func TestTheChecksAtAPastTimeFollowTheIssue(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{})
+	shown := results.record(t, results.parent, "both", shownResultRun)
+	hidden := results.record(t, results.child, "both", hiddenResultRun)
+	alone := results.record(t, results.child, "hidden", hiddenResultRun)
+	apitest.SeedSupersession(t, results.Rig.Database, shown.ID, hidden.ID)
+	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	read := func(path, reader string) *httptest.ResponseRecorder {
+		t.Helper()
+		if reader == agentNamingSeen {
+			return results.asAgent(t, http.MethodGet, path, nil, apitest.SightControl, apitest.SightSeen)
+		}
+		return apitest.DispatchRequest(t, results.Rig.Handler, http.MethodGet, path, nil, reader)
+	}
+	for _, query := range []string{"?" + past, "?results=standing&" + past, "?check=both&" + past} {
+		path := "/api/v2/issues/" + results.parent + "/checks" + query
+		for _, reader := range []string{apitest.SightControl, apitest.SightOutsider, agentNamingSeen} {
+			got, want := read(path, reader), read("/api/v1/issues/"+results.parent+"/results"+query, reader)
+			apitest.RequireTaken(t, "GET "+path+" as "+reader, got, http.StatusOK)
+			apitest.RequireTaken(t, "GET the results"+query+" as "+reader, want, http.StatusOK)
+			items := apitest.DecodeBody[struct{ Items []any }](t, got).Items
+			if checks := apitest.DecodeBody[struct{ Checks []any }](t, want).Checks; len(items) == 0 || !reflect.DeepEqual(items, checks) {
+				t.Errorf("GET %s answers %s the checks %v, want %v", path, reader, items, checks)
+			}
+			absent := got.Header().Get(contracts.DispatchAsOfAbsentHeader)
+			if named := strings.ReplaceAll(want.Header().Get(contracts.DispatchAsOfAbsentHeader), "/checks/", "/items/"); absent == "" || absent != named {
+				t.Errorf("GET %s names %q as left out to %s, want %q", path, absent, reader, named)
+			}
+			for _, kept := range []string{results.child, hidden.ID, hiddenResultRun} {
+				if held := strings.Contains(got.Body.String(), kept); held != (reader == apitest.SightControl) {
+					t.Errorf("GET %s names %s to %s: %t", path, kept, reader, held)
+				}
+			}
+			if !strings.Contains(query, "check=both") && strings.Contains(got.Body.String(), alone.ID) != (reader == apitest.SightControl) {
+				t.Errorf("GET %s names %s to %s: %t", path, alone.ID, reader, reader != apitest.SightControl)
+			}
+		}
+	}
+	project, _, _ := strings.Cut(results.child, "-")
+	missing := project + "-999"
+	for _, query := range []string{"", "?" + past} {
+		apitest.RequireTaken(t, "read the checks"+query+" of the other issue", read("/api/v2/issues/"+results.child+"/checks"+query, apitest.SightControl), http.StatusOK)
+		for _, reader := range []string{apitest.SightOutsider, agentNamingSeen} {
+			of, none := read("/api/v2/issues/"+results.child+"/checks"+query, reader), read("/api/v2/issues/"+missing+"/checks"+query, reader)
+			apitest.RequireRefused(t, of, http.StatusNotFound, "ISSUE_NOT_FOUND")
+			if want := strings.ReplaceAll(none.Body.String(), missing, results.child); none.Code != of.Code || of.Body.String() != want {
+				t.Errorf("GET the checks%s of %s answers %s: %s, want %d %s", query, results.child, reader, of.Body, none.Code, want)
 			}
 		}
 	}

@@ -188,6 +188,53 @@ func TestARequestThatNamesARowOnlyTheStoreShowedReachesEachSidesOwn(t *testing.T
 	noneFound(t, sendTo(t, checksServer(t, 7), checksServer(t, 90), files("A-1"), files("A-2"), files("A-3"), read, again, agree))
 }
 
+// The record names the recorder's id alone. Each side is sent every form of the id it gave its own row, and
+// two refusals that repeat what they were sent are no difference.
+func TestEachSideIsSentTheFormsOfItsOwnID(t *testing.T) {
+	t.Parallel()
+	requests := []sidebyside.Request{files("A-1")}
+	for _, form := range sidebyside.PathForms(sidebyside.PathID) {
+		requests = append(requests, sidebyside.Request{Mount: "GET /refused/{id}", Kind: sidebyside.KindPathForm, Method: http.MethodGet, Target: "/refused/" + recordedCheck + "?whole=true",
+			Form: &sidebyside.PathForm{Segment: 2, Form: form}, Answer: &sidebyside.Answer{Status: http.StatusNotFound},
+			Names: []sidebyside.Name{{Value: recordedCheck, Table: "checks", Row: json.RawMessage(`{"id":"` + recordedCheck + `","issue_key":"A-1"}`)}}})
+	}
+	sides, asked := [2]*stub{checksServer(t, 1), checksServer(t, 1)}, [2][]string{}
+	for which, s := range sides {
+		s.mux.HandleFunc("GET /refused/{id}", func(w http.ResponseWriter, r *http.Request) {
+			asked[which] = append(asked[which], r.PathValue("id")+"?"+r.URL.RawQuery)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no check has the id " + r.PathValue("id")})
+		})
+	}
+	noneFound(t, sendTo(t, sides[comparison.Base], sides[comparison.Head], requests...))
+	for which, s := range sides {
+		var own string
+		if err := s.pool.QueryRow(t.Context(), `select id::text from checks`).Scan(&own); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{strings.ToUpper(own), own[:8] + own[9:13] + own[14:18] + own[19:23] + own[24:], "{" + own + "}", "urn:uuid:" + own, own[:35], own + "0",
+			own + " ", own[:18] + "/" + own[18:], own[:18] + "\x00" + own[18:], own[:18] + "\xff" + own[18:], own + strings.Repeat("x", 69_964)}
+		for k := range want {
+			want[k] += "?whole=true"
+			if len(asked[which]) != len(want) || asked[which][k] != want[k] {
+				t.Errorf("the %s, whose row has the id %s, was asked for %.300q, want %.300q", comparison.Side(which), own, asked[which], want)
+				break
+			}
+		}
+	}
+}
+
+func TestARequestRewrittenTwiceHoldsItsPathFormOnce(t *testing.T) {
+	t.Parallel()
+	const own = "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
+	s := &sideServers{ids: map[string]string{recordedCheck: own}}
+	once := s.rewrite(sidebyside.Request{Target: "/checks/" + recordedCheck, Form: &sidebyside.PathForm{Segment: 2, Form: "one character longer"}})
+	if twice := s.rewrite(once); once.Target != "/checks/"+own+"0" || twice.Target != once.Target {
+		t.Errorf("the request goes to %s, and rewritten again to %s; want the side's own id and one character, both times", once.Target, twice.Target)
+	}
+}
+
 // Of rows equally like the recorded one, a side's own is the one in its place, and only where the side holds
 // as many of them as the recorder did.
 func TestARowIsFoundByItsPlaceAmongTheRowsAlike(t *testing.T) {

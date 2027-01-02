@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 const (
@@ -43,6 +45,7 @@ type Server struct {
 	Account StaticAccount
 
 	released     bool
+	logins       *Logins
 	mu           sync.Mutex
 	rows         map[string]Row
 	people       map[string]string
@@ -102,9 +105,11 @@ func newServer(t testing.TB, rows map[string]Row, people map[string]string, rele
 	server := httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(server.Close)
 	s.URL = server.URL
+	s.logins = &Logins{URL: s.URL, Account: s.Account}
 	return s
 }
 
+// Calls counts the questions that Dispatch was asked. The record of a login is none.
 func (s *Server) Calls() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -236,6 +241,10 @@ func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 			path = "/api/v2/" + route
 		}
 	}
+	if path == oauthwire.IssuedLoginPath {
+		s.takeLogin(w, r)
+		return
+	}
 	s.mu.Lock()
 	s.calls++
 	projectRoute := strings.HasPrefix(path, membershipPrefix) || strings.HasPrefix(path, repositoriesPath)
@@ -324,6 +333,17 @@ func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND", "error": r.URL.Path})
 	}
+}
+
+func (s *Server) takeLogin(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	down := s.down
+	s.mu.Unlock()
+	if down {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "the stand-in is down"})
+		return
+	}
+	s.logins.serve(w, r)
 }
 
 func (s *Server) row(key string) (Row, bool) {

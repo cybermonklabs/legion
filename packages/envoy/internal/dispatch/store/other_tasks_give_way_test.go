@@ -110,7 +110,7 @@ func TestARepeatedClaimIsRefusedAfterAMigrationEndedTheSecondDrop(t *testing.T) 
 	database := openTestStore(t)
 	claim := func(toKind string) error {
 		_, err := database.Pool.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ('issue', 'ACME-1', 'state', $1, 'one', now(), '{"kind": "user", "id": "states"}', 7, true)`, toKind)
+			values ('issue', 'ACME-1', 'invented_state', $1, 'one', now(), '{"kind": "user", "id": "states"}', 7, true)`, toKind)
 		return err
 	}
 	kinds := []string{"issue", "value"}

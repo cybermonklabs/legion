@@ -40,6 +40,6 @@ func StartFileTextExtractor(t *testing.T, database *store.Store, objects files.S
 	t.Helper()
 	wakes := hubtest.Wakes(t, database, events.SearchQueueChannel, events.SearchQueueChannel, processes.MembershipChannel)
 	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
-		documents.RunFileTextExtractor(ctx, database, objects, "", documents.FileTextWakes{Fresh: wakes[0], Backlog: wakes[1], Membership: wakes[2]})
+		documents.RunFileTextExtractor(ctx, database, objects, "", nil, documents.FileTextWakes{Fresh: wakes[0], Backlog: wakes[1], Membership: wakes[2]})
 	})
 }

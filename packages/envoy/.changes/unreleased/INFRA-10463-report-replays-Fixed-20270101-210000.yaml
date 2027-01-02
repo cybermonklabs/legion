@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A replayed refusal of a report that was a step of an invocation no longer lists that step under `invocation_steps`, as
+  the first answer never did.
+time: 2027-01-01T21:00:00Z
+custom:
+  Issue: INFRA-10463

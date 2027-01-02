@@ -29,12 +29,6 @@ func ValidServiceAccountEmail(account string) bool {
 	return googleServiceAccountEmail.MatchString(account)
 }
 
-var serviceAgent = regexp.MustCompile(`^service-(org-|folder-)?[0-9]+@|@gcp-sa-`)
-
-func IsServiceAgent(account string) bool {
-	return serviceAgent.MatchString(account)
-}
-
 type GoogleServiceAccount struct {
 	BaseURL string
 	HTTP    *http.Client

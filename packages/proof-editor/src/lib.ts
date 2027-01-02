@@ -34,6 +34,7 @@ import {
   remarkLineBreak,
   remarkMarker,
   remarkPreserveEmptyLinePlugin,
+  syncListOrderPlugin,
 } from "@milkdown/preset-commonmark";
 import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
@@ -82,7 +83,7 @@ import {
 } from "./block-schema";
 import { breakBeforeTheLastKeymap } from "./break-before-the-last";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
-import { caretBeforeEnterPlugin } from "./caret-before-enter";
+import { caretBeforeInputPlugin } from "./caret-before-input";
 import { caretOnFocusPlugin } from "./caret-on-focus";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
@@ -91,6 +92,7 @@ import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import { compositionPastePlugin } from "./composition-paste";
+import { copiedItemsPlugin } from "./copied-items";
 import { copySelectionPlugin } from "./copy-selection";
 import { type CursorPlace, type CursorReturn, cursorPlace, returnCursor } from "./cursor-place";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
@@ -145,6 +147,7 @@ import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
+import { lineFeedText } from "./line-feeds";
 import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
 import { closeLinkBox, linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
@@ -295,7 +298,8 @@ export type {
   ReferenceTarget,
 } from "./reference-titles";
 export type { ScrollerLabels } from "./scroller-names";
-export type { EditorTableFrame, TableFrameOptions } from "./table-frames";
+export type { TableFrameHost } from "./table-frame-dom";
+export type { TableFrameOptions } from "./table-frames";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -471,7 +475,7 @@ function installSelfHealingParser(ctx: Ctx): void {
   ctx.set(parserCtx, (markdown) => {
     let parsed: ProseMirrorNode;
     try {
-      parsed = parse(markdown);
+      parsed = parse(lineFeedText(markdown).text);
     } catch (error) {
       parse = ParserState.create(schema, remark);
       throw error;
@@ -551,7 +555,9 @@ const PRESET_REMARK_PLUGINS: ReadonlySet<MilkdownPlugin> = new Set(
   ].flat()
 );
 
-const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
+const commonmarkPreset = commonmark.filter(
+  (plugin) => plugin !== syncListOrderPlugin && !PRESET_REMARK_PLUGINS.has(plugin)
+);
 
 const gfmPreset = outlinerGfm.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
 
@@ -583,6 +589,7 @@ async function theConstruction(
         : tableFramesPlugin(opts.tableFrames, opts.scrollerLabels?.table)
     )
     .use(clipboardPastePlugin)
+    .use(copiedItemsPlugin)
     .use(
       gfmPreset.map((plugin) =>
         plugin === tableEditingPlugin
@@ -665,7 +672,7 @@ async function theConstruction(
     .use(trailingNewlineInputPlugin)
     .use(caretAfterTypingPlugin)
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
-    .use(caretBeforeEnterPlugin)
+    .use(caretBeforeInputPlugin)
     .use(caretOnFocusPlugin)
     .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
@@ -806,7 +813,9 @@ async function theConstruction(
       // This parser is its own, so the shared parserCtx's rules are applied here too: no inline
       // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts), and it holds
       // no mark Go's reader refuses (./editor/schema/refused-marks.ts).
-      const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(markdown)));
+      const parsed = withoutLeafMarks(
+        withoutRefusedMarks(importParser(lineFeedText(markdown).text))
+      );
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
       loadDocument(editor.ctx, view, parsed.content, options);
