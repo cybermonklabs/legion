@@ -10,6 +10,7 @@ import {
   createPriority,
   createProject,
   declineAsk,
+  documentBase,
   editArtifact,
   getIssue,
   getIssueDecisions,
@@ -705,6 +706,7 @@ export async function seedPlanOrder(
   });
   await editArtifact(plan.artifact.id, {
     ops: [{ block: PLAN_ORDER_TASKS.gone, op: "delete" }],
+    precondition: await documentBase(plan.artifact.id),
   });
   return {
     key: issue.key,

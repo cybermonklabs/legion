@@ -60,15 +60,15 @@ function start(): void {
       if (request.method === "GET" && spec !== undefined) {
         return Response.json({ key: url.pathname.split("/").at(-1), primary_artifact_id: spec });
       }
-      const blocks =
-        held.blocks[/^\/api\/v1\/artifacts\/([^/]+)\/blocks$/.exec(url.pathname)?.[1] ?? ""];
+      const read = /^\/api\/v2\/artifacts\/([^/]+)$/.exec(url.pathname)?.[1];
+      const include = url.searchParams.get("include");
+      const blocks = include === "blocks" ? held.blocks[read ?? ""] : undefined;
       if (request.method === "GET" && blocks !== undefined) {
-        return Response.json(
-          Array.from({ length: blocks }, (_, index) => ({ id: `b${index + 1}` }))
-        );
+        return Response.json({
+          blocks: Array.from({ length: blocks }, (_, index) => ({ id: `b${index + 1}` })),
+        });
       }
-      const read = /^\/api\/v1\/artifacts\/([^/]+)\/text$/.exec(url.pathname)?.[1];
-      if (request.method === "GET" && read !== undefined) {
+      if (request.method === "GET" && read !== undefined && include === "text") {
         return Response.json({ markdown: "", token: `sha256:${read}` });
       }
       if (request.method === "POST" && url.pathname === "/api/v1/issues") {

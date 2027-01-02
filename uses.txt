@@ -1,0 +1,322 @@
+./address-links.e2e.ts:3:import { createComment, createIssue, createProject, getArtifactText } from "./api";
+./address-links.e2e.ts:62:      expect((await getArtifactText(issue.primary_artifact_id)).markdown).not.toContain("\\:");
+./agent-bearer.e2e.ts:354:      .poll(async () => (await getArtifactText(document.id)).markdown, {
+./agent-bearer.e2e.ts:371:      .poll(async () => (await getArtifactText(document.id)).markdown, {
+./agent-bearer.e2e.ts:396:    const before = (await getArtifactText(document.id)).markdown;
+./agent-bearer.e2e.ts:408:      expect((await getArtifactText(document.id)).markdown, "nothing typed or sent is stored").toBe(
+./agent-bearer.e2e.ts:499:      (await getArtifactText(document.id)).markdown,
+./anchors.e2e.ts:218:      const text = await getArtifactText(artifactId);
+./anchors.e2e.ts:341:    expect((await getArtifactBlocks(artifactId)).map((block) => block.id)).not.toContain(blockId);
+./answers.e2e.ts:689:    const text = await getArtifactText(issue.primary_artifact_id);
+./approval.e2e.ts:113:    await createNamedVersion(artifactID, "revised", { login: "alice" });
+./approval.e2e.ts:280:  expect((await getArtifactVersion(issue.id, 3, { login: "alice" })).markdown).toBe(
+./approval.e2e.ts:281:    (await getArtifactVersion(issue.id, 1, { login: "alice" })).markdown
+./approval.e2e.ts:319:  expect((await getArtifactVersion(issue.id, 3, { login: "alice" })).markdown).toBe(
+./approval.e2e.ts:320:    (await getArtifactVersion(issue.id, 1, { login: "alice" })).markdown.replace("plan.", "plan!")
+./approval.e2e.ts:358:  const restored = (await getArtifactVersion(issue.id, 3, { login: "alice" })).markdown;
+./approval.e2e.ts:360:    (await getArtifactVersion(issue.id, 1, { login: "alice" })).markdown.replace(
+./approval.e2e.ts:740:    await expect.poll(async () => (await getArtifactText(artifactID)).token).not.toBe(opened);
+./artifact-dry-run.e2e.ts:85:  const { markdown, token } = await getArtifactText(held);
+./artifact-dry-run.e2e.ts:105:  return (await markdownRoundTrip({ markdown })).markdown;
+./artifacts.e2e.ts:321:  expect((await getArtifactText(notes.artifact.id)).markdown).toBe(
+./artifacts.e2e.ts:349:  expect((await getArtifactText(notes.artifact.id)).markdown).toBe(
+./artifacts.e2e.ts:372:  await deleteArtifact(made.artifact.id);
+./artifacts.e2e.ts:1332:    const saved = await createNamedVersion(id, `Draft ${number}`);
+./artifacts.e2e.ts:1407:  expect((await getArtifactText(upload.artifact.id)).markdown).toBe("repaired\n");
+./artifacts.e2e.ts:1535:    .poll(async () => (await getArtifactText(upload.artifact.id)).markdown)
+./ask-blocks-paste.e2e.ts:3:import { answerAsk, createIssue, createProject, getArtifactText, getAsk, getIssue } from "./api";
+./ask-blocks-paste.e2e.ts:132:    const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./ask-blocks-paste.e2e.ts:186:    const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./ask-blocks-paste.e2e.ts:213:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./ask-blocks-paste.e2e.ts:235:    const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./ask-blocks-paste.e2e.ts:263:        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./ask-blocks-paste.e2e.ts:276:        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./ask-blocks-paste.e2e.ts:342:          withoutAttributes((await getArtifactText(issue.primary_artifact_id)).markdown)
+./ask-blocks-paste.e2e.ts:392:          withoutAttributes((await getArtifactText(issue.primary_artifact_id)).markdown)
+./ask-blocks-paste.e2e.ts:417:        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./ask-card-define.e2e.ts:375:    const before = await getArtifactText(seeded.artifactId);
+./ask-card-define.e2e.ts:393:    const after = await getArtifactText(seeded.artifactId);
+./ask-card-define.e2e.ts:396:    expect((await getArtifactText(document.artifact.id)).version).toBe(1);
+./ask-card-define.e2e.ts:803:  const latest = await getArtifactText(seeded.artifactId);
+./ask-card-quote.e2e.ts:1924:  const [, original] = await getArtifactBlocks(artifact.id);
+./ask-card-quote.e2e.ts:1943:  const replacement = (await getArtifactBlocks(artifact.id))
+./ask-card-rewrite-place.e2e.ts:5:import { createIssue, getArtifactText, latestVersion, resolveAsk } from "./api";
+./ask-card-rewrite-place.e2e.ts:922:        expect((await getArtifactText(seeded.artifactId)).markdown).toContain(
+./ask-card-rewrite-place.e2e.ts:942:    const before = await getArtifactText(seeded.artifactId);
+./ask-card-rewrite-place.e2e.ts:973:      expect((await getArtifactText(seeded.artifactId)).markdown).toBe(before.markdown);
+./ask-card-rewrite-place.e2e.ts:1924:      .poll(async () => (await getArtifactText(seeded.artifactId)).markdown)
+./ask-card-rewrite-place.e2e.ts:2077:      expect((await getArtifactText(seeded.artifactId)).markdown).toContain(phrase);
+./ask-card-rewrite-place.e2e.ts:2491:      expect((await getArtifactText(seeded.artifactId)).markdown).not.toContain(MARKER);
+./ask-card-rewrite.e2e.ts:6:import { editAsk, getArtifactText, getIssueEvents, replyToMessageDelivery } from "./api";
+./ask-card-rewrite.e2e.ts:120:    const markdown = (await getArtifactText(seeded.artifactId)).markdown;
+./ask-card-rewrite.e2e.ts:187:  const before = await getArtifactText(seeded.artifactId);
+./ask-card-rewrite.e2e.ts:199:        const after = await getArtifactText(seeded.artifactId);
+./ask-card-rewrite.e2e.ts:203:    const after = await getArtifactText(seeded.artifactId);
+./ask-card-rewrite.e2e.ts:795:  const before = await getArtifactText(seeded.artifactId);
+./ask-card-rewrite.e2e.ts:806:    expect((await getArtifactText(seeded.artifactId)).markdown).toContain(QUESTION);
+./ask-card-rewrite.e2e.ts:812:      .poll(async () => (await getArtifactText(seeded.artifactId)).version ?? 0)
+./ask-card-rewrite.e2e.ts:814:    expect((await getArtifactText(seeded.artifactId)).markdown).toContain(REWRITTEN);
+./ask-card.ts:378:  const lines = (await getArtifactText(ask.block_artifact.id)).markdown.split("\n");
+./ask-concurrent-edit.e2e.ts:3:import { createIssue, createProject, getArtifactText, getIssue } from "./api";
+./ask-concurrent-edit.e2e.ts:91:      const { markdown } = await getArtifactText(artifactId);
+./ask-concurrent-edit.e2e.ts:207:        (await getArtifactText(artifactId)).markdown
+./ask-concurrent-edit.e2e.ts:369:      .poll(async () => (await getArtifactText(artifactId)).markdown.split("\n"))
+./ask-concurrent-edit.e2e.ts:389:    const storedLines = async () => (await getArtifactText(artifactId)).markdown.split("\n");
+./authored-input-rules.e2e.ts:3:import { createIssue, createProject, getArtifactText } from "./api";
+./authored-input-rules.e2e.ts:35:    const markdown = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+./bare-references.e2e.ts:613:  const stored = (await getArtifactText(uploaded.artifact.id)).markdown;
+./bare-references.e2e.ts:648:    expect((await getArtifactText(uploaded.artifact.id)).markdown).toBe(stored);
+./bare-references.e2e.ts:667:    expect((await getArtifactText(uploaded.artifact.id)).markdown).toBe(stored);
+./block-references.e2e.ts:189:  const { markdown, token } = await getArtifactText(specId);
+./build-typing.e2e.ts:5:import { createIssue, createProject, getArtifactText } from "./api";
+./build-typing.e2e.ts:28:    .poll(async () => (await getArtifactText(artifactId)).markdown, {
+./busy-server.e2e.ts:99:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./busy-server.e2e.ts:223:      await expect.poll(async () => (await getArtifactText(id)).markdown).toContain(typed);
+./busy-server.e2e.ts:230:      .poll(async () => (await getArtifactText(notes.artifact.id)).markdown)
+./close-withdraws-asks.e2e.ts:39:  const text = await getArtifactText(artifactId);
+./close-withdraws-asks.e2e.ts:158:    const savedMarkdown = (await getArtifactVersion(seeded.artifactId, before)).markdown;
+./close-withdraws-asks.e2e.ts:180:    expect((await getArtifactVersion(seeded.artifactId, before + 1)).markdown).toContain(
+./close-withdraws-asks.e2e.ts:204:    expect((await getArtifactVersion(seeded.artifactId, before + 2)).markdown).toContain(
+./code-highlighting.e2e.ts:168:    expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(samples[0][1]);
+./code-highlighting.e2e.ts:239:    const before = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./code-highlighting.e2e.ts:249:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./code-highlighting.e2e.ts:502:          stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./code-line-replace.e2e.ts:2:import { createIssue, createProject, getArtifactText } from "./api";
+./code-line-replace.e2e.ts:29:        () => getArtifactText(issue.primary_artifact_id).then(({ markdown }) => markdown),
+./code-line-replace.e2e.ts:58:        () => getArtifactText(issue.primary_artifact_id).then(({ markdown }) => markdown),
+./collab-cursor.e2e.ts:2:import { createIssue, createProject, getArtifactText } from "./api";
+./collab-cursor.e2e.ts:60:        .poll(() => getArtifactText(issue.primary_artifact_id).then(({ markdown }) => markdown))
+./compose-wait.e2e.ts:3:import { createIssue, createProject, editArtifact, getArtifactText, listComments } from "./api";
+./compose-wait.e2e.ts:66:  const marked = (await getArtifactText(artifactId)).token;
+./compose-wait.e2e.ts:68:    .poll(async () => (await getArtifactText(artifactId)).token, {
+./conversation-views.e2e.ts:859:    const storedPlan = async () => (await getArtifactText(plan)).markdown;
+./coverage.e2e.ts:199:    const before = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./coverage.e2e.ts:208:    expect((await getArtifactText(issue.primary_artifact_id)).markdown).toBe(before);
+./coverage.e2e.ts:213:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./create-document.e2e.ts:85:  expect((await getArtifactVersion(document.id, 1)).markdown).toBe("");
+./create-document.e2e.ts:88:  expect((await getArtifactVersion(document.id, written ?? 0)).markdown.trim()).toBe(
+./create-document.e2e.ts:137:  expect((await getArtifactVersion(document.id, 1)).markdown).toBe("");
+./deep-documents.e2e.ts:603:      markdownRoundTrip({ markdown })
+./deep-documents.e2e.ts:741:        this.server("reading the stored spec back", getArtifactText(issue.primary_artifact_id)),
+./deep-documents.e2e.ts:744:          markdownRoundTrip({ markdown: this.fixture.markdown })
+./deep-documents.e2e.ts:756:          createNamedVersion(issue.primary_artifact_id, "The deep document as stored")
+./deep-links.e2e.ts:543:      await createNamedVersion(issue.primary_artifact_id, "Initial long document");
+./define-fold-anchor-key.e2e.ts:2:import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
+./define-fold-anchor-key.e2e.ts:52:  const before = await getArtifactText(issue.primary_artifact_id);
+./define-fold-anchor-key.e2e.ts:121:  const after = await getArtifactText(issue.primary_artifact_id);
+./define-press.e2e.ts:569:          stored = (await getArtifactText(seeded.artifactId)).markdown;
+./define-press.e2e.ts:613:    const before = await getArtifactText(seeded.artifactId);
+./define-press.e2e.ts:621:    const after = await getArtifactText(seeded.artifactId);
+./define-press.e2e.ts:635:    const before = await getArtifactText(seeded.artifactId);
+./define-press.e2e.ts:643:    const after = await getArtifactText(seeded.artifactId);
+./define-press.e2e.ts:683:  const before = await getArtifactText(seeded.artifactId);
+./define-press.e2e.ts:769:    const after = await getArtifactText(opened.artifactId);
+./define-press.e2e.ts:790:    const after = await getArtifactText(opened.artifactId);
+./define-press.e2e.ts:933:      const after = await getArtifactText(opened.artifactId);
+./directive-like-text.e2e.ts:98:    expect((await markdownRoundTrip({ markdown })).markdown).toBe(markdown);
+./directive-like-text.e2e.ts:288:    expect((await markdownRoundTrip({ markdown })).markdown).toBe(markdown);
+./doc-links-seed.ts:194:    const { markdown } = await getArtifactText(artifact);
+./doc-links-seed.ts:195:    const blocks = await getArtifactBlocks(artifact);
+./doc.e2e.ts:162:    const named = await createNamedVersion(artifactId, summary, { login: "bob" });
+./doc.e2e.ts:230:        const { markdown } = await getArtifactVersion(artifactId, number);
+./doc.e2e.ts:344:    const { number } = await createNamedVersion(issue.primary_artifact_id, named);
+./doc.e2e.ts:724:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./doc.e2e.ts:931:    const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./document-checks.ts:9:import { baseUrl, getArtifactText } from "./api";
+./document-checks.ts:240:  return (await getArtifactText(artifactId)).markdown;
+./document-delete-processes.ts:4:import { baseUrl, getArtifactText } from "./api";
+./document-delete-processes.ts:78:      async () => (await getArtifactText(id, { process: "b" })).token,
+./document-opening.e2e.ts:5:import { createIssue, createProject, editArtifact, getArtifactText } from "./api";
+./document-opening.e2e.ts:66:  const { markdown, token } = await getArtifactText(document);
+./document-opening.e2e.ts:94:      expect((await getArtifactText(document)).token).toBe(token);
+./document-opening.e2e.ts:98:        .poll(async () => (await getArtifactText(document)).markdown)
+./document-opening.e2e.ts:125:  const before = await getArtifactText(document);
+./document-opening.e2e.ts:137:    expect((await getArtifactText(document)).token).toBe(before.token);
+./document-opening.e2e.ts:141:      .poll(async () => (await getArtifactText(document)).markdown)
+./document-opening.e2e.ts:174:    expect((await getArtifactText(document)).markdown).toBe("**Word49** rest.\n\nLast line.\n");
+./document-opening.e2e.ts:202:      .poll(async () => (await getArtifactText(document)).markdown)
+./document-return.e2e.ts:5:import { createIssue, createProject, editArtifact, getArtifactText } from "./api";
+./document-return.e2e.ts:84:      const before = await getArtifactText(document);
+./document-return.e2e.ts:103:        expect((await getArtifactText(document)).token).toBe(before.token);
+./document-return.e2e.ts:112:        .poll(async () => (await getArtifactText(document)).markdown)
+./document-return.e2e.ts:154:    const before = await getArtifactText(document);
+./document-return.e2e.ts:164:    expect((await getArtifactText(document)).token).toBe(before.token);
+./document-return.e2e.ts:168:      .poll(async () => (await getArtifactText(document)).markdown)
+./document-return.e2e.ts:205:      const before = await getArtifactText(document);
+./document-return.e2e.ts:224:        expect((await getArtifactText(document)).token).toBe(before.token);
+./document-return.e2e.ts:228:        .poll(async () => (await getArtifactText(document)).markdown)
+./document-table-edit.e2e.ts:5:import { createAsk, createComment, getArtifactBlocks, patchIssue } from "./api";
+./document-table-edit.e2e.ts:68:  const blocks = await getArtifactBlocks(document.id);
+./document-versions.e2e.ts:118:      const second = await getArtifactVersion(artifact.id, 2);
+./document-versions.e2e.ts:144:  const linked = (await getArtifactBlocks(artifact.id)).at(-1);
+./download-names.e2e.ts:176:  const spec = await getArtifactVersion(issue.primary_artifact_id, 1);
+./download-names.e2e.ts:273:  const first = await getArtifactVersion(notes.artifact.id, 1);
+./editor-paste.e2e.ts:2:import { getArtifactText } from "./api";
+./editor-paste.e2e.ts:50:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./editor-paste.e2e.ts:116:          .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./editor-paste.e2e.ts:143:    const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./editor.ts:16:import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
+./editor.ts:134:  const before = (await getArtifactText(artifactId)).token;
+./editor.ts:140:      after = (await getArtifactText(artifactId)).token;
+./editor.ts:846:  const { markdown } = await getArtifactText(artifactId);
+./editor.ts:847:  const blocks = await getArtifactBlocks(artifactId);
+./emptied-task-item.e2e.ts:4:import { createIssue, createProject, getArtifactText, injectEmptiedTask } from "./api";
+./emptied-task-item.e2e.ts:15:    return (await getArtifactText(artifactId)).markdown;
+./failed-room.e2e.ts:153:  const text = await getArtifactText(issue.primary_artifact_id);
+./graph-store.e2e.ts:86:  return (await getArtifactVersion(artifact, newest.number)).markdown;
+./graph-store.e2e.ts:131:      .poll(async () => (await getArtifactText(artifact)).markdown)
+./graph-store.e2e.ts:197:      .poll(async () => (await getArtifactText(artifact)).markdown, { timeout: 30_000 })
+./header-only-table.e2e.ts:42:  const stored = (await getArtifactText(id)).markdown;
+./header-only-table.e2e.ts:60:  const stored = (await getArtifactText(id)).markdown;
+./header-only-table.e2e.ts:78:    const text = (await getArtifactText(id)).markdown;
+./header-only-table.e2e.ts:97:      (await getArtifactText(id)).markdown,
+./header-only-table.e2e.ts:109:        .poll(async () => (await getArtifactText(id)).markdown)
+./header-only-table.e2e.ts:138:      written = { text: (await getArtifactVersion(id, version)).markdown, version };
+./header-only-table.e2e.ts:152:      (await getArtifactText(id)).markdown,
+./header-only-table.e2e.ts:206:          (await getArtifactText(id)).markdown,
+./header-only-table.e2e.ts:242:      expect((await getArtifactText(id)).markdown, "the drag changed the stored text").toBe(stored);
+./inbox-ask-card.e2e.ts:1100:  ops: Parameters<typeof editArtifact>[1]["ops"]
+./inbox-ask-card.e2e.ts:1924:    await renameArtifact(verification.artifact.id, { name: LONG_NAME }, agent);
+./inbox-reading-pane.ts:366:      const { asks } = await getArtifactText(talk.id);
+./issue-page-i.e2e.ts:342:  return (await getArtifactText(artifactId)).markdown;
+./issue-page-i.e2e.ts:372:    await renameArtifact(artifact.id, { name });
+./issue-page-k.e2e.ts:197:        await createNamedVersion(seeded.planArtifactId, "The plan as it stands");
+./issue-page-l.e2e.ts:1985:    const blocks = await getArtifactBlocks(seeded.specArtifactId);
+./issue-page-l.e2e.ts:2089:      await getArtifactBlocks(seeded.specArtifactId),
+./issue-page-m.e2e.ts:2145:  await renameArtifact(notes.id, {
+./issue-page-p.e2e.ts:567:      (await getArtifactVersion(root.primary_artifact_id ?? "", pinned)).markdown,
+./kept-edits.e2e.ts:19:import { createIssueArtifact, getArtifactText, patchIssue, quiesceDocuments } from "./api";
+./kept-edits.e2e.ts:78:    expect((await getArtifactText(id)).markdown, why).toBe(text);
+./kept-edits.e2e.ts:115:    const stored = (await getArtifactText(document.id)).markdown;
+./kept-edits.e2e.ts:165:    expect((await getArtifactText(document.id)).markdown).toBe(stored);
+./kept-edits.e2e.ts:187:    const stored = (await getArtifactText(document.id)).markdown;
+./kept-edits.e2e.ts:461:    await expect.poll(async () => (await getArtifactText(document.id)).markdown).toContain(typed);
+./list-item-heading.e2e.ts:10:import { createPriority, listPriorities, markdownRoundTrip } from "./api";
+./list-item-heading.e2e.ts:229:        async (markdown) => (await markdownRoundTrip({ markdown })).markdown
+./list-tab.e2e.ts:6:import { createIssue, createPriority, createProject, getArtifact, getArtifactText } from "./api";
+./list-tab.e2e.ts:971:    .poll(async () => (await getArtifactText(host.primary_artifact_id)).markdown, {
+./margin.e2e.ts:1359:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./markdown-table-width.e2e.ts:106:      stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./mermaid.e2e.ts:5:import { createComment, createIssue, createProject, editComment, getArtifactText } from "./api";
+./mermaid.e2e.ts:412:    const before = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./mermaid.e2e.ts:415:    expect((await getArtifactText(issue.primary_artifact_id)).markdown).toBe(before);
+./mermaid.e2e.ts:442:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./nesting-layout.ts:263:      stored: async () => treeOf((await getArtifactText(id, TREES))?.markdown_tree),
+./nesting-layout.ts:271:    stored: async () => treeOf((await getArtifactVersion(id, 1, TREES))?.markdown_tree),
+./offline-edits.e2e.ts:3:import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
+./offline-edits.e2e.ts:106:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown, PROBE)
+./offline-edits.e2e.ts:186:        const { markdown } = await getArtifactText(issue.primary_artifact_id);
+./offline-edits.e2e.ts:190:    const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./offline-edits.e2e.ts:220:    expect((await getArtifactText(issue.primary_artifact_id)).markdown).not.toContain(paragraph);
+./offline-edits.e2e.ts:225:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown, PROBE)
+./offline-edits.e2e.ts:271:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown, PROBE)
+./offline-edits.e2e.ts:295:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown, PROBE)
+./offline-edits.e2e.ts:324:    expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(paragraph);
+./outliner.e2e.ts:3:import { createIssue, createProject, getArtifactText, listComments, patchIssue } from "./api";
+./outliner.e2e.ts:345:    const before = await getArtifactText(issue.primary_artifact_id);
+./outliner.e2e.ts:365:    const after = await getArtifactText(issue.primary_artifact_id);
+./outliner.e2e.ts:403:  const before = await getArtifactText(issue.primary_artifact_id);
+./outliner.e2e.ts:431:  const after = await getArtifactText(issue.primary_artifact_id);
+./outliner.e2e.ts:548:    const stored = await getArtifactText(issue.primary_artifact_id);
+./outliner.e2e.ts:569:  const before = await getArtifactText(issue.primary_artifact_id);
+./outliner.e2e.ts:584:  const after = await getArtifactText(issue.primary_artifact_id);
+./overlapping-marks.e2e.ts:101:    expect((await getArtifactText(artifactId)).markdown).toBe("The quick brown fox\n\njumps\n");
+./pinned-review-events.e2e.ts:30:  expect((await createNamedVersion(id, "Second draft", { login: "alice" })).number).toBe(2);
+./plain-http-origin.e2e.ts:2:import { createComment, createIssue, createProject, getArtifactText } from "./api";
+./plain-http-origin.e2e.ts:46:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./prefix-links.e2e.ts:43:  const { markdown } = await getArtifactText(world.host.primary_artifact_id);
+./prefix-links.e2e.ts:44:  const blocks = await getArtifactBlocks(world.host.primary_artifact_id);
+./read-back.ts:7:import { createIssue, getArtifactText } from "./api";
+./read-back.ts:14:  options?: Parameters<typeof getArtifactText>[1]
+./read-back.ts:22:  return getArtifactText(issue.primary_artifact_id, options);
+./rebuild-once.e2e.ts:135:    markdown: times((await getArtifactText(id)).markdown),
+./rebuild-once.e2e.ts:266:      const { markdown } = await getArtifactText(document.id);
+./rebuild-once.e2e.ts:308:      const { markdown } = await getArtifactText(document.id);
+./rebuild-once.e2e.ts:322:      expect((await getArtifactText(document.id)).markdown).toBe(markdown);
+./rebuild-once.e2e.ts:328:        .poll(async () => (await getArtifactText(document.id)).markdown)
+./rebuild-once.e2e.ts:545:    expect((await getArtifactText(document.id)).markdown).not.toContain(taken);
+./reference-naming.e2e.ts:311:  await renameArtifact(uploaded.artifact.id, { name: renamed });
+./reference-naming.e2e.ts:315:  const { markdown } = await getArtifactText(uploaded.artifact.id);
+./reference-naming.e2e.ts:316:  const line = (await getArtifactBlocks(uploaded.artifact.id)).find((block) =>
+./reference-picker.e2e.ts:835:      .poll(async () => (await getArtifactText(world.host.primary_artifact_id)).markdown, {
+./reference-picker.e2e.ts:944:      .poll(async () => (await getArtifactText(world.host.primary_artifact_id)).markdown)
+./rich-list-tab.e2e.ts:66:        stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+./rich-list-tab.e2e.ts:253:        async () => markdownItems((await getArtifactText(issue.primary_artifact_id)).markdown),
+./schema-switch.multiprocess.e2e.ts:104:    .poll(async () => (await getArtifactText(artifact, { process: target })).markdown, {
+./schema-switch.multiprocess.e2e.ts:122:      : (await getArtifactVersion(artifact, last, { process: target })).markdown;
+./span-escape.e2e.ts:7:import { createIssue, createProject, markdownRoundTrip } from "./api";
+./span-escape.e2e.ts:210:    const stored = (await markdownRoundTrip({ markdown })).markdown;
+./spec-cut-out.e2e.ts:119:    .poll(async () => (await getArtifactText(spec)).markdown, "the words are saved again")
+./table-controls-interactions.stub.e2e.ts:7:import { createIssue, createNamedVersion, createProject } from "./api";
+./table-controls-interactions.stub.e2e.ts:198:  await createNamedVersion(documented.primary_artifact_id, LONG_TITLE);
+./table-paste-undo.e2e.ts:273:        paragraphsOf((await getArtifactVersion(id, await latestVersion(id))).markdown);
+./table-paste-undo.e2e.ts:288:        "the server's document": paragraphsOf((await getArtifactText(id)).markdown),
+./task-drawing/excerpt-seeds.ts:541:  const { markdown } = await getArtifactText(artifact.id);
+./task-drawing/excerpt-seeds.ts:542:  const headings = (await getArtifactBlocks(artifact.id)).filter(({ type }) => type === "heading");
+./task-drawing/excerpts.ts:4:import { getArtifactBlocks } from "../api";
+./task-drawing/excerpts.ts:93:  const callout = (await getArtifactBlocks(mention.artifactId)).find(
+./task-drawing/seed.ts:3:import { createIssue, getArtifactText, getArtifactVersion } from "../api";
+./task-drawing/seed.ts:107:  const text = (await getArtifactText(artifactId, { headers: WITH_TREES })) as {
+./task-drawing/seed.ts:121:  const version = (await getArtifactVersion(artifactId, number, { headers: WITH_TREES })) as {
+./task-form.e2e.ts:119:        const version = await getArtifactVersion(id, seeded.version.number, trees);
+./task-form.e2e.ts:127:          const latest = await getArtifactText(id, trees);
+./task-form.e2e.ts:140:          getArtifactVersionBlocks(id, seeded.version.number, trees)
+./task-form.e2e.ts:536:    .poll(async () => (await getArtifactText(id)).markdown)
+./task-form.e2e.ts:538:  expect((await getArtifactText(id)).markdown).toContain('pull_request="acme/widgets#41"');
+./task-form/storage.ts:93:  const seed = await getArtifactVersion(id, 2, trees);
+./task-form/storage.ts:122:      const live = await getArtifactText(id, trees);
+./task-form/storage.ts:129:  const registered = await getArtifactVersion(id, 3, trees);
+./task-form/storage.ts:308:  const before = await getArtifactText(id, trees);
+./task-form/storage.ts:310:  const beforeVersion = await getArtifactVersion(id, rows.number, trees);
+./task-form/storage.ts:334:  const after = await getArtifactText(id, trees);
+./task-form/storage.ts:336:  const version = await getArtifactVersion(id, stored.number, trees);
+./task-form/storage.ts:472:      const live = await getArtifactText(id, trees);
+./task-form/storage.ts:474:      const version = await getArtifactVersion(id, stored.number, trees);
+./text-typed-blocks.e2e.ts:324:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./textarea-list-tab.e2e.ts:623:        readingOf((await getArtifactText(issue.primary_artifact_id, TREES)).markdown_tree),
+./typed-block-content-rule.e2e.ts:2:import { getArtifactText, getIssue } from "./api";
+./typed-block-content-rule.e2e.ts:26:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./typed-block-content-rule.e2e.ts:47:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./typed-block-content-rule.e2e.ts:79:      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./typing-hold.e2e.ts:106:  expect((await getArtifactText(artifactId)).markdown).not.toContain(HELD_WORD);
+./typing-hold.e2e.ts:114:    .poll(async () => (await getArtifactText(artifactId)).markdown)
+./typing-hold.e2e.ts:141:    .poll(async () => (await getArtifactText(artifactId)).markdown)
+./typing-hold.e2e.ts:526:    await createNamedVersion(artifactId, "As typed");
+./typing-hold.e2e.ts:585:  expect((await getArtifactText(artifactId)).markdown).not.toContain("quick");
+./typing-hold.e2e.ts:1120:    await createNamedVersion(artifactId, "As typed");
+./typing-hold.e2e.ts:1153:      .poll(async () => (await getArtifactText(artifactId)).markdown)
+./typing-hold.e2e.ts:1177:    await createNamedVersion(artifactId, "As typed");
+./typing-hold.e2e.ts:1327:    .poll(async () => (await getArtifactText(artifactId)).markdown)
+./typing-hold.e2e.ts:1509:  expect((await getArtifactText(artifactId)).markdown).not.toContain("is.");
+./typing-hold.e2e.ts:1745:    .poll(async () => (await getArtifactText(artifactId)).markdown)
+./typing-hold.e2e.ts:1778:      const { markdown } = await getArtifactText(artifactId);
+./typing-hold.e2e.ts:1798:      .poll(async () => (await getArtifactText(seeded.artifactId)).markdown)
+./unread-caret-redraws.e2e.ts:222:        const storedBefore = caretParagraph((await getArtifactText(artifactId)).markdown);
+./unread-caret-redraws.e2e.ts:270:              record.storedParagraph = caretParagraph((await getArtifactText(artifactId)).markdown);
+./unread-caret-remote.e2e.ts:2:import { createIssue, createProject, editArtifact, getArtifactText } from "./api";
+./unread-caret-remote.e2e.ts:203:      (await getArtifactText(issue.primary_artifact_id)).markdown.trimEnd().split("\n\n");
+./unread-caret-remote.e2e.ts:275:        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+./unread-caret-remote.e2e.ts:308:    const stored = async () => (await getArtifactText(artifactId)).markdown.split("\n\n")[1];
+./unread-caret.ts:1:import { createIssue, createProject, getArtifactText } from "./api";
+./unread-caret.ts:98:  const { markdown } = await getArtifactText(artifactId);
+./verification.e2e.ts:578:        const { markdown } = await getArtifactText(artifactId);
+./version-block-ids.e2e.ts:67:    ? await getArtifactVersionBlocks(artifactID, version, asTheViewReadsIt)
+./version-block-ids.e2e.ts:68:    : await getArtifactVersion(artifactID, version, asTheViewReadsIt);
+./version-block-ids.e2e.ts:119:    const named = await createNamedVersion(artifactID, `after ${edit.find}`, { login: "alice" });
+./whole-text-input.e2e.ts:10:import { createIssue, createProject, getArtifactText } from "./api";
+./whole-text-input.e2e.ts:390:  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+./whole-text-input.e2e.ts:466:  const before = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./whole-text-input.e2e.ts:473:        markdown = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./whole-text-input.e2e.ts:612:    const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+./whole-text-input.e2e.ts:774:  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+./whole-text-input.e2e.ts:877:    before[title] = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./whole-text-input.e2e.ts:885:      async () => (await getArtifactText(issue.primary_artifact_id)).markdown
+./whole-text-input.e2e.ts:915:  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+./whole-text-input.e2e.ts:961:    before[title] = (await getArtifactText(issue.primary_artifact_id)).markdown;
+./whole-text-input.e2e.ts:964:    return async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+./whole-text-input.e2e.ts:1097:  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+./whole-text-input.e2e.ts:1207:  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+./writing-drivers.ts:174:        withoutAuthorship((await getArtifactText(world.spec)).markdown)
+./writing-drivers.ts:231:          .poll(async () => withoutAuthorship((await getArtifactText(world.spec)).markdown))
+./writing-drivers.ts:553:        .poll(async () => (await getArtifactText(world.spec)).markdown, { timeout: 30_000 })
+./writing-drivers.ts:570:        .poll(async () => (await getArtifactText(world.spec)).markdown, { timeout: 30_000 })

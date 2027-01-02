@@ -2,7 +2,7 @@
  *  writes and reloads */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Artifact, WriteAdvice } from "@legion/contracts";
+import type { WriteAdvice } from "@legion/contracts";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { COPY_REF_SELECTOR } from "../web/src/features/refs/CopyRefButton";
 
@@ -24,6 +24,7 @@ import {
   getArtifactVersion,
   getAsk,
   getIssueEvents,
+  latestVersion,
   listIssueAsks,
   patchIssue,
   rejectSuggestion,
@@ -108,7 +109,7 @@ test("a spec's approval is a human review pinned to its version: requested by th
       session
     );
     await expect
-      .poll(async () => ((await getArtifact(artifactID, { login: "alice" })).versions ?? []).length)
+      .poll(() => latestVersion(artifactID, { login: "alice" }))
       .toBeGreaterThan(1);
     await createNamedVersion(artifactID, "revised", { login: "alice" });
     await page.reload();
@@ -405,17 +406,13 @@ test("an approval request stays in one Inbox card while its document version mov
       { ops: [{ op: "replace", find: "The plan.", with: "The revised plan." }] },
       session
     );
-    let movedArtifact: Artifact | undefined;
+    let movedVersion = 0;
     await expect
       .poll(async () => {
-        movedArtifact = await getArtifact(artifactID, { login: "alice" });
-        return (movedArtifact.versions ?? []).length;
+        movedVersion = await latestVersion(artifactID, { login: "alice" });
+        return movedVersion;
       })
       .toBeGreaterThan(1);
-    if (movedArtifact === undefined) throw new Error("the moved artifact was not read");
-    const movedVersion = Math.max(
-      ...(movedArtifact.versions ?? []).map((version) => version.number)
-    );
 
     await page.reload();
     await expect(row).toHaveAttribute("data-inbox-section", "agent");
@@ -740,7 +737,7 @@ test("reading an approved spec and moving the caret through its numbered list le
     await expect.poll(async () => (await getArtifactText(artifactID)).token).not.toBe(opened);
     await sleep(SETTLED_MS);
     const artifact = await getArtifact(artifactID, { login: "alice" });
-    expect(artifact.versions).toHaveLength(1);
+    expect(artifact.version_count).toBe(1);
     expect(artifact.approval).toMatchObject({ latest_version: 1, state: "approved", version: 1 });
   } finally {
     await bob.close();
@@ -777,7 +774,7 @@ test("an agent's comment on part of an identifier in an approved spec leaves its
     );
     await sleep(SETTLED_MS);
     const artifact = await getArtifact(artifactID, { login: "alice" });
-    expect(artifact.versions).toHaveLength(1);
+    expect(artifact.version_count).toBe(1);
     expect(artifact.approval).toMatchObject({ latest_version: 1, state: "approved", version: 1 });
   } finally {
     await alice.close();
@@ -1061,10 +1058,7 @@ test("an approval ask keeps its document link and the version it asked about onc
     session
   );
   await expect
-    .poll(
-      async () =>
-        ((await getArtifact(issue.primary_artifact_id, { login: "alice" })).versions ?? []).length
-    )
+    .poll(() => latestVersion(issue.primary_artifact_id, { login: "alice" }))
     .toBeGreaterThan(1);
 
   const alice = await asUser(browser, "alice");

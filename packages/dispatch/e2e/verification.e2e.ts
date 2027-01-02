@@ -4,6 +4,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  documentBase,
   editArtifact,
   getArtifactText,
   patchIssue,
@@ -559,7 +560,10 @@ End.
     },
     tester
   );
-  await editArtifact(artifactId, { ops: [{ block: "c-old", op: "delete" }] });
+  await editArtifact(artifactId, {
+    ops: [{ block: "c-old", op: "delete" }],
+    precondition: await documentBase(artifactId),
+  });
 
   const alice = await asUser(browser, "alice");
   try {

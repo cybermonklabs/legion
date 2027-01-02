@@ -16,6 +16,7 @@ import {
   createMessage,
   createProjectDocument,
   dashboardOrigin,
+  documentBase,
   editArtifact,
   getArtifactBlocks,
   getAsk,
@@ -1841,6 +1842,7 @@ for (const change of [
           : change === "last block edited" || offline
             ? [{ find: "follows", op: "replace", with: "waits" }]
             : [{ after: `block:${block}`, markdown: "An intervening paragraph.", op: "insert" }],
+      precondition: await documentBase(artifact.id),
     });
     const sent = page.waitForResponse(
       (response) =>
@@ -1939,6 +1941,7 @@ test("a saved project quote links to the saved block without anchoring to its li
       { block: original.id, op: "delete" },
       { after: "end", markdown: "The **ledger** moves first.", op: "insert" },
     ],
+    precondition: await documentBase(artifact.id),
   });
   const replacement = (await getArtifactBlocks(artifact.id))
     .filter((item) => item.type === "paragraph")
@@ -2379,6 +2382,7 @@ for (const change of ["shifted", "replaced", "edited"] as const) {
                 { after: "end", markdown: selected, op: "insert" },
               ]
             : [{ find: "The", op: "replace", with: "The new" }],
+      precondition: await documentBase(artifact.id),
     });
     const sent = page.waitForResponse(
       (response) =>

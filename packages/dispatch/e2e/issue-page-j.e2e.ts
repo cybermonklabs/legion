@@ -30,6 +30,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  documentBase,
   editArtifact,
   getArtifact,
   getAsk,
@@ -958,6 +959,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
             type: "decision",
           },
         ],
+        precondition: await documentBase(seeded.specArtifactId),
       },
       asPlanner
     );

@@ -37,10 +37,8 @@ function tab(page: Page, name: "Spec" | "Conversation"): Locator {
 }
 
 async function newestVersion(artifact: string): Promise<{ number: number; size: number }> {
-  const { versions } = await getArtifact(artifact);
-  const number = Math.max(...(versions ?? []).map((version) => version.number));
-  const size = versions?.find((version) => version.number === number)?.size;
-  if (size === undefined) throw new Error("the Spec has no version with a size");
+  const { latest_version: number, latest_version_size: size } = await getArtifact(artifact);
+  if (number === null || size === null) throw new Error("the Spec has no version with a size");
   return { number, size };
 }
 
