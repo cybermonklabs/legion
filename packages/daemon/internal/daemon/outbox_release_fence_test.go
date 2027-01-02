@@ -237,6 +237,30 @@ func TestAReleaseRestartStartsNothingWhenItsArchitectsTreeNoLongerRuns(t *testin
 	}
 }
 
+// A release restart carries no word of a wait. The outbox keeps the start of a wait's word while a person's stop holds
+// its claim (holdsWaitWord), and it checks that again after the stop fence only on a start that is not a release
+// restart: a release restart records its start in the release fence instead. So the outbox refuses a release restart
+// that carries a word, and the same start with no release generation is an ordinary start, which the hold reaches.
+func TestAReleaseRestartCarriesNoWordOfAWait(t *testing.T) {
+	t.Parallel()
+	issue := runningReleaseFenceRoot()
+	request := record.ReleaseRestart(issue.Key, issue.Tree, claim.RoleArchitect, "", issue.GenerationOf("start", claim.RoleArchitect), 1)
+	request.WaitID = "wait-9"
+	if row, err := record.NewOutboxRow(issue.Key, request, time.Now()); err == nil {
+		t.Fatalf("the outbox took a release restart that carries the word of wait %s: %+v, want it refused", request.WaitID, row)
+	}
+	request.ReleaseGeneration = 0
+	row, err := record.NewOutboxRow(issue.Key, request, time.Now())
+	if err != nil {
+		t.Fatalf("the premise: the start of the word of wait %s with no release generation is a row the outbox takes: %v", request.WaitID, err)
+	}
+	start, starts, err := (&outbox{}).fenceReleaseStart(context.Background(), row.ID, issue, request, nil, true)
+	if err != nil || !starts || start != nil {
+		t.Fatalf("the start of the word of wait %s is a release start %+v (it starts: %t, %v), want an ordinary start that the hold of a waited word reaches",
+			request.WaitID, start, starts, err)
+	}
+}
+
 // A release restart that native task custody refuses records no start row of its own, so a person's stop from before
 // the restart still holds after it: the restart hands the claim to the task roster, and no later start that the stop
 // should refuse finds the stop lifted.

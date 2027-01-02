@@ -28,6 +28,7 @@ const (
 	rosterParityEarlier     = "8b3e4c5d-6f70-4182-93a4-b5c6d7e8f901"
 	rosterParityOtherTeam   = "9c4f5d6e-7081-4293-a4b5-c6d7e8f90a1b"
 	rosterParityFreshWorker = "task-0f1e2d3c4b5a69788796a5b4"
+	rosterParityReturnBasis = `{"retry": {}}`
 )
 
 // TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart gives one Dispatch snapshot both to the project
@@ -69,14 +70,16 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 	ready := dispatch.WorkflowTaskSlot{ID: task.ID, Key: "build", Ready: true, ReadinessRevision: 1}
 
 	for _, tc := range []struct {
-		name          string
-		stopMark      bool
-		staleTake     bool
-		answeredTake  string
-		releaseClosed bool
-		wantBoots     bool
-		wantUnknown   bool
-		work          func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt)
+		name           string
+		stopMark       bool
+		staleTake      bool
+		answeredTake   string
+		answeredReturn bool
+		pendingReturn  bool
+		releaseClosed  bool
+		wantBoots      bool
+		wantUnknown    bool
+		work           func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt)
 	}{
 		{
 			name: "settled_plan",
@@ -181,6 +184,40 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			},
 		},
 		{
+			name:           "ready_slot_whose_return_at_its_readiness_dispatch_refused",
+			answeredTake:   "refused",
+			answeredReturn: true,
+			wantBoots:      true,
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				return plan(task), []dispatch.WorkflowTaskSlot{ready}, []dispatch.WorkflowAttempt{reopened(team)}
+			},
+		},
+		{
+			name:           "ready_slot_whose_return_at_its_readiness_dispatch_granted",
+			answeredTake:   "granted",
+			answeredReturn: true,
+			wantBoots:      true,
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				return plan(task), []dispatch.WorkflowTaskSlot{ready}, []dispatch.WorkflowAttempt{reopened(team)}
+			},
+		},
+		{
+			name:          "ready_slot_whose_pending_take_returns_work",
+			pendingReturn: true,
+			wantUnknown:   true,
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				return plan(task), []dispatch.WorkflowTaskSlot{ready}, []dispatch.WorkflowAttempt{reopened(team)}
+			},
+		},
+		{
+			name: "launch_ready_slot_that_names_no_attempt",
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				slot := launchReady(team)
+				slot.Attempt = ""
+				return plan(task), []dispatch.WorkflowTaskSlot{slot}, []dispatch.WorkflowAttempt{native(team)}
+			},
+		},
+		{
 			name:        "ready_slot_whose_task_has_two_newest_attempts",
 			wantUnknown: true,
 			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
@@ -239,12 +276,25 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 				if tc.answeredTake == "granted" {
 					attempt = new(rosterParityFresh)
 				}
-				if _, err := st.Pool().Exec(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, refused, attempt)
-					values ($1, 'build', $2::uuid, 1, $3, $4::uuid)`, owner.Issue, team, tc.answeredTake == "refused", attempt); err != nil {
-					t.Fatalf("store the take of %s that Dispatch %s at readiness revision 1: %v", owner.Issue, tc.answeredTake, err)
+				var returned *string
+				if tc.answeredReturn {
+					returned = new(rosterParityReturnBasis)
+				}
+				if _, err := st.Pool().Exec(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, refused, attempt, return_basis)
+					values ($1, 'build', $2::uuid, 1, $3, $4::uuid, $5::jsonb)`, owner.Issue, team, tc.answeredTake == "refused", attempt, returned); err != nil {
+					t.Fatalf("store the take of %s that Dispatch %s at readiness revision 1, a return: %t: %v", owner.Issue, tc.answeredTake, tc.answeredReturn, err)
 				}
 				if take, pending, err := st.PendingTaskTake(ctx, owner.Issue, "build"); err != nil || pending {
 					t.Fatalf("the premise: no pending take of %s beside the one Dispatch %s; pending %t %+v, %v", owner.Issue, tc.answeredTake, pending, take, err)
+				}
+			}
+			if tc.pendingReturn {
+				if _, err := st.Pool().Exec(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, return_basis)
+					values ($1, 'build', $2::uuid, 1, $3::jsonb)`, owner.Issue, team, rosterParityReturnBasis); err != nil {
+					t.Fatalf("store the pending take of %s that returns work: %v", owner.Issue, err)
+				}
+				if take, pending, err := st.PendingTaskTake(ctx, owner.Issue, "build"); err != nil || !pending || take.ReturnBasis == "" {
+					t.Fatalf("the premise: a pending take of %s that returns work; pending %t %+v, %v", owner.Issue, pending, take, err)
 				}
 			}
 			stored, found, err := st.ReadClaim(ctx, owner.Token)

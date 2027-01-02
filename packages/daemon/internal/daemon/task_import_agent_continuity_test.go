@@ -82,6 +82,41 @@ func TestATaskThatAttestsWorkTheImportCapturedFromTheArchitectRunsOnAnotherWorke
 	}
 }
 
+// A task that attests a result built on work the architect wrote runs on a worker other than the architect: the roster
+// counts the work under an attested input's own inputs too (taskAgentWroteCheckedWork). The release's forecast cannot
+// know the results Dispatch picks when it opens the task, so it names no worker for it.
+func TestATaskThatAttestsWorkBuiltOnTheArchitectsWorkRunsOnAnotherWorker(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	write := dispatch.WorkflowTask{ID: "write", Role: string(claim.RoleImplementer), Agent: "owner"}
+	build := dispatch.WorkflowTask{ID: "build", Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer),
+		Needs: []string{write.ID}}
+	review := dispatch.WorkflowTask{ID: "review", Role: string(claim.RoleReviewer), Agent: "owner", Attests: []string{build.ID}}
+	written := dispatch.WorkflowAttempt{ID: "written", TaskKey: "write", PlanID: "plan", Definition: write,
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: string(claim.RoleArchitect), Retired: true}},
+		Report:   &report.Receipt{ID: "written-report", Issue: issue, Run: "written", Launch: 1, Status: report.Accepted}}
+	built := dispatch.WorkflowAttempt{ID: "built", TaskKey: "build", PlanID: "plan", Definition: build,
+		Inputs:   []dispatch.WorkflowInput{{Attempt: written.ID}},
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: string(claim.RoleImplementer), Retired: true}},
+		Report:   &report.Receipt{ID: "built-report", Issue: issue, Run: "built", Launch: 1, Status: report.Accepted}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue,
+		Plan: &dispatch.WorkflowPlan{ID: "plan", Tasks: []dispatch.WorkflowTask{write, build, review}},
+		Tasks: []dispatch.WorkflowTaskSlot{{ID: write.ID, Key: "write"}, {ID: build.ID, Key: "build"},
+			{ID: review.ID, Key: "review"}},
+		Attempts: []dispatch.WorkflowAttempt{written, built}}
+	slot := dispatch.WorkflowTaskSlot{ID: review.ID, Key: "review"}
+	opened, planned, linked := taskAttemptDispatchOpens(snapshot, slot)
+	opened.Inputs = []dispatch.WorkflowInput{{Attempt: built.ID, Attests: true}}
+	if got := taskAgentKey(snapshot, opened); !planned || !linked || !strings.HasPrefix(got, "task-") {
+		t.Fatalf("the premise: the roster runs the opened task (planned %t, linked %t), which attests work built on the architect's, on agent %q, want a fresh task worker",
+			planned, linked, got)
+	}
+	if architect, why := takenTaskWorkerIsArchitect(snapshot, slot); architect || why == "" {
+		t.Errorf("the release forecasts that the task that attests work built on the architect's runs on the architect: %t (%q), want false with the reason",
+			architect, why)
+	}
+}
+
 // A task whose definition gives it the architect's role runs on the architect whatever results Dispatch picks for it to
 // attest (taskAgentKey), so the release's forecast says the architect runs it and reports no doubt.
 func TestATaskOfTheArchitectsRoleRunsOnTheArchitectWhateverItAttests(t *testing.T) {
