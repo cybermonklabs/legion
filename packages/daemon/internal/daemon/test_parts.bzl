@@ -141,6 +141,7 @@ _MARK_LAUNCH = [
 _ATTESTATION = {
     "daemon_agents_keys_test": "TestTheAgentsOfOneIssueFollowTheirKeysAndTheArchitectAcceptsItsOwnTask",
     "daemon_agents_lost_session_test": "TestALostOrIncompatibleKeyedSessionGetsAFreshAgentAndTheArchitectIsToldOnce",
+    "daemon_attest_round_test": "TestAnAttestedRoundReturnsOnlyTheNamedInputAndChecksTheCorrectedJoinAgain",
     "daemon_custom_merge_plan_test": "TestAnEditedCustomPlanStartsItsMergeTaskAndRetroTogether",
     "daemon_custom_plan_roles_test": "TestSelectedCustomPlanRolesAttestTheImplementation",
     "daemon_custom_repository_roles_refused_test": "TestSelectedCustomRepositoryRolesThatCannotLaunchAreRefused",
