@@ -705,8 +705,9 @@ type earlier struct {
 // asks its Ran, or its Words where Ran is empty, and leaves the plan waiting or approves it and waits
 // until it is carried out. With a Left, it then keeps its Words and a step of the Left in the run;
 // with neither Ran nor Left, the bar is to have written that step itself; with a Ran and no Left, it
-// keeps the turn as it is. It answers the line the bar sends the follow-up on: "do" under a waiting
-// plan, none after a carried-out one.
+// keeps the turn as it is. A run whose plan waits is then ended as the bar ends it before the
+// follow-up (person.supersede). It answers the line the bar sends the follow-up on: "do" under a
+// waiting plan, none after a carried-out one.
 func (e *evalRun) earlierTurn(ctx context.Context, p person, task eval.Task, name string) (earlier, error) {
 	turn := task.Earlier
 	asked := tryRequest(task, cmp.Or(turn.Ran, turn.Words), e.options.tryTimeout)
@@ -753,6 +754,9 @@ func (e *evalRun) earlierTurn(ctx context.Context, p person, task eval.Task, nam
 	}
 	if turn.Left == "" && turn.Ran == "" && len(made.left) == 0 {
 		return made, fmt.Errorf("the plan of %q left nothing out, so the try follows up no line", turn.Words)
+	}
+	if !turn.Done {
+		return made, p.supersede(ctx, d.Run)
 	}
 	return made, nil
 }
