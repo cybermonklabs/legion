@@ -1,5 +1,6 @@
-import type { Agent, AgentStateRow } from "@legion/contracts";
+import type { Agent } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
   type Query,

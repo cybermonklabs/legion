@@ -52,23 +52,21 @@ func TestAnAgentsHistoryAnswersTheSameInEachStateOfRowSecurity(t *testing.T) {
 	requireAnswers := func(when string, readers []reader) {
 		t.Helper()
 		for _, reader := range readers {
-			for _, version := range []string{"/api/v1", "/api/v2"} {
-				answer := func(agent string) string {
-					response := rig.history(t, reader.login, version, agent, "cursor")
-					return strings.ReplaceAll(fmt.Sprintf("%d %s", response.Code, response.Body), agent, "the agent")
+			answer := func(agent string) string {
+				response := rig.history(t, reader.login, agent, "cursor")
+				return strings.ReplaceAll(fmt.Sprintf("%d %s", response.Code, response.Body), agent, "the agent")
+			}
+			absent := answer(absentAgent)
+			if !strings.HasPrefix(absent, "409 ") {
+				t.Errorf("while %s, an agent that doesn't exist answers %s: %s, want 409", when, reader.who, absent)
+			}
+			for _, agent := range []string{vaultAgent, openAgent, ownAgent} {
+				want := absent
+				if slices.Contains(reader.reads, agent) {
+					want = page
 				}
-				absent := answer(absentAgent)
-				if !strings.HasPrefix(absent, "409 ") {
-					t.Errorf("while %s, an agent that doesn't exist answers %s on %s: %s, want 409", when, reader.who, version, absent)
-				}
-				for _, agent := range []string{vaultAgent, openAgent, ownAgent} {
-					want := absent
-					if slices.Contains(reader.reads, agent) {
-						want = page
-					}
-					if got := answer(agent); got != want {
-						t.Errorf("while %s, %s gets of the agent %s on %s\n%s\nwant\n%s", when, reader.who, agent, version, got, want)
-					}
+				if got := answer(agent); got != want {
+					t.Errorf("while %s, %s gets of the agent %s\n%s\nwant\n%s", when, reader.who, agent, got, want)
 				}
 			}
 		}

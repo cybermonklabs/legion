@@ -17,10 +17,6 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	"PATCH /api/v2/agents/{session_id}",
 })
 
-var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
-	"POST /api/v1/agents/{session_id}/interrupts": noObject,
-})
-
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/agents/{session_id}/interrupts": {postCall: noObject},
 })

@@ -274,17 +274,11 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		{"/api/v2/artifacts/%s/versions", f.files[publicAgent], "", []string{privateAgent}, []string{`"number":1`}, ""},
 		{"/api/v1/agents/%s" + publicSlug + "/versions/1", publicAgent, "", nil, []string{openWord + " text"}, ""},
 		{"/api/v2/artifacts/%s/versions/1", f.files[publicAgent], "", nil, []string{openWord + " text"}, ""},
-		{"/api/v1/agents/%s/stream/history?before=cursor", privateAgent, unknownAgent, []string{plantedWord + " turn"}, nil, ""},
 		{"/api/v2/agents/%s/stream/history?before=cursor", privateAgent, unknownAgent, []string{plantedWord + " turn"}, nil, ""},
-		{"/api/v1/agents/%s/stream/history?before=cursor", publicAgent, "", nil, []string{openWord + " turn"}, ""},
 		{"/api/v2/agents/%s/stream/history?before=cursor", publicAgent, "", nil, []string{openWord + " turn"}, ""},
-		{"/api/v1/agents/states?id=%s", privateAgent, unknownAgent, []string{plantedWord + " title", "/w/" + plantedWord, "private-pod"}, nil, ""},
 		{"/api/v2/agents/states?id=%s", privateAgent, unknownAgent, []string{plantedWord + " title", "/w/" + plantedWord, "private-pod"}, nil, ""},
-		{"/api/v1/agents/states?id=%s", publicAgent, "", []string{"legion-hidden-tester"}, []string{openWord + " title", "legion-seen-tester"}, ""},
 		{"/api/v2/agents/states?id=%s", publicAgent, "", []string{"legion-hidden-tester"}, []string{openWord + " title", "legion-seen-tester"}, ""},
-		{"/api/v1/agents/pods?id=%s", privateAgent, unknownAgent, []string{privateAgent, "private-pod"}, nil, ""},
 		{"/api/v2/agents/pods?id=%s", privateAgent, unknownAgent, []string{privateAgent, "private-pod"}, nil, ""},
-		{"/api/v1/agents/pods?id=%s", publicAgent, "", nil, []string{publicAgent, "public-pod"}, ""},
 		{"/api/v2/agents/pods?id=%s", publicAgent, "", nil, []string{publicAgent, "public-pod"}, ""},
 	}
 	requireHolds := func(t *testing.T, who string, answer *httptest.ResponseRecorder, words []string) {
@@ -497,24 +491,24 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 				t.Errorf("a send to an agent the sender sees answers the attempts %+v, want one sent", attempts)
 			}
 		})
-
-		interrupts := version + "/agents/%s/interrupts"
-		t.Run("POST "+interrupts, func(t *testing.T) {
-			stop := func(agent, login string) *httptest.ResponseRecorder {
-				t.Helper()
-				return f.post(t, fmt.Sprintf(interrupts, agent), login, uuid.NewString(), map[string]any{"turn_id": "turn-of-" + login})
-			}
-			private := stop(privateAgent, apitest.SightOutsider)
-			requireAnswersAsUnknown(t, "a stop", private, stop(unknownAgent, apitest.SightOutsider))
-			if private.Code != http.StatusConflict || slices.Contains(f.stream.Interrupts(privateAgent), "turn-of-"+apitest.SightOutsider) {
-				t.Errorf("the outsider's stop answers %d %s and reached the turns %v, want 409 and none", private.Code, private.Body, f.stream.Interrupts(privateAgent))
-			}
-			member := apitest.WantStatus(t, "a member's stop", stop(privateAgent, apitest.SightControl), http.StatusOK)
-			if !strings.Contains(member.Body.String(), plantedWord+" reason") {
-				t.Errorf("a member's stop answers %s, want the agent's reason", member.Body)
-			}
-		})
 	}
+
+	const interrupts = "/api/v2/agents/%s/interrupts"
+	t.Run("POST "+interrupts, func(t *testing.T) {
+		stop := func(agent, login string) *httptest.ResponseRecorder {
+			t.Helper()
+			return f.post(t, fmt.Sprintf(interrupts, agent), login, uuid.NewString(), map[string]any{"turn_id": "turn-of-" + login})
+		}
+		private := stop(privateAgent, apitest.SightOutsider)
+		requireAnswersAsUnknown(t, "a stop", private, stop(unknownAgent, apitest.SightOutsider))
+		if private.Code != http.StatusConflict || slices.Contains(f.stream.Interrupts(privateAgent), "turn-of-"+apitest.SightOutsider) {
+			t.Errorf("the outsider's stop answers %d %s and reached the turns %v, want 409 and none", private.Code, private.Body, f.stream.Interrupts(privateAgent))
+		}
+		member := apitest.WantStatus(t, "a member's stop", stop(privateAgent, apitest.SightControl), http.StatusOK)
+		if !strings.Contains(member.Body.String(), plantedWord+" reason") {
+			t.Errorf("a member's stop answers %s, want the agent's reason", member.Body)
+		}
+	})
 
 	t.Run("a repeated send and a repeated stop of an agent that turned private since", func(t *testing.T) {
 		type sent struct {
@@ -527,9 +521,9 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 				keyFor(version, "before-and-after"), map[string]any{"body": "Sent while the agent was public", "delivery": "btw"}), http.StatusCreated)
 		}
 		f.stream.SetInterrupt(publicAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+openWord+` reason"}`))
-		stop := func(version, login string) *httptest.ResponseRecorder {
+		stop := func(login string) *httptest.ResponseRecorder {
 			t.Helper()
-			return f.post(t, version+"/agents/"+publicAgent+"/interrupts", login, keyFor(version, login, "stop-before-and-after"), map[string]any{"turn_id": "turn-of-the-public-agent"})
+			return f.post(t, "/api/v2/agents/"+publicAgent+"/interrupts", login, keyFor(login, "stop-before-and-after"), map[string]any{"turn_id": "turn-of-the-public-agent"})
 		}
 		padded := func(login string) *httptest.ResponseRecorder {
 			t.Helper()
@@ -544,12 +538,12 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		apitest.WantStatus(t, "the outsider stops the public agent under a padded id", padded(apitest.SightOutsider), http.StatusOK)
 		requireKept("the same stop repeated while the outsider sees the agent", padded(apitest.SightOutsider))
 		versions := []string{"/api/v1", "/api/v2"}
-		for _, version := range versions {
-			for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
-				if first := apitest.WantStatus(t, login+" stops the public agent on "+version, stop(version, login), http.StatusOK); !strings.Contains(first.Body.String(), openWord+" reason") {
-					t.Fatalf("%s: the first stop by %s answers %s, want the agent's reason", version, login, first.Body)
-				}
+		for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
+			if first := apitest.WantStatus(t, login+" stops the public agent", stop(login), http.StatusOK); !strings.Contains(first.Body.String(), openWord+" reason") {
+				t.Fatalf("the first stop by %s answers %s, want the agent's reason", login, first.Body)
 			}
+		}
+		for _, version := range versions {
 			if first := apitest.DecodeBody[sent](t, send(version)); len(first.Recipients.Items) == 0 {
 				t.Fatalf("%s: the first answer names the recipients %+v, want the agent", version, first.Recipients)
 			}
@@ -559,11 +553,11 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		if again := padded(apitest.SightOutsider); !strings.Contains(again.Body.String(), "ANSWER_NOT_KEPT") || strings.Contains(again.Body.String(), openWord) {
 			t.Errorf("the outsider's stop repeated under a padded id answers %d %s, want ANSWER_NOT_KEPT without the agent's reason", again.Code, again.Body)
 		}
+		requireKept("a member's repeated stop", stop(apitest.SightControl))
+		if again := stop(apitest.SightOutsider); again.Code != http.StatusOK || !strings.Contains(again.Body.String(), "ANSWER_NOT_KEPT") || strings.Contains(again.Body.String(), openWord) {
+			t.Errorf("the outsider's repeated stop answers %d %s, want ANSWER_NOT_KEPT without the agent's reason", again.Code, again.Body)
+		}
 		for _, version := range versions {
-			requireKept(version+": a member's repeated stop", stop(version, apitest.SightControl))
-			if again := stop(version, apitest.SightOutsider); again.Code != http.StatusOK || !strings.Contains(again.Body.String(), "ANSWER_NOT_KEPT") || strings.Contains(again.Body.String(), openWord) {
-				t.Errorf("%s: the outsider's repeated stop answers %d %s, want ANSWER_NOT_KEPT without the agent's reason", version, again.Code, again.Body)
-			}
 			answer := send(version)
 			repeated := apitest.DecodeBody[sent](t, answer)
 			if !apitest.Replayed(answer) || repeated.Recipients.Known || len(repeated.Recipients.Items) != 0 {

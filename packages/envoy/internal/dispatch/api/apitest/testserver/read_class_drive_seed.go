@@ -354,10 +354,6 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	windowOwner, windowName := apitest.DriveWindowRepository(i)
 	windowRepo := windowOwner + "/" + windowName
 	w.Values["windowOwner"], w.Values["windowRepo"] = windowOwner, windowName
-	w.Values["historySession"] = apitest.PlannerSessionID
-	if i != 0 {
-		w.Values["historySession"] = fmt.Sprintf("01a0e090-4848-7473-acc5-%012x", i)
-	}
 
 	for _, key := range []string{project, related} {
 		w.As(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)

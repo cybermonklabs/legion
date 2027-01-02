@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type knownSessions struct {
-	Sessions []KnownSession `json:"sessions"`
-}
-
 func (s *Server) seenKnownSessionsOf(ctx context.Context, w http.ResponseWriter, asked []string) ([]KnownSession, error) {
 	known, err := s.KnownSessionsOf(ctx, asked)
 	if err != nil || len(known) == 0 {
@@ -33,15 +29,6 @@ func (s *Server) seenKnownSessionsOf(ctx context.Context, w http.ResponseWriter,
 		return nil, err
 	}
 	return slices.DeleteFunc(known, func(session KnownSession) bool { return !visibility.Seen[session.SessionID] }), nil
-}
-
-func (s *Server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
-	sessions, err := s.seenKnownSessionsOf(r.Context(), w, r.URL.Query()["id"])
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, knownSessions{Sessions: sessions})
 }
 
 type knownSessionsV2Query struct {

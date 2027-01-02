@@ -47,15 +47,14 @@ func (asked waitedRequest) of(t *testing.T, agent, login string) *http.Request {
 }
 
 func waitedRequests(message string) []waitedRequest {
-	var requests []waitedRequest
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		agent := version + "/agents/%s"
-		requests = append(requests, waitedRequest{version + ": a page of history", http.MethodGet, agent + "/stream/history?before=cursor", "", vaultWords},
-			waitedRequest{version + ": a page of history that gets no answer", http.MethodGet, agent + "/stream/history?before=unanswered", "", `"AGENT_HISTORY_NO_ANSWER"`})
-		for turn, content := range map[string]string{"refused": vaultWords, "stopped": message, "unreadable": `"unreadable"`, "unanswered": `"timeout"`,
-			"unheard": `"no_responder"`, "unsent": `"STREAM_UNAVAILABLE"`} {
-			requests = append(requests, waitedRequest{version + ": a stop, " + turn, http.MethodPost, agent + "/interrupts", turn, content})
-		}
+	const history, interrupts = "/api/v2/agents/%s/stream/history", "/api/v2/agents/%s/interrupts"
+	requests := []waitedRequest{
+		{"a page of history", http.MethodGet, history + "?before=cursor", "", vaultWords},
+		{"a page of history that gets no answer", http.MethodGet, history + "?before=unanswered", "", `"AGENT_HISTORY_NO_ANSWER"`},
+	}
+	for turn, content := range map[string]string{"refused": vaultWords, "stopped": message, "unreadable": `"unreadable"`, "unanswered": `"timeout"`,
+		"unheard": `"no_responder"`, "unsent": `"STREAM_UNAVAILABLE"`} {
+		requests = append(requests, waitedRequest{"a stop, " + turn, http.MethodPost, interrupts, turn, content})
 	}
 	return requests
 }

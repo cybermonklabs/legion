@@ -1182,7 +1182,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Dispatch keeps the listener's answer, the list of agent sessions that judges each route, in one stored row that all its processes share.
   The reads of asks, `GET /api/v1/inbox`, `GET /api/v2/me/inbox`, the read of one issue and every issue list but a stream without `route_status` take the answer as it arrives; the server's background work stores it for every process.
-  Both agents lists, `GET /api/v1/agents/states`, `GET /api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
+  Both agents lists, `GET /api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
   The answer holds its session ids in both orders of the agents lists, sorted once when it is built.
   `GET /api/v2/agents` keeps the ids its caller may see, cuts its page from them and only then reads open asks and last activity, so those two reads name at most one page of sessions however many are listed.
   With `ids` or `role` it asks the database about the sessions that they name alone, and it looks for a record of each of those that the answer does not list.

@@ -194,19 +194,20 @@ func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
 				checkStepConversationDestination(t, tour.Handler, version, "alice", record.Session, run.root)
 			}
 			checkStepConversationDestination(t, tour.Handler, version, "alice", agent, nameRoot)
-			liveProbe := apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
-				version+"/agents/"+liveSession+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil, "alice")
-			apitest.WantStatus(t, "the live session's history probe", liveProbe, http.StatusOK)
-			for _, session := range []string{rosterOnly, unknown} {
-				get := apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
-					version+"/agents/"+session+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil, "alice")
-				t.Run("an unanswered history probe for "+session, func(t *testing.T) {
-					apitest.RequireRefused(t, get, http.StatusConflict, apicode.AgentHistoryNoAnswer.Name())
-				})
-			}
 			if want := []string{liveSession, firstSession, secondSession}; !slices.Equal(eligible, want) {
 				t.Errorf("conversation_sessions = %v, want %v; roster-only %s and unknown %s have empty destinations", eligible, want, rosterOnly, unknown)
 			}
+		})
+	}
+
+	liveProbe := apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
+		"/api/v2/agents/"+liveSession+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil, "alice")
+	apitest.WantStatus(t, "the live session's history probe", liveProbe, http.StatusOK)
+	for _, session := range []string{rosterOnly, unknown} {
+		get := apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
+			"/api/v2/agents/"+session+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil, "alice")
+		t.Run("an unanswered history probe for "+session, func(t *testing.T) {
+			apitest.RequireRefused(t, get, http.StatusConflict, apicode.AgentHistoryNoAnswer.Name())
 		})
 	}
 

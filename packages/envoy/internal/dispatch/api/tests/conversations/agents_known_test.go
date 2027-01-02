@@ -110,7 +110,7 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 }
 
 func knownSessionsPath(ids ...string) string {
-	return "/api/v1/agents/known?" + url.Values{"id": ids}.Encode()
+	return "/api/v2/known-sessions?" + url.Values{"id": ids}.Encode()
 }
 
 func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []access.KnownSessionForTest {
@@ -119,7 +119,7 @@ func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []acces
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %v: status=%d body=%s", ids, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[access.KnownSessionsForTest](t, response).Sessions
+	return apitest.DecodeBody[core.PageForTest[access.KnownSessionForTest]](t, response).Items
 }
 
 // One request carries every id a page holds, and the answer lists exactly those Dispatch holds a
@@ -184,7 +184,7 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, knownSessionsPath(id), nil, "alice")
-			if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"sessions":[]}` {
+			if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"items":[],"total":0,"limit":100,"offset":0}` {
 				t.Fatalf("ask about %s: status=%d body=%s, want 200 and no session", id, response.Code, response.Body.String())
 			}
 		})
@@ -218,7 +218,7 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %d sessions: status=%d body=%s", len(ids), response.Code, response.Body.String())
 	}
-	if got := apitest.DecodeBody[access.KnownSessionsForTest](t, response).Sessions; len(got) != 4 {
+	if got := apitest.DecodeBody[core.PageForTest[access.KnownSessionForTest]](t, response).Items; len(got) != 4 {
 		t.Fatalf("known sessions = %s, want the four with a record", knownSessionsText(got))
 	}
 	if len(counted) != 1 {
@@ -246,18 +246,18 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 		"a value holding a slash":              knownSessionsPath("agent/s1"),
 		"an empty value":                       knownSessionsPath(""),
 		"a value one byte past the longest id": knownSessionsPath(knownTitled, longest+"s"),
-		"no id at all":                         "/api/v1/agents/known",
-		"only the acting session":              "/api/v1/agents/known?session=" + knownTitled,
+		"no id at all":                         "/api/v2/known-sessions",
+		"only the acting session":              "/api/v2/known-sessions?session=" + knownTitled,
 		"one id more than the bound":           knownSessionsPath(overBound...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-			body := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			if response.Code != http.StatusBadRequest || body.Code != "INVALID_QUERY" {
+			code, message := testserver.RefusalOf(t, response)
+			if response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
 				t.Fatalf("status=%d body=%.400s, want 400 INVALID_QUERY", response.Code, response.Body.String())
 			}
-			if !strings.HasPrefix(body.Error, "id ") {
-				t.Fatalf("refusal %.400q does not lead with the parameter id", body.Error)
+			if !strings.HasPrefix(message, "id ") {
+				t.Fatalf("refusal %.400q does not lead with the parameter id", message)
 			}
 		})
 	}
@@ -268,7 +268,7 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 		t.Fatalf("known sessions = %.400s, want none for an unheld id at the longest", knownSessionsText(got))
 	}
 	acting := apitest.DispatchRequest(t, handler, http.MethodGet, knownSessionsPath(knownTitled)+"&session=s-acting", nil, "alice")
-	if acting.Code != http.StatusOK || len(apitest.DecodeBody[access.KnownSessionsForTest](t, acting).Sessions) != 1 {
+	if acting.Code != http.StatusOK || len(apitest.DecodeBody[core.PageForTest[access.KnownSessionForTest]](t, acting).Items) != 1 {
 		t.Fatalf("ask with the acting session named: status=%d body=%s, want 200 and the one session", acting.Code, acting.Body.String())
 	}
 }
@@ -288,8 +288,8 @@ func TestKnownSessionsLongestIDIsTheLongestAReferenceNames(t *testing.T) {
 	}
 }
 
-// A session's record belongs to no project, so every credential answers the known-sessions read on
-// both versions as the person's browser does: the deployment's shared token, a person's token with
+// A session's record belongs to no project, so every credential answers the known-sessions read
+// as the person's browser does: the deployment's shared token, a person's token with
 // and without the person scope, and the broker's tokens for a person, for one project and for a
 // service with no person. A `session` parameter is read by nothing, so the person's broker token
 // naming another session answers the same. A request with no credential is 401, and so is the
@@ -319,45 +319,41 @@ func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 		"a person's token holding no scope":         testserver.PersonalTokenHolding(t, rig.Database),
 	}
 
-	for _, route := range []string{
-		knownSessionsPath(knownActivity),
-		"/api/v2/known-sessions?" + url.Values{"id": {knownActivity}}.Encode(),
-	} {
-		read := func(path string, set func(*http.Request)) *httptest.ResponseRecorder {
-			request := httptest.NewRequest(http.MethodGet, path, nil)
-			set(request)
-			return rig.Serve(request)
-		}
-		if anonymous := read(route, func(*http.Request) {}); anonymous.Code != http.StatusUnauthorized {
-			t.Fatalf("GET %s with no credential: status=%d body=%s, want 401", route, anonymous.Code, anonymous.Body.String())
-		}
-		if machine := rig.Serve(caller.Presenting(t, http.MethodGet, route, machineLogin, nil)); machine.Code != http.StatusUnauthorized {
-			t.Fatalf("GET %s under a broker token for a machine login: status=%d body=%s, want 401", route, machine.Code, machine.Body.String())
-		}
-		browser := read(route, func(request *http.Request) { request.Header.Set("X-Dispatch-User", "alice") })
-		if browser.Code != http.StatusOK || !strings.Contains(browser.Body.String(), knownActivity) {
-			t.Fatalf("GET %s in the person's browser: status=%d body=%s, want 200 naming %s",
-				route, browser.Code, browser.Body.String(), knownActivity)
-		}
-		answers := map[string]*httptest.ResponseRecorder{}
-		for name, token := range bearers {
-			answers[name] = read(route, func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+token) })
-		}
-		for name, token := range brokerTokens {
-			answers[name] = rig.Serve(caller.Presenting(t, http.MethodGet, route, token, nil))
-		}
-		answers["a broker token for a person, naming another session"] = rig.Serve(caller.Presenting(t, http.MethodGet,
-			route+"&session=s-another", brokerTokens["a broker token for a person"], nil))
-		for name, answer := range answers {
-			if answer.Code != http.StatusOK || answer.Body.String() != browser.Body.String() {
-				t.Errorf("GET %s under %s: status=%d body=%s, want 200 with the browser's answer %s",
-					route, name, answer.Code, answer.Body.String(), browser.Body.String())
-			}
+	route := knownSessionsPath(knownActivity)
+	read := func(path string, set func(*http.Request)) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		set(request)
+		return rig.Serve(request)
+	}
+	if anonymous := read(route, func(*http.Request) {}); anonymous.Code != http.StatusUnauthorized {
+		t.Fatalf("GET %s with no credential: status=%d body=%s, want 401", route, anonymous.Code, anonymous.Body.String())
+	}
+	if machine := rig.Serve(caller.Presenting(t, http.MethodGet, route, machineLogin, nil)); machine.Code != http.StatusUnauthorized {
+		t.Fatalf("GET %s under a broker token for a machine login: status=%d body=%s, want 401", route, machine.Code, machine.Body.String())
+	}
+	browser := read(route, func(request *http.Request) { request.Header.Set("X-Dispatch-User", "alice") })
+	if browser.Code != http.StatusOK || !strings.Contains(browser.Body.String(), knownActivity) {
+		t.Fatalf("GET %s in the person's browser: status=%d body=%s, want 200 naming %s",
+			route, browser.Code, browser.Body.String(), knownActivity)
+	}
+	answers := map[string]*httptest.ResponseRecorder{}
+	for name, token := range bearers {
+		answers[name] = read(route, func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+token) })
+	}
+	for name, token := range brokerTokens {
+		answers[name] = rig.Serve(caller.Presenting(t, http.MethodGet, route, token, nil))
+	}
+	answers["a broker token for a person, naming another session"] = rig.Serve(caller.Presenting(t, http.MethodGet,
+		route+"&session=s-another", brokerTokens["a broker token for a person"], nil))
+	for name, answer := range answers {
+		if answer.Code != http.StatusOK || answer.Body.String() != browser.Body.String() {
+			t.Errorf("GET %s under %s: status=%d body=%s, want 200 with the browser's answer %s",
+				route, name, answer.Code, answer.Body.String(), browser.Body.String())
 		}
 	}
 }
 
-// TestKnownSessionsLeavesOutASessionItsCallerCannotSee holds both versions to the roster's rule: once
+// TestKnownSessionsLeavesOutASessionItsCallerCannotSee holds the read to the roster's rule: once
 // the project of a session's work is private, a full member off its list gets for that session what
 // they get for one with no record, a member of the project still gets its row, their agent for another
 // project does not, and a session of a public project keeps its row and its title.
@@ -374,7 +370,7 @@ func TestKnownSessionsLeavesOutASessionItsCallerCannotSee(t *testing.T) {
 	apitest.SeedExec(t, database, "a title of each session", `update route_roster set sessions = sessions || jsonb_build_array(
 		jsonb_build_object('session_id', $1::text, 'title', $2::text, 'state', 'live'))`, knownActivity, hiddenTitle)
 	testserver.SeedMember(t, database, deps, "bob@example.com", "full", "")
-	routes := []string{"/api/v1/agents/known?", "/api/v2/known-sessions?"}
+	const route = "/api/v2/known-sessions?"
 	read := func(route, login string, ids ...string) string {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, route+url.Values{"id": ids}.Encode(), nil, login)
@@ -383,39 +379,35 @@ func TestKnownSessionsLeavesOutASessionItsCallerCannotSee(t *testing.T) {
 		}
 		return response.Body.String()
 	}
-	for _, route := range routes {
-		if both := read(route, "bob@example.com", knownTitled, knownActivity); !strings.Contains(both, knownTitled) || !strings.Contains(both, knownActivity) {
-			t.Fatalf("GET %s while no project is private: %s, want both sessions", route, both)
-		} else if !strings.Contains(both, hiddenTitle) {
-			t.Fatalf("GET %s while no project is private: %s, want the title %q", route, both, hiddenTitle)
-		}
+	if both := read(route, "bob@example.com", knownTitled, knownActivity); !strings.Contains(both, knownTitled) || !strings.Contains(both, knownActivity) {
+		t.Fatalf("GET %s while no project is private: %s, want both sessions", route, both)
+	} else if !strings.Contains(both, hiddenTitle) {
+		t.Fatalf("GET %s while no project is private: %s, want the title %q", route, both, hiddenTitle)
 	}
 	testserver.MakeProjectPrivate(t, database, deps, "KNOWN")
 	agent := rig.AgentOf(t, "alice", "TALLY")
-	for _, route := range routes {
-		asAgent := func(id string) string {
-			t.Helper()
-			response := agent(http.MethodGet, route+url.Values{"id": {id}}.Encode(), nil)
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s of %s for the owner's agent: %d %s", route, id, response.Code, response.Body.String())
-			}
-			return response.Body.String()
+	asAgent := func(id string) string {
+		t.Helper()
+		response := agent(http.MethodGet, route+url.Values{"id": {id}}.Encode(), nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s of %s for the owner's agent: %d %s", route, id, response.Code, response.Body.String())
 		}
-		if got, want := asAgent(knownActivity), asAgent(knownNever); got != want {
-			t.Errorf("GET %s of a session of the private project for the owner's agent for TALLY: %s, want an unknown session's answer %s", route, got, want)
-		}
-		if got := asAgent(knownTitled); !strings.Contains(got, "Planner") {
-			t.Errorf("GET %s of a public session for the owner's agent for TALLY: %s, want its title", route, got)
-		}
-		if got, want := read(route, "bob@example.com", knownActivity), read(route, "bob@example.com", knownNever); got != want {
-			t.Errorf("GET %s of a session of the private project: %s, want an unknown session's answer %s", route, got, want)
-		}
-		if got, want := read(route, "bob@example.com", knownActivity, knownTitled), read(route, "bob@example.com", knownNever, knownTitled); got != want || !strings.Contains(got, "Planner") {
-			t.Errorf("GET %s of a hidden and a public session: %s, want %s with the public one's title", route, got, want)
-		}
-		if owner := read(route, "alice", knownActivity); !strings.Contains(owner, knownActivity) || !strings.Contains(owner, hiddenTitle) {
-			t.Errorf("GET %s for the private project's owner: %s, want %s with its title %q", route, owner, knownActivity, hiddenTitle)
-		}
+		return response.Body.String()
+	}
+	if got, want := asAgent(knownActivity), asAgent(knownNever); got != want {
+		t.Errorf("GET %s of a session of the private project for the owner's agent for TALLY: %s, want an unknown session's answer %s", route, got, want)
+	}
+	if got := asAgent(knownTitled); !strings.Contains(got, "Planner") {
+		t.Errorf("GET %s of a public session for the owner's agent for TALLY: %s, want its title", route, got)
+	}
+	if got, want := read(route, "bob@example.com", knownActivity), read(route, "bob@example.com", knownNever); got != want {
+		t.Errorf("GET %s of a session of the private project: %s, want an unknown session's answer %s", route, got, want)
+	}
+	if got, want := read(route, "bob@example.com", knownActivity, knownTitled), read(route, "bob@example.com", knownNever, knownTitled); got != want || !strings.Contains(got, "Planner") {
+		t.Errorf("GET %s of a hidden and a public session: %s, want %s with the public one's title", route, got, want)
+	}
+	if owner := read(route, "alice", knownActivity); !strings.Contains(owner, knownActivity) || !strings.Contains(owner, hiddenTitle) {
+		t.Errorf("GET %s for the private project's owner: %s, want %s with its title %q", route, owner, knownActivity, hiddenTitle)
 	}
 }
 

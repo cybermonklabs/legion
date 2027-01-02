@@ -1,0 +1,14 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves six routes of `/api/v1`. Each answers `410 API_V1_ENDED`. Send each at `/api/v2`:
+  - `GET /api/v1/agents/known`: `GET /api/v2/known-sessions`, whose page holds the rows under `items`, not under `sessions`.
+  - `GET /api/v1/agents/pods`: `GET /api/v2/agents/pods`, with the same answer.
+  - `GET /api/v1/agents/states`: `GET /api/v2/agents/states`, with the same answer.
+  - `GET /api/v1/agents/{session_id}/stream/history`: `GET /api/v2/agents/{session_id}/stream/history`, with the same answer.
+  - `GET /api/v1/me/asks/by-session`: `GET /api/v2/me/asks/by-session`, with the same answer.
+  - `POST /api/v1/agents/{session_id}/interrupts`: `POST /api/v2/agents/{session_id}/interrupts`, with the same body and the same answer.
+
+  A read-only token's `403 READ_ONLY_TOKEN` no longer names `GET /api/v1/agents/{session_id}/stream/history`.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10471

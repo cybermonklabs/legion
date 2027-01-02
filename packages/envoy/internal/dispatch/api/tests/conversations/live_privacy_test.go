@@ -143,9 +143,9 @@ func (rig *privacyRig) appendUndecodable(t *testing.T, name string, event model.
 	return event.ID
 }
 
-func (rig *privacyRig) history(t *testing.T, login, version, agent, before string, header ...string) *httptest.ResponseRecorder {
+func (rig *privacyRig) history(t *testing.T, login, agent, before string, header ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := apitest.NewDispatchRequest(t, http.MethodGet, version+"/agents/"+agent+"/stream/history?before="+before, nil, login)
+	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/agents/"+agent+"/stream/history?before="+before, nil, login)
 	for _, value := range header {
 		request.Header.Add(contracts.DispatchAgentHistoryProbeHeader, value)
 	}
@@ -844,11 +844,9 @@ func TestAHiddenAgentAnswersAsOneThatDoesNotExist(t *testing.T) {
 		if got[0] == responding {
 			got = append(got, client.AgentFrame(t, "agent", apiaccess.AgentEventFrameForTest))
 		}
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			for _, read := range [][]string{{"cursor"}, {"probe"}, {"probe", "true"}} {
-				response := rig.history(t, login, version, agent, read[0], read[1:]...)
-				got = append(got, strings.ReplaceAll(fmt.Sprintf("%d %v %s", response.Code, response.Header(), response.Body), agent, "the agent"))
-			}
+		for _, read := range [][]string{{"cursor"}, {"probe"}, {"probe", "true"}} {
+			response := rig.history(t, login, agent, read[0], read[1:]...)
+			got = append(got, strings.ReplaceAll(fmt.Sprintf("%d %v %s", response.Code, response.Header(), response.Body), agent, "the agent"))
 		}
 		client.SubscribeAgent(t, "next", absentAgent)
 		return append(got, client.AgentFrame(t, "next", apiaccess.AgentEventResponderForTest))
@@ -864,8 +862,8 @@ func TestAHiddenAgentAnswersAsOneThatDoesNotExist(t *testing.T) {
 			t.Errorf("%d history requests and %d watches reached the agents that %s may not see, want none", asked, watches, login)
 		}
 	}
-	if seen := strings.Join(answers(bob, vaultAgent), "\n"); strings.Count(seen, vaultWords) != 4 {
-		t.Errorf("bob, whom the project lists, got\n%s\nwant the replay, the frame and two pages of history", seen)
+	if seen := strings.Join(answers(bob, vaultAgent), "\n"); strings.Count(seen, vaultWords) != 3 {
+		t.Errorf("bob, whom the project lists, got\n%s\nwant the replay, the frame and the page of history", seen)
 	}
 }
 
@@ -887,18 +885,16 @@ func TestAPersonalTokenReadsItsPersonsAgentOnlyWhereItListsTheProject(t *testing
 			client := rig.DialBuild(t, "dev", apitest.WithBearer(token))
 			client.SubscribeAgent(t, agent, agent)
 			got := []string{client.AgentFrame(t, agent, apiaccess.AgentEventResponderForTest)}
-			for _, version := range []string{"/api/v1", "/api/v2"} {
-				for _, before := range []string{"cursor", "probe"} {
-					response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, version+"/agents/"+agent+"/stream/history?before="+before, nil, token)
-					got = append(got, strings.ReplaceAll(fmt.Sprintf("%d %v %s", response.Code, response.Header(), response.Body), agent, "the agent"))
-				}
+			for _, before := range []string{"cursor", "probe"} {
+				response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/agents/"+agent+"/stream/history?before="+before, nil, token)
+				got = append(got, strings.ReplaceAll(fmt.Sprintf("%d %v %s", response.Code, response.Header(), response.Body), agent, "the agent"))
 			}
 			answers[agent] = got
 		}
 		seen, absent := answers[vaultAgent], answers[absentAgent]
 		for agent, want := range map[string]bool{vaultAgent: tc.opens, openAgent: true} {
 			got := answers[agent]
-			if opens := got[0] == responding && strings.Count(strings.Join(got, "\n"), vaultWords) == 2; opens != want {
+			if opens := got[0] == responding && strings.Count(strings.Join(got, "\n"), vaultWords) == 1; opens != want {
 				t.Errorf("bob's agent %s opened for his token that %s: %t, want %t:\n%s", agent, tc.name, opens, want, strings.Join(got, "\n"))
 			}
 		}
@@ -937,7 +933,7 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 			}
 			client := rig.DialBuild(t, "dev", apitest.AsUser(tc.login))
 			rig.openAgentView(t, client, tc.agent)
-			if response := rig.history(t, tc.login, "/api/v2", tc.agent, "cursor"); response.Code != http.StatusOK {
+			if response := rig.history(t, tc.login, tc.agent, "cursor"); response.Code != http.StatusOK {
 				t.Fatalf("the history answered %d %s before the change, want a page", response.Code, response.Body)
 			}
 			rig.held.Hold(t)
@@ -973,7 +969,7 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 			if got := client.AgentFrame(t, "agent", apiaccess.AgentEventResponderForTest); got != noResponder {
 				t.Errorf("the view opened again with %s, want %s", got, noResponder)
 			}
-			if response := rig.history(t, tc.login, "/api/v2", tc.agent, "cursor"); response.Code != http.StatusConflict {
+			if response := rig.history(t, tc.login, tc.agent, "cursor"); response.Code != http.StatusConflict {
 				t.Errorf("the history answered %d %s after the change, want the 409 of an absent agent", response.Code, response.Body)
 			}
 			if rig.asked.Load() != asked || rig.source.Watches(tc.agent) != watches {
@@ -1309,7 +1305,7 @@ func TestAPageAsksNothingMoreWhileEverythingIsPublic(t *testing.T) {
 	}
 	from = statements.Count()
 	rig.openAgentView(t, page.client, vaultAgent)
-	if response := rig.history(t, carol, "/api/v2", vaultAgent, "cursor"); response.Code != http.StatusOK {
+	if response := rig.history(t, carol, vaultAgent, "cursor"); response.Code != http.StatusOK {
 		t.Errorf("the history answered %d %s, want a page", response.Code, response.Body)
 	}
 	if asked := asksOfReaders(statements.Since(from)); len(asked) != 0 {

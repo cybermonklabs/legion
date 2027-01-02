@@ -220,7 +220,7 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 			handoff = f.HiddenHandoff
 		}
 		return []string{"ids=" + handoff}
-	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"), pattern == "/api/v2/agents":
+	case strings.HasSuffix(pattern, "/known-sessions"), pattern == "/api/v2/agents":
 		session, key := "session-of-nobody", "id="
 		if of.Key == apitest.SightHidden {
 			session = f.HiddenSession

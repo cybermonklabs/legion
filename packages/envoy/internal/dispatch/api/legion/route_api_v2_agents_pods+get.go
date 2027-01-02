@@ -16,7 +16,7 @@ var AgentPodsRead = routing.Read{Writes: routing.ReadWritesState, AsOf: routing.
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/pods", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodGet, Pattern: "/agents/pods", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:       routing.SightOpenOnly,
 		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
 		Read:        AgentPodsRead,

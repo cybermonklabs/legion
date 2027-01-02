@@ -1837,8 +1837,7 @@ run_reads() {
 
   check_reads_alike users-v1 "/api/v1/users" 'any(.users[]; .login == $l)'
   check_reads_alike users-v2 "/api/v2/users" 'any(.items[]; .login == $l)'
-  reads_known_sessions known-sessions-v1 "/api/v1/agents/known" '[.sessions[].session_id] == [$o]'
-  reads_known_sessions known-sessions-v2 "/api/v2/known-sessions" '[.items[].session_id] == [$o]'
+  reads_known_sessions known-sessions "/api/v2/known-sessions" '[.items[].session_id] == [$o]'
   reads_subscribers issue-subscribers-v1 v1 issue '[.[].session_id] | sort == ([$o, $w] | sort)'
   reads_subscribers issue-subscribers-v2 v2 issue '[.items[].session_id] | sort == ([$o, $w] | sort)'
   reads_subscribers document-subscribers-v1 v1 document '[.[].session_id] | sort == ([$o, $w] | sort)'
@@ -1898,7 +1897,6 @@ readonly -a openapi_expected_losers=(
   'POST /api/v1/comments/{id}/reject'
   'POST /api/v1/comments/{id}/reopen'
   'GET /api/v1/users'
-  'GET /api/v1/agents/known'
   'GET /api/v1/issues/{key}/subscribers'
   'GET /api/v1/artifacts/{id}/subscribers'
   'PATCH /api/v2/artifacts/{id}'

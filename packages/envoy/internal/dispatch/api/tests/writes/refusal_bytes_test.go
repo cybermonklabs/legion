@@ -850,10 +850,8 @@ func apiOutsideSchemaRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 func apiAgentStopRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentsTestOptions: testserver.AgentsTestOptions{AgentStream: agentstream.NewMemory()}, Store: database})
-	for _, version := range []string{"v1", "v2"} {
-		rows.Record(t, version+"/agent-no-answer", "AGENT_NO_ANSWER", http.StatusConflict,
-			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "absent"}, "alice"))
-	}
+	rows.Record(t, "v2/agent-no-answer", "AGENT_NO_ANSWER", http.StatusConflict,
+		apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "absent"}, "alice"))
 }
 
 func apiKeptRoleReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {

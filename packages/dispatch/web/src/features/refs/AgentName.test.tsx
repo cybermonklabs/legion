@@ -1,5 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import type { Actor, Agent, AgentStateRow } from "@legion/contracts";
+import type { Actor, Agent } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { Fragment, type ReactNode } from "react";

@@ -315,7 +315,7 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 }
 
 // TestTheStatesReadOrdersBySessionID: three sessions whose last_seen order is not their id order
-// answer in id order, at /api/v1 and at /api/v2 alike, with the same bytes; a session named by id
+// answer in id order; a session named by id
 // that also holds a named role is listed once, and a session neither named nor holding a named role
 // is not listed. Each item carries the nine fields of a state row and no other, so neither
 // open_asks, last_activity nor the tmux_place the listener named reaches it; last_seen is null for
@@ -334,49 +334,43 @@ func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 
 	query := url.Values{"id": {"ses-order-3", "ses-order-1", "ses-order-2"}, "role": {statesRole}}.Encode()
 	fields := []string{"capabilities", "dir", "host", "last_seen", "machine_id", "roles", "session_id", "state", "title"}
-	var answered []byte
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		target := prefix + "/agents/states?" + query
-		response := rig.Read(t, target, "")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s: status %d: %s", target, response.Code, response.Body.String())
-		}
-		answer := apitest.DecodeBody[statesAnswer](t, response)
-		if ids := answer.sessionIDs(); !slices.Equal(ids, []string{"ses-order-1", "ses-order-2", "ses-order-3"}) || answer.Total != 3 {
-			t.Errorf("GET %s lists %v (total %d), want ses-order-1, ses-order-2, ses-order-3 once each (total 3)", target, ids, answer.Total)
-		}
-		if answer.Limit != 100 || answer.Offset != 0 {
-			t.Errorf("GET %s answers limit %d and offset %d, want 100 and 0", target, answer.Limit, answer.Offset)
-		}
-		for _, item := range answer.Items {
-			if keys := slices.Sorted(maps.Keys(item)); !slices.Equal(keys, fields) {
-				t.Errorf("GET %s answers the item %v, want the fields %v alone", target, item, fields)
-			}
-		}
-		for _, want := range []struct {
-			id, key string
-			value   any
-		}{
-			{"ses-order-1", "last_seen", nil},
-			{"ses-order-1", "state", envoy.StateLive},
-			{"ses-order-2", "last_seen", float64(apitest.StatesSeen + 100_000)},
-			{"ses-order-2", "state", envoy.StateUnresponsive},
-			{"ses-order-2", "roles", []any{statesRole}},
-			{"ses-order-3", "host", "listener-a"},
-			{"ses-order-1", "host", "host-ses-order-1"},
-		} {
-			if item, listed := answer.item(want.id); !listed || !reflect.DeepEqual(item[want.key], want.value) {
-				t.Errorf("GET %s answers the item %v for %s, want %s %v", target, item, want.id, want.key, want.value)
-			}
-		}
-		if answered != nil && !bytes.Equal(answered, response.Body.Bytes()) {
-			t.Errorf("GET %s answers %s, and /api/v1 answered %s", target, response.Body.String(), answered)
-		}
-		answered = response.Body.Bytes()
+	target := "/api/v2/agents/states?" + query
+	response := rig.Read(t, target, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status %d: %s", target, response.Code, response.Body.String())
 	}
+	answer := apitest.DecodeBody[statesAnswer](t, response)
+	if ids := answer.sessionIDs(); !slices.Equal(ids, []string{"ses-order-1", "ses-order-2", "ses-order-3"}) || answer.Total != 3 {
+		t.Errorf("GET %s lists %v (total %d), want ses-order-1, ses-order-2, ses-order-3 once each (total 3)", target, ids, answer.Total)
+	}
+	if answer.Limit != 100 || answer.Offset != 0 {
+		t.Errorf("GET %s answers limit %d and offset %d, want 100 and 0", target, answer.Limit, answer.Offset)
+	}
+	for _, item := range answer.Items {
+		if keys := slices.Sorted(maps.Keys(item)); !slices.Equal(keys, fields) {
+			t.Errorf("GET %s answers the item %v, want the fields %v alone", target, item, fields)
+		}
+	}
+	for _, want := range []struct {
+		id, key string
+		value   any
+	}{
+		{"ses-order-1", "last_seen", nil},
+		{"ses-order-1", "state", envoy.StateLive},
+		{"ses-order-2", "last_seen", float64(apitest.StatesSeen + 100_000)},
+		{"ses-order-2", "state", envoy.StateUnresponsive},
+		{"ses-order-2", "roles", []any{statesRole}},
+		{"ses-order-3", "host", "listener-a"},
+		{"ses-order-1", "host", "host-ses-order-1"},
+	} {
+		if item, listed := answer.item(want.id); !listed || !reflect.DeepEqual(item[want.key], want.value) {
+			t.Errorf("GET %s answers the item %v for %s, want %s %v", target, item, want.id, want.key, want.value)
+		}
+	}
+
 }
 
-// TestTheStatesReadRefusesABadQuery: at /api/v1 and at /api/v2, a read that names no value, more
+// TestTheStatesReadRefusesABadQuery: a read that names no value, more
 // than 100 values in all, an empty value, or a value longer than knownSessionIDMax is 400
 // INVALID_QUERY, its text opening with the parameter it names.
 func TestTheStatesReadRefusesABadQuery(t *testing.T) {
@@ -400,20 +394,19 @@ func TestTheStatesReadRefusesABadQuery(t *testing.T) {
 		{"an id too long", "id=" + long, "id "},
 		{"a role too long", "role=" + long, "role "},
 	}
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, refused := range cases {
-			target := prefix + "/agents/states"
-			if refused.query != "" {
-				target += "?" + refused.query
-			}
-			response := rig.Read(t, target, "")
-			if response.Code != http.StatusBadRequest {
-				t.Errorf("%s: GET %s answered %d %s, want 400 INVALID_QUERY", refused.name, prefix+"/agents/states", response.Code, response.Body.String())
-				continue
-			}
-			if code, text := testserver.RefusalOf(t, response); code != apicode.InvalidQuery.Name() || !strings.HasPrefix(text, refused.names) {
-				t.Errorf("%s: GET %s answered %s %q, want INVALID_QUERY naming %q", refused.name, prefix+"/agents/states", code, text, strings.TrimSpace(refused.names))
-			}
+	const path = "/api/v2/agents/states"
+	for _, refused := range cases {
+		target := path
+		if refused.query != "" {
+			target += "?" + refused.query
+		}
+		response := rig.Read(t, target, "")
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s: GET %s answered %d %s, want 400 INVALID_QUERY", refused.name, path, response.Code, response.Body.String())
+			continue
+		}
+		if code, text := testserver.RefusalOf(t, response); code != apicode.InvalidQuery.Name() || !strings.HasPrefix(text, refused.names) {
+			t.Errorf("%s: GET %s answered %s %q, want INVALID_QUERY naming %q", refused.name, path, code, text, strings.TrimSpace(refused.names))
 		}
 	}
 }

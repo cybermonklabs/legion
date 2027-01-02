@@ -43,11 +43,9 @@ func (rig *privacyRig) agentAnswers(t *testing.T, login, agent string) []string 
 	if got[0] == responding {
 		got = append(got, client.AgentFrame(t, "agent", apiaccess.AgentEventFrameForTest))
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, read := range [][]string{{"cursor"}, {"probe"}, {"probe", "true"}} {
-			response := rig.history(t, login, version, agent, read[0], read[1:]...)
-			got = append(got, strings.ReplaceAll(fmt.Sprintf("%d %v %s", response.Code, response.Header(), response.Body), agent, "the agent"))
-		}
+	for _, read := range [][]string{{"cursor"}, {"probe"}, {"probe", "true"}} {
+		response := rig.history(t, login, agent, read[0], read[1:]...)
+		got = append(got, strings.ReplaceAll(fmt.Sprintf("%d %v %s", response.Code, response.Header(), response.Body), agent, "the agent"))
 	}
 	client.SubscribeAgent(t, "next", absentAgent)
 	return append(got, client.AgentFrame(t, "next", apiaccess.AgentEventResponderForTest))
@@ -72,8 +70,8 @@ func TestAnAgentThatMovedFromAPrivateProjectToAPublicOneStaysHidden(t *testing.T
 	if asked, watches := rig.asked.Load(), rig.source.Watches(moved); asked != 0 || watches != 0 {
 		t.Errorf("%d history requests and %d watches reached the agent", asked, watches)
 	}
-	if seen := strings.Join(rig.agentAnswers(t, bob, moved), "\n"); strings.Count(seen, vaultWords) != 4 {
-		t.Errorf("the member got\n%s\nwant the replay, the frame and two pages of history", seen)
+	if seen := strings.Join(rig.agentAnswers(t, bob, moved), "\n"); strings.Count(seen, vaultWords) != 3 {
+		t.Errorf("the member got\n%s\nwant the replay, the frame and the page of history", seen)
 	}
 }
 
@@ -88,8 +86,8 @@ func TestALimitedMemberReadsTheirOwnAgentUntilSomebodyElseUsesIt(t *testing.T) {
 	if _, err := access.TieSession(t.Context(), rig.Database.Pool, own, dave, access.ProofHeld); err != nil {
 		t.Fatal(err)
 	}
-	if seen := strings.Join(rig.agentAnswers(t, dave, own), "\n"); strings.Count(seen, vaultWords) != 4 {
-		t.Errorf("the limited member got of their own agent\n%s\nwant the replay, the frame and two pages of history", seen)
+	if seen := strings.Join(rig.agentAnswers(t, dave, own), "\n"); strings.Count(seen, vaultWords) != 3 {
+		t.Errorf("the limited member got of their own agent\n%s\nwant the replay, the frame and the page of history", seen)
 	}
 	open := rig.DialBuild(t, "dev", apitest.AsUser(dave))
 	rig.openAgentView(t, open, own)

@@ -426,11 +426,9 @@ func (p sightPlanter) plantStreamHistory() {
 	p.f.Plant("planted54history", "a line of the open conversation of a hidden session with a uuid", "the agent stream's history page of "+sightUUIDSession)
 	p.tour.AgentStream.SetHistory(sightUUIDSession, "probe", agentstream.Frame(
 		`{"v":1,"kind":"history","session_id":"`+sightUUIDSession+`","frames":[{"v":1,"kind":"message","text":"Hidden words planted54history"}]}`))
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		name := "GET " + version + "/agents/{session_id}/stream/history"
-		p.f.WalkCalls[name] = append(p.f.WalkCalls[name], apitest.SightCall{
-			Target: version + "/agents/" + sightUUIDSession + "/stream/history?before=probe", Sent: []string{sightUUIDSession}, Held: sightUUIDSession})
-	}
+	const name = "GET /api/v2/agents/{session_id}/stream/history"
+	p.f.WalkCalls[name] = append(p.f.WalkCalls[name], apitest.SightCall{
+		Target: "/api/v2/agents/" + sightUUIDSession + "/stream/history?before=probe", Sent: []string{sightUUIDSession}, Held: sightUUIDSession})
 	p.keep("session", sightUUIDSession)
 	p.keep("unmet", sightUUIDSession)
 }

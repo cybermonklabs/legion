@@ -22,18 +22,18 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}}})
 	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: listener.Url, Relay: true})
 	handler, database := rig.Handler, rig.Database
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		t.Run(prefix+" turn_id", func(t *testing.T) {
-			for _, sent := range identifierForms("turn-plain") {
-				message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
-				apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: sent}, "alice")
-				apitest.WantStatus(t, "interrupt", response, http.StatusOK)
-				if got := apitest.StoredText(t, database, "the withdrawal's turn", `select payload->>'turn_id' from events where type = 'message.withdrawn' and payload->>'message_id' = $1`, message.ID); got != sent {
-					t.Errorf("turn = %q, want %q", got, sent)
-				}
+	t.Run("turn_id", func(t *testing.T) {
+		for _, sent := range identifierForms("turn-plain") {
+			message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+			apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: sent}, "alice")
+			apitest.WantStatus(t, "interrupt", response, http.StatusOK)
+			if got := apitest.StoredText(t, database, "the withdrawal's turn", `select payload->>'turn_id' from events where type = 'message.withdrawn' and payload->>'message_id' = $1`, message.ID); got != sent {
+				t.Errorf("turn = %q, want %q", got, sent)
 			}
-		})
+		}
+	})
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix+" artifact_id", func(t *testing.T) {
 			project := map[string]string{"/api/v1": "CGA", "/api/v2": "CGB"}[prefix]
 			created := apitest.CreateInteractionIssue(t, handler, project, "A gate's identifiers", "A spec\n")

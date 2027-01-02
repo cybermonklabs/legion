@@ -32,25 +32,21 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	viewer := testserver.PersonalSend("a person-scoped token", testserver.PersonalTokenHolding(t, world.Raw, model.ScopePerson))
 	world.Tracer.Settle(t, "before requesting history")
 
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			target := "/api/" + version + apitest.AgentHistoryPath + "?before=cursor"
-			world.Entries.Advance(identity.IdentityCacheTTL)
-			var answer *httptest.ResponseRecorder
-			statements := world.Tracer.Window(t, target, func() {
-				answer = world.Rig.Serve(viewer.Request(t, target))
-			})
-			apitest.RequireHistoryPage(t, answer, page)
-			if !apitest.HoldsStatement(statements, apitest.AgentTokenLookup) {
-				t.Fatalf("the window did not trace the request's credential lookup:\n%s", apitest.StatementList(statements))
-			}
-			for _, statement := range statements {
-				if statement.Readable && (len(statement.Writes) == 0 ||
-					len(statement.Writes) == 1 && apitest.LastUsedUpdate.MatchString(statement.Sql)) {
-					continue
-				}
-				t.Errorf("the history request ran a statement that was not a read or the credential's last-use update: %s", statement.Sql)
-			}
-		})
+	const target = "/api/" + "v2" + apitest.AgentHistoryPath + "?before=cursor"
+	world.Entries.Advance(identity.IdentityCacheTTL)
+	var answer *httptest.ResponseRecorder
+	statements := world.Tracer.Window(t, target, func() {
+		answer = world.Rig.Serve(viewer.Request(t, target))
+	})
+	apitest.RequireHistoryPage(t, answer, page)
+	if !apitest.HoldsStatement(statements, apitest.AgentTokenLookup) {
+		t.Fatalf("the window did not trace the request's credential lookup:\n%s", apitest.StatementList(statements))
+	}
+	for _, statement := range statements {
+		if statement.Readable && (len(statement.Writes) == 0 ||
+			len(statement.Writes) == 1 && apitest.LastUsedUpdate.MatchString(statement.Sql)) {
+			continue
+		}
+		t.Errorf("the history request ran a statement that was not a read or the credential's last-use update: %s", statement.Sql)
 	}
 }

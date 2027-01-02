@@ -40,10 +40,8 @@ func historyRequest(t *testing.T, handler http.Handler, target string, probeHead
 func TestAgentStreamHistoryProbeRequiresARelay(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		response := historyRequest(t, handler, version+apitest.AgentHistoryPath+"?before=probe", "true")
-		requireHistoryRefusal(t, response, apicode.StreamUnavailable)
-	}
+	response := historyRequest(t, handler, "/api/v2"+apitest.AgentHistoryPath+"?before=probe", "true")
+	requireHistoryRefusal(t, response, apicode.StreamUnavailable)
 }
 
 type historyTestSource struct {
@@ -105,24 +103,21 @@ func TestAgentStreamHistoryPageReadKeepsItsAnswersUnderTheProbeHeader(t *testing
 		{name: "valid page", reply: page},
 		{name: "relay failure", err: errors.New("private source diagnostic")},
 	}
-	versions := []string{"/api/v1", "/api/v2"}
 	for _, test := range replies {
 		reply, replyError = agentstream.Frame(test.reply), test.err
-		for _, version := range versions {
-			t.Run(test.name+"/"+version, func(t *testing.T) {
-				response := historyRequest(t, handler, version+apitest.AgentHistoryPath+"?before=cursor", "true")
-				switch test.name {
-				case "relay failure":
-					requireHistoryRefusal(t, response, apicode.StreamUnavailable)
-				case "valid page":
-					apitest.RequireHistoryPage(t, response, page)
-				default:
-					requireHistoryRefusal(t, response, apicode.AgentHistoryNoAnswer)
-				}
-			})
-		}
+		t.Run(test.name, func(t *testing.T) {
+			response := historyRequest(t, handler, "/api/v2"+apitest.AgentHistoryPath+"?before=cursor", "true")
+			switch test.name {
+			case "relay failure":
+				requireHistoryRefusal(t, response, apicode.StreamUnavailable)
+			case "valid page":
+				apitest.RequireHistoryPage(t, response, page)
+			default:
+				requireHistoryRefusal(t, response, apicode.AgentHistoryNoAnswer)
+			}
+		})
 	}
-	if want := len(replies) * len(versions); calls != want {
+	if want := len(replies); calls != want {
 		t.Fatalf("page reads under the probe header reached history %d times, want %d", calls, want)
 	}
 }
@@ -158,33 +153,31 @@ func TestAgentStreamHistoryProbeAnswersUnsupportedUnderTheProbeHeader(t *testing
 		{name: "relay failure", err: errors.New("private source diagnostic")},
 	} {
 		reply, replyError = agentstream.Frame(test.reply), test.err
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			for _, header := range []struct {
-				name   string
-				values []string
-				optIn  bool
-			}{
-				{name: "no header"},
-				{name: "header false", values: []string{"false"}},
-				{name: "header true", values: []string{"true"}, optIn: true},
-			} {
-				t.Run(test.name+"/"+version+"/"+header.name, func(t *testing.T) {
-					response := historyRequest(t, handler, version+apitest.AgentHistoryPath+"?before=probe", header.values...)
-					switch {
-					case test.name == "relay failure":
-						requireHistoryRefusal(t, response, apicode.StreamUnavailable)
-						if strings.Contains(response.Body.String(), "private source diagnostic") {
-							t.Error("relay failure exposed the source's error text")
-						}
-					case test.name == "valid page" || test.name == "empty page":
-						apitest.RequireHistoryPage(t, response, test.reply)
-					case header.optIn:
-						apitest.RequireHistoryPage(t, response, unsupported)
-					default:
-						requireHistoryRefusal(t, response, apicode.AgentHistoryNoAnswer)
+		for _, header := range []struct {
+			name   string
+			values []string
+			optIn  bool
+		}{
+			{name: "no header"},
+			{name: "header false", values: []string{"false"}},
+			{name: "header true", values: []string{"true"}, optIn: true},
+		} {
+			t.Run(test.name+"/"+header.name, func(t *testing.T) {
+				response := historyRequest(t, handler, "/api/v2"+apitest.AgentHistoryPath+"?before=probe", header.values...)
+				switch {
+				case test.name == "relay failure":
+					requireHistoryRefusal(t, response, apicode.StreamUnavailable)
+					if strings.Contains(response.Body.String(), "private source diagnostic") {
+						t.Error("relay failure exposed the source's error text")
 					}
-				})
-			}
+				case test.name == "valid page" || test.name == "empty page":
+					apitest.RequireHistoryPage(t, response, test.reply)
+				case header.optIn:
+					apitest.RequireHistoryPage(t, response, unsupported)
+				default:
+					requireHistoryRefusal(t, response, apicode.AgentHistoryNoAnswer)
+				}
+			})
 		}
 	}
 	if source.Watches(apitest.PlannerSessionID) != 0 || source.Viewers(apitest.PlannerSessionID) != 0 {
@@ -204,26 +197,22 @@ func TestAgentStreamHistoryRequiresTheLiveViewCredentialBeforeRequesting(t *test
 	scopeless := testserver.PersonalTokenHolding(t, database)
 	readOnly := apitest.MintPersonalToken(t, handler, "alice", "history reader", []string{model.ScopeRead, model.ScopePerson}).Token
 
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		target := version + apitest.AgentHistoryPath + "?before=probe"
-		for _, token := range []string{scopeless, "agent-token"} {
-			response := apitest.BearerTokenRequest(t, handler, http.MethodGet, target, token, nil)
-			requireHistoryRefusal(t, response, apicode.OAuthScopeRequired)
-			if challenge := response.Header().Get("WWW-Authenticate"); !strings.Contains(challenge, `scope="person"`) {
-				t.Errorf("%s challenge = %q, want the person scope", version, challenge)
-			}
+	const target = "/api/v2" + apitest.AgentHistoryPath + "?before=probe"
+	for _, token := range []string{scopeless, "agent-token"} {
+		response := apitest.BearerTokenRequest(t, handler, http.MethodGet, target, token, nil)
+		requireHistoryRefusal(t, response, apicode.OAuthScopeRequired)
+		if challenge := response.Header().Get("WWW-Authenticate"); !strings.Contains(challenge, `scope="person"`) {
+			t.Errorf("challenge = %q, want the person scope", challenge)
 		}
-		requireHistoryRefusal(t, apitest.BearerTokenRequest(t, handler, http.MethodGet, target, readOnly, nil), apicode.ReadOnlyToken)
 	}
+	requireHistoryRefusal(t, apitest.BearerTokenRequest(t, handler, http.MethodGet, target, readOnly, nil), apicode.ReadOnlyToken)
 	if calls != 0 {
 		t.Fatalf("refused credentials reached history %d times", calls)
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		response := apitest.BearerTokenRequest(t, handler, http.MethodGet, version+apitest.AgentHistoryPath+"?before=probe", person, nil)
-		apitest.RequireHistoryPage(t, response, apitest.AgentHistoryEmptyPage)
-	}
-	if calls != 2 {
-		t.Fatalf("authorized requests reached history %d times, want 2", calls)
+	response := apitest.BearerTokenRequest(t, handler, http.MethodGet, target, person, nil)
+	apitest.RequireHistoryPage(t, response, apitest.AgentHistoryEmptyPage)
+	if calls != 1 {
+		t.Fatalf("the authorized request reached history %d times, want 1", calls)
 	}
 }
 
@@ -245,10 +234,7 @@ func TestAgentStreamHistoryRelaysTheRequestedPageUnchanged(t *testing.T) {
 		return agentstream.Frame(page), nil
 	}}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, version+apitest.AgentHistoryPath, nil, "alice")
-		requireHistoryRefusal(t, response, apicode.InvalidQuery)
-	}
+	requireHistoryRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2"+apitest.AgentHistoryPath, nil, "alice"), apicode.InvalidQuery)
 	target := "/api/v2" + apitest.AgentHistoryPath + "?before="
 	for _, query := range []string{"", url.QueryEscape(before + "é"), "probe&before=second"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target+query, nil, "alice")
@@ -326,23 +312,19 @@ func TestAgentStreamHistoryDistinguishesNoAnswerFromAnEmptyPageAndRelayFailure(t
 		}
 	}}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run(version, func(t *testing.T) {
-			target := version + apitest.AgentHistoryPath + "?before="
-			get := func(cursor string) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodGet, target+cursor, nil, "alice")
-			}
-			requireHistoryRefusal(t, get("probe"), apicode.AgentHistoryNoAnswer)
-			requireHistoryRefusal(t, get("cursor"), apicode.AgentHistoryNoAnswer)
-			requireHistoryRefusal(t, get("slow"), apicode.AgentHistoryNoAnswer)
-			failure := get("failed")
-			requireHistoryRefusal(t, failure, apicode.StreamUnavailable)
-			if strings.Contains(failure.Body.String(), "private source diagnostic") {
-				t.Error("relay failure exposed the source's error text")
-			}
-			memory.SetHistory(apitest.PlannerSessionID, "probe", agentstream.Frame(apitest.AgentHistoryEmptyPage))
-			apitest.RequireHistoryPage(t, get("probe"), apitest.AgentHistoryEmptyPage)
-			memory.SetHistory(apitest.PlannerSessionID, "probe", nil)
-		})
+	const target = "/api/v2" + apitest.AgentHistoryPath + "?before="
+	get := func(cursor string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodGet, target+cursor, nil, "alice")
 	}
+	requireHistoryRefusal(t, get("probe"), apicode.AgentHistoryNoAnswer)
+	requireHistoryRefusal(t, get("cursor"), apicode.AgentHistoryNoAnswer)
+	requireHistoryRefusal(t, get("slow"), apicode.AgentHistoryNoAnswer)
+	failure := get("failed")
+	requireHistoryRefusal(t, failure, apicode.StreamUnavailable)
+	if strings.Contains(failure.Body.String(), "private source diagnostic") {
+		t.Error("relay failure exposed the source's error text")
+	}
+	memory.SetHistory(apitest.PlannerSessionID, "probe", agentstream.Frame(apitest.AgentHistoryEmptyPage))
+	apitest.RequireHistoryPage(t, get("probe"), apitest.AgentHistoryEmptyPage)
+	memory.SetHistory(apitest.PlannerSessionID, "probe", nil)
 }

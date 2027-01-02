@@ -11,7 +11,7 @@ import (
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v2/me/asks/waiting-count": {Target: "/api/v2/me/asks/waiting-count", Statement: apitest.InboxCountsStatement},
-	"GET /api/v1/me/asks/by-session":    {Target: "/api/v1/me/asks/by-session", Statement: apitest.InboxCountsStatement},
+	"GET /api/v2/me/asks/by-session":    {Target: "/api/v2/me/asks/by-session", Statement: apitest.InboxCountsStatement},
 	"GET /api/v1/projects/{key}/asks/waiting-count": {Target: "/api/v1/projects/$project/asks/waiting-count",
 		Statement: apitest.InboxCountsStatement},
 	"GET /api/v2/asks/{id}/rewrite":         {Target: "/api/v2/asks/$ask/rewrite", Statement: apitest.StatementOf(`\bjoin\s+ask_rewrites\b`)},
@@ -53,7 +53,6 @@ var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[strin
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/me/answers":                        {From: "GET /api/v1/me/answers"},
-	"GET /api/v2/me/asks/by-session":                {From: "GET /api/v1/me/asks/by-session"},
 	"GET /api/v2/projects/{key}/asks/waiting-count": {From: "GET /api/v1/projects/{key}/asks/waiting-count"},
 	"GET /api/v2/artifacts/{id}/asks":               {From: "GET /api/v1/artifacts/{id}/asks", Target: "/api/v2/artifacts/$guide/asks?include=thread&limit=10"},
 	"GET /api/v2/issues/{key}/asks":                 {From: "GET /api/v1/issues/{key}/asks", Target: "/api/v2/issues/$issue/asks?include=thread&limit=10"},

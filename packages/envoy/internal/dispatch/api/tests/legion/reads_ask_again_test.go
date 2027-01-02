@@ -88,15 +88,15 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 	each, comma := "id="+strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, "&id="), strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, ",")
 	type read struct{ target, change, during string }
 	reads := []read{
-		{"/api/v1/agents/known?" + each, otherKind, bindings}, {"/api/v2/known-sessions?" + each, otherKind, bindings},
+		{"/api/v2/known-sessions?" + each, otherKind, bindings}, {"/api/v2/agents/states?" + each, otherKind, bindings},
+		{"/api/v2/agents/pods?" + each, otherKind, bindings}, {"/api/v2/agents/pods?" + each, otherKind, series},
 		{"/api/v2/agents?include=pod&ids=" + comma, otherKind, bindings}, {"/api/v2/agents?include=pod&ids=" + comma, otherKind, series},
 	}
 	for _, target := range readsOfConversations {
 		reads = append(reads, read{target, otherKind, bindings}, read{target, otherKind, replay}, read{target, otherProject, bindings}, read{target, otherProject, replay})
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		reads = append(reads, read{version + "/agents", otherKind, bindings}, read{version + "/agents/states?" + each, otherKind, bindings},
-			read{version + "/agents/pods?" + each, otherKind, bindings}, read{version + "/agents/pods?" + each, otherKind, series},
+		reads = append(reads, read{version + "/agents", otherKind, bindings},
 			read{version + "/issues/{key}/subscribers", otherKind, bindings}, read{version + "/issues/{key}/subscribers", twoProjects, bindings},
 			read{version + "/artifacts/{id}/subscribers", otherProject, bindings})
 	}

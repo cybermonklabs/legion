@@ -42,8 +42,6 @@ var HoldListedProjectForTest = HoldListedProject
 
 var HoldsSegmentsForTest = HoldsSegments
 
-type KnownSessionsForTest = knownSessions
-
 const LiveAgentViewForTest = LiveAgentView
 
 const LiveEndedBehindForTest = liveEndedBehind

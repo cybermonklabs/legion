@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/states", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodGet, Pattern: "/agents/states", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/agents"),
 		Description: fmt.Sprintf("The state of each session a page draws, from the copy of the Envoy listener's session "+
@@ -38,8 +38,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List:  routing.ListBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.Page[agentStateRow]{},
-			TaggedAtV1: "Every page polls the states of the sessions and roles it draws, and most polls find them as " +
-				"they were: a poll that names the tag of the answer it holds is answered 304 with no body.",
 		},
 		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(
 			apicode.Refusal{Condition: apicode.AgentStatesNamesInvalid, Code: apicode.InvalidQuery},

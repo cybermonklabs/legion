@@ -103,7 +103,6 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v2/delivery-rank":                             storesNoRank,
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": storesNoCheck,
 	"POST /api/v2/projects/{key}/delivery-rank":              storesNoRank,
-	"POST /api/v1/agents/{session_id}/interrupts":            stopsAnAgent,
 	"POST /api/v1/artifacts/{id}/restores":                   refusesRestore,
 	"POST /api/v1/credential-grants/{id}/revoke":             brokerWrites,
 	"POST /api/v1/credential-requests/machine-lookup":        brokerWrites,

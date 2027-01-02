@@ -59,7 +59,6 @@ go_library(
         "read_classes.go",
         "request_keys.go",
         "route_api_v1_agents+get.go",
-        "route_api_v1_agents_known+get.go",
         "route_api_v1_agents_{session_id}_stream_~test_publish+post.go",
         "route_api_v1_credential-grants+get.go",
         "route_api_v1_credential-grants_{id}_revoke+post.go",

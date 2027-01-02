@@ -48,20 +48,19 @@ func TestAnAgentIsListedWithoutItsRoleForAHiddenProject(t *testing.T) {
 			t.Errorf("GET %s as %s lists %+v, want %s with the roles %q", path, login, agents, session, want)
 		}
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, path := range []string{"/agents", "/agents/states?id=" + session, "/agents/states?role=legion-seen-tester"} {
-			requireRoles(version+path, apitest.SightControl, every)
-			requireRoles(version+path, apitest.SightOutsider, visible)
-		}
-		nobodys := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, version+"/agents/states?role=a-role-nobody-holds", nil, apitest.SightOutsider)
-		for _, role := range hidden {
-			path := version + "/agents/states?role=" + role
-			requireRoles(path, apitest.SightControl, every)
-			held := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightOutsider)
-			if held.Code != http.StatusOK || held.Code != nobodys.Code || held.Body.String() != nobodys.Body.String() {
-				t.Errorf("GET %s as %s: %d %s, want what a role nobody holds gets: %d %s",
-					path, apitest.SightOutsider, held.Code, held.Body, nobodys.Code, nobodys.Body)
-			}
+	const byRole = "/api/v2/agents/states?role="
+	for _, path := range []string{"/api/v1/agents", "/api/v2/agents", "/api/v2/agents/states?id=" + session, byRole + "legion-seen-tester"} {
+		requireRoles(path, apitest.SightControl, every)
+		requireRoles(path, apitest.SightOutsider, visible)
+	}
+	nobodys := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, byRole+"a-role-nobody-holds", nil, apitest.SightOutsider)
+	for _, role := range hidden {
+		path := byRole + role
+		requireRoles(path, apitest.SightControl, every)
+		held := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightOutsider)
+		if held.Code != http.StatusOK || held.Code != nobodys.Code || held.Body.String() != nobodys.Body.String() {
+			t.Errorf("GET %s as %s: %d %s, want what a role nobody holds gets: %d %s",
+				path, apitest.SightOutsider, held.Code, held.Body, nobodys.Code, nobodys.Body)
 		}
 	}
 }

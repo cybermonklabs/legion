@@ -1,4 +1,5 @@
-import type { AgentStateRow, IssueCollaboratorAgent } from "@legion/contracts";
+import type { IssueCollaboratorAgent } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { createContext } from "react";
 import type { IssueCollaboratorLegionAgent } from "../../api/read-shapes";
 

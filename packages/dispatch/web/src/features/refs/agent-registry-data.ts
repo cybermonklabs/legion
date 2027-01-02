@@ -1,4 +1,5 @@
-import type { Agent, AgentStateRow } from "@legion/contracts";
+import type { Agent } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { referenceTargetFits } from "@legion/contracts/dispatch-text-rules";
 import { queryOptions } from "@tanstack/react-query";
 import { api } from "../../api/client";

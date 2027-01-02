@@ -100,7 +100,6 @@ func (rig heldRig) stored(t *testing.T) (held string, version int64) {
 }
 
 var heldReads = []string{
-	"/api/v1/agents/states?id=" + heldSession + "&id=" + heldIdle,
 	"/api/v2/agents/states?id=" + heldSession + "&id=" + heldIdle,
 	"/api/v1/agents",
 	"/api/v2/agents",

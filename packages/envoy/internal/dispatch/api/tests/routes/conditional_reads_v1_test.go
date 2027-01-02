@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -112,14 +111,6 @@ func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []core.ApiRou
 		name: "agents, a session registers", route: "GET /api/v1/agents", target: "/api/v1/agents",
 		change: registerSecond,
 	}, {
-		name:   "agents/states of two sessions, one goes unresponsive",
-		route:  "GET /api/v1/agents/states",
-		target: "/api/v1/agents/states?id=session-condvone-first&id=session-condvone-second",
-		seed:   registerSecond,
-		change: func(_ *testing.T, rig *v1ConditionalRig) {
-			rig.changeSessions(apitest.SessionSet("session-condvone-first", "state", envoy.StateUnresponsive))
-		},
-	}, {
 		name: "inbox, an ask opens", route: "GET /api/v1/inbox", target: "/api/v1/inbox",
 		seed: openAnAsk, change: openAnotherAsk,
 	}, {
@@ -145,14 +136,6 @@ func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []core.ApiRou
 	}, {
 		name:  "waiting count of one project, of the person an ask waits on, read by another",
 		route: "GET /api/v1/projects/{key}/asks/waiting-count", target: "/api/v1/projects/" + v1ConditionalProject + "/asks/waiting-count",
-		seed: openAnAsk, otherReader: "bob",
-	}, {
-		name:  "counts by session, an ask opens",
-		route: "GET /api/v1/me/asks/by-session", target: "/api/v1/me/asks/by-session",
-		seed: openAnAsk, change: openAnotherAsk,
-	}, {
-		name:  "counts by session of the person an ask waits on, read by another",
-		route: "GET /api/v1/me/asks/by-session", target: "/api/v1/me/asks/by-session",
 		seed: openAnAsk, otherReader: "bob",
 	}}
 	for _, row := range rows {

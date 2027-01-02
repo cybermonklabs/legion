@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/asks/by-session", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Method: http.MethodGet, Pattern: "/me/asks/by-session", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
 		Description: "The caller's counts (the person scope) of the open asks each session wrote, over the rows of " +
@@ -25,9 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "by-session", Kind: routing.KindReport,
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: sessionAskCountsRead{},
-			TaggedAtV1: "The Agents page and a machine page read these counts again on each ask event and on focus, " +
-				"and most reads find them as they were: a read that names the tag of the counts it holds is answered " +
-				"304 with no body.",
 		},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}

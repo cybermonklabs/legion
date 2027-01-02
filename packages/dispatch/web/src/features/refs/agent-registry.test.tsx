@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Agent, AgentStateRow } from "@legion/contracts";
+import type { Agent } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";

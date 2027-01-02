@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-func TestPodSeriesFailureKeepsItsCanaryOutOfBothVersionsAndTheServerLog(t *testing.T) {
+func TestPodSeriesFailureKeepsItsCanaryOutOfTheAnswerAndTheServerLog(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
 	failure := errors.New(canary)
@@ -38,17 +38,15 @@ func TestPodSeriesFailureKeepsItsCanaryOutOfBothVersionsAndTheServerLog(t *testi
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"), Envoy: envoy.New(apitest.PodsListener(t)), PodView: reader,
 		Logger: slog.New(logs)})
 	t.Cleanup(func() { testserver.WaitBackgroundOf(t, served) })
-	for _, version := range []string{"v1", "v2"} {
-		before := len(logs.Records())
-		path := "/api/" + version + "/agents/pods"
-		response := apitest.DispatchRequest(t, mux, http.MethodGet, path+"?id=pod", nil, "alice")
-		code, message := testserver.RefusalOf(t, response)
-		if response.Code != http.StatusServiceUnavailable || code != "POD_VIEW_UNAVAILABLE" ||
-			message != "the pods' series could not be read from Cloud Monitoring" || strings.Contains(response.Body.String(), canary) {
-			t.Fatalf("GET %s = %d %s, want the safe telemetry refusal", path, response.Code, response.Body)
-		}
-		apitest.RequireOwnConversionLog(t, logs.Records()[before:], canary, "dispatch: cannot read the bound pods' series", code, http.StatusServiceUnavailable, "GET "+path)
+	before := len(logs.Records())
+	const path = "/api/v2/agents/pods"
+	response := apitest.DispatchRequest(t, mux, http.MethodGet, path+"?id=pod", nil, "alice")
+	code, message := testserver.RefusalOf(t, response)
+	if response.Code != http.StatusServiceUnavailable || code != "POD_VIEW_UNAVAILABLE" ||
+		message != "the pods' series could not be read from Cloud Monitoring" || strings.Contains(response.Body.String(), canary) {
+		t.Fatalf("GET %s = %d %s, want the safe telemetry refusal", path, response.Code, response.Body)
 	}
+	apitest.RequireOwnConversionLog(t, logs.Records()[before:], canary, "dispatch: cannot read the bound pods' series", code, http.StatusServiceUnavailable, "GET "+path)
 }
 
 func TestBrokerVerificationFailureKeepsItsCanaryOutOfBothVersionsAndTheServerLog(t *testing.T) {

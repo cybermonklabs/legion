@@ -9,7 +9,8 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { AgentStateRow, Ask } from "@legion/contracts";
+import type { Ask } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

@@ -557,7 +557,7 @@ func TestACheckInTakesEverySessionIDEnvoyRoutes(t *testing.T) {
 	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.SessionID != slashed {
 		t.Fatalf("after the agent change the check-in reads %+v, want %s", got, slashed)
 	}
-	requireStatus(t, "GET /agents/known of "+slashed, f.send(t, http.MethodGet, "/api/v1/agents/known?id="+slashed, nil, "alice"),
+	requireStatus(t, "GET /known-sessions of "+slashed, f.send(t, http.MethodGet, "/api/v2/known-sessions?id="+slashed, nil, "alice"),
 		http.StatusBadRequest, "INVALID_QUERY")
 }
 

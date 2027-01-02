@@ -107,12 +107,10 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 		{"/api/v2/agents?include=pod&ids=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, ","), true},
 		{"/api/v1/issues/" + againOtherIssue + "/subscribers", true},
 		{"/api/v2/issues/" + againOtherIssue + "/subscribers", true},
-		{"/api/v1/agents/known?" + ids, true},
 		{"/api/v2/known-sessions?" + ids, true},
-	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		reads = append(reads, read{version + "/agents/states?" + ids, true}, read{version + "/agents/states?id=" + againUnplaced + "&" + byRole, false},
-			read{version + "/agents/pods?" + ids, true})
+		{"/api/v2/agents/states?" + ids, true},
+		{"/api/v2/agents/states?id=" + againUnplaced + "&" + byRole, false},
+		{"/api/v2/agents/pods?" + ids, true},
 	}
 	check := func(t *testing.T, asked read, during func(reader *eventfulPodReader, event func())) {
 		t.Parallel()
@@ -164,7 +162,7 @@ func TestAnAnswerFromTheServersMemoryIsDecidedOnce(t *testing.T) {
 	each, comma := "id="+strings.Join(all, "&id="), strings.Join(all, ",")
 	for _, target := range []string{
 		"/api/v1/agents", "/api/v2/agents", "/api/v2/agents?ids=" + comma, "/api/v2/agents/states?" + each, "/api/v2/known-sessions?" + each,
-		"/api/v1/agents/pods?" + each, "/api/v2/agents/pods?" + each, "/api/v2/agents?include=pod&ids=" + comma,
+		"/api/v2/agents/pods?" + each, "/api/v2/agents?include=pod&ids=" + comma,
 	} {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
@@ -289,7 +287,7 @@ func (*viewerReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndD
 func TestAReadOfAgentsIsAnErrorWhereItsCallerCannotBeReadAfterTheWait(t *testing.T) {
 	t.Parallel()
 	comma, each := strings.Join([]string{againStays, againUnplaced}, ","), "id="+againStays+"&id="+againUnplaced
-	bringsPods := []string{"/api/v2/agents?include=pod&ids=" + comma, "/api/v1/agents/pods?" + each, "/api/v2/agents/pods?" + each}
+	bringsPods := []string{"/api/v2/agents?include=pod&ids=" + comma, "/api/v2/agents/pods?" + each}
 	for name, world := range map[string]struct {
 		public, atSeries bool
 		targets          []string
@@ -342,8 +340,7 @@ func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 	apitest.SeedExec(t, f.Rig.Database, "the project of the ended session", `insert into session_projects (session_id, project_key) values ($1, $2)`, ended, apitest.SightHidden)
 	apitest.SeedExec(t, f.Rig.Database, "a file of the ended session", fileOfSession, ended)
 	for _, read := range []string{
-		"/api/v1/agents/states?id=", "/api/v2/agents/states?id=", "/api/v2/agents?ids=", "/api/v2/agents?include=pod&ids=",
-		"/api/v1/agents/pods?id=", "/api/v2/agents/pods?id=", "/api/v1/agents/known?id=", "/api/v2/known-sessions?id=",
+		"/api/v2/agents/states?id=", "/api/v2/agents?ids=", "/api/v2/agents?include=pod&ids=", "/api/v2/agents/pods?id=", "/api/v2/known-sessions?id=",
 	} {
 		answer := func(id string) (body string, asked int) {
 			t.Helper()

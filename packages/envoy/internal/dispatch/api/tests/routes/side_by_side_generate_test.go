@@ -196,7 +196,6 @@ func callerWorldEndedTokens(w *callerfixture.CallerWorld, t *testing.T) map[stri
 }
 
 var sideBySideHeaders = map[string]map[string][]string{
-	"GET /api/v1/agents/{session_id}/stream/history": {contracts.DispatchAgentHistoryProbeHeader: {"true"}},
 	"GET /api/v2/agents/{session_id}/stream/history": {contracts.DispatchAgentHistoryProbeHeader: {"true"}},
 	"POST /api/v1/agents/{session_id}/messages":      sendHeaders,
 	"POST /api/v2/agents/{session_id}/messages":      sendHeaders,

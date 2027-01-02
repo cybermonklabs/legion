@@ -1,8 +1,6 @@
 import type {
   Actor,
   Agent,
-  AgentPodRow,
-  AgentStateRow,
   ArtifactBlock,
   ArtifactText,
   ArtifactVersionBlob,
@@ -18,7 +16,6 @@ import type {
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSummaryPage,
-  KnownSession,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -76,11 +73,14 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type {
+  AgentPodRow,
+  AgentStateRow,
   ArtifactV2,
   AskRewriteAnswer,
   CheckInInput,
   CommentBodyInput,
   CommentBodyV2,
+  KnownSession,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";

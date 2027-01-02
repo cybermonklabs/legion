@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI document of `/api/v1` no longer has these six routes, which answer `410 API_V1_ENDED`: `GET /api/v1/agents/known`, `GET /api/v1/agents/pods`, `GET /api/v1/agents/states`, `GET /api/v1/agents/{session_id}/stream/history`, `GET /api/v1/me/asks/by-session` and `POST /api/v1/agents/{session_id}/interrupts`.
+  - The schemas `AgentInterruptInput`, `AgentInterruptResponse`, `AgentPodRow`, `AgentStateRow`, `AgentStreamHistoryImage`, `AgentStreamHistoryResponse`, `KnownSession`, `PageOfAgentPodRow`, `PageOfAgentStateRow`, `SessionAskCount` and `SessionAskCountsRead` are in the `/api/v2` document alone, so their types come from `@legion/contracts/dispatch-api-v2`.
+  - `KnownSessions` is gone. `GET /api/v2/known-sessions` answers a page of `KnownSession`.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10471

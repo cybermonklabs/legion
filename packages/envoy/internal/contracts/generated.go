@@ -186,7 +186,7 @@ const MaxBroadcastRecipients = 100
 // MAX_COMMENT_MENTIONS in packages/contracts so the server, comment tool and Inbox agree.
 const MaxCommentMentions = 10
 
-// KnownSessionsMax is the most session ids one GET /api/v1/agents/known names. Generated from
+// KnownSessionsMax is the most session ids one GET /api/v2/known-sessions names. Generated from
 // KNOWN_SESSIONS_MAX in packages/contracts so the server's refusal and the dashboard's batches
 // cannot drift apart.
 const KnownSessionsMax = 100

@@ -56,10 +56,6 @@ type SessionAnswersQuery struct {
 	AsOf            string `query:"as_of"`
 }
 
-type knownSessionsQuery struct {
-	ID []string `query:"id"`
-}
-
 type credentialApproverQuery struct {
 	Approver string `query:"approver"`
 }

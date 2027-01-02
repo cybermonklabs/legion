@@ -14,7 +14,7 @@ import (
 
 func PostInterrupt(t *testing.T, handler http.Handler, turnID string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turnID}, "alice")
+	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turnID}, "alice")
 }
 
 func SendWithdrawalMessage(t *testing.T, handler http.Handler, issue, session string) model.Message {

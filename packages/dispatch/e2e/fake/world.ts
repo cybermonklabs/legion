@@ -1,4 +1,5 @@
-import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "@legion/contracts";
+import type { Actor, Agent, InboxRow } from "@legion/contracts";
+import type { AgentPodRow, AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import type { Result } from "../../web/src/api/paths";
 

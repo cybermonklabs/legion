@@ -1,4 +1,4 @@
-import type { AgentStateRow } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { type Endpoint, getEndpoint, UnmodelledQuery } from "../endpoint";
 import type { AgentSession } from "../world";
 

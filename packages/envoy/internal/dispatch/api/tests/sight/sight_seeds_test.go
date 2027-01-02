@@ -233,7 +233,7 @@ func (p sightPlanter) plantMarks() {
 func seedHiddenLiveSession(t *testing.T, tour *testserver.RouteTour) {
 	t.Helper()
 	testserver.ExpireStoredRoster(t, tour.Served)
-	for _, path := range []string{"/api/v1/agents", "/api/v1/agents/known?id=" + apitest.SightHiddenSession} {
+	for _, path := range []string{"/api/v1/agents", "/api/v2/known-sessions?id=" + apitest.SightHiddenSession} {
 		if read := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, path, nil, apitest.BrokerTestPerson); !strings.Contains(read.Body.String(), testserver.SightHiddenSessionTitle) {
 			t.Fatalf("GET %s as HIDDEN's owner: %d %s, want the live session's title", path, read.Code, read.Body.String())
 		}

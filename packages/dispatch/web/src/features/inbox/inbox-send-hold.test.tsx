@@ -1,6 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type {
-  AgentStateRow,
   AnswerAskInput,
   Ask,
   Comment,
@@ -8,6 +7,7 @@ import type {
   InboxRow,
   MyRepliesResponse,
 } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import {
   onlineManager,
   QueryClient,

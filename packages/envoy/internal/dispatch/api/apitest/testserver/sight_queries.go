@@ -166,7 +166,7 @@ func (f *SightFixture) driveValue(name string, of apitest.ProjectFixture) (strin
 		return of.Message, true
 	case "ask", "followedAsk":
 		return of.Ask, true
-	case "session", "historySession":
+	case "session":
 		if hidden {
 			return f.HiddenSession, true
 		}
