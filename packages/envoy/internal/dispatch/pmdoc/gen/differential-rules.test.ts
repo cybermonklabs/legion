@@ -128,6 +128,20 @@ export async function createWriter(blockSchema) {
 );
 
 test(
+  "the page's writer writes a document after one that leaves its page broken",
+  async () => {
+    const { createWriter } = await import(join(right, "gen", "page-writer.js"));
+    const blocks = await Bun.file(join(right, "schema", "blocks.json")).json();
+    const write = await createWriter(blocks);
+    const rule = { type: "doc", content: [{ type: "hr" }] };
+    const words = [{ type: "text", text: "a" }];
+    const paragraph = { type: "doc", content: [{ type: "paragraph", content: words }] };
+    expect([await write(rule), await write(paragraph)]).toEqual(["***\n", "a\n"]);
+  },
+  limit
+);
+
+test(
   "a change to the page's own editor alone fails",
   () => {
     const { exitCode, out } = compare("page", adds, ...against(headless));

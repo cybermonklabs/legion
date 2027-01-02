@@ -280,13 +280,14 @@ const answersToOneQuestion: readonly (readonly string[])[] = [
   ["reading", "no reading from the editor"],
   ["display", "no display from the editor"],
   ["Parse's reading", refusedByParse],
-  ["server's text", "server's spacing", "no text from the server"],
-  ["editor's text", "editor's spacing", "no text from the editor", "refused for the editor's text"],
+  ["server's text", "no text from the server"],
+  ["editor's text", "no text from the editor", "refused for the editor's text"],
 ];
 
 function faultBefore(kind: string, before: readonly string[]): string | undefined {
   if (before.includes(kind)) return kind;
-  const others = answersToOneQuestion.find((kinds) => kinds.includes(kind)) ?? [];
+  const question = kind.replace("spacing", "text");
+  const others = answersToOneQuestion.find((kinds) => kinds.includes(question)) ?? [];
   return before.find((other) => others.includes(other));
 }
 
