@@ -130,17 +130,14 @@ func TestACloseRefusesAWaitingIssueAddedWhileItWaitsForItsLocks(t *testing.T) {
 	waiting := rig.IssueIn(t, apitest.BrokerTestProject, "", "todo", "legion")
 	ctx := t.Context()
 	type standing struct {
-		status                         string
-		lastSeq, events, waitingEvents int64
+		status                string
+		lastSeq               int64
+		events, waitingEvents int
 	}
-	read := func() (got standing) {
+	read := func() standing {
 		t.Helper()
-		if err := rig.Database.Pool.QueryRow(ctx, `select i.status, i.last_seq,
-			(select count(*) from events where issue_key = i.key), (select count(*) from events where issue_key = $2)
-			from issues i where i.key = $1`, blocker, waiting).Scan(&got.status, &got.lastSeq, &got.events, &got.waitingEvents); err != nil {
-			t.Fatalf("read %s and its events: %v", blocker, err)
-		}
-		return got
+		return standing{rig.IssueStatus(t, blocker), rig.LastSeqOf(t, blocker),
+			apitest.EventCount(t, rig.Database, blocker), apitest.EventCount(t, rig.Database, waiting)}
 	}
 	closeBlocker := func() *http.Request {
 		return apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+blocker,
@@ -158,8 +155,10 @@ func TestACloseRefusesAWaitingIssueAddedWhileItWaitsForItsLocks(t *testing.T) {
 		t.Fatalf("release the owner of %s: %v", blocker, err)
 	}
 	refused := apitest.AwaitResponse(t, responses)
-	if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() {
-		t.Fatalf("close %s after %s began to wait for it: HTTP %d %s, want 409 PARENT_CONTENDED", blocker, waiting, refused.Code, refused.Body)
+	want := "the issues that wait for " + blocker + " changed"
+	if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() ||
+		!strings.Contains(refused.Body.String(), want) {
+		t.Fatalf("close %s after %s began to wait for it: HTTP %d %s, want 409 PARENT_CONTENDED naming %q", blocker, waiting, refused.Code, refused.Body, want)
 	}
 	if after := read(); after != before {
 		t.Fatalf("the refused close left %+v, want %+v", after, before)
@@ -167,10 +166,10 @@ func TestACloseRefusesAWaitingIssueAddedWhileItWaitsForItsLocks(t *testing.T) {
 	if accepted := rig.Serve(closeBlocker()); accepted.Code != http.StatusOK {
 		t.Fatalf("close %s again: HTTP %d %s", blocker, accepted.Code, accepted.Body)
 	}
-	if after := read(); after.status != "done" {
-		t.Fatalf("the second close left %s %q, want done", blocker, after.status)
+	if got := rig.IssueStatus(t, blocker); got != "done" {
+		t.Fatalf("the second close left %s %q, want done", blocker, got)
 	}
-	if got := apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and type = $2`, waiting, model.IssueEligibilityChangedEventType); got != 1 {
+	if got := apitest.IssueEventCount(t, rig.Database, waiting, model.IssueEligibilityChangedEventType); got != 1 {
 		t.Fatalf("the close of %s wrote %d eligibility notices on %s, want 1", blocker, got, waiting)
 	}
 }
