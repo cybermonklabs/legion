@@ -364,8 +364,9 @@ func ReadIssueTree(ctx context.Context, pool *Pool, project, issue string) (stri
 }
 
 type OutstandingOutsideTask struct {
-	Source   string
-	Team     string
+	Source string
+	Team   string
+	// Launched is false for a take that Dispatch has not answered yet.
 	Launched bool
 }
 
@@ -378,7 +379,7 @@ func OutstandingOutsideTasks(ctx context.Context, pool *Pool, project, source st
 			union
 			select l.issue, c.issue, true from task_agent_launches l
 			join task_issue_custody c on c.team_run = l.team_run
-			where (l.ended_at is null or (`+unprovedOutsideScope+`)) and l.issue <> c.issue
+			where l.ended_at is null and l.issue <> c.issue
 			  and split_part(c.issue, '-', 1) = upper($1) and ($2 = '' or l.issue = $2)`, project, source)
 		if err != nil {
 			return nil, err
@@ -583,10 +584,6 @@ func (s *Store) TaskGrantLaunches(ctx context.Context, issue, task, team string)
 
 func (s *Store) TaskClaimLaunches(ctx context.Context, token claim.Token) ([]SavedTaskLaunch, error) {
 	return taskLaunchList(ctx, s.pool, `where l.claim_token = $1 and (l.ended_at is null or (`+unprovedOutsideScope+`))`, token)
-}
-
-func (s *Store) TaskSourceLaunches(ctx context.Context, source string) ([]SavedTaskLaunch, error) {
-	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and (l.ended_at is null or (`+unprovedOutsideScope+`))`, source)
 }
 
 func (s *Store) TaskProcessLaunches(ctx context.Context, token claim.Token, generation uint64) ([]SavedTaskLaunch, error) {
