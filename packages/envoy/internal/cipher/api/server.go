@@ -749,7 +749,7 @@ func (s *server) recheckHold(ctx context.Context, person string) error {
 // the credential. Under an enforcing role front the caller's roles decide in the list's place
 // (roleCaller).
 func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	if s.deps.RoleFront.Decides(identity.RolePowers) {
+	if s.deps.RoleFront.Decides(identity.RolePowers) || r.Header.Get(rolefront.Header) != "" {
 		return s.roleCaller(w, r)
 	}
 	verified, ok := s.identityAccount(w, r)
