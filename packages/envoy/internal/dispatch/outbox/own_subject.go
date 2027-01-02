@@ -16,9 +16,8 @@ import (
 )
 
 const (
-	ownSubjectTogether   = 2 * time.Second
-	ownSubjectAlone      = time.Second
-	ownSubjectLastOfPass = 4 * time.Second
+	ownSubjectReadLimit  = 2 * time.Second
+	ownSubjectLastOfPass = 3 * time.Second
 )
 
 var (
@@ -79,35 +78,15 @@ func ownSubjectEvents(ctx context.Context, deps Deps, events []*batchEvent) (tol
 	if read == nil {
 		read = func(context.Context, []model.Event) (map[int64]model.Event, error) { return nil, errOwnSubjectUnasked }
 	}
-	asks, unread := make([]ownSubjectAsk, 0, len(events)), map[int64]error{}
+	asks := make([]ownSubjectAsk, 0, len(events))
 	for _, event := range events {
-		cut, err := event.asAgentsGetIt()
-		if err != nil {
-			unread[event.event.ID] = err
-			continue
-		}
-		asks = append(asks, ownSubjectAsk{event.owner, event.attempts, cut})
+		asks = append(asks, ownSubjectAsk{event.owner, event.attempts, event.event})
 	}
-	told, failed := read.togetherOrAlone(ctx, asks)
-	maps.Copy(unread, failed)
-	return told, unread
+	return read.togetherOrAlone(ctx, asks)
 }
 
-func (e *batchEvent) asAgentsGetIt() (model.Event, error) {
-	var text struct {
-		Actor   model.Actor     `json:"actor"`
-		Payload json.RawMessage `json:"payload"`
-	}
-	if err := json.Unmarshal([]byte(e.item.Payload), &text); err != nil {
-		return model.Event{}, fmt.Errorf("read the message that agents get of the event: %w", err)
-	}
-	event := e.event
-	event.Actor, event.Payload = text.Actor, text.Payload
-	return event, nil
-}
-
-func (read ownSubjectRead) within(ctx context.Context, limit time.Duration, asks ...ownSubjectAsk) (map[int64]model.Event, error) {
-	ctx, cancel := context.WithTimeout(ctx, limit)
+func (read ownSubjectRead) within(ctx context.Context, asks ...ownSubjectAsk) (map[int64]model.Event, error) {
+	ctx, cancel := context.WithTimeout(ctx, ownSubjectReadLimit)
 	defer cancel()
 	events := make([]model.Event, 0, len(asks))
 	for _, ask := range asks {
@@ -118,7 +97,7 @@ func (read ownSubjectRead) within(ctx context.Context, limit time.Duration, asks
 
 func (read ownSubjectRead) togetherOrAlone(ctx context.Context, asks []ownSubjectAsk) (told map[int64]model.Event, unread map[int64]error) {
 	last := time.Now().Add(ownSubjectLastOfPass)
-	told, err := read.within(ctx, ownSubjectTogether, asks...)
+	told, err := read.within(ctx, asks...)
 	switch {
 	case err == nil:
 		return told, nil
@@ -136,7 +115,7 @@ func (read ownSubjectRead) togetherOrAlone(ctx context.Context, asks []ownSubjec
 			unread[ask.event.ID] = errOwnSubjectLater
 			continue
 		}
-		one, err := read.within(ctx, ownSubjectAlone, ask)
+		one, err := read.within(ctx, ask)
 		if err != nil {
 			unread[ask.event.ID], stopped[ask.owner] = err, true
 			continue

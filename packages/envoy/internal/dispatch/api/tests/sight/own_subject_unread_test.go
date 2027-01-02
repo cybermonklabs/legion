@@ -93,7 +93,6 @@ func TestAnEventThatNoListCanReadHoldsUpNoMessage(t *testing.T) {
 		{kind: "issue.role_holders_changed", payload: json.RawMessage(`{"holders": 5}`)},
 		{kind: "check.state_changed", payload: json.RawMessage(`{"results": 5}`)},
 		{kind: "child.added", payload: json.RawMessage(`{"child_key": 5}`)},
-		{kind: "plan.recorded", payload: json.RawMessage(`{"tasks": [{"id": "a", "role": 5}]}`)},
 		{kind: "comment.created", payload: json.RawMessage(`{"deliveries": 5}`)},
 	} {
 		event.recording, event.actor = event.kind+" "+string(event.payload), author

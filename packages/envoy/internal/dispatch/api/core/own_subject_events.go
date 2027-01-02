@@ -71,7 +71,7 @@ func (s *Server) ownSubjectPage(ctx context.Context, events []model.Event, viewe
 	err := s.projectEventPage(ctx, page, viewer, viewer, sync.OnceValue(func() bool {
 		var misses bool
 		misses, unread = MissesProject(ctx, s.Deps.Store.Pool, viewer)
-		return !misses
+		return unread == nil && !misses
 	}))
 	if err := errors.Join(err, unread); err != nil {
 		return nil, err
@@ -104,25 +104,22 @@ func readsForCut(event model.Event, viewer model.Viewer) error {
 	if _, err := agentsNamedIn(event); err != nil {
 		return err
 	}
-	if event.Type == model.PlanRecordedEventType {
-		_, err := decodeRecordedPlan(&event)
+	var page eventPage
+	if err := page.add(&event, viewer); err != nil {
 		return err
 	}
-	if contracts.IsDispatchChildEvent(event.Type) {
-		_, err := withholdHiddenChild(&event, viewer.Reads)
-		return err
+	for _, cut := range page.cuts {
+		_, sessionsUnread := SessionsNamedIn(page.cuts)
+		_, resultsUnread := cut.results()
+		_, referencesUnread := cut.references()
+		if err := errors.Join(sessionsUnread, resultsUnread, referencesUnread); err != nil {
+			return err
+		}
+		if err := cut.apply(viewer, func() bool { return false }, EventNames{}); err != nil {
+			return err
+		}
 	}
-	cut, cuttable, err := EventCutOf(&event)
-	if err != nil || !cuttable {
-		return err
-	}
-	_, sessionsUnread := SessionsNamedIn([]EventCut{cut})
-	_, resultsUnread := cut.results()
-	_, referencesUnread := cut.references()
-	if err := errors.Join(sessionsUnread, resultsUnread, referencesUnread); err != nil {
-		return err
-	}
-	return cut.apply(viewer, func() bool { return false }, EventNames{})
+	return nil
 }
 
 func tellsOfHiddenDelivery(event model.Event, viewer model.Viewer) bool {

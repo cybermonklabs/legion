@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -38,6 +39,7 @@ var (
 	}
 	readAgainForEachAnswer = []string{".payload.opened_event_id", ".payload.revision"}
 	sentUnderAnotherType   = map[string]string{"subscription.remove_requested": "subscription.removed"}
+	onNoOwnSubject         = []string{"check_in.changed", "controller.feed", "plan.recorded", "step.recorded"}
 )
 
 func differences(place string, message, answer any) []string {
@@ -99,7 +101,10 @@ var authors = []struct {
 	{"an agent of a public project", []string{publicProject}, publicProject, true},
 	{"an agent of both projects", []string{apitest.BrokerTestProject, apitest.PrivateTestProject}, apitest.BrokerTestProject, false},
 	{"an agent of the hidden project, whose entry names the visible one", []string{apitest.PrivateTestProject}, apitest.BrokerTestProject, false},
+	{"an agent of the hidden project, whose entry names it", []string{apitest.PrivateTestProject}, apitest.PrivateTestProject, false},
+	{"an agent of the hidden project, whose entry names no project", []string{apitest.PrivateTestProject}, "", false},
 	{"an agent of the visible project, whose entry names the hidden one", []string{apitest.BrokerTestProject}, apitest.PrivateTestProject, false},
+	{"an agent of two hidden projects, whose entry names one", []string{apitest.PrivateTestProject, otherPrivateProject}, apitest.PrivateTestProject, false},
 	{"an agent that no record places in a project", nil, "", true},
 }
 
@@ -119,7 +124,7 @@ func storeEventsOfEachAuthor(t *testing.T, rig *testserver.PrivateProjectRig, is
 		}
 		for _, event := range []recordedEvent{
 			{kind: "issue.updated", payload: json.RawMessage(fmt.Sprintf(`{"key": %q, "title": "A title", "changed": ["title"]}`, issue))},
-			{kind: model.PlanRecordedEventType, payload: json.RawMessage(`{"tasks": [{"id": "a", "needs": []}]}`)},
+			{kind: model.HandoffRecorded.Type(), payload: json.RawMessage(`{"phase": "implement", "version": 1}`)},
 		} {
 			event.recording, event.actor = event.kind+" of "+author.agent, json.RawMessage(encoded(actor))
 			recorded[event.store(t, rig, issue)] = event
@@ -166,14 +171,23 @@ func ownSubject(issue *string, kind string) string {
 	return contracts.DispatchIssueSubject(apitest.BrokerTestProject, *issue, kind)
 }
 
+func saidElsewhere(event recordedEvent) bool {
+	return stillPending(event) || slices.Contains(onNoOwnSubject, event.kind) ||
+		event.kind == model.RoleUndeliveredEventType && model.StoredPayloadString(model.UndecodedEventPayload(event.payload), "event_type") == model.ControllerFeedEventType
+}
+
+func stillPending(event recordedEvent) bool {
+	var payload struct{ Pending bool }
+	return json.Unmarshal(event.payload, &payload) == nil && payload.Pending
+}
+
 func wholeOwnMessages(t *testing.T, rig *testserver.PrivateProjectRig,
 	recorded map[int64]recordedEvent,
 ) (events []model.Event, whole map[int64]contracts.Envelope) {
 	t.Helper()
 	whole = map[int64]contracts.Envelope{}
 	for id, recording := range recorded {
-		var pending struct{ Pending bool }
-		if json.Unmarshal(recording.payload, &pending) == nil && pending.Pending {
+		if stillPending(recording) {
 			continue
 		}
 		event := model.Event{ID: id, Project: apitest.BrokerTestProject, Type: recording.kind}
@@ -228,10 +242,6 @@ func recordOwnMessages(t *testing.T, private ...string) ownMessages {
 	for _, event := range []recordedEvent{
 		{recording: "a receipt of a role of the visible project", kind: "comment.delivery", payload: receiptOf("role:legion-brk-reviewer")},
 		{recording: "a receipt of a role of the hidden project", kind: "comment.delivery", payload: receiptOf("role:legion-priv-reviewer")},
-		{
-			recording: "a plan whose need names no issue", kind: model.PlanRecordedEventType,
-			payload: json.RawMessage(`{"tasks": [{"id": "a", "needs": ["b"], "qualified_needs": [{"reference": "b", "issue": "no key"}]}]}`),
-		},
 		{recording: "a visible child", kind: "child.added", payload: json.RawMessage(fmt.Sprintf(`{"child_key": %q}`, names.owner))},
 		{recording: "an undelivered event of the visible project", kind: model.RoleUndeliveredEventType, payload: undeliveredOf(apitest.BrokerTestProject)},
 		{
@@ -258,7 +268,13 @@ func recordOwnMessages(t *testing.T, private ...string) ownMessages {
 	}
 	maps.Copy(recorded, storeEventsOfEachAuthor(t, rig, names.owner))
 	events, whole := wholeOwnMessages(t, rig, recorded)
-	maps.DeleteFunc(recorded, func(id int64, _ recordedEvent) bool { return whole[id].Topic == "" })
+	maps.DeleteFunc(recorded, func(id int64, event recordedEvent) bool {
+		missing := whole[id].Topic == ""
+		if missing != saidElsewhere(event) {
+			t.Errorf("%s has no message on its own subject: %t, want %t", event.recording, missing, !missing)
+		}
+		return missing
+	})
 	for _, project := range private {
 		rig.MakeProjectPrivate(t, project)
 	}
@@ -495,6 +511,18 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 				if got := string(message.Payload[member]); got != want {
 					t.Errorf("%s: %s is %s in the message, want %s", recording, member, got, want)
 				}
+			}
+		}
+	})
+
+	t.Run("no text is told while it cannot be read where the agents work", func(t *testing.T) {
+		for first, what := range []string{"the agents that the events name", "their authors"} {
+			unread := &apitest.FailingStatement{Marker: access.RosterSessionsSQL, Passes: int32(first)}
+			deps := messages.rig.Deps
+			deps.Store = storetest.TracedStore(t, messages.rig.Database, unread)
+			told, err := api.ServerBackgroundForTest(testserver.DirectServer(deps)).OwnSubjectEvents(t.Context(), messages.events)
+			if err == nil || len(told) != 0 || unread.Failed.Load() == 0 {
+				t.Errorf("%s: %d texts were told with the error %v, after %d failed reads; want none, and the failure", what, len(told), err, unread.Failed.Load())
 			}
 		}
 	})

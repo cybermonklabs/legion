@@ -4295,8 +4295,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener can look up no item and no session, so while a project is private, and at an edge listener always, a frame gives the receiving session its own id and no other session's.
   A `session_id` that must stand is then `""` or `null`, never left out where a reader takes that for "nobody": the controller of a project, the session of a step, the recipient of a delivery.
   On the same condition, a frame leaves out the `attempt` of a `step.recorded`, because the listener cannot count the runs that the session sees.
-  `holders` and `previous_holders` of an `issue.role_holders_changed` go whole as soon as one holder is hidden, because a shorter list would look complete, and an empty one says that nobody holds a role.
-  Dispatch's event lists and its live socket leave out the entry of each holder that the reader does not see, so a role that only such an agent holds reads as vacant there, as in the reads of the holders.
+  In a frame that the listener itself cuts, `holders` and `previous_holders` of an `issue.role_holders_changed` go whole as soon as one holder is hidden, because a shorter list would look complete, and an empty one says that nobody holds a role.
+  Dispatch's event lists and its live socket leave out the entry of each holder that the reader does not see, and the message on an issue's own subject is already cut as they are, so a role that only such an agent holds reads as vacant there, to a follower of the issue too, as in the reads of the holders.
   The event stores one holder for each role, so a role with a hidden holder and a visible one can have no holder in the event, while the reads name the visible one.
   A session that a post's own text or address names stays.
   The agent that acted for a person is such a session too, because an `act` has no place for its project: its `session` becomes `dispatch`, without proof, title, directory or token, wherever an actor stands (`contracts.RedactDispatchActors`), and only that agent reads its own id.
@@ -4400,7 +4400,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - While a project is private, the message on an issue's or a project's own subject says what the event lists answer to a reader who sees the public projects and the event's own, and no private one beside it (`tellOwnSubjects` in `internal/dispatch/outbox`, `core.Server.OwnSubjectEvents`).
   The project's Legion daemon, the event store and each other login that reads the stream take those subjects past the listener, so nothing cuts the message for them later.
   The server makes the text with the lists' own functions, so a rule of the lists holds for the message without a second copy of it.
-  It starts from the message that agents get of the event, which has lost the origins of hidden agents (`placedNotices`), so the text never says more than that message.
+  The outbox asks about the event as the database stores it, since its own text for agents may have lost the project that an author's entry names (`placedNotices`), and the lists judge an author by that project too.
+  The message still says no more than that text: each agent that loses its origin there works in a private project other than the event's own, and the lists hide such an agent's origin from this reader.
   An agent that follows such a subject gets this text too, also where it may see more: it reads the rest in Dispatch.
   It gets no `result.recorded` or `result.retracted` of a hidden issue, since the text does not name that issue and the listener gives nobody a result that it cannot place.
   An event that the lists withhold from that reader has no message there, and neither has a `role.undelivered` whose event is of a project hidden from them.

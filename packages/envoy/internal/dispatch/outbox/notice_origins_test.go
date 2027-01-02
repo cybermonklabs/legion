@@ -91,9 +91,9 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 				 values ('OTHER-1', 'OTHER', 1, 'Other issue', '{"kind":"user","id":"alice"}', 'U')`)
 			several, none, elsewhere := placedAgent("several", nil), placedAgent("none", nil), placedAgent("elsewhere", nil)
 			visitor, member := placedAgent("visitor", new("TT")), placedAgent("member", new("OTHER"))
-			message := func(id, issue string, author model.Actor) model.Event {
-				return model.Event{IssueKey: &issue, Type: "message.created", Actor: author, Payload: model.MessageEventPayload{
-					Message: model.Message{ID: id, IssueKey: &issue, Author: author, Body: "from " + author.ID},
+			released := func(issue string, holder model.Actor) model.Event {
+				return model.Event{IssueKey: &issue, Type: "issue.released", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueClaimEventPayload{
+					Key: issue, Reason: "forced", Previous: &model.IssueClaim{Actor: holder, At: fixtureTime},
 				}}
 			}
 			broker := events.NewBroker()
@@ -101,19 +101,18 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 				broker.LeaveRecipients()
 			}
 			written := appendEvents(t, database, broker,
-				message("8f14e45f-ceea-467a-9c1e-000000000001", "TT-1", several),
-				model.Event{IssueKey: new("TT-1"), Type: "comment.created", Actor: none, Payload: model.CommentEventPayload{
-					Comment: model.Comment{ID: "8f14e45f-ceea-467a-9c1e-000000000002", IssueKey: new("TT-1"), Author: none, Body: "from none"},
+				released("TT-1", several),
+				model.Event{IssueKey: new("TT-1"), Type: "issue.claimed", Actor: none, Payload: model.IssueClaimEventPayload{
+					Key: "TT-1", Reason: "takeover",
+					Claim:    &model.IssueClaim{Actor: none, At: fixtureTime},
+					Previous: &model.IssueClaim{Actor: elsewhere, At: fixtureTime},
 				}},
 				model.Event{IssueKey: new("TT-1"), Type: "issue.claimed", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueClaimEventPayload{
 					Key: "TT-1", Reason: "takeover",
 					Claim:    &model.IssueClaim{Actor: none, At: fixtureTime},
 					Previous: &model.IssueClaim{Actor: elsewhere, At: fixtureTime},
 				}},
-				message("8f14e45f-ceea-467a-9c1e-000000000003", "TT-1", elsewhere),
-				message("8f14e45f-ceea-467a-9c1e-000000000004", "TT-1", visitor),
-				message("8f14e45f-ceea-467a-9c1e-000000000005", "TT-1", member),
-				message("8f14e45f-ceea-467a-9c1e-000000000006", "OTHER-1", none),
+				released("TT-1", elsewhere), released("TT-1", visitor), released("TT-1", member), released("OTHER-1", none),
 				model.Event{IssueKey: new("TT-1"), Type: "issue.claimed", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueClaimEventPayload{
 					Key: "TT-1", Reason: "takeover",
 					Claim:    &model.IssueClaim{Actor: elsewhere, At: fixtureTime},
@@ -129,7 +128,7 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 			if recorded == test.byLookup {
 				t.Fatalf("the write recorded the session whose claim ended as a recipient = %t, want %t", recorded, !test.byLookup)
 			}
-			agents := [][]string{{"several"}, {"none"}, {"none", "elsewhere"}, {"elsewhere"}, {"visitor"}, {"member"}, {"none"}, {"elsewhere", "none"}}
+			agents := [][]string{{"several"}, {"none", "elsewhere"}, {"none", "elsewhere"}, {"elsewhere"}, {"visitor"}, {"member"}, {"none"}, {"elsewhere", "none"}}
 
 			questions := &originQuestions{fail: test.fail}
 			publisher := &recordingPublisher{}
@@ -145,8 +144,12 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 				t.Errorf("the batch asked %d times which agents work in a private project, want %d", asked, test.questions)
 			}
 
-			frames, reachedNone := map[string][]string{}, false
+			frames, asked, reachedNone := map[string][]string{}, map[string]string{}, false
 			for _, item := range publisher.all() {
+				if strings.HasPrefix(item.Topic, contracts.DispatchIssueSubject("TT", "TT-1", "")) || strings.HasPrefix(item.Topic, contracts.DispatchIssueSubject("OTHER", "OTHER-1", "")) {
+					asked[item.SourceEventID] = item.Payload
+					continue
+				}
 				frames[item.SourceEventID] = append(frames[item.SourceEventID], item.Payload)
 				reachedNone = reachedNone || item.SourceEventID == strconv.FormatInt(fromNone, 10) && item.Topic == contracts.LegacyAgentSubject("none")
 			}
@@ -170,6 +173,9 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 				if err != nil {
 					t.Fatalf("build the envelope of event %d: %v", event.event.ID, err)
 				}
+				if onItsIssue := asked[strconv.FormatInt(event.event.ID, 10)]; onItsIssue != whole.Payload {
+					t.Errorf("for the subject of its issue, the server was asked what to tell of event %d as\n%s\nwant the whole event\n%s", event.event.ID, onItsIssue, whole.Payload)
+				}
 				cut := false
 				for _, session := range agents[index] {
 					hidden := slices.Contains(test.hidden, session) && (test.fail || event.event.Project != "OTHER")
@@ -180,8 +186,8 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 					checkOrigin(t, whole.Payload, session, false)
 				}
 				for _, frame := range sent {
-					if !cut && frame != whole.Payload {
-						t.Errorf("event %d went out as\n%s\nwant the whole event\n%s", event.event.ID, frame, whole.Payload)
+					if want := event.protected.AddTo(whole.Payload); !cut && frame != want {
+						t.Errorf("event %d went out as\n%s\nwant the whole event\n%s", event.event.ID, frame, want)
 					}
 				}
 			}

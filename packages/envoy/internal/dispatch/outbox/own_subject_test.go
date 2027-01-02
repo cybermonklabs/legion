@@ -25,15 +25,15 @@ import (
 type ownSubjectReader struct {
 	mu       sync.Mutex
 	asked    [][]int64
-	slow     map[string]bool
+	takes    map[string]time.Duration
 	withheld []int64
 	fails    error
 }
 
 func (r *ownSubjectReader) read(ctx context.Context, events []model.Event) (map[int64]model.Event, error) {
-	ids, waits := make([]int64, len(events)), false
+	ids, takes := make([]int64, len(events)), time.Duration(0)
 	for index, event := range events {
-		ids[index], waits = event.ID, waits || r.slow[*event.IssueKey]
+		ids[index], takes = event.ID, max(takes, r.takes[*event.IssueKey])
 	}
 	r.mu.Lock()
 	r.asked = append(r.asked, ids)
@@ -41,8 +41,9 @@ func (r *ownSubjectReader) read(ctx context.Context, events []model.Event) (map[
 	if r.fails != nil {
 		return nil, r.fails
 	}
-	if waits {
-		<-ctx.Done()
+	select {
+	case <-ctx.Done():
+	case <-time.After(takes):
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -184,19 +185,22 @@ func TestAnEventThatWaitsForItsNextTryKeepsItsPlaceAndIsNotRead(t *testing.T) {
 func TestAnIssueWhoseMessagesAreReadSlowlyHoldsUpNoOther(t *testing.T) {
 	t.Parallel()
 	rig := newOwnSubjectRig(t, "TT-1", "TT-2")
-	rig.reader.slow = map[string]bool{"TT-1": true}
+	rig.reader.takes = map[string]time.Duration{"TT-1": time.Hour}
 	first, other, second := rig.says(t, "TT-1"), rig.says(t, "TT-2"), rig.says(t, "TT-1")
 	rig.scan(t)
-	requireIDs(t, "asked", rig.reader.takeAsked(), [][]int64{{first, second, other}, {first}, {other}})
-	requireIDs(t, "on the other issue's subject", rig.told("TT-2"), []int64{other})
-	requireIDs(t, "on the slow issue's subject", rig.told("TT-1"), []int64{})
-	for id, want := range map[int64]int{first: 1, second: 0} {
+	requireIDs(t, "asked", rig.reader.takeAsked(), [][]int64{{first, second, other}, {first}})
+	for id, want := range map[int64]int{first: 1, second: 0, other: 0} {
 		if attempts, _ := nextAttempt(t, rig.database, id); attempts != want {
-			t.Errorf("event %d of the slow issue has %d attempts, want %d", id, attempts, want)
+			t.Errorf("event %d has %d attempts, want %d", id, attempts, want)
 		}
 	}
+	rig.triesAt(t, "null", first, second, other)
+	rig.scan(t)
+	requireIDs(t, "asked by the next pass", rig.reader.takeAsked(), [][]int64{{first, second, other}, {other}, {first}})
+	requireIDs(t, "on the other issue's subject", rig.told("TT-2"), []int64{other})
+	requireIDs(t, "on the slow issue's subject", rig.told("TT-1"), []int64{})
 
-	rig.reader.slow = nil
+	rig.reader.takes = nil
 	rig.triesAt(t, "null", first, second)
 	rig.scan(t)
 	requireIDs(t, "on the slow issue's subject once it is read", rig.told("TT-1"), []int64{first, second})
@@ -227,11 +231,12 @@ func TestTheReadsOfOnePassAreBoundAndReachEachIssueInLaterPasses(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		const issues = 20
-		reader := &ownSubjectReader{slow: map[string]bool{}}
+		takes := []time.Duration{time.Hour, 0, 1500 * time.Millisecond, time.Hour}
+		reader := &ownSubjectReader{takes: map[string]time.Duration{}}
 		var waiting []ownSubjectAsk
 		for number := range issues {
 			issue := fmt.Sprintf("TT-%d", number)
-			reader.slow[issue] = number < issues/2
+			reader.takes[issue] = takes[number%len(takes)]
 			for event := range 2 {
 				waiting = append(waiting, ownSubjectAsk{owner: issue, event: model.Event{ID: int64(2*number + event), IssueKey: &issue}})
 			}
@@ -251,15 +256,15 @@ func TestTheReadsOfOnePassAreBoundAndReachEachIssueInLaterPasses(t *testing.T) {
 					waiting[index].attempts++
 				}
 			}
-			if !slices.ContainsFunc(waiting, func(ask ownSubjectAsk) bool { return !reader.slow[ask.owner] }) {
+			if !slices.ContainsFunc(waiting, func(ask ownSubjectAsk) bool { return reader.takes[ask.owner] != time.Hour }) {
 				break
 			}
-			if pass == issues {
-				t.Fatalf("after %d passes, events of issues that are read at once still wait: %v", pass, waiting)
+			if pass == 2*issues {
+				t.Fatalf("after %d passes, events of issues that are read within the limit still wait: %v", pass, waiting)
 			}
 		}
 		for _, asked := range reader.takeAsked() {
-			if len(asked) == 1 && asked[0] < issues && asked[0]%2 == 1 {
+			if len(asked) == 1 && asked[0]%2 == 1 && takes[asked[0]/2%int64(len(takes))] == time.Hour {
 				t.Errorf("event %d was read, though the event before it of the same issue could not be", asked[0])
 			}
 		}
