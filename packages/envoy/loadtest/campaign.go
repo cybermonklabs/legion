@@ -2058,7 +2058,7 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 
 // startMove makes a move's Job, or none while something holds the move.
 func (c *campaign) startMove(ctx context.Context, d *campaignDump, cp *campaignCopy) (*campaignJob, error) {
-	if cp.Dead != "" || c.searchIndexHolds(d, cp) || c.firstMoveHeld(cp) || c.moveAwaitsWord(cp) {
+	if cp.Dead != "" || c.searchIndexHolds(d, cp) || c.firstMoveHeld(cp) {
 		return nil, nil
 	}
 	if waits, err := c.waitsForClones(ctx, d, cp); err != nil || waits {
