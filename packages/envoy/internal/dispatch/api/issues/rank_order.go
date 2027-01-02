@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,6 +18,8 @@ const (
 	rankOrderPlaces  = 4
 	rankOrderRest    = time.Second
 	rankOrderGiveWay = 200 * time.Millisecond
+	rankOrderLook    = 5 * time.Second
+	rankOrderRead    = 5 * time.Second
 )
 
 type rankOrderTurn struct {
@@ -29,12 +30,16 @@ type rankOrderTurn struct {
 // RunRankOrders publishes the delivery order of each project that a committed write staged, until ctx
 // ends, and returns once no project is at work. A project has one goroutine at a time, so writes that
 // come while its order is read cost one more read, and one that failed waits rankOrderRest without
-// holding a place. Only the holder of the outbox's publisher hold runs it.
+// holding a place. It also looks for waiting projects every rankOrderLook, because a notice is lost
+// where the connection that listens for it died without an error. Only the holder of the outbox's
+// publisher hold runs it.
 //
 // An order is read in a snapshot, without the project's lock, so no write waits for the read. It is
-// stored in a transaction that takes that lock first, and only if its revision is above the last
-// published one. The keys do not decide: an order that went away and came back can have been read by
-// a daemon in between, which then needs the event.
+// stored in a transaction that takes that lock first, and only if the rows that asked for it still
+// wait and its revision is above the last published one. Rows that are gone were taken by a server of
+// an earlier build, which read the order later and publishes nothing where the keys are those of the
+// last event. Here the keys do not decide: an order that went away and came back can have been read
+// by a daemon in between, which then needs the event.
 func (s *Server) RunRankOrders(ctx context.Context, wake <-chan struct{}) {
 	ctx = store.WithSystemWork(poolguard.ForConcurrentWorker(ctx))
 	var turns sync.WaitGroup
@@ -51,6 +56,8 @@ func (s *Server) RunRankOrders(ctx context.Context, wake <-chan struct{}) {
 			}
 		})
 	}
+	look := s.Clock().NewTimer(rankOrderLook)
+	defer look.Stop()
 	const everyProject = ""
 	taken, running := map[string]bool{}, 0
 	for {
@@ -58,6 +65,8 @@ func (s *Server) RunRankOrders(ctx context.Context, wake <-chan struct{}) {
 		case <-ctx.Done():
 			return
 		case <-wake:
+		case <-look.C():
+			look.Reset(rankOrderLook)
 		case project := <-rested:
 			delete(taken, project)
 		case turn := <-ended:
@@ -104,6 +113,8 @@ func (s *Server) RunRankOrders(ctx context.Context, wake <-chan struct{}) {
 }
 
 func (s *Server) projectsAwaitingRankOrder(ctx context.Context) ([]string, error) {
+	ctx, cancel := s.Clock().WithTimeout(ctx, rankOrderRead)
+	defer cancel()
 	rows, err := s.Deps.Store.Pool.Query(ctx, `select project_key from delivery_rank_order_wakes
 		where advanced group by project_key order by min(writer), project_key`)
 	if err != nil {
@@ -127,7 +138,8 @@ type pendingRankOrder struct {
 }
 
 func (s *Server) readPendingRankOrder(ctx context.Context, project string) (pendingRankOrder, error) {
-	ctx = store.WithSystemWork(ctx)
+	ctx, cancel := s.Clock().WithTimeout(store.WithSystemWork(ctx), rankOrderRead)
+	defer cancel()
 	pending := pendingRankOrder{project: project}
 	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `select coalesce(array_agg(writer), '{}') from delivery_rank_order_wakes
@@ -147,11 +159,16 @@ func (s *Server) publishRankOrder(ctx context.Context, pending pendingRankOrder)
 	if err := s.Deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
 		Name: "project-order", Subject: pending.project, GiveWay: rankOrderGiveWay,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-			return store.LockOwner(ctx, tx, store.ProjectOwner(pending.project))
+			if err := store.LockOwner(ctx, tx, store.ProjectOwner(pending.project)); err != nil {
+				return err
+			}
+			_, err := store.LockRows(ctx, tx, `select 1 from projects where key = $1 for no key update`, pending.project)
+			return err
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `delete from delivery_rank_order_wakes where project_key = $1 and writer = any($2)`,
-				pending.project, pending.writers); err != nil || pending.order.Unread != nil {
+			taken, err := tx.Exec(ctx, `delete from delivery_rank_order_wakes where project_key = $1 and writer = any($2)`,
+				pending.project, pending.writers)
+			if err != nil || taken.RowsAffected() == 0 || pending.order.Unread != nil {
 				return err
 			}
 			var newest int64
@@ -160,11 +177,15 @@ func (s *Server) publishRankOrder(ctx context.Context, pending pendingRankOrder)
 				order by seq desc limit 1), 0)`, pending.project).Scan(&newest); err != nil || pending.order.Revision <= newest {
 				return err
 			}
-			event, err := issuekit.Of(s.Server).RankOrderEvent(ctx, tx, pending.project, model.Actor{Kind: "system", ID: "dispatch"}, pending.order)
+			project, err := s.LoadProject(ctx, tx, pending.project)
 			if err != nil {
 				return err
 			}
-			published, err = s.Deps.Events.Append(ctx, tx, event)
+			published, err = s.Deps.Events.Append(ctx, tx, model.ProjectUpdated.New(
+				model.Event{ProjectKey: &pending.project}, model.Actor{Kind: "system", ID: "dispatch"}, model.ProjectUpdatedEventPayload{
+					Project: project, Changed: []string{model.ProjectRankOrderField},
+					RankOrder: &model.ProjectRankOrder{Revision: pending.order.Revision, Keys: pending.order.Keys},
+				}))
 			return err
 		},
 	}); err != nil {

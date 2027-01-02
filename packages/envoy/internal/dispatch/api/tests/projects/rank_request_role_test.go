@@ -129,14 +129,14 @@ func TestAnIssueWriteFindsTheOrderOfAProjectThatItsWriterDoesNotSee(t *testing.T
 	requests, outsider := rankOutsiderOn(t, rig)
 	ctx := store.WithViewer(t.Context(), outsider)
 	if err := pgx.BeginFunc(ctx, requests, func(tx pgx.Tx) error {
-		found, err := api.ServerLockRankOrdersForTest(rig.Served, ctx, tx, []string{blocker}, model.Actor{Kind: "user", ID: rankOutsider})
+		found, err := deliveryrank.AffectedProjects(ctx, tx, []deliveryrank.Seed{{Issue: blocker, Gate: true, Moves: true}})
 		if err != nil {
 			return err
 		}
 		want := []string{apitest.BrokerTestProject, apitest.PrivateTestProject}
 		slices.Sort(want)
-		if !slices.Equal(found, want) {
-			t.Errorf("a write of %s finds the orders of %v, want those of %v, since %s waits for it", blocker, found, want, hidden)
+		if !slices.Equal(found.Moved, want) {
+			t.Errorf("a close of %s finds the orders of %v, want those of %v, since %s waits for it", blocker, found.Moved, want, hidden)
 		}
 		var seen int
 		if err := tx.QueryRow(ctx, `select count(*) from issues where key = $1`, hidden).Scan(&seen); err != nil {
@@ -147,7 +147,7 @@ func TestAnIssueWriteFindsTheOrderOfAProjectThatItsWriterDoesNotSee(t *testing.T
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("lock the orders that a write of %s moves: %v", blocker, err)
+		t.Fatalf("find the orders that a close of %s moves: %v", blocker, err)
 	}
 }
 

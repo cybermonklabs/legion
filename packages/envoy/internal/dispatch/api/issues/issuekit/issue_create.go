@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -662,7 +663,11 @@ func (s *Server) openIssueCreate(
 			return opened, err
 		}
 	}
-	ranks, err := s.LockRankProjects(ctx, tx, RankWrite{Seeds: blockers})
+	seeds := make([]deliveryrank.Seed, len(blockers))
+	for index, blocker := range blockers {
+		seeds[index] = deliveryrank.Seed{Issue: blocker, Moves: true}
+	}
+	ranks, err := s.LockRankProjects(ctx, tx, seeds)
 	if err != nil {
 		return opened, err
 	}

@@ -8,7 +8,9 @@ body: |-
   order of the one before it with a higher `revision`. `GET /api/v2/projects/{key}/rank-order`
   still gives the order at the moment of the read. A change that cannot move the order, such
   as a step from in progress to testing or a new priority, raises no revision and sends no
-  event.
+  event. A new parent or a new place always does, also where the order stays as it was. Dispatch
+  works on the orders of at most four projects at once, and publishes none while it cannot reach
+  NATS: the orders wait and follow afterwards.
 time: 2027-01-01T13:00:00Z
 custom:
     Issue: INFRA-10403

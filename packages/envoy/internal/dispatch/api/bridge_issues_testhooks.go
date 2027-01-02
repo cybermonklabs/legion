@@ -138,7 +138,3 @@ var ServerShapeComponentsReasonsForTest = func(s *server, arg0 *http.Request, ar
 var ServerWriteIssueForTest = func(s *server, ctx context.Context, call core.IssueWriteCall) (issuekit.IssueWriteResult, error) {
 	return issuekit.Of(s.Server).WriteIssue(ctx, call)
 }
-
-func ServerLockRankOrdersForTest(v *server, ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) ([]string, error) {
-	return issuekit.Of(v.Server).LockRankOrders(ctx, tx, issuekit.RankWrite{Seeds: seeds}, actor)
-}

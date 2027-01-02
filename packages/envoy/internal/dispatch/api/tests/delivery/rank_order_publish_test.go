@@ -5,6 +5,7 @@ package delivery_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -286,17 +288,7 @@ func TestTheOrderOfOneProjectDoesNotWaitForAnother(t *testing.T) {
 	rig := newOrderRig(t)
 	slow, quick := rig.todo(t, "SLOW", "m")[0], rig.todo(t, "QUICK", "m")[0]
 	publisher, held := rig.heldPublisher(t)
-	wake := make(chan struct{}, 1)
-	ctx, cancel := context.WithCancel(t.Context())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		api.ServerRunRankOrdersFuncForTest(publisher)(ctx, wake)
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		testwait.Receive(t, "the publisher to stop", stopped)
-	})
+	wake := runPublisher(t, publisher)
 	arrives := func(project string) {
 		t.Helper()
 		testwait.Until(t, "the order of "+project, func() (int, bool) {
@@ -315,6 +307,76 @@ func TestTheOrderOfOneProjectDoesNotWaitForAnother(t *testing.T) {
 	}
 	held.Let()
 	arrives("SLOW")
+}
+
+func runPublisher(t *testing.T, publisher *api.ServerForTest) chan<- struct{} {
+	t.Helper()
+	wake := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		api.ServerRunRankOrdersFuncForTest(publisher)(ctx, wake)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.Receive(t, "the publisher to stop", stopped)
+	})
+	return wake
+}
+
+func TestAnOrderWhoseNoticeWasLostIsPublishedAtTheNextLook(t *testing.T) {
+	t.Parallel()
+	rig := newOrderRig(t)
+	issue := rig.todo(t, "CORE", "m")[0]
+	fake := clocktest.New(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	runPublisher(t, testserver.DirectServer(core.Deps{Store: rig.database, Events: rig.events, Clock: fake}))
+	look := fake.Now().Add(5 * time.Second)
+	for count := 1; count <= 2; count++ {
+		fake.AwaitArmedAt(t, "the publisher's next look at the rows", look)
+		rig.save(t, issue, []string{"in_progress", "todo"}[count-1])
+		fake.Set(look.Add(-time.Nanosecond))
+		if orders := rig.published(t, "CORE"); len(orders) != count-1 {
+			t.Fatalf("CORE published %v before the look and with no notice, want %d orders", orders, count-1)
+		}
+		fake.Set(look)
+		testwait.Until(t, "the order whose notice was lost", func() (int, bool) {
+			orders := len(rig.published(t, "CORE"))
+			return orders, orders == count
+		})
+		look = look.Add(5 * time.Second)
+	}
+}
+
+func TestAReadOfAnOrderThatNeverReturnsEndsAndIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	rig := newOrderRig(t)
+	issue := rig.todo(t, "CORE", "m")[0]
+	rig.save(t, issue, "in_progress")
+	fake := clocktest.New(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	holder, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `lock table issue_links in access exclusive mode`); err != nil {
+		t.Fatalf("hold the table of the links: %v", err)
+	}
+	wake := runPublisher(t, testserver.DirectServer(core.Deps{Store: rig.database, Events: rig.events, Clock: fake}))
+	wake <- struct{}{}
+	apitest.WaitForDatabaseLocks(t, holder, 1)
+	saved := fake.Now()
+	fake.Set(saved.Add(5 * time.Second))
+	fake.AwaitArmedAt(t, "the rest after the read that was ended", saved.Add(6*time.Second))
+	apitest.WaitForDatabaseLocks(t, holder, 0)
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatalf("give the table of the links back: %v", err)
+	}
+	fake.Set(saved.Add(6 * time.Second))
+	testwait.Until(t, "the order whose first read never returned", func() (int, bool) {
+		orders := len(rig.published(t, "CORE"))
+		return orders, orders == 1
+	})
 }
 
 const (
@@ -358,6 +420,59 @@ func TestTheNewestOrderEventIsRightWhereAnEarlierServerPutsThePublishedOrderBack
 	newestOrderEventIsRight(t, func(t *testing.T, rig orderRig, keys []string) { rig.saveOfAnEarlierServer(t, keys[2], "todo") })
 }
 
+func TestALateOrderIsNotPublishedOnceAnEarlierServerTookItsRows(t *testing.T) {
+	t.Parallel()
+	rig := newOrderRig(t)
+	keys := rig.todo(t, "CORE", "m", "n", "o")
+	rig.save(t, keys[0], "in_progress")
+	rig.publishAll(t)
+	rig.save(t, keys[2], "backlog")
+	late := rig.readPending(t, "CORE")
+	rig.save(t, keys[2], "todo")
+	rig.publishOfAnEarlierServer(t, "CORE")
+	rig.publish(t, late)
+	want, orders := rig.read(t, "CORE"), rig.published(t, "CORE")
+	if newest := orders[len(orders)-1]; !slices.Equal(newest.Keys, want.Keys) {
+		t.Errorf("the newest event names %v, want %v (all events: %+v)", newest.Keys, want.Keys, orders)
+	}
+	if waiting := rig.waiting(t, "CORE"); waiting != 0 {
+		t.Errorf("%d rows wait, want none: no later publish would put a wrong order right", waiting)
+	}
+}
+
+func (rig orderRig) publishOfAnEarlierServer(t *testing.T, project string) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+		if err := store.LockOwner(t.Context(), tx, store.ProjectOwner(project)); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(t.Context(), `delete from delivery_rank_order_wakes where project_key = $1 and advanced`, project)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		order, err := deliveryrank.ReadProjectOrder(t.Context(), tx, project)
+		if err != nil {
+			return err
+		}
+		var previous []string
+		if err := tx.QueryRow(t.Context(), `select payload #> '{rank_order,keys}' from events
+			where project_key = $1 and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object'
+			order by seq desc limit 1`, project).Scan(&previous); err != nil || slices.Equal(previous, order.Keys) {
+			return err
+		}
+		return rig.appendOrder(t, tx, project, order)
+	}); err != nil {
+		t.Fatalf("the publish of an earlier server: %v", err)
+	}
+}
+
+func (rig orderRig) appendOrder(t *testing.T, tx pgx.Tx, project string, order deliveryrank.ProjectOrder) error {
+	t.Helper()
+	_, err := rig.events.Append(t.Context(), tx, model.ProjectUpdated.New(model.Event{ProjectKey: &project}, model.Actor{Kind: "user", ID: "alice"},
+		model.ProjectUpdatedEventPayload{Changed: []string{model.ProjectRankOrderField}, RankOrder: &model.ProjectRankOrder{Revision: order.Revision, Keys: order.Keys}}))
+	return err
+}
+
 func (rig orderRig) saveOfAnEarlierServer(t *testing.T, issue, status string) {
 	t.Helper()
 	project := core.LegionProjectOfForTest(issue)
@@ -375,9 +490,7 @@ func (rig orderRig) saveOfAnEarlierServer(t *testing.T, issue, status string) {
 		if err != nil {
 			return err
 		}
-		_, err = rig.events.Append(t.Context(), tx, model.ProjectUpdated.New(model.Event{ProjectKey: &project}, model.Actor{Kind: "user", ID: "alice"},
-			model.ProjectUpdatedEventPayload{Changed: []string{model.ProjectRankOrderField}, RankOrder: &model.ProjectRankOrder{Revision: order.Revision, Keys: order.Keys}}))
-		return err
+		return rig.appendOrder(t, tx, project, order)
 	}); err != nil {
 		t.Fatalf("the save of an earlier server: %v", err)
 	}
@@ -464,7 +577,7 @@ func TestAnOrderThatWaitedForAProcessIsPublishedWithNoNotice(t *testing.T) {
 
 func TestAnOrderIsPublishedWithinTenSecondsOfItsSave(t *testing.T) {
 	t.Parallel()
-	const ordered, oneByOne, atOnce, limit = 600, 20, 10, 10 * time.Second
+	const ordered, oneByOne, atOnce, limit = 600, 20, 10, 10
 	tour := testserver.NewRouteTour(t)
 	keys := apitest.CreateListedIssues(t, tour.Handler, "CORE", oneByOne+atOnce)
 	apitest.SeedExec(t, tour.Database, "the order of CORE", `
@@ -473,50 +586,53 @@ func TestAnOrderIsPublishedWithinTenSecondsOfItsSave(t *testing.T) {
 		  from generate_series(1001, 1000 + $1::int) n`, ordered)
 	apitest.SeedExec(t, tour.Database, "the issues to close", `update issues set status = 'in_progress' where key = any($1)`, keys)
 	testserver.RunTaskDependencyOutbox(t, tour)
-	closes := func(key string) error {
+	answers := make(chan error, len(keys))
+	closes := func(key string) {
 		response := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": "done"}, "alice")
 		if response.Code != http.StatusOK {
-			return fmt.Errorf("close %s: %d %s", key, response.Code, response.Body.String())
+			answers <- fmt.Errorf("close %s: %d %s", key, response.Code, response.Body.String())
 		}
-		return nil
 	}
-	for _, key := range keys[:oneByOne] {
-		if err := closes(key); err != nil {
+	go func() {
+		for _, key := range keys[:oneByOne] {
+			closes(key)
+		}
+		for _, key := range keys[oneByOne:] {
+			go closes(key)
+		}
+	}()
+	late := map[string]float64{}
+	testwait.Until(t, "an order without each closed issue", func() (int, bool) {
+		select {
+		case err := <-answers:
+			t.Fatal(err)
+		default:
+		}
+		rows, err := tour.Database.Pool.Query(t.Context(), `
+			select key, extract(epoch from clock_timestamp() - closed_at)::float8 from issues
+			 where key = any($1) and closed_at is not null and exists (
+				select 1 from events where project_key = 'CORE' and type = 'project.updated'
+				   and jsonb_typeof(payload->'rank_order') = 'object' and not payload #> '{rank_order,keys}' ? issues.key)`, keys)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	answers := make(chan error, atOnce)
-	for _, key := range keys[oneByOne:] {
-		go func() { answers <- closes(key) }()
-	}
-	for range atOnce {
-		if err := testwait.Receive(t, "the closes at once", answers); err != nil {
+		var key string
+		var since float64
+		if _, err := pgx.ForEachRow(rows, []any{&key, &since}, func() error {
+			if _, known := late[key]; !known {
+				late[key] = since
+			}
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	type lateness struct {
-		unpublished int
-		worst       time.Duration
-	}
-	late := testwait.Until(t, "an order for each close", func() (lateness, bool) {
-		var seen lateness
-		var seconds float64
-		if err := tour.Database.Pool.QueryRow(t.Context(), `
-			select count(*) filter (where published.at is null), coalesce(max(extract(epoch from published.at - closes.created_at)), 0)::float8
-			  from events closes left join lateral (
-				select min(created_at) as at from events
-				 where project_key = 'CORE' and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object'
-				   and not payload #> '{rank_order,keys}' ? closes.issue_key and created_at >= closes.created_at) published on true
-			 where closes.type = 'issue.closed' and closes.issue_key = any($1)`, keys).Scan(&seen.unpublished, &seconds); err != nil {
-			t.Fatal(err)
-		}
-		seen.worst = time.Duration(seconds * float64(time.Second))
-		return seen, seen.unpublished == 0
+		return len(late), len(late) == len(keys)
 	})
-	if late.worst > limit {
-		t.Errorf("the order came %s after its save, want at most %s", late.worst, limit)
+	worst := slices.Max(slices.Collect(maps.Values(late)))
+	if worst > limit {
+		t.Errorf("an order was seen %.1f s after its close, want at most %d s", worst, limit)
 	}
-	t.Logf("the order came at most %s after its save", late.worst)
+	t.Logf("each order was seen at most %.1f s after its close", worst)
 	orders := apitest.RankOrderPublications(t, tour.Database, "CORE")
 	if newest := orders[len(orders)-1].Payload.RankOrder.Keys; len(newest) != ordered {
 		t.Errorf("the last event names %d issues, want %d", len(newest), ordered)

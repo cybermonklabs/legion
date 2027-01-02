@@ -3,7 +3,6 @@
 package closes_test
 
 import (
-	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -42,9 +40,9 @@ func TestACloseReadsNoOrder(t *testing.T) {
 		t.Run([]string{"PATCH", "PUT state"}[at], func(t *testing.T) {
 			read := map[string]int64{}
 			for project := range orders {
-				before := issueRowsRead(t, single)
+				before := apitest.TableRowsRead(t, single, "issues")
 				apitest.RequireTaken(t, "close "+closing[project][at], route.send(t, closer, closing[project][at], "done"), http.StatusOK)
-				read[project] = issueRowsRead(t, single) - before
+				read[project] = apitest.TableRowsRead(t, single, "issues") - before
 			}
 			if few, many := read["FEW"], read["MANY"]; few <= 0 || many <= 0 || max(few, many)-min(few, many) > spread {
 				t.Errorf("a close read %d rows of issues with %d in the order and %d with %d, want both above zero and at most %d apart",
@@ -52,16 +50,4 @@ func TestACloseReadsNoOrder(t *testing.T) {
 			}
 		})
 	}
-}
-
-func issueRowsRead(t *testing.T, single *store.Store) int64 {
-	t.Helper()
-	apitest.SeedExec(t, single, "flush the connection's statistics", `select pg_stat_force_next_flush()`)
-	var rows int64
-	if err := single.Pool.QueryRow(t.Context(), `
-		select seq_tup_read + coalesce(idx_tup_fetch, 0) from pg_stat_user_tables where relname = 'issues'
-	`).Scan(&rows); err != nil {
-		t.Fatal(fmt.Errorf("read the statistics of issues: %w", err))
-	}
-	return rows
 }

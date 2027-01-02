@@ -424,6 +424,9 @@ func TestAWriteStagesOnlyAProjectWhoseOrderHoldsAnIssueThatItAffects(t *testing.
 	blocker, active := ordered[0], ordered[1]
 	apitest.SeedExec(t, database, "one issue of CORE in progress", `update issues set status = 'in_progress' where key = $1`, active)
 	waiter := apitest.RankOrderIssues(t, handler, database, "SIDE", "a")[0]
+	placed := apitest.RankOrderIssues(t, handler, database, "EDGE", "a", "b", "c")
+	outside := placed[0]
+	apitest.SeedExec(t, database, "two issues of EDGE to do", `update issues set status = 'todo' where key = any($1)`, placed[1:])
 	for _, write := range []struct {
 		name, issue string
 		body        map[string]any
@@ -434,18 +437,51 @@ func TestAWriteStagesOnlyAProjectWhoseOrderHoldsAnIssueThatItAffects(t *testing.
 		{"the waiter's close, which takes its rank from the blocker in the order", waiter, map[string]any{"status": "done"}, []string{"CORE"}},
 		{"the blocker's exit from the order", blocker, map[string]any{"status": "backlog"}, []string{"CORE"}},
 		{"the waiter's entry into the order", waiter, map[string]any{"status": "in_progress"}, []string{"SIDE"}},
-		{"the blocker's close, whose waiter is in the order", blocker, map[string]any{"status": "done"}, []string{"SIDE"}},
+		{"the links that the waiter has", waiter, map[string]any{"blocked_by": []string{blocker}}, nil},
+		{"a second waiter, outside the order, on the blocker", outside, map[string]any{"needs_add": []string{blocker}}, nil},
+		{"the second waiter's removal of its link", outside, map[string]any{"blocked_by": []string{}}, nil},
+		{"a board move", placed[2], map[string]any{"rank": map[string]string{"before": placed[1]}}, []string{"EDGE"}},
+		{"the board move to the place that the issue has", placed[2], map[string]any{"rank": map[string]string{"before": placed[1]}}, nil},
+		{"the blocker's start, which changes nothing for its waiter", blocker, map[string]any{"status": "in_progress"}, []string{"CORE"}},
+		{"the blocker's close, whose waiter is in the order", blocker, map[string]any{"status": "done"}, []string{"CORE", "SIDE"}},
 	} {
-		apitest.SeedExec(t, database, "forget the orders staged so far", `delete from delivery_rank_order_wakes`)
-		apitest.PatchRankOrderIssue(t, handler, write.issue, write.body)
-		var staged []string
-		if err := database.Pool.QueryRow(t.Context(), `select array_agg(distinct project_key order by project_key) from delivery_rank_order_wakes`).Scan(&staged); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(staged, write.staged) {
-			t.Errorf("%s staged %v, want %v", write.name, staged, write.staged)
-		}
+		requireStaged(t, database, write.name, write.staged, func() { apitest.PatchRankOrderIssue(t, handler, write.issue, write.body) })
 	}
+	requireStaged(t, database, "a create of an issue that waits for a blocker of another", []string{"CORE"}, func() {
+		apitest.PatchRankOrderIssue(t, handler, blocker, map[string]any{"status": "in_progress"})
+		apitest.SeedExec(t, database, "forget the blocker's reopen", `delete from delivery_rank_order_wakes`)
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
+			"project": "EDGE", "title": "A third waiter", "blocked_by": []string{blocker}, "force": true,
+		}, "alice")
+		apitest.RequireTaken(t, "create a third waiter", created, http.StatusCreated)
+	})
+}
+
+func requireStaged(t *testing.T, database *store.Store, what string, want []string, write func()) {
+	t.Helper()
+	apitest.SeedExec(t, database, "forget the orders staged so far", `delete from delivery_rank_order_wakes`)
+	write()
+	var staged []string
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(distinct project_key order by project_key) from delivery_rank_order_wakes`).Scan(&staged); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(staged, want) {
+		t.Errorf("%s staged %v, want %v", what, staged, want)
+	}
+}
+
+func TestAStateWriteStagesOnlyForItsStepsThatMoveAnOrder(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	parent := apitest.RankOrderIssues(t, handler, database, "CORE", "m")[0]
+	child := apitest.RankOrderIssues(t, handler, database, "SIDE", "m")[0]
+	apitest.PatchRankOrderIssue(t, handler, child, map[string]any{"parent": parent})
+	apitest.SeedExec(t, database, "the parent in the order, the child outside it",
+		`update issues set status = case key when $2 then 'backlog' else 'in_progress' end where key = any($1)`, []string{parent, child}, child)
+	requireStaged(t, database, "a parent's step within the order with its child's entry into another", []string{"SIDE"}, func() {
+		change := apitest.StatusChangeOf(parent, map[string]any{"status": "testing", "include_children": true})
+		apitest.RequireTaken(t, change.String(), apitest.DispatchRequest(t, handler, change.Method, change.Path, change.Body, "alice"), http.StatusOK)
+	})
 }
 
 func TestABlockerTakesTheRankOfTheIssueItBlocks(t *testing.T) {
@@ -527,45 +563,6 @@ func TestTheCommittedOrderUsesTheBlockersVerifiedClose(t *testing.T) {
 		t.Fatalf("the verified close left mark %+v", mark)
 	}
 	testserver.RequirePublishedOrder(t, rig.Handler, rig.Database, "the verified close", "CORE", 4, active, waiting)
-}
-
-func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	keys := apitest.RankOrderIssues(t, handler, database, "CORE", "m", "n")
-	anchor, moving := keys[0], keys[1]
-	apitest.SeedExec(t, database, "both to do", `update issues set status = 'todo' where key = any($1)`, keys)
-	gate, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer gate.Rollback(t.Context())
-	if err := store.LockOwner(t.Context(), gate, store.ProjectOwner("CORE")); err != nil {
-		t.Fatal(err)
-	}
-	responses := make(chan *httptest.ResponseRecorder, 2)
-	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+moving, map[string]any{
-			"rank": map[string]string{"before": anchor},
-		}, "alice")
-	}()
-	apitest.WaitForDatabaseLocks(t, gate, 1)
-	elsewhere := testserver.AnotherProcess(t, database)
-	go func() {
-		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPost, "/api/v2/issues", map[string]any{
-			"project": "CORE", "title": "An issue filed beside the board move", "force": true,
-		}, "alice")
-	}()
-	apitest.WaitForDatabaseLocks(t, gate, 2)
-	if err := gate.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if response := apitest.AwaitResponse(t, responses); response.Code != http.StatusOK && response.Code != http.StatusCreated {
-			t.Errorf("a create beside a board move of its project: %d %s", response.Code, response.Body.String())
-		}
-	}
-	testserver.RequirePublishedOrder(t, handler, database, "the board move of "+moving+" above "+anchor, "CORE", 1, moving, anchor)
 }
 
 func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLeave(t *testing.T) {

@@ -135,6 +135,36 @@ func TestAnIssueWriteDoesNotWaitForTheRowOfAnotherProjectWhoseOrderItMoves(t *te
 	}
 }
 
+func TestAWriteThatFeedsTwoControllersTakesTheirProjectsInTheOrderOfTheKeys(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "ABOVE", "TEAM")
+	apitest.PublishControllers(t, database, "ABOVE", "TEAM")
+	for _, planted := range []map[string]any{
+		{"project": "TEAM", "title": "The parent", "priority": 2},
+		{"project": "ABOVE", "title": "A child in another project", "parent": "TEAM-1"},
+	} {
+		apitest.RequireTaken(t, "create an issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", planted, "alice"), http.StatusCreated)
+	}
+	apitest.SeedExec(t, database, "close both issues", `update issues set status = 'done', closed_at = now()`)
+	since := newestEventID(t, database)
+	other := beginFeed(t, database)
+	takeFreeProjectRow(t, other, "ABOVE", "before the write")
+
+	answered := apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEAM-1", map[string]any{"status": "in_progress", "priority": 1}, "alice")
+	awaitWaiting(t, database, "the reopen with a priority to wait for the row of ABOVE", 1)
+	takeFreeProjectRow(t, other, "TEAM", "while the write waits for the row of ABOVE")
+	if err := other.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the other write: %v", err)
+	}
+	apitest.RequireTaken(t, "the reopen with a priority", apitest.AwaitResponse(t, answered), http.StatusOK)
+	for _, project := range []string{"ABOVE", "TEAM"} {
+		if feeds := feedsSince(t, database, since)[project]; len(feeds) == 0 {
+			t.Errorf("the write told the controller of %s nothing, so it never needed that row", project)
+		}
+	}
+}
+
 func awaitWaiting(t *testing.T, database *store.Store, what string, want int) (atLock int) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {

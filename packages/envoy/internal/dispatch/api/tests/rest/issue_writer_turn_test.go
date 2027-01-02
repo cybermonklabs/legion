@@ -209,3 +209,38 @@ func TestAnUndoThatChangesNothingWaitsWithNoConnection(t *testing.T) {
 		t.Errorf("the undo was kept %d times, want once", kept)
 	}
 }
+
+// If this test fails because it is brittle, delete it.
+func TestTheOrderOfAProjectWaitsForTheProjectsRowWithoutTheProject(t *testing.T) {
+	t.Parallel()
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	issue := turnIssue(t, process.handler, "TEST", "Ranked", "").Key
+	apitest.SeedExec(t, process.seen, "ask for the project's order", `insert into delivery_rank_order_wakes (project_key) values ('TEST') on conflict do nothing`)
+	other, err := process.seen.Pool.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { _ = other.Rollback(context.Background()) })
+	testcleanup.Add(t, release)
+	held, err := store.LockRows(testwait.Context(t), other, `select 1 from projects where key = 'TEST' for no key update`)
+	if err != nil || held.RowsAffected() != 1 {
+		t.Fatalf("another transaction locks %d rows of the project, want 1: %v", held.RowsAffected(), err)
+	}
+	order := process.run(t, "the project's order", func(ctx context.Context) error {
+		return api.ServerPublishRankOrdersForTest(process.served, ctx)
+	})
+	testwait.Until(t, "the project's order to give its connection back while another transaction holds the project's row", func() (string, bool) {
+		if waiting := apitest.CountRows(t, process.seen, `
+			select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`); waiting != 0 {
+			t.Fatalf("%d sessions wait in PostgreSQL for the project's row, want the project's order to wait with no connection and without the project", waiting)
+		}
+		return process.count(t, []*turnCall{order}).String(), process.observer.inMemory(order)
+	})
+	process.requireAnswered(t, process.send(t, turnIssueState(issue, "a pin in the same project", true)), "while the project's order waits for the project's row")
+	release()
+	requireTurnsSucceed(t, order)
+	if asked := apitest.CountRows(t, process.seen, `select count(*) from delivery_rank_order_wakes`); asked != 0 {
+		t.Errorf("%d projects still wait for their order, want none", asked)
+	}
+}

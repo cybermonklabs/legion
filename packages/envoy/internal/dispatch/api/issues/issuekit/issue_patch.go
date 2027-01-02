@@ -492,6 +492,7 @@ type issueWriteColumns struct {
 	args       []any
 	rankPlaced boardrank.Placed
 	linksMoved bool
+	rankMoved  bool
 }
 
 type issueWritePrepared struct {
@@ -783,14 +784,19 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 		return err
 	}
 	if statusChanged || reopens || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided || read.Waits.Provided || read.ChangesBlockers || parentChanged {
-		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.locks.rankPlan.Owners)
+		seeds := []deliveryrank.Seed{{Issue: key, Gate: statusChanged || reopens || parentChanged}}
 		if reopens {
-			seeds = append(seeds, w.owners.chain...)
+			for _, above := range w.owners.chain {
+				seeds = append(seeds, deliveryrank.Seed{Issue: above, Gate: true})
+			}
+		}
+		for _, other := range slices.Concat(before.BlockedBy, read.Targets.Targets, w.locks.rankPlan.Owners) {
+			seeds = append(seeds, deliveryrank.Seed{Issue: other})
 		}
 		for _, below := range w.owners.inheriting {
-			seeds = append(seeds, below.Key)
+			seeds = append(seeds, deliveryrank.Seed{Issue: below.Key})
 		}
-		locked, err := w.server.LockRankProjects(ctx, tx, RankWrite{Seeds: seeds})
+		locked, err := w.server.LockRankProjects(ctx, tx, seeds)
 		if err != nil {
 			return err
 		}
@@ -1055,6 +1061,7 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
 		set("due_date", read.DueDate)
 	}
 	w.columns.linksMoved = w.decided.needsChange != nil && w.decided.needsChange.Moved()
+	w.columns.rankMoved = input.Rank != nil && (w.columns.rankPlaced.Rank != before.Rank || len(w.columns.rankPlaced.Rewritten) > 0)
 	w.changing.changed = len(w.changing.sets) > 0 || read.ComponentsProvided || read.Waits.Provided || w.columns.linksMoved || read.AdvancesProvided
 	return nil, nil
 }
@@ -1106,20 +1113,23 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 			return nil, err
 		}
 	}
-	movesOrder := w.locks.restoresRank || input.Rank != nil || w.decided.parentChanged || read.Waits.Provided || w.columns.linksMoved ||
+	moves := w.locks.restoresRank || w.columns.rankMoved || w.decided.parentChanged || w.columns.linksMoved ||
 		len(w.prepared.above.moves) > 0 || deliveryrank.StatusMoves(before.Status, afterStatus)
-	if movesOrder || w.decided.statusChanged || read.PriorityProvided {
-		write := RankWrite{Seeds: slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.prepared.above.keys()), Enters: w.prepared.above.keys()}
-		if deliveryrank.InOrder(afterStatus) {
-			write.Enters = append(write.Enters, key)
+	if moves || w.decided.statusChanged {
+		seeds := []deliveryrank.Seed{{
+			Issue: key, Gate: w.decided.parentChanged || (before.Status == "done") != (afterStatus == "done"),
+			Enters: deliveryrank.InOrder(afterStatus), Moves: moves,
+		}}
+		for _, above := range w.prepared.above.keys() {
+			seeds = append(seeds, deliveryrank.Seed{Issue: above, Gate: true, Enters: true, Moves: true})
+		}
+		for _, blocker := range slices.Concat(before.BlockedBy, read.Targets.Targets) {
+			seeds = append(seeds, deliveryrank.Seed{Issue: blocker, Moves: moves})
 		}
 		for _, position := range w.columns.rankPlaced.Rewritten {
-			write.Seeds = append(write.Seeds, position.Key)
+			seeds = append(seeds, deliveryrank.Seed{Issue: position.Key, Moves: true})
 		}
-		for _, descendant := range w.owners.inheriting {
-			write.Seeds = append(write.Seeds, descendant.Key)
-		}
-		if w.prepared.movedOrders, err = w.scope.movedRankOrders(ctx, tx, w.owners.rankProjects, write, movesOrder); err != nil {
+		if w.prepared.movedOrders, err = w.scope.movedRankOrders(ctx, tx, w.owners.rankProjects, seeds); err != nil {
 			return nil, err
 		}
 	}
