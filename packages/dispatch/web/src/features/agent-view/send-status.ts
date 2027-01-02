@@ -1,17 +1,15 @@
-import type {
-  AgentStateRow,
-  AgentStreamSendState,
-  Message,
-  MessageDelivery,
-} from "@legion/contracts";
+import type { AgentStateRow, AgentStreamSendState, CommentDelivery } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+import type { AgentComment } from "../../api/read-shapes";
+
 import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
 import {
   closedBeforeSeenText,
   deliveryMode,
   KEPT_FOR_ROLE_WINDOW_MS,
   keptForRole,
+  notWrittenText,
   unknownReadFact,
   unknownReadText,
 } from "../conversation/delivery";
@@ -38,7 +36,7 @@ export interface SendStatusContext {
   readonly rowsSince: number | undefined;
   readonly sessionId: string;
   readonly state: AgentStreamSendState | undefined;
-  readonly storedById: ReadonlyMap<string, Message>;
+  readonly storedById: ReadonlyMap<string, AgentComment>;
   readonly turnRunning?: boolean | undefined;
   readonly watched: boolean;
 }
@@ -62,7 +60,7 @@ interface UnacceptedWait {
   readonly start: number | undefined;
 }
 
-function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWait | undefined {
+function unacceptedWait(source: AgentComment, latest: CommentDelivery): UnacceptedWait | undefined {
   if (
     latest.withdrawn_at != null ||
     latest.accepted_as === "user_turn" ||
@@ -72,8 +70,10 @@ function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWai
   }
   const opened = Date.parse(latest.created_at);
   if (!Number.isFinite(opened)) return undefined;
-  const kept = keptForRole(source.target, latest.session_id);
+  const kept = keptForRole(latest.target, latest.session_id);
   const acceptable =
+    source.direct_session_id != null &&
+    source.broadcast_id == null &&
     source.author.kind === "user" &&
     latest.delivery !== "btw" &&
     latest.duplicate !== true &&
@@ -85,7 +85,7 @@ function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWai
   };
 }
 
-export function sendStatusTimes(source: Message, sessionId: string): readonly number[] {
+export function sendStatusTimes(source: AgentComment, sessionId: string): readonly number[] {
   const latest = latestAttempt(source, sessionId);
   if (latest === undefined) return [];
   const busy = Date.parse(latest.created_at) + BUSY_TURN_AFTER_MS;
@@ -100,18 +100,20 @@ export function sendStatusTimes(source: Message, sessionId: string): readonly nu
   return wait.start === undefined ? [wait.end] : [busy, wait.start, wait.end];
 }
 
-function rowsReachBack(rowsSince: number | undefined, source: Message): boolean {
+function rowsReachBack(rowsSince: number | undefined, source: AgentComment): boolean {
   return (
     rowsSince !== undefined && rowsSince <= Date.parse(source.created_at) - SESSION_CLOCK_MARGIN_MS
   );
 }
 
-function isUnsaved(source: Message, latest: MessageDelivery, sessionId: string): boolean {
+function isUnsaved(source: AgentComment, latest: CommentDelivery, sessionId: string): boolean {
   return (
     source.author.kind === "user" &&
-    source.target === `session:${sessionId}` &&
-    source.broadcast_id === null &&
+    source.direct_session_id === sessionId &&
+    latest.target?.startsWith("role:") !== true &&
+    source.broadcast_id == null &&
     latest.state === "sent" &&
+    latest.duplicate !== true &&
     latest.accepted_as !== "user_turn" &&
     latest.reply_id == null &&
     latest.delivery !== "btw"
@@ -119,7 +121,7 @@ function isUnsaved(source: Message, latest: MessageDelivery, sessionId: string):
 }
 
 export function sendStatusMarks(
-  source: Message,
+  source: AgentComment,
   {
     held,
     listed,
@@ -145,10 +147,10 @@ export function sendStatusMarks(
   if (reportsSaved && seen && isUnsaved(source, latest, sessionId)) {
     return { sendStatus: "The agent has not read this yet. It waits until the agent can take it." };
   }
-  const [attempt] = deliveryAttempts([latest], THIS_SESSION, source.target);
+  const [attempt] = deliveryAttempts([latest], THIS_SESSION);
   if (attempt === undefined) return {};
   const knownMode = deliveryMode(latest.delivery) !== undefined;
-  const recipient = attempt.keptForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
+  const recipient = attempt.keptForRole === true ? latest.target : THIS_SESSION;
   const words = attemptParts(attempt, recipient).join("");
   const taken = attempt.acceptedAs === "user_turn";
   const busy = turnRunning === true && now >= Date.parse(latest.created_at) + BUSY_TURN_AFTER_MS;
@@ -174,6 +176,10 @@ export function sendStatusMarks(
     const moved = reply?.author.id === sessionId && reply.body === MOVED_ACCEPTED_SEND_REPLY;
     if (!moved || listed !== false) return {};
     return { sendAgainBody: source.body, sendStatus: closedBeforeSeenText };
+  }
+  if (latest.write_receipt === "written") return {};
+  if (latest.write_receipt === "not_written") {
+    return { sendAgainBody: source.body, sendStatus: notWrittenText };
   }
   if (reportsSaved) return {};
   if (listed === false) {

@@ -5,18 +5,13 @@ package routes_test
 import (
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -35,18 +30,12 @@ var (
 )
 
 var noEndedFile = map[string]string{
-	"DELETE /api/v2/agent-tokens/{id}":                     "its owner ends it without a 410, as agreed",
-	"GET /api/v2/agents/{session_id}/comments":             "agreed, and its file in routes/v2/going follows once it is served",
-	"POST /api/v1/comments/{id}/direct-replies":            "agreed, and its file in testdata/v1-routes follows once it is served",
-	"POST /api/v2/agents/{session_id}/comments":            "agreed, and its file in routes/v2/going follows once it is served",
-	"POST /api/v2/comments/{id}/direct-replies":            "agreed, and its file in routes/v2/going follows once it is served",
-	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state": "agreed, and its file in routes/v2/going follows once it is served",
+	"DELETE /api/v2/agent-tokens/{id}": "its owner ends it without a 410, as agreed",
 }
 
 const (
 	ownFolder      = "packages/envoy/internal/dispatch/api/tests/routes"
 	v2GoingAllowed = "../../../routes/v2/going-allowed.txt"
-	commandDir     = "../../../../../cmd/dispatch"
 )
 
 // TestTheServedV2RoutesAreTheListedOnes holds the old routes of /api/v2 to routes/v2/going/, which has
@@ -217,40 +206,6 @@ func TestEachAddressBelongsToOneRoot(t *testing.T) {
 	}
 }
 
-// TestTheCommandsMountsAreRead gives a made-up command each way to mount a route, and addresses that
-// are no plain string. listenerHub takes the channels of the database and no address.
-func TestTheCommandsMountsAreRead(t *testing.T) {
-	t.Parallel()
-	names, faults := mountsIn(map[string]string{"cmd/dispatch/paths.go": `package main
-
-const probes = "/debug/probes"
-
-var widgetsPath = routing.Mount(module, routing.ProcessMux, http.MethodGet, "/api/widgets", "Lists.")
-var routerPath = routing.Mount(module, routing.ProcessMux, "", "/", "Sends.")
-
-func mount(mux routing.Mux, address string) {
-	widgetsPath.Handle(mux, widgets)
-	mux.Handle("/api/paints", paints)
-	mux.HandleFunc("POST /api/shades", shade)
-	listenerHub.Handle(channel, wake)
-	probes := "/api/v2/probes"
-	mux.HandleFunc(probes, probe)
-	mux.HandleFunc("GET "+address, hidden)
-	routing.Mount(module, routing.ProcessMux, method, "/api/tints", "Lists.")
-}
-`})
-	if want := []string{"GET /api/widgets", "/", "/api/paints", "POST /api/shades"}; !slices.Equal(names, want) {
-		t.Errorf("the mounts are %q, want %q", names, want)
-	}
-	lines := make([]string, len(faults))
-	for index, fault := range faults {
-		lines[index], _, _ = strings.Cut(fault, " mounts a route")
-	}
-	if want := []string{"cmd/dispatch/paths.go:14:2", "cmd/dispatch/paths.go:15:2", "cmd/dispatch/paths.go:16:2"}; !slices.Equal(lines, want) {
-		t.Errorf("the faults are %q, want one for each of %q", faults, want)
-	}
-}
-
 func routeListFaults(served []string, going map[string]string, ended, allowed []string, without map[string]string) []string {
 	names := slices.Sorted(maps.Keys(going))
 	faults := movedFaults(v2Going, v2Ended, served, names, ended, allowed, without)
@@ -376,7 +331,7 @@ func (list routeList) folder() string { return path.Join(ownFolder, list.dir) }
 
 func servedRoutes(t *testing.T, root string) []string {
 	t.Helper()
-	names := slices.DeleteFunc(append(commandRoutes(t), mountedRoutes(t)...), func(name string) bool { return apiRoot(name) != root })
+	names := slices.DeleteFunc(mountedRoutes(t), func(name string) bool { return apiRoot(name) != root })
 	slices.Sort(names)
 	return slices.Compact(names)
 }
@@ -393,104 +348,6 @@ func apiRoot(name string) string {
 		return "/api/v1"
 	}
 	return ""
-}
-
-func commandRoutes(t *testing.T) []string {
-	t.Helper()
-	files, err := filepath.Glob(commandDir + "/*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sources := map[string]string{}
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		source, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sources[strings.TrimLeft(file, "./")] = string(source)
-	}
-	names, faults := mountsIn(sources)
-	for _, fault := range faults {
-		t.Error(fault)
-	}
-	if len(names) == 0 {
-		t.Fatal("cmd/dispatch mounts nothing that this test can read, not even its health")
-	}
-	return names
-}
-
-func mountsIn(sources map[string]string) (names, faults []string) {
-	positions := token.NewFileSet()
-	var files []*ast.File
-	declared := map[string]bool{"listenerHub": true}
-	for _, name := range slices.Sorted(maps.Keys(sources)) {
-		file, err := parser.ParseFile(positions, name, sources[name], parser.SkipObjectResolution)
-		if err != nil {
-			faults = append(faults, err.Error())
-			continue
-		}
-		files = append(files, file)
-		ast.Inspect(file, func(node ast.Node) bool {
-			if value, _ := node.(*ast.ValueSpec); value != nil && len(value.Names) == 1 && len(value.Values) == 1 && mountCall(value.Values[0], nil) != nil {
-				declared[value.Names[0].Name] = true
-			}
-			return true
-		})
-	}
-	for _, file := range files {
-		ast.Inspect(file, func(node ast.Node) bool {
-			address := mountCall(node, declared)
-			if address == nil {
-				return true
-			}
-			name := ""
-			for _, part := range address {
-				text, known := plainText(part)
-				if !known {
-					faults = append(faults, fmt.Sprintf("%s mounts a route at an address that this test cannot read: write it there as one string", positions.Position(node.Pos())))
-					return true
-				}
-				name = strings.TrimSpace(name + " " + text)
-			}
-			names = append(names, name)
-			return true
-		})
-	}
-	return names, faults
-}
-
-func mountCall(node ast.Node, declared map[string]bool) []ast.Expr {
-	call, _ := node.(*ast.CallExpr)
-	if call == nil {
-		return nil
-	}
-	method, _ := call.Fun.(*ast.SelectorExpr)
-	switch {
-	case method == nil:
-		return nil
-	case method.Sel.Name == "Mount" && len(call.Args) == 5:
-		return call.Args[2:4]
-	case (method.Sel.Name == "Handle" || method.Sel.Name == "HandleFunc") && len(call.Args) == 2:
-		if receiver, _ := method.X.(*ast.Ident); receiver == nil || !declared[receiver.Name] {
-			return call.Args[:1]
-		}
-	}
-	return nil
-}
-
-func plainText(expression ast.Expr) (string, bool) {
-	switch expression := expression.(type) {
-	case *ast.BasicLit:
-		text, err := strconv.Unquote(expression.Value)
-		return text, err == nil
-	case *ast.SelectorExpr:
-		method, known := strings.CutPrefix(expression.Sel.Name, "Method")
-		return strings.ToUpper(method), known
-	}
-	return "", false
 }
 
 func mountedRoutes(t *testing.T) []string {

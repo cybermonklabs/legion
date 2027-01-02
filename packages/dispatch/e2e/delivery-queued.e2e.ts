@@ -188,8 +188,8 @@ test("what was only sent reads as sent, never as delivered, in the broadcast str
     const page = await alice.newPage();
     await page.goto(`/issues/${issue}/activity`);
     const activity = page.getByRole("list", { name: "Issue activity" });
-    await expect(activity).toContainText(`sent a message to ${planner.title}`);
-    await expect(activity).not.toContainText(`sent a message to ${target}`);
+    await expect(activity).toContainText(`sent a comment mention to ${planner.title}`);
+    await expect(activity).not.toContainText(`sent a comment mention to ${target}`);
     await expect(activity).not.toContainText("delivered");
 
     await page.goto("/agents");
@@ -296,7 +296,7 @@ test("a message to a session Envoy does not know is queued by Dispatch itself, w
     const queued = await queuedEnvelopesOf(message.id);
     expect(queued).toEqual([
       expect.objectContaining({
-        dedupe_key: `agent.${planner.session_id}.${message.id}:steer`,
+        dedupe_key: `agent.${planner.session_id}.${message.id}:session:${planner.session_id}:steer`,
         source: "dispatch",
         subject: `notifications.agent.${planner.session_id}`,
       }),

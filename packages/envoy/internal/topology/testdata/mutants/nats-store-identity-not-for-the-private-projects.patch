@@ -4,11 +4,11 @@
 # must fail: TestAStoresIdentity/IsGivenToAStoreThatHoldsNone
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
-@@ -411,7 +411,6 @@
+@@ -412,7 +412,6 @@
  func (s Store) CarriesStreamID() bool {
  	switch s.Name() {
  	case native.MailboxStream,
 -		"KV_" + PrivateProjectsBucket,
  		"KV_" + SessionRecordsBucket,
+ 		"KV_" + native.TransfersBucket,
  		"KV_" + native.FanoutBucket:
- 		return true
