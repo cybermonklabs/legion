@@ -57,6 +57,7 @@
     "/api/v2/priorities",
     "/api/v2/priorities/{id}/acts",
     "/api/v2/projects",
+    "/api/v2/projects/{key}/access",
     "/api/v2/projects/{key}/artifacts",
     "/api/v2/settings/credential-broker"
   ],
