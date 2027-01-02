@@ -1162,7 +1162,7 @@ export function startPendingSync({
       return first === -1 ? [] : recorded.slice(first).map(({ at, update }) => ({ at, update }));
     },
     awaitsAnswer() {
-      return !readOnly && sent.length > 0;
+      return !readOnly && sent.length > 0 && holdsUnanswered();
     },
     mayCollect() {
       return !keeping && !restoring;

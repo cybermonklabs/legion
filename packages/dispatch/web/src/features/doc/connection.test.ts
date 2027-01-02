@@ -1745,6 +1745,18 @@ test("a hidden page keeps its connection and its deletion after the answer that 
   });
 });
 
+test("a hidden page with no edit keeps a connection that has not answered the page's opening yet", async () => {
+  await withHiddenPage(async ({ artifact, connection, first, server }) => {
+    first.drop();
+    connection.reconnect();
+    const second = await admit(1, artifact);
+    second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+    const closed = spyOn(second, "close");
+    await tick(120_000);
+    expect(closed).not.toHaveBeenCalled();
+  });
+});
+
 test("a hidden page on a read-only connection, which answers no edit, keeps it with an edit that waits", async () => {
   await withHiddenPage(async ({ artifact, connection, first, pending, server }) => {
     typeInto(connection.doc, " unanswered");
