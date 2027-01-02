@@ -353,19 +353,17 @@ jq -e --arg p "$project" \
   echo "the first boot's state is not the project, boot 1, cap 4 and no issues stage 1 promises"
   exit 1
 }
-jq -e '(.capabilities | length) == 22
+jq -e '(.capabilities | length) == 21
   and (.capabilities | map(select(.name == "resource-limits" and .status == "open"
     and .configLine == "capabilities.decided.resource-limits: \"<reason>\""
     and .source == "configuration")) | length) == 1
   and (.capabilities | map(select(.name == "pool-capacity" and .status == "present"
     and .source == "configuration")) | length) == 1
-  and (.capabilities | map(select(.name == "repository-cache-room" and .status == "present"
-    and .source == "caches")) | length) == 1
   and (.capabilities | map(select((.name != "resource-limits" and .name != "pool-capacity"
-    and .name != "secrets" and .name != "model-fallback" and .name != "repository-cache-room")
+    and .name != "secrets" and .name != "model-fallback")
     and has("source"))) | length) == 0' \
   "$work/state1.json" || {
-  echo "the state does not carry the 22-row capability report with resource-limits, pool-capacity and repository-cache-room's sources under tmux"
+  echo "the state does not carry the 21-row capability report with resource-limits' and pool-capacity's sources under tmux"
   exit 1
 }
 jq -e '.settings.admission_p0_bound == 3

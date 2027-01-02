@@ -4,12 +4,11 @@
 The shell command below also builds and runs the source mutations.
 
 This proof runs the real Dispatch server, the real broker and the repository's `dispatch` command.
-The external identity providers are local fixtures, and so are the Kubernetes issuer and the daemon's registration of each pod's session ([the controller pod and the issue pod](#the-controller-pod-and-the-issue-pod)).
+The external identity providers are local fixtures, and so are the Kubernetes issuer and the registrar's registration of each pod's session ([the controller pod and the issue pod](#the-controller-pod-and-the-issue-pod)).
 No trusted identity header, stub introspection answer, shared agent credential or hand-written token row supplies a probe's authority.
 
 ## Run on a build runner
 
-Do not run this proof in an issue pod.
 Use Linux with Go from `packages/envoy/go.mod`, the repository's Bun version, Git, tar, patch, Python 3, libpq and a loopback PostgreSQL server with pgvector.
 The database login must create and drop databases.
 The shell entry point checks the loopback host before starting a process.
@@ -75,15 +74,15 @@ No setup statement inserts or updates `agent_tokens`.
 One project's controller pod and its issue pods run as one Kubernetes service account, and only the controller may create issues.
 The broker's `BROKER_EXCHANGE_ACCOUNTS` lists that account once, for project `RCVR` and the person, with no fixed session.
 `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names the controller's pod, `legion-rcvr-controller`, for that account.
-That is the name the daemon gives project `rcvr`'s controller pod (`SandboxName(claim.ControllerToken("rcvr"))` in `packages/daemon/internal/runtime/sandbox`); the issue pod is `legion-rcvr-rcvr-1`, the name the daemon gives the pod of issue `RCVR-1`.
+The fixture's issue pod, of issue `RCVR-1`, is `legion-rcvr-rcvr-1`.
 
 A local issuer signs each pod's tokens, one for the registration audience and one for the exchange audience, with the claims the Kubernetes API server signs into a token bound to a pod (`Claims` in Kubernetes' `pkg/serviceaccount/claims.go`): `iss`, `sub`, `aud`, `iat`, `nbf`, `exp`, `jti`, and under `kubernetes.io` the namespace, and the service account, the pod and its node, each by name and uid.
 The broker reads the pod's name and uid from `kubernetes.io` → `pod`, where the API server writes them.
 The proof needs no cluster: for an account `BROKER_EXCHANGE_ACCOUNTS` lists, the broker decides from the token's signed claims and the pod's registration alone and reads nothing from the cluster, so the proof runs on a hosted runner with no container.
 
 No daemon runs, and the proof has no cluster.
-The client registers each pod's session as the daemon's registrar does, at `POST /v1/oauth/exchange/pod-sessions` under the registrar's own token, with the body the daemon sends (`podSessionBody` in `packages/daemon/internal/cipher/client.go`): the pod's registration token, the session name, the thumbprint of the role's own key and the launch generation.
-The daemon never registers a session without a thumbprint, and the broker grants `issue-create` only on a registration bound to the key the trade proves.
+The client registers each pod's session at `POST /v1/oauth/exchange/pod-sessions` under the registrar's own token, with the pod's registration token, the session name, the thumbprint of the role's own key and the launch generation.
+The broker grants `issue-create` only on a registration bound to the key the trade proves.
 Each pod's role then exchanges its exchange-audience token through the production client, proved with its own key, and the real `dispatch` command trades the same way.
 The supplied role or session label alone gives no authority.
 
