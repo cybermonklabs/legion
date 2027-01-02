@@ -897,7 +897,7 @@ describe("the Codex router of a person's messages", () => {
           take: { sessionId: THREAD, messageId: MESSAGE },
         },
       ])
-      expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
+      expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS])
     })
   }
 

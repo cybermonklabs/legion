@@ -205,7 +205,7 @@ export async function acceptUserTurn(
   if (!handled) await options.handle(key, delivery);
   try {
     options.checkRecipient();
-    const dispatch = await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.comment);
+    const dispatch = await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS);
     if (dispatch === undefined) {
       if (request !== undefined)
         throw new RetainedTakeError("The retained Dispatch acceptance has no session credential");

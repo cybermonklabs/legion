@@ -228,7 +228,7 @@ record() {
 }
 
 delivery_field() {
-  sed -n "s/.*\"deliveries\":\\[[^]]*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" "$body_file"
+  sed -n "s/\"replies\":.*//; s/.*\"deliveries\":\\[[^]]*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" "$body_file"
 }
 
 post_dispatch() {

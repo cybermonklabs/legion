@@ -446,7 +446,7 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
 
     expect(took).toBe(true)
     expect(session.accepts).toEqual([{ id: MESSAGE, attempt: 1 }])
-    expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
+    expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS])
     expect(mod.madeOf("session.message")).toEqual([
       {
         content: [{ type: "text", text: "ship it" }],
@@ -685,7 +685,7 @@ test("a direct post becomes the person's own message only once Dispatch has take
     expect(await session.router.route(frame(personPosts("a forger's words", 2)))).toBe(true)
 
     expect(session.accepts).toEqual([{ id: MESSAGE, attempt: 2 }])
-    expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
+    expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS])
     expect(mod.madeOf("session.message")).toEqual([
       {
         content: [{ type: "text", text: "ship it" }],

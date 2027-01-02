@@ -149,7 +149,7 @@ test("measures receipt to accept after the handled write and Dispatch setup", as
         expect(monotonicMs).toBe(30);
         await Promise.resolve();
         monotonicMs = 47.5;
-        return session.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.comment);
+        return session.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS);
       },
     });
     expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
@@ -166,7 +166,7 @@ test("does not ask Dispatch to accept when the recipient moves during configurat
     dispatch: async () => {
       configuring.resolve();
       await configured.promise;
-      return client.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS.comment);
+      return client.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS);
     },
   });
   let open = true;
@@ -577,7 +577,7 @@ describe("a person's direct post", () => {
       Array.from({ length: 4 }, () => `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`)
     );
     expect(waits).toEqual([1_250, 2_500, 5_000]);
-    expect(USER_TURN_ACCEPT_TIMEOUT_MS).toEqual({ comment: 18_750 });
+    expect(USER_TURN_ACCEPT_TIMEOUT_MS).toBe(18_750);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -655,7 +655,7 @@ describe("a person's direct post", () => {
   // If this test fails because it is brittle, delete it.
   test("a late take whose first answer is lost is the turn whenever Dispatch accepts it, up to the end that the take names", async () => {
     const travelMs = 20;
-    const limitMs = USER_TURN_ACCEPT_TIMEOUT_MS.comment;
+    const limitMs = USER_TURN_ACCEPT_TIMEOUT_MS;
     const lostTimes = [limitMs - 2_000 - 4 * travelMs];
     for (let lostAt = 0; lostAt < limitMs - 1_000; lostAt += 250) lostTimes.push(lostAt);
     for (const lostAt of lostTimes) {

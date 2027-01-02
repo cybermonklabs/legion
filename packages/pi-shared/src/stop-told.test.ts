@@ -36,7 +36,13 @@ import {
 const SESSION = "ses_told";
 const MESSAGE = "44444444-4444-4444-8444-444444444444";
 const AT = "2026-12-01T00:00:00Z";
-const attempt = { resource: "comment", id: MESSAGE, attempt: 1, mode: "steer" } as const;
+const attempt = {
+  resource: "comment",
+  id: MESSAGE,
+  target: `session:${SESSION}`,
+  attempt: 1,
+  mode: "steer",
+} as const;
 
 interface ShownDelivery {
   readonly target?: string;
@@ -89,6 +95,12 @@ function service(read: () => unknown, accept: () => unknown = () => undefined) {
 
 const kindOf = async (delivery: ShownDelivery) =>
   (await readStopOutcome(service(() => thread(delivery)).dispatch, SESSION, attempt))?.kind;
+
+test("reads nothing of an attempt whose post names the session only by two other targets", async () => {
+  const other = (target: string) => ({ target, attempt: 1, withdrawn_at: AT });
+  const read = () => thread(other("role:reviewer"), "Ship it?", [other("role:quay")]);
+  expect(await readStopOutcome(service(read).dispatch, SESSION, attempt)).toBeUndefined();
+});
 
 test("reads a withdrawal, and an attempt that this session failed, as a Stop's", async () => {
   expect(await kindOf({ withdrawn_at: AT })).toBe("withdrawn");

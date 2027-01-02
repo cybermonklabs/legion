@@ -37,9 +37,10 @@ def refs($projects):
       | select(($token | sub("-[0-9]+$"; "")) as $prefix | any($projects[]; . == $prefix))
       | {offset, key: $token}) ];
 $row[0].closed_at as $closed
-| ([$events[] | select(.type == "issue.closed")] | last | .created_at) as $written
-| ([$events[] | select(.type == "comment.created" and .actor.kind != "system" and .created_at == $written) | .payload.id]
-   | last) as $recorded
+| ([$events[] | select(.type == "issue.closed")] | last) as $close
+| (if $close.payload.reason == null then null
+   else [$events[] | select(.type == "comment.created" or .type == "message.created")
+     | select(.actor.kind != "system" and .seq > $close.seq) | .payload.id] | first end) as $recorded
 | (first(.[] | select(.id == $recorded)) //
    ([.[] | select(.reply_to == null and .ask_id == null and .anchor == null)
      | select(.body != null and $closed != null and (.created_at | t) <= $closed)]

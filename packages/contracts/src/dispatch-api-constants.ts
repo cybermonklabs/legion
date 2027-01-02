@@ -1173,9 +1173,7 @@ export const NO_ROUTE_RETRY_LONGEST_MS =
 
 const ACCEPT_TIMEOUT_MS = 10_000;
 
-export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<"comment", number>> = {
-  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
-};
+export const USER_TURN_ACCEPT_TIMEOUT_MS = ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS;
 
 /**
  * Runs `attempt` until a Dispatch process that serves the route answers. An attempt `isNoRoute`

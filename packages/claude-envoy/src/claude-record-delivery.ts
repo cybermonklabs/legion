@@ -94,6 +94,7 @@ import {
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
   StopUnreadError,
+  sentAttempt,
   tellUnmarkedWithdrawn,
 } from "@legion/pi-shared/stop-told"
 import { type ModEvent, WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
@@ -1246,7 +1247,10 @@ export function createClaudeRecordDelivery(
 
       const atDispatch = async (post: DispatchDelivery) => {
         try {
-          return input.dispatch && (await readAttempt(input.dispatch, recipient, post))
+          return (
+            input.dispatch &&
+            (await readAttempt(input.dispatch, recipient, sentAttempt(recipient, post)))
+          )
         } catch (error) {
           if (error instanceof StopUnreadError && error.refused) return undefined
           throw error
