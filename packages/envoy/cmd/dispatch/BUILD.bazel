@@ -2446,7 +2446,7 @@ dispatch_build_test(
     } | {
         "dispatch_twobuild_transition_%s_test" % part: {
             "case_caps": None if part in _TWOBUILD_TRANSITION_UNCAPPED else "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_transition_%s_test.tsv" % part,
-            "reads": ["DISPATCH_PREVIOUS_BUILD"] + (["DISPATCH_ROLLBACK_FLOOR_BUILD"] if part in _TWOBUILD_TRANSITION_FLOOR else []),
+            "reads": ["DISPATCH_PREVIOUS_BUILD"] + (["DISPATCH_ROLLBACK_FLOOR_BUILD"] if part in _TWOBUILD_TRANSITION_FLOOR else []) + sorted(_CURRENT_DECLARE.keys()),
             "tags": [
                 "cpu:5",
                 "release-comparison",
