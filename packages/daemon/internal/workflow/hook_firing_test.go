@@ -229,8 +229,6 @@ func TestAFiringPassesOverARoleThePlanOfTheIssueDefines(t *testing.T) {
 	}
 }
 
-// hooksOfTheFile loads a legion.yaml that ends with hooks, as the daemon does at its boot, and
-// returns the hooks the daemon hands the engine for it.
 func hooksOfTheFile(t *testing.T, hooks string) []Hook {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "legion.yaml")

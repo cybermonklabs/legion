@@ -2,11 +2,12 @@ kind: Removed
 body: |-
   The daemon ships no hook. A `legion.yaml` with no `hooks:` key, or a `hooks:` key with no value,
   runs no hook, where it ran the hook `work-back`, which prompted the implementer, the tester and
-  the reviewer at every fifth move back of any kind. No move back then puts words in front of a
-  worker, and `GET /legion/v1/state` serves `settings.hooks` as `[]`. A deployment that wants those
-  prompts names the hook under `hooks:`, with its own words: `name: work-back`, `on: work_back`,
-  `every: 5`, `roles: [implementer, tester, reviewer]` and a `prompt`, as the first entry of
-  `deploy/kubernetes/daemon/legion.yaml.example` does. A file that names hooks runs them as before.
+  the reviewer at every fifth move back of any kind. No move back then sends a hook's prompt or
+  posts a hook's line on the issue, and `GET /legion/v1/state` serves `settings.hooks` as `[]`. A
+  deployment that wants those prompts names the hook under `hooks:`, with its own words:
+  `name: work-back`, `on: work_back`, `every: 5`, `roles: [implementer, tester, reviewer]` and a
+  `prompt`, as the first entry of `deploy/kubernetes/daemon/legion.yaml.example` does. A file that
+  names hooks runs them as before.
 time: 2027-01-02T07:51:19Z
 custom:
   Issue: INFRA-6331

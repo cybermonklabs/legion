@@ -288,7 +288,7 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readLeakCheck, func(f *fileConfig, v *fileLeakCheck) { f.LeakCheck = v }),
 		},
 		{
-			Name: hooksKey, Default: "none: no move back puts words in front of a worker", RequiredBy: "no",
+			Name: hooksKey, Default: "none: no move back sends a hook's prompt or posts a hook's line", RequiredBy: "no",
 			Description: "The deployment's own prompts, each naming the event it stands on, the moves back it counts, how many of them fire it, the roles its words are put in front of and those words; the daemon runs the hooks the file names and no other, so a file that names no hooks key, or `hooks: []`, runs none.",
 			Read:        reads(readHooks, func(f *fileConfig, v []Hook) { f.Hooks = v }),
 		},

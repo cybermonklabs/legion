@@ -591,8 +591,8 @@ For work limited to an external record, see [The next change without a pull requ
   issue, which ends `Task: <id>.` for an issue with a plan, whose counts are the task's. It gates
   nothing: the phase the move opened starts its worker whether a hook fired or
   not, and a role that reads the words answers in its own turn. The daemon runs the hooks a
-  deployment names and no other: a deployment that writes no `hooks:` key runs none, and no move
-  back puts words in front of a worker.
+  deployment names and no other: a deployment that writes no `hooks:` key runs none, so no move
+  back sends a hook's prompt or posts a hook's line.
 
 ## The merge
 

@@ -20,9 +20,6 @@ import (
 
 const changesBody = "Name the rollback path."
 
-// everyFifthMoveBack is a hook a deployment can name: it prompts the implementer, the tester and
-// the reviewer at every fifth move back of any kind. The daemon runs no hook the deployment does
-// not name, so the engines of these tests name it themselves.
 var everyFifthMoveBack = Hook{Name: "work-back", On: HookEventWorkBack, Every: 5,
 	Roles: []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, Prompt: saySoFar}
 
