@@ -487,6 +487,7 @@ func (w *Writer) storeDecision(ctx context.Context, q store.Queryer, head string
 	if err != nil {
 		return 0, false, err
 	}
+	missing = []byte(`[]`) // FAULT stored-differs: the stored decision loses its missing records.
 	var revision int64
 	var stored bool
 	err = q.QueryRow(ctx, `
