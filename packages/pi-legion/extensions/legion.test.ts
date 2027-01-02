@@ -147,7 +147,6 @@ const environmentKeys = [
   "LEGION_CONTROLLER_START_MESSAGE",
   "LEGION_CONTROLLER_SECRET",
   "LEGION_DAEMON_URL",
-  "LEGION_BOOT_TOKEN",
   "LEGION_TREE",
   "LEGION_PROJECT",
   "LEGION_ROLE",
@@ -158,7 +157,6 @@ const environmentKeys = [
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
   "DISPATCH_TOKEN_BROKER",
-  "LEGION_BOOT_TOKEN_FILE",
   "LEGION_CONTROLLER_SECRET_FILE",
   "DISPATCH_TOKEN_FILE",
   "DISPATCH_STATE_DIR",
@@ -237,8 +235,6 @@ const hook = (handlers: Map<string, Handler>, name: string): Handler => {
 };
 
 const CONTROLLER_SECRET = fixtureSecret("ctl");
-
-const LAUNCH_BOOT_TOKEN = fixtureSecret("boot");
 
 const originalFetch = globalThis.fetch;
 
@@ -619,7 +615,10 @@ describe("Legion OMP extension", () => {
     });
 
     test("a controller whose process has no Envoy plugin logs one line naming @sjawhar/pi-envoy, the version it needs and none, exits, and claims nothing", async () => {
-      const controller = await daemonController("ses_controller_alone", { bindEnvoy: false });
+      const controller = await launchedController({
+        sessionId: "ses_controller_alone",
+        bindEnvoy: false,
+      });
 
       const lines = await errorsLogged(() =>
         expect(started(controller, "ses_controller_alone")).rejects.toThrow("process would exit")
@@ -635,7 +634,10 @@ describe("Legion OMP extension", () => {
     });
 
     test("a controller beside an Envoy plugin at another interface version logs one line naming both versions and exits", async () => {
-      const controller = await daemonController("ses_controller_other", { bindEnvoy: false });
+      const controller = await launchedController({
+        sessionId: "ses_controller_other",
+        bindEnvoy: false,
+      });
       const other = ENVOY_PLUGIN_INTERFACE_VERSION + 1;
       store[ENVOY_PLUGIN_INTERFACE_KEY] = foreignInterface(
         other,
@@ -656,7 +658,7 @@ describe("Legion OMP extension", () => {
     });
 
     test("a controller beside the pre-split @sjawhar/pi-legion-envoy logs one line naming both entries and the uninstall, and exits", async () => {
-      const controller = await daemonController("ses_controller_pre_split");
+      const controller = await launchedController({ sessionId: "ses_controller_pre_split" });
       store[LEGACY_LEGION_LOADED_KEY] = "file:///plugins/pi-legion-envoy/dist/legion.js";
 
       const lines = await errorsLogged(() =>
@@ -670,22 +672,6 @@ describe("Legion OMP extension", () => {
       expect(lines[0]).toContain("file:///plugins/pi-legion-envoy/dist/legion.js");
       expect(lines[0]).toContain("uninstall @sjawhar/pi-legion-envoy");
       expect(lines[0]).toContain(import.meta.dir);
-      expect(daemonRequests(controller.requests)).toEqual([]);
-    });
-
-    test("the controller an operator launched is checked too", async () => {
-      const controller = await launchedController({ sessionId: "ses_controller_alone" });
-      resetEnvoyPluginInterfaceForTests();
-
-      const lines = await errorsLogged(() =>
-        expect(
-          controller.handlers.get("session_start")?.({}, controller.context("ses_controller_alone"))
-        ).rejects.toThrow("process would exit")
-      );
-
-      expect(controller.exits).toEqual([1]);
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain("@sjawhar/pi-envoy");
       expect(daemonRequests(controller.requests)).toEqual([]);
     });
 
@@ -745,14 +731,15 @@ describe("Legion OMP extension", () => {
   // If this test fails because it is brittle, delete it.
   test("every daemon request of a controller states this build's own daemon API contract", async () => {
     const stated: { readonly path: string; readonly contract: string | null }[] = [];
-    const controller = await daemonController("ses_controller_contract", {
+    const controller = await launchedController({
+      sessionId: "ses_controller_contract",
       onRequest: (path, headers) => {
         if (path.startsWith("/legion/")) {
           stated.push({ path, contract: headers.get("Legion-Plugin-Contract") });
         }
       },
     });
-    await started(controller, "ses_controller_contract");
+    await startOperatorController(controller, controller.context("ses_controller_contract"));
 
     expect(controller.exits).toEqual([]);
     expect(stated.length).toBeGreaterThan(0);
@@ -770,7 +757,6 @@ describe("Legion OMP extension", () => {
         LEGION_ISSUE: "REPO-43",
         LEGION_PROJECT: "omp",
         LEGION_DAEMON_URL: "http://daemon.test",
-        LEGION_BOOT_TOKEN: LAUNCH_BOOT_TOKEN,
       },
     ],
   ] as const) {
@@ -809,7 +795,7 @@ describe("Legion OMP extension", () => {
   }
   test("never bootstraps, claims a role, or exits for a subagent session, even with a controller's environment", async () => {
     const { childFile } = await createSubagentTranscriptPaths();
-    const controller = await daemonController("ses_sub_controller");
+    const controller = await launchedController({ sessionId: "ses_sub_controller" });
 
     await hook(controller.handlers, "session_start")(
       {},
@@ -834,8 +820,8 @@ describe("Legion OMP extension", () => {
       "2026_task.jsonl"
     );
 
-    const root = await daemonController("ses_root_sql");
-    await hook(root.handlers, "session_start")({}, root.context("ses_root_sql", rootFile));
+    const root = await launchedController({ sessionId: "ses_root_sql" });
+    await startOperatorController(root, root.context("ses_root_sql", rootFile));
     expect(root.tools.find((tool) => tool.name === "legion")).toBeDefined();
     const requestsAfterRoot = root.requests.length;
 
@@ -879,7 +865,7 @@ describe("Legion OMP extension", () => {
     const { childFile } = await createSubagentTranscriptPaths();
     const lockError = sessionLockError(childFile);
     let publishes = 0;
-    const controller = await daemonController("ses_sub_lock", { bindEnvoy: false });
+    const controller = await launchedController({ sessionId: "ses_sub_lock", bindEnvoy: false });
     const context = controller.context("ses_sub_lock", childFile, async () => {
       publishes++;
       if (publishes === 1) throw lockError;
@@ -923,7 +909,7 @@ describe("Legion OMP extension", () => {
       }
     );
     let publishes = 0;
-    const controller = await daemonController("ses_roster_sub");
+    const controller = await launchedController({ sessionId: "ses_roster_sub" });
     const context = controller.context("ses_roster_sub", childFile, async () => {
       publishes++;
       throw sessionLockError(childFile);
@@ -947,11 +933,8 @@ describe("Legion OMP extension", () => {
       session: { sessionManager: { getSessionId: () => "ses_roster_main" } },
       sessionFile: childFile,
     });
-    const controller = await daemonController("ses_roster_main");
-    await hook(controller.handlers, "session_start")(
-      {},
-      controller.context("ses_roster_main", childFile)
-    );
+    const controller = await launchedController({ sessionId: "ses_roster_main" });
+    await startOperatorController(controller, controller.context("ses_roster_main", childFile));
 
     expect(daemonRequests(controller.requests).map((request) => request.path)).toContain(
       "/legion/v1/claims/register"
@@ -959,30 +942,20 @@ describe("Legion OMP extension", () => {
     expect(controller.tools.find((tool) => tool.name === "legion")).toBeDefined();
     expect(controller.exits).toEqual([]);
   });
-  test("boots a controller with the boot token read from LEGION_BOOT_TOKEN_FILE, ignoring LEGION_BOOT_TOKEN", async () => {
-    const controller = await daemonController("ses_controller_boot_file");
-    process.env.LEGION_BOOT_TOKEN = "decoy";
-    await started(controller, "ses_controller_boot_file");
+  test("a start command whose LEGION_CONTROLLER_SECRET_FILE is unreadable names the variable, never its path, and never falls back to LEGION_CONTROLLER_SECRET", async () => {
+    const controller = await launchedController({ sessionId: "ses_controller_secret_unreadable" });
+    process.env.LEGION_CONTROLLER_SECRET = "decoy";
+    process.env.LEGION_CONTROLLER_SECRET_FILE = "/nonexistent/legion-secrets/controller";
 
-    expect(daemonRequests(controller.requests)).toContainEqual({
-      path: "/legion/v1/claims/register",
-      body: expect.objectContaining({ bootToken: LAUNCH_BOOT_TOKEN }),
-    });
-  });
-  test("exits the controller naming LEGION_BOOT_TOKEN_FILE, never its path, when the file is unreadable, never falling back to LEGION_BOOT_TOKEN", async () => {
-    const controller = await daemonController("ses_controller_boot_unreadable");
-    process.env.LEGION_BOOT_TOKEN = "decoy";
-    process.env.LEGION_BOOT_TOKEN_FILE = "/nonexistent/legion-secrets/controller";
-
-    const { errors } = await loggedErrors(() =>
-      started(controller, "ses_controller_boot_unreadable").then(
-        () => undefined,
-        () => undefined
-      )
+    const { notices, errors } = await startRefusedController(
+      controller,
+      controller.context("ses_controller_secret_unreadable")
     );
-    expect(controller.exits).toEqual([1]);
+    expect(notices).toEqual([
+      claimRefused("LEGION_CONTROLLER_SECRET_FILE names a file that could not be read (ENOENT)"),
+    ]);
     expect(errors.join("\n")).toContain(
-      "LEGION_BOOT_TOKEN_FILE names a file that could not be read (ENOENT)"
+      "LEGION_CONTROLLER_SECRET_FILE names a file that could not be read (ENOENT)"
     );
     expect(errors.join("\n")).not.toContain("/nonexistent/legion-secrets/controller");
     expect(controller.requests.map((request) => request.path)).not.toContain(
@@ -991,7 +964,7 @@ describe("Legion OMP extension", () => {
   });
   // If this test fails because it is brittle, delete it.
   test("a controller's session start activates the legion tool and adds no other tool", async () => {
-    const controller = await daemonController("ses_controller_tools");
+    const controller = await launchedController({ sessionId: "ses_controller_tools" });
     const toolsBeforeBoot = controller.tools.length;
 
     await started(controller, "ses_controller_tools");
@@ -1001,7 +974,7 @@ describe("Legion OMP extension", () => {
   });
   // If this test fails because it is brittle, delete it.
   test("its tool_call hook bounds a claimed controller's call, refuses nothing and mints nothing for it", async () => {
-    const controller = await daemonController("ses_controller_hook");
+    const controller = await launchedController({ sessionId: "ses_controller_hook" });
     const context = controller.context("ses_controller_hook");
     const call = {
       toolName: "bash",
@@ -1009,7 +982,7 @@ describe("Legion OMP extension", () => {
       input: { command: "jj undo", timeout: 120 },
     };
     expect(await hook(controller.handlers, "tool_call")(call, context)).toBeUndefined();
-    await hook(controller.handlers, "session_start")({}, context);
+    await startOperatorController(controller, context);
     expect(await hook(controller.handlers, "tool_call")(call, context)).toEqual({
       deadlineMs: 3_600_000,
     });
@@ -1019,11 +992,12 @@ describe("Legion OMP extension", () => {
   });
   test("materializes the session transcript before the boot handshake", async () => {
     const order: string[] = [];
-    const controller = await daemonController("ses_ensure_on_disk", {
+    const controller = await launchedController({
+      sessionId: "ses_ensure_on_disk",
       onRequest: (path) => order.push(`fetch:${path}`),
     });
-    await hook(controller.handlers, "session_start")(
-      {},
+    await startOperatorController(
+      controller,
       controller.context("ses_ensure_on_disk", undefined, async () => {
         order.push("ensureOnDisk");
       })
@@ -1047,13 +1021,14 @@ describe("Legion OMP extension", () => {
     const registering = Promise.withResolvers<void>();
     const answer = Promise.withResolvers<undefined>();
     const sessionId = "ses_controller_registering";
-    const controller = await daemonController(sessionId, {
+    const controller = await launchedController({
+      sessionId,
       register: () => {
         registering.resolve();
         return answer.promise;
       },
     });
-    const boot = started(controller, sessionId);
+    const boot = startOperatorController(controller, controller.context(sessionId));
     try {
       await settled("the controller's registration request", registering.promise);
       expect(controller.activeTools).toContain("legion");
@@ -1084,7 +1059,6 @@ describe("Legion OMP extension", () => {
 interface LaunchedController {
   readonly token: string;
   readonly registration: Record<string, unknown>;
-  readonly secretsDir: string;
   readonly requests: DaemonRequest[];
   readonly sentUserMessages: string[];
   readonly sentMessages: SentMessage[];
@@ -1119,7 +1093,6 @@ interface LaunchedControllerOptions {
   readonly bindEnvoy?: false;
   readonly grant?: () => Response;
   readonly startMessage?: string;
-  readonly stateFixture?: string;
   readonly onRequest?: (path: string, headers: Headers) => void;
   readonly answer?: (
     path: string,
@@ -1164,11 +1137,7 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
   const requests: DaemonRequest[] = [];
   const goldenState = JSON.parse(
     await readFile(
-      path.join(
-        import.meta.dir,
-        "../../contracts/fixtures/daemon-api",
-        options.stateFixture ?? "state.json"
-      ),
+      path.join(import.meta.dir, "../../contracts/fixtures/daemon-api", "state.json"),
       "utf8"
     )
   );
@@ -1211,7 +1180,6 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     if (url.pathname === "/legion/v1/issues/pod-update") {
       return Response.json(CONTROLLER_POD_UPDATE);
     }
-    if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
     }
@@ -1282,7 +1250,6 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
   return {
     token,
     registration,
-    secretsDir,
     requests,
     sentUserMessages: fixture.sentUserMessages,
     sentMessages: fixture.sentMessages,
@@ -1302,25 +1269,6 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     holder: () => holder,
     nextSoftClaim: () => softClaim.promise,
   };
-}
-
-async function daemonController(
-  sessionId: string,
-  options: Omit<LaunchedControllerOptions, "sessionId" | "stateFixture"> = {}
-): Promise<LaunchedController> {
-  const secrets = await mkdtemp(path.join(os.tmpdir(), "legion-controller-boot-"));
-  temporaryPaths.push(secrets);
-  const bootFile = path.join(secrets, "LEGION_BOOT_TOKEN");
-  await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-  process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-  const controller = await launchedController({
-    ...options,
-    sessionId,
-    stateFixture: "state-controller-claim.json",
-  });
-  delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-  delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-  return controller;
 }
 
 const started = async (controller: LaunchedController, sessionId: string): Promise<unknown> =>
@@ -2481,32 +2429,12 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
     });
   });
 
-  for (const [name, arrange, marks] of [
-    [
-      "the daemon-launched controller",
-      async (controller: LaunchedController) => {
-        const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-        await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-        delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-        process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-      },
-      [
-        {
-          path: "/legion/v1/claims/register",
-          mark: { session: "ses_no_pending_mark", sentAt: undefined },
-        },
-        {
-          path: "/legion/v1/claims/ready",
-          mark: { session: "ses_no_pending_mark", sentAt: expect.any(Number) },
-        },
-      ],
-    ],
+  for (const [name, arrange] of [
     [
       "a controller session with no start message",
       async () => {
         delete process.env.LEGION_CONTROLLER_START_MESSAGE;
       },
-      [],
     ],
     [
       "a hand-started takeover's session",
@@ -2514,33 +2442,27 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
         delete process.env.LEGION_CONTROLLER;
         delete process.env.LEGION_ROLE;
       },
-      [],
     ],
   ] as const) {
     // If this test fails because it is brittle, delete it.
-    test(`${name} marks its startup turn according to its launch form`, async () => {
+    test(`${name} marks no startup turn`, async () => {
       const marksAtRequest: { path: string; mark: EnvoyPluginInterface["startupTurn"] }[] = [];
       const controller = await launchedController({
         sessionId: "ses_no_pending_mark",
-        stateFixture: "state-controller-claim.json",
         onRequest: (path) => {
           if (path.startsWith("/legion/v1/claims/")) {
             marksAtRequest.push({ path, mark: envoyPluginInterface().startupTurn });
           }
         },
       });
-      await arrange(controller);
-      try {
-        await controller.handlers.get("session_start")?.(
-          {},
-          controller.context("ses_no_pending_mark")
-        );
-      } finally {
-        delete process.env.LEGION_BOOT_TOKEN_FILE;
-      }
+      await arrange();
+      await controller.handlers.get("session_start")?.(
+        {},
+        controller.context("ses_no_pending_mark")
+      );
 
-      expect(marksAtRequest).toEqual([...marks]);
-      if (marks.length === 0) expect(envoyPluginInterface().startupTurn).toBeUndefined();
+      expect(marksAtRequest).toEqual([]);
+      expect(envoyPluginInterface().startupTurn).toBeUndefined();
     });
   }
 
@@ -2565,89 +2487,6 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
     expect(envoyPluginInterface().startupTurn).toBeUndefined();
   });
 
-  test("a controller the daemon launched registers with its boot token, then reports ready once it holds the role", async () => {
-    const markAtReady: EnvoyPluginInterface["startupTurn"][] = [];
-    const controller = await launchedController({
-      sessionId: "ses_controller_pod",
-      stateFixture: "state-controller-claim.json",
-      onRequest: (path) => {
-        if (path === "/legion/v1/claims/ready")
-          markAtReady.push(envoyPluginInterface().startupTurn);
-      },
-    });
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    const readyAt = Date.UTC(2026, 10, 14, 9, 30);
-    setSystemTime(new Date(readyAt));
-    let commandNotices: CommandNotice[];
-    try {
-      await controller.handlers.get("session_start")?.(
-        {},
-        controller.context("ses_controller_pod")
-      );
-      commandNotices = await runStartCommand(controller, controller.context("ses_controller_pod"));
-    } finally {
-      setSystemTime();
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
-    }
-    expect(daemonRequests(controller.requests)).toEqual([
-      {
-        path: "/legion/v1/claims/register",
-        body: {
-          bootToken: LAUNCH_BOOT_TOKEN,
-          sessionId: "ses_controller_pod",
-          ompSessionFile: "/tmp/ses_controller_pod.jsonl",
-          agentId: "ses_controller_pod",
-          pluginContract: PLUGIN_CONTRACT,
-        },
-      },
-      {
-        path: "/legion/v1/claims/ready",
-        body: {
-          claimToken: controller.token,
-          sessionId: "ses_controller_pod",
-          secret: controller.registration.secret,
-          generation: controller.registration.generation,
-        },
-      },
-    ]);
-    const paths = controller.requests.map((request) => request.path);
-    expect(paths.indexOf("/v1/roles/set")).toBeLessThan(paths.indexOf("/legion/v1/claims/ready"));
-    expect(controller.sentUserMessages).toEqual([]);
-    expect(markAtReady).toEqual([{ session: "ses_controller_pod", sentAt: readyAt }]);
-    expect(commandNotices).toEqual([NOTHING_TO_DO]);
-    expect(controller.sentUserMessages).toEqual([]);
-    expect(controller.exits).toEqual([]);
-  });
-
-  test("a daemon-launched controller whose registration is refused exits", async () => {
-    const controller = await launchedController({
-      sessionId: "ses_controller_pod",
-      register: () => Response.json({ error: "invalid boot token" }, { status: 403 }),
-    });
-    const staleBootToken = fixtureSecret("boot");
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${staleBootToken}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    try {
-      await controller.handlers.get("session_start")?.(
-        {},
-        controller.context("ses_controller_pod")
-      );
-    } catch {
-    } finally {
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
-    }
-    expect(controller.exits).toEqual([1]);
-    expect(controller.requests.map((request) => request.path)).not.toContain(
-      "/legion/v1/claims/ready"
-    );
-  });
-
   const claimWaitsLogged = (warnings: readonly LoggedWarning[]): number[] =>
     warnings.flatMap((warning) => {
       const wait = /claiming it again in (\d+) ms/.exec(warning.message)?.[1];
@@ -2656,11 +2495,10 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
   const BUSY_CLAIM_TRANSPORT_WAITS_MS = (LISTENER_CALL_ATTEMPTS - 1) * LISTENER_CALL_RETRY_DELAY_MS;
 
   // If this test fails because it is brittle, delete it.
-  test("a daemon-launched controller whose role claim is answered 503 logs each wait and shows it is waiting, then claims and reports ready", async () => {
+  test("a start command whose role claim is answered 503 logs each wait and shows it is waiting, then claims", async () => {
     let claims = 0;
     const controller = await launchedController({
       sessionId: "ses_controller_busy",
-      stateFixture: "state-controller-claim.json",
       roleClaim: () =>
         ++claims <= LISTENER_CALL_ATTEMPTS
           ? Response.json(
@@ -2669,28 +2507,20 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
             )
           : undefined,
     });
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    let warnings: LoggedWarning[];
-    let elapsedMs: number;
-    try {
-      ({
-        value: { elapsedMs },
-        warnings,
-      } = await loggedWarnings(() =>
-        onFakeClock("the controller's session_start to claim its role", async () => {
-          await controller.handlers.get("session_start")?.(
-            {},
-            controller.context("ses_controller_busy")
-          );
-        })
-      ));
-    } finally {
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
-    }
+    const startCommand = controller.commands.find(
+      (command) => command.name === "legion-controller-start"
+    );
+    if (startCommand === undefined) throw new Error("controller start command was not registered");
+    const context = controller.context("ses_controller_busy");
+    const {
+      value: { elapsedMs },
+      warnings,
+    } = await loggedWarnings(() =>
+      onFakeClock("the controller's start command to claim its role", async () => {
+        await hook(controller.handlers, "session_start")({}, context);
+        await startCommand.handler("", commandContext(context));
+      })
+    );
     expect(claimWaitsLogged(warnings)).toEqual([1_000]);
     expect(elapsedMs).toBeGreaterThanOrEqual(BUSY_CLAIM_TRANSPORT_WAITS_MS + 1_000);
     expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
@@ -2706,9 +2536,11 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
       `legion: this controller holds no Envoy role yet: claim of Envoy role ${controller.token} was answered 503 at attempt 1`
     );
     expect(shown[1]?.lines).toBeUndefined();
-    expect(controller.sentUserMessages).toEqual([]);
+    expect(controller.sentUserMessages).toHaveLength(1);
     expect(controller.exits).toEqual([]);
-    expect(controller.requests.map((request) => request.path)).toContain("/legion/v1/claims/ready");
+    expect(registeredTopics(controller.requests, "ses_controller_busy")).toContain(
+      "notifications.legion.omp.controller"
+    );
   });
 
   const handoverText =
@@ -2730,35 +2562,31 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
       holdsNone,
     ],
   ] as const) {
-    test(`a daemon-launched controller whose role claim meets ${label} shows what it holds while it claims again`, async () => {
+    test(`a start command whose role claim meets ${label} shows what the controller holds while it claims again`, async () => {
       let claims = 0;
       const controller = await launchedController({
         sessionId,
-        stateFixture: "state-controller-claim.json",
         roleClaim: () =>
           ++claims <= LISTENER_CALL_ATTEMPTS
             ? Response.json(body, { status: 503, headers: { "Retry-After": "1" } })
             : undefined,
       });
-      const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-      await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-      delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-      delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-      process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-      let elapsedMs: number;
-      let warnings: LoggedWarning[];
-      try {
-        ({
-          value: { elapsedMs },
-          warnings,
-        } = await loggedWarnings(() =>
-          onFakeClock("the controller's session_start to claim its role", async () => {
-            await controller.handlers.get("session_start")?.({}, controller.context(sessionId));
-          })
-        ));
-      } finally {
-        delete process.env.LEGION_BOOT_TOKEN_FILE;
+      const startCommand = controller.commands.find(
+        (command) => command.name === "legion-controller-start"
+      );
+      if (startCommand === undefined) {
+        throw new Error("controller start command was not registered");
       }
+      const context = controller.context(sessionId);
+      const {
+        value: { elapsedMs },
+        warnings,
+      } = await loggedWarnings(() =>
+        onFakeClock("the controller's start command to claim its role", async () => {
+          await hook(controller.handlers, "session_start")({}, context);
+          await startCommand.handler("", commandContext(context));
+        })
+      );
       expect(claimWaitsLogged(warnings)).toEqual([1_000]);
       expect(elapsedMs).toBeGreaterThanOrEqual(BUSY_CLAIM_TRANSPORT_WAITS_MS + 1_000);
       expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
@@ -2769,70 +2597,18 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
       );
       expect(shown[0]?.lines?.[0]).toContain(body.error);
       expect(controller.exits).toEqual([]);
-      expect(controller.requests.map((request) => request.path)).toContain(
-        "/legion/v1/claims/ready"
+      expect(registeredTopics(controller.requests, sessionId)).toContain(
+        "notifications.legion.omp.controller"
       );
     });
   }
 
-  test("a daemon-launched controller whose session changed is refused at registration (409), exits, and claims no role for the new session", async () => {
-    let switched = false;
-    let roleClaimsAfterSwitch = 0;
-    const controller = await launchedController({
-      sessionId: "ses_controller_switched",
-      stateFixture: "state-controller-claim.json",
-      register: (body) =>
-        body.sessionId === "ses_controller_switched"
-          ? undefined
-          : Response.json(
-              { error: "Worker respawn must resume the same agent session" },
-              { status: 409 }
-            ),
-      roleClaim: () => {
-        if (switched) roleClaimsAfterSwitch += 1;
-        return undefined;
-      },
-    });
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    try {
-      await controller.handlers.get("session_start")?.(
-        {},
-        controller.context("ses_controller_switched")
-      );
-      expect(controller.exits).toEqual([]);
-      switched = true;
-      await loggedErrors(async () => {
-        await controller.handlers.get("session_switch")?.(
-          { reason: "new" },
-          controller.context("ses_controller_switched_new")
-        );
-      });
-    } finally {
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
-    }
-    const refused = controller.requests.filter(
-      (request) =>
-        request.path === "/legion/v1/claims/register" &&
-        (request.body as { sessionId?: string } | undefined)?.sessionId ===
-          "ses_controller_switched_new"
-    );
-    expect(refused).toHaveLength(1);
-    expect(controller.exits).toEqual([1]);
-    expect(roleClaimsAfterSwitch).toBe(0);
-    expect(controller.holder()).toBe("ses_controller_switched");
-  });
-
   // If this test fails because it is brittle, delete it.
-  test("/legion-claim-controller typed in a daemon-launched controller whose claim the listener keeps answering 503 fails on screen after its counted tries, and the process stays", async () => {
+  test("/legion-claim-controller typed in a started controller whose claim the listener keeps answering 503 fails on screen after its counted tries, and the process stays", async () => {
     let busy = false;
     let claims = 0;
     const controller = await launchedController({
       sessionId: "ses_controller_typed_busy",
-      stateFixture: "state-controller-claim.json",
       roleClaim: () => {
         if (!busy) return undefined;
         claims += 1;
@@ -2842,56 +2618,44 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
         );
       },
     });
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
     const notices: CommandNotice[] = [];
     let failure: unknown;
-    try {
-      await controller.handlers.get("session_start")?.(
-        {},
-        controller.context("ses_controller_typed_busy")
-      );
-      busy = true;
-      const claimCommand = controller.commands.find(
-        (command) => command.name === "legion-claim-controller"
-      );
-      if (claimCommand === undefined) {
-        throw new Error("controller claim command was not registered");
-      }
-      const typed: SessionContext = {
-        ...controller.context("ses_controller_typed_busy"),
-        ui: {
-          notify: (message, level) => notices.push({ message, level }),
-          setWidget: recordWidget,
-        },
-      };
-      await loggedWarnings(async () => {
-        jest.useFakeTimers();
-        try {
-          let ended = false;
-          void claimCommand.handler("", commandContext(typed)).then(
-            () => {
-              ended = true;
-            },
-            (error: unknown) => {
-              failure = error;
-              ended = true;
-            }
-          );
-          await turnsUntil("the typed claim to give up after its counted tries", () => ended, {
-            each: () => jest.advanceTimersByTime(1),
-            state: () => `${claims} role claims answered 503, ${notices.length} notices`,
-          });
-        } finally {
-          jest.useRealTimers();
-        }
-      });
-    } finally {
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
+    await startOperatorController(controller, controller.context("ses_controller_typed_busy"));
+    busy = true;
+    const claimCommand = controller.commands.find(
+      (command) => command.name === "legion-claim-controller"
+    );
+    if (claimCommand === undefined) {
+      throw new Error("controller claim command was not registered");
     }
+    const typed: SessionContext = {
+      ...controller.context("ses_controller_typed_busy"),
+      ui: {
+        notify: (message, level) => notices.push({ message, level }),
+        setWidget: recordWidget,
+      },
+    };
+    await loggedWarnings(async () => {
+      jest.useFakeTimers();
+      try {
+        let ended = false;
+        void claimCommand.handler("", commandContext(typed)).then(
+          () => {
+            ended = true;
+          },
+          (error: unknown) => {
+            failure = error;
+            ended = true;
+          }
+        );
+        await turnsUntil("the typed claim to give up after its counted tries", () => ended, {
+          each: () => jest.advanceTimersByTime(1),
+          state: () => `${claims} role claims answered 503, ${notices.length} notices`,
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).name).toBe("EnvoyApiError");
     expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 4);
@@ -2915,7 +2679,6 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
     let claims = 0;
     const controller = await launchedController({
       sessionId: "ses_controller_typed_handover",
-      stateFixture: "state-controller-claim.json",
       roleClaim: () => {
         if (!busy) return undefined;
         claims += 1;
@@ -2925,44 +2688,32 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
         );
       },
     });
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
     let failure: unknown;
     let elapsedMs = 0;
     let warnings: LoggedWarning[] = [];
-    try {
-      await controller.handlers.get("session_start")?.(
-        {},
-        controller.context("ses_controller_typed_handover")
-      );
-      busy = true;
-      const claimCommand = controller.commands.find(
-        (command) => command.name === "legion-claim-controller"
-      );
-      if (claimCommand === undefined) {
-        throw new Error("controller claim command was not registered");
-      }
-      const typed: SessionContext = {
-        ...controller.context("ses_controller_typed_handover"),
-        ui: { notify: () => undefined, setWidget: recordWidget },
-      };
-      ({
-        value: { elapsedMs },
-        warnings,
-      } = await loggedWarnings(() =>
-        onFakeClock("the typed claim to give up after its counted tries", async () => {
-          failure = await claimCommand.handler("", commandContext(typed)).then(
-            () => undefined,
-            (error: unknown) => error
-          );
-        })
-      ));
-    } finally {
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
+    await startOperatorController(controller, controller.context("ses_controller_typed_handover"));
+    busy = true;
+    const claimCommand = controller.commands.find(
+      (command) => command.name === "legion-claim-controller"
+    );
+    if (claimCommand === undefined) {
+      throw new Error("controller claim command was not registered");
     }
+    const typed: SessionContext = {
+      ...controller.context("ses_controller_typed_handover"),
+      ui: { notify: () => undefined, setWidget: recordWidget },
+    };
+    ({
+      value: { elapsedMs },
+      warnings,
+    } = await loggedWarnings(() =>
+      onFakeClock("the typed claim to give up after its counted tries", async () => {
+        failure = await claimCommand.handler("", commandContext(typed)).then(
+          () => undefined,
+          (error: unknown) => error
+        );
+      })
+    ));
     expect(claimWaitsLogged(warnings)).toEqual([1_000, 2_000, 4_000, 8_000]);
     expect(elapsedMs).toBeGreaterThanOrEqual(
       1_000 + 2_000 + 4_000 + 8_000 + BUSY_CLAIM_TRANSPORT_WAITS_MS
@@ -3018,49 +2769,6 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
     expect((shown.at(-1)?.lines ?? []).filter((line) => line.includes("was answered 503"))).toEqual(
       []
     );
-  });
-
-  test("/legion-claim-controller typed in a daemon-launched controller whose controller-topic subscription is answered 503 after the role landed exits", async () => {
-    let typed = false;
-    let landed = false;
-    const controller = await launchedController({
-      sessionId: "ses_controller_typed_topic",
-      stateFixture: "state-controller-claim.json",
-      roleClaim: () => {
-        if (typed) landed = true;
-        return undefined;
-      },
-      answer: (path) =>
-        landed && path === "/v1/interests/subscribe"
-          ? Response.json({ error: "envoy: session registry unavailable" }, { status: 503 })
-          : undefined,
-    });
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    try {
-      await controller.handlers.get("session_start")?.(
-        {},
-        controller.context("ses_controller_typed_topic")
-      );
-      typed = true;
-      const claimCommand = controller.commands.find(
-        (command) => command.name === "legion-claim-controller"
-      );
-      if (claimCommand === undefined)
-        throw new Error("controller claim command was not registered");
-      await loggedErrors(async () => {
-        await claimCommand
-          .handler("", commandContext(controller.context("ses_controller_typed_topic")))
-          .catch(() => undefined);
-      });
-    } finally {
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
-    }
-    expect(landed).toBe(true);
-    expect(controller.exits).toEqual([1]);
   });
 
   test("a typed controller claim that waited, landed and then failed at its controller topic leaves no waiting line", async () => {
@@ -3473,7 +3181,8 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
       const sessionId = "ses_controller_watched_resume";
       let resumed = false;
       let withheldAfterResume = 0;
-      const controller = await daemonController(sessionId, {
+      const controller = await launchedController({
+        sessionId,
         answer: (route, body) => {
           if (!resumed || route !== "/v1/interests/subscribe") return undefined;
           const topics = Array.isArray(body?.topics) ? body.topics : [];
@@ -3504,7 +3213,7 @@ describe("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
           ],
         },
       };
-      await controller.handlers.get("session_start")?.({}, resumedContext);
+      await startOperatorController(controller, resumedContext);
 
       const resumedRequests = controller.requests.slice(requestsBefore);
       const removal = resumedRequests.findIndex(
@@ -3900,7 +3609,7 @@ function registrationBeforeClaim(
 
 describe("a Legion session's title", () => {
   test("the session's title file holds the Legion title for the pane's first dispatch command", async () => {
-    const controller = await daemonController("ses_title_file");
+    const controller = await launchedController({ sessionId: "ses_title_file" });
     await started(controller, "ses_title_file");
 
     expect(controller.title.set).toEqual(["Legion controller · OMP"]);
@@ -3947,10 +3656,10 @@ describe("a Legion session's title", () => {
   });
 
   test("a title a person chose is kept, and Envoy lists the session under it", async () => {
-    const controller = await daemonController("ses_title_chosen");
+    const controller = await launchedController({ sessionId: "ses_title_chosen" });
     controller.title.name = "Reviewing the flaky e2e";
     controller.title.source = "user";
-    await started(controller, "ses_title_chosen");
+    await startOperatorController(controller, controller.context("ses_title_chosen"));
 
     expect(controller.title.set).toEqual([]);
     expect(registrationBeforeClaim(controller.requests, controller.token)).toMatchObject({
@@ -4007,7 +3716,7 @@ describe("the model fallback", () => {
     sessionId: string,
     branch: readonly unknown[] = []
   ): Promise<{ readonly controller: LaunchedController; readonly session: SessionContext }> => {
-    const controller = await daemonController(sessionId);
+    const controller = await launchedController({ sessionId });
     const base = controller.context(sessionId);
     return {
       controller,
@@ -4021,7 +3730,7 @@ describe("the model fallback", () => {
 
   test("a controller's settled refusal is one failure recorded with Oh My Pi, and the entry sets no model and writes nothing", async () => {
     const { controller, session } = await controllerWithModels("ses_fallback_settled");
-    await hook(controller.handlers, "session_start")({}, session);
+    await startOperatorController(controller, session);
 
     await refusedRun(controller, session);
 
@@ -4032,7 +3741,7 @@ describe("the model fallback", () => {
 
   test("a refusal of the route the router moved the session to is that route's failure, and a clean turn records nothing", async () => {
     const { controller, session } = await controllerWithModels("ses_fallback_moved");
-    await hook(controller.handlers, "session_start")({}, session);
+    await startOperatorController(controller, session);
     controller.models.current = SONNET;
 
     await refusedRun(controller, session, SONNET);
@@ -4065,7 +3774,7 @@ describe("the model fallback", () => {
 
   test("a session change onto a branch an earlier fallback left moves no model, and the session's refusal is recorded", async () => {
     const { controller, session } = await controllerWithModels("ses_fallback_landed");
-    await hook(controller.handlers, "session_start")({}, session);
+    await startOperatorController(controller, session);
     controller.models.current = SONNET;
     const landed: SessionContext = {
       ...session,
@@ -4087,7 +3796,7 @@ describe("the model fallback", () => {
     expect(controller.models.set).toEqual([]);
     expect(records(controller)).toEqual([]);
 
-    await hook(controller.handlers, "session_start")({}, session);
+    await startOperatorController(controller, session);
     await refusedRun(controller, session);
     expect(controller.models.failures).toEqual([failureOf(OPUS)]);
   });
@@ -4182,17 +3891,9 @@ describe("the Legion plugin's inventory", () => {
     ],
   };
 
-  test("a controller the daemon launched, once it claimed, registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
-    const sessionId = "ses_inventory_daemon_controller";
-    const { pane: controller, calls } = await recordedPane(() => daemonController(sessionId));
-    await started(controller, sessionId);
-
-    expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
-  });
-
   test("every tool of the inventory answers a call that still holds the host's intent as it answers the call without it", async () => {
-    const controller = await daemonController("ses_intent");
-    await started(controller, "ses_intent");
+    const controller = await launchedController({ sessionId: "ses_intent" });
+    await startOperatorController(controller, controller.context("ses_intent"));
     const unknown = "no_such_field";
 
     const tools = controller.tools.filter(({ name }) => LEGION_INVENTORY.tools.includes(name));
@@ -4242,12 +3943,12 @@ describe("the Legion plugin's inventory", () => {
 });
 
 describe("the lazy schemas a Legion pane uses", () => {
-  test("a controller's claim boot and its first turn, to the turn's end, use none, and replace_pod uses its request at its first call", async () => {
+  test("a controller's start and its first turn, to the turn's end, use the answers they read and no other, and replace_pod uses its request at its first call", async () => {
     const sessionId = "ses_lazy_start_controller";
     const { value: controller, used: atStart } = await usedBy(async () => {
-      const launched = await daemonController(sessionId);
+      const launched = await launchedController({ sessionId });
       const context = launched.context(sessionId);
-      await hook(launched.handlers, "session_start")({}, context);
+      await startOperatorController(launched, context);
       expect(launched.tools.map((tool) => tool.name)).toContain("legion");
 
       const prompt = { role: "user", content: [{ type: "text", text: "Work." }] };
@@ -4268,7 +3969,7 @@ describe("the lazy schemas a Legion pane uses", () => {
       await hook(launched.handlers, "agent_end")({ messages: [prompt, reply] }, context);
 
       expect(daemonRequests(launched.requests).map((request) => request.path)).toContain(
-        "/legion/v1/claims/ready"
+        "/legion/v1/claims/register"
       );
       return launched;
     });
@@ -4284,7 +3985,11 @@ describe("the lazy schemas a Legion pane uses", () => {
       )
     );
 
-    expect(atStart).toEqual([]);
+    expect(atStart).toEqual([
+      "LegionHealthResponse",
+      "LegionControllerRegisterResponse",
+      "RelayPositionRecordSchema",
+    ]);
     expect(atCall).toContain("LegionPodUpdateRequest");
     expect(result).toEqual({
       content: [{ type: "text", text: JSON.stringify(CONTROLLER_POD_UPDATE) }],

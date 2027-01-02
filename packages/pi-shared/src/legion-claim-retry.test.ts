@@ -322,7 +322,7 @@ for (const [where, refused] of [
 }
 
 // If this test fails because it is brittle, delete it.
-test("the daemon-launched controller's claim is made again on a 503 with the same helper, and any other refusal is thrown at once", async () => {
+test("the controller's claim is made again on a 503 with the same helper, and any other refusal is thrown at once", async () => {
   const lines: string[] = [];
   let tries = 0;
   await claimRoleAgainOnBusy(

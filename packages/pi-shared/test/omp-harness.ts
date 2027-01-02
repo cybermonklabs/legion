@@ -1036,7 +1036,7 @@ export async function runLegionPane(
   cleanup: Cleanup
 ): Promise<LegionPane> {
   const { name } = options;
-  const bootToken = fixtureSecret("boot");
+  const controllerSecret = fixtureSecret("ctl");
   const claimSecret = fixtureSecret("claim");
   const dispatchToken = fixtureSecret("dsp");
   const registered: Record<string, unknown> = JSON.parse(
@@ -1088,7 +1088,6 @@ export async function runLegionPane(
     if (url.pathname === "/legion/v1/claims/register") {
       return Response.json({ ...registered, generation: 1, secret: claimSecret });
     }
-    if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
     if (url.pathname === "/legion/v1/grants") {
       grants += 1;
       return Response.json({
@@ -1130,6 +1129,8 @@ export async function runLegionPane(
     options.providers === undefined ? {} : { providers: options.providers }
   );
 
+  const given = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
+  const startMessage = given[0] ?? "";
   const live = async (
     prompts: readonly string[],
     args: readonly string[],
@@ -1159,7 +1160,8 @@ export async function runLegionPane(
                 LEGION_CONTROLLER: "1",
                 LEGION_DAEMON_URL: base,
                 LEGION_PROJECT: "legion",
-                LEGION_BOOT_TOKEN: bootToken,
+                LEGION_CONTROLLER_SECRET: controllerSecret,
+                LEGION_CONTROLLER_START_MESSAGE: startMessage,
                 LEGION_STATE_DIR: state,
               }
             : {}),
@@ -1189,7 +1191,8 @@ export async function runLegionPane(
     if (whileUp !== undefined) await Promise.race([whileUp(rpc), rpc.closed]);
     await rpc.end();
   };
-  const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
+  const prompts =
+    (options.legion ?? true) ? ["/legion-controller-start", ...given.slice(1)] : given;
   await live(prompts, options.args ?? [], options.whileUp);
 
   const transcript = async (): Promise<unknown[]> => {

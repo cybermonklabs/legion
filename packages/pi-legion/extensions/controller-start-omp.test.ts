@@ -35,18 +35,15 @@ import {
   newHold,
   PROJECT,
   START_COMMAND,
-  START_MESSAGE,
   START_MESSAGE_JSON,
   settledOn,
   ToolListSchema,
-  WAKE_ONE,
-  WAKE_TEXT,
 } from "../test/controller-start-omp-support";
 import { hasJetStream } from "../test/nats-jetstream";
 
 const { skip, setup, onActions } = ompNatsGuard();
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
-const { cleanup, controllerInbound, startController, startDaemonController } =
+const { cleanup, controllerInbound, startController, startRpcController } =
   createControllerFixture();
 afterEach(async () => {
   useRowGuard(COLD_PANE_GUARD_MS);
@@ -718,68 +715,17 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-test.skipIf(skip)(
-  "the daemon-launched controller's start prompt is its first turn, and a startup card's wake runs after it",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const ready = newHold();
-    let sid: string | undefined;
-    const session = await startDaemonController({
-      ready,
-      onRoleClaim: (claimed) => {
-        sid = claimed;
-      },
-    });
-    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-    const claimed = await session.until("the controller role's claim", () => sid);
-    const inbound = await controllerInbound(setup().nats);
-    const { card, taken } = inbound.card(claimed, "daemon-startup");
-    await taken;
-    await inbound.repeat(claimed, card);
-    expect(session.turns).toHaveLength(0);
-    ready.release();
-
-    await session.state();
-    expect((await session.state()).isStreaming).toBe(false);
-    expect(session.turns).toHaveLength(0);
-    session.deliver(START_MESSAGE);
-
-    const start = await session.nextTurn("the first model request");
-    expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).not.toContain(
-      "ask"
-    );
-    const first = conversation(start.request);
-    expect(first).toContain(START_MESSAGE_JSON);
-    expect(first).not.toMatch(WAKE_TEXT);
-    expect(first.indexOf(card.summary)).toBeGreaterThanOrEqual(0);
-    expect(first.indexOf(card.summary)).toBeLessThan(first.indexOf(START_MESSAGE_JSON));
-    start.reply("Start procedure done.");
-
-    const wake = await session.nextTurn("the startup wake's model request");
-    expect(conversation(wake.request)).toContain(WAKE_ONE);
-    wake.reply("Read the startup card.");
-    await session.until("the session to settle", async () =>
-      (await session.state()).isSettled ? true : undefined
-    );
-    expect(session.turns).toHaveLength(2);
-  },
-  COLD_PANE_GUARD_MS
-);
-
 const STUCK_TURN_GUARD_MS = 25_000;
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
-  "the daemon-launched controller continues its turn after a stuck tool reaches its deadline",
+  "the controller continues its turn after a stuck tool reaches its deadline",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const ready = newHold();
-    const session = await startDaemonController({ ready }, { stuckToolDeadlineMs: 100 });
-    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-    restartRowGuard(STUCK_TURN_GUARD_MS);
-    ready.release();
+    const session = await startRpcController({}, { stuckToolDeadlineMs: 100 });
     await session.state();
-    session.deliver(START_MESSAGE);
+    restartRowGuard(STUCK_TURN_GUARD_MS);
+    session.deliver(START_COMMAND);
     const first = await session.nextTurn("the controller's first model request");
     first.replyBlocks([{ type: "tool_use", name: "stuck_controller_tool", input: {} }]);
 

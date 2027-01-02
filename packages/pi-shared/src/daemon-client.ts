@@ -23,7 +23,6 @@ import {
   LegionProjectPauseResponse,
   LegionProjectResumeRequest,
   LegionProjectResumeResponse,
-  type LegionReadyRequest,
   type LegionState,
   LegionStateResponse,
 } from "@legion/contracts/legion-api";
@@ -48,7 +47,6 @@ export interface LegionDaemonClient {
   readonly health: () => Promise<LegionHealth>;
   readonly daemonContract: () => Promise<number | undefined>;
   readonly registerController: (input: RegisterInput) => Promise<LegionControllerRegistration>;
-  readonly ready: (input: z.input<typeof LegionReadyRequest>) => Promise<void>;
   readonly controllerGrant: (
     input: z.input<typeof LegionControllerGrantRequest>
   ) => Promise<z.output<typeof LegionGrantResponse>>;
@@ -235,26 +233,12 @@ export function createLegionDaemonClient(
     body: Input
   ): Promise<Output> => read("POST", path, response, request.parse(body) as object);
 
-  const acknowledge = async (path: string, body: object): Promise<void> => {
-    const { status, text } = await call("POST", path, body);
-    if (status !== 204 || text !== "") {
-      throw new LegionDaemonContractError(
-        "POST",
-        path,
-        status,
-        pluginContract,
-        "the route answers 204 with no body"
-      );
-    }
-  };
-
   return {
     state: (reader) => read("GET", "/legion/v1/state", LegionStateResponse, undefined, reader),
     health: () => read("GET", "/healthz", LegionHealthResponse),
     daemonContract: async () => (await call("GET", "/healthz")).daemonContract,
     registerController: (input) =>
       read("POST", "/legion/v1/claims/register", LegionControllerRegisterResponse, input),
-    ready: (input) => acknowledge("/legion/v1/claims/ready", input),
     controllerGrant: (input) =>
       post("/legion/v1/grants", LegionControllerGrantRequest, LegionGrantResponse, input),
     freshSession: (input) =>

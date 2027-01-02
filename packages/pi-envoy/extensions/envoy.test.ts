@@ -9465,46 +9465,6 @@ describe("envoy OMP extension", () => {
       );
     });
 
-    test("envoy.json: a rebuilt role the daemon launched carries the dispatch-first text", async () => {
-      delete process.env.ENVOY_URL;
-      delete process.env.ENVOY_NATS_URL;
-      const handed = join(configDirectory, "daemon-launched.json");
-      writeFileSync(
-        handed,
-        JSON.stringify({
-          dispatch: {
-            enabled: true,
-            serverUrl: "https://dispatch.example",
-            token: FILE_DISPATCH_TOKEN,
-          },
-        })
-      );
-      process.env.ENVOY_CONFIG_FILE = handed;
-      process.env.LEGION_ROLE_PROFILE = "rebuilt";
-      process.env.LEGION_BOOT_TOKEN = "boot-token";
-      process.env.LEGION_ROLE = "tester";
-      const request = async (query: string): Promise<string> => {
-        const { default: extension }: EnvoyModule = await import(`./envoy.ts?${query}`);
-        const fixture = createPi();
-        await extension(fixture.pi);
-        const context = fixture.handlers.get("context");
-        if (context === undefined) throw new Error(`the Dispatch of ${query} was not read`);
-        return JSON.stringify((await context(userTurn, sessionContext())) ?? null);
-      };
-      expect(await request("envoy-json-role")).toContain("<dispatch-first-skill>");
-
-      delete process.env.LEGION_ROLE_PROFILE;
-      expect(await request("envoy-json-legacy-role")).toContain("<dispatch-first-skill>");
-      process.env.LEGION_ROLE_PROFILE = "legacy";
-      expect(await request("envoy-json-ignored-legacy-profile")).toContain(
-        "<dispatch-first-skill>"
-      );
-
-      delete process.env.LEGION_BOOT_TOKEN;
-      delete process.env.LEGION_ROLE;
-      expect(await request("envoy-json-person")).toContain("<dispatch-first-skill>");
-    });
-
     test("envoy.json: a relative XDG_CONFIG_HOME still loads the plugin, with both sections off and said once", async () => {
       delete process.env.ENVOY_CONFIG_FILE;
       process.env.XDG_CONFIG_HOME = "relative/config";

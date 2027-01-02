@@ -61,13 +61,6 @@ const registration = {
   pluginContract: 1,
 };
 
-const READY = {
-  claimToken: READER.claimToken,
-  sessionId: registration.sessionId,
-  secret: CLAIM_SECRET,
-  generation: 3,
-};
-
 test("refuses a registration answer that drops a field the daemon API contract requires, without quoting its secret", async () => {
   const registered = daemonFixture("register-controller.json");
 
@@ -113,25 +106,6 @@ test("a refusal whose body is not the daemon's refusal shape keeps its status an
   expect((refused as LegionDaemonApiError).detail).toContain("a body of 18 bytes");
   expect((refused as LegionDaemonApiError).detail).not.toContain("upstream timed out");
   expect((refused as LegionDaemonApiError).detail).toContain("not the daemon's refusal");
-});
-
-test("ready posts the claim wire's request and accepts only the empty 204", async () => {
-  const { fetch, requests } = daemon(() => new Response(null, { status: 204 }));
-  const client = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch,
-  });
-
-  await expect(client.ready(READY)).resolves.toBeUndefined();
-  expect(requests).toEqual([
-    { method: "POST", url: "http://daemon.test/legion/v1/claims/ready", body: READY },
-  ]);
-
-  const talkative = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch: daemon(() => Response.json({})).fetch,
-  });
-  await expect(talkative.ready(READY)).rejects.toBeInstanceOf(LegionDaemonContractError);
 });
 
 test("does not replay a registration when the recipient redirects to a refused connection", async () => {
@@ -192,7 +166,7 @@ test("the state read presents the reader's secret with its claim, and no other r
   const { fetch, seen } = credentialRecorder((url) => {
     if (url.pathname === "/legion/v1/state") return Response.json(PARED_STATE);
     if (url.pathname === "/healthz") return Response.json({ project: "legion" });
-    return new Response(null, { status: 204 });
+    return Response.json(daemonFixture("register-controller.json"));
   });
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -201,7 +175,7 @@ test("the state read presents the reader's secret with its claim, and no other r
 
   await client.state(READER);
   await client.health();
-  await client.ready(READY);
+  await client.registerController(registration);
 
   expect(seen).toEqual([
     {
@@ -210,7 +184,7 @@ test("the state read presents the reader's secret with its claim, and no other r
       claim: READER.claimToken,
     },
     { path: "GET /healthz", authorization: null, claim: null },
-    { path: "POST /legion/v1/claims/ready", authorization: null, claim: null },
+    { path: "POST /legion/v1/claims/register", authorization: null, claim: null },
   ]);
 });
 
@@ -625,7 +599,7 @@ test("every request states this build's contract, a GET included", async () => {
     const url = new URL(input.toString());
     if (url.pathname === "/legion/v1/state") return Response.json(PARED_STATE);
     if (url.pathname === "/healthz") return Response.json({ project: "legion" });
-    return new Response(null, { status: 204 });
+    return Response.json(daemonFixture("register-controller.json"));
   }) as typeof fetch;
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -635,7 +609,7 @@ test("every request states this build's contract, a GET included", async () => {
   await client.state(READER);
   await client.health();
   await client.daemonContract();
-  await client.ready(READY);
+  await client.registerController(registration);
 
   expect(stated).toEqual([
     { method: "GET", contract: String(CONTRACT) },

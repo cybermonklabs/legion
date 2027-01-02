@@ -92,8 +92,8 @@ function createControllerFixture() {
     cleanup: fixture.cleanup,
     startController: (...args: FixtureArgs<Parameters<typeof startController>>) =>
       startController(fixture, ...args),
-    startDaemonController: (...args: FixtureArgs<Parameters<typeof startDaemonController>>) =>
-      startDaemonController(fixture, ...args),
+    startRpcController: (...args: FixtureArgs<Parameters<typeof startRpcController>>) =>
+      startRpcController(fixture, ...args),
     controllerInbound: (nats: string) => controllerInbound(fixture, nats),
   };
 }
@@ -182,7 +182,6 @@ interface StandinHooks {
   readonly onListener?: (sid: string) => void;
   readonly keybindings?: string;
   readonly startupHold?: Hold;
-  readonly ready?: Hold;
   readonly onRegistration?: (sid: string, topics: readonly string[]) => Response | undefined;
   readonly onUnsubscribe?: (topics: readonly string[]) => void;
   readonly roleHeldBy?: () => string | undefined;
@@ -207,7 +206,6 @@ interface ControllerStandin {
 
 async function serveController(
   fixture: ControllerFixture,
-  stateFixture: string,
   hooks: StandinHooks
 ): Promise<ControllerStandin> {
   const { cleanup } = fixture;
@@ -219,7 +217,7 @@ async function serveController(
   );
   const fixtures = path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api");
   const daemonState: unknown = JSON.parse(
-    await readFile(path.join(fixtures, stateFixture), "utf8")
+    await readFile(path.join(fixtures, "state.json"), "utf8")
   );
   const served = z
     .looseObject({ daemon: z.looseObject({ project: z.string() }) })
@@ -261,10 +259,6 @@ async function serveController(
     if (url.pathname === "/legion/v1/state") return Response.json(daemonState);
     if (url.pathname === "/legion/v1/claims/register") {
       return hooks.register?.(body) ?? Response.json(registered);
-    }
-    if (url.pathname === "/legion/v1/claims/ready") {
-      await hooks.ready?.wait();
-      return new Response(null, { status: 204 });
     }
     if (url.pathname === "/legion/v1/grants") {
       grants += 1;
@@ -342,7 +336,6 @@ async function serveController(
   });
   cleanup.push(async () => {
     hooks.startupHold?.release();
-    hooks.ready?.release();
     for (const turn of turns) turn.reply("Case over.");
   });
   await writeStandinProfile(home, base, hooks.config);
@@ -360,7 +353,7 @@ async function startController(
 ): Promise<ControllerSession> {
   const { cleanup } = fixture;
   const { binary, nats, root, home, workspace, sessions, state, base, turns } =
-    await serveController(fixture, "state.json", hooks);
+    await serveController(fixture, hooks);
   const secretFile = path.join(root, "controller-secret");
   await writeFile(secretFile, `${fixtureSecret("ctl")}\n`, { mode: 0o600 });
   const startupHold = path.join(root, "startup-hold.ts");
@@ -455,7 +448,7 @@ async function startController(
 
 const RpcStateSchema = z.looseObject({ isStreaming: z.boolean(), isSettled: z.boolean() });
 
-interface DaemonController {
+interface RpcController {
   readonly turns: readonly Turn[];
   nextTurn(what: string): Promise<Turn>;
   deliver(message: string): void;
@@ -467,7 +460,7 @@ interface DaemonController {
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
 }
 
-async function startDaemonController(
+async function startRpcController(
   fixture: ControllerFixture,
   hooks: StandinHooks,
   launch: {
@@ -476,12 +469,12 @@ async function startDaemonController(
     readonly extensions?: readonly string[];
     readonly environment?: (base: string) => Promise<Readonly<Record<string, string>>>;
   } = {}
-): Promise<DaemonController> {
+): Promise<RpcController> {
   const { cleanup } = fixture;
   const { binary, nats, root, home, workspace, sessions, state, base, turns } =
-    await serveController(fixture, "state-controller-claim.json", hooks);
-  const bootFile = path.join(root, "LEGION_BOOT_TOKEN");
-  await writeFile(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
+    await serveController(fixture, hooks);
+  const secretFile = path.join(root, "controller-secret");
+  await writeFile(secretFile, `${fixtureSecret("ctl")}\n`, { mode: 0o600 });
   let extensions = [...CONTROLLER_EXTENSIONS, ...(launch.extensions ?? [])];
   if (launch.stuckToolDeadlineMs !== undefined) {
     const tool = path.join(root, "stuck-controller-tool.ts");
@@ -513,9 +506,9 @@ async function startDaemonController(
         sessions,
         env: {
           LEGION_CONTROLLER: "1",
-          LEGION_ROLE_PROFILE: "rebuilt",
           LEGION_ROLE: "controller",
-          LEGION_BOOT_TOKEN_FILE: bootFile,
+          LEGION_CONTROLLER_SECRET_FILE: secretFile,
+          LEGION_CONTROLLER_START_MESSAGE: START_MESSAGE,
           ...(launch.heartbeatMs === undefined
             ? {}
             : { ENVOY_HEARTBEAT_MS: String(launch.heartbeatMs) }),
@@ -749,7 +742,7 @@ async function controllerInbound(
 }
 
 async function answerTurnsUntil<T>(
-  session: DaemonController,
+  session: RpcController,
   from: number,
   what: string,
   done: () => T | undefined | Promise<T | undefined>
@@ -772,7 +765,7 @@ async function answerTurnsUntil<T>(
 }
 
 async function answerUntilWordsReachTheModel(
-  session: DaemonController,
+  session: RpcController,
   from: number,
   words: string
 ): Promise<void> {
@@ -788,7 +781,7 @@ async function answerUntilWordsReachTheModel(
   );
 }
 
-export type { ControllerFixture, ControllerSession, DaemonController, FixtureArgs, StandinHooks };
+export type { ControllerFixture, ControllerSession, FixtureArgs, RpcController, StandinHooks };
 export {
   answerTurnsUntil,
   answerUntilWordsReachTheModel,
@@ -806,7 +799,7 @@ export {
   START_MESSAGE,
   START_MESSAGE_JSON,
   settledOn,
-  startDaemonController,
+  startRpcController,
   ToolListSchema,
   WAKE_ONE,
   WAKE_TEXT,

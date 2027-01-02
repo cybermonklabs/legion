@@ -21,11 +21,8 @@ import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import { classifySession, requiredEnvironment } from "../src/classify";
-import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
-import { ompHostStop } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
-import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { createLegionTool } from "../src/tools";
@@ -34,9 +31,6 @@ const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
 const skillCollections = new SkillCollections(path.resolve(import.meta.dir, ".."));
 process.once("exit", () => skillCollections.dispose());
-
-const repositorySkills = new RepositorySkills();
-process.once("exit", () => repositorySkills.dispose());
 
 const nativeExit = (code: number): never => process.exit(code) as never;
 let exitProcess = nativeExit;
@@ -85,10 +79,8 @@ export default function legionExtension(pi: PiApi): void {
   };
   pi.on("resources_discover", async () => {
     try {
-      const kind = classifySession(process.env);
-      const { key, skills } = sessionSkills(kind);
-      const repository = kind.kind === "controller" ? repositorySkills.paths() : [];
-      return { skillPaths: [skillCollections.collection(key, skills), ...repository] };
+      const { key, skills } = sessionSkills(classifySession(process.env));
+      return { skillPaths: [skillCollections.collection(key, skills)] };
     } catch (error) {
       logger.error("Legion gives this session none of its role's skills", {
         error: messageFor(error),
@@ -96,7 +88,7 @@ export default function legionExtension(pi: PiApi): void {
       return {};
     }
   });
-  if (controllerProcess(process.env)) {
+  if (classifySession(process.env).kind === "controller") {
     legionRoleClaimBridge().controllerProcess = true;
   }
 
@@ -121,17 +113,6 @@ export default function legionExtension(pi: PiApi): void {
     daemon: roleDaemon,
     persistedTranscript,
     pi,
-    exitProcess: (code) => exitProcess(code),
-    hostStop: ompHostStop,
-    repositorySkills: (registration) => {
-      try {
-        repositorySkills.write(registration);
-      } catch (error) {
-        logger.error("Legion gives the controller none of its repository's skills", {
-          error: messageFor(error),
-        });
-      }
-    },
   });
 
   let controllerDeadlineMs: number | undefined;

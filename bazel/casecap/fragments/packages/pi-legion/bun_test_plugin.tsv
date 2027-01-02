@@ -2,8 +2,6 @@
 ["packages/pi-legion/extensions/controller-start-omp.test.ts","a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen"]	300
 ["packages/pi-legion/extensions/controller-start-omp.test.ts","a relay frame is answered by the session that takes it, and refused by its own cause when none does"]	72
 ["packages/pi-legion/extensions/controller-start-omp.test.ts","control: a person's controller claim the listener answers 503 once and then takes claims the role"]	300
-["packages/pi-legion/extensions/controller-start-omp.test.ts","the daemon-launched controller continues its turn after a stuck tool reaches its deadline"]	300
-["packages/pi-legion/extensions/controller-start-omp.test.ts","the daemon-launched controller's start prompt is its first turn, and a startup card's wake runs after it"]	300
 ["packages/pi-legion/extensions/controller-start-omp.test.ts","the operator sees a claim refusal"]	300
 ["packages/pi-legion/extensions/controller-start-omp.test.ts","the operator sees a refused re-claim after /new from a focused subagent view"]	300
 ["packages/pi-legion/extensions/controller-start-omp.test.ts","the operator sees a refused re-claim after /new"]	300
@@ -51,28 +49,18 @@
 ["packages/pi-legion/extensions/legion.test.ts","the model fallback","a session that holds no Legion claim records nothing, and a claimed one records its refusal"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","/legion-claim-controller refused before the send clears the unsent startup-turn mark"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","/legion-claim-controller typed during the start command's claim says it waits, and registers only after that claim ends"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","/legion-claim-controller typed in a daemon-launched controller whose claim the listener keeps answering 503 fails on screen after its counted tries, and the process stays"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","/legion-claim-controller typed in a daemon-launched controller whose controller-topic subscription is answered 503 after the role landed exits"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","/legion-claim-controller whose claim stands while its handover is never recorded fails saying it holds the role and only the handover is missing"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","/legion-controller-start run again while the start command's claim is in flight registers once and says nothing to do"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","/legion-controller-start sends LEGION_CONTROLLER_START_MESSAGE once, after the registration and before the role claim and the controller topic's registration, marking the start turn sent before it"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","/legion-controller-start whose registration replaces a session names it as the role claim's previous_session_id"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a /new during the start command's claim sends nothing from that claim, and the session change's re-claim registers the new session, sends the one start message there, and says so where the /new's reset leaves it"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a claim refused before the send while another claim waits behind it leaves the unsent startup-turn mark for that claim's send"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a controller session with no start message marks its startup turn according to its launch form"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a controller the daemon launched registers with its boot token, then reports ready once it holds the role"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a controller whose role ended does not take its lane back when its dropped connection reconnects"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a controller whose role ended keeps its lane out of every later retry's registration, and a resume does not get it back"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a controller whose role ends while its topic subscription is opening hands the lane back, and no registration after it carries the lane"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a controller without LEGION_PROJECT refuses before it registers"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a daemon-launched controller whose registration is refused exits"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a daemon-launched controller whose role claim is answered 503 logs each wait and shows it is waiting, then claims and reports ready"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a daemon-launched controller whose role claim meets a claim 503 that wrote nothing shows what it holds while it claims again"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a daemon-launched controller whose role claim meets the handover 503 shows what it holds while it claims again"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a daemon-launched controller whose session changed is refused at registration (409), exits, and claims no role for the new session"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a hand-started takeover sends no start message of its own: the operator's own session speaks for itself"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a hand-started takeover with no prior claim in this process sends no start message of its own"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a hand-started takeover's session marks its startup turn according to its launch form"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a host with no widget shows the re-claim's refusal from its timer once the handler has returned"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a launched claim with LEGION_CONTROLLER_START_MESSAGE unset warns and makes no /legion/v1/claims/register request"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a re-claim after a session change refused at the role claim warns that the session keeps its registration, and the next navigation claims again"]	300
@@ -103,7 +91,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","refuses before claiming the role when the registration names another controller role"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","refuses before it registers when LEGION_PROJECT is not the daemon's project"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","subscribes to its project's controller topic: it follows it and registers it with the listener"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the daemon-launched controller marks its startup turn according to its launch form"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the operator's controller marks its start turn unsent at session_start and claims nothing, and the start command's send marks it sent"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the session's first run clears the startup-turn mark; a run in another session (a task subagent) leaves it"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the session's shutdown clears the startup-turn mark"]	300
@@ -116,15 +103,6 @@
 ["packages/pi-legion/scripts/prepack.test.ts","the skills this plugin ships and the prepack manifest contract","prepack is the shared script, and postpack removes the directory it stages"]	300
 ["packages/pi-legion/scripts/prepack.test.ts","the skills this plugin ships and the prepack manifest contract","the manifest declares no omp.skills: this plugin's extension gives each role its row"]	300
 ["packages/pi-legion/scripts/prepack.test.ts","the skills this plugin ships and the prepack manifest contract","the staged skills","are the Legion skills the role skill table's rows name, and no other skills"]	300
-["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose claim, answered 503, is refused naming the stop exits nothing and writes no line"]	300
-["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose controller-topic subscription is refused naming the stop exits nothing, writes no line and reports no ready"]	300
-["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose ready the daemon refuses while the host's stop runs exits at the bound where the stop does not end"]	300
-["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose ready the daemon refuses while the host's stop runs exits only after the stop's DELETE, with status 1"]	300
-["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose ready the daemon refuses with no stop begun exits at once"]	300
-["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose registration the daemon refuses with no stop begun logs it and exits"]	300
-["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose role claim Envoy refuses for another reason exits, saying why"]	300
-["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose session stops while claims/register is on the wire, and whose registration the daemon then refuses, exits nothing and writes no line"]	300
-["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose session stops while its claim waits after a 503 claims no more, exits nothing and writes no line"]	300
 ["packages/pi-legion/src/controller-session.test.ts","an operator-launched controller's re-claim after a session change whose session stops while claims/register is on the wire, and whose registration the daemon then refuses, logs and shows nothing"]	300
 ["packages/pi-legion/src/controller-session.test.ts","an operator-launched controller's start command whose session stops while claims/register is on the wire, and whose registration the daemon then refuses, logs and shows nothing"]	300
 ["packages/pi-legion/src/controller-session.test.ts","control: an operator-launched controller's re-claim after a session change whose registration the daemon refuses with no stop begun shows the failure"]	300
@@ -155,17 +133,6 @@
 ["packages/pi-legion/src/model-fallback.test.ts","a content filter Oh My Pi left where it is","each refused reply keeps its own run's route, by its provider, model and time"]	300
 ["packages/pi-legion/src/model-fallback.test.ts","a reply a model-call guard of the host held","records nothing, whatever refusal its reason names; a refusal after it is recorded"]	300
 ["packages/pi-legion/src/model-fallback.test.ts","the runner makes no switch and keeps no cooldown","Sol to Opus 5.5 and Opus 5.5 to Sol: each refusal is one record of the route that served it, and the router's choice is the only move"]	300
-["packages/pi-legion/src/repository-skills.test.ts","a later write names its own directories, and dispose removes every directory a write made"]	300
-["packages/pi-legion/src/repository-skills.test.ts","a write of the last write's files writes nothing, and one after dispose writes them again"]	300
-["packages/pi-legion/src/repository-skills.test.ts","each file is written at its path under the skill directory paths names, decoded, executable where git holds it so"]	300
-["packages/pi-legion/src/repository-skills.test.ts","only a skill directory that holds a file is named, and no file names none"]	300
-["packages/pi-legion/src/repository-skills.test.ts","refuses a leading dot component without writing any files"]	300
-["packages/pi-legion/src/repository-skills.test.ts","refuses a parent traversal without writing any files"]	300
-["packages/pi-legion/src/repository-skills.test.ts","refuses a skill root with no filename without writing any files"]	300
-["packages/pi-legion/src/repository-skills.test.ts","refuses an absolute path without writing any files"]	300
-["packages/pi-legion/src/repository-skills.test.ts","refuses an empty path component without writing any files"]	300
-["packages/pi-legion/src/repository-skills.test.ts","refuses inside host settings without writing any files"]	300
-["packages/pi-legion/src/repository-skills.test.ts","refuses outside the skill roots without writing any files"]	300
 ["packages/pi-legion/src/role-skills.test.ts","a packed plugin's Legion skills are the ones its prepack staged into dist/skills"]	300
 ["packages/pi-legion/src/role-skills.test.ts","a release whose skill the model may invoke holds no disable-model-invocation line is refused at each ask, naming its SKILL.md"]	300
 ["packages/pi-legion/src/role-skills.test.ts","a same-named skill from another source keeps model invocation disabled"]	300

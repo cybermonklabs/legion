@@ -38,9 +38,7 @@
     "scripts/skill-scenarios/stage-reads.test.ts": 1376,
     "scripts/skill-scenarios/visible-world.test.ts": 13417,
     "src/controller-session.test.ts": 1087,
-    "src/host-stop.test.ts": 1313,
     "src/model-fallback.test.ts": 24,
-    "src/repository-skills.test.ts": 76,
     "src/role-skills.test.ts": 91,
     "src/tools.test.ts": 480,
     "test/not-dumpable-preload.test.ts": 2051

@@ -13,13 +13,6 @@ export function requiredEnvironment(env: NodeJS.ProcessEnv, key: string): string
   return value;
 }
 
-export async function requiredSecret(env: NodeJS.ProcessEnv, key: string): Promise<string> {
-  const fileKey = `${key}_FILE`;
-  const file = env[fileKey];
-  if (file !== undefined) return readSecretFile(fileKey, file);
-  return holdSecret(requiredEnvironment(env, key));
-}
-
 export async function requiredControllerCapability(env: NodeJS.ProcessEnv): Promise<string> {
   if (env.LEGION_CONTROLLER_SECRET_FILE !== undefined) {
     return readSecretFile("LEGION_CONTROLLER_SECRET_FILE", env.LEGION_CONTROLLER_SECRET_FILE);
