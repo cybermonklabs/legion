@@ -3,17 +3,25 @@
 package writes_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func judgeFixtureRead[T any](t *testing.T, f judgeDispatchFixture, client *http.Client, path string) T {
@@ -66,6 +74,52 @@ func TestTheJudgeReadsAnIssueItsSpecAndAnAskOnV2(t *testing.T) {
 	if answered.ID != ask || answered.IssueKey != issue || answered.State != "answered" || answered.Question != question ||
 		len(answered.Options) == 0 || answered.Answer.User != apitest.BrokerTestPerson || !slices.Equal(answered.Answer.Selected, []string{"Yes"}) {
 		t.Errorf("the ask read answered %+v, want the issue's question with its options and its answer", answered)
+	}
+}
+
+// TestTheJudgeSendsItsOwnQueriesAloneWhereHumaReads: the judge's credential is held to the queries of the
+// policy before Huma reads the request, and any other caller to what the operation takes.
+func TestTheJudgeSendsItsOwnQueriesAloneWhereHumaReads(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	type input struct {
+		Include []string `query:"include" enum:"text,body"`
+	}
+	type output struct{ Body []string }
+	operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[input, output]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch/judged", Description: "Answer what the query includes."},
+		Policy: routing.Policy{
+			Versions: routing.OnlyV2, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment,
+			Judge: &routing.JudgeAdmission{Queries: []url.Values{{}, {"include": {"text", "body"}}}},
+			Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		},
+	})
+	mux := http.NewServeMux()
+	module := apptest.Serving("scratch", routing.Bind(operation, func(_ context.Context, in *input) (*output, error) { return &output{Body: in.Include}, nil }, routing.Hooks{}))
+	testcleanup.Add(t, app.Build(append(app.Modules(), module), f.rig.Deps).Mount(mux, t.Context()).Wait)
+	person := func(_ *testing.T, method, path string, _ any) *http.Request {
+		return apitest.WithPerson(httptest.NewRequest(method, path, nil), apitest.BrokerTestPerson)
+	}
+	for _, sent := range []struct {
+		query         string
+		judge, others int
+	}{
+		{"", http.StatusOK, http.StatusOK},
+		{"?include=text,body", http.StatusOK, http.StatusOK},
+		{"?include=text", http.StatusUnauthorized, http.StatusOK},
+		{"?include=text,body&limit=1", http.StatusUnauthorized, http.StatusBadRequest},
+	} {
+		for _, caller := range []struct {
+			name    string
+			request func(*testing.T, string, string, any) *http.Request
+			want    int
+		}{{"the judge", f.Class(judgeFixtureService).Request, sent.judge}, {"a person", person, sent.others}} {
+			answer := httptest.NewRecorder()
+			mux.ServeHTTP(answer, caller.request(t, http.MethodGet, "/api/v2/scratch/judged"+sent.query, nil))
+			if answer.Code != caller.want {
+				t.Errorf("%s with the query %q is answered %d %s, want %d", caller.name, sent.query, answer.Code, answer.Body, caller.want)
+			}
+		}
 	}
 }
 

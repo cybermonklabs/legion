@@ -242,9 +242,13 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		return output, err
 	}
 	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
+		picked := pickedBodyOf(api, facts)
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
 			return handle(ctx, input, func(value reflect.Value, request *Request) error {
-				if err := shape.complete(value, request); err != nil {
+				if err := shape.complete(value, request, picked); err != nil {
+					return err
+				}
+				if err := shape.boundRenderedPage(facts.Policy, value, request); err != nil {
 					return err
 				}
 				return shape.openPage(facts.Policy, value, request)
@@ -273,8 +277,11 @@ func register[I, O any](api huma.API, facts OperationFacts, shape inputShape, re
 		huma.Register(api, facts.Huma, func(ctx context.Context, _ *struct{}) (*O, error) { return given(ctx) })
 		return
 	}
+	if facts.Body.Arms != nil {
+		facts.Huma.RequestBody = anyBody(facts.Body.Optional)
+	}
 	huma.Register(api, facts.Huma, read)
-	shape.finishParameters(RegisteredOperation(api, facts.Huma))
+	shape.finishParameters(RegisteredOperation(api, facts.Huma), facts.Policy.List)
 }
 
 // RegisteredOperation is the operation that Huma registered on api for registered.

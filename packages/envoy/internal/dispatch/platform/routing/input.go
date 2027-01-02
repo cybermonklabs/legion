@@ -194,16 +194,8 @@ func (shape *inputShape) collect(typ reflect.Type, at []int) error {
 				return refuse("has a default tag: a body that the request can leave out is a pointer")
 			}
 			shape.body, shape.bodyType, shape.bodyRequired = index, field.Type, field.Tag.Get("required") == "true"
-			member := ""
-			within(field.Type, func(typ reflect.Type) {
-				shape.noteResolver(typ)
-				for index := 0; typ.Kind() == reflect.Struct && index < typ.NumField(); index++ {
-					if _, given := typ.Field(index).Tag.Lookup("default"); given {
-						member = typ.Field(index).Name
-					}
-				}
-			})
-			if member != "" {
+			within(field.Type, shape.noteResolver)
+			if member := defaulted(field.Type); member != "" {
 				return refuse("holds the member %s with a default tag: Huma would give it for a false or a 0 that the request sent, so the handler gives a default", member)
 			}
 		case field.Name == "RawBody":
@@ -217,6 +209,18 @@ func (shape *inputShape) collect(typ reflect.Type, at []int) error {
 		}
 	}
 	return nil
+}
+
+// defaulted is the name of a member with a default tag that JSON of typ can hold, or "".
+func defaulted(typ reflect.Type) (member string) {
+	within(typ, func(typ reflect.Type) {
+		for index := 0; typ.Kind() == reflect.Struct && index < typ.NumField(); index++ {
+			if _, given := typ.Field(index).Tag.Lookup("default"); given {
+				member = typ.Field(index).Name
+			}
+		}
+	})
+	return member
 }
 
 func (shape *inputShape) parameters(field reflect.StructField) (into *[]inputField, tag string) {
@@ -313,7 +317,7 @@ func (shape inputShape) requestBody(form BodyForm) (RequestBody, error) {
 	case union && (typ == nil || typ.Kind() != reflect.Interface || len(form.Arms) == 0):
 		return body, errors.New("its body is a union, which has arms, and its input's Body holds one of them as an any")
 	case union:
-		return body, nil
+		return body, armsFault(form.Arms)
 	case form.Kind != BodyNone || form.Arms != nil || form.Optional:
 		return body, errors.New("its Body states a kind, arms or Optional, which only a union does: the input's Body field gives the type of any other, and is a pointer where the request can leave it out")
 	case typ == nil && shape.file != nil:
