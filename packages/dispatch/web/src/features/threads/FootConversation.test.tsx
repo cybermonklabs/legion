@@ -649,15 +649,22 @@ for (const [who, author, at, moves] of [
   });
 }
 
-for (const [where, at] of [
-  ["where the replies opened, at their end", undefined],
-  ["who scrolled to the end", 362],
-  ["who scrolled up", 100],
+for (const [where, at, author] of [
+  ["where the replies opened, at their end", undefined, NEWEST.author],
+  ["who scrolled to the end", 362, NEWEST.author],
+  ["who scrolled up", 100, NEWEST.author],
+  [
+    "who scrolled to the end, also when the replies come from the reader's own login,",
+    362,
+    { id: "alice", kind: "user" },
+  ],
 ] as const) {
   test(`under Oldest first, replies that land while the reader types in the box leave a reader ${where} where they stand`, async () => {
     const restore = layReplies();
     const queries = client();
-    const pane = (ids: readonly number[]) => <Pane queries={queries}>{drawnReplies(ids, [])}</Pane>;
+    const pane = (ids: readonly number[]) => (
+      <Pane queries={queries}>{drawnReplies(ids, [], author as FootReply["author"])}</Pane>
+    );
     const view = render(pane([1, 2, 3, 4, 5, 6]));
     try {
       const area = repliesArea(view);

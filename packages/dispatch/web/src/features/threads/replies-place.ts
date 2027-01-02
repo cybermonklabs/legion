@@ -165,12 +165,13 @@ export function useRepliesPlace(
       }
     } else if (landed > 0) {
       const drawn = [...replies.querySelectorAll(REPLY)];
-      if (mine) {
+      const foot = replies.closest("[data-held-foot]");
+      const typing = foot !== null && typingIn(foot);
+      if (mine && (sent || !typing)) {
         hold(() => showFrom(replies, drawn.at(-1)));
         return;
       }
-      const foot = replies.closest("[data-held-foot]");
-      if (foot !== null && typingIn(foot)) {
+      if (typing) {
         held.current?.letGo();
         return;
       }
