@@ -18,7 +18,7 @@ const SearchShapeIssueKey = "issue-key"
 
 var searchSpacedKeyDashesPattern = regexp.MustCompile(`\s+-[-\s]*`)
 
-var searchKeyProjectReadableSQL = `select exists (select from public.projects p
+var searchKeyProjectReadableSQL = `select exists (select from projects p
 	where p.key = any($1::text[]) and ` + access.ProjectClause("p.key", "$2") + `)`
 
 func searchAsOfIssueKeyQuery(versions store.TextVersions) string {

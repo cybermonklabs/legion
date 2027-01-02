@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  At a past time, a row that was made later now reads as one that does not exist, with the same
+  status, code and text, on each route that names it in its path and answers a past time. Some
+  requests got another answer before. Five lists go from `200` with no items to
+  `404 ISSUE_NOT_FOUND`: `GET /api/v1/issues/{key}/artifacts`, `/asks`, `/comments`, `/events` and
+  `/messages`. Two refusals go from `400 AS_OF_NOT_SERVED` to the same 404:
+  `GET /api/v1/issues/{key}/results?at=` and `GET /api/v1/issues/{key}/comments?order=newest`. Other
+  `/api/v1` routes keep their 404 and take the code and text of the missing row. On `/api/v2`,
+  `GET /api/v2/issues/{key}` with an `include` that no past time answers also goes from
+  `400 AS_OF_NOT_SERVED` to the same 404. Without one, only the text of the 404 changes there, and for
+  `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/artifacts/{id}`.
+time: 2027-01-01T10:50:00Z
+custom:
+  Issue: INFRA-10471
