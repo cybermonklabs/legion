@@ -185,21 +185,24 @@ function headingHandler(
   state: State,
   info: Info
 ): string {
-  const first = node.children?.[0];
-  return node.depth < 3 && first?.type === "html" && startsHtmlBlock(first.value)
-    ? writeHeading({ ...node, depth: 3 }, parent, state, info).slice(3 - node.depth)
-    : writeHeading(node, parent, state, info);
+  const written = writeHeading(node, parent, state, info);
+  if (node.depth > 2 || node.children?.[0]?.type !== "html" || !startsHtmlBlock(written)) {
+    return written;
+  }
+  forgetWrittenHtml(state);
+  return writeHeading({ ...node, depth: 3 }, parent, state, info).slice(3 - node.depth);
 }
 
 const paragraphHandler = keepingLiterals((...args) => {
   const [node, , , info]: [Paragraph, unknown, State, Info] = args;
   const first = node.children?.[0];
+  const written = directiveLikeLineHandlers.paragraph(...args);
   const readsAsHtmlBlock =
     first?.type === "html" &&
     node.children.length > 1 &&
     startsLine(first, info) &&
-    startsHtmlBlock(first.value);
-  return (readsAsHtmlBlock ? ENCODED_SPACE : "") + directiveLikeLineHandlers.paragraph(...args);
+    startsHtmlBlock(written);
+  return (readsAsHtmlBlock ? ENCODED_SPACE : "") + written;
 });
 
 export const literalLineBreakHandlers = {

@@ -323,6 +323,13 @@ test("words after a comment that opens the paragraph stay words", async () => {
     );
   }
   await expectReadsBack(docOf("paragraph", null, comment("<!-- a\n\n# b -->")));
+  const softBreak = schema.node("hardbreak", { isInline: true });
+  for (const tag of ["<b>", '<meta\tname="a">']) {
+    await expectReadsBack(
+      docOf("paragraph", null, comment(tag), softBreak, schema.text("x")),
+      docOf("paragraph", null, schema.text(" "), comment(tag), schema.text(" x"))
+    );
+  }
 });
 
 test("breaks at the end of a block are left out, as many as they are", async () => {
@@ -366,6 +373,9 @@ test("a text that reads back already keeps its bytes", async () => {
     "x `a\nb`\n==\n",
     "x <!-- a\nb -->\n=====\n",
     "x <!-- a\n01) b -->\n",
+    '<meta\tname="a">more\n',
+    '* <meta\tname="a">more\n',
+    '<meta\tname="a">more `b\nc`\n==\n',
     "| h                  |\n| ------------------ |\n| <!-- a\\\\\\|b\\|c --> |\n",
     "1.\n   | - | - |\n   | - | - |\n",
     "* a\n  | - | - |\n  | - | - |\n",
