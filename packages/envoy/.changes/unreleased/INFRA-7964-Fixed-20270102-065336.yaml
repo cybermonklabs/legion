@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The merge bot ends a staging `workflows_refused` for the broker only where the broker's policy
+  denies the `_WORKFLOWS` grant, by a denied request or a PROFILE_REFUSED or SERVED_ONLY_AS_PROFILES
+  answer. Where the broker refuses the bot's session, holds the request for an approver, answers
+  UNKNOWN_SECRET or does not answer, the build or push waits for a later step within the staging's
+  30-minute budget. A denied grant now also ends a staging that is not built yet at once, where
+  before it waited 30 minutes to end stalled. At the end of a push's 30-minute send budget with the
+  push unsent and no denial in that step, the bot first reads the push's ref, and where the ref
+  holds the staged commit it records the push as sent in place of ending the staging. Where the bot
+  knows the push reached its ref but cannot record it as sent, it ends no staging in that step. The
+  conflict worker finds GitHub's workflows refusal in up to 64 KiB of git's error output, so a
+  refusal that GitHub lists after other rules the push breaks is no longer read as a plain failure.
+time: 2027-01-02T06:53:36Z
+custom:
+  Issue: INFRA-7964

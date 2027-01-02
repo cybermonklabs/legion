@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `dispatch review` on a person's approve route now goes through Cipher's proxy even when `NO_PROXY` or `no_proxy` covers Dispatch's host, for example `*`. Before, the review went straight to Dispatch, its TLS handshake refused Dispatch's certificate, and Dispatch did not record it. The fix needs the `bun` that runs `dispatch` to be 1.4.3 or later.
+  A `dispatch` write sent as a POST or a PATCH, a review among them, whose TLS handshake refused the server's certificate, and any request whose connection had no local address to use (`EADDRNOTAVAIL`), now says that nothing reached Dispatch, where it said before that the write may have taken effect. A review through Cipher's proxy that meets such a refusal says "Nothing reached Dispatch." A PUT or a DELETE whose handshake refused the certificate still says that it may have taken effect and to check before running it again, since Bun sends such a request again on a new connection when a kept-alive one closes, so the refusal can follow a request that Dispatch read.
+time: 2027-01-02T06:03:20Z
+custom:
+  Issue: review-through-cipher-proxy

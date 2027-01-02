@@ -11,8 +11,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/sessionproof"
 )
 
 func (t ProjectedToken) ReadPodIdentity(ctx context.Context) (token, uid string, err error) {
@@ -32,7 +32,7 @@ func (s *AccountSession) registerPod(ctx context.Context) (*accountSession, erro
 	if err != nil {
 		return nil, err
 	}
-	launcher, err := proof.NewKey()
+	launcher, err := sessionproof.NewKey()
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,7 @@ func (s *AccountSession) registerPod(ctx context.Context) (*accountSession, erro
 	if err := json.Unmarshal(raw, &login); err != nil || login.CredentialID == "" {
 		return nil, errors.New("the broker took the projected token and named no launcher credential")
 	}
-	key, err := proof.NewKey()
+	key, err := sessionproof.NewKey()
 	if err != nil {
 		return nil, err
 	}

@@ -28,6 +28,7 @@ var _ = apitest.AddRows(sendsARow, "sendsARow", map[string]bool{
 	"GET /api/v2/me: a person's token":           false,
 	"GET /api/v2/users":                          false,
 	"PATCH /api/v2/me/agent-tokens/{id}":         false,
+	"POST /api/internal/access/logins":           true,
 	"POST /api/v2/machine-login-lookups":         false,
 	"POST /api/v2/me/agent-tokens":               false,
 	"POST /api/v2/session-moves":                 false,
