@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// marked says that the stored blocks that change hold the marks of a page that people talk about.
-var marked bool
+// pageMarks says that the stored blocks that change hold the marks of a page that people talk about.
+var pageMarks bool
 
 type markSpan struct {
 	from, to int

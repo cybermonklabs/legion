@@ -559,7 +559,7 @@ func (r *realRun) run(histories []*history, edits, uploads bool) {
 		own := newOwn(r.engine, r.given, h)
 		found, alone := h.counted()
 		changes := own.changes(found)
-		if marked {
+		if pageMarks {
 			changes = withMarks(changes)
 		}
 		own.tell(h.doc)

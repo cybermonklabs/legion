@@ -42,7 +42,7 @@ func main() {
 	only := flag.String("kind", "", "words in the names of the kinds to compare, or all")
 	profile := flag.String("profile", "", "the file for a profile of the processor's time, the warm-up included")
 	setting := flag.String("v8", strings.Join(mdengine.V8Flags, ","), "the flags of V8 with a comma between them, or none")
-	flag.BoolVar(&marked, "marks", false, "put comments, suggestions and authors on the changed blocks of real documents and twins, for the uploads")
+	flag.BoolVar(&pageMarks, "marks", false, "put comments, suggestions and authors on the changed blocks of real documents and twins, for the uploads")
 	flag.Parse()
 	if *mode == "verdict" {
 		tellVerdicts(os.Stdin)
