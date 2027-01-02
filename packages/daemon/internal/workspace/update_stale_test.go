@@ -1106,7 +1106,7 @@ func assertRetainedMergeCandidate(t *testing.T, copy staleWorkspace, other, sele
 	}
 	runSetup(t, copy.ws.Clone, "git", "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
 	runSetup(t, copy.ws.Clone, "git", "gc", "--prune=now")
-	if got := runSetup(t, copy.ws.Clone, "git", "rev-parse", "--verify", candidateRef+"^{commit}"); got != other {
+	if got := strings.TrimSpace(runSetup(t, copy.ws.Clone, "git", "rev-parse", "--verify", candidateRef+"^{commit}")); got != other {
 		t.Errorf("candidate ref after Git GC names %q, want %s", got, other)
 	}
 	if !slices.ContainsFunc(logged, func(line string) bool {
@@ -1137,7 +1137,7 @@ func TestProvisionReopensACollectedMergeAfterTheRoleNamesIt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := runSetup(t, working.Clone, "git", "rev-parse", "--verify", ref); got != unnamed {
+				if got := strings.TrimSpace(runSetup(t, working.Clone, "git", "rev-parse", "--verify", ref)); got != unnamed {
 					t.Fatalf("the first launch pinned %s, want %s", got, unnamed)
 				}
 			}
