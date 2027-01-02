@@ -155,7 +155,7 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 		tags = []string{"envoy-layout-" + string(subject.step)}
 	}
 	req := r.request(t, occupant, tags)
-	if subject.platformToken {
+	if subject.kind == string(config.NATSClickHouse) && !subject.userJWT {
 		token := serviceRequest(subject.kind + "-token")
 		token.User, token.Received, token.ServerTags = occupant.User, req.Received, req.ServerTags
 		req = token
@@ -179,10 +179,10 @@ func sizedSubjects(t *testing.T) []answerSubject {
 	require.ElementsMatch(t, config.NATSServiceKinds(), sizedKinds, "a kind that this test does not measure")
 	var subjects []answerSubject
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
-		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step})
+		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step, userJWT: true})
 		for _, kind := range sizedKinds {
 			if kind != config.NATSOperator {
-				subjects = append(subjects, answerSubject{kind: string(kind), step: step, platformToken: kind == config.NATSClickHouse})
+				subjects = append(subjects, answerSubject{kind: string(kind), step: step})
 			}
 		}
 		for _, phase := range []natsgrant.OperatorPhase{"released", "prepare", "held"} {
