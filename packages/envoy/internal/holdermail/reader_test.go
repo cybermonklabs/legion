@@ -340,7 +340,7 @@ func TestAReceiptIsRepeatedAndTheMessageIsNot(t *testing.T) {
 		require.False(t, r.Done(t.Context(), holder, reviewer, "a", 0))
 		require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a", 1))
 		service.Does(func() { service.Unsettled = false })
-		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a", 1), "a message that the client has acknowledged is given out again")
+		require.Equal(t, Receipted, r.Judge(t.Context(), holder, reviewer, "a", 1), "a message that the client has acknowledged is given out again")
 		require.Equal(t, []string{"a"}, service.Receipts())
 
 		keep(service, 2, "b", bodyOf("b", ""))

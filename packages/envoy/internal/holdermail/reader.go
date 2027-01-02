@@ -74,6 +74,8 @@ const (
 	Give
 	// PassOver ends it without a word: it is gone from the mailbox, or the session lost the role.
 	PassOver
+	// Receipted ends it without a word: the client has acknowledged it, and nothing more is owed for it.
+	Receipted
 )
 
 type roleOf struct{ session, project, role string }
@@ -507,7 +509,7 @@ func (r *Reader) forget(b *mailbox) bool {
 }
 
 // Judge asks the service whether session holds the role with the epoch of held and whether the copy
-// still stands. A copy that the client has acknowledged gets its receipt first, and is passed over. After
+// still stands. A copy that the client has acknowledged gets its receipt first, and is then Receipted. After
 // a call without an answer every copy waits for a moment without a call, so that a silent service holds
 // no other message of the session back. Each answer goes by the rights that the session has now.
 // At is the number of the message in the log. A session that is passed over there can get the right to see the
@@ -535,7 +537,7 @@ func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole
 		}
 		return verdict
 	case r.Done(ctx, session, held, copyID, place):
-		return PassOver
+		return Receipted
 	}
 	return Wait
 }
