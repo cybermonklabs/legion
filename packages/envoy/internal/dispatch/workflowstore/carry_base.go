@@ -15,7 +15,8 @@ import (
 // for a pull request whose base is another branch, that branch). Ref is the base branch that the
 // pull request's stored head row names, SHA the commit of that branch that Dispatch holds, and
 // Unread says why Dispatch holds none. Retry marks an Unread that a later read of GitHub can
-// answer: two events of one second named different base branches of the pull request.
+// answer: two events of one second named different base branches of the pull request, or the
+// branch's newest kept push holds no commit.
 type CarryBase struct {
 	Ref    string
 	SHA    string
@@ -54,14 +55,16 @@ const carryBaseQuery = `
 // row holds a repository proof at its current head and event, so never a fork's pull request of the
 // same branch name nor a row whose head no read has proven, and where the newest kept pushed tip of
 // that branch, if one is kept, is that head. Where no such pull request is open, it is the commit
-// that Dispatch holds for the branch (spec R41): the newest kept pushed tip of the branch, or the
-// base commit on repo#number's own row where the row read it at its current head, base branch and
-// event, and the two agree where both are held. Every other base is unread, and its Unread says why:
-// no stored row, no base branch, two events of one second that named different base branches (a
-// read of GitHub answers it, so Retry is set), no default branch, no commit of the default branch or
-// the all-zero commit that a push deleting the branch writes, two such pull requests, a kept tip
-// that a push deleting the branch cleared, that a later push moved to another commit before the
-// pull request's row read it, or that the row's base commit disagrees with, or no commit held at all.
+// that Dispatch holds for the branch (spec R41): the newest kept pushed tip of the branch, as for the
+// default branch, or, where no tip is kept, the base commit on repo#number's own row where the row
+// read it at its current head, base branch and event. Every other base is unread, and its Unread
+// says why: no stored row, no base branch, two events of one second that named different base
+// branches, no default branch, no commit of the default branch or the all-zero commit that a push
+// deleting the branch writes, two such pull requests, a kept tip with no commit (a push that deleted
+// the branch, or one that did not follow the held one, until a read of the branch), a kept tip that
+// a later push moved to another commit before the pull request's row read it, or no commit held at
+// all. A later read of GitHub answers an unordered row and a kept tip with no commit, so those set
+// Retry.
 func ReadCarryBase(ctx context.Context, q store.Queryer, repo string, number int) (CarryBase, error) {
 	var (
 		base                          CarryBase
@@ -91,13 +94,12 @@ func ReadCarryBase(ctx context.Context, q store.Queryer, repo string, number int
 	case len(stacked) > 1:
 		base.Unread = fmt.Sprintf("%d open pull requests of %s with a proven head have the head branch %s", len(stacked), repo, base.Ref)
 	case tipKept && tip == "":
-		base.Unread = fmt.Sprintf("a push deleted %s", base.Ref)
+		base.Unread = fmt.Sprintf("Dispatch holds no commit of the newest push of %s, so it is unread until the branch is read again", base.Ref)
+		base.Retry = true
 	case len(stacked) == 1 && tipKept && tip != stacked[0]:
 		base.Unread = fmt.Sprintf("the newest push of %s is not the stored head %s of its pull request", base.Ref, stacked[0])
 	case len(stacked) == 1:
 		base.SHA = stacked[0]
-	case tipKept && rowBase != "" && rowBase != tip:
-		base.Unread = fmt.Sprintf("the newest push of %s is %s, and %s#%d read its base at %s", base.Ref, tip, repo, number, rowBase)
 	case tipKept:
 		base.SHA = tip
 	case rowBase != "":

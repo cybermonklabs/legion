@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -145,11 +146,7 @@ func (d *decider) noCarry(what, commit string) string {
 	case !asked:
 		return fmt.Sprintf("%s is at %s, not at %s", what, short(commit), d.head10())
 	case answer.Unread != "":
-		detail := fmt.Sprintf("the carry of %s from %s to %s is unread: %s", what, short(commit), d.head10(), answer.Unread)
-		if answer.Retry && d.decision.Retry == "" {
-			d.decision.Retry = detail
-		}
-		return detail
+		return fmt.Sprintf("the carry of %s from %s to %s is unread: %s", what, short(commit), d.head10(), answer.Unread)
 	}
 	ref := ""
 	if d.base != nil {
@@ -198,4 +195,19 @@ func (t *taskReads) carries(commit string) bool {
 	}
 	_, carries := t.d.carry(commit)
 	return carries
+}
+
+func (d *decider) retry() string {
+	if len(d.decision.Missing) == 0 {
+		return ""
+	}
+	pairs := slices.SortedFunc(maps.Keys(d.answers), func(a, b conflicts.ForwardMergePair) int {
+		return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To))
+	})
+	for _, pair := range pairs {
+		if answer := d.answers[pair]; answer.Retry {
+			return fmt.Sprintf("the carry from %s to %s is unread: %s", short(pair.From), short(pair.To), answer.Unread)
+		}
+	}
+	return ""
 }

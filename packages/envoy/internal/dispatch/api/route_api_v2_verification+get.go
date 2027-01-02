@@ -40,11 +40,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"forward_merge_only for clean merges, or base_merges_only where a merge resolved a conflict, which carried.answer names beside the earlier commit in carried.from. " +
 			"The base is the repository's default branch at the commit Dispatch holds for it (the merge window's base_sha, unless a newer pushed tip of that branch is kept), " +
 			"or, for a pull request on another branch, the stored head of the one open pull request of the same repository whose head branch that is and whose head repository Dispatch has proven, where no newer push of that branch is kept; " +
-			"where no such pull request is open, the base is the commit Dispatch holds for that branch: its newest kept push, or the base commit that the pull request's own row read at its current head, base branch and event, and the two must agree where both are held. " +
-			"A base branch that two events of one second named differently is unread until GitHub is read again. " +
+			"where no such pull request is open, the base is the commit Dispatch holds for that branch: its newest kept push, as for the default branch, or, where no push is kept, the base commit that the pull request's own row read at its current head, base branch and event. " +
+			"A base branch that two events of one second named differently, or whose newest kept push holds no commit, is unread until GitHub is read again. " +
 			"A joined input's report counts only where the worker's answer carries it to the head: the decision reads no joined head or merge candidate from GitHub, and it names no missing merge candidate content, which the merge gate reads from that tree. " +
 			"A carry the worker refuses, leaves unanswered or cannot read, or against a base Dispatch cannot read, counts nothing, and the missing item names why. " +
-			"Where that item rests on a read that failed for now (the contents token, the worker's call, an answer with an error or for another range, a range left out, or a base branch unread until GitHub is read again), the route still names it, and the verification writer stores and posts nothing and keeps its mark to decide again later. " +
+			"Where a decision that misses an item asked a carry that a read which failed for now left unread (the contents token, the worker's call, an answer with an error or for another range, a range left out, or a base branch unread until GitHub is read again), the route still names the items, and the verification writer stores and posts nothing and keeps its mark to decide again later. " +
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
 			"Any other record at another commit than the head counts nothing. " +
 			"Each read of a decision made for the read is its own statement, so one answer can join records read at two moments, and the route stores nothing of it. " +
