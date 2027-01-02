@@ -390,6 +390,8 @@ func TestACheckThatOnlyBecomesCIsKeepsItsApprovedAssertion(t *testing.T) {
 		{"a check with a blank run gains a ci_check", runless + ` run=" "`, ci, firstWords, false},
 		{"the check becomes CI's and gains both marks", ordinary, ci + gainedMarks, firstWords, true},
 		{"the check gains a ci_check and keeps its run", ordinary, ordinary + ` ci_check="go-test"`, firstWords, false},
+		{"the check gains a ci_check and keeps an empty run", ordinary, ci + ` run=""`, firstWords, false},
+		{"the check gains a ci_check and keeps a blank run", ordinary, ci + ` run=" "`, firstWords, false},
 		{"the check becomes CI's and its negative control changes", ordinary, `surface="cli" when="before_merge" negative_control="Watch it pass." ci_check="go-test"`, firstWords, false},
 		{"a check with no negative control becomes CI's with one", firstCheck, ci, firstWords, false},
 		{"the check becomes CI's and its words change", ordinary, ci, reworded, false},
