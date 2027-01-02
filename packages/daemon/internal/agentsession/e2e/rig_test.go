@@ -521,6 +521,10 @@ func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
 	cmd := exec.Command(binary(r.t, "legion-harness"), args...)
 	cmd.Dir = workDir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
+	if err := os.MkdirAll(filepath.Join(r.dir, "profiles"), 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	cmd.Env = append(cmd.Env, "LEGION_E2E_PROFILE_DIR="+filepath.Join(r.dir, "profiles"))
 	cmd.Stdout, cmd.Stderr = out, out
 	if r.idlePressure {
 		cmd.Env = append(cmd.Env, "GOGC=off", "GOMEMLIMIT=256MiB")

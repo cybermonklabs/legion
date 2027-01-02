@@ -13,11 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,11 +114,13 @@ func idleReleaseMemory(t *testing.T, m mode) {
 	r.requireSessionCount(t, 50)
 	at50 := r.idleMemory(driver)
 	s.end()
-	r.idleSessions(950, idlePreloadPrompt, 0.6)
+	prof50 := diagProfile(t, r, driver)
+	r.idleSessions(950, idlePreloadPrompt, 0.75)
 	s = r.measure("the driver idle at 1,000 sessions", 0.06)
 	r.requireSessionCount(t, 1000)
 	at1000 := r.idleMemory(driver)
 	s.end()
+	diagCompare(t, prof50, diagProfile(t, r, driver))
 	t.Logf("%s: idle release at 50: %s; at 1,000: %s", m, mib(at50), mib(at1000))
 	if growth := at1000 - at50; growth > 16<<20 {
 		t.Errorf("idle memory grew beyond 16 MiB: %s over 950 completed sessions", mib(growth))
@@ -1147,4 +1151,135 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64,
 	s.end()
 	t.Logf("cloned %s into %d distinct histories (%d event rows, %d output chunks, %d logical bytes each)",
 		source, len(copies), events, chunks, logicalBytes)
+}
+
+type diagProf struct {
+	heap       map[string]float64
+	goroutines map[string]float64
+	stacks     map[string]string
+}
+
+var diagRecord = regexp.MustCompile(`^(\d+): (\d+) \[(\d+): (\d+)\] @`)
+var diagGoroutine = regexp.MustCompile(`^(\d+) @`)
+
+func diagProfile(t *testing.T, r *rig, p *proc) diagProf {
+	t.Helper()
+	dir := filepath.Join(r.dir, "profiles")
+	before, _ := filepath.Glob(filepath.Join(dir, "*.done"))
+	if err := syscall.Kill(p.pid(), syscall.SIGUSR2); err != nil {
+		t.Fatal(err)
+	}
+	var done string
+	testwait.WithinPolling(t, time.Minute, testwait.Poll, "a profile", func() bool {
+		after, _ := filepath.Glob(filepath.Join(dir, "*.done"))
+		for _, a := range after {
+			if !slices.Contains(before, a) {
+				done = a
+				return true
+			}
+		}
+		return false
+	})
+	base := strings.TrimSuffix(done, ".done")
+	out := diagProf{heap: map[string]float64{}, goroutines: map[string]float64{}, stacks: map[string]string{}}
+	parse := func(path string, heap bool) {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 1<<20)
+		var value float64
+		var frames []string
+		var full []string
+		flush := func() {
+			if value == 0 || len(frames) == 0 {
+				value, frames, full = 0, nil, nil
+				return
+			}
+			key := strings.Join(frames[:min(len(frames), 6)], " < ")
+			if heap {
+				out.heap[key] += value
+			} else {
+				out.goroutines[key] += value
+			}
+			if _, ok := out.stacks[key]; !ok {
+				out.stacks[key] = strings.Join(full[:min(len(full), 14)], "\n\t\t")
+			}
+			value, frames, full = 0, nil, nil
+		}
+		for sc.Scan() {
+			line := sc.Text()
+			if heap {
+				if m := diagRecord.FindStringSubmatch(line); m != nil {
+					flush()
+					objects, _ := strconv.ParseFloat(m[1], 64)
+					size, _ := strconv.ParseFloat(m[2], 64)
+					if objects > 0 {
+						avg := size / objects
+						value = size / (1 - math.Exp(-avg/float64(16<<10)))
+					}
+					continue
+				}
+			} else if m := diagGoroutine.FindStringSubmatch(line); m != nil {
+				flush()
+				value, _ = strconv.ParseFloat(m[1], 64)
+				continue
+			}
+			if rest, ok := strings.CutPrefix(line, "#\t"); ok {
+				fields := strings.Fields(rest)
+				if len(fields) >= 3 {
+					fn := fields[1]
+					if i := strings.LastIndex(fn, "+0x"); i > 0 {
+						fn = fn[:i]
+					}
+					frames = append(frames, fn)
+					full = append(full, fn+" "+fields[2])
+				}
+				continue
+			}
+			if strings.TrimSpace(line) == "" {
+				flush()
+			}
+		}
+		flush()
+	}
+	parse(base+"-heap.txt", true)
+	parse(base+"-goroutine.txt", false)
+	return out
+}
+
+func diagCompare(t *testing.T, a, b diagProf) {
+	t.Helper()
+	type row struct {
+		key  string
+		diff float64
+	}
+	report := func(name string, x, y map[string]float64, unit float64, floor float64) {
+		var rows []row
+		var total, totalA float64
+		for k, v := range y {
+			total += v
+			if d := v - x[k]; d != 0 {
+				rows = append(rows, row{k, d})
+			}
+		}
+		for k, v := range x {
+			totalA += v
+			if _, ok := y[k]; !ok {
+				rows = append(rows, row{k, -v})
+			}
+		}
+		slices.SortFunc(rows, func(p, q row) int { return int(math.Copysign(1, math.Abs(q.diff)-math.Abs(p.diff))) })
+		t.Logf("DIAG %s: total at 50 %.1f, at 1000 %.1f (unit %.0f)", name, totalA/unit, total/unit, unit)
+		for i, rw := range rows {
+			if i >= 25 || math.Abs(rw.diff) < floor {
+				break
+			}
+			t.Logf("DIAG %s diff %+.1f: %s\n\t\t%s", name, rw.diff/unit, rw.key, b.stacks[rw.key]+a.stacks[rw.key])
+		}
+	}
+	report("heap KiB", a.heap, b.heap, 1024, 64*1024)
+	report("goroutines", a.goroutines, b.goroutines, 1, 20)
 }

@@ -2,11 +2,52 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
 	"runtime/debug"
+	"runtime/pprof"
 	"sync"
+	"syscall"
 	"time"
 )
+
+func init() {
+	dir := os.Getenv("LEGION_E2E_PROFILE_DIR")
+	if dir == "" {
+		return
+	}
+	runtime.MemProfileRate = 16 << 10
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGUSR2)
+	go func() {
+		n := 0
+		for range sig {
+			n++
+			runtime.GC()
+			runtime.GC()
+			base := filepath.Join(dir, fmt.Sprintf("%d-%d", os.Getpid(), n))
+			for _, kind := range []string{"heap", "goroutine"} {
+				f, err := os.Create(base + "-" + kind + ".txt")
+				if err != nil {
+					panic(err)
+				}
+				if err := pprof.Lookup(kind).WriteTo(f, 1); err != nil {
+					panic(err)
+				}
+				if err := f.Close(); err != nil {
+					panic(err)
+				}
+			}
+			if err := os.WriteFile(base+".done", nil, 0o600); err != nil {
+				panic(err)
+			}
+		}
+	}()
+}
 
 func releaseIdleHeap(ctx context.Context, logger *slog.Logger) (activity func(int), stop func()) {
 	return heapRelease{quiet: 250 * time.Millisecond, interval: 10 * time.Second, release: debug.FreeOSMemory}.start(ctx, logger)
