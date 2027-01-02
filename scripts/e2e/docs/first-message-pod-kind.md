@@ -13,7 +13,7 @@ Through the PostgreSQL session reader it waits for each kept text in the session
 Once each start and its replays have settled, it checks that the issue pod runs one process for each role.
 It then reads both sessions again and requires each kept text there exactly once, counted over every occurrence in every input.
 
-Run from an amd64 Linux checkout with Docker, kubectl, curl, jq, zstd, tar with zstd support, Git, bun, openssl and the head worker image available by digest, after `bun install --frozen-lockfile` at the checkout's root.
+Run from an amd64 Linux checkout with Docker, Go, kubectl, curl, jq, zstd, tar with zstd support, Git, bun, openssl and the head worker image available by digest, after `bun install --frozen-lockfile` at the checkout's root.
 The script refuses to start without `node_modules`, since the live rig packs the panes' plugins from the checkout only after the cluster is up and the image is loaded.
 It also refuses a host `kubectl` that does not run in a container, such as a version manager's shim, since it mounts that file into its driver's container:
 
@@ -24,7 +24,7 @@ LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
 
 Without `LEGION_E2E_IMAGE`, the script names the head worker image of the checkout's commit.
 The proof itself runs in a container of that image on the kind network, beside the run's PostgreSQL.
-The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, which `bun` bundles and the cluster serves over https under a CA `openssl` makes.
+The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, which the cluster serves over https under a CA `openssl` makes.
 No launch carries scratch Dispatch's bearer, and the script's last check fails a run in which the daemon registered no role's session at the broker.
 That check also fails the run when the broker's log cannot be read whole, as a read that fails or passes its deadline gives no count.
 
@@ -86,7 +86,7 @@ The script's own deadlines are:
 - 10 seconds for each `pg_isready` probe, and never past the 90 seconds the run waits for PostgreSQL.
 
 The cluster setup has the deadlines of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#deadlines) and [`lib/kind-broker.sh`](./lib/kind-broker.md#deadlines).
-Among them are 1200 seconds for `kind create cluster`, 1800 seconds for the worker image's pull into the node, 900 seconds for the broker's `bun install`, and 120 seconds for each read of the fake broker's log: the count of registrations after the driver, and the copy at exit.
+Among them are 1200 seconds for `kind create cluster`, 1800 seconds for the worker image's pull into the node, 900 seconds for the `go build` of the fake broker, and 120 seconds for each read of the fake broker's log: the count of registrations after the driver, and the copy at exit.
 The teardown has a deadline for each command, so a hung read of the cluster's failure record does not keep the cluster from its deletion.
 
 ## Unit test

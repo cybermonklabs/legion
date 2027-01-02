@@ -864,7 +864,7 @@ listener_variant(
     name = "listener_test_loss_http",
     gotags = ["envoy_observation_test"],
     program = ":listener_observation_base",
-    visibility = ["//packages/envoy/internal/dispatch/access/losshttp:__pkg__"],
+    visibility = ["//packages/envoy/internal/lossdispatchtest/losshttp:__pkg__"],
     x_defs = {
         "main.brokerTokenGiveUpBuild": "none",
         "main.relayLifecycleBuild": "controlled",
@@ -1806,6 +1806,7 @@ go_test(
         "sender_storage_test.go",
         "served_series_test.go",
         "server_change_test.go",
+        "serves_word_test.go",
         "session_consumer_clean_stop_test.go",
         "session_consumer_copy_behind_hooks_test.go",
         "session_consumer_deployed_subjects_test.go",

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 
@@ -30,11 +30,14 @@ import (
 
 var refusalsDispatchNeverGets = map[string][]string{
 	// Dispatch asks for the whole list, never for a page of it.
-	"GET /v1/pending":                                       {"400 PAGE_INVALID"},
-	"GET /v1/person-signins":                                {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
-	"POST /v1/person-signins/{id}/revoke":                   {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
-	"GET /v1/launcher-credentials":                          {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
-	"POST /v1/launcher-credentials/{id}/revoke-by-approver": {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"GET /v1/pending": {"400 PAGE_INVALID"},
+}
+
+var routesTheBrokersOperatorCallsToo = []string{
+	"GET /v1/launcher-credentials",
+	"GET /v1/person-signins",
+	"POST /v1/launcher-credentials/{id}/revoke-by-approver",
+	"POST /v1/person-signins/{id}/revoke",
 }
 
 func (r brokerReference) leaveOutWhatDispatchNeverGets(t *testing.T) {
@@ -47,6 +50,15 @@ func (r brokerReference) leaveOutWhatDispatchNeverGets(t *testing.T) {
 			delete(r.Refusals[route], refusal)
 			_, code, _ := strings.Cut(refusal, " ")
 			maps.DeleteFunc(r.Members[route], func(carried string, _ bool) bool { return strings.HasPrefix(carried, code+" ") })
+		}
+	}
+	for _, route := range routesTheBrokersOperatorCallsToo {
+		for _, member := range []string{"current", "hold_id", "message", "restore_gen"} {
+			carried := "service_ended " + member
+			if !r.Members[route][carried] {
+				t.Errorf("%s no longer answers the broker's operator %s: take it out of this list", route, carried)
+			}
+			delete(r.Members[route], carried)
 		}
 	}
 }
@@ -164,8 +176,8 @@ func readBrokerReference(t *testing.T) brokerReference {
 
 func decodeBrokerReference(data []byte) (brokerReference, error) {
 	var printed struct {
-		Routes map[string][]string `json:"routes"`
-		Bodies map[string][]string `json:"bodies"`
+		Routes map[string][]string            `json:"routes"`
+		Bodies map[string]map[string][]string `json:"bodies"`
 	}
 	if err := json.Unmarshal(data, &printed); err != nil {
 		return brokerReference{}, err
@@ -182,12 +194,12 @@ func decodeBrokerReference(data []byte) (brokerReference, error) {
 		reference.Refusals[route] = answered
 		var members map[string]bool
 		for _, refusal := range refusals {
-			answered[refusal] = true
-			_, code, ok := strings.Cut(refusal, " ")
+			status, code, ok := strings.Cut(refusal, " ")
 			if !ok {
 				return brokerReference{}, fmt.Errorf("%s: refusal %q has no status and code", route, refusal)
 			}
-			for _, field := range printed.Bodies[code] {
+			answered[status+" "+brokercall.CodeName(code)] = true
+			for _, field := range printed.Bodies[route][code] {
 				if field == "code" || field == "error" {
 					continue
 				}
@@ -259,6 +271,14 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			body: `{"code":"ACCOUNT_TOKEN_EXPIRED","error":"the caller's identity token has expired","answer_id":"answer-2"}`,
 			want: apicode.AccountTokenExpired, message: "the secrets broker refused Dispatch's own ServiceAccount token: it has expired",
 			members: map[string]any{"answer_id": "answer-2"},
+		},
+		{
+			name: "Dispatch's own pod, which an operator has ended", v2Route: "GET /api/v2/credential-grants",
+			v2Path: "/api/v2/credential-grants", v1Method: http.MethodGet, v1Path: "/api/v1/credential-grants?approver=me",
+			call: brokercall.Grants, status: http.StatusForbidden,
+			body: `{"code":"service_ended","error":"the operator has ended the pod","answer_id":"answer-15"}`,
+			want: apicode.ServiceEnded, message: "the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account",
+			members: map[string]any{"answer_id": "answer-15"},
 		},
 		{
 			name: "a grant that keeps moving", v2Route: "DELETE /api/v2/credential-grants/{id}",
@@ -420,9 +440,9 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 
 func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *testing.T) {
 	t.Parallel()
-	outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking("90")
+	outage := cipherfake.KeySetOutage("90")
 	var brokerBody map[string]any
-	if err := json.Unmarshal(outage.Body, &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
+	if err := json.Unmarshal([]byte(outage.Body), &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
 		t.Fatalf("the broker's captured outage %s is no JSON object naming %s: %v", outage.Body, apicode.IssuerUnavailable.Name(), err)
 	}
 	broker := apitest.NewRefusingBroker(t)
@@ -456,7 +476,7 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			method, _, _ := strings.Cut(test.v2Route, " ")
-			broker.Refuse(outage.Status, string(outage.Body), outage.RetryAfter)
+			broker.Refuse(outage.Status, outage.Body, outage.RetryAfter)
 			v2 := apitest.DispatchRequest(t, handler, method, test.path, bodyOrEmpty(test.body), "alice")
 			if calls := broker.Calls(); len(calls) == 0 || !brokerRouteOf(test.call.Routes, calls[0]) {
 				t.Fatalf("%s %s called the broker at %q, want first a call of %q", method, test.path, calls, test.call.Routes)

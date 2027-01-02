@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphercontrol"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchops/credentialrequests"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -46,8 +47,8 @@ func (h credentialRequestHandlers) decide(ctx context.Context, in *credentialreq
 		return nil, err
 	}
 	said, err := s.settleCredentialRequest(ctx, client, credentialDecision{
-		Decision: cipher.Decision{Approver: model.CanonicalLogin(person.(model.Actor).ID), Code: in.Body.Code, Scopes: in.Body.Scopes},
-		RecordID: in.ID, State: in.Body.State, Browser: browser,
+		DecideRequest: cipherwire.DecideRequest{Approver: model.CanonicalLogin(person.(model.Actor).ID), Code: in.Body.Code, Scopes: in.Body.Scopes},
+		RecordID:      in.ID, State: in.Body.State, Browser: browser,
 	})
 	if err != nil {
 		return nil, err
@@ -85,17 +86,15 @@ func decidedOf(id, state string, said json.RawMessage) (credentialrequests.Decid
 
 // credentialDecision is what one request asks the broker to make of a credential request.
 type credentialDecision struct {
-	cipher.Decision
+	cipherwire.DecideRequest
 	RecordID, State string
 	Browser         bool
 }
 
 // settleCredentialRequest asks the broker for one decision or dismissal, and returns what the broker then
 // says of the request. Where the request stands so already, it returns that and asks for no decision.
-func (s *Server) settleCredentialRequest(ctx context.Context, client *cipher.Client, asked credentialDecision) (json.RawMessage, error) {
-	decide := client.Approve
-	switch asked.State {
-	case credentialrequests.Dismissed:
+func (s *Server) settleCredentialRequest(ctx context.Context, client *ciphercontrol.Approver, asked credentialDecision) (json.RawMessage, error) {
+	if asked.State == credentialrequests.Dismissed {
 		if err := s.BeforeOutsideWrite(ctx); err != nil {
 			return nil, err
 		}
@@ -103,9 +102,7 @@ func (s *Server) settleCredentialRequest(ctx context.Context, client *cipher.Cli
 		if err != nil {
 			return nil, &brokerCallError{call: brokercall.Dismissal, err: err}
 		}
-		return dismissed, nil
-	case credentialrequests.Denied:
-		decide = client.Deny
+		return dismissed.Body, nil
 	}
 	var standing json.RawMessage
 	if asked.Code != nil {
@@ -126,11 +123,11 @@ func (s *Server) settleCredentialRequest(ctx context.Context, client *cipher.Cli
 	if err := s.BeforeOutsideWrite(ctx); err != nil {
 		return nil, err
 	}
-	decided, err := decide(ctx, asked.RecordID, asked.Decision, asked.Browser)
+	decided, err := decideCredentialRequest(ctx, client, asked.State == credentialrequests.Approved, asked.RecordID, asked.DecideRequest, asked.Browser)
 	if err != nil {
-		var brokerErr *cipher.Error
+		var brokerErr *ciphercontrol.RefusedError
 		if standing != nil && errors.As(err, &brokerErr) &&
-			brokerErr.Status == apicode.RecordTerminal.Status() && brokerErr.Code == apicode.RecordTerminal.Name() {
+			brokerErr.Status == apicode.RecordTerminal.Status() && brokerErr.Refusal.Code == apicode.RecordTerminal.Name() {
 			return standing, nil
 		}
 		return nil, &brokerCallError{call: brokercall.Decision, err: err}

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/ciphercontrol"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -68,7 +70,7 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 	}
 }
 
-func brokerClientRefusal(t *testing.T, status int, body []byte) *cipher.Error {
+func brokerClientRefusal(t *testing.T, status int, body []byte) *ciphercontrol.RefusedError {
 	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -77,7 +79,7 @@ func brokerClientRefusal(t *testing.T, status int, body []byte) *cipher.Error {
 	}))
 	defer upstream.Close()
 	_, err := cipher.New(upstream.URL, apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken)).Pending(t.Context(), "alice")
-	var refusal *cipher.Error
+	var refusal *ciphercontrol.RefusedError
 	if !errors.As(err, &refusal) || refusal.Status != status || string(refusal.Body) != string(body) {
 		t.Fatalf("broker client error = %#v, want status %d and the upstream body", err, status)
 	}
@@ -139,7 +141,7 @@ func requireBrokerConversionLog(t *testing.T, records []slog.Record, status int,
 		found++
 		if fields["code"] != code || fields["status"] != fmt.Sprint(status) ||
 			fields["operation"] != "GET /api/broker-probe" || fields["upstream_status"] != fmt.Sprint(upstreamStatus) ||
-			!strings.Contains(fields["error_types"], "*cipher.Error") || fields["site"] == "" {
+			!strings.Contains(fields["error_types"], "*ciphercontrol.RefusedError") || fields["site"] == "" {
 			t.Errorf("conversion fields = %v, want code %s, status %d, operation and safe broker fields", fields, code, status)
 		}
 		if apicode.IsValidCodeShape(upstreamCode) {
@@ -160,7 +162,7 @@ func TestAMalformedBrokerCodeKeepsItsRichMembersAndLogsItsConversion(t *testing.
 	canary := apitest.PlantedCanary()
 	upstreamBody := []byte(`{"code":"` + canary + `","error":"refused","answer_id":"answer-malformed","approve_url":"https://secrets.example.com/approve/answer-malformed"}`)
 	refusal := brokerClientRefusal(t, http.StatusConflict, upstreamBody)
-	if refusal.Code != canary {
+	if refusal.Refusal.Code != canary {
 		t.Fatal("the broker client did not retain the canary in code")
 	}
 	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
@@ -228,7 +230,7 @@ func TestAnUnansweredBrokerLogsItsSafeCauseAndOperation(t *testing.T) {
 func TestAnUnreadableBrokerAccountTokenLogsItsSafeCauseAndOperation(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
-	failure := &cipher.AccountTokenError{Setting: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Path: canary, Err: errors.New(canary)}
+	failure := &ciphertoken.AccountTokenError{Setting: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Path: canary, Err: errors.New(canary)}
 	if failure.Path != canary || !strings.Contains(errors.Unwrap(failure).Error(), canary) {
 		t.Fatal("the typed account-token error holds no canary")
 	}

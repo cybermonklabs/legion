@@ -54,6 +54,7 @@ var FixedMessages = map[apicode.Code]string{
 	apicode.ScopeNotConsentable:       "the decision names a scope that cannot be consented to",
 	apicode.ScopesOnDenial:            "a denial grants no scope, so it names none",
 	apicode.ScopesRequired:            "a Dispatch sign-in approval requires scopes",
+	apicode.ServiceEnded:              "the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account",
 	apicode.ServiceLogsInWithToken:    "a service logs in with its own ServiceAccount token, never through a code a person approves",
 	apicode.SigninIDInput:             "the sign-in id is not one the secrets broker accepts",
 	apicode.StateInput:                `the state is "pending" or "expired", repeated to list both`,

@@ -318,6 +318,7 @@ var brokerFixedWords = map[apicode.Code]string{
 	apicode.ScopeNotConsentable:       `the scope "settings" is not consentable; a Dispatch sign-in may approve only person, p0, issue-create`,
 	apicode.ScopesOnDenial:            "a denial takes no scopes",
 	apicode.ScopesRequired:            "a Dispatch sign-in approval requires scopes",
+	apicode.ServiceEnded:              "the operator has ended the pod or the account of this caller's token",
 	apicode.ServiceLogsInWithToken:    "a service logs in with its own projected Kubernetes ServiceAccount token at POST /v1/launcher-credentials/token, never through a code a person approves",
 	apicode.SigninIDInput:             "sign-in ids are UUIDs",
 	apicode.StateInput:                `state is "pending" or "expired", and is repeated to list both`,

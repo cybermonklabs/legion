@@ -16,7 +16,18 @@ type Call struct {
 	Missing  apicode.Refusal
 }
 
+// CodeName is the name that Dispatch gives the broker's code name on both API versions: the
+// name itself, but for service_ended, which has no shape of a code of Dispatch
+// (apicode.IsValidCodeShape).
+func CodeName(name string) string {
+	if name == "service_ended" {
+		return apicode.ServiceEnded.Name()
+	}
+	return name
+}
+
 func (call Call) Code(status int, name string) (code apicode.Code, declared bool) {
+	name = CodeName(name)
 	if status == http.StatusNotFound && name == apicode.NotFound.Name() && !call.Missing.Code.IsZero() {
 		return call.Missing.Code, true
 	}
@@ -65,7 +76,6 @@ var (
 			approverAccountInputRefusal, approverIsGroupRefusal, approverReplacedRefusal, approverRequiredRefusal,
 			browserSignInRequiredRefusal,
 			codeMismatchRefusal, codeRequiredRefusal,
-			databaseUnavailableRefusal,
 			decideOnBrokerPageRefusal, dispatchSigninOffRefusal, internalRefusal, invalidDecisionRefusal,
 			judgeDecidesRefusal, keyBindsReadTokenRefusal, keyHoldsLiveCredentialRefusal,
 			memberKindUncheckableRefusal, notApproverRefusal, projectAccessUnavailableRefusal,
@@ -140,12 +150,11 @@ var (
 
 	codeMismatchRefusal = apicode.Refusal{Condition: apicode.BrokerCodeMismatch, Code: apicode.CodeMismatch}
 
-	credentialIDInputRefusal   = apicode.Refusal{Condition: apicode.BrokerCredentialIDInput, Code: apicode.CredentialIDInput}
-	databaseUnavailableRefusal = apicode.Refusal{Condition: apicode.BrokerDatabaseUnavailable, Code: apicode.DatabaseUnavailable}
-	decideOnBrokerPageRefusal  = apicode.Refusal{Condition: apicode.BrokerDecideOnBrokerPage, Code: apicode.DecideOnBrokerPage}
-	dispatchSigninOffRefusal   = apicode.Refusal{Condition: apicode.BrokerDispatchSigninOff, Code: apicode.DispatchSigninOff}
-	grantIDInputRefusal        = apicode.Refusal{Condition: apicode.BrokerGrantIDInput, Code: apicode.GrantIDInput}
-	grantMovingRefusal         = apicode.Refusal{Condition: apicode.BrokerGrantMoving, Code: apicode.GrantMoving}
+	credentialIDInputRefusal  = apicode.Refusal{Condition: apicode.BrokerCredentialIDInput, Code: apicode.CredentialIDInput}
+	decideOnBrokerPageRefusal = apicode.Refusal{Condition: apicode.BrokerDecideOnBrokerPage, Code: apicode.DecideOnBrokerPage}
+	dispatchSigninOffRefusal  = apicode.Refusal{Condition: apicode.BrokerDispatchSigninOff, Code: apicode.DispatchSigninOff}
+	grantIDInputRefusal       = apicode.Refusal{Condition: apicode.BrokerGrantIDInput, Code: apicode.GrantIDInput}
+	grantMovingRefusal        = apicode.Refusal{Condition: apicode.BrokerGrantMoving, Code: apicode.GrantMoving}
 
 	invalidDecisionRefusal  = apicode.Refusal{Condition: apicode.BrokerInvalidDecision, Code: apicode.InvalidDecision}
 	invalidDismissalRefusal = apicode.Refusal{Condition: apicode.BrokerInvalidDismissal, Code: apicode.InvalidDismissal}
@@ -206,6 +215,8 @@ var AccountRefusals = []AccountRefusal{
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenInvalid, Code: apicode.AccountTokenInvalid}},
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenTooLongLived, Code: apicode.AccountTokenTooLongLived}},
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokensOff, Code: apicode.AccountTokensOff}},
+	{http.StatusForbidden, apicode.Refusal{Condition: apicode.BrokerServiceEnded, Code: apicode.ServiceEnded}},
+	{http.StatusServiceUnavailable, apicode.Refusal{Condition: apicode.BrokerDatabaseUnavailable, Code: apicode.DatabaseUnavailable}},
 	{http.StatusServiceUnavailable, apicode.Refusal{Condition: apicode.BrokerIssuerUnavailable, Code: apicode.IssuerUnavailable}},
 	{http.StatusTooManyRequests, apicode.Refusal{Condition: apicode.BrokerRateLimited, Code: apicode.RateLimited}},
 }
