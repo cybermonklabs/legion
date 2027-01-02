@@ -8,3 +8,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 42dd7f4de5e6d4a1265d5c984987249f480907401752e746d8955e88f28cd84e	bazel	//packages/daemon/internal/daemon:composed_unplanned_takeover_test	TestComposedWorkflowsLive	unplanned-takeover	treatment	-	-
 42dd7f4de5e6d4a1265d5c984987249f480907401752e746d8955e88f28cd84e	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull	-	treatment	-	-
 42dd7f4de5e6d4a1265d5c984987249f480907401752e746d8955e88f28cd84e	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs	-	treatment	-	-
+42dd7f4de5e6d4a1265d5c984987249f480907401752e746d8955e88f28cd84e	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs	the_read_gives_the_ids	control	1	tests/census/infra-3570/faults/v-public-take/1.patch
