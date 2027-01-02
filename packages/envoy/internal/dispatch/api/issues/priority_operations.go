@@ -190,10 +190,10 @@ func (h priorityHandlers) listActs(ctx context.Context, in *priorities.ListActsI
 	if err != nil {
 		return nil, err
 	}
-	if in.Sort == "at" {
+	if in.Sort != "at" {
 		slices.Reverse(acts)
 	}
-	page := core.PageOf(acts, routing.PageQuery{Limit: in.Limit, Offset: in.Offset})
+	page := core.PageOf(acts, routing.PageQuery{Limit: in.Limit, Offset: 0})
 	reader := s.ReadDisplayTrees(ctx, wantsTrees(ctx))
 	shapePriorityActs(reader, page.Items)
 	reader.Resolve()
