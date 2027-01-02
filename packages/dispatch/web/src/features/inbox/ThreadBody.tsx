@@ -315,6 +315,13 @@ const ThreadTurnView = memo(function ThreadTurnView({
     ) : (
       <CommentTurnNote {...turn.note} />
     );
+  const suggestion =
+    read &&
+    turn.kind === "comment" &&
+    turn.note !== undefined &&
+    turn.note.comment.suggestion !== null
+      ? turn.note.drawSuggestion?.(turn.note.comment)
+      : undefined;
   const whole = read || !turn.piece;
   const framed = useContext(FramedThread);
   const post = (
@@ -334,7 +341,9 @@ const ThreadTurnView = memo(function ThreadTurnView({
       wholeText={whole}
     />
   );
-  const wordsClass = framed ? `col-start-2 mt-1 ${pageInkText}` : textPrimaryOnSurfaceMuted;
+  const wordsClass = framed
+    ? `col-start-2 ${suggestion === undefined ? "mt-1" : "mt-2"} ${pageInkText}`
+    : `${suggestion === undefined ? "" : "mt-2"} ${textPrimaryOnSurfaceMuted}`;
   const words = root ? (
     <RootWords className={wordsClass} turn={turn}>
       {post}
@@ -385,6 +394,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
             </span>
           )}
         </p>
+        {suggestion === undefined ? null : <div className="col-start-2 mt-1">{suggestion}</div>}
         {words}
         <div className="col-start-2">{drawnNote}</div>
       </div>
@@ -421,6 +431,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           </span>
         )}
       </p>
+      {suggestion}
       {words}
       {drawnNote}
     </div>
@@ -1003,11 +1014,7 @@ function CommentTurnNote({
 }): ReactNode {
   return (
     <>
-      {drawSuggestion === undefined ? (
-        <TurnSuggestion comment={comment} />
-      ) : (
-        drawSuggestion(comment)
-      )}
+      {drawSuggestion === undefined ? <TurnSuggestion className="mt-2" comment={comment} /> : null}
       {threadMentionFailures(comment, { reads: [commentQuery(threadId).queryKey] })}
     </>
   );

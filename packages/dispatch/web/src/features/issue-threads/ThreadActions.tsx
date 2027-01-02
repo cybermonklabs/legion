@@ -284,7 +284,7 @@ function OpenedSuggestion({
             ) : null}
           </>
         ) : (
-          <div className="mt-2" data-inbox-thread-suggestion="">
+          <div data-inbox-thread-suggestion="">
             <SuggestionSentence
               id={sentenceId}
               sentence={offer.sentence}

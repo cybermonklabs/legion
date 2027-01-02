@@ -1168,6 +1168,43 @@ const specHeld = (client: DispatchQueryClient) =>
     } as IssueDetails);
   });
 
+test.each([
+  ["an open suggestion in the Threads tab", null, true],
+  ["an accepted suggestion in the Threads tab", true, true],
+  ["a rejected suggestion in the Threads tab", false, true],
+  ["an open suggestion in the Inbox", null, false],
+] as const)("the turn of %s draws its words in place", async (_name, accepted, inThreadsTab) => {
+  const reason = "The mirror has a new name.";
+  const suggested = {
+    ...ANCHORED,
+    body: reason,
+    body_tree: undefined,
+    resolved: accepted !== null,
+    suggestion: { accepted, replace_with: "Mirror 2" },
+  } as Comment;
+  const client = seeded(suggested, { closed_at: null });
+  spyOn(api, "getComment").mockResolvedValue({ ...READ, comment: suggested });
+  openWithSentences(suggested);
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        {inThreadsTab ? (
+          <PaneWithActions thread={PANE_THREAD} />
+        ) : (
+          <ThreadPane thread={PANE_THREAD} />
+        )}
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const words = await screen.findByText(reason);
+  const suggestion = document.querySelector(
+    "[data-inbox-thread-turn] [data-inbox-thread-suggestion]"
+  );
+  if (suggestion === null) throw new Error("the turn draws no suggestion");
+  const follows = suggestion.compareDocumentPosition(words) & Node.DOCUMENT_POSITION_FOLLOWING;
+  expect(follows !== 0, "the reason follows the suggestion").toBe(inThreadsTab);
+});
+
 test("the root turn of an open suggestion offers Accept beside its sentence, else Reject with Accept's place kept and the link to a document that is not open", async () => {
   const client = seeded({ ...ANCHORED, issue_key: ISSUE }, { closed_at: null });
   drawPane(client);
