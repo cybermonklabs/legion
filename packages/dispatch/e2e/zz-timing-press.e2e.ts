@@ -3,6 +3,9 @@ import { createIssue, createProject } from "./api";
 import { documentEditor } from "./editor";
 import { expect, type Page, test } from "./test";
 
+const EDITOR_ROOT =
+  '[role="tabpanel"]:not([hidden]) [role="textbox"][aria-label="Document editor"]';
+
 const PRESS_DOCUMENT = [
   "# Greenhouse",
   "",
@@ -64,7 +67,7 @@ for (const width of [1440, 390]) {
     test.setTimeout(240_000);
     const loadAtStart = oneMinuteLoad();
     await page.setViewportSize({ height: 900, width });
-    await page.addInitScript(() => {
+    await page.addInitScript((editorRoot) => {
       const acts: Act[] = [];
       let clicks = 0;
       window.timingPressActs = acts;
@@ -74,7 +77,9 @@ for (const width of [1440, 390]) {
           const target = event.target instanceof Element ? event.target : null;
           const control = target?.closest(".proof-mermaid-open, .proof-mermaid-source-summary");
           if (!control) return;
-          const closing = document.querySelector("[data-zz-below]");
+          const closing = Array.from(document.querySelector(editorRoot)?.children ?? []).find(
+            (block) => block.textContent?.trim() === "Closing words."
+          );
           const before = closing?.getBoundingClientRect().top ?? 0;
           const clickAt = event.timeStamp;
           const order = clicks;
@@ -105,16 +110,13 @@ for (const width of [1440, 390]) {
         },
         true
       );
-    });
+    }, EDITOR_ROOT);
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", spec: PRESS_DOCUMENT, title: "Greenhouse" });
     await page.goto(`/issues/${issue.key}/spec`);
     const editor = documentEditor(page);
     await expect(editor).toContainText("Closing words.", { timeout: 60_000 });
     await drawn(page, 2);
-    await editor.getByText("Closing words.").evaluate((element) => {
-      element.setAttribute("data-zz-below", "");
-    });
     await page.waitForTimeout(2_000);
     const control = editor
       .locator(".proof-mermaid-block")
@@ -145,5 +147,9 @@ for (const width of [1440, 390]) {
     }
     const acts = await page.evaluate(() => window.timingPressActs ?? []);
     emit({ acts, hasControl, kind: "press", project: testInfo.project.name, width }, loadAtStart);
+    expect(
+      acts.filter((act) => act.moved === 0),
+      "each press moved the row below, so each time was read to the frame that showed it"
+    ).toEqual([]);
   });
 }
