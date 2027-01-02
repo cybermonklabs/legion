@@ -5766,7 +5766,7 @@ func quoteBlock(ctx context.Context, service *Service, artifactID, quote string)
 	if err != nil {
 		return "", err
 	}
-	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
+	r, err := pmdoc.FindQuote(tree, quote, nil)
 	if err != nil {
 		return "", err
 	}

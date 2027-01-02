@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -51,7 +52,7 @@ func newLandedCreateRig(t *testing.T, mode consumernames.Mode) (*landedCreateRig
 	hold := testnats.StartReplyHold(t, url)
 	r := &landedCreateRig{admin: testnats.Connect(t, url), hold: hold, calls: heldBoundsToTheGiveUp(t), stall: startSubjectStallRelay(t, hold.URL()), reads: startSubjectStallRelay(t, url), agent: contracts.LegacyAgentSubject(landedCreateSession)}
 	if mode == consumernames.ModeFresh {
-		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), r.admin, bus.ConnRequester{Conn: r.admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), r.admin, bustest.ConnRequester{Conn: r.admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
 	}

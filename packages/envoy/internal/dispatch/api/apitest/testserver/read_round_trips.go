@@ -64,6 +64,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"asks.SnapshotTime":             asks.SnapshotTime,
 		"myRepliesCountQuery":           inbox.MyRepliesCountQueryForTest, "myRepliesPageQuery": inbox.MyRepliesPageQueryForTest,
 		"myAgentPageQuery": inbox.MyAgentPageQueryForTest(inbox.MyRepliesStateUnreadForTest, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
+		"inboxsql.PageCheckIns":                        inboxsql.PageCheckIns,
 		"artifactByIDStatement":                        core.ArtifactByIDStatementForTest,
 		"asof.AsksWordingUnknownStatement":             asof.AsksWordingUnknownStatement,
 		"asof.AskAnchorBlocksNotGivenStatement":        asof.AskAnchorBlocksNotGivenStatement,
@@ -130,6 +131,8 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
 	add("access.RosterSessionsSQL", access.RosterSessionsSQL)
 	add("store.LocalSettingSQL", store.LocalSettingSQL)
+	add("store.SavePlanCacheMode", store.SavePlanCacheMode)
+	add("store.RestorePlanCacheMode", store.RestorePlanCacheMode)
 	return names, descriptions
 }
 

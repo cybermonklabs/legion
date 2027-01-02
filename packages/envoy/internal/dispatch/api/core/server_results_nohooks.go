@@ -23,3 +23,7 @@ func (*resultsTestHooks) BeforeStoredHeadsRead(ctx context.Context, _, _ string)
 }
 
 func (*resultsTestHooks) beforeResultsLearningWait(context.Context, string) {}
+
+type resultsReadTestHooks struct{}
+
+func (*resultsReadTestHooks) beforeTake(context.Context, chan struct{}) {}
