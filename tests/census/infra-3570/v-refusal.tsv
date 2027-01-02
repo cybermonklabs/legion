@@ -4,14 +4,14 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/daemon/internal/api:api_test_shard_5	TestRegisterPlanRefusesACycleOfNeedsNamingIt	-	treatment	-	-
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestUnselectedTaskPlanWriteStillRefusesDependencyCycle	-	treatment	-	-
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskPlanRefusesTransitiveMergeWaitCycles	-	treatment	-	-
-6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestPlanDependencyRefusesUnavailableTaskEndpoints	-	treatment	-	-
+6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_1	TestPlanDependencyRefusesUnavailableTaskEndpoints	-	treatment	-	-
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/daemon/internal/api:api_test_shard_5	TestRegisterPlanTakesAPlanAndRefusesWithReasons	-	treatment	-	-
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/daemon/internal/api:api_test_shard_8	TestRegisterPlanTakesARoleARepositorysFileDefines	-	treatment	-	-
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/daemon/internal/plan:plan_test	TestValidateRefusesOneAgentOnRolesOfTwoModels	-	treatment	-	-
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestDelegatedPlanTaskUsesExistingChild	-	treatment	-	-
-6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
+6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/asks:child_views_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestMergeEvidenceNamesEachMissingItemWithItsRevisions	-	treatment	-	-
-6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test	TestTheMergeBotCountsNoAcceptanceAPersonRecorded	-	treatment	-	-
+6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestTheMergeBotCountsNoAcceptanceAPersonRecorded	-	treatment	-	-
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestDuplicateTaskPullRefusalNamesOnlyAVisibleBoundTask	-	treatment	-	-
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	bazel	//packages/daemon/internal/daemon:daemon_test_shard_54	TestOutsideTaskLaunchRefusalReachesOnlyTheTakingTeamsArchitect	-	treatment	-	-
 6ac8c8c82a48a8ab66443cb85fe099997188abb501bcd01e17efe86ef27e28d5	none	no func at this commit	TestIndependentReviewsAndJoinedChecksAttestTheirNamedInputs	-	treatment	-	-
