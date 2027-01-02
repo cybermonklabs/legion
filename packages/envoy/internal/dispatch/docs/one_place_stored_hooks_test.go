@@ -40,7 +40,7 @@ func TestTheFirstEditsOfTwoPagesSettleAStoredDocumentOnce(t *testing.T) {
 func TestTheFirstEditOfAStoredDocumentWaitsForNoOtherDocumentsSettlement(t *testing.T) {
 	t.Parallel()
 	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
-	others := oweSettlements(t, stored.service, fourAtATime)
+	others := oweSettlements(t, stored.service, fourAtATime+1)[1:]
 	gate := gateSettlements(t, stored.service)
 	gated := stored.service.afterSettleRead
 	stored.service.afterSettleRead = func(room string) {
