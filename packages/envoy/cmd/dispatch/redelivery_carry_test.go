@@ -32,37 +32,46 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Two Dispatch processes read the listener's pending App limit at once: process B carries it into
-// the rate limits and clears it from the bucket between process A's two reads. Main's Dispatch
-// recorded the limit at the refusal, so A held. Here A reads the bucket before the rate limits,
-// and a carry commits the limit to the rate limits before it clears the bucket
-// (redeliver.CarryAppHolds), so A finds it in one or the other and sends GitHub nothing. Fails at
-// 3fc727af, whose client read the rate limits first and the bucket only where they held nothing,
-// and with the control that restores that order (controls/fb10/fb10-17-order.patch).
+// Two Dispatch processes and the listener's pending App limit: the listener's sweep meets the limit
+// and process B carries it into the rate limits and clears it from the bucket between process A's
+// read of its App holds and its read of the rate limits. Main's Dispatch recorded the limit at the
+// refusal, so A held. Here A's App holds answer from what A's watch of the hold keeps, the client
+// reads the rate limits after them, and a carry commits the limit to the rate limits before it
+// clears the bucket (redeliver.CarryAppHolds), so A finds it in one or the other and sends GitHub
+// nothing. A's watch is current over an empty bucket, so its App holds admit the call with no slot
+// before the limit exists. Fails at 3fc727af, whose client read the rate limits first and the
+// bucket only where they held nothing, and with the control that restores that order
+// (controls/fb10/fb10-17-order.patch).
 func TestADispatchAppCallSendsNothingWhileAnotherProcessCarriesTheListenersLimit(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	h := newHandoff(t, "")
-	h.listenerHoldAwaitingForwarding()
 	github := newAppJWTGitHub(t)
 	// Each process has its own holds, which report what they record, as the server's do
 	// (startup_services.go), so they clear it.
 	report := func(limitstate.Limit) {}
-	processB := h.dispatchClient(github.url, newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, report))
-	holdsA := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, report)
+	holdsA := h.currentAppHolds(report)
+	processB := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, report)
+	kvB, err := openRedeliveryBucket(connectSettingsBus(t, h.natsURL))(ctx)
+	if err != nil {
+		t.Fatalf("UNKNOWN: process B opens the bucket: %v", err)
+	}
 	var errB error
+	var admittedA githubapp.AppAdmission
 	interleaved := false
 	processA := h.dispatchClient(github.url, func(ctx context.Context) (githubapp.AppAdmission, error) {
+		admitted, err := holdsA.read(ctx)
 		if !interleaved {
-			interleaved = true
-			_, errB = processB.Installed(ctx, "acme", "widgets")
+			interleaved, admittedA = true, admitted
+			h.listenerLimitMetWith(http.Header{"Retry-After": {"600"}})
+			errB = processB.carryWith(ctx, kvB)
 		}
-		return holdsA(ctx)
+		return admitted, err
 	})
 	_, errA := processA.Installed(ctx, "acme", "widgets")
-	var heldB *githubapp.RateLimitError
-	if !interleaved || !errors.As(errB, &heldB) || !heldB.Held {
-		t.Fatalf("UNKNOWN: process B answered %v (ran %t), want the listener's limit it carried", errB, interleaved)
+	if !interleaved || errB != nil || admittedA.Release != nil {
+		t.Fatalf("UNKNOWN: process B's carry answered %v (ran %t; A took the slot: %t), want the carry between A's reads with A's watch current",
+			errB, interleaved, admittedA.Release != nil)
 	}
 	if owed := h.owedAppLimits(); len(owed) != 0 {
 		t.Fatalf("UNKNOWN: the bucket still owes Dispatch %v after process B carried it", owed)
@@ -97,10 +106,10 @@ func TestAtMostOneAppCallIsRefusedWhileTheBucketCannotBeRead(t *testing.T) {
 		}},
 		{"no bucket", func(t *testing.T, limits *ratelimit.Store) githubapp.AppHolds {
 			_, url := testnats.Start(t)
-			return newListenerAppHolds(connectSettingsBus(t, url), limits, "", nil)
+			return newListenerAppHolds(t.Context(), connectSettingsBus(t, url), limits, "", nil)
 		}},
-		{"no NATS client", func(_ *testing.T, limits *ratelimit.Store) githubapp.AppHolds {
-			return newListenerAppHolds(nil, limits, "", nil)
+		{"no NATS client", func(t *testing.T, limits *ratelimit.Store) githubapp.AppHolds {
+			return newListenerAppHolds(t.Context(), nil, limits, "", nil)
 		}},
 	} {
 		t.Run(unreadable.name, func(t *testing.T) {
@@ -531,7 +540,7 @@ func TestAnAppDebtReadFromTheBucketHoldsTheCallWhenItsRecordFails(t *testing.T) 
 	h.listenerHoldAwaitingForwarding()
 	refuseRateLimitWrites(t, h.pool)
 	github := newAppJWTGitHub(t)
-	holds := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+	holds := h.currentAppHolds(func(limitstate.Limit) {}).read
 	var held *githubapp.RateLimitError
 	if _, err := h.dispatchClient(github.url, holds).Installed(ctx, "acme", "widgets"); !errors.As(err, &held) || !held.Held || github.requests.Load() != 0 {
 		t.Fatalf("Dispatch's App call answered %v after GitHub got %d requests, want the listener's limit held and none", err, github.requests.Load())
@@ -562,6 +571,8 @@ func TestAppCallsGoTogetherAsOnMainWhileTheBucketCanBeRead(t *testing.T) {
 	processB := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
 	var waited atomic.Int64
 	processB.queued = func() { waited.Add(1) }
+	processB.watch(ctx)
+	awaitCurrent(t, processB)
 	limits := &countedReads{Store: h.limits}
 	const callers = 3
 	github, apart := togetherGitHub(t, callers, func(w http.ResponseWriter) {
@@ -909,7 +920,7 @@ func TestACarriedAppLimitLastsGitHubsWaitWhateverTheListenersClock(t *testing.T)
 		t.Fatalf("UNKNOWN: the bucket owes Dispatch the App limits %v, want the one GitHub answered", owed)
 	}
 	github := newAppJWTGitHub(t)
-	holds := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+	holds := h.currentAppHolds(func(limitstate.Limit) {}).read
 	_, err = h.dispatchClient(github.url, holds).Installed(ctx, "acme", "widgets")
 	var limited *githubapp.RateLimitError
 	if !errors.As(err, &limited) || !limited.Held || github.requests.Load() != 0 {
@@ -1183,7 +1194,7 @@ func TestAProcessThatCannotReportAPendingAppLimitLeavesItForTheServer(t *testing
 	h := newHandoff(t, "")
 	h.listenerHoldAwaitingForwarding()
 	github := newAppJWTGitHub(t)
-	backfill := h.dispatchClient(github.url, newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, nil))
+	backfill := h.dispatchClient(github.url, h.currentAppHolds(nil).read)
 	var limited *githubapp.RateLimitError
 	if _, err := backfill.Installed(ctx, "acme", "widgets"); !errors.As(err, &limited) || !limited.Held || github.requests.Load() != 0 {
 		t.Fatalf("the backfill's App call answered %v after %d requests, want the listener's limit and none", err, github.requests.Load())
@@ -1283,7 +1294,7 @@ func checkStatedEnd(t *testing.T, carry bool, dateOffset, skew time.Duration) {
 			until.Format(time.RFC3339Nano), date.Format(time.RFC3339), want.Format(time.RFC3339))
 	}
 	github := newAppJWTGitHub(t)
-	holds := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+	holds := h.currentAppHolds(func(limitstate.Limit) {}).read
 	var held *githubapp.RateLimitError
 	if _, err := h.dispatchClient(github.url, holds).Installed(ctx, "acme", "widgets"); !errors.As(err, &held) || !held.Held || github.requests.Load() != 0 {
 		t.Errorf("Dispatch's App call answered %v after %d requests, want the listener's limit held and none", err, github.requests.Load())
@@ -1307,7 +1318,7 @@ func TestALimitWithNoStatedEndEndsWhereItsFirstRecordPutIt(t *testing.T) {
 	h := newHandoff(t, "")
 	// A nil Date stops the server writing its own.
 	h.listenerLimitAwaitingForwardingWith(http.Header{"Retry-After": {"120"}, "Date": nil})
-	processA := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, nil)
+	processA := h.currentAppHolds(nil)
 	var held *githubapp.RateLimitError
 	if _, err := processA.read(ctx); !errors.As(err, &held) || !held.Held {
 		t.Fatalf("UNKNOWN: process A's App holds answered %v, want the listener's limit held", err)
@@ -1347,7 +1358,7 @@ func TestARefusalHoldsTheProcessAsGitHubAnswersWhileItsRecordIsUnderWay(t *testi
 	t.Parallel()
 	ctx := t.Context()
 	h := newHandoff(t, "")
-	holds := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+	holds := h.currentAppHolds(func(limitstate.Limit) {})
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
@@ -1457,6 +1468,8 @@ func TestACarriedLimitEndsInTheProcessAtTheDatabasesEndWhenTheProcessClockIsBehi
 	h.listenerLimitAwaitingForwarding("10")
 	process := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
 	process.now = func() time.Time { return time.Now().Add(-30 * time.Second) }
+	process.watch(ctx)
+	awaitCurrent(t, process)
 	var held *githubapp.RateLimitError
 	if _, err := process.read(ctx); !errors.As(err, &held) || !held.Held {
 		t.Fatalf("UNKNOWN: the process's App holds answered %v, want the listener's limit held", err)
@@ -1604,5 +1617,97 @@ func TestAQueuedAppCallGoesOnceGitHubAnswersTheCallAheadWhileItsRecordIsUnderWay
 	var refused *githubapp.RateLimitError
 	if err := testwait.Receive(t, "the first App call to end", firstEnded); !errors.As(err, &refused) || refused.Held {
 		t.Errorf("the first App call answered %v, want GitHub's refusal", err)
+	}
+}
+
+// fb13 F1: main's Dispatch ran the sweep and recorded a limit GitHub stated no end for (no Date,
+// and a wait in seconds) at the refusal, for GitHub's wait from then on the database's clock. Here
+// the limit waits in the bucket, and a carry made long after the refusal holds for the wait less
+// the limit's age: from the write that put the limit in the bucket to a probe write of the carry,
+// both on the NATS server's clock (redeliver.CarriedAppHold.Wait). The named limit (F1): a no-Date
+// App limit ends at most the probe's round trip plus the sweep's write latency after main's end,
+// and never before GitHub's end. Here GitHub asks the listener's sweep for 20 s with no Date while
+// Dispatch's hold service is down, and the server's carry comes 8 s later: the App's row must end
+// 20 s after the refusal's write, within the probe's 2 s (redeliver's bucketClockProbeBound), not
+// 20 s after the carry. Fails at 25fe88c2, whose carry held for the whole wait from its own record,
+// and with the control that drops the age (controls/fb13/fb13-1-age-from-carry.patch).
+func TestACarryLongAfterANoDateRefusalEndsAtTheRefusalsWritePlusItsWait(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	before := time.Now()
+	// A nil Date stops the server writing its own.
+	h.listenerLimitAwaitingForwardingWith(http.Header{"Retry-After": {"20"}, "Date": nil})
+	after := time.Now()
+	time.Sleep(8 * time.Second)
+	h.carryOnce()
+	if owed := h.owedAppLimits(); len(owed) != 0 {
+		t.Fatalf("UNKNOWN: the bucket still owes Dispatch %v after the server's carry", owed)
+	}
+	var until time.Time
+	if err := h.pool.QueryRow(ctx, `select until from github_rate_limits where scope = $1`, githubapp.AppScope).Scan(&until); err != nil {
+		t.Fatalf("read the App's row of the GitHub rate limits: %v", err)
+	}
+	// The database keeps microseconds, so the earliest end allows for that rounding.
+	earliest, latest := before.Add(20*time.Second-time.Millisecond), after.Add(20*time.Second+2*time.Second)
+	if until.Before(earliest) || until.After(latest) {
+		t.Errorf("Dispatch holds the App until %s, want the refusal's 20 s from its write, between %s and %s, not 20 s from the carry %s after it",
+			until.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano), latest.Format(time.RFC3339Nano), 8*time.Second)
+	}
+}
+
+// fb13 F4b (A1): an App call reads only what its process keeps, with no read of NATS on the call
+// path; while the process's watch of the hold is not current, the call goes out blind, one at a
+// time, and does not wait on NATS. Here the process reaches NATS through a proxy, its watch is
+// current, and then the proxy freezes, so NATS answers nothing while the connection stays up. Once
+// the watch is not current (no beat confirmation within holdWatchCurrent), an App call must take
+// the process's slot and reach GitHub within a second, under githubapp.AppHoldsTimeout (2 s), which
+// bounds one read of NATS. Fails with the control that reads NATS on the call path
+// (controls/fb13/fb13-2-nats-read-on-call-path.patch).
+func TestAStalledWatchSendsTheAppCallBlindAndDoesNotWaitOnNATS(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	proxy := testnats.StartProxy(t, h.natsURL)
+	holds := newProcessAppHolds(connectSettingsBus(t, proxy.URL()), h.limits, h.hook, func(limitstate.Limit) {})
+	var queued atomic.Int64
+	holds.queued = func() { queued.Add(1) }
+	holds.watch(ctx)
+	awaitCurrent(t, holds)
+	proxy.Freeze()
+	t.Cleanup(proxy.Restore)
+	testwait.Until(t, "the watch to stop being current while NATS answers nothing", func() (struct{}, bool) {
+		return struct{}{}, !holds.current()
+	})
+	github := newAppJWTGitHub(t)
+	began := time.Now()
+	_, err := h.dispatchClient(github.url, holds.read).Installed(ctx, "acme", "widgets")
+	took := time.Since(began)
+	if err != nil || queued.Load() == 0 || github.requests.Load() != 1 || took >= time.Second {
+		t.Fatalf("Dispatch's App call answered %v after %s, with %d waits for the slot and %d requests; want GitHub's answer within a second, blind: the slot and 1 request",
+			err, took, queued.Load(), github.requests.Load())
+	}
+}
+
+// fb13 F4b: a limit the listener's sweep writes to the bucket while Dispatch's hold service is down
+// reaches a Dispatch process's App calls through its watch of the hold, which carries it into the
+// ends the process keeps. Here the process's watch is current over an empty bucket; then the sweep
+// meets GitHub's ten-minute secondary limit. The process's App holds must come to hold it, and
+// Dispatch's App call must send GitHub nothing. Fails with the control whose watch carries nothing
+// (controls/fb13/fb13-3-watch-carries-nothing.patch).
+func TestALimitWrittenToTheBucketReachesADispatchCallThroughTheWatch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	holds := h.currentAppHolds(func(limitstate.Limit) {})
+	h.listenerLimitMetWith(http.Header{"Retry-After": {"600"}})
+	testwait.Until(t, "the process's App holds to hold the listener's limit", func() (*githubapp.RateLimitError, bool) {
+		held := holds.held()
+		return held, held != nil
+	})
+	github := newAppJWTGitHub(t)
+	var held *githubapp.RateLimitError
+	if _, err := h.dispatchClient(github.url, holds.read).Installed(ctx, "acme", "widgets"); !errors.As(err, &held) || !held.Held || github.requests.Load() != 0 {
+		t.Fatalf("Dispatch's App call answered %v after GitHub got %d requests, want the listener's limit held and none", err, github.requests.Load())
 	}
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -761,6 +762,21 @@ func (h *handoff) listenerLimitAwaitingForwarding(retryAfter string) {
 // a Date set there is GitHub's, in place of the one the test's server writes.
 func (h *handoff) listenerLimitAwaitingForwardingWith(header http.Header) {
 	h.t.Helper()
+	h.listenerLimitMetWith(header)
+	if _, found, err := h.limits.InForce(h.t.Context(), githubapp.AppScope); err != nil || found {
+		h.t.Fatalf("UNKNOWN: the App's ledger holds a limit (%t, %v) before Dispatch read the bucket: the forward was not refused", found, err)
+	}
+	if owed := h.owedAppLimits(); len(owed) != 1 {
+		h.t.Fatalf("UNKNOWN: the bucket owes Dispatch the App limits %v, want the one GitHub answered", owed)
+	}
+}
+
+// listenerLimitMetWith has the listener's sweep meet the App limit GitHub refuses it with, under
+// header, while Dispatch's hold service refuses the forward, so the limit waits in the bucket's
+// hold for Dispatch. It checks only the sweep's one limited GET, so a Dispatch process that
+// watches the hold may carry the limit as it lands.
+func (h *handoff) listenerLimitMetWith(header http.Header) {
+	h.t.Helper()
 	stop, err := bus.ServeDispatchRedelivery(h.t.Context(), connectSettingsBus(h.t, h.natsURL), func(_ context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
 		if request.Operation == bus.RedeliveryHold {
 			return bus.DispatchRedeliveryAnswer{}, errors.New("Dispatch's hold service is down")
@@ -777,12 +793,6 @@ func (h *handoff) listenerLimitAwaitingForwardingWith(header http.Header) {
 	h.webhook.Limit(http.MethodGet, 0, nil)
 	if report.RateLimitedUntil.IsZero() || listings != 1 {
 		h.t.Fatalf("UNKNOWN: the sweep returned %+v after %d GETs, want one limited GET", report, listings)
-	}
-	if _, found, err := h.limits.InForce(h.t.Context(), githubapp.AppScope); err != nil || found {
-		h.t.Fatalf("UNKNOWN: the App's ledger holds a limit (%t, %v) before Dispatch read the bucket: the forward was not refused", found, err)
-	}
-	if owed := h.owedAppLimits(); len(owed) != 1 {
-		h.t.Fatalf("UNKNOWN: the bucket owes Dispatch the App limits %v, want the one GitHub answered", owed)
 	}
 }
 
@@ -826,20 +836,40 @@ func (h *handoff) dispatchClient(base string, holds githubapp.AppHolds) *githuba
 	return client
 }
 
+// currentAppHolds is a Dispatch process's App holds over its own NATS connection, which report
+// what they record with report, once their watch of the listener's hold is current (awaitCurrent),
+// so that they have carried what the hold owes.
+func (h *handoff) currentAppHolds(report func(limitstate.Limit)) *listenerAppHolds {
+	h.t.Helper()
+	holds := newProcessAppHolds(connectSettingsBus(h.t, h.natsURL), h.limits, h.hook, report)
+	holds.watch(h.t.Context())
+	awaitCurrent(h.t, holds)
+	return holds
+}
+
+// awaitCurrent waits until holds' watch of the listener's hold is current
+// (listenerAppHolds.current).
+func awaitCurrent(t *testing.T, holds *listenerAppHolds) {
+	t.Helper()
+	testwait.Until(t, "the App holds' watch of the listener's hold to be current", func() (struct{}, bool) {
+		return struct{}{}, holds.current()
+	})
+}
+
 // D1: main's Dispatch ran the sweep and wrote the App limit GitHub answered it to the shared limits
 // before the sweep's refusal returned, so each of Dispatch's other App calls held at once. Here the
 // listener's sweep meets the limit while Dispatch's hold service is down, so the limit waits in the
 // bucket; Dispatch's App calls, an App call of the deliveries listing and the App calls of a
-// repository token, must read it there and send GitHub nothing. Fails at 7fd6caff, whose Dispatch
-// reads only the database before an App call, and with the control that drops the read
-// (controls/d1.patch).
+// repository token, must hold for it, which the process's watch of the hold carries, and send
+// GitHub nothing. Fails at 7fd6caff, whose Dispatch reads only the database before an App call, and
+// with the control that drops the read (controls/d1.patch).
 func TestADispatchAppCallSendsNothingWhileAListenerHoldAwaitsForwarding(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	h := newHandoff(t, "")
 	h.listenerHoldAwaitingForwarding()
 	// The holds report what they record, as the server's do (startup_services.go), so they clear it.
-	holds := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+	holds := h.currentAppHolds(func(limitstate.Limit) {}).read
 	listed := h.webhook.Listings()
 	if _, err := h.dispatchClient(h.webhook.URL(), holds).DeliveryPage(ctx, ""); err == nil || h.webhook.Listings() != listed {
 		t.Fatalf("Dispatch's App call answered %v after %d GETs, want the listener's held limit and none", err, h.webhook.Listings()-listed)

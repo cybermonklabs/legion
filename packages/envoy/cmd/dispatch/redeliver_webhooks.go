@@ -49,10 +49,11 @@ var errRedeliveryNATSClosed = errors.New("the NATS connection that holds the swe
 // localRedelivery answers the sweep's requests to Dispatch (redeliver.DispatchService) in this
 // process, from the database, as the server's webhook redelivery service answers the listener's
 // (redeliveryAuthority.handle), so a sweep runs while no Dispatch server does, as main's
-// envoy-dispatch redeliver-webhooks ran. Before each admission it carries an App limit the
-// listener's sweep still owes Dispatch into the database (appHolds), so the admission holds the
-// sweep under it as under a limit the server recorded; a hold the App holds answer (one this
-// process met or carried, whose record may not have landed) holds the admission too.
+// envoy-dispatch redeliver-webhooks ran. Before each admission it reads the App holds (appHolds),
+// whose watch of the sweep's hold carries an App limit the listener's sweep still owes Dispatch
+// into the database, so the admission holds the sweep under it as under a limit the server
+// recorded; a hold the App holds answer (one this process met or carried, whose record may not
+// have landed) holds the admission too.
 type localRedelivery struct {
 	authority redeliveryAuthority
 	appHolds  githubapp.AppHolds
@@ -189,7 +190,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, st
 	}
 	limits := ratelimit.New(database.Pool)
 	logger := slog.New(logging.NewCloudHandler(stderr))
-	sweeper, err := localSweeper(natsClient, database.Pool, limits, app, gitHubAPIBase, hook, open, *continuous, logger)
+	sweeper, err := localSweeper(ctx, natsClient, database.Pool, limits, app, gitHubAPIBase, hook, open, *continuous, logger)
 	if err != nil {
 		fmt.Fprintf(stderr, "redeliver-webhooks: %v\n", err)
 		return 1
@@ -256,10 +257,11 @@ func ensureRedeliveryBucket(natsClient *bus.Client, replicas int) func(context.C
 // over the bucket open opens, whose requests to Dispatch this process answers from the database
 // (localRedelivery). As main's command: a manual run obeys and records the configured App's own
 // limit scope, and a continuous run makes the server's passes, under the App's shared scope, and
-// waits for the listener's gate (redeliverUntilComplete keeps it open).
-func localSweeper(natsClient *bus.Client, pool *store.Pool, limits *ratelimit.Store, app *auth.AppConfig, apiBase, hook string,
-	open func(context.Context) (bus.KeyValue, error), continuous bool, logger *slog.Logger) (*redeliver.Sweeper, error) {
-	appHolds := newListenerAppHolds(natsClient, limits, hook, nil)
+// waits for the listener's gate (redeliverUntilComplete keeps it open). Its App holds watch the
+// sweep's hold for as long as ctx lasts (newListenerAppHolds).
+func localSweeper(ctx context.Context, natsClient *bus.Client, pool *store.Pool, limits *ratelimit.Store, app *auth.AppConfig,
+	apiBase, hook string, open func(context.Context) (bus.KeyValue, error), continuous bool, logger *slog.Logger) (*redeliver.Sweeper, error) {
+	appHolds := newListenerAppHolds(ctx, natsClient, limits, hook, nil)
 	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithAppHolds(appHolds)}
 	if !continuous && app.ID > 0 {
 		options = append(options, githubapp.WithAppIDScope(app.ID))

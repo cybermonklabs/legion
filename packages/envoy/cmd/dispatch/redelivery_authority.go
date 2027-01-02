@@ -60,7 +60,10 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		// (redeliver.AppHoldEnd), so no clock of the sweep's enters the hold; where GitHub stated
 		// none, until the end Dispatch recorded for the limit before, or else for the wait the
 		// sweep had left when it sent the hold, from when Dispatch records it, whose end the answer
-		// hands back for the sweep to keep (Recorded).
+		// hands back for the sweep to keep (Recorded). The limit a stated end leaves is B2, as the
+		// carry's (redeliver.AppHoldEnd), on Dispatch's App JWT: an early window under 25 s
+		// (githubapp.RequestTimeout, 20 s, plus githubapp.LimitRecordTimeout, 5 s) once per GitHub
+		// refusal, at most 153 App-JWT requests a window at the peak rate of 6.1 a second.
 		carried := redeliver.CarriedAppHold{Primary: request.Primary, At: request.Start, Until: request.Until, Wait: request.Wait}
 		switch {
 		case !request.Stated.IsZero():
@@ -107,10 +110,12 @@ func (a redeliveryAuthority) recordAttempt(ctx context.Context, request bus.Disp
 // App client records a limited answer: until carried.End, the end GitHub stated plus a second
 // (redeliver.AppHoldEnd), as a moment held on the database's clock (ratelimit.Store.RecordUntil);
 // or, where GitHub stated no end, for carried.Wait from now on the database's clock, as main's
-// Dispatch recorded the wait when it ran the sweep (githubapp's recordRESTLimit). Every write keeps
-// a later end already recorded. It hands report the limit, for the App's github_rate message
-// (githubapp.AppLimitReport), as main's sweep's client reported the limit it recorded at the
-// refusal; a nil report reports nothing. Where the row holds, report gets the row, as main's did.
+// Dispatch recorded the wait when it ran the sweep (githubapp's recordRESTLimit); a carry hands a
+// Wait less the limit's age in the bucket, and the limit that leaves is F1
+// (redeliver.CarriedAppHold.Wait). Every write keeps a later end already recorded. It hands report
+// the limit, for the App's github_rate message (githubapp.AppLimitReport), as main's sweep's
+// client reported the limit it recorded at the refusal; a nil report reports nothing. Where the
+// row holds, report gets the row, as main's did.
 // A limit that has run out is still written, which holds nothing, and report gets it as the sweep
 // met it, from its start to its end on the sweep's clock, so that a limit Dispatch learns of late
 // keeps the start and end it had at the refusal, where main reported it, and so its hold ID

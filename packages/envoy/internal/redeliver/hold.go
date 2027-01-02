@@ -42,6 +42,41 @@ type hold struct {
 	// every later record of the limit holds the App until, so that its end is computed once, at its
 	// first record, as main's Dispatch computed it at the refusal (CarryAppHolds, forwardAppHolds).
 	DispatchRecorded map[githubrate.Cause]time.Time `json:"dispatch_recorded,omitempty"`
+	// DispatchWritten is, for a limit in Dispatch, when the stream's leader stored the write that
+	// put the limit there, on the NATS server's clock: the Created of that revision. A carry
+	// measures the age of a limit GitHub stated no end for from it, on the same clock
+	// (CarryAppHolds, Sweeper.bucketNow). Later writes of the hold move the revision's Created, so
+	// each write keeps this moment, and fills it from the revision it read for a limit that holds
+	// none (hold.stamped): a limit with no moment here is one the revision read put there.
+	DispatchWritten map[githubrate.Cause]time.Time `json:"dispatch_written,omitempty"`
+}
+
+// stamped is h, read at a revision that the stream's leader stored at written on the NATS server's
+// clock, with that moment kept for each limit in Dispatch that keeps none (DispatchWritten). So
+// each write keeps the moment of the write that put a limit there, whatever writes came after it.
+// A writer of an earlier build drops the moment; a later reader then takes its own revision's
+// moment, which is later, so a carry reads a shorter age and holds longer, never shorter.
+func (h hold) stamped(written time.Time) hold {
+	if written.IsZero() {
+		return h
+	}
+	var kept map[githubrate.Cause]time.Time
+	for cause := range h.Dispatch {
+		if !h.DispatchWritten[cause].IsZero() {
+			continue
+		}
+		if kept == nil {
+			kept = maps.Clone(h.DispatchWritten)
+			if kept == nil {
+				kept = make(map[githubrate.Cause]time.Time)
+			}
+		}
+		kept[cause] = written
+	}
+	if kept != nil {
+		h.DispatchWritten = kept
+	}
+	return h
 }
 
 func (h hold) struck(now time.Time, wait, backoff time.Duration) hold {
@@ -179,21 +214,28 @@ func (s *Sweeper) redeliveryGate(ctx context.Context) error {
 }
 
 func readLeaderState[T any](ctx context.Context, kv bus.KeyValue, key, what string) (T, uint64, error) {
+	value, revision, _, err := readLeaderStamped[T](ctx, kv, key, what)
+	return value, revision, err
+}
+
+// readLeaderStamped is readLeaderState with the time the stream's leader stored the message it
+// read, on the NATS server's clock; zero where the key holds none.
+func readLeaderStamped[T any](ctx context.Context, kv bus.KeyValue, key, what string) (T, uint64, time.Time, error) {
 	var value T
 	entry, err := kv.NewestFromLeader(ctx, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return value, 0, nil
+		return value, 0, time.Time{}, nil
 	}
 	if err != nil {
-		return value, 0, fmt.Errorf("read the redelivery %s from its stream's leader: %w", what, bucketErr(err))
+		return value, 0, time.Time{}, fmt.Errorf("read the redelivery %s from its stream's leader: %w", what, bucketErr(err))
 	}
 	if entry.Operation() != nats.KeyValuePut {
-		return value, entry.Revision(), nil
+		return value, entry.Revision(), entry.Created(), nil
 	}
 	if err := json.Unmarshal(entry.Value(), &value); err != nil {
-		return value, 0, fmt.Errorf("decode the redelivery %s: %w", what, err)
+		return value, 0, time.Time{}, fmt.Errorf("decode the redelivery %s: %w", what, err)
 	}
-	return value, entry.Revision(), nil
+	return value, entry.Revision(), entry.Created(), nil
 }
 
 const strikeWriteBound = 3 * time.Second
@@ -330,12 +372,19 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 		if len(stated) == 0 {
 			stated = nil
 		}
-		// The end recorded for the limit this one replaces is not this one's.
+		// The end recorded for the limit this one replaces is not this one's, nor is the moment it
+		// was written: this write's own revision holds that (hold.stamped).
 		delete(recorded, cause)
 		if len(recorded) == 0 {
 			recorded = nil
 		}
+		written := maps.Clone(next.DispatchWritten)
+		delete(written, cause)
+		if len(written) == 0 {
+			written = nil
+		}
 		next.Dispatch, next.DispatchAt, next.DispatchStated, next.DispatchRecorded = owed, at, stated, recorded
+		next.DispatchWritten = written
 		return next
 	}
 	dryRun := isDryRun(ctx)
@@ -457,6 +506,7 @@ func (h hold) acknowledged(cause githubrate.Cause, until time.Time) (hold, bool)
 	delete(h.DispatchAt, cause)
 	delete(h.DispatchStated, cause)
 	delete(h.DispatchRecorded, cause)
+	delete(h.DispatchWritten, cause)
 	return h, true
 }
 
@@ -486,10 +536,22 @@ const StatedEndMargin = time.Second
 // Dispatch writes it to its rate limits as a moment and holds it on the database's clock
 // (ratelimit.Store.RecordUntil), so no clock of the sweep's enters it, however late the forward or
 // the carry. Main's Dispatch ran the sweep and held the App for GitHub's wait from the refusal on
-// the database's clock. The limit this leaves: a carried App hold ends within 1 s plus the database
-// clock's difference from GitHub's of GitHub's stated end; if early, each App-JWT call sent in that
-// window may be refused (no code bounds calls in flight); if late, calls wait up to that long; on
-// Dispatch's App JWT.
+// the database's clock. The limit this leaves (B2), on Dispatch's App JWT: a carried or forwarded
+// App hold ends within 1 s plus the database clock's difference from GitHub's of GitHub's stated
+// end. If late, calls wait up to that long. If early, each App-JWT call sent in that early window
+// may be refused (no code bounds calls in flight). The early window is under 25 s: main's hold
+// began once the refusal reached it, at most githubapp.RequestTimeout (20 s,
+// internal/dispatch/githubapp/client.go:104) after GitHub's Date, the sweep's client having no
+// bound of its own, and once its record began, within githubapp.LimitRecordTimeout (5 s,
+// client.go:109); StatedEndMargin covers the Date's whole second. The worst case for the
+// installation: at most one early window per GitHub refusal, and GitHub refuses at most once per
+// stated wait W while the hold holds, so at most the whole part of 3600/(W + 1 s) early windows an
+// hour. At the peak App-JWT rate, 6.1 requests a second (364 in the peak minute,
+// 2026-12-26T08:31Z, of envoy_dispatch_github_requests_total{installation=~"app-.*"} in production
+// from 2026-12-17T01:30Z to 2027-01-01T23:52Z), that is at most 153 App-JWT requests an early
+// window, and at most 6.1 a second times min(3600 s, 25 s times that count of windows) an hour:
+// 8,998 for W of 60 s (59 windows), and never more than the 13,238 App-JWT requests of the peak
+// hour.
 func AppHoldEnd(stated time.Time) time.Time {
 	return stated.Add(StatedEndMargin)
 }
@@ -504,12 +566,22 @@ type CarriedAppHold struct {
 	// is known.
 	End time.Time
 	// Wait is, where End is zero, GitHub's wait as the sweep measured it (Until less At, which no
-	// clock offset changes), which Dispatch holds the App for from when it first records it: never
-	// before GitHub's end, and later than it by as long as the limit waited in the bucket. That first
-	// record's end is kept (the store's answer), so a later record holds no longer. GitHub sends a
-	// Date with every refusal (RFC 9110 section 6.6.1), so only a refusal with neither a Date nor an
-	// end it names comes here. A limit with no At (an earlier build) holds for a minute, GitHub's
-	// wait where it names none (githubrate.LimitWait).
+	// clock offset changes), less the limit's age: the time from the write that put the limit in the
+	// bucket (hold.DispatchWritten) to a probe write of the carry (Sweeper.bucketNow), both on the
+	// NATS server's clock. Dispatch holds the App for it from when it first records it, on the
+	// database's clock. The limit this leaves (F1), on Dispatch's App JWT: a no-Date App limit ends
+	// at most the probe's round trip plus the sweep's write latency after main's end, and never
+	// before GitHub's end. The sweep's write latency, from At to the write, is at most
+	// strikeWriteBound (3 s) for a write the sweep sees land; the probe's write and read together
+	// are at most bucketClockProbeBound (2 s), and the record's statement begins after them.
+	// Main's end came its record latency, at most githubapp.LimitRecordTimeout (5 s), after
+	// GitHub's end, so this end can also come up to that much before main's, not before GitHub's.
+	// That first record's end is kept (the store's answer), so a later record holds no longer.
+	// GitHub sends a Date with every refusal (RFC 9110 section 6.6.1), so only a refusal with
+	// neither a Date nor an end it names comes here. A limit with no At (an earlier build) holds
+	// for a minute, GitHub's wait where it names none (githubrate.LimitWait); a limit whose write
+	// moment a writer of an earlier build dropped is measured from a later write, so it holds
+	// longer, never shorter.
 	Wait time.Duration
 	// At is when the sweep met it, on the sweep's clock as Until is; zero where the limit holds no
 	// start (an earlier build). Dispatch reports a limit that has run out as the one from At to
@@ -518,6 +590,55 @@ type CarriedAppHold struct {
 	// Until is its end on the sweep's clock, which names it: a limit the bucket still owes is
 	// handed again with the same Until, and a later limit of its cause with a later one.
 	Until time.Time
+}
+
+// ErrOwedAppHoldsUnread wraps the failure of a carry (CarryAppHolds) that did not hand its store
+// every App limit the hold owes: its read of the hold, or its probe of the NATS server's clock,
+// failed. A carry that fails otherwise handed store each limit the hold owes.
+var ErrOwedAppHoldsUnread = errors.New("the App limits the redelivery hold owes Dispatch were not read")
+
+// clockProbeKey is the key a carry writes to read the NATS server's clock (Sweeper.bucketNow). It
+// is under the hold's own token, which no hook can be (ValidHook), so it names no hook's key.
+const clockProbeKey = holdKey + ".clock"
+
+// bucketClockProbeBound bounds a carry's probe of the NATS server's clock (Sweeper.bucketNow): its
+// write of clockProbeKey and its read of that write from the stream's leader, together.
+const bucketClockProbeBound = 2 * time.Second
+
+// bucketNow answers the NATS server's clock now: it writes clockProbeKey and reads back when the
+// stream's leader stored that write, within bucketClockProbeBound.
+func (s *Sweeper) bucketNow(ctx context.Context) (time.Time, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, bucketClockProbeBound)
+	defer cancel()
+	key := s.key(clockProbeKey)
+	revision, err := s.state.PutWithin(probeCtx, key, []byte("{}"))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("write the probe of the NATS server's clock: %w", bucketErr(err))
+	}
+	entry, err := s.state.GetRevisionFromLeader(probeCtx, key, revision)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the probe of the NATS server's clock: %w", bucketErr(err))
+	}
+	return entry.Created(), nil
+}
+
+// HoldKey is the key of hook's hold in the bucket: hold for the App hook, <hook>.hold for another.
+func HoldKey(hook string) string {
+	return (&Sweeper{Hook: hook}).key(holdKey)
+}
+
+// OwesAppHolds reports whether entry, a revision of a hold as a watch of HoldKey delivers it, owes
+// Dispatch an App limit (CarryAppHolds): false for a delete or a purge; true for a value it cannot
+// decode, whose carry then says why.
+func OwesAppHolds(entry jetstream.KeyValueEntry) bool {
+	if entry.Operation() != jetstream.KeyValuePut {
+		return false
+	}
+	var stored hold
+	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+		return true
+	}
+	return len(stored.Dispatch) > 0
 }
 
 // CarryAppHolds hands store each App limit that hook's hold in kv still owes Dispatch: a limit a
@@ -532,13 +653,18 @@ type CarriedAppHold struct {
 // and leaves it owed for the server (OwedAppHoldKeeper). store answers the end it recorded for a
 // limit with no End, on the database's clock, zero where it recorded none; a limit left owed keeps
 // that end (DispatchRecorded), which every later carry hands on as its End, so that the end is
-// computed once.
+// computed once. For a limit with neither End, it probes the NATS server's clock once per carry
+// (bucketNow) and hands store the wait less the limit's age (CarriedAppHold.Wait). It hands store
+// every limit whatever store answers for another; an error that wraps ErrOwedAppHoldsUnread says
+// it handed store none.
 func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, store func(CarriedAppHold) (time.Time, error), acknowledge bool) error {
 	s := &Sweeper{Hook: hook, state: bucket{KeyValue: kv}}
 	current, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current, false })
 	if err != nil {
-		return fmt.Errorf("read the App limits the redelivery hold owes Dispatch: %w", bucketErr(err))
+		return fmt.Errorf("%w: %w", ErrOwedAppHoldsUnread, bucketErr(err))
 	}
+	var owed []CarriedAppHold
+	var probed time.Time
 	for _, cause := range []githubrate.Cause{githubrate.CausePrimaryLimit, githubrate.CauseSecondaryLimit} {
 		until := current.Dispatch[cause]
 		if until.IsZero() {
@@ -547,6 +673,7 @@ func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, store func
 		carried := CarriedAppHold{Primary: cause == githubrate.CausePrimaryLimit, Until: until, At: current.DispatchAt[cause]}
 		switch stated, recorded := current.DispatchStated[cause], current.DispatchRecorded[cause]; {
 		case !stated.IsZero():
+			// The limit this leaves is B2 (AppHoldEnd).
 			carried.End = AppHoldEnd(stated)
 		case !recorded.IsZero():
 			carried.End = recorded
@@ -554,25 +681,40 @@ func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, store func
 			carried.Wait = time.Minute
 		default:
 			carried.Wait = until.Sub(carried.At)
+			// The limit this leaves is F1 (CarriedAppHold.Wait).
+			if written := current.DispatchWritten[cause]; !written.IsZero() {
+				if probed.IsZero() {
+					if probed, err = s.bucketNow(ctx); err != nil {
+						return fmt.Errorf("%w: %w", ErrOwedAppHoldsUnread, err)
+					}
+				}
+				carried.Wait = max(carried.Wait-max(probed.Sub(written), 0), 0)
+			}
+		}
+		owed = append(owed, carried)
+	}
+	var errs []error
+	for _, carried := range owed {
+		cause, until := githubrate.CauseSecondaryLimit, carried.Until
+		if carried.Primary {
+			cause = githubrate.CausePrimaryLimit
 		}
 		end, err := store(carried)
-		if err != nil {
-			return err
-		}
-		if !acknowledge {
-			if !carried.End.IsZero() || end.IsZero() {
-				continue
-			}
+		switch {
+		case err != nil:
+			errs = append(errs, err)
+		case !acknowledge && (!carried.End.IsZero() || end.IsZero()):
+		case !acknowledge:
 			if _, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current.recordedEnd(cause, until, end) }); err != nil {
-				return fmt.Errorf("keep the end Dispatch recorded for the App limit: %w", bucketErr(err))
+				errs = append(errs, fmt.Errorf("keep the end Dispatch recorded for the App limit: %w", bucketErr(err)))
 			}
-			continue
-		}
-		if _, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current.acknowledged(cause, until) }); err != nil {
-			return fmt.Errorf("clear the App limit Dispatch stored: %w", bucketErr(err))
+		default:
+			if _, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current.acknowledged(cause, until) }); err != nil {
+				errs = append(errs, fmt.Errorf("clear the App limit Dispatch stored: %w", bucketErr(err)))
+			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Sweeper) reportHold(next hold, now time.Time, cause githubrate.Cause, struck int) {
@@ -639,19 +781,24 @@ func SettleOwed(ctx context.Context, kv bus.KeyValue, hook string) (Hold, error)
 	return kept.portable(), nil
 }
 
+// strikeHold writes revise's change of the hold, read from the stream's leader, by compare-and-set
+// within ctx, reading it again at a conflict. revise gets the hold stamped with the moment its
+// revision was stored (hold.stamped), so each write keeps when each App limit was written.
 func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)) (hold, error) {
 	key := s.key(holdKey)
 	var err error
 	for range stateWriteTries {
 		var current hold
 		var revision uint64
+		var written time.Time
 		_, err = overReconnectsWithin(ctx, s.state, connectionLost, func() (struct{}, error) {
-			current, revision, err = readLeaderState[hold](ctx, s.state.KeyValue, key, "hold")
+			current, revision, written, err = readLeaderStamped[hold](ctx, s.state.KeyValue, key, "hold")
 			return struct{}{}, err
 		})
 		if err != nil {
 			return hold{}, err
 		}
+		current = current.stamped(written)
 		next, write := revise(current)
 		if !write {
 			return current, nil
@@ -707,8 +854,27 @@ func updateState[T any](s *Sweeper, key, what string, revise func(T) (T, bool)) 
 	return zero, err
 }
 
+// updateHold is updateState for the hold, whose revise gets the hold stamped with the moment its
+// revision was stored (hold.stamped), as strikeHold's does.
 func (s *Sweeper) updateHold(revise func(hold) (hold, bool)) (hold, error) {
-	return updateState(s, holdKey, "hold", revise)
+	var err error
+	for range stateWriteTries {
+		var current hold
+		var revision uint64
+		var written time.Time
+		if current, revision, written, err = readStateStamped[hold](s.state, s.key(holdKey), "hold"); err != nil {
+			return hold{}, err
+		}
+		current = current.stamped(written)
+		next, write := revise(current)
+		if !write {
+			return current, nil
+		}
+		if _, err = writeState(s.state, s.key(holdKey), next, revision); !bus.IsCASConflict(err) {
+			return next, err
+		}
+	}
+	return hold{}, err
 }
 
 func holdUntil(until time.Time) func(hold) (hold, bool) {

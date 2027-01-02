@@ -152,31 +152,32 @@ func WithAppIDScope(id int64) Option {
 	return func(c *Client) { c.appScope = AppIDScope(id) }
 }
 
-// AppHolds carries into the client's shared limits an App limit that another process met and has
-// not yet recorded there. The listener's webhook redelivery sweep keeps such a limit in its bucket
+// AppHolds holds a call for an App limit that another process met and has not yet recorded in the
+// client's shared limits. The listener's webhook redelivery sweep keeps such a limit in its bucket
 // until Dispatch acknowledges it; main's Dispatch, which ran the sweep, wrote the limit to the
 // shared limits before the sweep's refusal returned, so each of its other App calls held at once.
-// A carry commits a limit to the shared limits before it clears it where it waited, so a limit
+// AppHolds answers from what its process keeps of such limits, with no read on the call path; a
+// carry commits a limit to the shared limits before it clears it where it waited, so a limit
 // another process carries after this read is in the shared limits the client reads next.
 //
-// It answers the call's admission (AppAdmission). Where the holds cannot be read, AppHolds takes
-// the process's one slot, and waits until the App call ahead of it releases it before it answers,
-// so that a limit GitHub answers that call with holds the next one. The wait lasts as long as ctx
-// allows, with no deadline of its own, and a wait that ctx ends answers an error that wraps
-// ErrAppCallNotAdmitted. An error that wraps a *RateLimitError that is Held holds the call as a
-// limit in the shared limits does. Any other error is logged, and the call goes out as the shared
-// limits allow. It bounds its own reads by AppHoldsTimeout. The client frees a slot as GitHub
-// answers the call's last trip, before it records a limit, and by the call's own deadline even
-// while the call hangs (appSlot).
+// It answers the call's admission (AppAdmission). Where what the process keeps is not current,
+// AppHolds takes the process's one slot, and waits until the App call ahead of it releases it
+// before it answers, so that a limit GitHub answers that call with holds the next one. The wait
+// lasts as long as ctx allows, with no deadline of its own, and a wait that ctx ends answers an
+// error that wraps ErrAppCallNotAdmitted. An error that wraps a *RateLimitError that is Held holds
+// the call as a limit in the shared limits does. Any other error is logged, and the call goes out
+// as the shared limits allow. The client frees a slot as GitHub answers the call's last trip,
+// before it records a limit, and by the call's own deadline even while the call hangs (appSlot).
 //
-// The limit this leaves (A1): while Dispatch cannot read the bucket, its App-JWT calls go one at a
-// time per process; a call waits at most until the call ahead of it is answered, and a caller whose
-// remaining deadline is shorter than that wait plus GitHub's answer time can fail where main's
-// would succeed; at most 1 refused App-JWT request per process per GitHub-stated wait: while the
-// holds cannot be read, a refusal holds the process from GitHub's answer, on its monotonic clock,
-// for GitHub's stated end less its Date, plus 1 s (with no Date, for the wait on the reader's
-// clock). A cached lookup's shared fetch spends none of its own budget on the wait (fetchBudget),
-// so its network time is main's.
+// The limit this leaves (A1): while Dispatch's view of the bucket is not current (no watch, no
+// connection, a carry that could not read, or no beat confirmation within 5 s), its App-JWT calls
+// go one at a time per process; a call waits at most until the call ahead of it is answered, and a
+// caller whose remaining deadline is shorter than that wait plus GitHub's answer time can fail
+// where main's would succeed; at most 1 refused App-JWT request per process per GitHub-stated
+// wait: while it is not current, a refusal holds the process from GitHub's answer, on its monotonic
+// clock, for GitHub's stated end less its Date, plus 1 s (with no Date, for the wait on the
+// reader's clock). A cached lookup's shared fetch spends none of its own budget on the wait
+// (fetchBudget), so its network time is main's.
 type AppHolds func(ctx context.Context) (AppAdmission, error)
 
 // AppAdmission is how AppHolds admitted one App call. Release frees the slot the call took; nil
@@ -192,8 +193,9 @@ type AppAdmission struct {
 	Refused func(limited *RateLimitError)
 }
 
-// AppHoldsTimeout bounds one read of the holds AppHolds carries; the wait for another call's
-// slot lasts as long as the context the client gives allows (readAppHolds).
+// AppHoldsTimeout bounds one read of NATS that an AppHolds makes off the call path (the listener's
+// App holds' beat); the wait for another call's slot lasts as long as the context the client gives
+// allows (readAppHolds).
 const AppHoldsTimeout = 2 * time.Second
 
 // ErrAppCallNotAdmitted is the error of an App call whose caller ended while it waited for the slot

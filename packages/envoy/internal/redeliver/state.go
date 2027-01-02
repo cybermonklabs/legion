@@ -211,19 +211,26 @@ func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 }
 
 func readState[T any](kv bucket, key, what string) (T, uint64, error) {
+	value, revision, _, err := readStateStamped[T](kv, key, what)
+	return value, revision, err
+}
+
+// readStateStamped is readState with the time the stream stored the value it read, on the NATS
+// server's clock; zero where the key holds none.
+func readStateStamped[T any](kv bucket, key, what string) (T, uint64, time.Time, error) {
 	var value T
 	entry, err := kv.Get(key)
 	eventline.APIError("readState", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return value, 0, nil
+		return value, 0, time.Time{}, nil
 	}
 	if err != nil {
-		return value, 0, fmt.Errorf("read the redelivery %s: %w", what, bucketErr(err))
+		return value, 0, time.Time{}, fmt.Errorf("read the redelivery %s: %w", what, bucketErr(err))
 	}
 	if err := json.Unmarshal(entry.Value(), &value); err != nil {
-		return value, 0, fmt.Errorf("decode the redelivery %s: %w", what, err)
+		return value, 0, time.Time{}, fmt.Errorf("decode the redelivery %s: %w", what, err)
 	}
-	return value, entry.Revision(), nil
+	return value, entry.Revision(), entry.Created(), nil
 }
 
 func writeState(kv bucket, key string, value any, revision uint64) (uint64, error) {

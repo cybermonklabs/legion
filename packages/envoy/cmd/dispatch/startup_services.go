@@ -150,7 +150,7 @@ func (startup *startupState) configureRuntime() {
 	startup.runner.startJob(jobGitHubCallReceipts, func() { gitHubCalls.ReceiptStream().Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()
 	appHoldReport := githubapp.AppLimitReport(appCfg, gitHubCalls)
-	appHolds := newListenerAppHolds(startup.natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook, appHoldReport)
+	appHolds := newListenerAppHolds(ctx, startup.natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook, appHoldReport)
 
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,

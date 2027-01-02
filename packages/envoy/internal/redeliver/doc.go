@@ -210,8 +210,12 @@
 //     with dispatch_at, when the sweep met each, and dispatch_stated, the end GitHub stated for
 //     each on its own clock (its Date plus its wait, or the end it named), where it stated one;
 //     where it stated none, dispatch_recorded, the end a Dispatch process that left the limit
-//     owed recorded for it on the database's clock, which every later record holds until. A
-//     sweep that finishes clear of the hold deletes it.
+//     owed recorded for it on the database's clock, which every later record holds until; and
+//     dispatch_written, when the stream stored the write that put each limit there, on the NATS
+//     server's clock, which each later write keeps (hold.stamped). A sweep that finishes clear of
+//     the hold deletes it.
+//   - hold.clock (clockProbeKey): what a Dispatch carry writes to read the NATS server's clock, so
+//     that it measures the age of a limit GitHub stated no end for (Sweeper.bucketNow).
 //   - since (sinceProgressKey): the listing progress of an operator's sweep over a fixed window.
 //   - gate (gateKey): the gate (GateState) that Dispatch, not a sweep, writes while it holds the earlier Dispatch sweep's lease (cmd/dispatch, redelivery_gate.go): until, zero once closed, and holder; a sweep with Sweeper.Gate sends GitHub a request only while until is more than gateSendBound ahead.
 //   - lease (leaseKey): the hook's lease among its sweepers (lease): holder, the Sweeper.Holder of
