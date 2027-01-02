@@ -119,12 +119,20 @@ func TestALinuxFlushServiceReadsTheStreamAndAcknowledgesItsDurableThroughTheHub(
 		hub := startJSReadHub(t, listed)
 		job := hub.connectsAs(t, linuxFlushConsumersAccount, natsgrant.LinuxFlushConsumersInbox, "linux-flush-consumers/"+linuxFlushConsumersAccount)
 		makesLinuxFlushDurable(t, job, linuxFlushFilters())
-		for _, push := range []struct{ subject, data string }{
-			{"notifications.github.theorem-labs.other-repository.push.branch.main", "a push the durable does not filter"},
-			{"notifications.github.theorem-labs.machcsl-riscv.push.branch.main", "a push of machcsl-riscv's main"},
-			{"notifications.github.theorem-labs.machcsl-linux-task.push.tag.linux-grade", "a push of the tag linux-grade"},
-		} {
-			_, err := hub.js.Publish(push.subject, []byte(push.data))
+		// The six subjects the flush must read, written out apart from linuxFlushFilters, so a filter
+		// left out of that list fails the pull below.
+		reads := []string{
+			"notifications.github.theorem-labs.linux-exp-peek-baseline.push.branch.main",
+			"notifications.github.theorem-labs.linux-exp-t-fpchxf.push.branch.main",
+			"notifications.github.theorem-labs.linux-exp-vlx-x86-01.push.branch.main",
+			"notifications.github.theorem-labs.machcsl-riscv-minconfig-manual.push.branch.main",
+			"notifications.github.theorem-labs.machcsl-riscv.push.branch.main",
+			"notifications.github.theorem-labs.machcsl-linux-task.push.tag.linux-grade",
+		}
+		_, err := hub.js.Publish("notifications.github.theorem-labs.other-repository.push.branch.main", []byte("a push the durable does not filter"))
+		require.NoError(t, err)
+		for _, subject := range reads {
+			_, err := hub.js.Publish(subject, []byte("a push the flush reads"))
 			require.NoError(t, err)
 		}
 
@@ -141,25 +149,27 @@ func TestALinuxFlushServiceReadsTheStreamAndAcknowledgesItsDurableThroughTheHub(
 			return nil
 		})
 		require.Equal(t, uint64(1), stream.State.FirstSeq, "the first sequence that the flush reads for a gap")
-		require.Equal(t, uint64(4), stream.State.LastSeq)
+		require.Equal(t, uint64(1+len(reads)), stream.State.LastSeq)
 
 		consumer, _ := readsDurable(t, flush, natsgrant.LinuxFlushDurable)
-		var fetched []jetstream.Msg
+		var msgs []jetstream.Msg
 		flush.answers(t, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+natsgrant.LinuxFlushDurable, func(ctx context.Context) error {
-			batch, err := consumer.Fetch(2, jetstream.FetchContext(ctx))
+			batch, err := consumer.Fetch(len(reads), jetstream.FetchContext(ctx))
 			if err != nil {
 				return err
 			}
 			for msg := range batch.Messages() {
-				fetched = append(fetched, msg)
+				msgs = append(msgs, msg)
 			}
 			return batch.Error()
 		})
-		require.Len(t, fetched, 2, "the pull of %s", natsgrant.LinuxFlushDurable)
-		require.Equal(t, "notifications.github.theorem-labs.machcsl-riscv.push.branch.main", fetched[0].Subject())
-		require.Equal(t, "notifications.github.theorem-labs.machcsl-linux-task.push.tag.linux-grade", fetched[1].Subject())
+		fetched := make([]string, 0, len(msgs))
+		for _, msg := range msgs {
+			fetched = append(fetched, msg.Subject())
+		}
+		require.Equal(t, reads, fetched, "the pull of %s", natsgrant.LinuxFlushDurable)
 
-		for _, msg := range fetched {
+		for _, msg := range msgs {
 			flush.answers(t, msg.Reply(), msg.DoubleAck)
 		}
 		_, info := readsDurable(t, flush, natsgrant.LinuxFlushDurable)

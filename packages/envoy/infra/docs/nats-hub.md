@@ -2219,7 +2219,10 @@ The release that protects the Linux podless flush's durable, `linux-podless-flus
 a listener user's create, pull, acknowledgement, delete, pause and reset of it, and a daemon user's create, pull and acknowledgement.
 Only the `linux-flush-consumers` grant keeps its create, and only the `linux-flush` grant its pull and acknowledgements.
 It changes no allow, and its upgrade restarts or replaces a hub that has such a user once, as above.
-Give a hand-written `permissions` user whose allow reaches the durable's calls an explicit deny of each, as for the session watch's durable.
+Give a hand-written `permissions` user whose allow reaches the durable's calls an explicit deny of each,
+and of the stream's bare create, as for the session watch's durable.
+A login that an earlier auth service signed keeps its grant without these denies until it ends, at most 900 seconds later (`natscred.LoginLife`),
+so let the Job that makes the durable run no sooner than that after the auth service's release.
 
 ### The stream barriers' release
 

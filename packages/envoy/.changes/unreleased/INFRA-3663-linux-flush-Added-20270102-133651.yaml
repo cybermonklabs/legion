@@ -11,7 +11,12 @@ body: |-
   subject of the stream, every project's included, and no grant can hold the body (legion#19192),
   so list a `linux-flush` entry only where no project is private. An earlier auth service fails to
   load its configuration when an entry of `BROKER_NATS_SERVICES` names a kind it does not know:
-  move the broker to this release before you list either kind.
+  move the broker to this release before you list either kind. A login that an earlier auth service
+  signed keeps its grant, without the durable's denies, until it ends, at most 900 s later
+  (`natscred.LoginLife`), so let the Job make the durable no sooner than that after the move. Move
+  the hub's pin too, so the static users it builds from `natsgrant` carry the denies; a hand-written
+  `permissions` user gets none, so deny it each of the durable's calls and the stream's bare create
+  when its allow reaches them (`infra/docs/nats-hub.md`, The protected denies' release).
 time: 2027-01-02T13:36:51Z
 custom:
     Issue: INFRA-3663
