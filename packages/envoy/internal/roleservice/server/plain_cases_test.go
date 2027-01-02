@@ -115,7 +115,7 @@ func startPrograms(t *testing.T) *programs {
 // each program gets out of those of the servers.
 func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
-	p := startHubOn(t, roles.GroupListener, copies, hub)
+	p := startHubOn(t, roles.GroupListener, hubServers, copies, hub)
 	p.startAll(t)
 	return p
 }
@@ -137,19 +137,27 @@ func firstServer(servers []string) string { return servers[0] }
 
 func startHub(t *testing.T, side roles.GroupSide) *programs {
 	t.Helper()
-	return startHubOn(t, side, 1, firstServer)
+	return startHubOn(t, side, hubServers, 1, firstServer)
 }
 
-func startHubOn(t *testing.T, side roles.GroupSide, copies int, hub func(servers []string) string) *programs {
+func startServers(t *testing.T, count int, keys testnats.CalloutKeys, static testnats.StaticUser) *testnats.Cluster {
+	t.Helper()
+	if count > 1 {
+		return testnats.StartClusterWithCallout(t, count, keys, static)
+	}
+	server, _ := testnats.StartWithCalloutServer(t, keys, static)
+	return &testnats.Cluster{Servers: []*testnats.Server{server}}
+}
+
+func startHubOn(t *testing.T, side roles.GroupSide, count, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
 	p := &programs{dir: t.TempDir(), issuer: oidctest.New(t), http: &http.Client{Transport: &http.Transport{}}}
 	t.Cleanup(p.http.CloseIdleConnections)
 	p.key = p.issuer.PublishKey(t, "cluster-key")
 	p.hubKeys = testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	cluster := testnats.StartClusterWithCallout(t, hubServers, p.hubKeys,
-		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
-	servers := make([]string, hubServers)
+	cluster := startServers(t, count, p.hubKeys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	servers := make([]string, count)
 	for i, server := range cluster.Servers {
 		servers[i] = server.URL()
 	}

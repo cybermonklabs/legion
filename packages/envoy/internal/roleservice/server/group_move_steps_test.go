@@ -55,7 +55,7 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 
 func movesAndComesBack(t *testing.T, group movedGroup) {
 	t.Helper()
-	b := startMoveBench(t, group)
+	b := startMoveBench(t, hubServers, group)
 	hidden := b.p.newAgentAs(t, "ses_hidden", privateWorkerAccount, launcherAccount)
 	hidden.takesRole(t, b.hidden)
 	heard := b.holderAsHeard(t, hidden.role)
@@ -117,7 +117,7 @@ func killsAMover(t *testing.T, goal rolelease.Side) {
 			for name, late := range map[string]bool{"its last writes are done": false, "its last writes arrive late": true} {
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
-					b := startMoveBench(t, allOtherRoles)
+					b := startMoveBench(t, 1, allOtherRoles)
 					b.goesOn(t)
 					if goal == rolelease.SideListener {
 						b.finishes(t, b.newMover(t, rolelease.SideService))
@@ -156,9 +156,9 @@ type tokenText string
 
 func (s tokenText) Read() (string, error) { return string(s), nil }
 
-func startMoveBench(t *testing.T, group movedGroup) *moveBench {
+func startMoveBench(t *testing.T, servers int, group movedGroup) *moveBench {
 	t.Helper()
-	b := startStillBench(t, group)
+	b := startStillBench(t, servers, group)
 	for _, role := range []string{b.here.role, b.there.role, b.free} {
 		b.traffic.sends(t, b.p, role)
 		b.traffic.sends(t, b.second, role)
@@ -177,9 +177,9 @@ func startMoveBench(t *testing.T, group movedGroup) *moveBench {
 	return b
 }
 
-func startStillBench(t *testing.T, group movedGroup) *moveBench {
+func startStillBench(t *testing.T, servers int, group movedGroup) *moveBench {
 	t.Helper()
-	p := startHub(t, roles.GroupListener)
+	p := startHubOn(t, roles.GroupListener, servers, 1, firstServer)
 	b := &moveBench{p: p, group: group, free: p.role(openProject), hidden: p.role(privateProject), starts: p.role(openProject), read: p.role(openProject)}
 	here, there := p.role(openProject), p.role(openProject)
 	if group == smallGroup {

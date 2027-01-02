@@ -28,7 +28,7 @@ const sendPace = 250 * time.Millisecond
 
 func TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain(t *testing.T) {
 	t.Parallel()
-	b := startStillBench(t, allOtherRoles)
+	b := startStillBench(t, hubServers, allOtherRoles)
 	b.helper.listeners = []*programs{b.p}
 	b.traffic.sends(t, b.p, b.here.role)
 	b.traffic.sends(t, b.p, b.there.role)
