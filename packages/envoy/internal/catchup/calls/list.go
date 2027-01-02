@@ -202,17 +202,20 @@ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
-	next := *decision.List
-	if came.First {
-		next.From = came.From
+	written := noted
+	if decision.Write || c.request.Replaces != nil {
+		next := *decision.List
+		if came.First {
+			next.From = came.From
+		}
+		by := forms.Author{Scope: scope, SignIn: c.request.Start}
+		if !c.request.Whole {
+			by.RestsOn = mailrules.HeartbeatListSequence(lastEntry(at, mailrules.ListRights{}))
+		}
+		list := forms.Body(before(at), next, by)
+		countLeftOut(&list, kept)
+		written, err = c.settings.Keeper.Write(ctx, c.store, noted, lists.Next{List: list, Kind: kindList, Why: lists.Change, Base: at.Base})
 	}
-	by := forms.Author{Scope: scope, SignIn: c.request.Start}
-	if !c.request.Whole {
-		by.RestsOn = mailrules.HeartbeatListSequence(lastEntry(at, mailrules.ListRights{}))
-	}
-	list := forms.Body(before(at), next, by)
-	countLeftOut(&list, kept)
-	written, err := c.settings.Keeper.Write(ctx, c.store, noted, lists.Next{List: list, Kind: kindList, Why: lists.Change, Base: at.Base})
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
