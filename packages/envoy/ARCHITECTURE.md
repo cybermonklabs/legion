@@ -3753,13 +3753,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A registration and a release then answer `503` with `Retry-After: 1`, and the reaper counts the claim as skipped and comes back to it at its next pass.
   That error gives its cause in words alone, except for a full stream, so that no route takes a refused write of the record for the store's own answer to the release (`releaseUnrecordedError`).
   A release writes one record for all its conditional deletes, since each of them frees the same grant of the same holder.
-  A release that frees nothing writes none.
-  A record whose release then fails copies nothing while the former holder holds the role, and neither does the record of a holder that claims the role again.
+  A release that has no claim of the session to delete writes none.
+  A record whose release then fails stays, and copies nothing while the former holder holds the role, and neither does the record of a holder that claims the role again.
 
   The reaper first looks whether the holder left a message of the role unread, since each record costs the sweep passes until the record ends, and a holder that read everything needs none.
   It lists the mail of all sessions once in a pass that frees a role, and reads the former holder's own subjects from that holder's read floor on.
   Where nothing says how far the holder had read, each message of the role on those subjects that is still inside its keep time counts as unread.
   A look that fails, or that does not end within 30 seconds, counts as an unread message too.
+  The look reads the holder's consumer, so the pass first asks whether the listener's grant allows that (`holdsConsumerGrant`).
+  Where it does not, as at the listener beside Dispatch, or where no answer says so, the pass looks at nothing and writes a record for each role that it frees.
+  Else the server and the listener would each log an error for each such role.
   After a list that failed, or a look that ran out of time, the pass looks no more and writes a record for each later role, so a bus that does not answer cannot hold the pass for 30 seconds at each role.
 
   A session that moved to the native path can still hold a role that a listener serves.
