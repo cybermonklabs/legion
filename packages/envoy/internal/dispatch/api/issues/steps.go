@@ -657,9 +657,11 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 			nativeTasks[run.Task] = true
 		}
 		facts.allRuns = make(map[string][]model.StepRecord)
+		ended := make(map[string]*time.Time)
 		runs, unrecorded := workflowstore.OverNodes(nodes, attempts)
 		for _, run := range append(runs, unrecorded...) {
 			facts.allRuns[run.Task] = append(facts.allRuns[run.Task], run.Record())
+			ended[run.ID] = run.EndedAt
 		}
 		facts.passes = make(map[string]workflowstore.RecordedStepPass)
 		for task, steps := range facts.allRuns {
@@ -679,7 +681,10 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 				delete(facts.visiblePositionalPasses, task.ID)
 			}
 		}
-		maps.Copy(facts.passes, nativePasses)
+		for task, pass := range nativePasses {
+			pass.At = ended[pass.RunID]
+			facts.passes[task] = pass
+		}
 	}
 	read.Tasks = AppendNativeStepTasks(read.Tasks, native)
 	facts.steps = read

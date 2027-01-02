@@ -9,7 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RecordedStepPass is a task's standing passing decision and its stored clocks.
+// RecordedStepPass is a task's standing passing decision, with the end of its run and the time at which
+// the task closed.
 type RecordedStepPass struct {
 	RunID        string
 	At, ClosedAt *time.Time
@@ -18,7 +19,8 @@ type RecordedStepPass struct {
 // IssueNativeSteps answers the runs that the page shows of the issue's attempts that the reader may
 // see, numbered for the page. IssueStepsByWriter reads the runs that step nodes hold. If held, observe
 // receives the run of every attempt, numbered among all of them, and the answer then also gives the
-// standing pass of each task.
+// standing pass of each task, without its time: that is the end of the run that the attempt and its
+// node make together.
 func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, observe func(StepRead)) ([]StepRead, map[string]RecordedStepPass, error) {
 	stored, err := readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = $1`, issue)
 	if err != nil {
@@ -26,19 +28,17 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 	}
 	var passes map[string]RecordedStepPass
 	if observe != nil {
-		ended := make(map[string]*time.Time, len(stored))
 		for _, run := range nativeRuns(stored, plans) {
 			observe(run)
-			ended[run.ID] = run.EndedAt
 		}
-		if passes, err = standingPasses(ctx, q, issue, ended); err != nil {
+		if passes, err = standingPasses(ctx, q, issue); err != nil {
 			return nil, nil, err
 		}
 	}
 	return nativeRuns(slices.DeleteFunc(stored, func(attempt storedTaskRun) bool { return !attempt.seen(visible) }), plans), passes, nil
 }
 
-func standingPasses(ctx context.Context, q store.Queryer, issue string, ended map[string]*time.Time) (map[string]RecordedStepPass, error) {
+func standingPasses(ctx context.Context, q store.Queryer, issue string) (map[string]RecordedStepPass, error) {
 	held, err := IssueHasTaskAttempts(ctx, q, issue)
 	if err != nil || !held {
 		return nil, err
@@ -56,7 +56,7 @@ func standingPasses(ctx context.Context, q store.Queryer, issue string, ended ma
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
 		if slot := w.Slot(attempt.TaskKey); attempt.PlanID != "" && attempt.PassStands && slot != nil {
-			passes[slot.ID] = RecordedStepPass{RunID: attempt.ID, At: ended[attempt.ID], ClosedAt: slot.ClosedAt}
+			passes[slot.ID] = RecordedStepPass{RunID: attempt.ID, ClosedAt: slot.ClosedAt}
 		}
 	}
 	return passes, nil

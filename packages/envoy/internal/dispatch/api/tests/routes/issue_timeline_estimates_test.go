@@ -89,8 +89,11 @@ func seedTimelineEstimateRun(t *testing.T, tour *testserver.RouteTour, issue api
 	key := fmt.Sprintf("task-%d", task)
 	id := uuid.NewString()
 	kind, step := "step", 1
-	if role == "retro" {
+	switch role {
+	case "retro":
 		kind, role, step = "retro", "implementer", 0
+	case "merger":
+		kind, step = "merge", 0
 	}
 	fields := map[string]any{
 		"task": key, "kind": kind, "role": role, "step": step, "generation": 1,
@@ -193,12 +196,15 @@ func TestIssueTimelineEstimateRatioCountsEachFormOfARunToItsEnd(t *testing.T) {
 	project := tour.ProjectOf(t, issue)
 	start := apitest.DatabaseClock(t, tour.Database).Add(-24 * time.Hour)
 	seedTimelineEstimatePlan(t, tour, issue, start.Add(-time.Hour), 60, 60, 60, 60, 60)
-	for _, task := range []int{1, 2, 5} {
+	for _, task := range []int{1, 2} {
 		seedTimelineEstimateRun(t, tour, issue, task, "implementer", start, time.Duration(task)*time.Hour)
 	}
 	imported := seedTimelineEstimateRun(t, tour, issue, 3, "builder", start, 0)
 	seedTimelineAttempt(t, tour, issue.Key, imported, "task-3", "estimate-worker", start, start.Add(3*time.Hour))
 	seedTimelineAttempt(t, tour, issue.Key, uuid.NewString(), "task-4", "estimate-worker", start, start.Add(4*time.Hour))
+	seedTimelineEstimateRun(t, tour, issue, 5, "implementer", start, time.Hour)
+	merge := seedTimelineEstimateRun(t, tour, issue, 5, "merger", start.Add(time.Hour), 0)
+	seedTimelineAttempt(t, tour, issue.Key, merge, "converted-"+uuid.NewString(), "estimate-worker", start.Add(time.Hour), start.Add(5*time.Hour))
 	closeTimelineEstimateIssue(t, tour, issue, start.Add(9*time.Hour))
 
 	requireTimelineEstimate(t, readTimelineEstimate(t, tour.Handler, issue.Key, "alice"), project, 5, 2, 3, 4)

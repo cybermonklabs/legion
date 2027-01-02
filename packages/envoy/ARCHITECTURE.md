@@ -1989,7 +1989,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Only `GET /api/v2/issues/{key}/runs` also gives an attempt that no session took up yet, from the moment the attempt is taken.
   A run that both forms hold is its step node, and the attempt fills what the node leaves open, such as its end.
   Where the attempt gives the end, the agent, the session, the type, the model, the first commit and the pull request of the start that ended the run take the place of the node's.
-  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances, the estimates of the timeline, whose SQL statement takes the end and the type by the same rule, and a read of an issue's runs at a past time, where the run is its step node alone.
+  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances, and a read of an issue's runs at a past time, where the run is its step node alone.
   The step nodes alone answer the events of a step's writes, the rules of an import, and the acceptance of a pull request (`IssueSteps`).
   A write of a step is answered from them too, but a write that would make the node of an attempt is taken only from the daemon of the project that runs the attempt, because each reader takes the identity of the run from its node, and its end too where the node has one.
   After it imported the run, that daemon can still deliver a step of it.
