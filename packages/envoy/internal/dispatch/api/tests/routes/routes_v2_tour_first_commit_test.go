@@ -61,6 +61,8 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 	"POST /api/v1/projects/{key}/related":                                              refreshesSearchTerms,
 	"POST /api/v2/artifacts/{id}/asks: dry run":                                        recordsAComparison,
 	"POST /api/v2/issues/{key}/asks: dry run":                                          recordsAComparison,
+	"POST /api/v2/asks: a dry run on an issue":                                         recordsAComparison,
+	"POST /api/v2/asks: a dry run on a document":                                       recordsAComparison,
 	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message": {
 		Tables: []string{"message_deliveries", "events", "event_delivery_state", "event_recipients_written"}, Reason: stopsAnAgent,
 	},

@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -37,6 +38,30 @@ func asksTourSteps() []TourStep {
 			Setup: onAsk(nil, body), Missing: askMissing,
 		}
 	}
+	create := func(name string, place func(*testing.T, *RouteTour) map[string]any, compared bool) TourStep {
+		step := TourStep{Method: http.MethodPost, Pattern: "/asks", Name: name, Status: http.StatusCreated}
+		if compared {
+			step.Status, step.NeverKept = http.StatusOK, true
+		}
+		step.Setup = func(t *testing.T, tour *RouteTour) TourRequest {
+			request := TourRequest{As: alice, Body: map[string]any{
+				"question": "Does the tour open asks at the one address?", "options": []map[string]any{{"label": "Yes"}, {"label": "No"}},
+			}}
+			if compared {
+				request = TourRequest{As: TourBearer("agent-token"), Query: url.Values{"dry_run": {"true"}}, Body: map[string]any{
+					"comparison": uuid.NewString(), "question": "Does the tour compare questions at the one address?",
+					"actor": map[string]any{"kind": "session", "id": apitest.TourSession},
+				}}
+			}
+			maps.Copy(request.Body.(map[string]any), place(t, tour))
+			return request
+		}
+		return step
+	}
+	onIssue := func(t *testing.T, tour *RouteTour) map[string]any { return map[string]any{"issue": tour.Issue(t).Key} }
+	onDocument := func(t *testing.T, tour *RouteTour) map[string]any {
+		return map[string]any{"artifact": tour.Document(t)}
+	}
 	dryRun := func(pattern string, path func(*testing.T, *RouteTour) map[string]string, missing []TourMissing) TourStep {
 		return TourStep{
 			Method: http.MethodPost, Pattern: pattern, Name: "dry run", Status: http.StatusOK, NeverKept: true,
@@ -69,6 +94,10 @@ func asksTourSteps() []TourStep {
 		}
 	}
 	return []TourStep{
+		create("on an issue", onIssue, false),
+		create("on a document", onDocument, false),
+		create("a dry run on an issue", onIssue, true),
+		create("a dry run on a document", onDocument, true),
 		dryRun("/issues/{key}/asks", func(t *testing.T, tour *RouteTour) map[string]string {
 			return map[string]string{"key": tour.Issue(t).Key}
 		}, issueMissing),

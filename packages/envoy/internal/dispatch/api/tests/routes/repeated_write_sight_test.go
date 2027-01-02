@@ -79,6 +79,8 @@ var stepsSentByAToken = []string{
 	"PATCH /api/v2/issues/{key}: its design gates alone",
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
 	"POST /api/v2/artifacts/{id}/asks: dry run",
+	"POST /api/v2/asks: a dry run on a document",
+	"POST /api/v2/asks: a dry run on an issue",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
 	"POST /api/v2/issues/{key}/asks: dry run",

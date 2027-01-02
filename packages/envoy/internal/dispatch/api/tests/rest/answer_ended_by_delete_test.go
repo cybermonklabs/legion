@@ -84,6 +84,14 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 			withdraw := commented(t, match, phrase)
 			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/asks", map[string]any{"question": asked(match)}), withdraw
 		}},
+		{route: "POST /api/v2/asks, on an issue", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			withdraw := commented(t, match, phrase)
+			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/asks", map[string]any{"issue": asker, "question": asked(match)}), withdraw
+		}},
+		{route: "POST /api/v2/asks, on a document", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			withdraw := commented(t, match, phrase)
+			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/asks", map[string]any{"artifact": notes.ID, "question": asked(match)}), withdraw
+		}},
 		{route: "POST /api/v1/artifacts/{id}/edits", write: func(t *testing.T, letter, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			withdraw := commented(t, match, phrase)
 			spec := apitest.DecodeBody[struct {

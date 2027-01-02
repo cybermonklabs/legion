@@ -47,6 +47,8 @@ func TestAnAskWhoseAnswerWasLostReplaysTheAskItOpened(t *testing.T) {
 	}{
 		{"an ask under an issue's node, /api/v2", "/api/v2/issues/" + issue + "/asks", map[string]any{"question": "Which region goes first?", "under": "dispatch://" + issue}, true},
 		{"an ask on a project document, /api/v2", "/api/v2/artifacts/" + document + "/asks", map[string]any{"question": "Which design goes first?"}, true},
+		{"an ask under an issue's node, the one address", "/api/v2/asks", map[string]any{"issue": issue, "question": "Which cluster goes first?", "under": "dispatch://" + issue}, true},
+		{"an ask on a project document, the one address", "/api/v2/asks", map[string]any{"artifact": document, "question": "Which draft goes first?"}, true},
 		{"an ask on an issue, /api/v1", "/api/v1/issues/" + issue + "/asks", map[string]any{"question": "Which zone goes first?"}, false},
 		{"an ask on a project document, /api/v1", "/api/v1/artifacts/" + document + "/asks", map[string]any{"question": "Which page goes first?"}, false},
 	} {
@@ -155,14 +157,20 @@ func TestAnAskRepeatedByATokenThatMayNotWriteAsItsActorLearnsNothing(t *testing.
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "A question two credentials read", nil)
 	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Design notes", "# Design notes\n").ID
-	for _, create := range []struct{ name, route, question string }{
-		{"an ask on an issue, /api/v2", "/api/v2/issues/" + issue + "/asks", "Which region goes first?"},
-		{"an ask on a project document, /api/v2", "/api/v2/artifacts/" + document + "/asks", "Which design goes first?"},
-		{"an ask on an issue, /api/v1", "/api/v1/issues/" + issue + "/asks", "Which zone goes first?"},
-		{"an ask on a project document, /api/v1", "/api/v1/artifacts/" + document + "/asks", "Which page goes first?"},
+	for _, create := range []struct {
+		name, route, question string
+		place                 map[string]any
+	}{
+		{"an ask on an issue, /api/v2", "/api/v2/issues/" + issue + "/asks", "Which region goes first?", nil},
+		{"an ask on a project document, /api/v2", "/api/v2/artifacts/" + document + "/asks", "Which design goes first?", nil},
+		{"an ask on an issue, the one address", "/api/v2/asks", "Which cluster goes first?", map[string]any{"issue": issue}},
+		{"an ask on a project document, the one address", "/api/v2/asks", "Which draft goes first?", map[string]any{"artifact": document}},
+		{"an ask on an issue, /api/v1", "/api/v1/issues/" + issue + "/asks", "Which zone goes first?", nil},
+		{"an ask on a project document, /api/v1", "/api/v1/artifacts/" + document + "/asks", "Which page goes first?", nil},
 	} {
 		t.Run(create.name, func(t *testing.T) {
 			body := map[string]any{"question": create.question, "actor": anotherSession}
+			maps.Copy(body, create.place)
 			key := uuid.NewString()
 			browser := func() *httptest.ResponseRecorder {
 				return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, create.route, body, apitest.BrokerTestPerson, key)

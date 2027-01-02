@@ -413,6 +413,13 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 			pathArgs: map[string]any{"question": "Which direction?"},
 			refused:  map[string]any{"question": longQuestion},
 		},
+		"POST /api/v2/asks": {
+			tool: "dispatch_ask",
+			bodyTargets: []writeBodyTarget{
+				{name: "issue", argument: "issue", pair: issuePair, direct: true, base: map[string]any{"question": "Which direction?"}, refused: map[string]any{"question": longQuestion}},
+				{name: "document", argument: "artifact", pair: documentPair, direct: true, base: map[string]any{"question": "Which direction?"}, refused: map[string]any{"question": longQuestion}},
+			},
+		},
 		"PATCH /api/v2/asks/{id}": {
 			tool:     "dispatch_edit_ask",
 			pathArgs: map[string]any{"question": "Reworded question?"},
