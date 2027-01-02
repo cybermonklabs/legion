@@ -113,13 +113,8 @@ func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
 	source.CreatedBy = core.VisibleActor(r.Context(), source.Project, source.CreatedBy)
-	routing.WriteJSON(w, http.StatusOK, source)
+	s.CommitAnswer(w, r, tx, http.StatusOK, source, event)
 }
 
 func querySpecSources(ctx context.Context, q core.Queryer, clause string, args ...any) ([]model.SpecSource, error) {
@@ -191,10 +186,5 @@ func (s *Server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
-	w.WriteHeader(http.StatusNoContent)
+	s.CommitAnswer(w, r, tx, http.StatusNoContent, nil, event)
 }

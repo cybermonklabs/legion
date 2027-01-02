@@ -50,15 +50,25 @@ func NewKeyedRigWith(t *testing.T, options TestServerOptions, pattern string, an
 	route := api.V1RouteForTest(served, KeyedRigRoute(pattern))
 	mux.HandleFunc(http.MethodPost+" "+pattern, api.RouteContextForTest(api.ServerGateCallerScopesForTest(served, route, api.ServerKeyedWritesForTest(served,
 		route,
-		api.ServerWriteAttemptsForTest(served, http.MethodPost, pattern, api.SendAgain, nil, func(w http.ResponseWriter, r *http.Request) { answer(rig.Runs.Add(1), w, r) }),
+		api.ServerWriteAttemptsForTest(served, http.MethodPost, pattern, api.SendAgain, nil, func(w http.ResponseWriter, r *http.Request) {
+			reportUnansweredCommits(r)
+			answer(rig.Runs.Add(1), w, r)
+		}),
 	))))
 	rig.Handler = mux
 	return rig
 }
 
+func reportUnansweredCommits(r *http.Request) {
+	core.ReportBrokenHandOverForTest(r, func(problem string) bool { return problem != core.CommitWithoutAnswer })
+}
+
 func (rig *KeyedRig) V2Writes(write http.HandlerFunc) http.Handler {
 	return rig.V2Answers(func(route core.ApiRouteForTest) http.HandlerFunc {
-		return api.ServerKeyedWritesForTest(rig.Server, route, write)
+		return api.ServerKeyedWritesForTest(rig.Server, route, func(w http.ResponseWriter, r *http.Request) {
+			reportUnansweredCommits(r)
+			write(w, r)
+		})
 	})
 }
 
@@ -77,7 +87,7 @@ func (rig *KeyedRig) V2Answers(answers func(route core.ApiRouteForTest) http.Han
 func KeyedRigRoute(pattern string) core.RouteDeclForTest {
 	route := core.RouteDeclForTest{Method: http.MethodPost, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}
 	if declared, held := core.DeclaredRouteForTest(http.MethodPost + " " + pattern); held {
-		route.BodyLimit, route.Reread = declared.BodyLimit, declared.Reread
+		route.BodyLimit, route.Reread, route.LastStep = declared.BodyLimit, declared.Reread, declared.LastStep
 		route.AnswerHoldsSecret, route.RefusesClosedOwner = declared.AnswerHoldsSecret, declared.RefusesClosedOwner
 	}
 	return route

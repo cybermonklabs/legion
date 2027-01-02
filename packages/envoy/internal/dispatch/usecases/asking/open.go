@@ -21,7 +21,8 @@ type NewAsk struct {
 	Compared                Compared
 	Under                   *Under
 	// Sent is the actor that the request named, or nil.
-	Sent *model.Actor
+	Sent    *model.Actor
+	Located bool
 }
 
 // Under is the dispatch:// address that a new ask names as the node it is written under, or "" where
@@ -49,19 +50,22 @@ type Quoted struct {
 type KeepOpened func(ctx context.Context, b *store.WriteBatch, opened Written) error
 
 // Open opens an ask of an issue or a document. It fails with asks.Unread where the ask would wait on a person who does not
-// read its project. Without a read back, the ask that it returns says whom
-// it waits on.
-func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack, keep KeepOpened) (Written, error) {
+// read its project.
+func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, last LastStep, keep KeepOpened) (Written, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
-		return a.open(ctx, ask, who, read, keep)
+		return a.open(ctx, ask, who, last, keep)
 	})
 }
 
-func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack, keep KeepOpened) (Written, error) {
+func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, last LastStep, keep KeepOpened) (Written, error) {
 	var written Written
-	var waitsOn string
 	var openedEvent *model.Event
 	var appended []*model.Event
+	left := func() Written {
+		left := written
+		left.Events, left.Ask.OpenedEventID = stored(appended), &openedEvent.ID
+		return left
+	}
 	named := threads.PeopleIn(ask.Question, a.Origins)
 	var lock store.OwnerLock
 	var status *string
@@ -70,7 +74,7 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			return err
 		}
 		return a.Server.ClaimQuoted(ctx, tx, ask.Owner, ask.Quote)
-	}, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	}, a.ending(last, left), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		opening, err := asks.NewFor(ctx, ledger.Asks, ask.Owner.IssueKey, ask.Owner.ArtifactID)
 		if err != nil {
 			return err
@@ -85,12 +89,6 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if err := opening.RefuseUnread(ctx, tx); err != nil {
 			return err
 		}
-		if read == nil {
-			waiting := asks.Ask{IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, AskedOf: ask.AskedOf}
-			if waitsOn, err = asks.WaitsOn(ctx, tx, waiting); err != nil {
-				return err
-			}
-		}
 		if ask.Owner.IssueKey != nil && status != nil {
 			written.Advice = a.Server.Advise(ctx, tx, *ask.Owner.IssueKey, who, opening.ID, *status)
 		}
@@ -100,6 +98,11 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		}
 		written.Comparison = a.tieComparison(ctx, tx, ask, opening.ID, who)
 		opening.Anchor, opening.AnchorBefore = quoted.Anchor, quoted.AnchorBefore
+		if ask.Located {
+			if written.Position, err = a.PositionOf(joined, quoted.Anchor, "", false); err != nil {
+				return err
+			}
+		}
 		opening.Beside = func(opened asks.Ask) error {
 			return a.Server.Mention(ctx, tx, ledger, threads.Write{
 				ThreadID: opened.ID, Kind: "ask", ItemKind: "ask", IssueKey: opened.IssueKey, ArtifactID: opened.ArtifactID,
@@ -141,8 +144,7 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		return Written{}, err
 	}
 	a.Server.Comparisons(ask.Compared.ID).LogTied(ctx, written.Comparison)
-	written.Events, written.CommittedAt = stored(appended), committed
-	written.Ask.OpenedEventID = &openedEvent.ID
-	written.Ask.WaitingOnPerson = waitsOn
-	return written, nil
+	opened := left()
+	opened.CommittedAt = committed
+	return opened, nil
 }

@@ -76,8 +76,10 @@ func keyedPosts(pattern, suffix string, by core.CaseChoice, reached *sync.Map) f
 						}
 					}
 					if err := pgx.BeginFunc(r.Context(), pool, func(tx pgx.Tx) error {
-						_, err := tx.Exec(r.Context(), post, issue)
-						return err
+						if _, err := tx.Exec(r.Context(), post, issue); err != nil {
+							return err
+						}
+						return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: []string{}})
 					}); err != nil {
 						s.WriteHandlerError(w, r, err)
 						return

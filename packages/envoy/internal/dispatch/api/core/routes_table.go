@@ -66,6 +66,7 @@ type RouteDecl struct {
 	BodyLimit         routing.BodyLimit
 	Resumes           bool
 	Reread            keyedReread
+	LastStep          LastStep
 	AnswerHoldsSecret bool
 
 	// AuthorizeStoredSuccess judges a repeat of a kept success and returns the answer that its caller gets: the stored

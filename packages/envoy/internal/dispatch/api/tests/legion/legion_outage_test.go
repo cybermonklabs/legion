@@ -568,24 +568,13 @@ func TestLegionOutageKeepsOneOpenOutagePerProject(t *testing.T) {
 func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 	t.Parallel()
 	r := testserver.NewOutageRig(t)
-	ctx := context.Background()
-	if _, err := r.Database.Pool.Exec(ctx, `create function lose_outage_answer() returns trigger language plpgsql as $$
-		begin raise exception 'the test loses the answer'; end $$;
-		create trigger lose_outage_answer before update on request_keys
-		for each row when (new.idempotency_key = 'lost-outage' and new.status is not null)
-		execute function lose_outage_answer()`); err != nil {
-		t.Fatal(err)
-	}
 	body := apitest.OutageJoin(1, 31, "L/x", "launch refused")
 	first := r.Send(t, "lost-outage", body)
 	if first.Code != http.StatusOK {
 		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
 	}
 	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, first)
-	if _, err := r.Database.Pool.Exec(ctx, `drop trigger lose_outage_answer on request_keys;
-		update request_keys set leased_at = now() - interval '1 hour' where idempotency_key = 'lost-outage'`); err != nil {
-		t.Fatal(err)
-	}
+	apitest.LoseAnswer(t, r.Database, "lost-outage")
 	again := r.Send(t, "lost-outage", body)
 	if again.Code != http.StatusOK || apitest.DecodeBody[core.LegionOutageRecordForTest](t, again).Issue != opened.Issue {
 		t.Fatalf("recovered join: %d %s, want issue %s", again.Code, again.Body.String(), opened.Issue)

@@ -106,11 +106,11 @@ func TestADeployRecordWaitsForABusyProjectBeforeItLocksOrChangesARow(t *testing.
 			return recorded == 1, err
 		},
 		"the record of a deploy that the route receives": func(ctx context.Context, writer *store.Pool, _ DeliverySettings) (bool, error) {
-			_, created, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("renderer", 1))
+			_, created, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("renderer", 1), nil)
 			return created, err
 		},
 		"the record of an Apply that a receipt proves": func(ctx context.Context, writer *store.Pool, _ DeliverySettings) (bool, error) {
-			stored, err := RecordReceiptDeploy(ctx, writer, events.NewBroker(), routeDeploy("renderer", 1), receiptOfRun("window", 1))
+			stored, err := RecordReceiptDeploy(ctx, writer, events.NewBroker(), routeDeploy("renderer", 1), receiptOfRun("window", 1), nil)
 			return stored.Status == ReceiptStored, err
 		},
 	} {

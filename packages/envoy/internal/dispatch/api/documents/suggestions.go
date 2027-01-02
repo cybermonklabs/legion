@@ -23,6 +23,14 @@ const (
 	decisionBlockCheckLimit = 5
 )
 
+func replayedDecisionBlockChecks(blocks []docs.AddedAskBlock) []displaymodel.DecisionBlockCheck {
+	checks := make([]displaymodel.DecisionBlockCheck, len(blocks))
+	for index, block := range blocks {
+		checks[index] = displaymodel.DecisionBlockCheck{BlockID: block.ID, Question: block.Question, Suggestions: searchkit.ReplayedSuggestions()}
+	}
+	return checks
+}
+
 func (s *Server) DecisionBlockChecks(
 	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, committed time.Time,
 	viewer func(context.Context) (model.Viewer, error),

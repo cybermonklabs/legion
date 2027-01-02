@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -165,7 +167,12 @@ func (s *Server) createDeployV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	deploy, created, err := s.recordDeploy(r, actor, core.V2Body[DeployInput](r))
+	deploy, created, err := s.recordDeploy(r, actor, core.V2Body[DeployInput](r), func(tx pgx.Tx, deploy model.Deploy, created bool) error {
+		if created {
+			conversationkit.PartialWriteRecipients(r.Context())
+		}
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: deployStatus(created), Body: deploy})
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -180,7 +187,9 @@ func deployStatus(created bool) int {
 	return http.StatusOK
 }
 
-func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployInput) (model.Deploy, bool, error) {
+func (s *Server) recordDeploy(
+	r *http.Request, actor model.Actor, input DeployInput, last func(tx pgx.Tx, deploy model.Deploy, created bool) error,
+) (model.Deploy, bool, error) {
 	ctx := r.Context()
 	repo, err := DeployRepository(input.Repo)
 	if err != nil {
@@ -216,7 +225,7 @@ func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployIn
 		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
 	}
 	if input.ApplyReceipt != nil {
-		return s.recordReceiptDeploy(ctx, actor, input, record)
+		return s.recordReceiptDeploy(ctx, actor, input, record, last)
 	}
 	stored, repeated, err := delivery.RepeatedDeploy(ctx, pool, record)
 	if err != nil {
@@ -234,12 +243,11 @@ func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployIn
 		slog.Info("dispatch: GitHub could not prove a deploy's commit",
 			append([]any{"repo", repo, "commit", input.Commit}, apirefusal.LogFields(readErr)...)...)
 	}
-	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.Deps.Events, record)
+	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.Deps.Events, record, func(tx pgx.Tx, stored model.Deploy) error {
+		return last(tx, stored, true)
+	})
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return model.Deploy{}, false, core.Errorf(apicode.DeployNotNewest, "%s", late.Error())
-	}
-	if created {
-		conversationkit.PartialWriteRecipients(ctx)
 	}
 	return deploy, created, err
 }

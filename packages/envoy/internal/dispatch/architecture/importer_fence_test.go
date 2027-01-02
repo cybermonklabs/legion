@@ -25,7 +25,7 @@ func fencedSync(epoch int64, steps *atomic.Int32) context.Context {
 
 func raiseSyncFence(t *testing.T, database *store.Store) {
 	t.Helper()
-	result, err := legion.RaiseFence(t.Context(), database.Pool, "CORE", raisedSyncFence, "legion-daemon:CORE", legion.RaiseHooks{})
+	result, err := legion.RaiseFence(t.Context(), database.Pool, "CORE", raisedSyncFence, "legion-daemon:CORE", nil, legion.RaiseHooks{})
 	if err != nil || !result.Raised || result.Fence.Epoch != raisedSyncFence {
 		t.Fatalf("raise CORE's fence: %+v, err %v; want epoch %d", result, err, raisedSyncFence)
 	}

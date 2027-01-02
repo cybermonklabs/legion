@@ -21,12 +21,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"mime"
 	"strconv"
 	"strings"
@@ -250,21 +252,13 @@ func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	renamed, ok := s.renameArtifactTo(w, r, actor, input)
-	if !ok {
-		return
-	}
-	heads, err := documentkit.ReadArtifactHeads(r.Context(), s.Deps.Store.Pool, []string{renamed.ID})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	row, err := s.ArtifactRowV2(r.Context(), r, renamed, heads, documentkit.ArtifactV2Include{})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, row)
+	s.renameArtifactTo(w, r, actor, input, func(tx pgx.Tx, renamed model.Artifact) (any, error) {
+		heads, err := documentkit.ReadArtifactHeads(r.Context(), tx, []string{renamed.ID})
+		if err != nil {
+			return nil, err
+		}
+		return s.ArtifactRowV2(r.Context(), r, renamed, heads, documentkit.ArtifactV2Include{})
+	})
 }
 
 type ApprovalRequestV2 struct {
@@ -918,22 +912,20 @@ func (s *Server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	written := apiasks.Of(s.Server).AskRoutes().NewWritten(r)
-	status, answer, answered := (&Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[ApprovalRequestInput](r), &document, written.ReadBack)
-	if !answered {
-		return
-	}
-	reply := ApprovalRequestV2{
-		ArtifactID: answer.ArtifactID, Version: answer.Version, Approval: answer.Approval,
-		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread, IndexOwed: answer.IndexOwed, SpecForm: answer.SpecForm,
-	}
-	if answer.Ask != nil {
-		ask, err := written.Row(r)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+	(&Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[ApprovalRequestInput](r), &document, func(
+		ctx context.Context, reads *asks.Reads, answer approvalRequestResponse,
+	) (any, error) {
+		reply := ApprovalRequestV2{
+			ArtifactID: answer.ArtifactID, Version: answer.Version, Approval: answer.Approval,
+			Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread, IndexOwed: answer.IndexOwed, SpecForm: answer.SpecForm,
 		}
-		reply.Ask = &ask
-	}
-	routing.WriteJSON(w, status, reply)
+		if answer.Ask != nil {
+			ask, err := apiasks.Of(s.Server).AskRoutes().WrittenV2(ctx, r, reads, asking.Written{Ask: asks.Ask{ID: answer.Ask.ID}})
+			if err != nil {
+				return nil, err
+			}
+			reply.Ask = &ask
+		}
+		return reply, nil
+	})
 }

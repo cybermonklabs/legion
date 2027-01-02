@@ -275,7 +275,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		admitted := signIn.asked.Load()
 		apitest.WaitUntil(t, "a check of the stream's caller, which follows the stream's first read of its run", func() bool { return signIn.asked.Load() > admitted })
 		held.Armed.Store(true)
-		if err := goingrun.Stop(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{}}, apigoing.GoingStoppedByPersonForTest); err != nil {
+		if err := goingrun.Stop(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{}}, apigoing.GoingStoppedByPersonForTest, nil); err != nil {
 			t.Fatalf("stop the run: %v", err)
 		}
 		api.ServerGoingRunEventsForTest(s.served).NotifyRunChanged(id)

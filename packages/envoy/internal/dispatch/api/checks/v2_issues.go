@@ -122,23 +122,25 @@ func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, RetractionUnchangedBy(body, actor)); !ok {
-		return
-	}
-	result, err := readCheckResult(r.Context(), s.Deps.Store.Pool, id)
+	s.retractCheckResultAs(w, r, actor, id, body.Reason, RetractionUnchangedBy(body, actor),
+		func(q core.Queryer, _ model.CheckResultRetraction) (core.WriteAnswer, error) {
+			result, err := readRetractedCheckResult(r.Context(), q, id)
+			return core.WriteAnswer{Status: http.StatusOK, Body: result}, err
+		})
+}
+
+func readRetractedCheckResult(ctx context.Context, q core.Queryer, id string) (displaymodel.CheckResult, error) {
+	result, err := readCheckResult(ctx, q, id)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return displaymodel.CheckResult{}, err
 	}
-	retraction, err := standingRetraction(r.Context(), s.Deps.Store.Pool, id)
+	retraction, err := standingRetraction(ctx, q, id)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return displaymodel.CheckResult{}, err
 	}
-	if err := core.WithholdUnseenSupersession(r.Context(), s.Deps.Store.Pool, &result); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the result that %s supersedes: %w", id, err))
-		return
+	if err := core.WithholdUnseenSupersession(ctx, q, &result); err != nil {
+		return displaymodel.CheckResult{}, fmt.Errorf("read the result that %s supersedes: %w", id, err)
 	}
 	result.Retracted = &retraction
-	routing.WriteJSON(w, http.StatusOK, result)
+	return result, nil
 }

@@ -207,7 +207,9 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		return
 	}
 	appended = append(appended, reviewEvents...)
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, nil, func() core.WriteAnswer {
+		return core.WriteAnswer{Status: http.StatusCreated, Body: *review, Events: core.AppendedEvents(appended...)}
+	})); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -241,27 +243,20 @@ func (s *Server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	if !s.DecodeOptionalJSON(w, r, &input) {
 		return
 	}
-	if status, answer, ok := s.RequestApproval(w, r, input, nil, nil); ok {
-		routing.WriteJSON(w, status, answer)
-	}
+	s.RequestApproval(w, r, input, nil, func(_ context.Context, _ *asks.Reads, answer approvalRequestResponse) (any, error) {
+		return answer, nil
+	})
 }
 
 // RequestApproval asks a person to approve the document that r names. document is its row where the
-// caller has read it already, or nil.
-func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input ApprovalRequestInput, document *model.Artifact, readBack asking.ReadBack) (
-	status int, answer approvalRequestResponse, answered bool,
+// caller has read it already, or nil. shape gives the body of the answer from what the request came to, with the reads of
+// the transaction that wrote it, where it wrote one.
+func (s *Server) RequestApproval(
+	w http.ResponseWriter, r *http.Request, input ApprovalRequestInput, document *model.Artifact,
+	shape func(ctx context.Context, reads *asks.Reads, answer approvalRequestResponse) (any, error),
 ) {
-	if !core.DecodedWriteSchema(r) {
-		type reply struct {
-			status   int
-			answer   approvalRequestResponse
-			answered bool
-		}
-		made := core.UnderDecodedWriteSchema(s.Server, w, r, func(w http.ResponseWriter, r *http.Request) reply {
-			status, answer, answered := s.RequestApproval(w, r, input, document, readBack)
-			return reply{status, answer, answered}
-		})
-		return made.status, made.answer, made.answered
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) { s.RequestApproval(w, r, input, document, shape) }) {
+		return
 	}
 	summary, err := ApprovalSummaryOf(input.Summary)
 	if err != nil {
@@ -290,6 +285,22 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 	var held requestedDocuments
 	var waitingOnPerson string
 	var formSummary *core.SpecFormSummary
+	answerOf := func(requested *asks.Ask) approvalRequestResponse {
+		trees, artifact := texttrees.Wanted(r), held.artifact
+		answer := approvalRequestResponse{ArtifactID: artifact.ID, Version: held.Documents[0].Version,
+			Coverage: coverage.gaps, CoverageUnread: coverage.unread, IndexOwed: coverage.indexOwed, SpecForm: formSummary}
+		if requested == nil {
+			answer.Approval = newArtifactApprovalRead(*artifact.Approval, trees)
+			return answer
+		}
+		ask := *requested
+		ask.WaitingOnPerson = waitingOnPerson
+		read := texttrees.NewShapedAsk(ask.Wire(), trees)
+		answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
+		return answer
+	}
+	status := http.StatusOK
+	var body any
 	requesting, err := conversationkit.Of(s.Server).AskUses().RequestApproval(r.Context(), asking.ApprovalRequest{
 		Summary: summary,
 		Hold: func(ctx context.Context, tx pgx.Tx) (_ asking.Requested, err error) {
@@ -330,29 +341,27 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			}
 			return taskApprovalRequestChanged(ctx, tx, previous, current)
 		},
-	}, actor, readBack)
+	}, actor, func(ctx context.Context, tx pgx.Tx, reads *asks.Reads, requesting asking.Requesting) (err error) {
+		if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
+			status = http.StatusCreated
+		}
+		if body, err = shape(ctx, reads, answerOf(requesting.Ask)); err != nil {
+			return err
+		}
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: status, Body: body, Events: requesting.Events})
+	})
+	if err == nil && requesting.Ask == nil {
+		body, err = shape(r.Context(), nil, answerOf(nil))
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees, artifact := texttrees.Wanted(r), held.artifact
-	answer = approvalRequestResponse{ArtifactID: artifact.ID, Version: held.Documents[0].Version,
-		Coverage: coverage.gaps, CoverageUnread: coverage.unread, IndexOwed: coverage.indexOwed, SpecForm: formSummary}
-	if requesting.Ask == nil {
-		answer.Approval = newArtifactApprovalRead(*artifact.Approval, trees)
-		return http.StatusOK, answer, true
+	if ask := requesting.Ask; ask != nil {
+		s.PublishAt(r.Context(), requesting.CommittedAt, requesting.Events...)
+		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), ask.ID, ask.Question)
 	}
-	ask := *requesting.Ask
-	ask.WaitingOnPerson = waitingOnPerson
-	s.PublishAt(r.Context(), requesting.CommittedAt, requesting.Events...)
-	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), ask.ID, ask.Question)
-	status = http.StatusOK
-	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
-		status = http.StatusCreated
-	}
-	read := texttrees.NewShapedAsk(ask.Wire(), trees)
-	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
-	return status, answer, true
+	routing.WriteJSON(w, status, body)
 }
 
 func refuseUnreadApprover(ctx context.Context, tx pgx.Tx, held requestedDocuments, open *asks.Ask, person string) error {
@@ -594,7 +603,9 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, nil, func() core.WriteAnswer {
+		return core.WriteAnswer{Status: http.StatusCreated, Body: review, Events: []model.Event{*reviewEvent}}
+	})); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

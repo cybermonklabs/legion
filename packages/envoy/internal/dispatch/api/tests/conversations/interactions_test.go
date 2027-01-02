@@ -1178,6 +1178,44 @@ func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T
 // fake, since no moment the service reads off its clock reaches the database in this test.
 func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	t.Parallel()
+	handler, _, comment := orphanedSuggestion(t)
+	accepted := apitest.PutCommentState(t, handler, comment, "accepted", "alice")
+	if accepted.Code != http.StatusConflict || !strings.Contains(accepted.Body.String(), `"code":"ANCHOR_ORPHANED"`) {
+		t.Fatalf("accept orphaned suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
+	}
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment, nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("read orphaned suggestion: status=%d body=%s", read.Code, read.Body.String())
+	}
+	loaded := apitest.DecodeBody[model.Comment](t, read)
+	if loaded.Anchor == nil || !loaded.Anchor.Orphaned {
+		t.Fatalf("orphaned suggestion = %#v, want orphaned anchor", loaded)
+	}
+}
+
+func TestARefusalThatCommitsLeavesItselfUnderItsKey(t *testing.T) {
+	t.Parallel()
+	handler, database, comment := orphanedSuggestion(t)
+	accept := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.KeyedRequest(t, handler, http.MethodPut, "/api/v2/comments/"+comment+"/state", map[string]any{"state": "accepted"}, "alice", "orphaned")
+	}
+	first := accept()
+	if first.Code != http.StatusConflict || apitest.RefusalCode(first.Body.Bytes()) != apicode.AnchorOrphaned.Name() {
+		t.Fatalf("accept orphaned suggestion: %d %s, want 409 %s", first.Code, first.Body.String(), apicode.AnchorOrphaned.Name())
+	}
+	if stored := apitest.CountRows(t, database, `
+		select count(*) from request_keys k, comments c
+		where k.idempotency_key = 'orphaned' and k.status = 409 and c.id = $1 and k.xmin = c.xmin`, comment); stored != 1 {
+		t.Errorf("%d transactions wrote the lost anchor and the refusal together, want 1", stored)
+	}
+	if again := accept(); again.Code != first.Code || !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+		t.Errorf("the repeat answers %d %s, want the first refusal %s", again.Code, again.Body.String(), first.Body.String())
+	}
+}
+
+func orphanedSuggestion(t *testing.T) (http.Handler, *store.Store, string) {
+	t.Helper()
 	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
@@ -1197,19 +1235,7 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 		t.Fatalf("delete suggestion mark text: %v", err)
 	}
 	apitest.AwaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
-
-	accepted := apitest.PutCommentState(t, handler, comment.ID, "accepted", "alice")
-	if accepted.Code != http.StatusConflict || !strings.Contains(accepted.Body.String(), `"code":"ANCHOR_ORPHANED"`) {
-		t.Fatalf("accept orphaned suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
-	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID, nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read orphaned suggestion: status=%d body=%s", read.Code, read.Body.String())
-	}
-	loaded := apitest.DecodeBody[model.Comment](t, read)
-	if loaded.Anchor == nil || !loaded.Anchor.Orphaned {
-		t.Fatalf("orphaned suggestion = %#v, want orphaned anchor", loaded)
-	}
+	return handler, database, comment.ID
 }
 
 // An orphaned suggestion can be neither accepted nor rejected, since its mark is gone, so Resolve is

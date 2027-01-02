@@ -414,12 +414,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, false)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, keep)
+	issuekit.Of(s.Server).WriteDecisionKeep(w, r, actor, document, decision, false)
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {

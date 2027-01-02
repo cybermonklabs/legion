@@ -89,14 +89,17 @@ func (s *Server) changeHeldMessages(w http.ResponseWriter, r *http.Request, acto
 		return
 	}
 	session, err := s.BearerSessionActor(r, caller, actor)
+	answer := agentSettingResponse{Outcome: "set", HeldMessages: &held}
 	if err == nil {
-		err = s.writeHeldMessages(r.Context(), session, held)
+		err = s.writeHeldMessages(r.Context(), session, held, func(tx pgx.Tx) error {
+			return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer})
+		})
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, agentSettingResponse{Outcome: "set", HeldMessages: &held})
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 const lockSessionHeld = `
@@ -108,7 +111,7 @@ const lockSessionHeld = `
 	where s.id = $1
 	for no key update of s`
 
-func (s *Server) writeHeldMessages(ctx context.Context, session model.Actor, held core.HeldMessages) error {
+func (s *Server) writeHeldMessages(ctx context.Context, session model.Actor, held core.HeldMessages, last func(pgx.Tx) error) error {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err
@@ -132,6 +135,9 @@ func (s *Server) writeHeldMessages(ctx context.Context, session model.Actor, hel
 	if _, err := tx.Exec(ctx, `update public.agent_sessions set held_count = nullif($2::bigint, 0), held_reason = nullif($3::text, '') where id = $1`,
 		session.ID, held.Count, held.Reason); err != nil {
 		return fmt.Errorf("write the held messages of the session %s: %w", session.ID, err)
+	}
+	if err := last(tx); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

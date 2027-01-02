@@ -5,6 +5,7 @@ package asking
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -118,14 +119,22 @@ type Owner struct {
 	IssueKey, ArtifactID *string
 }
 
-// ReadBack reads the written ask in the transaction that wrote it, before the commit.
-type ReadBack func(ctx context.Context, written *asks.Reads, askID string) error
+// LastStep is the last step of a write of an ask, in its transaction. reads show the ask as the transaction
+// leaves it, and written is what the write returns, without the time of its commit, and with the events of the documents
+// that it changed before its own.
+type LastStep func(ctx context.Context, tx store.Tx, reads *asks.Reads, written Written) error
 
-func (a *Asks) readingBack(read ReadBack, askID *string) func(context.Context, store.Tx) error {
-	if read == nil {
+type lastRead func(ctx context.Context, tx store.Tx, ofDocuments []model.Event) error
+
+func (a *Asks) ending(last LastStep, written func() Written) lastRead {
+	if last == nil {
 		return nil
 	}
-	return func(ctx context.Context, tx store.Tx) error { return read(ctx, a.Reads.In(tx), *askID) }
+	return func(ctx context.Context, tx store.Tx, ofDocuments []model.Event) error {
+		written := written()
+		written.Events = slices.Concat(ofDocuments, written.Events)
+		return last(ctx, tx, a.Reads.In(tx), written)
+	}
 }
 
 // Written is an ask that a use case wrote, with the events to publish and their commit's time.
@@ -140,11 +149,12 @@ type Written struct {
 	Under      string
 	Comparison *compare.Tied
 	// Sent is the actor that the request named, or nil.
-	Sent *model.Actor
+	Sent     *model.Actor
+	Position model.AnchorPosition
 }
 
 func (a *Asks) withDocuments(
-	ctx context.Context, hold, back func(context.Context, store.Tx) error, write func(ctx context.Context, tx store.Tx, ledger *docs.Ledger) error,
+	ctx context.Context, hold func(context.Context, store.Tx) error, back lastRead, write func(ctx context.Context, tx store.Tx, ledger *docs.Ledger) error,
 ) (committed time.Time, err error) {
 	tx, err := a.Server.BeginInTurn(ctx, hold)
 	if err != nil {
@@ -163,7 +173,7 @@ func (a *Asks) withDocuments(
 }
 
 func (a *Asks) withoutDocuments(
-	ctx context.Context, hold, back func(context.Context, store.Tx) error, write func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error,
+	ctx context.Context, hold func(context.Context, store.Tx) error, back lastRead, write func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error,
 ) (committed time.Time, err error) {
 	tx, err := a.Server.BeginInTurn(ctx, hold)
 	if err != nil {
@@ -175,7 +185,12 @@ func (a *Asks) withoutDocuments(
 	if err := write(tx, writes, asks.NewUnsent(writes, a.Origins)); err != nil {
 		return time.Time{}, err
 	}
-	if err := writes.CommitReading(ctx, back); err != nil {
+	if err := writes.CommitReading(ctx, func(ctx context.Context, tx store.Tx) error {
+		if back == nil {
+			return nil
+		}
+		return back(ctx, tx, nil)
+	}); err != nil {
 		return time.Time{}, err
 	}
 	return a.Events.CommitReturned(), nil

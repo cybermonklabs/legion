@@ -897,18 +897,16 @@ func (s *Server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if event != nil {
-		written, err := s.AppendEvent(r.Context(), tx, *event)
-		if err == nil {
-			err = tx.Commit(r.Context())
-		}
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		s.Publish(r.Context(), written)
+	if event == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	written, err := s.AppendEvent(r.Context(), tx, *event)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.CommitAnswer(w, r, tx, http.StatusNoContent, nil, written)
 }
 
 func lockThreadRead(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (project string, moves bool, err error) {

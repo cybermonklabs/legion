@@ -8,9 +8,10 @@ import (
 	"regexp"
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -93,7 +94,7 @@ func receiptOf(input applyReceiptInput) (delivery.ApplyReceipt, error) {
 }
 
 func (s *Server) recordReceiptDeploy(ctx context.Context, actor model.Actor, input DeployInput,
-	record model.Deploy,
+	record model.Deploy, last func(tx pgx.Tx, deploy model.Deploy, created bool) error,
 ) (model.Deploy, bool, error) {
 	receipt, err := receiptOf(*input.ApplyReceipt)
 	if err != nil {
@@ -138,15 +139,13 @@ func (s *Server) recordReceiptDeploy(ctx context.Context, actor model.Actor, inp
 	if readErr != nil {
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", record.Repo, "commit", record.Commit, "error", readErr)
 	}
-	written, err := delivery.RecordReceiptDeploy(ctx, pool, s.Deps.Events, record, receipt)
+	written, err := delivery.RecordReceiptDeploy(ctx, pool, s.Deps.Events, record, receipt, func(tx pgx.Tx, stored delivery.StoredReceipt) error {
+		return last(tx, stored.Described(), stored.Status == delivery.ReceiptStored)
+	})
 	if err != nil {
 		return model.Deploy{}, false, applyReceiptError(err)
 	}
-	created := written.Status == delivery.ReceiptStored
-	if created {
-		conversationkit.PartialWriteRecipients(ctx)
-	}
-	return written.Described(), created, nil
+	return written.Described(), written.Status == delivery.ReceiptStored, nil
 }
 
 func receiptAnswer(stored delivery.StoredReceipt, found bool, err error) (model.Deploy, bool, bool) {

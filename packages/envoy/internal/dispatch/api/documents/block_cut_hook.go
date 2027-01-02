@@ -53,7 +53,11 @@ func (s *Server) seedBlockCut(w http.ResponseWriter, r *http.Request) {
 			"want {block_id: a block of the document, excerpt: the cut a reference read shows for it, text: the block's text the cut was made from, or absent, text_gone: true to delete every text recorded of the block, never beside text}")
 		return
 	}
-	sum, err := s.writeBlockCut(r.Context(), artifact.ID, input)
+	answer := blockCutAnswer{BlockID: input.BlockID}
+	err = s.writeBlockCut(r.Context(), artifact.ID, input, func(tx pgx.Tx, sum string) error {
+		answer.TextSHA256 = sum
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer})
+	})
 	switch {
 	case errors.Is(err, errNoIndexedBlock):
 		core.WriteError(w, r, apicode.BlockNotFound, fmt.Sprintf("block %q: %v", input.BlockID, err))
@@ -62,14 +66,14 @@ func (s *Server) seedBlockCut(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		routing.WriteJSON(w, http.StatusOK, blockCutAnswer{BlockID: input.BlockID, TextSHA256: sum})
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}
 }
 
-func (s *Server) writeBlockCut(ctx context.Context, artifactID string, input blockCutInput) (string, error) {
+func (s *Server) writeBlockCut(ctx context.Context, artifactID string, input blockCutInput, last func(tx pgx.Tx, sum string) error) error {
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var sum string
@@ -81,10 +85,10 @@ func (s *Server) writeBlockCut(ctx context.Context, artifactID string, input blo
 		where artifact_id = $1 and block_id = $2
 		returning text_sha256`, artifactID, input.BlockID, *input.Excerpt, sum).Scan(&sum)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errNoIndexedBlock
+		return errNoIndexedBlock
 	}
 	if err != nil {
-		return "", fmt.Errorf("write the block's cut: %w", err)
+		return fmt.Errorf("write the block's cut: %w", err)
 	}
 	if input.Text != nil {
 		replaced, err := tx.Exec(ctx, `
@@ -93,19 +97,22 @@ func (s *Server) writeBlockCut(ctx context.Context, artifactID string, input blo
 			  and t.version = (select max(held.version) from document_block_text_store held where held.artifact_id = $1 and held.block_id = $2)`,
 			artifactID, input.BlockID, *input.Text)
 		if err != nil {
-			return "", fmt.Errorf("write the block's text: %w", err)
+			return fmt.Errorf("write the block's text: %w", err)
 		}
 		if replaced.RowsAffected() == 0 {
-			return "", errNoRecordedText
+			return errNoRecordedText
 		}
 	}
 	if input.TextGone {
 		if _, err := tx.Exec(ctx, `delete from document_block_text_store where artifact_id = $1 and block_id = $2`, artifactID, input.BlockID); err != nil {
-			return "", fmt.Errorf("delete the block's texts: %w", err)
+			return fmt.Errorf("delete the block's texts: %w", err)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("commit the block cut: %w", err)
+	if err := last(tx, sum); err != nil {
+		return err
 	}
-	return sum, nil
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the block cut: %w", err)
+	}
+	return nil
 }

@@ -146,10 +146,6 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 		s.WriteHandlerError(w, r, constraintIssueMissing(r, err))
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	node := written[0]
 	answer := issuekit.ConstraintRead{
 		Address: refs.StoreRef(graphstore.KindConstraint, id), ID: id,
@@ -159,8 +155,9 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
-	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.Texts)...)
-	routing.WriteJSON(w, http.StatusCreated, answer)
+	if s.CommitAnswer(w, r, tx, http.StatusCreated, answer) {
+		graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.Texts)...)
+	}
 }
 
 func constraintIssueMissing(r *http.Request, err error) error {

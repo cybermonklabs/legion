@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -91,41 +93,42 @@ func (h *Routes) FollowerV2(w http.ResponseWriter, r *http.Request, follows bool
 
 // FollowV2 makes a session follow an ask, on /api/v2.
 func (h *Routes) FollowV2(w http.ResponseWriter, r *http.Request, supplied *model.Actor) {
-	var following *model.AskFollower
-	if !h.changeFollowerV2(w, r, true, supplied, func(session string) asking.ReadBack {
-		return func(ctx context.Context, written *asks.Reads, id string) error {
-			followers, err := written.FollowersUnchecked(ctx, id)
+	h.changeFollowerV2(w, r, true, supplied, func(session string) *outcome {
+		return &outcome{routes: h, w: w, r: r, status: http.StatusOK, shape: func(ctx context.Context, _ pgx.Tx, reads *asks.Reads, written asking.Written) (any, error) {
+			followers, err := reads.FollowersUnchecked(ctx, written.Ask.ID)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			for index := range followers {
-				if followers[index].SessionID == session {
-					following = &followers[index]
-					return nil
+			for _, follower := range followers {
+				if follower.SessionID == session {
+					return follower, nil
 				}
 			}
-			return fmt.Errorf("a session follows ask %s, and its read of the followers finds no such row", id)
-		}
-	}) {
-		return
-	}
-	h.Kit.Answer(w, http.StatusOK, *following)
+			return nil, fmt.Errorf("a session follows ask %s, and its read of the followers finds no such row", written.Ask.ID)
+		}}
+	})
 }
 
 // UnfollowV2 makes a session follow an ask no longer, on /api/v2.
 func (h *Routes) UnfollowV2(w http.ResponseWriter, r *http.Request, supplied *model.Actor) {
-	if h.changeFollowerV2(w, r, false, supplied, func(string) asking.ReadBack { return nil }) {
-		w.WriteHeader(http.StatusNoContent)
-	}
+	h.changeFollowerV2(w, r, false, supplied, func(string) *outcome {
+		return &outcome{routes: h, w: w, r: r, status: http.StatusNoContent}
+	})
 }
 
-func (h *Routes) changeFollowerV2(w http.ResponseWriter, r *http.Request, follows bool, supplied *model.Actor, read func(session string) asking.ReadBack) bool {
+func (h *Routes) changeFollowerV2(w http.ResponseWriter, r *http.Request, follows bool, supplied *model.Actor, outcomeOf func(session string) *outcome) {
 	id, ok := h.heldAsk(w, r)
 	if !ok {
-		return false
+		return
 	}
 	session, who, ok := h.FollowerV2(w, r, follows, supplied)
-	return ok && h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, read(session))
+	if !ok {
+		return
+	}
+	changed := outcomeOf(session)
+	if h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, changed.handOver) {
+		changed.send()
+	}
 }
 
 func (h *Routes) pathSession(w http.ResponseWriter, r *http.Request, follows bool) (string, bool) {
@@ -156,14 +159,14 @@ func FollowerSessionOf(sent string, follows bool) (string, error) {
 	return session, nil
 }
 
-func (h *Routes) writeFollower(w http.ResponseWriter, r *http.Request, who model.Actor, follow asking.Follow, read asking.ReadBack) bool {
+func (h *Routes) writeFollower(w http.ResponseWriter, r *http.Request, who model.Actor, follow asking.Follow, last asking.LastStep) bool {
 	if follow.Follows {
 		if err := h.Kit.MayFollow(r, follow.Session); err != nil {
 			h.Kit.Refuse(w, r, err)
 			return false
 		}
 	}
-	events, committed, err := h.Asks.Follow(r.Context(), follow, who, read)
+	events, committed, err := h.Asks.Follow(r.Context(), follow, who, last)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return false

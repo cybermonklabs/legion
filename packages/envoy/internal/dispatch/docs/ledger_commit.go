@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -98,15 +99,21 @@ func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
 
-// CommitReading is Commit with a last read of the written transaction before it commits.
-func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
+// CommitReading is Commit with a last read of the written transaction before it commits. appended is the events that the
+// ledger appended for its documents and publishes once it committed, each with the id that the queue gave it. An answer that
+// names the events of the write names these too.
+func (l *Ledger) CommitReading(ctx context.Context, read func(ctx context.Context, tx pgx.Tx, appended []model.Event) error) error {
 	defer store.HoldTurn(l.tx)()
 	if err := CheckTransactionSchema(ctx); err != nil {
 		_ = l.writes.Tx().Rollback(ctx)
 		l.Discard()
 		return err
 	}
-	if err := l.writes.CommitReading(ctx, read); err != nil {
+	var last func(context.Context, pgx.Tx) error
+	if read != nil {
+		last = func(ctx context.Context, tx pgx.Tx) error { return read(ctx, tx, slices.Clone(l.events)) }
+	}
+	if err := l.writes.CommitReading(ctx, last); err != nil {
 		return err
 	}
 	l.afterPublish = slices.Insert(l.afterPublish, 0, func() { events.ObserveCommitted(ctx, l.events...) })

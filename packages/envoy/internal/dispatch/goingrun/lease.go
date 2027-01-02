@@ -146,7 +146,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 			return nil, fmt.Errorf("lease run %s: %w", c.id, err)
 		}
 		if kills >= 3 {
-			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: "AGENT_KILLED: the work on this run stopped three times without an end"})
+			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: "AGENT_KILLED: the work on this run stopped three times without an end"}, nil)
 		}
 		if err := ensureGoingRunInteraction(ctx, tx, c.id); err != nil {
 			return nil, err
@@ -156,7 +156,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 			return nil, err
 		}
 		if tooLarge {
-			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: historyTooLarge})
+			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: historyTooLarge}, nil)
 		}
 		claimed.History = history
 		if err := tx.Commit(ctx); err != nil {
@@ -470,7 +470,7 @@ func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) 
 		return err
 	}
 	if kills >= unfinishedTries {
-		return commitEnd(ctx, tx, id, End{State: "failed", Reason: "CALL_FAILED: the approved changes could not be written on three tries"})
+		return commitEnd(ctx, tx, id, End{State: "failed", Reason: "CALL_FAILED: the approved changes could not be written on three tries"}, nil)
 	}
 	if err := requeueRuns(ctx, tx, []string{id}); err != nil {
 		return err
@@ -513,7 +513,7 @@ func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, cra
 		if kills >= 3 {
 			return 1, alone, commitEnd(ctx, tx, runs[0], End{
 				State: "failed", Reason: "AGENT_KILLED: the command-bar worker died three times while working on this run alone",
-			})
+			}, nil)
 		}
 	}
 	if err := requeueRuns(ctx, tx, runs); err != nil {

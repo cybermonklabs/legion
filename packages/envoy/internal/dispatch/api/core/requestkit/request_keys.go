@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -813,16 +814,21 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 	return storedStatus(status)
 }
 
-func (s *Server) SettleRequestKey(
-	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, settlement core.KeySettlement,
-) {
+// KeptAnswer is what a key keeps of its request's answer.
+type KeptAnswer struct {
+	status     int
+	headers    http.Header
+	response   []byte
+	session    string
+	settlement core.KeySettlement
+	final      bool
+}
+
+func (s *Server) keptAnswerOf(r *http.Request, answer *core.KeyedAnswer, settlement core.KeySettlement) (KeptAnswer, bool, error) {
 	if !storedAnswer(answer) || !settlement.KeepsAnswer {
-		s.ReleaseRequestKey(ctx, claim)
-		return
+		return KeptAnswer{}, false, nil
 	}
 	status := answer.FinalStatus()
-	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
-	defer cancel()
 	headers := maps.Clone(answer.Header())
 	FilterKeyedHeaders(headers)
 	delete(headers, core.TokenExpiresHeader)
@@ -845,8 +851,7 @@ func (s *Server) SettleRequestKey(
 		if answer.Recipients != nil {
 			encoded, err := json.Marshal(answer.Recipients)
 			if err != nil {
-				slog.Error("dispatch: store a keyed request's recipients", "error", err)
-				return
+				return KeptAnswer{}, false, fmt.Errorf("encode a keyed request's recipients: %w", err)
 			}
 			headers[core.StoredWriteRecipients] = []string{string(encoded)}
 		}
@@ -862,22 +867,148 @@ func (s *Server) SettleRequestKey(
 			}
 		}
 	}
+	return KeptAnswer{
+		status: status, headers: headers, response: response, session: accesslog.ActingSession(r.Context()), settlement: settlement,
+	}, true, nil
+}
+
+const (
+	keepsAnswerColumns = `status = $6, headers = $7, response = $8, leased_at = null, answered_before_read_check = $9,
+		recovery = nullif(case when $6 between 200 and 299 or not $10 and recovery->'` + core.PointOutside + `' = to_jsonb(attempt)
+			then recovery - '` + core.PointOutside + `' else recovery end - '` + core.PointUnsettled + `', '{}')`
+	keepsUnsettledColumns = `answered_before_read_check = $7,
+		recovery = coalesce(recovery - '` + core.PointOutside + `', '{}') || jsonb_build_object('` + core.PointUnsettled + `', $6::jsonb)`
+	unansweredClaim = `login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null`
+)
+
+// UnsettledAnswer is the answer of a write in a recovery point: what its commit knew of it.
+type UnsettledAnswer struct {
+	Status   int         `json:"status"`
+	Headers  http.Header `json:"headers"`
+	Response []byte      `json:"response"`
+}
+
+// Fill gives held this answer as the one that its key keeps.
+func (u UnsettledAnswer) Fill(held *core.HeldRequestKey) {
+	held.Status, held.Headers, held.Response, held.Kept, held.Unsettled = &u.Status, u.Headers, u.Response, u.Response != nil, true
+}
+
+func (k KeptAnswer) args(claim core.RequestKeyClaim) []any {
+	return []any{
+		claim.Login, claim.Key, claim.Attempt, claim.CreatedAt, k.session, k.status, k.headers, k.response,
+		k.settlement.AnsweredBeforeReadCheck, k.settlement.OutsideMayStand,
+	}
+}
+
+func (s *Server) SettleRequestKey(
+	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, settlement core.KeySettlement,
+) {
+	if kept, keeps, err := s.keptAnswerOf(r, answer, settlement); err != nil {
+		slog.Error("dispatch: store a keyed request's answer", "status", answer.FinalStatus(), "error", err)
+	} else if keeps {
+		s.keepAnswer(ctx, claim, kept)
+	} else {
+		s.ReleaseRequestKey(ctx, claim)
+	}
+}
+
+func (s *Server) keepAnswer(ctx context.Context, claim core.RequestKeyClaim, kept KeptAnswer) {
+	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
+	defer cancel()
 	if err := store.AsOwnerIn(bookkeeping, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
 		rows, err := q.Query(bookkeeping, `
-			update request_keys set status = $4, headers = $5, response = $6, leased_at = null,
-			       charged_session = nullif($7, ''), answered_before_read_check = $8,
-			       recovery = case when recovery ? '`+core.PointOutside+`' and ($4 between 200 and 299
-			           or not $10 and recovery->'`+core.PointOutside+`' = to_jsonb(attempt)) then null else recovery end
-			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
-		`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), settlement.AnsweredBeforeReadCheck, claim.CreatedAt, settlement.OutsideMayStand)
+			update request_keys set charged_session = nullif($5, ''), `+keepsAnswerColumns+`
+			where `+unansweredClaim, kept.args(claim)...)
 		if err != nil {
 			return err
 		}
 		rows.Close()
 		return rows.Err()
 	}); err != nil {
-		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
+		slog.Error("dispatch: store a keyed request's answer", "status", kept.status, "error", err)
 	}
+}
+
+// UnlikeStored is how live, which the handler gave after its commit, differs from the answer that the commit stored, ""
+// where it does not. Who received the events of the write, and the parts that later names, may differ.
+func UnlikeStored(live, stored *core.KeyedAnswer, later []string) string {
+	if slices.Contains(later, core.LaterAnswer) {
+		return ""
+	}
+	if live.FinalStatus() != stored.FinalStatus() {
+		return fmt.Sprintf("it answers %d, and its commit stored a %d", live.FinalStatus(), stored.FinalStatus())
+	}
+	ofLive, ofStored := comparedHeaders(live), comparedHeaders(stored)
+	for name := range ofLive {
+		if !slices.Equal(ofLive[name], ofStored[name]) {
+			return fmt.Sprintf("its header %s is %q, and %q in the answer that its commit stored", name, ofLive[name], ofStored[name])
+		}
+	}
+	for name := range ofStored {
+		if _, held := ofLive[name]; !held {
+			return fmt.Sprintf("it has no header %s, and the answer that its commit stored has", name)
+		}
+	}
+	if live.Passed || stored.Passed {
+		if live.Passed != stored.Passed && len(later) == 0 {
+			return "its body and the one that its commit stored differ in length"
+		}
+		return ""
+	}
+	if len(later) == 0 {
+		if !bytes.Equal(beforeRecipients(live.Body.Bytes()), beforeRecipients(stored.Body.Bytes())) {
+			return "its body is not the one that its commit stored"
+		}
+		return ""
+	}
+	var ofLiveBody, ofStoredBody map[string]json.RawMessage
+	if json.Unmarshal(live.Body.Bytes(), &ofLiveBody) != nil || json.Unmarshal(stored.Body.Bytes(), &ofStoredBody) != nil {
+		return "a later step gives members of its body, which is no object"
+	}
+	for _, part := range append([]string{writeRecipientsMember}, later...) {
+		dropMember(ofLiveBody, part)
+		dropMember(ofStoredBody, part)
+	}
+	if !maps.EqualFunc(ofLiveBody, ofStoredBody, func(one, other json.RawMessage) bool { return bytes.Equal(one, other) }) {
+		return fmt.Sprintf("its body differs from the one that its commit stored in more than %v", later)
+	}
+	return ""
+}
+
+func dropMember(object map[string]json.RawMessage, path string) {
+	member, rest, nested := strings.Cut(path, ".")
+	if !nested {
+		delete(object, member)
+		return
+	}
+	var inner map[string]json.RawMessage
+	if json.Unmarshal(object[member], &inner) != nil || inner == nil {
+		return
+	}
+	if dropMember(inner, rest); len(inner) == 0 {
+		delete(object, member)
+		return
+	}
+	if left, err := json.Marshal(inner); err == nil {
+		object[member] = left
+	}
+}
+
+const writeRecipientsMember = "write_recipients"
+
+func beforeRecipients(body []byte) []byte {
+	if at := bytes.LastIndex(body, []byte(`"`+writeRecipientsMember+`":`)); at >= 0 {
+		return body[:at]
+	}
+	return body
+}
+
+func comparedHeaders(answer *core.KeyedAnswer) http.Header {
+	headers := maps.Clone(answer.Header())
+	FilterKeyedHeaders(headers)
+	headers.Del("Content-Length")
+	headers.Del(core.TokenExpiresHeader)
+	return headers
 }
 
 func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyClaim) {
@@ -904,10 +1035,67 @@ func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyCla
 	}
 }
 
-func MarkRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, chargedSession func() string) store.BeforeCommit {
+// Handing is what the commits of a keyed write leave under its key.
+type Handing struct {
+	server     *Server
+	request    *http.Request
+	handed     *core.HandedAnswer
+	settlement func(*core.KeyedAnswer) core.KeySettlement
+}
+
+// HandingOf is the Handing of r, whose handler gives its answer to handed.
+func (s *Server) HandingOf(r *http.Request, handed *core.HandedAnswer, settlement func(*core.KeyedAnswer) core.KeySettlement) *Handing {
+	return &Handing{server: s, request: r, handed: handed, settlement: settlement}
+}
+
+func (h *Handing) answerFor(tx pgx.Tx) (*KeptAnswer, error) {
+	if h == nil {
+		return nil, nil
+	}
+	answer, final, err := h.handed.For(tx)
+	if err != nil || answer == nil {
+		return nil, err
+	}
+	kept, keeps, err := h.server.keptAnswerOf(h.request, answer, h.settlement(answer))
+	if err != nil || !keeps {
+		return nil, err
+	}
+	kept.final = final
+	return &kept, nil
+}
+
+func (h *Handing) marked(tx pgx.Tx, stores bool) {
+	if h != nil {
+		h.handed.Marked(tx, stores)
+	}
+}
+
+// MarkRequestKeyCommitted marks the key of claim committed in the transaction of a write, and stores with the mark the
+// answer that handing has for that transaction, where it has one.
+func MarkRequestKeyCommitted(
+	claim core.RequestKeyClaim, running *atomic.Bool, chargedSession func() string, handing *Handing,
+) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if !running.Load() {
 			return nil
+		}
+		kept, err := handing.answerFor(tx)
+		if err != nil {
+			return err
+		}
+		claimed, answer := `login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4`, ``
+		args := []any{claim.Login, claim.Key, claim.Attempt, claim.CreatedAt, chargedSession()}
+		switch {
+		case kept == nil:
+		case kept.final:
+			claimed, answer, args = unansweredClaim, `, `+keepsAnswerColumns, kept.args(claim)
+		default:
+			unsettled, err := json.Marshal(UnsettledAnswer{Status: kept.status, Headers: kept.headers, Response: kept.response})
+			if err != nil {
+				return fmt.Errorf("encode the answer of a write: %w", err)
+			}
+			claimed, answer = unansweredClaim, `, `+keepsUnsettledColumns
+			args = append(args, unsettled, kept.settlement.AnsweredBeforeReadCheck)
 		}
 		var wrote, marked bool
 		if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
@@ -915,17 +1103,20 @@ func MarkRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, c
 				with wrote as (
 					select txid_current_if_assigned() is not null as yes
 				), marked as (
-					update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($4, '')
-					where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and (select yes from wrote)
+					update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($5, '')`+answer+`
+					where `+claimed+` and (select yes from wrote)
 					returning 1
 				)
 				select (select yes from wrote), exists (select 1 from marked)
-			`, claim.Login, claim.Key, claim.Attempt, chargedSession(), claim.CreatedAt).Scan(&wrote, &marked)
+			`, args...).Scan(&wrote, &marked)
 		}); err != nil {
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
 		if wrote && !marked {
 			return core.ErrRequestKeyTakenOver
+		}
+		if marked {
+			handing.marked(tx, kept != nil)
 		}
 		return nil
 	}

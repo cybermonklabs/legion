@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type testEventInput struct {
@@ -66,10 +65,5 @@ func (s *Server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(ctx, event)
-	routing.WriteJSON(w, http.StatusCreated, event)
+	s.CommitAnswer(w, r, tx, http.StatusCreated, event, event)
 }

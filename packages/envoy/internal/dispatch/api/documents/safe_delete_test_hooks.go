@@ -135,7 +135,11 @@ func (s *Server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("clear the delete mark of the document %s: %w", artifact.ID, err))
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
+	err := core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusNoContent})
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

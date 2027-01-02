@@ -289,12 +289,7 @@ func putIssueRoleHoldersFrom[A any](
 		}
 		changed = append(changed, event)
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), changed...)
-	routing.WriteJSON(w, http.StatusOK, shape.answer(legionkit.IssueRoleHolderSet{Issue: issue, Holders: records}, revision))
+	s.CommitAnswer(w, r, tx, http.StatusOK, shape.answer(legionkit.IssueRoleHolderSet{Issue: issue, Holders: records}, revision), changed...)
 }
 
 func roleHoldersToStore(entries []legionkit.IssueRoleHolderSetEntry, before []legionkit.IssueRoleHolderSetRecord, now time.Time) []legionkit.IssueRoleHolderSetRecord {

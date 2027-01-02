@@ -94,14 +94,32 @@ func (s *Server) replayAgentInterrupt(w http.ResponseWriter, r *http.Request, po
 	ctx := core.OutlivingTheClient(r)
 	write, cancelWrite := s.Clock().WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 	defer cancelWrite()
-	withdrawn, _, err := s.recordWithdrawals(write, point.Actor, point.SessionID, point.TurnID, point.Withdrawn, press, true)
-	s.answerStop(ctx, w, r, point.SessionID, func() {
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		routing.WriteJSON(w, http.StatusOK, agentInterruptResponse{TurnID: point.TurnID, Outcome: agentstream.Stopped, Withdrawn: &withdrawn})
-	})
+	refuse := s.stopRefusal(ctx, w, r, point.SessionID)
+	_, _ = s.answerWithdrawals(write, w, r, point, press, true, agentInterruptResponse{TurnID: point.TurnID, Outcome: agentstream.Stopped}, refuse)
+}
+
+func (s *Server) answerWithdrawals(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, stop core.InterruptRecovery, press *PressTime, replayed bool,
+	response agentInterruptResponse, refuse func(http.ResponseWriter),
+) (withdrawalCounts, error) {
+	withdrawn, counts, err := s.recordWithdrawals(ctx, stop.Actor, stop.SessionID, stop.TurnID, stop.Withdrawn, press, replayed,
+		func(tx pgx.Tx, withdrawn []string, appended []model.Event) error {
+			if refuse != nil {
+				return core.HandOverWritten(w, r, tx, refuse)
+			}
+			response.Withdrawn = &withdrawn
+			return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: response, Events: appended})
+		})
+	switch {
+	case refuse != nil:
+		refuse(w)
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	default:
+		response.Withdrawn = &withdrawn
+		routing.WriteJSON(w, http.StatusOK, response)
+	}
+	return counts, err
 }
 
 func (s *Server) keepWithdrawals(ctx context.Context, recovery core.RecoveryHandle[core.InterruptRecovery], stop core.InterruptRecovery, press *PressTime) error {
@@ -214,28 +232,35 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 	conversationkit.PartialWriteRecipients(r.Context())
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
-	if answer.Outcome == agentstream.Stopped {
-		core.OutsideWriteMayStand(ctx)
-		ids := validWithdrawalIDs(answer.Withdrawn)
-		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
-		defer cancelWrite()
-		if err := s.keepWithdrawals(write, recovery, core.InterruptRecovery{Actor: actor, SessionID: sessionID, TurnID: input.TurnID, Withdrawn: ids}, press); err != nil {
-			s.Log().Warn("dispatch: a stop's withdrawals were not kept for a retry", "session", sessionID, "error", docs.LoggedFault(err))
-		}
-		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, ids, press, false)
-		if err != nil {
-			recordError = true
-			s.answerStop(ctx, w, r, sessionID, func() { s.WriteHandlerError(w, r, err) })
-			return
-		}
-		counts.skipped += len(answer.Withdrawn) - len(ids)
-		response.Withdrawn = &withdrawn
+	if answer.Outcome != agentstream.Stopped {
+		s.answerStop(ctx, w, r, sessionID, func() { routing.WriteJSON(w, http.StatusOK, response) })
+		return
 	}
-	s.answerStop(ctx, w, r, sessionID, func() { routing.WriteJSON(w, http.StatusOK, response) })
+	core.OutsideWriteMayStand(ctx)
+	stop := core.InterruptRecovery{Actor: actor, SessionID: sessionID, TurnID: input.TurnID, Withdrawn: validWithdrawalIDs(answer.Withdrawn)}
+	write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
+	defer cancelWrite()
+	if err := s.keepWithdrawals(write, recovery, stop, press); err != nil {
+		s.Log().Warn("dispatch: a stop's withdrawals were not kept for a retry", "session", sessionID, "error", docs.LoggedFault(err))
+	}
+	refuse := s.stopRefusal(ctx, w, r, sessionID)
+	counts, err = s.answerWithdrawals(write, w, r, stop, press, false, response, refuse)
+	if err != nil {
+		recordError = true
+		return
+	}
+	counts.skipped += len(answer.Withdrawn) - len(stop.Withdrawn)
 }
 
 func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
+	if refuse := s.stopRefusal(ctx, w, r, sessionID); refuse != nil {
+		refuse(w)
+		return
+	}
+	answer()
+}
+
+func (s *Server) stopRefusal(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string) func(http.ResponseWriter) {
 	ctx, _, err := s.ViewerAfterWait(ctx)
 	var seen bool
 	if err == nil {
@@ -243,12 +268,11 @@ func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	switch {
 	case err != nil:
-		s.WriteHandlerError(w, r, err)
+		return func(w http.ResponseWriter) { s.WriteHandlerError(w, r, err) }
 	case !seen:
-		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
-	default:
-		answer()
+		return func(w http.ResponseWriter) { writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder") }
 	}
+	return nil
 }
 
 const noStopResponder = "no session is listening for the stop request"
@@ -346,7 +370,7 @@ func (s *Server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	if answer.Outcome == agentstream.Stopped {
 		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(store.AsideFromRequest(ctx)), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		ids := validWithdrawalIDs(answer.Withdrawn)
-		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, ids, press, false)
+		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, ids, press, false, nil)
 		if err == nil {
 			counts.skipped += len(answer.Withdrawn) - len(ids)
 		}
@@ -415,7 +439,10 @@ func validWithdrawalIDs(ids []string) []string {
 	return valid
 }
 
-func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *PressTime, replayed bool) ([]string, withdrawalCounts, error) {
+func (s *Server) recordWithdrawals(
+	ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *PressTime, replayed bool,
+	last func(tx pgx.Tx, withdrawn []string, appended []model.Event) error,
+) ([]string, withdrawalCounts, error) {
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
 	if len(ids) == 0 {
@@ -428,7 +455,7 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	}
 	var recorded int
 	if err := s.RepeatAfterConflict(ctx, (&apiaccess.Server{Server: s.Server}).KeyedRunLimit(), func(ctx context.Context) (err error) {
-		withdrawn, recorded, err = s.writeWithdrawals(ctx, actor, sessionID, turnID, ids, pressedAt, replayed)
+		withdrawn, recorded, err = s.writeWithdrawals(ctx, actor, sessionID, turnID, ids, pressedAt, replayed, last)
 		return err
 	}); err != nil {
 		return nil, withdrawalCounts{}, err
@@ -436,7 +463,10 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	return withdrawn, withdrawalCounts{recorded: recorded, skipped: len(ids) - recorded}, nil
 }
 
-func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time, replayed bool) ([]string, int, error) {
+func (s *Server) writeWithdrawals(
+	ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time, replayed bool,
+	last func(tx pgx.Tx, withdrawn []string, appended []model.Event) error,
+) ([]string, int, error) {
 	withdrawn := make([]string, 0, len(ids))
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		ownerRows, err := tx.Query(ctx, `
@@ -527,6 +557,11 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		return nil
 	}); err != nil {
 		return nil, 0, fmt.Errorf("append comment withdrawals: %w", err)
+	}
+	if last != nil {
+		if err := last(tx, withdrawn, changes); err != nil {
+			return nil, 0, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, fmt.Errorf("commit comment withdrawals: %w", err)

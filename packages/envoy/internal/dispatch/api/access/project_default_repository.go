@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type projectDefaultRepository struct {
@@ -64,13 +65,9 @@ func (s *Server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 		routing.WriteJSON(w, http.StatusOK, stored)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if s.CommitAnswer(w, r, tx, http.StatusOK, stored, *event) {
+		s.recordProjectRepository(r.Context(), project.DefaultRepo)
 	}
-	s.Publish(r.Context(), *event)
-	s.recordProjectRepository(r.Context(), project.DefaultRepo)
-	routing.WriteJSON(w, http.StatusOK, stored)
 }
 
 // recordProjectRepository reads a project's new default repository from GitHub, as the branch pass
@@ -80,7 +77,7 @@ func (s *Server) recordProjectRepository(ctx context.Context, repo *string) {
 	if repo == nil || s.Deps.GitHub == nil {
 		return
 	}
-	if err := delivery.RecordProjectRepository(ctx, s.Deps.Store.Pool, s.Deps.Events, s.Deps.GitHub, *repo); err != nil {
+	if err := delivery.RecordProjectRepository(store.AsideFromRequest(ctx), s.Deps.Store.Pool, s.Deps.Events, s.Deps.GitHub, *repo); err != nil {
 		slog.Warn("dispatch: read a project's default repository from GitHub", append([]any{"repo", *repo}, apirefusal.LogFields(err)...)...)
 	}
 }

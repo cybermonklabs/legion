@@ -46,7 +46,8 @@ func logRecord(ctx context.Context, record modelrun.Record) {
 
 // Stop ends the caller's run. An already terminal run stays unchanged, with no second frame or
 // record. A missing run, an expired one and one that the caller may not read all return pgx.ErrNoRows.
-func Stop(ctx context.Context, pool *store.Pool, id string, caller model.Actor, reason string) error {
+// last, nil where the caller has none, is the last step of the transaction that ends the run.
+func Stop(ctx context.Context, pool *store.Pool, id string, caller model.Actor, reason string, last func(pgx.Tx) error) error {
 	args, err := readBy(id, caller)
 	if err != nil {
 		return err
@@ -63,7 +64,7 @@ func Stop(ctx context.Context, pool *store.Pool, id string, caller model.Actor, 
 	if Ended(state) {
 		return nil
 	}
-	return commitEnd(ctx, tx, id, End{State: "stopped", Reason: reason})
+	return commitEnd(ctx, tx, id, End{State: "stopped", Reason: reason}, last)
 }
 
 // Finish persists the worker's terminal state and end frame, but only under its live lease.
@@ -84,13 +85,18 @@ func Finish(ctx context.Context, pool *store.Pool, id, token string, end End) er
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
 	}
-	return commitEnd(ctx, tx, id, end)
+	return commitEnd(ctx, tx, id, end, nil)
 }
 
-func commitEnd(ctx context.Context, tx pgx.Tx, id string, end End) error {
+func commitEnd(ctx context.Context, tx pgx.Tx, id string, end End, last func(pgx.Tx) error) error {
 	record, err := endRun(ctx, tx, id, end)
 	if err != nil {
 		return err
+	}
+	if last != nil {
+		if err := last(tx); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err

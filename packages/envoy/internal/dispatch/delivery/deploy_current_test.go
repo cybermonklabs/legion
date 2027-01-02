@@ -71,11 +71,11 @@ func TestReceiptsAndThePointerAreAdmittedByOneSwitch(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	broker := events.NewBroker()
-	first, created, err := RecordDeploy(ctx, pool, broker, routeDeploy("renderer", 1))
+	first, created, err := RecordDeploy(ctx, pool, broker, routeDeploy("renderer", 1), nil)
 	if err != nil || !created {
 		t.Fatalf("record the first deploy = created %v, %v", created, err)
 	}
-	if _, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 2), receiptOfRun("before", 1)); !errors.Is(err, ErrDeployReceiptsNotAdmitted) {
+	if _, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 2), receiptOfRun("before", 1), nil); !errors.Is(err, ErrDeployReceiptsNotAdmitted) {
 		t.Fatalf("a receipt before the switch answered %v; want ErrDeployReceiptsNotAdmitted", err)
 	}
 	if rows := deployRowsOf(t, ctx, pool, "renderer"); rows != 1 {
@@ -91,7 +91,7 @@ func TestReceiptsAndThePointerAreAdmittedByOneSwitch(t *testing.T) {
 	case switched:
 		t.Fatal("receipts are admitted before any switch")
 	}
-	later, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("renderer", 2))
+	later, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("renderer", 2), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestReceiptsAndThePointerAreAdmittedByOneSwitch(t *testing.T) {
 	wantCurrent("before the switch, with deploys.current on an earlier row,", planted.ID)
 
 	admitReceipts(t, ctx, pool)
-	stored, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 5), receiptOfRun("after", 1))
+	stored, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 5), receiptOfRun("after", 1), nil)
 	if err != nil || stored.Status != ReceiptStored || stored.Outcome != OrderCurrent {
 		t.Fatalf("a receipt after the switch answered %+v, %v; want a stored row that is current", stored, err)
 	}
@@ -127,7 +127,7 @@ func TestReceiptsAndThePointerAreAdmittedByOneSwitch(t *testing.T) {
 	}
 	tie := routeDeploy("renderer", 6)
 	tie.DeployedAt = stored.Deploy.DeployedAt
-	tied, err := RecordReceiptDeploy(ctx, pool, broker, tie, receiptOfRun("tied", 1))
+	tied, err := RecordReceiptDeploy(ctx, pool, broker, tie, receiptOfRun("tied", 1), nil)
 	if err != nil || tied.Outcome != OrderSameClock {
 		t.Fatalf("a receipt at the current row's completion answered %+v, %v; want same_clock", tied, err)
 	}
@@ -145,7 +145,7 @@ func TestAnOldServersWriteIsReconciledBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	broker := events.NewBroker()
-	kept, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("renderer", 1))
+	kept, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("renderer", 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestOrderingAtAPairThatHoldsAReceipt(t *testing.T) {
 		t.Helper()
 		deploy := routeDeploy("renderer", commit)
 		deploy.DeployedAt = at
-		stored, err := RecordReceiptDeploy(ctx, pool, broker, deploy, receiptOfRun(key, 1))
+		stored, err := RecordReceiptDeploy(ctx, pool, broker, deploy, receiptOfRun(key, 1), nil)
 		if err != nil {
 			t.Fatalf("record %s: %v", key, err)
 		}
@@ -248,13 +248,13 @@ func TestOrderingAtAPairThatHoldsAReceipt(t *testing.T) {
 
 	stamped := routeDeploy("worker", 5)
 	stamped.DeployedAt = applied.Add(time.Hour)
-	legacy, _, err := RecordDeploy(ctx, pool, broker, stamped)
+	legacy, _, err := RecordDeploy(ctx, pool, broker, stamped, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	unproved := routeDeploy("worker", 6)
 	unproved.DeployedAt = applied
-	unresolved, err := RecordReceiptDeploy(ctx, pool, broker, unproved, receiptOfRun("unproved", 1))
+	unresolved, err := RecordReceiptDeploy(ctx, pool, broker, unproved, receiptOfRun("unproved", 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,13 +285,13 @@ func TestAnotherWriterReplayingAStoredKeyIsAConflict(t *testing.T) {
 	applied := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	first := routeDeploy("renderer", 1)
 	first.DeployedAt = applied
-	stored, err := RecordReceiptDeploy(ctx, pool, broker, first, receiptOfRun("apply-one", 1))
+	stored, err := RecordReceiptDeploy(ctx, pool, broker, first, receiptOfRun("apply-one", 1), nil)
 	if err != nil {
 		t.Fatalf("store the first Apply: %v", err)
 	}
 
 	same := first
-	again, err := RecordReceiptDeploy(ctx, pool, broker, same, receiptOfRun("apply-one", 1))
+	again, err := RecordReceiptDeploy(ctx, pool, broker, same, receiptOfRun("apply-one", 1), nil)
 	if err != nil || again.Deploy.ID != stored.Deploy.ID || again.Status != ReceiptAlreadyStore {
 		t.Fatalf("the recorder's own retry answered %+v, %v; want row %d already_stored", again, err, stored.Deploy.ID)
 	}
@@ -299,7 +299,7 @@ func TestAnotherWriterReplayingAStoredKeyIsAConflict(t *testing.T) {
 	other := first
 	service := "example-org/deployment/.github/workflows/other.yaml@refs/heads/main"
 	other.RecordedBy = model.Actor{Kind: "service", ID: "another-session", Service: &service, Proven: true}
-	replayed, err := RecordReceiptDeploy(ctx, pool, broker, other, receiptOfRun("apply-one", 1))
+	replayed, err := RecordReceiptDeploy(ctx, pool, broker, other, receiptOfRun("apply-one", 1), nil)
 	conflict := (*DeployReceiptConflict)(nil)
 	if !errors.As(err, &conflict) || conflict.Field != "writer" || conflict.Stored.ID != stored.Deploy.ID {
 		t.Fatalf("another writer replaying the key answered %+v, %v; want a conflict naming the writer at row %d",
@@ -427,7 +427,7 @@ func TestTheIndexKeepsOneCurrentRowToAPair(t *testing.T) {
 	broker := events.NewBroker()
 	var renderer []int64
 	for _, deploy := range []model.Deploy{routeDeploy("renderer", 1), routeDeploy("renderer", 2), routeDeploy("worker", 3)} {
-		written, _, err := RecordDeploy(ctx, pool, broker, deploy)
+		written, _, err := RecordDeploy(ctx, pool, broker, deploy, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -470,12 +470,12 @@ func TestAReceiptIsWholeAndItsKeyNamesOneRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	broker := events.NewBroker()
-	legacy, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("worker", 2))
+	legacy, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("worker", 2), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	admitReceipts(t, ctx, pool)
-	stored, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 1), receiptOfRun("keyed", 1))
+	stored, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 1), receiptOfRun("keyed", 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -736,14 +736,14 @@ func TestAPairWithNoCurrentRowIsGivenItsLatestBeforeAWriteCompares(t *testing.T)
 	adoptable := plant("indexer", 5)
 	receipt := receiptOfRun("adopt-unmarked", 1)
 	receipt.Adopts = &adoptable.ID
-	adopted, err := RecordReceiptDeploy(ctx, pool, broker, adoptable, receipt)
+	adopted, err := RecordReceiptDeploy(ctx, pool, broker, adoptable, receipt, nil)
 	if err != nil || adopted.Outcome != OrderCurrent || pointerOf(t, ctx, pool, "indexer") != adoptable.ID {
 		t.Fatalf("the adoption of the one row of a pair with no current row answered %+v, %v and left the pointer at %d; want current and row %d",
 			adopted, err, pointerOf(t, ctx, pool, "indexer"), adoptable.ID)
 	}
 
 	planted := plant("mapper", 8)
-	earlier, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("mapper", 6), receiptOfRun("before-the-planted-row", 1))
+	earlier, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("mapper", 6), receiptOfRun("before-the-planted-row", 1), nil)
 	if err != nil || earlier.Outcome != OrderUnresolved || pointerOf(t, ctx, pool, "mapper") != planted.ID {
 		t.Fatalf("an Apply earlier than the one row of a pair with no current row answered %+v, %v and left the pointer at %d; want order_unresolved and row %d",
 			earlier, err, pointerOf(t, ctx, pool, "mapper"), planted.ID)
@@ -766,18 +766,18 @@ func TestAPairWithNoCurrentRowIsGivenItsLatestBeforeAWriteCompares(t *testing.T)
 	}
 	before := mapperRows()
 	var notNewest *DeployNotNewest
-	if stored, created, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 7)); !errors.As(err, &notNewest) || notNewest.Current.ID != planted.ID {
+	if stored, created, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 7), nil); !errors.As(err, &notNewest) || notNewest.Current.ID != planted.ID {
 		t.Fatalf("a plain post earlier than the latest row of a pair with no current row answered %+v, created %v, %v; want DeployNotNewest naming row %d",
 			stored, created, err, planted.ID)
 	}
-	if stored, created, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 8)); err != nil || created || stored.ID != planted.ID {
+	if stored, created, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 8), nil); err != nil || created || stored.ID != planted.ID {
 		t.Fatalf("a repeat of the latest row's commit at a pair with no current row answered %+v, created %v, %v; want row %d and no new row",
 			stored, created, err, planted.ID)
 	}
 	if rows := mapperRows(); rows != before {
 		t.Fatalf("the refused post and the repeat left %d rows of mapper; want %d", rows, before)
 	}
-	if _, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 9)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 9), nil); err != nil {
 		t.Fatal(err)
 	}
 	if rows := currentRowsOf(t, ctx, pool, "mapper"); rows != 1 || pointerOf(t, ctx, pool, "mapper") != planted.ID {

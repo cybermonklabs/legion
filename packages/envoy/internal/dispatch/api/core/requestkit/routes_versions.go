@@ -32,7 +32,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 		ApproveOnly: declaration.ApproveOnly, ApproveApprovalAsks: declaration.ApproveApprovalAsks, Delegation: declaration.Delegation,
 		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, BodyLimit: declaration.BodyLimitForAPI(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
-		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
+		Reread: declaration.Reread, LastStep: declaration.LastStep, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm,
 		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, ResultsScope: declaration.ResultsScope, DeploysScope: declaration.DeploysScope,

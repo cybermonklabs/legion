@@ -428,7 +428,7 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 		go func() {
 			defer cancel()
 			var setupErr error
-			result, err := legion.RaiseFence(ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, legion.RaiseHooks{
+			result, err := legion.RaiseFence(ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, nil, legion.RaiseHooks{
 				BeforeLocks: func() {
 					close(queued)
 					select {
@@ -607,7 +607,7 @@ func (r *replay) probeRaise(epoch int64, holder string) error {
 	reached, done := make(chan struct{}), make(chan raised, 1)
 	go func() {
 		var setupErr error
-		result, err := legion.RaiseFence(ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, legion.RaiseHooks{
+		result, err := legion.RaiseFence(ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, nil, legion.RaiseHooks{
 			AfterGate: func() {
 				close(reached)
 				<-ctx.Done()
@@ -667,7 +667,7 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 		r.queuedRaise = done
 		go func() {
 			var setupErr error
-			result, err := legion.RaiseFence(r.ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project,
+			result, err := legion.RaiseFence(r.ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, nil,
 				legion.RaiseHooks{SetupFailed: func(err error) { setupErr = err }})
 			done <- raised{result: result, err: err, setupErr: setupErr}
 		}()

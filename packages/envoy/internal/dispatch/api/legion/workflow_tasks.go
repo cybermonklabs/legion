@@ -291,10 +291,6 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		appending = append(appending, event)
 		answer = take.TaskGrant
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	switch result := answer.(type) {
 	case taskReturnRefusal:
 		code, ok := apicode.ByName(result.Code)
@@ -302,8 +298,16 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 			s.WriteHandlerError(w, r, fmt.Errorf("unknown task return refusal code %q", result.Code))
 			return
 		}
-		s.WriteHandlerError(w, r, &apicode.Refused{Code: code, Message: result.Reason, Input: result.Input,
-			StatusOverride: result.Status, RetryAfter: result.RetryAfter, Scope: result.Scope})
+		var refusal error = &apicode.Refused{Code: code, Message: result.Reason, Input: result.Input,
+			StatusOverride: result.Status, RetryAfter: result.RetryAfter, Scope: result.Scope}
+		err := s.HandOverRefusal(w, r, tx, refusal)
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
+		if err != nil {
+			refusal = err
+		}
+		s.WriteHandlerError(w, r, refusal)
 		return
 	case taskReturnGrant:
 		if !changed {
@@ -311,8 +315,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		}
 		answer = result.TaskGrant
 	}
-	s.Publish(ctx, appending...)
-	core.WriteJSON(w, http.StatusOK, answer)
+	s.CommitAnswer(w, r, tx, http.StatusOK, answer, appending...)
 }
 
 func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {

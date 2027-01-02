@@ -78,7 +78,7 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	annotation, err = s.recordResultSupersession(r.Context(), id, annotation, callerProject)
+	annotation, err = s.recordResultSupersession(w, r, id, annotation, callerProject)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -101,7 +101,10 @@ func (s *Server) authorizeStoredSupersession(w http.ResponseWriter, r *http.Requ
 	return stored, err == nil
 }
 
-func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResultSupersession, error) {
+func (s *Server) recordResultSupersession(
+	w http.ResponseWriter, r *http.Request, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie,
+) (displaymodel.CheckResultSupersession, error) {
+	ctx := r.Context()
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
@@ -166,6 +169,9 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 		ResultID: current.ID, Supersedes: annotation.Supersedes, CheckBlockID: current.CheckBlockID,
 	}))
 	if err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
+	if err := core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: annotation, Events: []model.Event{event}}); err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

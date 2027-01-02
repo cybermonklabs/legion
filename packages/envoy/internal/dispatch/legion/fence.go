@@ -279,13 +279,16 @@ const (
 //   - the fence, read again, and then the raised epoch, written where it is above it: where a raise
 //     to that epoch or above committed while this one waited, it changes nothing and answers the
 //     fence as it stands (Raised false);
+//   - last, nil where the caller has none, with what the raise did: an error of it rolls the raise back;
 //   - the commit.
 //
 // A wait that outlasts its bound (55P03 lock_not_available) answers ErrFenceBusy, and the raise
 // changes nothing. A raise of one project takes no lock of another's, but a gate two projects'
 // keys share. RaiseFence is the one writer of legion_fences outside the migrations and
 // tests.
-func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int64, by string, hooks RaiseHooks) (RaiseResult, error) {
+func RaiseFence(
+	ctx context.Context, pool *store.Pool, project string, epoch int64, by string, last func(pgx.Tx, RaiseResult) error, hooks RaiseHooks,
+) (RaiseResult, error) {
 	read, err := ReadFence(ctx, pool, project)
 	hooks.afterSetupFailed(err)
 	if err != nil {
@@ -341,8 +344,14 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 		}
 		fence.RaisedAt, fence.RaisedBy = &raisedAt, &raisedBy
 	}
+	result := RaiseResult{Raised: raised, Fence: fence}
+	if last != nil {
+		if err := last(tx, result); err != nil {
+			return failed(err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return failed(fmt.Errorf("commit: %w", err))
 	}
-	return RaiseResult{Raised: raised, Fence: fence}, nil
+	return result, nil
 }

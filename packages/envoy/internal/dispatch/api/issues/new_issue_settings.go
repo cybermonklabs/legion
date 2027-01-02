@@ -182,11 +182,7 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, set)
+	s.CommitAnswer(w, r, tx, http.StatusOK, set)
 }
 
 func (s *Server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) {
@@ -206,9 +202,5 @@ func (s *Server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	s.CommitAnswer(w, r, tx, http.StatusNoContent, nil)
 }

@@ -86,7 +86,12 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "this Dispatch does not let the project be made private")
 		return
 	}
-	answer, ok := s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	var behind error
+	if private && s.Deps.AwaitPrivateListed != nil {
+		behind = core.Errorf(apicode.PrivateListBehind, "the project is private in Dispatch, but Envoy's list of private projects does not hold it yet; "+
+			"Dispatch goes on adding it, and the same request with a new Idempotency-Key waits again")
+	}
+	answer, ok := s.writeProjectAccess(w, r, by, "", behind, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
 		if input.Visibility != nil {
@@ -114,19 +119,49 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if private && s.Deps.AwaitPrivateListed != nil {
-		visibility, err := s.Deps.AwaitPrivateListed(r.Context(), answer.Project)
-		if err != nil {
-			slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list of private projects does not hold it yet",
-				"project", answer.Project, "error", err)
-			core.WriteError(w, r, apicode.PrivateListBehind, "the project is private in Dispatch, but Envoy's list of private projects does not hold it yet; "+
-				"Dispatch goes on adding it, and the same request with a new Idempotency-Key waits again")
+	if behind != nil {
+		visibility, listed := s.awaitPrivateListed(r, answer.Project)
+		if !listed {
+			s.WriteHandlerError(w, r, behind)
 			return
 		}
 		answer = s.accessAfterWait(r, answer)
 		answer.Visibility = visibility
 	}
 	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) awaitPrivateListed(r *http.Request, project string) (visibility string, listed bool) {
+	visibility, err := s.Deps.AwaitPrivateListed(r.Context(), project)
+	if err != nil {
+		slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list of private projects does not hold it yet",
+			"project", project, "error", err)
+	}
+	return visibility, err == nil
+}
+
+func (s *Server) privateListedNow(r *http.Request) (*core.WriteAnswer, error) {
+	if s.Deps.AwaitPrivateListed == nil {
+		return nil, nil
+	}
+	_, err := s.accessRecordNow(r)
+	var answer model.ProjectAccess
+	var visibility string
+	if err == nil {
+		var listed bool
+		if visibility, listed = s.awaitPrivateListed(r, r.PathValue("key")); !listed {
+			return nil, nil
+		}
+		answer, err = s.accessRecordNow(r)
+	}
+	switch {
+	case errors.Is(err, access.ErrProjectNotFound):
+		return nil, core.Errorf(apicode.ProjectNotFound, "%s", err.Error())
+	case err != nil:
+		return nil, err
+	}
+	answer.Visibility = visibility
+	return &core.WriteAnswer{Status: http.StatusOK, Body: answer}, nil
 }
 
 func (s *Server) accessAfterWait(r *http.Request, written model.ProjectAccess) model.ProjectAccess {
@@ -175,7 +210,7 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	if remove {
 		removed = person
 	}
-	answer, ok := s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	answer, ok := s.writeProjectAccess(w, r, by, removed, nil, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		if !remove {
 			answer, event, err := access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
 			if err != nil || event.ID == 0 {
@@ -235,7 +270,7 @@ func (s *Server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 	return true
 }
 
-func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
+func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string, pending error,
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) (model.ProjectAccess, bool) {
 	ctx, key := r.Context(), r.PathValue("key")
 	var owner *string
@@ -257,7 +292,15 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		s.writeAccessError(w, r, err)
 		return model.ProjectAccess{}, false
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if pending != nil {
+		err = s.HandOverRefusalUntil(w, r, tx, pending, appended...)
+	} else {
+		err = core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer, Events: appended})
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.ProjectAccess{}, false
 	}

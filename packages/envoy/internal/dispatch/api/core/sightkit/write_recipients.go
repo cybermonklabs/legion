@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -39,6 +40,7 @@ type WriteValueResponse struct {
 type WriteEventCapture struct {
 	mu       sync.Mutex
 	Ids      []int64 `json:"-" dispatch:"private"`
+	apart    []int64
 	closed   bool
 	Complete bool `json:"-" dispatch:"private"`
 }
@@ -59,6 +61,42 @@ func (capture *WriteEventCapture) Finish() []int64 {
 	defer capture.mu.Unlock()
 	capture.closed = true
 	return capture.Ids
+}
+
+// Appended is whom a write names before its transaction ends: the events that it observed and appended, and nobody yet.
+// An event that the transaction has not stored yet has no id, and is refused.
+func (capture *WriteEventCapture) Appended(appended []model.Event) (*model.WriteRecipients, error) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	ids := append([]int64{}, capture.Ids...)
+	for _, event := range appended {
+		if event.ID == 0 {
+			return nil, fmt.Errorf("the answer of a write names its event %s before the event is stored", event.Type)
+		}
+		if !capture.closed && !slices.Contains(ids, event.ID) {
+			ids = append(ids, event.ID)
+		}
+	}
+	return &model.WriteRecipients{Known: capture.Complete, Items: []model.WriteRecipient{}, EventIDs: ids}, nil
+}
+
+func (capture *WriteEventCapture) observed() (ids, apart []int64, complete bool) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	return slices.Clone(capture.Ids), slices.Clone(capture.apart), capture.Complete
+}
+
+// LeaveOut says that the answer of the write of ctx leaves out events that the write stored.
+func LeaveOut(ctx context.Context, events ...model.Event) {
+	capture, _ := ctx.Value(WriteCaptureKey{}).(*WriteEventCapture)
+	if capture == nil {
+		return
+	}
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	for _, event := range events {
+		capture.apart = append(capture.apart, event.ID)
+	}
 }
 
 type WriteCaptureKey struct{}

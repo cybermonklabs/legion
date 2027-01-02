@@ -115,7 +115,7 @@ func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, re
 			unrepaired = append(unrepaired, issues[index:]...)
 			break
 		}
-		repair, err := issuekit.Of(s.Server).RepairIssueAsksOf(ctx, issueKey)
+		repair, err := issuekit.Of(s.Server).RepairIssueAsksOf(ctx, issueKey, nil)
 		if err != nil {
 			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", docs.LoggedError(err))
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))

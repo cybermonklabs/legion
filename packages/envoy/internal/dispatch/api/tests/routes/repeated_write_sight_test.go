@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func countWritten(t *testing.T, database *store.Store) (written string) {
@@ -410,6 +411,57 @@ func agentHolding(t *testing.T, rig *testserver.BrokerTokenRig, name string, sha
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		return rig.Serve(request)
 	}}
+}
+
+func TestAMessageKeepsItsSenderAndItsEventsWhereItsServerDiedAtTheDelivery(t *testing.T) {
+	t.Parallel()
+	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules, EnvoyURL: listener.URL})
+	(*api.ServerRequestKeyRenewalForTest(rig.Served)) = apitest.PastTheRun
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
+	testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
+	testserver.SeedProject(t, rig, repeatsOpen, "Open")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
+	apitest.SeedExec(t, rig.Database, "place the recipient in the open project", `insert into session_projects (session_id, project_key) values ('s1', $1)`, repeatsOpen)
+	sender, another := agentOfThePerson(t, rig, "the sender", repeatsOpen), agentOfThePerson(t, rig, "another agent of the person", repeatsOpen)
+	input := map[string]any{"body": "What of HIDDEN?", "delivery": "steer"}
+	key := uuid.NewString()
+	type sent struct {
+		ID         string                `json:"id"`
+		Recipients model.WriteRecipients `json:"write_recipients"`
+	}
+	committed, release := testserver.HoldAfterTheNextDeliveryCommit(t, rig.Served)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- sender.send(t, "/api/v2/agents/s1/messages", input, key) }()
+	testwait.Receive(t, "the first send to commit", committed)
+	apitest.SeedExec(t, rig.Database, "the lease of the first server lapses", `
+		update request_keys set leased_at = now() - interval '2 minutes' where idempotency_key like '%' || $1`, key)
+	var message string
+	var created int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select payload ->> 'id', id from events where type = 'comment.created' order by id desc limit 1`).Scan(&message, &created); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := another.send(t, "/api/v2/agents/s1/messages", input, key)
+	if refused.Code < http.StatusBadRequest && !strings.Contains(refused.Body.String(), contracts.IdempotencyAnswerNotKept) ||
+		strings.Contains(refused.Body.String(), message) || strings.Contains(refused.Body.String(), repeatsHidden) {
+		t.Errorf("another agent repeats: %d %s, want a refusal without the message", refused.Code, refused.Body.String())
+	}
+	again := sender.send(t, "/api/v2/agents/s1/messages", input, key)
+	if repeat := apitest.DecodeBody[sent](t, again); !isKeptAnswer(again, http.StatusCreated) || repeat.ID != message || !slices.Contains(repeat.Recipients.EventIDs, created) {
+		t.Errorf("the sender repeats: %d %s, want message %s and its event %d", again.Code, again.Body.String(), message, created)
+	}
+	release()
+	first := apitest.AwaitResponse(t, answered)
+	requireWritten(t, "the first send", first, http.StatusCreated)
+	if answer := apitest.DecodeBody[sent](t, first); answer.ID != message || !slices.Contains(answer.Recipients.EventIDs, created) {
+		t.Errorf("the first send answers %s, want message %s and its event %d", first.Body.String(), message, created)
+	}
+	testserver.SettledMessageDelivery(t, rig.Database, message, 1)
+	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
+		t.Errorf("listener sends = %v, want the one of the first request", got)
+	}
 }
 
 func TestAKeptAnswerGoesOnlyToWhoSeesWhatItNames(t *testing.T) {
@@ -894,7 +946,7 @@ func TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool(t *testing.T
 	var running atomic.Bool
 	running.Store(true)
 	ctx := context.WithValue(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}), core.RequestKeyClaimKey{}, claim)
-	ctx = store.WithBeforeCommit(ctx, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return "" }))
+	ctx = store.WithBeforeCommit(ctx, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return "" }, nil))
 	tx, err := requests.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

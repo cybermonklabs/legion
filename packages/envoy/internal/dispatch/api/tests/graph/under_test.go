@@ -613,11 +613,6 @@ func TestARepeatOfAWriteUnderItsIssueAnswersUnderAgain(t *testing.T) {
 func TestARepeatAfterALostAnswerOfACommentUnderItsIssueAnswersUnderAgain(t *testing.T) {
 	t.Parallel()
 	f := newUnderFixture(t)
-	ctx := context.Background()
-	if _, err := f.database.Pool.Exec(ctx, `create function lose_under_answer() returns trigger language plpgsql as $$ begin raise exception 'the test loses the answer'; end $$;
-		create trigger lose_under_answer before update on request_keys for each row when (new.idempotency_key like 'under-lost-%' and new.status is not null) execute function lose_under_answer()`); err != nil {
-		t.Fatal(err)
-	}
 	under := "dispatch://" + f.issue
 	writes := []struct {
 		name, path string
@@ -634,9 +629,7 @@ func TestARepeatAfterALostAnswerOfACommentUnderItsIssueAnswersUnderAgain(t *test
 			t.Fatalf("%s: status=%d body=%s, want 201", write.name, first.Code, first.Body.String())
 		}
 		ids[write.name] = apitest.DecodeBody[writtenUnder](t, first).ID
-	}
-	if _, err := f.database.Pool.Exec(ctx, `drop trigger lose_under_answer on request_keys; update request_keys set leased_at=now()-interval '1 hour' where idempotency_key like 'under-lost-%'`); err != nil {
-		t.Fatal(err)
+		apitest.LoseAnswer(t, f.database, keys[write.name])
 	}
 	for _, write := range writes {
 		again := apitest.KeyedRequest(t, f.handler, http.MethodPost, write.path, write.body, "alice", keys[write.name])

@@ -47,7 +47,9 @@ func (s *Server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cancelled, err := s.cancelGoingRun(r.Context(), request.ID, ending)
+	cancelled, err := s.cancelGoingRun(r.Context(), request.ID, ending, func(tx pgx.Tx, cancelled goingCancellation) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: cancelled})
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		WriteGoingRequestNotFound(w, r)
 		return
@@ -56,25 +58,30 @@ func (s *Server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, goingCancellation{ID: request.ID, CancelledAt: cancelled})
+	routing.WriteJSON(w, http.StatusOK, cancelled)
 }
 
-func (s *Server) cancelGoingRun(ctx context.Context, requestID, code string) (time.Time, error) {
+func (s *Server) cancelGoingRun(
+	ctx context.Context, requestID, code string, last func(pgx.Tx, goingCancellation) error,
+) (goingCancellation, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return time.Time{}, err
+		return goingCancellation{}, err
 	}
 	defer tx.Rollback(ctx)
 	if _, err := endGoingRun(ctx, tx, requestID, going.Fault(code)); err != nil {
-		return time.Time{}, err
+		return goingCancellation{}, err
 	}
-	var cancelled time.Time
+	cancelled := goingCancellation{ID: requestID}
 	if err := tx.QueryRow(ctx, `
 		update going_requests set cancelled_at = coalesce(cancelled_at, now())
 		where id = $1::uuid
 		returning cancelled_at
-	`, requestID).Scan(&cancelled); err != nil {
-		return time.Time{}, err
+	`, requestID).Scan(&cancelled.CancelledAt); err != nil {
+		return goingCancellation{}, err
+	}
+	if err := last(tx, cancelled); err != nil {
+		return goingCancellation{}, err
 	}
 	return cancelled, tx.Commit(ctx)
 }

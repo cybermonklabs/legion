@@ -730,13 +730,17 @@ func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
+	texttrees.ShapeBuilt(texttrees.Wanted(r), report.shape)
+	err = core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: report, Events: events})
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.Publish(ctx, events...)
 	s.Deps.Docs.PublishRoomSignals(report.signals)
-	texttrees.ShapeBuilt(texttrees.Wanted(r), report.shape)
 	if !report.DryRun {
 		graphkit.Of(s.Server).StoreDisplayTrees(ctx, key, graphkit.WalkedTexts(report.texts)...)
 	}

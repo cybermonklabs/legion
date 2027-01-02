@@ -3,6 +3,7 @@ package issuekit
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 
@@ -265,6 +266,11 @@ func (w *issueWrite) endOutage(ctx context.Context) (*IssueWriteResult, error) {
 	replayed, err := w.call.OutageEnd.Prepare(ctx, w.opened.Tx, w.call.Key)
 	if err != nil || !replayed {
 		return nil, err
+	}
+	if w.call.Last != nil {
+		if err := w.call.Last(w.opened.Tx, core.WriteAnswer{Status: http.StatusOK}); err != nil {
+			return nil, err
+		}
 	}
 	return &IssueWriteResult{}, w.opened.Tx.Commit(ctx)
 }

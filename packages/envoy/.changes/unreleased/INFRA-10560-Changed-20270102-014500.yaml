@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A write under an `Idempotency-Key` stores its answer in the same commit as the write, so a repeat gets the first
+  answer also where the server ended right after that commit, and no longer `409 KEY_COMMITTED`. Where a step after
+  the commit gives a part of the answer, such as `lost_ops` of a document edit, the commit stores the answer with that
+  part as not known: a repeat gets the full answer once the step ran, or the stored one after the lease of a server
+  that ended in the step. `409 KEY_COMMITTED` stays for a write whose answer held a secret, for a write of several
+  commits that did not finish and for a key of an earlier build.
+time: 2027-01-02T01:45:00Z
+custom:
+  Issue: INFRA-10560

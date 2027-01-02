@@ -256,11 +256,6 @@ func (s *Server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
 	answer := priorityAnswer(displaymodel.Priority{
 		ID:          id,
 		Title:       input.Title,
@@ -271,8 +266,9 @@ func (s *Server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
 		MadeAt:      at,
 		MadeBy:      actor,
 	}, texttrees.Wanted(r))
-	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, input.Description)
-	routing.WriteJSON(w, http.StatusCreated, answer)
+	if s.CommitAnswer(w, r, tx, http.StatusCreated, answer, event) {
+		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, input.Description)
+	}
 }
 
 type patchPriorityInput struct {
@@ -424,16 +420,10 @@ func (s *Server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
 	answer := priorityAnswer(priorityFrom(node), texttrees.Wanted(r))
-	if input.Description != nil {
+	if s.CommitAnswer(w, r, tx, http.StatusOK, answer, event) && input.Description != nil {
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, *input.Description)
 	}
-	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func patchExpected(input patchPriorityInput) (map[string][]string, string) {

@@ -58,7 +58,7 @@ func TestADeployFanOutWaitsForABusyIssueBeforeItLocksOrChangesARow(t *testing.T)
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	busy, free := seedLiveCheck(t, ctx, pool, 1101, ""), seedLiveCheck(t, ctx, pool, 1102, "")
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1), nil); err != nil {
 		t.Fatal(err)
 	}
 

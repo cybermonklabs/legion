@@ -1,6 +1,5 @@
 import { writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { IDEMPOTENCY_LEASE_MS } from "@legion/contracts/dispatch-api-limits";
 
 import { FIRST_BACKOFF_MS, KEYED_SEND_ATTEMPT_MS } from "../web/src/features/writes/keyed-write";
 import { setLiveSessions } from "./agents";
@@ -21,7 +20,7 @@ import { processPinCookie } from "./harness-processes";
 import { forgetKilledProcess, liveProcesses } from "./killed-process";
 import { killProcess } from "./process-control";
 import { sql } from "./psql";
-import type { ProxiedRequest } from "./round-robin-proxy";
+import type { ProxiedRequest, WithheldAnswer } from "./round-robin-proxy";
 import { sqlLiteral } from "./seed";
 import { type Browser, expect, type Locator, type Page, type TestInfo } from "./test";
 import { asUser } from "./users";
@@ -324,7 +323,7 @@ interface InsertRecord {
   readonly leftAt: number | null;
   readonly cancelledAt: number | null;
   readonly refusedAt: number | null;
-  readonly pid: number;
+  readonly pid: number | null;
   readonly held: boolean;
   readonly action: "hold" | "refuse";
   endedAt?: number;
@@ -340,8 +339,45 @@ interface TriggerRecord {
 interface Fault {
   readonly record: () => Promise<TriggerRecord>;
   readonly remove: () => Promise<void>;
-  readonly releaseAnswer?: () => Promise<void>;
   readonly releaseHold?: () => Promise<void>;
+}
+
+async function withholdAnswers(timeline: Timeline): Promise<Fault> {
+  const own = async (path: string): Promise<void> => {
+    const response = await fetch(`${baseUrl}/_proxy/withheld/${path}`, { method: "POST" });
+    expect(response.status, `POST /_proxy/withheld/${path}`).toBe(204);
+  };
+  await own(`start?${new URLSearchParams({ method: "POST", path: DEFINITIONS_PATH })}`);
+  timeline.add("answers-withheld", { method: "POST", path: DEFINITIONS_PATH });
+  let released = false;
+  let withheld: readonly WithheldAnswer[] = [];
+  const record = async (): Promise<TriggerRecord> => {
+    if (!released) {
+      const response = await fetch(`${baseUrl}/_proxy/withheld`);
+      expect(response.ok).toBe(true);
+      withheld = (await response.json()) as WithheldAnswer[];
+    }
+    return {
+      at: Date.now(),
+      attempts: withheld.length,
+      inserts: withheld.map(({ at }, index) => ({
+        action: "hold",
+        cancelledAt: null,
+        enteredAt: at,
+        held: !released,
+        leftAt: null,
+        n: index + 1,
+        pid: null,
+        refusedAt: null,
+      })),
+    };
+  };
+  const release = async () => {
+    await record();
+    released = true;
+    await own("stop");
+  };
+  return { record, releaseHold: release, remove: release };
 }
 
 async function installTrigger(
@@ -349,14 +385,9 @@ async function installTrigger(
   askId: string,
   timeline: Timeline
 ): Promise<Fault> {
-  const table = letter === "g" ? "request_keys" : "definitions";
   const action = letter === "f" || letter === "i" ? "refuse" : "hold";
   const seconds = action === "hold" && letter !== "d" ? 200 : null;
   const released = `${SCHEMA}.released`;
-  const condition =
-    letter === "g"
-      ? `old.status is null and new.status is not null and new.method = 'POST' and new.path = '${DEFINITIONS_PATH}'`
-      : `new.ask_id::text = ${sqlLiteral(askId)}`;
   await sql(
     "begin",
     `create schema ${SCHEMA}`,
@@ -374,7 +405,7 @@ async function installTrigger(
     `create function ${SCHEMA}.fault() returns trigger language plpgsql as $$
       declare n bigint;
       begin
-        if ${condition} then
+        if new.ask_id::text = ${sqlLiteral(askId)} then
           n := nextval('${SCHEMA}.attempts');
           perform setval(format('${SCHEMA}.entered_%s', n)::regclass, ${NOW_MS});
           perform setval(format('${SCHEMA}.pid_%s', n)::regclass, pg_backend_pid());
@@ -412,7 +443,7 @@ async function installTrigger(
         end if;
         return new;
       end $$`,
-    `create trigger define_fault before ${letter === "g" ? "update" : "insert"} on ${table}
+    `create trigger define_fault before insert on definitions
       for each row execute function ${SCHEMA}.fault()`,
     "commit"
   );
@@ -420,7 +451,6 @@ async function installTrigger(
     action,
     releasedBy: action === "refuse" ? null : seconds === null ? "row" : "sleep or Dispatch",
     seconds,
-    table,
   });
   const lastHeldAt = new Map<number, number>();
   const polledEndAt = new Map<number, number>();
@@ -486,19 +516,8 @@ async function installTrigger(
       );
     }
   };
-  const dropTrigger = async () => {
-    await endSleepers();
-    await sql(`drop trigger if exists define_fault on ${table}`);
-  };
   return {
     record,
-    releaseAnswer:
-      letter !== "g"
-        ? undefined
-        : async () => {
-            await dropTrigger();
-            timeline.add("answer-trigger-dropped", {});
-          },
     releaseHold:
       (action === "hold" && seconds === null) || letter === "i"
         ? async () => {
@@ -506,7 +525,8 @@ async function installTrigger(
           }
         : undefined,
     remove: async () => {
-      await dropTrigger();
+      await endSleepers();
+      await sql("drop trigger if exists define_fault on definitions");
       await sql(`drop schema ${SCHEMA} cascade`);
     },
   };
@@ -521,41 +541,27 @@ async function definitions(askId: string): Promise<Fields[]> {
     .map((line) => JSON.parse(line) as Fields);
 }
 
-async function lapseDefinitionLease(
+async function expectDefinitionAnswerUnder(
   login: string,
   key: string,
   definitionId: string,
   timeline: Timeline
 ): Promise<void> {
-  const identity = `login = ${sqlLiteral(login)} and idempotency_key = ${sqlLiteral(key)}`;
   const row = JSON.parse(
     await sql(`select coalesce((select json_build_object(
       'method', method, 'path', path, 'status', status, 'committedAt', committed_at,
-      'leasedAt', leased_at, 'definitionId', recovery->>'definition_id')
-      from request_keys where ${identity}), 'null'::json)`)
+      'definitionId', convert_from(response, 'UTF8')::json->>'id')
+      from request_keys where login = ${sqlLiteral(login)} and idempotency_key = ${sqlLiteral(key)}),
+      'null'::json)`)
   ) as Fields | null;
-  timeline.add("definition-key-before-lease-lapse", { key, login, row });
-  expect(
-    row,
-    `(g) Define key ${key} held a committed definition but no answer after SIGKILL`
-  ).toEqual({
+  timeline.add("definition-key-after-kill", { key, login, row });
+  expect(row, `(g) Define key ${key} held the definition's answer after SIGKILL`).toEqual({
     committedAt: expect.any(String),
     definitionId,
-    leasedAt: expect.any(String),
     method: "POST",
     path: DEFINITIONS_PATH,
-    status: null,
+    status: 201,
   });
-  const leasedAt = await sql(`with lapsed as (
-    update request_keys
-    set leased_at = now() - make_interval(secs => ${IDEMPOTENCY_LEASE_MS / 1_000 + 1})
-    where ${identity} and method = 'POST' and path = '${DEFINITIONS_PATH}'
-      and status is null and committed_at is not null and leased_at is not null
-      and recovery->>'definition_id' = ${sqlLiteral(definitionId)}
-    returning leased_at
-  ) select leased_at from lapsed`);
-  expect(leasedAt, `(g) the pending lease for Define key ${key} was aged`).not.toBe("");
-  timeline.add("definition-key-lease-lapsed", { definitionId, key, leasedAt, login });
 }
 
 function rulesFor(letter: DefineCase, link: string): FakeModelRule[] {
@@ -696,7 +702,9 @@ export async function checkDefineEnds(
     const hand = await openSurface(page, "inbox row", seeded);
     await hand.grab();
     await selectWords(hand.question, WORDS);
-    if (["d", "e", "f", "g", "h", "i"].includes(letter)) {
+    if (letter === "g") {
+      fault = await withholdAnswers(timeline);
+    } else if (["d", "e", "f", "h", "i"].includes(letter)) {
       fault = await installTrigger(letter, seeded.askId, timeline);
     }
     await watchPage(page);
@@ -775,8 +783,9 @@ export async function checkDefineEnds(
         killedAt = Date.now();
         killedAtDatabase = await sql("select now()");
         timeline.add("process-killed", { process: "a", signal: "SIGKILL" }, killedAt);
-        await fault?.releaseAnswer?.();
-        await lapseDefinitionLease(committed.person, firstSend.key, committed.id, timeline);
+        await expectDefinitionAnswerUnder(committed.person, firstSend.key, committed.id, timeline);
+        await fault?.releaseHold?.();
+        timeline.add("answers-released", {});
       }
       const now = await clock.now();
       const watchUntil = Math.min(
@@ -851,10 +860,10 @@ export async function checkDefineEnds(
       }
     }
     if (fault !== undefined) {
-      expect(lastFault?.attempts, "the trigger saw an insert/update").toBeGreaterThan(0);
+      expect(lastFault?.attempts, "the fault saw an insert or an answer").toBeGreaterThan(0);
       expect(
         lastFault?.attempts,
-        "every trigger attempt fits its durable record"
+        "every attempt fits the fault's durable record"
       ).toBeLessThanOrEqual(RECORD_SLOTS);
       expect(lastFault?.inserts).toHaveLength(lastFault?.attempts ?? 0);
     }
@@ -931,7 +940,7 @@ export async function checkDefineEnds(
       expect(killedAt, "(g) the committing process stopped while its answer was held").toEqual(
         expect.any(Number)
       );
-      expect(lastFault?.inserts[0]?.leftAt, "(g) the answer update never finished").toBeNull();
+      expect(lastFault?.inserts[0]?.leftAt, "(g) the answer never went on to the page").toBeNull();
       expect(ui.sends[0]?.status ?? 0, "(g) the original send got no successful answer").not.toBe(
         201
       );

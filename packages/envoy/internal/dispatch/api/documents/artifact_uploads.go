@@ -505,17 +505,37 @@ func (s *Server) storeArtifact(
 			r.Context(), tx, core.RouteName(r.Context()), *target.IssueKey, actor, documentkit.AdviceAsks{}, *destination.IssueStatus, "", false,
 		)
 	}
-	s.PublishFirst(r.Context(), ledger, published...)
-	var responsePayload any
-	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		responsePayload, err = answer.body(ctx, tx, artifact, version)
-		return err
-	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	var blocks *displaymodel.DocumentBlocks
+	if kind == "doc" {
+		blocks = documentkit.DocumentBlocksFor(documentReadBack, documentMarkdown)
 	}
+	if advice != nil {
+		advice.DocumentBlocks = blocks
+		advice.SupersededApproval = superseded
+		advice.MovedApprovalRequest = moved
+	}
+	s.PublishFirst(r.Context(), ledger, published...)
 	if input.FilePicker && target.Session != "" {
 		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
+	}
+	var responsePayload any
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, func(ctx context.Context, tx pgx.Tx) (err error) {
+		responsePayload, err = answer.body(ctx, tx, artifact, version)
+		return err
+	}, func() core.WriteAnswer {
+		switch {
+		case advice != nil:
+			responsePayload = displaymodel.WithAdvice(responsePayload, advice)
+		case blocks != nil || superseded != nil || moved != nil:
+			responsePayload = displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
+				DocumentBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
+			})
+		}
+		return core.WriteAnswer{Status: http.StatusCreated, Body: responsePayload, Events: core.AppendedEvents(published...)}
+	})); err != nil {
+		accesslog.NoteFilePickerUpload(r.Context(), "", 0)
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	if !created && !converted && input.Precondition == nil {
 		switch {
@@ -528,24 +548,7 @@ func (s *Server) storeArtifact(
 	if kind == "doc" {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	var blocks *displaymodel.DocumentBlocks
-	if kind == "doc" {
-		blocks = documentkit.DocumentBlocksFor(documentReadBack, documentMarkdown)
-	}
-	if advice != nil {
-		advice.DocumentBlocks = blocks
-		advice.SupersededApproval = superseded
-		advice.MovedApprovalRequest = moved
-	}
-	if target.IssueKey != nil && advice != nil {
-		routing.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(responsePayload, advice))
-	} else if blocks != nil || superseded != nil || moved != nil {
-		routing.WriteJSON(w, http.StatusCreated, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
-			DocumentBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
-		}))
-	} else {
-		routing.WriteJSON(w, http.StatusCreated, responsePayload)
-	}
+	routing.WriteJSON(w, http.StatusCreated, responsePayload)
 }
 
 func artifactKind(mediaType, declared string, content []byte) (kind, storedType string) {

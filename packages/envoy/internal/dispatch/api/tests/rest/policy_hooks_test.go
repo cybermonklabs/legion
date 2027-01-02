@@ -45,6 +45,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Shape":                  "the declaration's answer types, of which the success answer's type is compared below",
 		"Recovery":               "the handler of a keyed row that recovers, with its keyed hooks, bound to the server",
 		"Reread":                 "a keyed hook that takes the server",
+		"LastStep":               "a keyed hook that takes the server",
 		"KeyedFor":               "a keyed hook of the row",
 		"Successor":              "where the route moves, which the mount decides",
 		"Internal":               "the row's address under /api/internal, which the mount reads and no layer reads",

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -162,14 +161,11 @@ func (s *Server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
+	var appended []model.Event
 	if event != nil {
-		s.Publish(ctx, *event)
+		appended = append(appended, *event)
 	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	s.CommitAnswer(w, r, tx, http.StatusOK, answer, appended...)
 }
 
 func (s *Server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {

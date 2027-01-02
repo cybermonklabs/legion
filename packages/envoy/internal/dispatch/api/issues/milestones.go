@@ -179,7 +179,7 @@ func (s *Server) IssueMilestoneMembers(ctx context.Context, issue string) ([]Mil
 
 func (s *Server) patchMilestones(w http.ResponseWriter, r *http.Request, raw json.RawMessage) {
 	issue := r.PathValue("key")
-	answer, err := s.milestonesAnswer(r, raw, issue)
+	answer, err := s.milestonesAnswer(w, r, raw, issue)
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, issue))
 		return
@@ -187,7 +187,7 @@ func (s *Server) patchMilestones(w http.ResponseWriter, r *http.Request, raw jso
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) milestonesAnswer(r *http.Request, raw json.RawMessage, issue string) (IssueMilestoneAnswer, error) {
+func (s *Server) milestonesAnswer(w http.ResponseWriter, r *http.Request, raw json.RawMessage, issue string) (IssueMilestoneAnswer, error) {
 	ctx := r.Context()
 	if err := requireIssuePartAlone(r, "milestones"); err != nil {
 		return IssueMilestoneAnswer{}, err
@@ -217,10 +217,15 @@ func (s *Server) milestonesAnswer(r *http.Request, raw json.RawMessage, issue st
 	if err != nil {
 		return IssueMilestoneAnswer{}, err
 	}
-	return s.commitMilestones(ctx, issue, writer, ids, changes)
+	return s.commitMilestones(ctx, issue, writer, ids, changes, func(tx pgx.Tx, answer IssueMilestoneAnswer, events []model.Event) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer, Events: events})
+	})
 }
 
-func (s *Server) commitMilestones(ctx context.Context, issue string, writer core.IssueWriter, ids []string, changes map[string]*MilestoneInput) (IssueMilestoneAnswer, error) {
+func (s *Server) commitMilestones(
+	ctx context.Context, issue string, writer core.IssueWriter, ids []string, changes map[string]*MilestoneInput,
+	last func(tx pgx.Tx, answer IssueMilestoneAnswer, events []model.Event) error,
+) (IssueMilestoneAnswer, error) {
 	var result IssueMilestoneAnswer
 	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
@@ -415,12 +420,17 @@ func (s *Server) commitMilestones(ctx context.Context, issue string, writer core
 		if err != nil {
 			return result, err
 		}
+	}
+	result.Milestones = milestoneMembers(ctx, records, tasks, summaries)
+	if len(events) > 0 {
+		if err := last(tx, result, events); err != nil {
+			return result, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return result, err
 		}
 		s.Publish(ctx, events...)
 	}
-	result.Milestones = milestoneMembers(ctx, records, tasks, summaries)
 	return result, nil
 }
 

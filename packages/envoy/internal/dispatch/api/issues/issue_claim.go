@@ -97,10 +97,8 @@ type claimChange struct {
 }
 
 type claimApplied struct {
-	issue               model.Issue
-	legionManagedStatus *bool
-	event               model.Event
-	checkInEvents       []model.Event
+	answer core.ClaimAnswer
+	events []model.Event
 }
 
 const claimWalkTimeout = 500 * time.Millisecond
@@ -125,11 +123,13 @@ func (s *Server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key st
 }
 
 func (s *Server) claimWrite(
-	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
 	key string,
 	actor model.Actor,
 	decide func(before model.Issue) (claimChange, error),
 ) (claimApplied, error) {
+	ctx := r.Context()
 	mutation := core.GoingMutation(ctx)
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
@@ -155,8 +155,7 @@ func (s *Server) claimWrite(
 	if err != nil {
 		return claimApplied{}, err
 	}
-	managed := s.claimLegionManagedStatus(ctx, tx, key)
-	applied := claimApplied{issue: before, legionManagedStatus: managed}
+	applied := claimApplied{answer: core.ClaimAnswer{Issue: before, LegionManagedStatus: s.claimLegionManagedStatus(ctx, tx, key)}}
 	if change.changed {
 		var now time.Time
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
@@ -195,9 +194,13 @@ func (s *Server) claimWrite(
 		if last.CreatedAt.After(after.UpdatedAt) {
 			after.UpdatedAt = last.CreatedAt
 		}
-		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended, checkInEvents: moved}
+		applied.answer.Issue, applied.events = after, append([]model.Event{*appended}, moved...)
 	}
-	if err := mutation.KeepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
+	if err := mutation.KeepIssue(ctx, tx, "claim", before, applied.answer.Issue, http.StatusOK); err != nil {
+		return claimApplied{}, err
+	}
+	issuekit.ProjectWrittenIssue(ctx, tx, &applied.answer.Issue)
+	if err := core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: applied.answer, Events: applied.events}); err != nil {
 		return claimApplied{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -235,8 +238,8 @@ func (s *Server) claimCycle(
 		func(ctx context.Context) (issuekit.Judgement, error) {
 			return s.judgeHolder(ctx, key, actor, rule)
 		},
-		func(ctx context.Context, judged issuekit.Judgement) (claimApplied, error) {
-			return s.claimWrite(ctx, key, actor, func(before model.Issue) (claimChange, error) {
+		func(_ context.Context, judged issuekit.Judgement) (claimApplied, error) {
+			return s.claimWrite(w, r, key, actor, func(before model.Issue) (claimChange, error) {
 				return decide(before, judged)
 			})
 		},
@@ -250,11 +253,8 @@ func (s *Server) claimCycle(
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if applied.event.ID != 0 {
-		s.Publish(r.Context(), append([]model.Event{applied.event}, applied.checkInEvents...)...)
-	}
-	issuekit.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &applied.issue)
-	routing.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
+	s.Publish(r.Context(), applied.events...)
+	routing.WriteJSON(w, http.StatusOK, applied.answer)
 }
 
 type ClaimIssueInput struct {

@@ -5,8 +5,11 @@ package issues
 import (
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -20,13 +23,13 @@ func (s *Server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var opened []string
-	if _, err := issuekit.Of(s.Server).RepairIssueAsksOf(core.WithRestoredAsks(r.Context(), &opened), key); err != nil {
+	answer := askRepairHookAnswer{Opened: []string{}}
+	if _, err := issuekit.Of(s.Server).RepairIssueAsksOf(r.Context(), key, func(tx pgx.Tx, restored []string, appended []model.Event) error {
+		answer.Opened = append([]string{}, restored...)
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer, Events: appended})
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if opened == nil {
-		opened = []string{}
-	}
-	routing.WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

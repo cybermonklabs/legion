@@ -74,7 +74,7 @@ func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
 		return value
 	}
 	bob := snapshot("bob")
-	ended, err := connections.Unlink(t.Context(), principal, nil)
+	ended, err := connections.Unlink(t.Context(), principal, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
 		t.Fatalf("disconnect retained tokens or proof: %v %v", clean, err)
 	}
 	alice := snapshot("alice")
-	again, err := connections.Unlink(t.Context(), principal, nil)
+	again, err := connections.Unlink(t.Context(), principal, nil, nil)
 	if err != nil || again.ConnectionGeneration != ended.ConnectionGeneration || snapshot("alice") != alice {
 		t.Fatalf("second disconnect changed the ended connection: %+v %v", again, err)
 	}
@@ -133,7 +133,7 @@ func TestARevocationThatFailsLogsItsFieldsAndNotGitHubsAnswer(t *testing.T) {
 		t.Cleanup(github.Close)
 		logs := captureLogs(t)
 		principal := auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}
-		if ended, err := connections.Unlink(t.Context(), principal, githuboauth.New("client", "client-secret", "", github.URL)); err != nil || ended.State != "unlinked" {
+		if ended, err := connections.Unlink(t.Context(), principal, githuboauth.New("client", "client-secret", "", github.URL), nil); err != nil || ended.State != "unlinked" {
 			t.Errorf("%s: unlink = %+v, %v; want the connection ended", answer.name, ended, err)
 		}
 		out := logs.String()
@@ -428,11 +428,11 @@ func TestARequestThatDisconnectsGitHubDeletesItsPersonsProofs(t *testing.T) {
 			t.Errorf("%s the account is %s with %d proofs, want %s with %d", when, stored, rows.proofs, state, proofs)
 		}
 	}
-	if _, err := connections.Unlink(ctx, person, nil); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	if _, err := connections.Unlink(ctx, person, nil, nil); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Errorf("a route without the rule disconnects the account: %v", err)
 	}
 	want("after the refused disconnect", "connected", 1)
-	if _, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", []ownerrule.Rule{OwnerEndsReaderProofs}), person, nil); err != nil {
+	if _, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", []ownerrule.Rule{OwnerEndsReaderProofs}), person, nil, nil); err != nil {
 		t.Error(err)
 	}
 	want("after the disconnect", "unlinked", 0)

@@ -103,7 +103,9 @@ func (s *Server) putUserState(w http.ResponseWriter, r *http.Request) {
 	if input.Dismissed != nil {
 		apiform.WarnLoneCR(r.Context(), "dismissed", (*input.Dismissed)...)
 	}
-	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
+	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input, func(tx pgx.Tx, value model.UserIssueState, event model.Event) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: value, Events: []model.Event{event}})
+	})
 	var stale *userStateStale
 	if errors.As(err, &stale) {
 		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
@@ -131,7 +133,10 @@ type userStateStale struct {
 
 func (stale *userStateStale) Error() string { return "user state was updated by another write" }
 
-func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, error) {
+func (s *Server) writeUserIssueState(
+	ctx context.Context, actor model.Actor, key string, input userIssueStateInput,
+	last func(pgx.Tx, model.UserIssueState, model.Event) error,
+) (model.UserIssueState, error) {
 	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		project, err := markedIssueProject(ctx, tx, key)
 		if err != nil {
@@ -148,6 +153,9 @@ func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 		return model.UserIssueState{}, err
 	}
 	if event, err = s.AppendEvent(ctx, tx, event); err != nil {
+		return model.UserIssueState{}, err
+	}
+	if err := last(tx, value, event); err != nil {
 		return model.UserIssueState{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -240,7 +248,7 @@ func (s *Server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	states, err := s.LoadUserAgentStates(r.Context(), actor.ID, nil)
+	states, err := s.LoadUserAgentStates(r.Context(), s.Deps.Store.Pool, actor.ID, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -313,7 +321,9 @@ func (s *Server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	state, err := s.writeUserAgentState(r.Context(), actor, r.PathValue("session_id"), write)
+	state, err := s.writeUserAgentState(r.Context(), actor, r.PathValue("session_id"), write, func(tx pgx.Tx, state UserAgentState, event model.Event) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: state, Events: []model.Event{event}})
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -321,7 +331,10 @@ func (s *Server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, state)
 }
 
-func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (UserAgentState, error) {
+func (s *Server) writeUserAgentState(
+	ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite,
+	last func(pgx.Tx, UserAgentState, model.Event) error,
+) (UserAgentState, error) {
 	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := capCutoffs(ctx, tx, write.clearedBefore, write.readThrough); err != nil {
 			return err
@@ -340,21 +353,26 @@ func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 		if err := tx.Rollback(ctx); err != nil {
 			return UserAgentState{}, err
 		}
-	} else {
-		event, err := s.AppendEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
-		if err != nil {
-			return UserAgentState{}, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return UserAgentState{}, err
-		}
-		s.Publish(ctx, event)
+		states, err := s.LoadUserAgentStates(ctx, s.Deps.Store.Pool, actor.ID, &sessionID)
+		return states[sessionID], err
 	}
-	states, err := s.LoadUserAgentStates(ctx, actor.ID, &sessionID)
+	event, err := s.AppendEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
 	if err != nil {
 		return UserAgentState{}, err
 	}
-	return states[sessionID], nil
+	states, err := s.LoadUserAgentStates(ctx, tx, actor.ID, &sessionID)
+	if err != nil {
+		return UserAgentState{}, err
+	}
+	state := states[sessionID]
+	if err := last(tx, state, event); err != nil {
+		return UserAgentState{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return UserAgentState{}, err
+	}
+	s.Publish(ctx, event)
+	return state, nil
 }
 
 type userAgentStateWrite struct {
@@ -562,7 +580,7 @@ func userAgentStatesQuery(viewer string) string {
 `
 }
 
-func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionID *string) (UserAgentStates, error) {
+func (s *Server) LoadUserAgentStates(ctx context.Context, q core.Queryer, login string, sessionID *string) (UserAgentStates, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return nil, err
@@ -571,7 +589,7 @@ func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionI
 	if !access.SeesEveryRow(viewer) {
 		statement, args = seenUserAgentStates, append(args, access.VisibilityArgument(viewer))
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -592,5 +610,5 @@ func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionI
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return s.LeaveOutUnseenAgents(ctx, states)
+	return s.LeaveOutUnseenAgents(ctx, q, states)
 }

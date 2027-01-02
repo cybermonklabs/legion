@@ -59,12 +59,7 @@ func (s *Server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 		routing.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: steps})
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), *event)
-	routing.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: project.GatedSteps})
+	s.CommitAnswer(w, r, tx, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: project.GatedSteps}, *event)
 }
 
 func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent *[]string) ([]string, bool) {

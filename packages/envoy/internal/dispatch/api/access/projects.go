@@ -107,9 +107,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if created, ok := s.createProjectFrom(w, r, input); ok {
-		routing.WriteJSON(w, http.StatusCreated, created)
-	}
+	s.createProjectFrom(w, r, input, func(created createdProject) any { return created })
 }
 
 const (
@@ -117,43 +115,39 @@ const (
 	rankSettingHeldText = "a delivery-rank setting is already stored for this key, which no project held"
 )
 
-func (s *Server) createProjectFrom(w http.ResponseWriter, r *http.Request, input CreateProjectInput) (createdProject, bool) {
+func (s *Server) createProjectFrom(w http.ResponseWriter, r *http.Request, input CreateProjectInput, answer func(createdProject) any) {
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
-		return createdProject{}, false
+		return
 	}
 	input = input.Trimmed()
 	if err := ProjectKeyRefusal(input.Key); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return createdProject{}, false
+		return
 	}
 	if err := ProjectNameRefusal(input.Name); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return createdProject{}, false
+		return
 	}
 	candidate, err := ProjectDefaultAssigneeCandidate(actor, input.DefaultAssignee)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return createdProject{}, false
+		return
 	}
 	tx, err := s.BeginProjectWrite(r.Context(), input.Key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return createdProject{}, false
+		return
 	}
 	defer tx.Rollback(r.Context())
 	created, event, err := access.CreateProject(r.Context(), tx, s.Deps.Events,
 		access.NewProject{Key: input.Key, Name: input.Name, DefaultAssignee: candidate}, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, ProjectCreateRefusal(err))
-		return createdProject{}, false
+		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return createdProject{}, false
-	}
-	s.Publish(r.Context(), event)
-	return createdProject{Project: created.Project, DefaultAssignee: created.DefaultAssignee}, true
+	s.CommitAnswer(w, r, tx, http.StatusCreated,
+		answer(createdProject{Project: created.Project, DefaultAssignee: created.DefaultAssignee}), event)
 }
 
 func ProjectKeyRefusal(key string) error {

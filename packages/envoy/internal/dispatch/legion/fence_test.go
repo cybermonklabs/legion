@@ -33,7 +33,7 @@ func fenceRig(t *testing.T) *store.Store {
 
 func mustRaise(t *testing.T, database *store.Store, project string, epoch int64) RaiseResult {
 	t.Helper()
-	raised, err := RaiseFence(context.Background(), database.Pool, project, epoch, "legion-daemon:"+project, RaiseHooks{})
+	raised, err := RaiseFence(context.Background(), database.Pool, project, epoch, "legion-daemon:"+project, nil, RaiseHooks{})
 	if err != nil || !raised.Raised || raised.Fence.Epoch != epoch {
 		t.Fatalf("raise the fence of %s to %d: %+v, %v; want it raised", project, epoch, raised, err)
 	}
@@ -76,7 +76,7 @@ func TestTheFenceJudgesAWriterThatMayNotSeeItsProject(t *testing.T) {
 	if err := tx.Commit(ctx); !errors.As(err, &stale) || stale.Fence != 2 {
 		t.Errorf("the commit of a write at epoch 1 answers %v, want a refusal by the fence of 2", err)
 	}
-	if raised, err := RaiseFence(unseeing, request.Pool, "FENCEA", 3, "legion-daemon:FENCEA", RaiseHooks{}); err != nil || !raised.Raised || raised.Fence.Epoch != 3 {
+	if raised, err := RaiseFence(unseeing, request.Pool, "FENCEA", 3, "legion-daemon:FENCEA", nil, RaiseHooks{}); err != nil || !raised.Raised || raised.Fence.Epoch != 3 {
 		t.Errorf("the raise to 3 answers %+v, %v, want the fence raised", raised, err)
 	}
 }
@@ -248,7 +248,7 @@ func TestARaiseMovesTheFenceOnlyUp(t *testing.T) {
 		t.Fatalf("the fence of a project no raise set reads %+v, want epoch 0 with no time and no raiser", fence)
 	}
 	heldExclusive := false
-	first, err := RaiseFence(context.Background(), database.Pool, "FENCEA", 2, "legion-daemon:FENCEA",
+	first, err := RaiseFence(context.Background(), database.Pool, "FENCEA", 2, "legion-daemon:FENCEA", nil,
 		RaiseHooks{AfterGate: func() { heldExclusive = gateHeld(t, database, "FENCEA", "ExclusiveLock") }})
 	if err != nil || !first.Raised || first.Fence.Epoch != 2 || first.Fence.RaisedAt == nil ||
 		first.Fence.RaisedBy == nil || *first.Fence.RaisedBy != "legion-daemon:FENCEA" {
@@ -261,7 +261,7 @@ func TestARaiseMovesTheFenceOnlyUp(t *testing.T) {
 		t.Errorf("the fence reads %+v after the raise, want what the raise answered, %+v", fence, first.Fence)
 	}
 	for _, epoch := range []int64{2, 1} {
-		again, err := RaiseFence(context.Background(), database.Pool, "FENCEA", epoch, "legion-daemon:FENCEB", RaiseHooks{})
+		again, err := RaiseFence(context.Background(), database.Pool, "FENCEA", epoch, "legion-daemon:FENCEB", nil, RaiseHooks{})
 		if err != nil || again.Raised || !sameFence(again.Fence, first.Fence) {
 			t.Errorf("a raise to %d at fence 2: %+v, %v; want nothing changed and the fence answered", epoch, again, err)
 		}
@@ -309,7 +309,7 @@ func TestARaiseBesideAnEarlierBuildIsNoSetupFailure(t *testing.T) {
 		t.Fatalf("lapse the earlier build's heartbeat: %v", err)
 	}
 	var setupErr error
-	_, err := RaiseFence(ctx, database.Pool, "FENCEA", 1, "legion-daemon:FENCEA",
+	_, err := RaiseFence(ctx, database.Pool, "FENCEA", 1, "legion-daemon:FENCEA", nil,
 		RaiseHooks{SetupFailed: func(err error) { setupErr = err }})
 	var notChecked *FenceNotCheckedError
 	if !errors.As(err, &notChecked) || notChecked.Project != "FENCEA" || len(notChecked.Processes) != 1 ||
@@ -337,7 +337,7 @@ func TestARaiseActivationTimeoutIsNotASetupFailure(t *testing.T) {
 		t.Fatalf("hold the activation lock exclusively: %v", err)
 	}
 	var setupErr error
-	_, err = RaiseFence(ctx, database.Pool, "FENCEA", 1, "legion-daemon:FENCEA",
+	_, err = RaiseFence(ctx, database.Pool, "FENCEA", 1, "legion-daemon:FENCEA", nil,
 		RaiseHooks{SetupFailed: func(err error) { setupErr = err }})
 	if !errors.Is(err, ErrFenceBusy) || setupErr != nil {
 		t.Fatalf("a raise behind the activation lock answered %v, setup failure %v; want ErrFenceBusy and no setup failure", err, setupErr)

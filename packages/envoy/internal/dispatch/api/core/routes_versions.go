@@ -90,6 +90,7 @@ type RouteRow struct {
 	OwnProjectOnly         bool
 	Recovery               RecoveryRoute
 	Reread                 keyedReread
+	LastStep               LastStep
 	Resumes                bool
 	KeyedFor               func(*http.Request) (KeyedRoute, bool)
 	AnswerHoldsSecret      bool

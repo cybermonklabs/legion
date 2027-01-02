@@ -68,8 +68,8 @@ var projectV2Visibility = ` where ` + access.ProjectClause("p.key", "$1")
 var projectListV2SQL = projectV2Select + projectV2Visibility + projectV2Page
 var projectCountV2SQL = `select count(*) from projects p` + projectV2Visibility
 
-func (s *Server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset)
+func readProjectsV2(ctx context.Context, q store.Queryer, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
+	rows, err := q.Query(ctx, projectV2Query, key, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -119,14 +119,12 @@ func (s *Server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createProjectV2(w http.ResponseWriter, r *http.Request) {
-	created, ok := s.createProjectFrom(w, r, core.V2Body[CreateProjectInput](r))
-	if !ok {
-		return
-	}
-	routing.WriteJSON(w, http.StatusCreated, projectV2{
-		Key: created.Key, Name: created.Name, OpenAsks: created.OpenAsks, GatedSteps: created.GatedSteps,
-		DefaultRepository: created.DefaultRepo, ProvenSessions: created.ProvenSessions, CreatedAt: created.CreatedAt,
-		DefaultAssignee: &created.DefaultAssignee,
+	s.createProjectFrom(w, r, core.V2Body[CreateProjectInput](r), func(created createdProject) any {
+		return projectV2{
+			Key: created.Key, Name: created.Name, OpenAsks: created.OpenAsks, GatedSteps: created.GatedSteps,
+			DefaultRepository: created.DefaultRepo, ProvenSessions: created.ProvenSessions, CreatedAt: created.CreatedAt,
+			DefaultAssignee: &created.DefaultAssignee,
+		}
 	})
 }
 
@@ -232,13 +230,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 			changedRepo = repo
 		}
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), events...)
-	s.recordProjectRepository(r.Context(), changedRepo)
-	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
+	patched, err := readProjectsV2(r.Context(), tx, &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -247,5 +239,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.ProjectNotFound, "project not found"))
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, patched[0])
+	if s.CommitAnswer(w, r, tx, http.StatusOK, patched[0], events...) {
+		s.recordProjectRepository(r.Context(), changedRepo)
+	}
 }

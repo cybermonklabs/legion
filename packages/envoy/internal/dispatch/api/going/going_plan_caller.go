@@ -573,7 +573,7 @@ func readGoingApproval(ctx context.Context, q core.Queryer, run string, plan int
 
 func (s *Server) ServeGoingWrite(ctx context.Context, caller core.ResolvedCaller, call goingplan.Call, mutation *core.GoingRouteMutation) (agentwire.CallAnswer, apicode.Code, time.Duration) {
 	ctx = withGoingCaller(ctx, caller)
-	ctx = withGoingMutation(ctx, mutation)
+	ctx = core.WithNoHandOver(withGoingMutation(ctx, mutation))
 	ctx = store.WithTurnWait(ctx, cmp.Or(s.GoingTurnLimit, goingTurnWait))
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.Deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
