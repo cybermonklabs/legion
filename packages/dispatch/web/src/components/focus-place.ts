@@ -1846,6 +1846,7 @@ function armPress(
     if (!heldBefore && heldControl(control)?.contains(pressed) === true) return true;
     const held = heldControl(pressed);
     if (held === null) return false;
+    if (followed !== null && held.contains(followed)) return true;
     if (!heldAtArm.has(held)) {
       for (const each of roots.keys()) {
         if (each.contains(held)) return true;

@@ -8,7 +8,7 @@ import type {
   IssueDetails,
   MessageThreadPage,
 } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -29,7 +29,7 @@ import {
   userStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { removeReaderReads } from "../../api/query-client";
+import { DispatchQueryClient, removeReaderReads } from "../../api/query-client";
 import { pressArmed } from "../../components/focus-place";
 import { PanelShown } from "../../components/KeptPanel";
 import { KeymapProvider } from "../../components/KeymapProvider";
@@ -155,7 +155,7 @@ function absent(): ApiError {
 }
 
 function seededClient(asks: readonly ListedAsk[]): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: {
       queries: {
         gcTime: Number.POSITIVE_INFINITY,
@@ -591,6 +591,55 @@ test("a held row under the focus whose item read answers 403 loses its words, an
   for (let step = 0; step < 5; step += 1) await afterFrameAndTasks();
   expect(tab.commentLists(), "one list read for the refusal of the open row").toBe(listsBefore + 1);
 });
+
+for (const kind of ["comment", "question"] as const) {
+  for (const status of [403, 404]) {
+    test(`a ${kind} opened under All that Mine does not list says in its pane that the reader can no longer see it once its read is refused with ${status}`, async () => {
+      const question = othersAsk("ask-1", 6);
+      const open = kind === "comment" ? "c-4" : "ask-1";
+      const tab = drawThreadsTab({ asks: [question] });
+      const refusedWith = (error: ApiError) => {
+        const lost = Promise.reject<never>(error);
+        lost.catch(() => undefined);
+        return lost;
+      };
+      tab.withdraw("ask-1", refusedWith(absent()));
+      tab.client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key, { author: "alice", person: "in" }).queryKey,
+        page([])
+      );
+      tab.client.setQueryData(issueAskThreadsQuery(ISSUE.key, "alice").queryKey, page([]));
+      await tab.user.click(await rowDrawn(kind === "comment" ? "reply:c-4" : "ask-1"));
+      await waitFor(() => expect(opened()).toBe(open));
+      const mine = screen.getByRole("button", { name: "Mine" });
+      await tab.user.click(mine);
+      await waitFor(() => expect(rowIds()).toEqual([]));
+      await act(afterFrameAndTasks);
+      expect(pane()).toHaveTextContent(
+        kind === "comment" ? "The list should name the daemon" : question.question
+      );
+
+      const refused = new ApiError(status, { error: "refused" });
+      tab.withdraw(open, refusedWith(refused));
+      const asks = spyOn(api, "getAsk").mockRejectedValue(refused);
+      undo.push(() => asks.mockRestore());
+      await act(async () => {
+        for (const { queryKey } of [
+          commentQuery("c-4"),
+          askQuery("ask-1"),
+          askThreadQuery("ask-1"),
+        ]) {
+          await tab.client.invalidateQueries({ queryKey });
+        }
+      });
+      await waitFor(() => expect(pane()?.textContent).toBe(WITHDRAWN));
+      for (let step = 0; step < 5; step += 1) await act(afterFrameAndTasks);
+      expect(pane()?.textContent).toBe(WITHDRAWN);
+      expect(opened()).toBe(open);
+      expect(mine).toHaveFocus();
+    });
+  }
+}
 
 test("beside the list, j moves from the first row, Enter puts the caret in the open question, and Escape gives the focus back to its row", async () => {
   const tab = drawThreadsTab({ asks: [othersAsk("ask-1", 6)] });

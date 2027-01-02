@@ -644,6 +644,70 @@ test("held-loss arbitration leaves a plain armed control's removal unowned", asy
   });
 });
 
+test.each<
+  readonly [
+    string,
+    {
+      readonly act: (send: HTMLElement, other: HTMLElement) => void;
+      readonly landed: string;
+      readonly live: boolean;
+    },
+  ]
+>([
+  [
+    "a key on the held control that it focused",
+    { act: (send) => enterPress(send), landed: "Next", live: true },
+  ],
+  [
+    "a pointer on the held control that it focused",
+    { act: (send) => pointerPress(send), landed: "Next", live: true },
+  ],
+  [
+    "a key on the control that it focused, which is no longer held",
+    {
+      act: (send) => {
+        send.removeAttribute("aria-disabled");
+        enterPress(send);
+      },
+      landed: "the page",
+      live: false,
+    },
+  ],
+  [
+    "a key on another control, held before it",
+    {
+      act: (_send, other) => {
+        other.focus();
+        enterPress(other);
+      },
+      landed: "Other",
+      live: false,
+    },
+  ],
+])("after a press whose control went, %s", async (_second, { act: press, landed, live }) => {
+  await inMain([], async (main) => {
+    const other = buttonIn(main, "Other");
+    other.setAttribute("aria-disabled", "true");
+    const send = buttonIn(main, "Send");
+    const retry = buttonIn(main, "Retry");
+    retry.focus();
+    armHeldControl(retry);
+    const write = pressOfWrite();
+    const written = pressWriteOut(write);
+    send.setAttribute("aria-disabled", "true");
+    retry.remove();
+    await frameAndTasks();
+    expect(document.activeElement).toBe(send);
+    press(send, other);
+    expect(pressLive(write)).toBe(live);
+    buttonIn(main, "Next");
+    send.remove();
+    written();
+    await frameAndTasks();
+    expect(landing()).toBe(landed);
+  });
+});
+
 test("held-loss arbitration cannot reclaim focus after the reader leaves the watched control", async () => {
   await inMain([], async (main) => {
     const elsewhere = buttonIn(main, "Reader's place");

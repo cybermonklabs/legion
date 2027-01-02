@@ -1151,12 +1151,36 @@ test("a question back that lands keeps its press through the read it starts, so 
   }
 });
 
-const ASKS_BACK: Record<string, (user: UserEvent, pane: HTMLElement) => Promise<void>> = {
+const ASKS_BACK: Record<
+  string,
+  (
+    user: UserEvent,
+    pane: HTMLElement,
+    createComment: ReturnType<typeof answerIssueComments>
+  ) => Promise<void>
+> = {
   "Ask back instead": async (user, pane) => {
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
     const askBack = await within(pane).findByRole("button", { name: "Ask back instead" });
     act(() => askBack.focus());
     await user.keyboard("{Enter}");
+  },
+  "Retry of a refused Ask back instead, with a second press on the button beside it,": async (
+    user,
+    pane,
+    createComment
+  ) => {
+    createComment.mockRejectedValueOnce(new ApiError(403, { error: "Refused." }));
+    await ASKS_BACK["Ask back instead"]?.(user, pane, createComment);
+    const refused = await within(pane).findByRole("alert");
+    const retry = within(refused).getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(within(pane).getByRole("button", { name: "Answer with it anyway" })).toHaveFocus();
+    await user.keyboard("{Enter}{Control>}{Enter}{/Control}");
+    expect(createComment).toHaveBeenCalledTimes(2);
   },
   "`b` on Ask back instead": async (user, pane) => {
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
@@ -1176,6 +1200,8 @@ const ASKS_BACK: Record<string, (user: UserEvent, pane: HTMLElement) => Promise<
 test.each([
   ["Ask back instead", 1024],
   ["Ask back instead", 1440],
+  ["Retry of a refused Ask back instead, with a second press on the button beside it,", 1024],
+  ["Retry of a refused Ask back instead, with a second press on the button beside it,", 1440],
   ["`b` on Ask back instead", 1024],
   ["`b` on Ask back instead", 1440],
   ["`b` in More actions", 1024],
@@ -1198,8 +1224,8 @@ test.each([
     try {
       const pane = await screen.findByTestId("inbox-pane");
       await writeAnswer(user, pane, "Ship what, exactly?");
-      await ASKS_BACK[way]?.(user, pane);
-      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      await ASKS_BACK[way]?.(user, pane, createComment);
+      await waitFor(() => expect(createComment).toHaveBeenCalled());
       await afterFrameAndTasks();
       getInbox.mockReturnValue(reread.promise);
       await act(async () => {

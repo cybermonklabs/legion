@@ -665,6 +665,51 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
+  test.each([
+    ["Retry alone", ""],
+    ["Retry, then Enter on Send,", "{Enter}"],
+    ["Retry, then Space on Send,", " "],
+    ["Retry, then Ctrl+Enter on Send,", "{Control>}{Enter}{/Control}"],
+    ["Retry, then a click on Send,", "click"],
+  ])("%s hands the focus into the new thread once the message lands", async (_presses, again) => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createComment").mockRejectedValueOnce(REFUSAL);
+    const answer = Promise.withResolvers<typeof CREATED>();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await openNewThread(user);
+      await user.click(option(STOPPED_ROLE) as HTMLElement);
+      await user.type(messageField(), WORDS);
+      act(() => sendButton().focus());
+      await user.keyboard("{Enter}");
+      await inPanel().findByText(REFUSAL.message);
+      create.mockReturnValue(answer.promise);
+      act(() => inPanel().getByRole("button", { name: CONTROL_LABELS.retry }).focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+      await act(afterFrameAndTasks);
+      if (again === "click") await user.click(document.activeElement as HTMLElement);
+      else if (again !== "") await user.keyboard(again);
+      await act(async () => answer.resolve(CREATED));
+      await waitFor(() =>
+        expect(document.querySelector("[data-thread-record]")).toHaveAttribute(
+          "data-thread-record",
+          CREATED.id
+        )
+      );
+      await act(afterFrameAndTasks);
+      expect(document.querySelector("[data-thread-main]")).toContainElement(
+        document.activeElement as HTMLElement
+      );
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      stopFocusFixup();
+      create.mockRestore();
+      at.done();
+    }
+  });
+
   test("sent: the new thread opens at its address, drawn from Dispatch's answer with no lookup", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
