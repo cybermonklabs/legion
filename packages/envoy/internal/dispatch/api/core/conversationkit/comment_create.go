@@ -348,7 +348,11 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			advice.SessionWritesSinceHuman = nil
 		}
 	}
-	anchor, artifactName, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
+	mark := docs.MarkSpec{Kind: markKind, ID: rowID, By: actor}
+	if isSuggestion {
+		mark.ReplaceWith = input.Suggestion.ReplaceWith
+	}
+	anchor, artifactName, replaceWith, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, mark)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -361,7 +365,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 
 	projection := model.Comment{Anchor: anchor}
 	if input.Suggestion != nil {
-		projection.Suggestion = &model.Suggestion{ReplaceWith: input.Suggestion.ReplaceWith}
+		projection.Suggestion = &model.Suggestion{ReplaceWith: replaceWith}
 	}
 	projectionKind, err := s.CommentProjectionKind(documentCtx, projection)
 	if err != nil {
@@ -370,7 +374,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	}
 	var suggestion *model.Suggestion
 	if input.Suggestion != nil {
-		suggestion = &model.Suggestion{ReplaceWith: input.Suggestion.ReplaceWith}
+		suggestion = &model.Suggestion{ReplaceWith: replaceWith}
 	}
 	comment := model.Comment{
 		ID: rowID, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, DirectSessionID: owner.SessionID, Author: actor,

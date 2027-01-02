@@ -777,19 +777,28 @@ func footnoteLabelEnd(text string, at int) (end int, ok bool) {
 }
 
 func thematicBreak(text string) bool {
+	first, last := thematicBreaks(text)
+	return first == 0 && last >= 0
+}
+
+func thematicBreaks(text string) (first, last int) {
 	var mark byte
-	count := 0
-	for index := range len(text) {
-		switch char := text[index]; {
+	marks := 0
+	first, last = len(text), -1
+	for ; first > 0; first-- {
+		countFindWork(1)
+		switch char := text[first-1]; {
 		case char == ' ' || char == '\t':
 		case char != '*' && char != '-' && char != '_', mark != 0 && char != mark:
-			return false
+			return first, last
 		default:
 			mark = char
-			count++
+			if marks++; marks == 3 {
+				last = first - 1
+			}
 		}
 	}
-	return count >= 3
+	return first, last
 }
 
 func isSetextUnderline(text string) bool {

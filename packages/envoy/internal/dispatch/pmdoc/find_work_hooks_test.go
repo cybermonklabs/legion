@@ -56,6 +56,32 @@ func TestAMarkedQuoteInARepeatedTextIsNotCheckedRuneByRune(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it reads the process total of findWork, which a parallel test's quotes would add to.
+func TestALineOfMarkersIsReadOnceForAllItsMarkers(t *testing.T) {
+	doc, err := Parse("- - a\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := textblockOf(t, doc, "a")
+	for _, row := range []struct {
+		name, line string
+		taken      int
+	}{
+		{"markers alone", strings.Repeat("- ", 16<<10) + "b", 0},
+		{"hyphens behind the text", strings.Repeat("- ", maxNesting/2) + "b" + strings.Repeat(" -", 16<<10), 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := findWork.Load()
+			if taken := at.WithoutNamedMarkers(row.line, row.line); taken.Count != row.taken {
+				t.Fatalf("%d markers come off, want %d", taken.Count, row.taken)
+			}
+			if read, most := findWork.Load()-before, uint64(2*len(row.line)); read > most {
+				t.Errorf("the search for rules read %d bytes of a quote and a text of %d each, want at most %d", read, len(row.line), most)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // it counts the nodes that the whole process visits (CountTreeWorkForTest).
 func TestAnEditQuoteThatTheFrontMatterRepeatsReadsTheFrontMatterOnce(t *testing.T) {
 	read := func(words int) (nodes int) {

@@ -64,14 +64,19 @@ func (s *Service) previewSuggestion(ctx context.Context, artifactID, quote, repl
 	if err != nil {
 		return "", "", "", err
 	}
-	match, err := pmdoc.FindQuote(tree, quote, occurrence)
+	finder := valid.QuoteFinder()
+	match, spelled, err := finder.FindSpelling(quote, occurrence)
 	if err != nil {
 		return "", "", "", err
 	}
-	if pmdoc.NewPlaceFinder(valid.QuoteFinder(), nil).HoldsUnread(match) {
+	if pmdoc.NewPlaceFinder(finder, nil).HoldsUnread(match) {
 		return "", "", "", &ErrInvalidOp{Field: "quote", Reason: refusedUnshown + "; quote text without it"}
 	}
-	next, err := acceptedSuggestionTree(valid, match, "", pmdoc.LineFeeds(replacement))
+	with, err := suggestedText(valid, match, spelled, quote, pmdoc.LineFeeds(replacement))
+	if err != nil {
+		return "", "", "", err
+	}
+	next, err := acceptedSuggestionTree(valid, match, "", with)
 	if err != nil {
 		return "", "", "", err
 	}

@@ -97,6 +97,16 @@ func (d ValidDocument) TaskItemAt(position int) bool {
 	return d.taskItemPathAt(position) != nil
 }
 
+// TaskCheckedAt says whether the box of the task item whose text starts at position is ticked. task is false
+// where no task item's text starts there.
+func (d ValidDocument) TaskCheckedAt(position int) (checked, task bool) {
+	path := d.taskItemPathAt(position)
+	if path == nil {
+		return false, false
+	}
+	return attrsOf[ListItemAttrs](nodeAtPath(d.doc, path).Attrs.Core).Checked.Get()
+}
+
 func (d ValidDocument) SetTaskChecked(position int, checked bool) (*Node, error) {
 	path := d.taskItemPathAt(position)
 	if path == nil {
