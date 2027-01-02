@@ -11,6 +11,7 @@ import {
   LatenessChip,
 } from "../../../inbox/check-ins/CheckInStandingChips";
 import { checkInReport } from "../../../inbox/check-ins/check-in-report";
+import { useHoldProjectKeys } from "../../../refs/project-keys";
 import { commentQuery } from "../../../refs/reference-target";
 import { wallClock } from "../../plan-filter/gantt-time";
 import { type InboxAskStates, issueCourse, milestoneSteps } from "../issue-course";
@@ -70,6 +71,9 @@ export function CheckInStanding({
   threadId: string;
 }): ReactNode {
   useRelativeTimeTick(true);
+  // A check-in's report names issues by key, which needs the project list; a list with no check-in
+  // row reads nothing.
+  useHoldProjectKeys();
   const [near, nearRef] = useNearScreen();
   const milestones = useMilestonesShown(
     issueKey,

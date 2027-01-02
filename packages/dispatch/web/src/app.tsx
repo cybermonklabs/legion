@@ -89,7 +89,6 @@ import {
   routeProjectOf,
   threadsTabRoute,
 } from "./features/refs/page-routes";
-import { useHoldProjectKeys } from "./features/refs/project-keys";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether } from "./features/refs/reference-reads-together";
@@ -350,7 +349,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
   useOpenedDocumentAsks();
-  useHoldProjectKeys();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
     (stored) => stored === "hidden",

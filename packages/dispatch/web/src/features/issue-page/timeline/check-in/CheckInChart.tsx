@@ -12,6 +12,7 @@ import { useRelativeTimeTick } from "../../../../components/list/age";
 import { checkInReport } from "../../../inbox/check-ins/check-in-report";
 import { useLastCheck } from "../../../inbox/check-ins/last-check";
 import { plainCheckIn } from "../../../inbox/check-ins/plain-check-in";
+import { useHoldProjectKeys } from "../../../refs/project-keys";
 import { commentQuery } from "../../../refs/reference-target";
 import { wallClock } from "../../plan-filter/gantt-time";
 import { issueStanding } from "../issue-standing";
@@ -73,6 +74,8 @@ export function CheckInChart({
     [thread]
   );
   const linked = useLinkedAsks(report?.fields?.from_you, true);
+  // The report names issues by key, which needs the project list.
+  useHoldProjectKeys();
   const taskNames = useMemo(
     () => new Map((read?.tasks ?? []).map((task) => [task.key, task.label])),
     [read?.tasks]
