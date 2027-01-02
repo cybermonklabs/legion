@@ -174,20 +174,15 @@ const serviceCases = new Set([
   "role-held",
   "role-unheld",
   "controller-feed",
-  "claimed-listener-at-listener",
-  "claimed-listener-at-service",
-  "young-listener-at-listener",
-  "young-listener-at-service",
+  "claimed-role-kept",
+  "claimed-role-moved",
 ]);
 const nativeCases = new Set([
   "native-running",
   "native-stopped",
   "native-private",
   "native-role",
-  "claimed-envoy-at-listener",
-  "claimed-envoy-at-service",
-  "young-envoy-at-listener",
-  "young-envoy-at-service",
+  "native-claimed-role",
 ]);
 /** The stand-ins' one NATS connection, as a plugin mints one string per connection of its own. */
 const epoch = `dintents-${process.pid}`;
@@ -342,18 +337,16 @@ function copiesDiffer(marker: string, want: Record<string, number>): string | un
 
 // --- the stream ----------------------------------------------------------------------------------
 
-type Stored = { at: string; seq: number; subject: string; text: string };
+type Stored = { seq: number; subject: string; text: string };
 
 async function streamCall(
   call: string,
   request: Json,
   stream = "ENVOY_NOTIFICATIONS"
 ): Promise<Json> {
-  const answer = await nats.request(
-    `$JS.API.STREAM.${call}.${stream}`,
-    JSON.stringify(request),
-    { timeout: requestTimeoutMs }
-  );
+  const answer = await nats.request(`$JS.API.STREAM.${call}.${stream}`, JSON.stringify(request), {
+    timeout: requestTimeoutMs,
+  });
   return answer.json<Json>();
 }
 
@@ -370,15 +363,13 @@ async function storedSince(from: number, stream?: string): Promise<Stored[]> {
   let seq = from + 1;
   for (;;) {
     const answer = await streamCall("MSG.GET", { next_by_subj: ">", seq }, stream);
-    const message = answer.message as
-      | { data?: string; seq: number; subject: string; time: string }
-      | undefined;
+    const message = answer.message as { data?: string; seq: number; subject: string } | undefined;
     if (message === undefined) {
       if ((answer.error as Json | undefined)?.code === 404) return stored;
       throw new Error(`the stream could not be read from ${seq}: ${JSON.stringify(answer)}`);
     }
     const text = Buffer.from(message.data ?? "", "base64").toString("utf8");
-    stored.push({ at: message.time, seq: message.seq, subject: message.subject, text });
+    stored.push({ seq: message.seq, subject: message.subject, text });
     seq = message.seq + 1;
   }
 }
@@ -1753,6 +1744,79 @@ await runCase("controller-feed", async () => {
   return (await onceEachFault([marker], 1, from)) ?? (await roleServiceFault(from));
 });
 
+async function moveRolesToTheService(): Promise<void> {
+  for (const bucket of ["envoy_role_groups", "envoy_role_groups_copy"]) {
+    const subject = `$KV.${bucket}.group.rest`;
+    const answer = await streamCall("MSG.GET", { last_by_subj: subject }, `KV_${bucket}`);
+    const last = answer.message as { data: string; seq: number };
+    const record = JSON.parse(Buffer.from(last.data, "base64").toString("utf8")) as Json;
+    const onlyOverLast = headers();
+    onlyOverLast.set("Nats-Expected-Last-Subject-Sequence", String(last.seq));
+    await nats.request(
+      subject,
+      JSON.stringify({ ...record, number: Number(record.number) + 1, side: "service" }),
+      { headers: onlyOverLast, timeout: requestTimeoutMs }
+    );
+  }
+  await awaitPage(
+    new URL("/metrics", listenerUrl).href,
+    "the listener did not read that the role service serves the roles",
+    (text) => text.includes('envoy_listener_role_group_number{group="group.rest",side="service"} ')
+  );
+}
+
+async function issueOfTheRolesHolder(): Promise<string> {
+  await claimRole(sessionA, claimedRole);
+  const key = await newIssue("An issue that the holder of a role claims");
+  await call(
+    "PUT",
+    new URL(`/api/v2/issues/${encodeURIComponent(key)}/claim`, dispatchUrl),
+    { Authorization: `Bearer ${agentToken}` },
+    { actor: { id: sessionA, kind: "session" } }
+  );
+  return key;
+}
+
+/** Counts a mention of the claimed role in the stream and in the role service's mailboxes, where the
+ *  role's message lies once that service serves the role. */
+async function onceForTheClaimant(
+  key: string,
+  marker: string,
+  want: "queued" | "sent"
+): Promise<string | undefined> {
+  const from = await lastStored();
+  const state = await settledState(await comment(key, `role:${claimedRole}`, marker));
+  await awaitSql(
+    `select not exists (select 1 from event_delivery where issue_key = '${key}' and published_at is null)`,
+    `Dispatch did not send the events of ${key}`
+  );
+  const stored = [
+    ...(await storedSince(from)),
+    ...(await storedSince(0, "ENVOY_ROLE_MAILBOXES")),
+  ].filter(({ subject, text }) => /\.(agent|role)\./.test(subject) && text.includes(marker));
+  const subjects = stored.map((message) => message.subject).join(", ");
+  note(`${marker}: the mention settled ${state}, and the comment lies on ${subjects}`);
+  if (state !== want) return `expected the mention to settle ${want}, read ${state}`;
+  return stored.length === 1
+    ? undefined
+    : `${sessionA} holds the role and the claim, and the comment is stored ${stored.length} times for it, want once`;
+}
+
+await runCase("claimed-role-kept", async () => {
+  await startRoleService();
+  const key = await issueOfTheRolesHolder();
+  await atListener("DELETE", `/v1/sessions/${encodeURIComponent(sessionA)}`);
+  return onceForTheClaimant(key, markerFor("claimed-role-kept"), "queued");
+});
+
+async function claimedAtTheService(name: string): Promise<string | undefined> {
+  await moveRolesToTheService();
+  await startRoleService();
+  return onceForTheClaimant(await issueOfTheRolesHolder(), markerFor(name), "sent");
+}
+
+await runCase("claimed-role-moved", () => claimedAtTheService("claimed-role-moved"));
+
 async function aroundFault(from: number): Promise<string | undefined> {
   const around = (await storedSince(from)).filter((message) => {
     const { source, topic } = envelopeOf(message.text);
@@ -1871,156 +1935,9 @@ await runCase("native-role", async () => {
   );
 });
 
-async function moveRolesTo(side: "listener" | "service"): Promise<void> {
-  const subjects = ["envoy_role_groups", "envoy_role_groups_copy"];
-  for (const bucket of subjects) {
-    const subject = `$KV.${bucket}.group.rest`;
-    const answer = await streamCall("MSG.GET", { last_by_subj: subject }, `KV_${bucket}`);
-    const last = answer.message as { data: string; seq: number };
-    const record = JSON.parse(Buffer.from(last.data, "base64").toString("utf8")) as Json;
-    const header = headers();
-    header.set("Nats-Expected-Last-Subject-Sequence", String(last.seq));
-    const written = await nats.request(
-      subject,
-      JSON.stringify({ ...record, number: Number(record.number) + 1, side }),
-      { headers: header, timeout: requestTimeoutMs }
-    );
-    note(`${subject}: ${written.string()}`);
-  }
-  await awaitPage(
-    new URL("/metrics", listenerUrl).href,
-    `the listener did not read that the ${side} serves the roles`,
-    (text) => text.includes(`envoy_listener_role_group_number{group="group.rest",side="${side}"} `)
-  );
-}
-
-function rowsOf(marker: string): string {
-  return sql(
-    `select jsonb_pretty(jsonb_build_object(` +
-      `'comment_deliveries', (select jsonb_agg(jsonb_strip_nulls(to_jsonb(d))) from comment_deliveries d join comments c on c.id = d.comment_id where c.body like '${marker}%'), ` +
-      `'delivery_intents', (select jsonb_agg(jsonb_strip_nulls(to_jsonb(i) - 'body' - 'envelope' - 'payload')) from delivery_intents i join comments c on c.id::text = i.post_id::text where c.body like '${marker}%')))`,
-    "read the mention's rows"
-  );
-}
-
-async function onceWithClaim(key: string, marker: string): Promise<string | undefined> {
+await runCase("native-claimed-role", async () => {
   const from = await lastStored();
-  const created = await comment(key, `role:${claimedRole}`, marker);
-  const attempt = await settledAttempt(created);
-  await awaitSql(
-    `select not exists (select 1 from event_delivery where issue_key = '${key}' and published_at is null)`,
-    `the events of ${key} were not sent`
-  ).catch((error: unknown) => note(String(error)));
-  await Bun.sleep(repeatWaitMs);
-  note(`${marker}: the attempt is ${JSON.stringify(attempt)}`);
-  note(`${marker}: ${rowsOf(marker)}`);
-  const stored = [
-    ...(await copiesStoredSince(from)),
-    ...(await storedSince(0, "ENVOY_ROLE_MAILBOXES")),
-  ].filter((message) => message.text.includes(marker));
-  for (const message of stored) {
-    const { dedupe_key, event_id, topic } = envelopeOf(message.text);
-    note(
-      `${marker}: ${message.at} ${message.subject} ${JSON.stringify({ dedupe_key, event_id, topic })}`
-    );
-  }
-  note(`${marker}: ${countsLine(marker)}`);
-  return stored.length === 1 ? undefined : `${marker}: ${stored.length} stored messages, want 1`;
-}
-
-const claimedCase = async (
-  name: string,
-  atService: boolean,
-  young: boolean
-): Promise<string | undefined> => {
-  if (atService) await moveRolesTo("service");
-  await startRoleService();
-  await claimRole(sessionA, claimedRole);
-  const key = await newIssue("An issue that the holder of a role claims");
-  await call(
-    "PUT",
-    new URL(`/api/v2/issues/${encodeURIComponent(key)}/claim`, dispatchUrl),
-    { Authorization: `Bearer ${agentToken}` },
-    { actor: { id: sessionA, kind: "session" } }
-  );
-  const holder = async () =>
-    JSON.stringify(
-      await atListener("GET", `/v1/roles/${encodeURIComponent(claimedRole)}`).catch(
-        (error: unknown) => String(error)
-      )
-    );
-  note(`${key} is claimed by ${sessionA}; the listener says of the role: ${await holder()}`);
-  const delivered = await onceWithClaim(key, markerFor(`${name}-delivered`));
-  const grown = async () => {
-    const info = await streamCall("INFO", {}, "KV_envoy_presence");
-    const ofAge = Date.parse(String(info.created)) + 5 * 60_000 + 15_000;
-    note(`the store of presences is from ${String(info.created)}`);
-    while (Date.now() < ofAge) await Bun.sleep(1_000);
-    note(`${sessionA} is silent; the listener says of the role: ${await holder()}`);
-    return onceWithClaim(key, markerFor(`${name}-silent`));
-  };
-  const silent = young ? undefined : await grown();
-  await atListener("DELETE", `/v1/sessions/${encodeURIComponent(sessionA)}`);
-  note(`${sessionA} has stopped; the listener says of the role: ${await holder()}`);
-  const kept = await onceWithClaim(key, markerFor(`${name}-kept`));
-  const faults = [delivered, silent, kept].filter((fault) => fault !== undefined);
-  return faults.length === 0 ? undefined : faults.join("; ");
-};
-
-for (const [name, atService, young] of [
-  ["claimed-listener-at-listener", false, false],
-  ["claimed-listener-at-service", true, false],
-  ["claimed-envoy-at-listener", false, false],
-  ["claimed-envoy-at-service", true, false],
-  ["young-listener-at-listener", false, true],
-  ["young-listener-at-service", true, true],
-  ["young-envoy-at-listener", false, true],
-  ["young-envoy-at-service", true, true],
-  ["today", false, false],
-] as const) {
-  await runCase(name, () => claimedCase(name, atService, young));
-}
-
-await runCase("back-at-listener", async () => {
-  const oldClaim = "dintents-old-claim";
-  const noClaim = "dintents-no-claim";
-  await claimRole(sessionA, oldClaim);
-  await moveRolesTo("service");
-  await startRoleService();
-  for (const claimed of [oldClaim, noClaim]) await claimRole(sessionA, claimed);
-  const from = await lastStored();
-  const begun = readFileSync(dispatchLogFile).length;
-  const sent: [string, unknown, string][] = [];
-  for (const claimed of [oldClaim, noClaim]) {
-    const marker = markerFor(`back-${claimed}`);
-    sent.push([marker, await comment(issueKey, `role:${claimed}`, marker), claimed]);
-    await issueEvent(await newIssue(`An issue for ${claimed}`).then(async (key) => {
-      await asPerson("PATCH", `/api/v2/issues/${encodeURIComponent(key)}`, { route: `role:${claimed}` });
-      return key;
-    }), `${marker}-event`);
-  }
-  await Bun.sleep(20_000);
-  const tell = async (when: string) => {
-    for (const [marker, created] of sent) {
-      const path = `/api/v1/comments/${encodeURIComponent(String((created as Json).id))}`;
-      note(`${when} ${marker}: ${JSON.stringify(firstAttempt(((await asPerson("GET", path)) as Json).comment))}`);
-      note(`${when} ${marker}: ${rowsOf(marker)}`);
-      note(`${when} ${marker}: ${countsLine(marker)}; event: ${countsLine(`${marker}-event`)}`);
-      for (const message of (await copiesStoredSince(from)).filter((one) => one.text.includes(marker))) {
-        note(`${when} ${marker}: ${message.at} ${message.subject}`);
-      }
-    }
-  };
-  await tell("roles at the service:");
-  for (const line of readFileSync(dispatchLogFile).subarray(begun).toString("utf8").split("\n")) {
-    if (/holder|role/.test(line) && !line.includes('"msg":"dispatch: request"')) note(`log: ${line.slice(0, 700)}`);
-  }
-  await stopRoleService();
-  await moveRolesTo("listener");
-  for (const claimed of [oldClaim, noClaim]) await claimRole(sessionA, claimed);
-  await Bun.sleep(40_000);
-  await tell("roles back at the listener:");
-  return undefined;
+  return (await claimedAtTheService("native-claimed-role")) ?? aroundFault(from);
 });
 
 const failed = results.filter((result) => !result.ok).map((result) => result.name);

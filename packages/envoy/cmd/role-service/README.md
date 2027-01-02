@@ -134,6 +134,8 @@ Move in this order, so that each program finds what it uses:
 Go back in the other order:
 
 1. The programs that send to it.
+   First move each group that this service serves back to `listener` ("Which side serves a role").
+   A program that sends through a listener again reaches no role of this service.
 
 2. The role service: stop it.
    A release that does not know unnamed senders cannot read a message that one of them left for a role, and counts it in `envoy_role_service_unreadable_copies`.

@@ -124,6 +124,7 @@ At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as th
 Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
 Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from. Both ask the role service who holds a role.
 Update the listeners first: each one that the role service hands messages to needs the release of this Dispatch or a later one. An earlier listener can hand a kept message to a role's holder twice.
+Update the role service too: it and every listener need `legion-envoy` 95.0.0 or later. An older one of either does not say who holds a role that a listener serves. Dispatch then keeps every event for such a role waiting, and answers a reply that needs the role's holder with `503`.
 While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
 A comment, a direct message or an event that is too large for one message arrives without its long parts, such as the replacement text of a suggestion, at either value, and the agent reads the item in Dispatch.
 An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
@@ -140,7 +141,15 @@ It logs an error, `dispatch outbox: role sends are not taken`, when somebody has
 
 Dispatch writes each of these lines once a minute at most.
 `count` is how many sends and such questions the line stands for: its own, and those since the line before it with the same reason. Those that no later line follows are not counted anywhere.
-To go back, set `listener`: the waiting messages then go out that way.
+Before the role service serves any role, you can go back with this setting alone: set `listener`, and the waiting messages go out that way.
+Once it serves a role, first move the roles back to the listeners (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role"), and only then set `listener`.
+A listener sends nothing to a role that the role service serves. So at `listener`, until the roles are back:
+
+- A comment or a message to such a role waits. Its delivery line stays `pending`, and each try logs the error `dispatch outbox: publish event` with `this listener does not serve role <role>`.
+  It goes out once a listener serves the role. One that still waits at its send limit, usually 24 hours after it was written, ends `failed`, and its writer is told.
+- An event for such a role goes by what the listeners last knew of the role. It goes to the agent that held the role there, or is kept for the next agent that takes the role at a listener. The agent that holds the role at the role service can miss it.
+
+An older release of Dispatch also needs `service` while the role service serves a role. An image that does not know the setting sends through the listener, so move the roles back before you start one.
 
 `DISPATCH_SESSION_DELIVERY` says how Dispatch reads sessions and their follows, and sends each message to one session: `listener`, the default, through the Envoy listener's routes, or `envoy`, through Envoy's public interfaces.
 At `envoy` Dispatch reads the presence records, asks the endpoints that a listener serves for Dispatch, and stores each message on the notification stream itself.
@@ -155,7 +164,6 @@ Before you set `envoy`:
 - Update the listener beside Dispatch, which serves the endpoints, to the release of this Dispatch or a later one. At `legion-envoy` 82.0.0 it does not name the sessions that run without a registration, which the agents list needs, and it takes 64 requests at once, too few for a broadcast to more than 64 sessions.
 - Make sure that the listener release that you would go back to also reads `notifications.dispatch.agent.<project>.<session>`. An older one leaves the messages there unread.
 - Make sure that the bucket `envoy_known_sessions` exists. A listener serves without it, but only its records name a session that runs with no registration, so without them Dispatch cannot list every session.
-- At `DISPATCH_ROLE_DELIVERY=service`, update the role service and every listener to `legion-envoy` 95.0.0 or later. A stack that runs both settings already does so before this Dispatch. An older one of either does not say who holds a role that a listener serves. Dispatch then keeps every event for such a role waiting, and answers a reply that needs the role's holder with `503`.
 - Set `ENVOY_DISPATCH_ENDPOINTS=on` on the listener beside Dispatch, and wait until `dispatch_endpoints` on its `/healthz` says that it serves them.
 - Give Dispatch its machine id, and let NATS grant the three rights that go with it: the presence records, the answers of the endpoints and the acknowledgements of the stream.
 
@@ -726,6 +734,7 @@ At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` or
 The process waits up to five seconds for that answer at its start.
 Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
+If `role_service_replies` stays in `missing`, look at it on `/healthz`. At `refused`, the auth service has no entry `dispatch/<machine id>` for the `ENVOY_MACHINE_ID` of this process, or its release gives no such right: correct the entry or update the auth service. Dispatch asks again by itself.
 
 At `DISPATCH_SESSION_DELIVERY=envoy` the same holds for a process with the `api` or the `worker` role, under two names:
 

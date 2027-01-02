@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  At `DISPATCH_ROLE_DELIVERY=service`, an agent that holds a role and has also claimed an issue now gets a
+  comment there that mentions the role once. At `DISPATCH_SESSION_DELIVERY=listener` it got the comment
+  twice, because Dispatch looked for the role's holder among the listener's claims, which do not hold the
+  claims of the role service. Dispatch now asks the role service at either value of
+  `DISPATCH_SESSION_DELIVERY`, so a role can move to the role service before that setting becomes `envoy`.
+
+  At `DISPATCH_SESSION_DELIVERY=listener` too, a comment or message whose holder does not take its mode now
+  fails with that session's id and title, and a reply of the holder is taken as the holder's. Update the role
+  service and every listener to `legion-envoy` 95.0.0 or later before Dispatch: with an older one of either,
+  events for a role that a listener serves wait, and a reply that needs its holder gets a 503.
+
+  At `service`, a process with the `api` role alone now opens the role service's connection at either value of
+  `DISPATCH_SESSION_DELIVERY`, and its `/readyz` names `role_service_replies` while NATS has not given it that
+  right since its start. If the name stays, give the auth service the entry `dispatch/<machine id>` for that
+  process's `ENVOY_MACHINE_ID`.
+
+  Once the role service serves a role, do not set `DISPATCH_ROLE_DELIVERY` back to `listener` before the roles
+  are back with the listeners. Until then a comment or message to such a role waits, and Dispatch logs the
+  error `dispatch outbox: publish event` with `this listener does not serve role <role>`. It goes out once a
+  listener serves the role, and fails at its send limit, usually 24 hours after it was written. An event for
+  the role goes by the listener's older claims, so the holder can miss it.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-9354

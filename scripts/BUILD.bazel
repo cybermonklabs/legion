@@ -548,20 +548,13 @@ DELIVERY_INTENTS_CASES = [
     "role-held",
     "role-unheld",
     "controller-feed",
+    "claimed-role-kept",
+    "claimed-role-moved",
     "native-running",
     "native-stopped",
     "native-private",
     "native-role",
-    "claimed-listener-at-listener",
-    "claimed-listener-at-service",
-    "claimed-envoy-at-listener",
-    "claimed-envoy-at-service",
-    "young-listener-at-listener",
-    "young-listener-at-service",
-    "young-envoy-at-listener",
-    "young-envoy-at-service",
-    "today",
-    "back-at-listener",
+    "native-claimed-role",
 ]
 
 # keep
@@ -597,7 +590,7 @@ bun_build(
             "//packages/envoy:delivery_intents_binaries",
             "//scripts/e2e/lib:reads_delivery_intents",
         ],
-        deadline = 480,
+        deadline = 60,
         env = {
             "DELIVERY_INTENTS_E2E_BINARIES": "$(rlocationpath //packages/envoy:delivery_intents_binaries)",
             "DELIVERY_INTENTS_E2E_CASE": case,
