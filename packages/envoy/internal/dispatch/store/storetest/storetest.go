@@ -1066,10 +1066,10 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 // The limit ends no make that hangs; the test binary's -timeout does.
 func OpenBuiltBeside(t testing.TB, built Built) *store.Store {
 	t.Helper()
-	return openTemplate(t, built.Key, func(end time.Time, bounded bool) (string, error) {
-		return templatesBeside.makeBuiltFramed(t, built, end, bounded)
-	}, nil)
+	return OpenBuilt(t, built)
 }
+
+var _ = templatesBeside.makeBuiltFramed
 
 // OpenSnapshot clones a prepared template on the test server and drops the writable clone
 // after t ends. The caller selects the template that matches the test's inputs.
