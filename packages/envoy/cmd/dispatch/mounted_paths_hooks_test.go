@@ -15,7 +15,7 @@ import (
 func TestTheProcessMountsNoAPIAddress(t *testing.T) {
 	t.Parallel()
 	mux := &routing.RecordingMux{}
-	mountDispatchHandlers(mux, http.NotFoundHandler(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil)
+	mountDispatchHandlers(mux, http.NotFoundHandler(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	if faults := routing.CompareMounts(mux.Mounts, routing.All(), routing.ProcessMux); len(faults) != 0 {
 		t.Errorf("process mount faults: %q", faults)
 	}
