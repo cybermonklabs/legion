@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { existsSync } from "node:fs";
 import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
 
@@ -94,6 +95,21 @@ async function checkStack(stack: Stack, count: number): Promise<void> {
   const targets: readonly (DispatchProcess | undefined)[] =
     harnessProcessCount === 2 ? dispatchProcesses : [undefined];
   await setLiveSessions([sentinel], ports.fakeEnvoy.port);
+  const listener = readdirSync("/proc").filter((pid) => {
+    if (!/^\d+$/.test(pid) || Number(pid) === process.pid) return false;
+    try {
+      return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("fake-envoy");
+    } catch {
+      return false;
+    }
+  });
+  if (listener.length === 0) throw new Error("PLANT: no process of the fake listener found");
+  for (const pid of listener) process.kill(Number(pid), "SIGSTOP");
+  const began = Date.now();
+  process.stderr.write(`PLANT stopped ${listener.join(" ")}\n`);
+  setTimeout(() => {
+    for (const pid of listener) process.kill(Number(pid), "SIGCONT");
+  }, 3000);
   try {
     for (const target of targets) {
       const pinned = target === undefined ? "" : ` pinned to Dispatch ${target.toUpperCase()}`;
@@ -108,6 +124,8 @@ async function checkStack(stack: Stack, count: number): Promise<void> {
             (error instanceof Error ? error.message : String(error))
         );
       });
+      process.stderr.write(`PLANT listed after ${Date.now() - began} ms\n`);
+      if (Date.now() - began < 2000) throw new Error("PLANT: the start-up met no stopped listener");
       if (!agents.some((agent) => agent.session_id === sentinel.session_id)) {
         throw new Error(
           `${refusal} does not list the session this run put in ${fake}, so it reads another ` +

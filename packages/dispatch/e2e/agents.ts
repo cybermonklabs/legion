@@ -184,7 +184,7 @@ export async function setSessionLastSeen(sessionID: string, lastSeen: number): P
   });
 }
 
-const listenerTries = 5;
+const listenerTries = 1;
 
 export async function listAgentsOnceEnvoyAnswers(options: ApiOptions) {
   for (let tried = 1; ; tried++) {
