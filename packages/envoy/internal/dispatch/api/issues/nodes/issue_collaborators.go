@@ -139,6 +139,10 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	if err := s.leaveOutHiddenHolders(ctx, held); err != nil {
 		return issueCollaborators{}, err
 	}
+	stored.Holders = slices.DeleteFunc(stored.Holders, func(holder legionkit.IssueRoleHolderSetRecord) bool {
+		_, seen := held[issuekit.IssueRoleHolder{Role: holder.Role, Session: holder.Session}]
+		return !seen
+	})
 	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, stored, held))
 	if err != nil {
 		return issueCollaborators{}, err
