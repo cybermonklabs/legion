@@ -457,7 +457,7 @@ var searchAsOfBoundedDocumentArm = `  select 'document' as kind, 'keyword', d.is
     from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r` + SearchAsOfIssueOf("d")
 
 func searchAsOfMatchedDocuments(cut string) string {
-	return searchAsOfDocumentsThen(cut, `  select a.id, a.issue_key, a.project_key, a.slug, a.name, v.created_at, `+searchKeywordRank("v.search")+` as r`, "", "", "")
+	return searchAsOfDocumentsThen(cut, `  select a.id, a.issue_key, a.project_key, a.slug, a.name, v.created_at, `+searchKeywordRank("v.search")+` as r`, "", "", func(string, string) string { return "" })
 }
 
 func searchAsOfDocumentLegs(cut string) string {
@@ -469,7 +469,9 @@ func searchAsOfDocumentLegs(cut string) string {
 	return searchAsOfDocumentsThen(cut, columns, `
     left join issues i on i.key = a.issue_key`, `
     left join lateral (select x.* from issues x where x.key = a.issue_key and v.search @@ q.tsq offset 0) i on true`,
-		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince))
+		func(status, author string) string {
+			return searchRowFilters(status, author, "v.created_at", searchSince)
+		})
 }
 
 var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an

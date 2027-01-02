@@ -77,18 +77,3 @@ func TestTextSearchMigrationsMatchTheirGenerator(t *testing.T) {
 	matchContentMigration(t, "migrations/20261229080514_text_search_keys.up.sql", up)
 	matchContentMigration(t, "migrations/20261229080514_text_search_keys.down.sql", RowSecurityTextSearchDownSQL())
 }
-
-func TestTheFunctionOfDocumentWordsIsTheRenderedOne(t *testing.T) {
-	rendered, err := RowSecurityDocumentWordsSQL(RowSecurityClasses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const path = "migrations/20270102042600_document_words_function.up.sql"
-	held, err := migrationFiles.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(held), rendered) {
-		t.Errorf("%s does not hold dispatch_document_words as it is rendered from the classes of the tables. Once main holds the migration, a new one has to create the function again:\n%s", path, rendered)
-	}
-}

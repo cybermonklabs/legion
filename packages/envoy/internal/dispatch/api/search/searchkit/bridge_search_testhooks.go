@@ -491,6 +491,10 @@ var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
 
 const SearchStepBM25ReadForTest = searchStepBM25Read
 
+const SearchAsOfDocumentWordsForTest = searchAsOfDocumentWords
+
+const SearchAsOfPriceOfWordsForTest = searchAsOfPriceOfWords
+
 var SearchStepClockEndEmbeddingForTest = searchStepClock.endEmbedding
 
 var SearchStepClockEndForTest = searchStepClock.end

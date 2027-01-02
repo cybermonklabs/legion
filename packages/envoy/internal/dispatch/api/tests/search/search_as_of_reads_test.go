@@ -724,37 +724,46 @@ func TestASearchOfOneProjectAtACutSeeksItsPhraseInNoDocumentOfAnother(t *testing
 	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatal(err)
 	}
-	storetest.MakeVersionWords(t, w.database)
+	var wordBlocks float64
+	if err := w.database.Pool.QueryRow(t.Context(), `select sum(pg_column_size(d.search)) / 8192.0 from document_search d
+		join artifacts a on a.id = d.artifact_id where a.project_key = 'ASPO' and d.search @@ 'locker & marlinspik'`).Scan(&wordBlocks); err != nil {
+		t.Fatal(err)
+	}
 	query := apitest.Keywords(`"marlinspike locker"`)
 	query.Set("project", "ASPH")
 	sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(), "statements that read the documents' words",
-		func(sql string) bool { return strings.Contains(sql, "dispatch_document_words(") },
+		func(sql string) bool { return strings.Contains(sql, searchkit.SearchAsOfDocumentWordsForTest) },
 		func(answer displaymodel.SearchResponse) string {
 			if len(answer.Results) != 1 || answer.Results[0].ID != document {
 				return fmt.Sprintf("finds %+v, want the document %s alone", answer.Results, document)
 			}
 			return ""
 		})
-	const oneProject = "::tsquery, $2, "
-	if strings.Count(sent.SQL, oneProject) != 1 {
-		t.Fatalf("the statement does not hold %q one time, so it cannot ask for every project:\n%s", oneProject, sent.SQL)
-	}
 	everywhere := sent
-	everywhere.SQL = strings.Replace(sent.SQL, oneProject, "::tsquery, '', ", 1)
-	inOne, inAll := documentsAnswered(t, w.database, sent), documentsAnswered(t, w.database, everywhere)
-	if inOne != 1 || inAll != 1+others {
-		t.Errorf("a search of ASPH for a phrase takes the words of %.0f documents, want 1, and of %.0f where it asks for every project, want %d", inOne, inAll, 1+others)
-	}
-}
-
-func documentsAnswered(t *testing.T, database *store.Store, statement explaintest.Statement) (documents float64) {
-	t.Helper()
-	for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, database, statement, *searchkit.SearchKeywordScanForTest, "analyze, costs off")) {
-		if node.FunctionName == "dispatch_document_words" {
-			documents += node.Rows * node.Loops
+	everywhere.SQL = strings.ReplaceAll(sent.SQL, searchkit.SearchAsOfDocumentWordsForTest, "q.tsq")
+	blocksRead := func(statement explaintest.Statement) (blocks float64, scans []string) {
+		t.Helper()
+		plan := searchPlanAtTheCut(t, w.database, statement, *searchkit.SearchKeywordScanForTest, "analyze, buffers")
+		var whole struct {
+			Hit  float64 `json:"Shared Hit Blocks"`
+			Read float64 `json:"Shared Read Blocks"`
 		}
+		if err := json.Unmarshal(plan, &whole); err != nil {
+			t.Fatalf("read the plan: %v", err)
+		}
+		for _, read := range explaintest.ScanReads(t, plan) {
+			if read.Relation == "document_search" {
+				scans = append(scans, fmt.Sprintf("%s, %.0f blocks", read, read.Node.SharedHitBlocks+read.Node.SharedReadBlocks))
+			}
+		}
+		return whole.Hit + whole.Read, scans
 	}
-	return documents
+	inOne, scans := blocksRead(sent)
+	inAll, allScans := blocksRead(everywhere)
+	if wordBlocks < 20*others || inAll-inOne < wordBlocks/2 {
+		t.Errorf("a search of ASPH for a phrase reads %.0f blocks, and %.0f where it seeks the phrase in every project, whose %d other documents have %.0f blocks of words; want at least half of those less:\n%s\nin every project:\n%s",
+			inOne, inAll, others, wordBlocks, strings.Join(scans, "\n"), strings.Join(allScans, "\n"))
+	}
 }
 
 const documentsMostlyOfTheSameWords = `
@@ -766,7 +775,11 @@ const documentsMostlyOfTheSameWords = `
 	select document.id, 1, case when substr(document.slug, 6)::int % 4 = 0 then 'A quiet watch. ' else 'The locker holds a marlinspike. ' end || words.of_each, $3
 	from document cross join (select string_agg(md5(g::text), ' ') as of_each from generate_series(1, 40) g) words`
 
-func TestASearchAtACutTakesItsDocumentsFromTheFunctionAlone(t *testing.T) {
+// TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex: Postgres counts no cost for reading the
+// words of a long document, which stand outside its row. So where many documents hold the words of a
+// search, it takes the whole table for cheaper than the word index, and reads the words of every
+// document. The statement gives each row that a scan reads a price, so that it takes the index.
+func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWI", "Stow the rigging", "The stowage notes.")
@@ -774,41 +787,43 @@ func TestASearchAtACutTakesItsDocumentsFromTheFunctionAlone(t *testing.T) {
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
-	const documents = 100
-	apitest.SeedExec(t, w.database, "documents of which three in four hold the words", documentsMostlyOfTheSameWords, "ASWO", documents, cut.Time().Add(-10*time.Minute))
-	storetest.MakeVersionWords(t, w.database)
+	apitest.SeedExec(t, w.database, "documents of which three in four hold the words", documentsMostlyOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute))
+	apitest.SeedExec(t, w.database, "the words of those documents", `
+		with made as (
+		  update artifact_versions set search = document_version_words(markdown)
+		   where search is null and mime is null returning artifact_id, number, search)
+		update document_search d set search = made.search from made where d.artifact_id = made.artifact_id and d.number = made.number`)
 	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatal(err)
 	}
-	for name, search := range map[string]struct {
-		query      url.Values
-		byFunction bool
-	}{
-		"by meaning":                       {meaning(`"locker holds"`), true},
-		"for words":                        {apitest.Keywords(`"locker holds"`), true},
-		"for everything but a word":        {apitest.Keywords("-quiet"), false},
-		"for a word or everything but one": {apitest.Keywords("locker OR -quiet"), false},
-	} {
-		search.query.Set("project", "ASWO")
-		sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut), cut.String(), "statements that read the documents' words",
-			func(sql string) bool { return strings.Contains(sql, "dispatch_document_words(") },
+	waysToDocuments := func(statement explaintest.Statement) []string {
+		t.Helper()
+		var ways []string
+		for _, scan := range explaintest.ScanReads(t, searchPlanAtTheCut(t, w.database, statement, nil, "costs off")) {
+			if scan.Relation == "document_search" && (scan.Node.Index != "" || strings.Contains(scan.Node.Filter+scan.Node.RecheckCond, "@@")) {
+				ways = append(ways, scan.Node.String())
+			}
+		}
+		return ways
+	}
+	for _, project := range []string{"", "ASWO"} {
+		query := meaning(`"locker holds"`)
+		query.Set("project", project)
+		sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(), "statements that read the documents' words",
+			func(sql string) bool { return strings.Contains(sql, searchkit.SearchAsOfPriceOfWordsForTest) },
 			func(answer displaymodel.SearchResponse) string {
 				if len(answer.Results) == 0 {
 					return "finds nothing"
 				}
 				return ""
 			})
-		var answered, scanned float64
-		for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, w.database, sent, nil, "analyze, costs off")) {
-			switch {
-			case node.FunctionName == "dispatch_document_words":
-				answered += node.Rows * node.Loops
-			case node.Relation == "document_search" && strings.Contains(node.Filter+node.RecheckCond+node.IndexCond, "@@"):
-				scanned += node.Loops
-			}
+		if ways := waysToDocuments(sent); !slices.Equal(ways, []string{"Bitmap Heap Scan on document_search", "Bitmap Index Scan using document_search_vector"}) {
+			t.Errorf("a search of project %q finds its documents by %q, want the word index", project, ways)
 		}
-		if want := map[bool]float64{true: documents * 3 / 4}[search.byFunction]; answered != want || (scanned == 0) != search.byFunction {
-			t.Errorf("a search %s takes %.0f documents from the function, want %.0f, and scans document_search for its words %.0f times", name, answered, want, scanned)
+		unpriced := sent
+		unpriced.SQL = strings.ReplaceAll(sent.SQL, searchkit.SearchAsOfPriceOfWordsForTest, "")
+		if ways := waysToDocuments(unpriced); !slices.Equal(ways, []string{"Seq Scan on document_search"}) {
+			t.Errorf("a search of project %q with no price for the words finds its documents by %q, want the whole table, or this test shows nothing", project, ways)
 		}
 	}
 }

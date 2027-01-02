@@ -1813,7 +1813,8 @@ End the savepoint of a failed statement with `store.RollbackAndRelease`, because
 
 `document_words` holds a row for each word of a document's newest version, with the places of the word there.
 A search at a past time that needs the places of a few words in thousands of documents reads the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
-The index of `document_search` still finds the documents, for the whole question at once, and the rows give the places of its words in those documents only (`dispatch_document_words`).
+The index of `document_search` still finds the documents, for the whole question at once, and the rows give the places of its words in those documents only (`searchAsOfNewestDocuments`).
+A document that the search leaves out for its project, its author, its time or its issue's status is out before a row of it is read.
 Where every answer must hold a phrase, the rows of the phrase's words are read first, and those of the other words only for the documents that hold it.
 With several phrases it is the one with the fewest words, and a question with OR names none.
 A document whose rows do not count is answered with its own word list, so no answer waits for the background step.
@@ -1828,7 +1829,7 @@ A document whose rows do not count is answered with its own word list, so no ans
   With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
 
 - The table is closed to requests, because a row does not say whose document it belongs to.
-  The function `dispatch_document_words` reads it as its owner, and tests the rules of `document_search` on each document itself.
+  A search at a past time reads it as the tables' owner, and joins each row to a document that its reader may see before a word leaves the statement.
 
 - The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
   A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.

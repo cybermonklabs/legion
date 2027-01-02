@@ -94,6 +94,7 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		"a word under a status":             with(apitest.Keywords("marlinspike"), "status", "triage"),
 		"a word under another status":       with(apitest.Keywords("marlinspike"), "status", "icebox"),
 		"a word of an author":               with(apitest.Keywords("marlinspike"), "author", "bob"),
+		"a word of their author":            with(apitest.Keywords("marlinspike"), "author", "alice"),
 		"a word that came later":            apitest.Keywords("belaying"),
 		"a word since after the cut":        with(apitest.Keywords("marlinspike"), "updated_since", cut.Time().AddDate(0, 0, 1).Format(time.RFC3339)),
 		"a word since before the cut":       with(apitest.Keywords("marlinspike"), "updated_since", cut.Time().AddDate(0, 0, -1).Format(time.RFC3339)),

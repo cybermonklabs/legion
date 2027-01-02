@@ -393,9 +393,6 @@ const (
 	catalogueArtifactDeletion = `insert into public.artifact_deletions (artifact_id) values ('` + catalogueArtifactID + `') on conflict do nothing`
 	catalogueDocumentSearch   = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
 		values ('` + catalogueArtifactID + `', 1, now(), 'catalogueword', 'CAT') on conflict do nothing`
-	catalogueDocumentWords = `with named as (update public.document_search set words_no = 1, words_version = 1
-			where artifact_id = '` + catalogueArtifactID + `' and words_no is null returning words_no)
-		insert into public.document_words (word, no, places) select 'catalogueword', words_no, '1' from named`
 	catalogueFile = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
 		values ('` + catalogueFileID + `', 'catalogue-file', 'catalogue-file', 'file', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
 	catalogueFileText = `insert into public.file_text (artifact_id, number, state, text, project_key)
@@ -594,10 +591,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_document_search_keys": {
 		Rows:  []string{catalogueProject, catalogueDocumentSearch},
 		Calls: ownerCalls(`select * from public.dispatch_document_search_keys('catalogueword'::tsquery, null, 10)`),
-	},
-	"dispatch_document_words": {
-		Rows:  []string{catalogueProject, catalogueDocumentSearch, catalogueDocumentWords},
-		Calls: ownerCalls(`select * from public.dispatch_document_words('{catalogueword}', 'catalogueword', null, null, '', 'infinity')`),
 	},
 	"dispatch_embedding_window_keys": {
 		Rows:  []string{catalogueEmbedding},
