@@ -104,6 +104,69 @@ func (s *Store) EnsureAdmittedTaskTeamRun(ctx context.Context, project, issue st
 	return run, err
 }
 
+// AdoptTaskTeamRun makes run, the team run of a take that the issue's architect made in Dispatch,
+// the task team run of the admitted issue. Where the issue has no custody it saves run. Where its
+// custody names another run that holds no attempt, no launch, no outside grant and no unanswered
+// outside take, it replaces that custody, and the other run's unanswered takes go with it. It
+// answers whether the issue's custody names run; it changes nothing where the issue is not admitted,
+// the other run holds work, or another issue holds run.
+func (s *Store) AdoptTaskTeamRun(ctx context.Context, project, issue, run string) (bool, error) {
+	var adopted bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var admitted bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from issues i join slots s on s.issue = i.key where i.key = $1 and i.project = $2
+			and i.stopped_by = '' and i.status in ('in_progress', 'testing', 'needs_review', 'retro'))`, issue, project).Scan(&admitted); err != nil || !admitted {
+			return err
+		}
+		var held string
+		err := tx.QueryRow(ctx, `select team_run::text from task_issue_custody where issue = $1 for update`, issue).Scan(&held)
+		if err == nil && held == run {
+			adopted = true
+			return nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		var taken bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from task_issue_custody where team_run = $1::uuid)`, run).Scan(&taken); err != nil || taken {
+			return err
+		}
+		if held != "" {
+			if busy, err := taskTeamRunHoldsWork(ctx, tx, issue, held); err != nil || busy {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `delete from task_issue_custody where issue = $1`, issue); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `insert into task_issue_custody (issue, team_run) values ($1, $2::uuid)`, issue, run)
+		adopted = err == nil
+		return err
+	})
+	return adopted, err
+}
+
+func taskTeamRunHoldsWork(ctx context.Context, tx pgx.Tx, issue, run string) (bool, error) {
+	rows, err := tx.Query(ctx, `select attempt is not null or issue <> $2 and not refused from task_take_requests
+		where team_run = $1::uuid for update`, run, issue)
+	if err != nil {
+		return false, err
+	}
+	answered, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	if err != nil {
+		return false, err
+	}
+	for _, busy := range answered {
+		if busy {
+			return true, nil
+		}
+	}
+	var used bool
+	err = tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where team_run = $1::uuid)
+		or exists (select 1 from task_outside_grants where team_run = $1::uuid)`, run).Scan(&used)
+	return used, err
+}
+
 func (s *Store) OutsideTaskSources(ctx context.Context, team string) ([]string, error) {
 	return ReadOnly(pg.WithFirst(ctx), s.pool, "read outside task custody for a lifecycle release", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select r.issue from task_take_requests r

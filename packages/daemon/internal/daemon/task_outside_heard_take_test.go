@@ -61,6 +61,16 @@ func TestATakeOnTheTeamsIssueByAnotherSessionFindsItsGrant(t *testing.T) {
 
 func heardTakeTeam(t *testing.T) (*store.Store, store.SavedTaskTake) {
 	t.Helper()
+	st := heardTakeSlot(t)
+	run, err := st.EnsureAdmittedTaskTeamRun(t.Context(), "LEGION", custodyTestIssue)
+	if err != nil || run == "" {
+		t.Fatalf("create the admitted task team: %q, %v", run, err)
+	}
+	return st, store.SavedTaskTake{Issue: firstReservationSource, Task: "default/build", TeamRun: run, ReadinessRevision: 7}
+}
+
+func heardTakeSlot(t *testing.T) *store.Store {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
@@ -69,11 +79,7 @@ func heardTakeTeam(t *testing.T) (*store.Store, store.SavedTaskTake) {
 	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
 		t.Fatal(err)
 	}
-	run, err := st.EnsureAdmittedTaskTeamRun(ctx, "LEGION", custodyTestIssue)
-	if err != nil || run == "" {
-		t.Fatalf("create the admitted task team: %q, %v", run, err)
-	}
-	return st, store.SavedTaskTake{Issue: firstReservationSource, Task: "default/build", TeamRun: run, ReadinessRevision: 7}
+	return st
 }
 
 func heardTakeTeamSnapshot(run string) dispatch.WorkflowSnapshot {
@@ -156,11 +162,83 @@ func TestATakeHeardTwiceAcrossAPauseAndARestartStartsOnce(t *testing.T) {
 	}
 }
 
+// Dispatch gives the architect's first outside take a new team run where the team holds no attempt
+// of its own issue, and the team's plan stands under that run. The daemon takes that run over for
+// the team where the team has no custody, or where its own run holds only unanswered or refused
+// takes of its own, which go with it: the task starts once under the take's run, the next take of
+// the team's own tasks uses that run, and a second read starts nothing more.
+func TestATakeUnderANewRunOfTheTeamTakesThatRunOverAndStartsOnce(t *testing.T) {
+	t.Parallel()
+	const newRun = "3a5c7e9b-2d4f-4a6b-8c0e-1f3a5c7e9b2d"
+	for name, own := range map[string]func(*testing.T, *store.Store){
+		"the team has no custody": nil,
+		"the team's run holds an unanswered take of its own": func(t *testing.T, st *store.Store) {
+			if _, err := st.ReserveTaskTake(t.Context(), custodyTestIssue, "default/plan", 3); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"Dispatch refused the team's own take after the architect's take": func(t *testing.T, st *store.Store) {
+			saved, err := st.ReserveTaskTake(t.Context(), custodyTestIssue, "default/plan", 3)
+			if err == nil {
+				err = st.RefuseTaskTake(t.Context(), saved)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := heardTakeSlot(t)
+			var old string
+			if own != nil {
+				var err error
+				if old, err = st.EnsureAdmittedTaskTeamRun(ctx, "LEGION", custodyTestIssue); err != nil || old == "" {
+					t.Fatalf("create the team's own run: %q, %v", old, err)
+				}
+				own(t, st)
+			}
+			take := store.SavedTaskTake{Issue: firstReservationSource, Task: "default/build", TeamRun: newRun, ReadinessRevision: 7}
+			source := outsideBeforeReservationSnapshot(take, true)
+			source.Repository = new(pacedLaunchRepo)
+			p := runPacedLaunchRig(t, st, &source, take.Task, func(ctx context.Context, p *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
+				return p.w.applyOutsideTasks(ctx, read, p.dispatch, nil)
+			})
+			team := heardTakeTeamSnapshot(newRun)
+			p.dispatch.own = &team
+			p.w.life = ctx
+			p.w.outsideTaskFits = func(context.Context, string, dispatch.WorkflowTask, ghrepo.Repository) error { return nil }
+			p.issue = firstReservationSource
+			p.deliverSettled()
+			testwait.Eventually(t, "the task to start under the take's run", func() bool { return len(p.rt.CallsOf("Spawn")) > 0 })
+			p.deliverSettled()
+			_, takes, launches := heardTakeCounts(t, st, "The daemon gave the task back")
+			if spawned := len(p.rt.CallsOf("Spawn")); takes != 1 || launches != 1 || spawned != 1 {
+				t.Fatalf("the take under a new run made %d saved takes, %d launches and %d processes; want 1 each", takes, launches, spawned)
+			}
+			if launch := p.launch(); launch.Launch != 1 || launch.TeamRun != newRun {
+				t.Fatalf("the launch = %+v, want launch 1 of team run %s", launch, newRun)
+			}
+			var stale int
+			if err := st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where team_run::text = $1`, old).Scan(&stale); err != nil || stale != 0 {
+				t.Fatalf("%d takes of the team's old run are left, %v; want none", stale, err)
+			}
+			next, err := st.ReserveTaskTake(ctx, custodyTestIssue, "default/review", 4)
+			if err != nil || next.TeamRun != newRun {
+				t.Fatalf("the team's next take of its own = %+v, %v; want it under run %s", next, err, newRun)
+			}
+		})
+	}
+}
+
 // A task that the architect took and the daemon cannot start goes back open once, and the architect
 // is told once why. That holds also where the team has no slot, and where Dispatch fails the first
 // close and the daemon could start the task by the next read. A take that the daemon reads only after
 // the team's run ended, or for a run that no team of the daemon holds, goes back open once with no
-// notice, also where Dispatch fails the first close or the first open.
+// notice, also where Dispatch fails the first close or the first open. The team keeps its own run
+// where that run holds an attempt or an unanswered take of another issue, though its plan stands
+// under the take's run.
 func TestATakeTheDaemonCannotStartGoesBackOpenOnceAndIsToldOnce(t *testing.T) {
 	t.Parallel()
 	const image = "the worker pod lacks the image of implementer"
@@ -173,6 +251,8 @@ func TestATakeTheDaemonCannotStartGoesBackOpenOnceAndIsToldOnce(t *testing.T) {
 		"the team's run ended and the first open fails":  {teamEnded: true, openFailsFirst: true},
 		"no team of the daemon holds the run":            {foreignRun: true},
 		"no team holds the run and the first open fails": {foreignRun: true, openFailsFirst: true},
+		"the team's own run holds an attempt":            {foreignRun: true, planUnderTake: true, ownRunWork: heardTakeOwnAttempt},
+		"the team's own run holds an outside take":       {foreignRun: true, planUnderTake: true, ownRunWork: heardTakeOwnOutsideTake},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -182,8 +262,28 @@ func TestATakeTheDaemonCannotStartGoesBackOpenOnceAndIsToldOnce(t *testing.T) {
 }
 
 type heardTakeGoesBack struct {
-	noSlot, closeFailsFirst, openFailsFirst, teamEnded, foreignRun bool
-	lack                                                           string
+	noSlot, closeFailsFirst, openFailsFirst, teamEnded, foreignRun, planUnderTake bool
+	lack                                                                          string
+	ownRunWork                                                                    func(*testing.T, *store.Store, string)
+}
+
+func heardTakeOwnAttempt(t *testing.T, st *store.Store, _ string) {
+	t.Helper()
+	own, err := st.ReserveTaskTake(t.Context(), custodyTestIssue, "default/plan", 3)
+	if err == nil {
+		err = st.RecordTaskTake(t.Context(), own, "0e6f2a4c-8b1d-4e3f-a5c7-9d0b2e4f6a8c")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func heardTakeOwnOutsideTake(t *testing.T, st *store.Store, run string) {
+	t.Helper()
+	if _, err := st.ReserveOutsideTaskTake(t.Context(), custodyTestIssue, run, "OTHER-3", "default/check", 2,
+		`{"team_issue":"LEGION-209","capability":{"repository":"example/project","role":"implementer"}}`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func checkHeardTakeGoesBack(t *testing.T, tc heardTakeGoesBack) {
@@ -195,11 +295,18 @@ func checkHeardTakeGoesBack(t *testing.T, tc heardTakeGoesBack) {
 			t.Fatal(err)
 		}
 	}
-	team := heardTakeTeamSnapshot(take.TeamRun)
-	team.Open = !tc.teamEnded
+	held := take.TeamRun
+	if tc.ownRunWork != nil {
+		tc.ownRunWork(t, st, held)
+	}
 	if tc.foreignRun {
 		take.TeamRun = "5d0c9a4e-3b7f-4c21-8e6a-9f1b2c3d4e5f"
 	}
+	team := heardTakeTeamSnapshot(held)
+	if tc.planUnderTake {
+		team = heardTakeTeamSnapshot(take.TeamRun)
+	}
+	team.Open = !tc.teamEnded
 	var mu sync.Mutex
 	var closed *dispatch.TaskRelease
 	var closes, openTries, opens int
@@ -304,6 +411,9 @@ func checkHeardTakeGoesBack(t *testing.T, tc heardTakeGoesBack) {
 	if gotOpens != 1 || notices != wantNotices || takes != 0 || launches != 0 || checks.Load() != wantChecks || released != wantReleased {
 		t.Fatalf("the take the daemon cannot start made %d opens, %d notices naming %q, %d saved takes, %d launches, %d checks and %d saved releases; want 1, %d, 0, 0, %d and %d",
 			gotOpens, notices, tc.lack, takes, launches, checks.Load(), released, wantNotices, wantChecks, wantReleased)
+	}
+	if custody, err := st.TaskTeamRun(ctx, custodyTestIssue); err != nil || custody != held {
+		t.Fatalf("after the give back the team's custody = %q, %v; want its own run %s", custody, err, held)
 	}
 }
 
