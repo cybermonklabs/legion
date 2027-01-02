@@ -854,7 +854,7 @@ case $case in
 esac
 case "$case $planted" in
   *' ') ;;
-  'killed unsaved' | 'killed daemon-sends') hold=120 ;;
+  'killed unsaved' | 'killed daemon-sends' | 'killed-daemon-down unsaved') hold=120 ;;
   'late-report next-run-sends') ;;
   *) unknown "control '$planted' of the case '$case'" ;;
 esac
