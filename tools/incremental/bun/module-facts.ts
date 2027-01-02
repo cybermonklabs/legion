@@ -12,7 +12,7 @@ import { parseSync } from "oxc-parser";
 import { COLLECTIONS, MARKS_GLOBAL, PLACES_GLOBAL } from "./told";
 
 /** Raise the number with each change of what this file says of the same text. Bun says which modules an import loads, so its version counts. */
-export const FACTS_VERSION = `14 ${Bun.version_with_sha}`;
+export const FACTS_VERSION = `15 ${Bun.version_with_sha}`;
 
 /** A function's own body, without the bodies of the functions in it. */
 export type FunctionFacts = { name: string; digest: string; mentions: string[] };
@@ -223,6 +223,29 @@ function bound(value: unknown): string[] {
   return pattern.type === "RestElement" ? bound(pattern.argument) : [];
 }
 
+/** Whether an argument, a variable, a function or a class in this text has the name. */
+function isBound(value: unknown, name: string): boolean {
+  if (Array.isArray(value)) return value.some((one) => isBound(one, name));
+  if (!isTree(value)) return false;
+  const binds =
+    value.type === "VariableDeclarator" || value.type.startsWith("Class")
+      ? [value.id]
+      : value.type === "CatchClause"
+        ? [value.param]
+        : FUNCTIONS.has(value.type)
+          ? [
+              value.id,
+              ...trees(value.params).map((one) =>
+                one.type === "TSParameterProperty" ? one.parameter : one
+              ),
+            ]
+          : [];
+  return (
+    binds.some((one) => bound(one).includes(name)) ||
+    Object.values(value).some((one) => isBound(one, name))
+  );
+}
+
 export function readModule(path: string, source: string): ModuleFacts {
   // With no names of their own, so that a module can give one that is called `__proto__`.
   const facts: ModuleFacts = {
@@ -263,6 +286,7 @@ export function readModule(path: string, source: string): ModuleFacts {
       if (!WORDS.has(word)) whole(`a comment with @${word}`);
     if (/[#@]__/.test(value)) whole("a comment with two underscores");
   }
+  const body = trees(parsed.program.body);
   const namespaces = new Set<string>();
   const functions = facts.functions;
   const twice = new Map<string, number>();
@@ -272,8 +296,13 @@ export function readModule(path: string, source: string): ModuleFacts {
   const own = new Set<string>();
   /** Names that code gives another value. */
   const changed = new Set<string>();
-  /** `require` where the text shows for which module it asks. */
+  /** One of `ASKERS` where the text shows for which module it asks, or that it asks for none. */
   const required = new Set<Tree>();
+  /** Whether this name is always the `expect` of `bun:test`: an argument or a variable can hide the import. */
+  const isExpect = (name: string): boolean => {
+    const given = Object.hasOwn(facts.imports, name) ? facts.imports[name]! : null;
+    return given?.from === "bun:test" && given.name === "expect" && !isBound(body, name);
+  };
 
   const visitFunction = (tree: Tree, into: Draft, named: string, parent: string) => {
     const base = `${parent}/${nameOf(tree.id) ?? named}`;
@@ -399,7 +428,11 @@ export function readModule(path: string, source: string): ModuleFacts {
           facts.marks.push([tree.object.end, ")"]);
         } else visit(tree.object, into, "", parent);
         into.text.push(String(tree.optional === true));
-        if (member && (ASKERS.has(member) || (member === "resolve" && of?.name === "Bun")))
+        if (
+          member &&
+          !required.has(tree) &&
+          (ASKERS.has(member) || (member === "resolve" && of?.name === "Bun"))
+        )
           into.mentions.add("import()");
         if (member) return void into.text.push(".", member);
         return void visit(tree.property, into, "", parent);
@@ -448,12 +481,29 @@ export function readModule(path: string, source: string): ModuleFacts {
         const callee = unwrap(tree.callee);
         const given = trees(tree.arguments);
         const asked = writtenName(given[0]);
-        // A second argument of `import.meta.resolve` is the place from which the name leads.
+        const of = unwrap(callee?.object);
+        const member = callee?.computed === true ? null : nameOf(callee?.property);
+        // `expect.any(Function)` asks whether something is a function, and makes none.
+        if (
+          member === "any" &&
+          given.length === 1 &&
+          given[0]!.type === "Identifier" &&
+          given[0]!.name === "Function" &&
+          of?.type === "Identifier" &&
+          isExpect(String(of.name))
+        )
+          required.add(given[0]!);
+        const place = unwrap(given[1]);
+        // A second argument is the place from which the name leads.
         const isAsker =
           callee?.name === "require" ||
-          (isImportMeta(unwrap(callee?.object)) &&
-            nameOf(callee?.property) === "resolve" &&
-            given.length === 1);
+          (isImportMeta(of) && nameOf(callee?.property) === "resolve" && given.length === 1) ||
+          (of?.name === "Bun" &&
+            member === "resolveSync" &&
+            given.length === 2 &&
+            isImportMeta(unwrap(place?.object)) &&
+            place?.computed !== true &&
+            nameOf(place?.property) === "dir");
         if (!callee || !isAsker || asked === null) break;
         required.add(callee);
         into.mentions.add(`import(${asked})`);
@@ -535,7 +585,6 @@ export function readModule(path: string, source: string): ModuleFacts {
     return [name];
   };
 
-  const body = trees(parsed.program.body);
   for (const tree of body) {
     // `with { type: "text" }` and `import defer` say how Bun reads the file, and when.
     if (

@@ -480,6 +480,18 @@ function program(r: Chance): Program {
         });
       if (modules.length && r.is(0.15))
         module.items.push({
+          text: `try { log(Bun.resolveSync("./${r.of(["m1", "m2", "m3", "m4", "m5"])}${r.of(["", ".ts"])}", import.meta.dir)); } catch (error) { log(error.name); }`,
+          name: null,
+          kind: "nothing",
+        });
+      if (modules.length && r.is(0.15))
+        module.items.push({
+          text: `log(expect.any(Function).asymmetricMatch?.(${r.of(["log", "1"])}) ?? "asked");`,
+          name: null,
+          kind: "nothing",
+        });
+      if (modules.length && r.is(0.15))
+        module.items.push({
           text: `log(process.getBuiltinModule("module").createRequire(import.meta.url)("./${r.of(modules).path}").${r.of(NAMES)});`,
           name: null,
           kind: "nothing",
@@ -575,6 +587,9 @@ function textOf(module: Module): string {
     ),
     ...module.again.map(({ from, name, as }) => `export { ${name} as ${as} } from "./${from}";`),
     ...module.stars.map((from) => `export * from "./${from}";`),
+    ...(module.items.some(({ text }) => text.includes("expect.any("))
+      ? ['import { expect } from "bun:test";']
+      : []),
     ...module.items.map(({ text, name }) => {
       // `export` before the definition, where it is given under its own name or as the default.
       const given = module.exports.find(({ local }) => local === name);

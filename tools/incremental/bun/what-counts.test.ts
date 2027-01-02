@@ -908,6 +908,17 @@ test.each([
   ["a name that the text shows", 'await import("./one")', false],
   ["a name that the text shows, for require", 'require("./one")', false],
   ["a name that the text shows, for import.meta.resolve", 'import.meta.resolve("./one")', false],
+  [
+    "a name that the text shows, for Bun.resolveSync",
+    'Bun.resolveSync("./one", import.meta.dir)',
+    false,
+  ],
+  ["another place for Bun.resolveSync", 'Bun.resolveSync("./one", `${import.meta.dir}/`)', true],
+  [
+    "Bun.resolveSync by another name",
+    '[Bun.resolveSync].map((find) => find("./one", import.meta.dir))',
+    true,
+  ],
   ["a place for import.meta.resolve", 'import.meta.resolve("./one", `/${name}/`)', true],
   ["a member by a made name", 'import.meta[`${"resolve"}`]("./one")', true],
   ["a made query", "await import(`./one?${name}`)", true],
@@ -934,6 +945,53 @@ test.each([
     ).key(["main.ts"], ran, places).unknown !== null
   ).toBe(isMade);
 });
+test.each([
+  ["of bun:test", 'import { expect } from "bun:test";', "expect.any(Function)", false],
+  [
+    "of bun:test, by a name of its own",
+    'import { expect as is } from "bun:test";',
+    "is.any(Function)",
+    false,
+  ],
+  ["another", 'const expect = { any: (of) => of("return 1")() };', "expect.any(Function)", true],
+  [
+    "of bun:test, and an argument hides it",
+    'import { expect } from "bun:test";',
+    '((expect) => expect.any(Function))({ any: (of) => of("return 1")() })',
+    true,
+  ],
+  [
+    "of bun:test, and a variable in a block hides it",
+    'import { expect } from "bun:test";',
+    '(() => { const { expect } = { expect: { any: (of) => of("return 1")() } }; return expect.any(Function); })()',
+    true,
+  ],
+  [
+    "of bun:test, and what it gets is made",
+    'import { expect } from "bun:test";',
+    'expect.any([Function].map((of) => of("return Map")())[0])',
+    true,
+  ],
+  [
+    "of bun:test, in another of its methods",
+    'import { expect } from "bun:test";',
+    "expect.objectContaining({ Function })",
+    true,
+  ],
+])(
+  "the name Function makes no code as the whole argument of expect.any: expect %s",
+  (_, from, how, isMade) => {
+    const files = { "main.ts": `${from}\nconsole.log(typeof (${how}));\n` };
+    const { ran, places } = run(files);
+    expect(
+      new WhatCounts(
+        factsOf(files),
+        () => null,
+        () => "elsewhere"
+      ).key(["main.ts"], ran, places).unknown !== null
+    ).toBe(isMade);
+  }
+);
 test("a global name that every object has is no import", () => {
   const files = { ...BASE, "main.ts": "console.log(typeof toString, typeof constructor);\n" };
   const ran = run(files);
