@@ -29,25 +29,24 @@ const (
 	answerReserve = 100 * time.Millisecond
 )
 
-// pathTold is the path that a session's token was told. A program that cannot run its session's path is told
-// none, or the stored one beside sessionpath.ProgramTooOld, and keeps the subscribes of legacy.
-func pathTold(answer oauthwire.Introspection) sessionpath.Path {
-	told := sessionpath.LoginOf(answer).Told
-	if told.Problem == sessionpath.ProgramTooOld {
-		return sessionpath.Legacy
-	}
-	return cmp.Or(told.Path, sessionpath.Legacy)
-}
-
 func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
-	if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
-		return Decision{}, pathNotHere(valid.answer.Session, told)
+	told := sessionpath.LoginOf(valid.answer).Told
+	path := cmp.Or(told.Path, sessionpath.Legacy)
+	keptOut := deps.LetsIn != nil && told.Problem != sessionpath.ProgramTooOld && !slices.Contains(deps.LetsIn, path)
+	if keptOut {
+		if deps.StoredPath == nil || told != (sessionpath.Told{}) {
+			return Decision{}, pathNotHere(valid.answer.Session, path)
+		}
+		deps.Paths = deps.StoredPath
 	}
 	var admission sessionpath.Admission
 	if deps.Paths != nil {
 		var err error
 		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
 			return Decision{}, err
+		}
+		if keptOut && !slices.Contains(deps.LetsIn, admission.Path) {
+			return Decision{}, pathNotHere(valid.answer.Session, path)
 		}
 		if decision.Grant, err = pathGrant(deps, valid, admission, decision.Account, decision.Grant); err != nil {
 			return Decision{}, err

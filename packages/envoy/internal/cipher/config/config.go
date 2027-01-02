@@ -1179,7 +1179,8 @@ type Config struct {
 	// audiences, each program in the account that the layout names for it, and sessions on native alone. The start is
 	// refused where it is set without BROKER_NATS_URLS, or where an address stands in both lists, however
 	// each spells it, but no check knows a second name of one server. Unset, the service answers the hub
-	// alone. Nothing of this set holds up the start or the health of the broker;
+	// alone, each server by the layout that it names, so the new servers can be the hub. Nothing of this set
+	// holds up the start or the health of the broker;
 	// BROKER_NATS_SEED_FILE the service's own NATS user seed, a user the hub lists as an auth
 	// user; BROKER_NATS_ISSUER_SEED_FILE the account seed the hub names as its auth_callout
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
@@ -1437,10 +1438,10 @@ type Config struct {
 	// the hub has stored one.
 	//
 	// BROKER_NATS_PATHS_LET_IN is the paths on which sessions get in at the servers of BROKER_NATS_URLS:
-	// legacy,native, the default, or legacy. The path that a session's token was told counts, so a program
-	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and the
-	// servers of BROKER_NATIVE_NATS_URLS let in native alone whatever it holds. The broker refuses to
-	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
+	// legacy,native, the default, or legacy. The path that a session's token was told counts, and a program
+	// whose token says that it is too old for native gets its two subscribes at every server. It changes no
+	// stored path and no offer, and servers of the layout step native let in native alone whatever it holds.
+	// The broker refuses to start where it leaves out legacy, and where native is offered and no servers let it in. A broker
 	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted

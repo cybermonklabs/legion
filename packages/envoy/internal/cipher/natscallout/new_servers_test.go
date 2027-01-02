@@ -4,6 +4,7 @@ package natscallout
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -200,14 +201,14 @@ func TestTheOperatorInAStoresAccount(t *testing.T) {
 func TestASetLetsInTheSessionsOfItsPathsAlone(t *testing.T) {
 	t.Parallel()
 	for name, told := range map[string]struct {
-		path oauthwire.SessionPath
-		as   sessionpath.Path
+		path   oauthwire.SessionPath
+		onlyAt sessionpath.Path
 	}{
 		"told legacy":                  {oauthwire.SessionPath{Path: "legacy"}, sessionpath.Legacy},
 		"told native":                  {oauthwire.SessionPath{Path: "native"}, sessionpath.Native},
 		"told nothing":                 {oauthwire.SessionPath{}, sessionpath.Legacy},
-		"told native, but is too old":  {oauthwire.SessionPath{Path: "native", Problem: string(sessionpath.ProgramTooOld)}, sessionpath.Legacy},
-		"told only that it is too old": {oauthwire.SessionPath{Problem: string(sessionpath.ProgramTooOld)}, sessionpath.Legacy},
+		"told native, but is too old":  {oauthwire.SessionPath{Path: "native", Problem: string(sessionpath.ProgramTooOld)}, ""},
+		"told only that it is too old": {oauthwire.SessionPath{Problem: string(sessionpath.ProgramTooOld)}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -224,9 +225,9 @@ func TestASetLetsInTheSessionsOfItsPathsAlone(t *testing.T) {
 				in     bool
 			}{
 				{nil, true},
-				{[]sessionpath.Path{}, false},
-				{[]sessionpath.Path{sessionpath.Legacy}, told.as == sessionpath.Legacy},
-				{[]sessionpath.Path{sessionpath.Native}, told.as == sessionpath.Native},
+				{[]sessionpath.Path{}, told.onlyAt == ""},
+				{[]sessionpath.Path{sessionpath.Legacy}, told.onlyAt != sessionpath.Native},
+				{[]sessionpath.Path{sessionpath.Native}, told.onlyAt != sessionpath.Legacy},
 			} {
 				asked, r.deps.LetsIn = 0, row.letsIn
 				_, _, refused := r.placed(t, sessionOccupant)
@@ -239,6 +240,57 @@ func TestASetLetsInTheSessionsOfItsPathsAlone(t *testing.T) {
 				require.Equal(t, "path_not_here", refused.Label)
 				require.Zero(t, asked, "the path of a session that is refused was asked for, which stores a first one")
 			}
+		})
+	}
+}
+
+// TestAProgramThatNamesNoPathGetsInByItsStoredPath has sessions sign in at servers that let in native alone.
+// A token that was told something is refused before its session's path is read.
+func TestAProgramThatNamesNoPathGetsInByItsStoredPath(t *testing.T) {
+	t.Parallel()
+	link := strings.Repeat("ab", 32)
+	onNative := sessionpath.Admission{Path: sessionpath.Native, Link: link, TwoSubscribes: true}
+	for name, row := range map[string]struct {
+		told    oauthwire.SessionPath
+		stored  sessionpath.Admission
+		refused *sessionpath.Refused
+		err     error
+		asked   int
+		want    string
+	}{
+		"native is stored":                      {stored: onNative, asked: 1},
+		"legacy is stored":                      {stored: sessionpath.Admission{Path: sessionpath.Legacy, Link: link}, asked: 1, want: "path_not_here"},
+		"nothing is stored":                     {asked: 1, want: "path_not_here"},
+		"the path cannot be read":               {err: errors.New("no answer"), asked: 1, want: "path_try_again"},
+		"the path cannot be told now":           {refused: &sessionpath.Refused{Code: sessionpath.RefusedTryAgain}, asked: 1, want: "path_try_again"},
+		"the token was told legacy":             {told: oauthwire.SessionPath{Path: "legacy"}, stored: onNative, want: "path_not_here"},
+		"the token was told that none is known": {told: oauthwire.SessionPath{Problem: string(sessionpath.TryAgain)}, stored: onNative, want: "path_not_here"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t)
+			r.setPhase(t, natsgrant.OperatorPhaseReleased)
+			r.session.answer.Path = row.told
+			asked := 0
+			r.deps.LetsIn = []sessionpath.Path{sessionpath.Native}
+			r.deps.Paths = func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+				t.Error("the session was judged in the way that stores a path")
+				return row.stored, row.refused, row.err
+			}
+			r.deps.StoredPath = func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+				asked++
+				return row.stored, row.refused, row.err
+			}
+			decision, _, refused := r.placed(t, sessionOccupant)
+			require.Equal(t, row.asked, asked)
+			if row.want != "" {
+				require.NotNil(t, refused)
+				require.Equal(t, row.want, refused.Label)
+				return
+			}
+			require.Nil(t, refused)
+			require.ElementsMatch(t, []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control"}, decision.Grant.Subscribe)
+			require.Equal(t, []string{">"}, decision.Grant.PublishDeny)
 		})
 	}
 }

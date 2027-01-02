@@ -95,6 +95,10 @@ func TestAPoolWithNoFreeConnectionShowsInEachFailedReadAndInTheMetrics(t *testin
 			return err
 		},
 		"a sign-in's path": func(ctx context.Context) error { _, _, err := paths.atTheHub(ctx, sessionpath.Login{}); return err },
+		"a sign-in's stored path": func(ctx context.Context) error {
+			_, _, err := paths.storedAtTheHub(ctx, sessionpath.Login{})
+			return err
+		},
 		"a sign-in's list": func(ctx context.Context) error {
 			_, _, err := paths.holdList(ctx, "ses_a", sessionlist.List{}, time.Minute)
 			return err

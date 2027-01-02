@@ -12,12 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // natsSets are the auth services of this process, one for each set of servers: today's, and the new ones where
 // config.NativeNATSURLsVariable names them. A request belongs to the set over whose connection it came.
 // Today's alone decide whether the process is ready and whether it may take over from others, since it gives
 // out every secret and answers every session: a fault of the new servers must not keep out a release of it.
+// Once the new servers are the only ones, BROKER_NATS_URLS names them and they stand in the place of today's: with no
+// second list, each server's own layout says with each request which rules hold there.
 type natsSets struct {
 	today, native atomic.Pointer[natscallout.Service]
 }
@@ -61,13 +64,33 @@ func (s *natsSets) close() {
 	closing.Wait()
 }
 
-// onNewServers is deps for the new servers: sessions get in on native alone, each server names the step native, and
-// no program but the topology Job makes a store. The writer hold is that of today's servers alone.
-func onNewServers(deps natscallout.Deps) natscallout.Deps {
-	deps.Log, deps.Metrics = deps.Log.With("hub", "native"), deps.Metrics.On("native")
+// atNativeLayout is deps for a server that names the step native: sessions get in on native alone, and no program
+// but the topology Job makes a store. The writer hold is that of today's servers alone.
+func atNativeLayout(deps natscallout.Deps) natscallout.Deps {
 	deps.Hold = nil
 	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true, true
 	return deps
+}
+
+// onNewServers is deps for the new servers beside today's, where a program that names no path signs in.
+func onNewServers(deps natscallout.Deps) natscallout.Deps {
+	deps.Log, deps.Metrics = deps.Log.With("hub", "native"), deps.Metrics.On("native")
+	deps.StoredPath = nil
+	return atNativeLayout(deps)
+}
+
+func startFirst(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps) (*natscallout.Service, error) {
+	if nats.NativeURLs != nil {
+		return natscallout.Start(ctx, calloutSettings(nats), deps)
+	}
+	return natscallout.StartDeciding(ctx, calloutSettings(nats), deps, decideByLayout)
+}
+
+func decideByLayout(ctx context.Context, deps natscallout.Deps, services []config.NATSService, req natscallout.Request) (natscallout.Decision, error) {
+	if step, err := natslayout.StepFromTags(req.ServerTags); err == nil && step == natslayout.StepNative {
+		deps = atNativeLayout(deps)
+	}
+	return natscallout.Decide(ctx, deps, services, req)
 }
 
 func calloutSettings(nats config.NATSCallout) natscallout.Settings {

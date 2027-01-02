@@ -3,8 +3,8 @@
 # must fail: TestWithoutTheSettingTheBrokerHasOneSet
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -650,6 +650,7 @@
- 		service, err := natscallout.Start(ctx, calloutSettings(cfg.NATS), deps)
+@@ -651,6 +651,7 @@
+ 		service, err := startFirst(ctx, cfg.NATS, deps)
  		fatal(err)
  		callout.today.Store(service)
 +		deps.Metrics.On("native")

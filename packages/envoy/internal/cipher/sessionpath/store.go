@@ -478,6 +478,22 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 	}
 }
 
+// AdmitStored judges a login as Admit does and writes nothing, so its Admission names no path where none is stored.
+func (s Store) AdmitStored(ctx context.Context, rules Rules, l Login) (Admission, *Refused, error) {
+	if rules.Offer == Restoring {
+		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
+	}
+	stored, _, err := s.askForThePath(ctx, l.Session)
+	if err != nil {
+		return Admission{}, nil, err
+	}
+	judged := rules.judge(l, stored.path)
+	if judged.refused != "" {
+		return Admission{}, &Refused{Code: judged.refused}, nil
+	}
+	return Admission{Path: stored.path, Link: stored.link, TwoSubscribes: judged.problem == ProgramTooOld}, nil, nil
+}
+
 func (s Store) insertPath() string {
 	return `insert into ` + s.table("session_paths") + ` as p (session, path, link, set_at, used_at, holder, programs, actor)
 		values ($1, $2, $3, clock_timestamp(), clock_timestamp(), nullif($4, ''), $5, $6)` + overARowThatCountsAsNone
