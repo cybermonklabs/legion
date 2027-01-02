@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -44,11 +45,39 @@ type SessionRun struct {
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
+
+	OwesTurn bool   `json:"owesTurn,omitempty"`
+	LastTurn string `json:"lastTurn,omitempty"`
 }
 
 func (s *SessionRun) resetCodexHome(generation uint64) {
 	s.CodexFreshGeneration = generation
 	s.CodexHomeGeneration = 0
+}
+
+func (m *Machine) noteTurn(start StreamTurnStart) bool {
+	run := &m.claim.SessionRun
+	owes, turn := run.OwesTurn, cmp.Or(start.Turn, run.LastTurn)
+	switch {
+	case start.Stopped:
+		owes = false
+	case !start.NoWork && m.agentRun():
+		owes = true
+	}
+	changed := owes != run.OwesTurn || turn != run.LastTurn
+	run.OwesTurn, run.LastTurn = owes, turn
+	return changed
+}
+
+func (m *Machine) dropTurn() bool {
+	owed := m.claim.SessionRun.OwesTurn
+	m.claim.SessionRun.OwesTurn = false
+	return owed
+}
+
+func (m *Machine) savedEndSettles(end StreamTurnEnd) bool {
+	resting := m.claim.State == StateReady || m.claim.State == StateIdle
+	return end.Saved == m.claim.SessionRun.LastTurn || resting && end.Generation == m.claim.Generation
 }
 
 func (m *Machine) sessionBegins(session string) {

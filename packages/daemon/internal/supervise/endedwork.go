@@ -25,7 +25,6 @@ type EndedWork struct {
 	Generation                 uint64                 `json:"generation"`
 	AgentRun                   bool                   `json:"agentRun,omitempty"`
 	Turn                       bool                   `json:"turn,omitempty"`
-	NotOwed                    bool                   `json:"notOwed,omitempty"`
 	TaskTurn                   bool                   `json:"taskTurn,omitempty"`
 	Background                 bool                   `json:"background,omitempty"`
 	Kinds                      []string               `json:"kinds,omitempty"`
@@ -36,24 +35,9 @@ type EndedWork struct {
 
 func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
 
-func (c Claim) cutTurn() bool {
-	return c.EndedWork.owesTurn() && c.EndedWork.AgentRun && !c.LastTurnStart.After(c.EndedWork.At)
-}
-
-func (e EndedWork) owesTurn() bool { return e.Turn && !e.NotOwed }
-
-func (m *Machine) owesOpenTurn() bool {
-	if m.turnOwed != nil {
-		return *m.turnOwed
-	}
-	return !m.claim.Step.TurnStartedAt.Before(m.claim.LastTurnStart)
-}
-
 func (e EndedWork) joined(newer EndedWork) EndedWork {
 	newer.AgentRun = newer.AgentRun && e.AgentRun
-	owed := newer.owesTurn() || e.owesTurn()
 	newer.Turn = newer.Turn || e.Turn
-	newer.NotOwed = newer.Turn && !owed
 	newer.TaskTurn = newer.TaskTurn || e.TaskTurn
 	newer.Background = newer.Background || e.Background
 	kinds := slices.Clone(e.Kinds)
@@ -144,7 +128,6 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	state := m.endState()
 	ended := EndedWork{Cause: cause, Death: death, FromOutside: fromOutside, Displaced: displaced, Died: died,
 		Generation: m.claim.Generation, Turn: state == StateWorking, AgentRun: m.agentRun()}
-	ended.NotOwed = ended.Turn && ended.AgentRun && !m.owesOpenTurn()
 	if p := m.claim.Pending; p != nil {
 		taken := m.cutTurnOf != "" && p.ID == m.cutTurnOf
 		ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())

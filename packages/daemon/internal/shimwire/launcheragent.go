@@ -61,9 +61,9 @@ const LauncherExitConversationUnknown = -4
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
 //
-// CutTurn says that the daemon saw a turn of the conversation open when the last process of the agent ended, and none
-// since. The launcher goes on with that turn when its journal does not know the conversation, as on a new disk. An older
-// launcher ignores it.
+// CutTurn says that the agent owes a turn: a turn of it asked the model, and the daemon has not heard that it ended or
+// that somebody stopped it or its work. The launcher goes on with that turn when its journal does not know the
+// conversation, as on a new disk. An older launcher ignores it.
 //
 // Effort is how much the model thinks, in the program's own words, and is empty for the program's own
 // choice. ModelGateway is where the program reaches its model, for a program that takes it from the order.
@@ -225,6 +225,12 @@ type LauncherTurnEnd struct {
 	Compaction bool                 `json:"compaction,omitempty"`
 	Unasked    bool                 `json:"unasked,omitempty"`
 	Overdue    *LauncherOverdueCall `json:"overdue,omitempty"`
+}
+
+// Settles says that the launcher owes the agent nothing more for the turn: the turn asked the model, and it completed, was
+// stopped, or failed with no new try to come.
+func (e LauncherTurnEnd) Settles() bool {
+	return !e.Unasked && !e.Compaction && e.Overdue == nil && e.NextTry.IsZero() && e.Reason != launcherwire.EndReasonInterrupted
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.

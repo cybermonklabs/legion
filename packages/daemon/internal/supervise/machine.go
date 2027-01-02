@@ -649,7 +649,6 @@ type Machine struct {
 	busyTurn              bool
 	turnsDelivery         string
 	turnStartRead         bool
-	turnOwed              *bool
 	turnEndTaken          takenTurnEnd
 	cutTurnOf             string
 	replaced              string
@@ -812,7 +811,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.askFirst, m.asked, m.askConfirmed, m.askRetired = false, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.restoredTurn, m.unansweredTurnAsks = false, 0
-	m.turnsDelivery, m.turnStartRead, m.turnOwed, m.cutTurnOf, m.replaced, m.carried = "", false, nil, "", "", sentences{}
+	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
@@ -2458,8 +2457,10 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			m.dropStale("StreamTurnStart", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
 			return false, nil
 		}
-		m.turnOwed = new(!ev.NoWork && !ev.Stopped)
 		if ev.Again && m.claim.State != StateReady {
+			if m.claim.State == StateWorking && m.noteTurn(ev) {
+				return false, m.persist(ctx)
+			}
 			return false, nil
 		}
 		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
@@ -2467,6 +2468,12 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamTurnEnd:
+		if ev.Saved != "" {
+			if m.savedEndSettles(ev) && m.dropTurn() {
+				return false, m.persist(ctx)
+			}
+			return false, nil
+		}
 		sentBy := m.turnEndGeneration(ev)
 		if m.turnEndTaken.took(sentBy, ev.Number) {
 			m.log.Info("supervise: the shim sent again a turn end this claim's machine has taken; it ends no later turn",
@@ -3654,7 +3661,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
 	spec.Generation, spec.BootToken = m.claim.Generation, token
-	spec.CutTurn = m.claim.cutTurn()
+	spec.CutTurn = m.claim.SessionRun.OwesTurn
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
 	if runtime.Of(spec.Backend) == runtime.BackendCodex {
