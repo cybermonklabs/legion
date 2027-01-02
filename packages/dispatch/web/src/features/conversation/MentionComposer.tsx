@@ -985,7 +985,7 @@ export function MentionComposer({
     replaceDraft,
     replyTo,
     seedMentions,
-    seeds: keepsReplySeeds ? replySeeds : undefined,
+    seedsRef: keepsReplySeeds ? replySeeds : undefined,
     standing,
     statement,
     stoppedAside,
