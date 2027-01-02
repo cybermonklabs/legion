@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -41,7 +42,8 @@ func servedOriginsReachTheirReaders(t *testing.T) {
 	if want := []string{"https://b.example.test", "http://c.example.test:8080"}; !slices.Equal(boot.ServedOrigins, want) {
 		t.Fatalf("ServedOrigins = %q, want %q", boot.ServedOrigins, want)
 	}
-	handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))), ServerURL: "https://a.example.test"})
+	database := storetest.Open(t)
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, SignIn: signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))), ServerURL: "https://a.example.test"})
 	for host, callback := range map[string]string{
 		"b.example.test":      "https://b.example.test/auth/callback",
 		"c.example.test:8080": "http://c.example.test:8080/auth/callback",
@@ -52,7 +54,7 @@ func servedOriginsReachTheirReaders(t *testing.T) {
 			t.Errorf("GET /auth/start at Host %s: %d, redirect_uri %q; want 302 to %s", host, status, got, callback)
 		}
 	}
-	linksAreReferences(t, boot, "https://b.example.test/issues/ABC-1", "http://c.example.test:8080/issues/ABC-1")
+	linksAreReferences(t, boot, database, "https://b.example.test/issues/ABC-1", "http://c.example.test:8080/issues/ABC-1")
 	if _, err := rebuildRefsOrigins(envGetter(map[string]string{"DISPATCH_SERVED_ORIGINS": "https://a.example.test:8443"}), "https://a.example.test"); err == nil || !strings.Contains(err.Error(), "DISPATCH_SERVED_ORIGINS") {
 		t.Errorf("rebuild-refs with a served address on the canonical origin's host name: %v, want the server's refusal", err)
 	}
@@ -67,7 +69,8 @@ func formerOriginsReachTheirReaders(t *testing.T) {
 	if want := []string{"https://old.example.test"}; !slices.Equal(boot.FormerOrigins, want) {
 		t.Fatalf("FormerOrigins = %q, want %q", boot.FormerOrigins, want)
 	}
-	handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))), ServerURL: "https://a.example.test"})
+	database := storetest.Open(t)
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, SignIn: signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))), ServerURL: "https://a.example.test"})
 	for _, host := range []string{"old.example.test", "old.example.test:8443"} {
 		if status, _ := startsAt(t, handler, host); status != http.StatusNotFound {
 			t.Errorf("GET /auth/start at Host %s: %d, want 404, a former address's", host, status)
@@ -76,18 +79,18 @@ func formerOriginsReachTheirReaders(t *testing.T) {
 	if status, got := startsAt(t, handler, "a.example.test"); status != http.StatusFound || got != "https://a.example.test/auth/callback" {
 		t.Errorf("GET /auth/start at Host a.example.test: %d, redirect_uri %q; want 302 to the canonical callback", status, got)
 	}
-	linksAreReferences(t, boot, "https://old.example.test/issues/ABC-1")
+	linksAreReferences(t, boot, database, "https://old.example.test/issues/ABC-1")
 	if _, err := rebuildRefsOrigins(envGetter(map[string]string{"DISPATCH_FORMER_ORIGINS": "http://a.example.test"}), "https://a.example.test"); err == nil || !strings.Contains(err.Error(), "DISPATCH_FORMER_ORIGINS") {
 		t.Errorf("rebuild-refs with a former address on the canonical origin's host name: %v, want the server's refusal", err)
 	}
 	refusedWith(t, map[string]string{"DISPATCH_FORMER_ORIGINS": "https://old.example.test,,https://older.example.test"}, "DISPATCH_FORMER_ORIGINS entry 2 of 3 is empty")
 }
 
-func linksAreReferences(t *testing.T, boot bootConfig, pages ...string) {
+func linksAreReferences(t *testing.T, boot bootConfig, database *store.Store, pages ...string) {
 	t.Helper()
 	const unrelated = "https://other.example.test/issues/ABC-1"
 	origins := documentDeps(boot, "https://a.example.test", docs.Deps{}).Origins
-	handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t), ServerURL: "https://a.example.test"})
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: "https://a.example.test"})
 	targets := func(page string) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/reference-targets?ref="+url.QueryEscape(page), nil), "alice"))
