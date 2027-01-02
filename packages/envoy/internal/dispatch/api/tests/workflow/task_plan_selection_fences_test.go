@@ -244,7 +244,7 @@ func TestSuppliedPlanLogHidesTheSameProjectArchitectFromAnUnauthorizedReader(t *
 		{token: "both-plan-reader", projects: []string{project, selectorPrivate, writerPrivate}, selector: architect},
 	}
 	for _, reader := range readers {
-		answer := apitest.LiveNamedToken(caller.Jkt)
+		answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
 		answer.Projects = reader.projects
 		rig.BrokerSays(reader.token, answer)
 	}
@@ -461,7 +461,7 @@ func TestDirectPlanSelectorStaysHiddenWithItsHiddenArchitect(t *testing.T) {
 		{token: "private-plan-reader", projects: []string{project, private}, selector: architect},
 	}
 	for _, reader := range readers {
-		answer := apitest.LiveNamedToken(caller.Jkt)
+		answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
 		answer.Projects = reader.projects
 		rig.BrokerSays(reader.token, answer)
 	}
