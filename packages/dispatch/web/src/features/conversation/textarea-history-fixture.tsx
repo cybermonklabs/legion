@@ -101,6 +101,20 @@ export function SharedDraft(): ReactNode {
   );
 }
 
+export function SplitDraft(): ReactNode {
+  const [card, setCard] = useState("");
+  const [margin, setMargin] = useState("");
+  const [, setDraws] = useState(0);
+  return (
+    <>
+      <Box draft="answer:ask-1" label="Card" onText={setCard} text={card} />
+      <Box draft="answer:ask-1" label="Margin" onText={setMargin} text={margin} />
+      <Button onClick={() => setDraws((draws) => draws + 1)}>Draw again</Button>
+      <Button onClick={() => setMargin("written")}>Write margin</Button>
+    </>
+  );
+}
+
 export function ClearedDraft({ shared }: { shared: boolean }): ReactNode {
   const [text, setText] = useState("");
   const [cardShown, setCardShown] = useState(true);

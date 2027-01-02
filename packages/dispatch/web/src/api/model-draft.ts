@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import { readEventStream } from "./event-stream";
 import { backgroundRead, readingAs } from "./read-purpose";
@@ -54,11 +54,11 @@ export async function followStream(
 }
 
 type Held = { readonly draft: unknown } | undefined;
-type ReadAgain = ((last: boolean) => PromiseLike<unknown>) | undefined;
+type ReadAgain = (last: boolean) => PromiseLike<unknown> | undefined;
 
 interface SharedStream {
   readonly readers: Set<(held: Held) => void>;
-  readonly callers: Set<RefObject<ReadAgain>>;
+  readonly callers: Set<ReadAgain>;
   readonly reading: AbortController;
   latest: Held;
 }
@@ -77,7 +77,7 @@ async function followRun(stream: SharedStream, path: string): Promise<void> {
   const following = AbortSignal.any([signal, over.signal]);
   const readAgain = async (last: boolean) => {
     const [first] = stream.callers;
-    await readingAs(backgroundRead(), async () => first?.current?.(last)).catch(() => undefined);
+    await readingAs(backgroundRead(), async () => first?.(last)).catch(() => undefined);
   };
   let opened = false;
   await followStream(
@@ -112,7 +112,7 @@ function readShared(
   key: string,
   path: string,
   reader: (held: Held) => void,
-  caller: RefObject<ReadAgain>
+  caller: ReadAgain
 ): () => void {
   let stream = openStreams.get(key);
   if (stream === undefined) {
@@ -149,18 +149,15 @@ export function useModelDraft<T>(
 ): T | undefined {
   const key = path === null ? null : `${run ?? ""}\u0000${path}`;
   const [held, setHeld] = useState<{ readonly key: string; readonly draft: T }>();
-  const caller = useRef(readAgain);
-  caller.current = readAgain;
+  if (key === null && held !== undefined) setHeld(undefined);
+  const call = useEffectEvent((last: boolean) => readAgain?.(last));
   useEffect(() => {
-    if (path === null || key === null) {
-      setHeld(undefined);
-      return undefined;
-    }
+    if (path === null || key === null) return undefined;
     return readShared(
       key,
       path,
       (next) => setHeld(next === undefined ? undefined : { draft: next.draft as T, key }),
-      caller
+      (last) => call(last)
     );
   }, [key, path]);
   return held !== undefined && held.key === key ? held.draft : undefined;

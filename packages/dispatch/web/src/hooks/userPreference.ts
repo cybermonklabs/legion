@@ -124,10 +124,6 @@ export function useUserPreference<T>(
   const login = whoAmI.data?.login;
   const identity: UserPreferenceIdentity =
     login !== undefined ? "resolved" : whoAmI.isPending ? "pending" : "failed";
-  const readRef = useRef(read);
-  readRef.current = read;
-  const optionsRef = useRef(options);
-  optionsRef.current = options;
   const stored = login !== undefined;
   const key = stored ? userPreferenceStorageKey(login, preference) : `${identity}:${preference}`;
   const held = useRef<Held<T>>(undefined);
@@ -139,19 +135,13 @@ export function useUserPreference<T>(
     const change = stores.get(key)?.change;
     let current = held.current;
     if (current === undefined || current.key !== key) {
-      const first = preferenceValue(
-        identity,
-        login,
-        preference,
-        readRef.current,
-        optionsRef.current
-      );
+      const first = preferenceValue(identity, login, preference, read, options);
       current = { change, key, value: first };
     } else if (change !== undefined && change !== current.change) {
       current = {
         change,
         key,
-        value: change.kind === "written" ? (change.value as T) : readRef.current(change.text),
+        value: change.kind === "written" ? (change.value as T) : read(change.text),
       };
     }
     held.current = current;
