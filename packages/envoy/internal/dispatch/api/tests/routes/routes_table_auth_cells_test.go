@@ -48,10 +48,10 @@ import (
 //     router test hold it to refuse.
 //   - callerBearer refuses the cookie with its route's code and admits the shared token.
 //   - callerLegionDaemon and callerRoleHolderDaemon refuse the cookie and each of the person's
-//     tokens with their code, since each holds person, and admit the shared token, which acts for
-//     no person, naming in its body the daemon of the path's project. They refuse the shared token
-//     naming another session with their code, on TEST-1, a key of no issue, before any handler
-//     reads the issue.
+//     tokens with their code. A row that requires proof of the issue's daemon also refuses the
+//     shared token even if its body names that daemon. Other rows admit that shared token.
+//     Both rules refuse a shared token naming another session on TEST-1, before the handler reads
+//     the issue.
 //   - callerStepWriter admits the cookie and each of the person's tokens, whose write the
 //     transaction holds to the issue's assignee once it reads the issue, which no probe reaches:
 //     the walk's TEST-1 is no issue. It admits the shared token naming the daemon of the path's
@@ -262,10 +262,15 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectRefusedWith(t, route, cookie, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				expectAdmitted(t, route, bearer)
 			case core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest:
-				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
+				refused := []authProbe{cookie, personal, personOnly, withP0, bearer}
+				if rule.ProvenIssueDaemon {
+					refused = append(refused, daemon)
+				} else {
+					expectAdmitted(t, route, daemon)
+				}
+				for _, caller := range refused {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-				expectAdmitted(t, route, daemon)
 			case core.CallerStepWriterForTest:
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, daemon} {
 					expectAdmitted(t, route, caller)

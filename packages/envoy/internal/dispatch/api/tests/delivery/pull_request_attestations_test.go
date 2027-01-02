@@ -38,7 +38,9 @@ func createAttestationIssue(t *testing.T, handler http.Handler, title string) st
 
 func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *testing.T) {
 	t.Parallel()
-	handler, db := testserver.NewTestHandlerWithStore(t)
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, db := rig.Handler, rig.Database
+	daemon := rig.DaemonOf(t, "LEG")
 	apitest.CreateTestProject(t, handler, "LEG")
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix[1:], func(t *testing.T) {
@@ -64,7 +66,7 @@ func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *test
 					if pair != "" {
 						address = "/api/v2"
 					}
-					response := apitest.NamedAttestation(t, handler, address, issue, pair, body)
+					response := rig.Serve(daemon(http.MethodPut, apitest.NamedAttestationPath(address, issue, pair), body))
 					if response.Code == http.StatusNotFound {
 						stored := rows()
 						t.Logf("older route response: %d; stored attestation count: %d", response.Code, len(stored))
@@ -139,7 +141,7 @@ func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *test
 			t.Run("earlier-record", func(t *testing.T) {
 				legacy := createAttestationIssue(t, handler, "Legacy attestation")
 				body := apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), uuid.NewString(), "pass")
-				apitest.RequireAttestationResponse(t, apitest.NamedAttestation(t, handler, prefix, legacy, "", body))
+				apitest.RequireAttestationResponse(t, rig.Serve(daemon(http.MethodPut, apitest.NamedAttestationPath(prefix, legacy, ""), body)))
 				removeAttestationRuns(t, db.Pool, legacy)
 				rows := apitest.ListedAttestations(t, handler, legacy)
 				if len(rows) != 1 || rows[0].Repo != nil || rows[0].PullRequest != nil || rows[0].Step != body["step"] {
@@ -157,10 +159,11 @@ func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *test
 
 func TestAnAttestationRefusesAnInvalidPullRequest(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, daemon := rig.Handler, rig.DaemonOf(t, "LEG")
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Invalid PR path does not write")
 	for _, pair := range []string{"%20/widgets/12", "%E2%84%AAcme/widgets/12", "acme/widgets/0", "acme/widgets/-1", "acme/widgets/1.5"} {
-		response := apitest.NamedAttestation(t, handler, "/api/v2", issue, pair, apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), uuid.NewString(), "pass"))
+		response := rig.Serve(daemon(http.MethodPut, apitest.NamedAttestationPath("/api/v2", issue, pair), apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), uuid.NewString(), "pass")))
 		if response.Code != http.StatusBadRequest {
 			t.Errorf("%s: got %d %s, want 400 STEP_INPUT", pair, response.Code, response.Body.String())
 			continue
@@ -176,14 +179,16 @@ func TestAnAttestationRefusesAnInvalidPullRequest(t *testing.T) {
 
 func TestALaterVerdictIsPublishedUnderEveryEarlierPullRequest(t *testing.T) {
 	t.Parallel()
-	handler, db := testserver.NewTestHandlerWithStore(t)
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, db := rig.Handler, rig.Database
+	daemon := rig.DaemonOf(t, "LEG")
 	apitest.CreateTestProject(t, handler, "LEG")
 	const a, b, unnamed = 12, 13, 0
 	const pass, fail, read = "pass", "fail", "read"
 	runCase := func(t *testing.T, name string, test func(attestationScenario)) {
 		t.Helper()
 		t.Run(name, func(t *testing.T) {
-			test(attestationScenario{t, handler, createAttestationIssue(t, handler, name)})
+			test(attestationScenario{t, rig, daemon, createAttestationIssue(t, handler, name)})
 		})
 	}
 	run := func(name string, test func(attestationScenario)) {
@@ -348,14 +353,15 @@ func TestALaterVerdictIsPublishedUnderEveryEarlierPullRequest(t *testing.T) {
 }
 
 type attestationScenario struct {
-	t       *testing.T
-	handler http.Handler
-	issue   string
+	t      *testing.T
+	rig    *testserver.BrokerTokenRig
+	daemon func(string, string, any) *http.Request
+	issue  string
 }
 
 func (s attestationScenario) Rows() []model.AttestationRecord {
 	s.t.Helper()
-	return apitest.ListedAttestations(s.t, s.handler, s.issue)
+	return apitest.ListedAttestations(s.t, s.rig.Handler, s.issue)
 }
 
 func (s attestationScenario) Write(number int, attempt int64, verdict string) model.AttestationRecord {
@@ -370,7 +376,7 @@ func (s attestationScenario) writeAt(number int, attempt, entry int64, verdict, 
 	step := uuid.NewString()
 	body := apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), step, verdict)
 	body["entry"], body["attempt"], body["read_head"], body["source_head"] = entry, attempt, head, head
-	apitest.RequireAttestationResponse(s.t, apitest.NamedAttestation(s.t, s.handler, "/api/v2", s.issue, pair, body))
+	apitest.RequireAttestationResponse(s.t, s.rig.Serve(s.daemon(http.MethodPut, apitest.NamedAttestationPath("/api/v2", s.issue, pair), body)))
 	return model.AttestationRecord{Step: step, Attempt: attempt, Entry: entry, Verdict: verdict, ReadHead: head, SourceHead: head}
 }
 

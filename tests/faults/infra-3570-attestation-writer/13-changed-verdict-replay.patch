@@ -1,0 +1,18 @@
+Fault: Let a version 1 replay change the verdict of the original attestation run.
+Expect: v1_positional/changed_verdict_replay rejects the successful replay and detects the replaced verdict.
+
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -91,11 +91,7 @@
+ 	}
+ 	defer tx.Rollback(r.Context())
+ 	write.Project = project
+-	put := workflowstore.PutAttestation
+-	if core.RequestAPIVersion(r) == core.ApiV1 {
+-		put = workflowstore.PutAttestationKeepingRun
+-	}
+-	written, err := put(r.Context(), tx, write, actor, time.Now())
++	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
+ 	switch {
+ 	case errors.Is(err, workflowstore.ErrAttestationInput):
+ 		core.WriteError(w, r, apicode.StepInput, err.Error())

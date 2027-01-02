@@ -32,7 +32,13 @@ type TaskSettlementFixture struct {
 // a review names a pull only at such a head (ReviewInputPull).
 func NewTaskSettlementFixture(t *testing.T, tasks ...map[string]any) TaskSettlementFixture {
 	t.Helper()
-	rig := NewTaskWorkflowRig(t)
+	return NewTaskSettlementFixtureServing(t, nil, tasks...)
+}
+
+// NewTaskSettlementFixtureServing runs the settlement fixture with a supplied HTTP router mount.
+func NewTaskSettlementFixtureServing(t *testing.T, register RegisterServer, tasks ...map[string]any) TaskSettlementFixture {
+	t.Helper()
+	rig := newTaskWorkflowRigServing(t, register)
 	rig.HoldSettlementRepository(t)
 	if len(tasks) != 0 {
 		rig.SetPlan(t, tasks...)

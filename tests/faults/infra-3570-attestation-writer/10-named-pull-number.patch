@@ -1,0 +1,14 @@
+Fault: Store the named attestation under another pull request number.
+Expect: v2_named/issue_daemon_publication requires the pull request number assigned to the signed report.
+
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -83,7 +83,7 @@
+ 			core.WriteError(w, r, apicode.StepInput, "pull_request must be a whole number from 1")
+ 			return
+ 		}
+-		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
++		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number + 1}
+ 	}
+ 	tx, project, ok := s.beginRecordWrite(w, r, key)
+ 	if !ok {

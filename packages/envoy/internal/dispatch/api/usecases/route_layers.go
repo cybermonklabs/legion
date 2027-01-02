@@ -47,7 +47,8 @@ func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 }
 
 func (s *Server) JudgeProjectScope(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
-	return requestkit.LayerJudgement{Refusal: s.projectScopeRefusal(ctx, q, caller.Project, caller.Credential, caller.ReadsProjects, step.Route, step.Path)}, nil
+	_, err := s.checkProjectScope(ctx, q, caller.Project, caller.Credential, caller.ReadsProjects, step.Route, step.Path)
+	return requestkit.LayerJudgement{Refusal: err}, nil
 }
 
 func (s *Server) JudgeControllerRule(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
