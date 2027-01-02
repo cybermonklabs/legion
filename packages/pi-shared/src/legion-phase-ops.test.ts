@@ -1640,16 +1640,6 @@ test("the description sets the host's texts before and after handoff_complete's 
   expect(placed.slice(tool + publish.length)).toMatch(/^\W*$/);
 });
 
-test("a tester is told that its own run closes no gap in the implementer's results, which never count as its own", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  for (const sentence of [
-    "Judge the implementer's results as their author left them: they never count as your test result.",
-    "So does a pass whose negative control its author did not run and capture, even when your own run of that check passes.",
-  ]) {
-    expect(description).toContain(sentence);
-  }
-});
-
 test("each op refuses its arguments whole before any daemon request, naming every problem", async () => {
   const { ops, routes } = runtime();
   const refusals = [

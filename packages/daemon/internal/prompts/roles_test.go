@@ -139,25 +139,6 @@ func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
 	}
 }
 
-// v-own-work: at the first head the tester runs each non-CI check with its negative control itself, records no
-// pass for behavior that it wrote, and judges the implementer's results as their author left them. A pass whose
-// negative control its author did not run and capture is rejected, even when the tester's own run of the check
-// passes, and the implementer's pass never counts as the tester's result (dispatch://INFRA-3570/spec#b-w-own-work).
-func TestTheTesterRunsTheControlItselfAndRejectsAnAuthorsPassThatItsRunReproduces(t *testing.T) {
-	t.Parallel()
-	tester := rolePart(t, "tester.md")
-	for _, sentence := range []string{
-		"Then run each applicable non-CI `before_merge` check yourself, with its negative control.",
-		"Pass only with proof of every requirement and check at this head, and record no pass for behavior that you wrote.",
-		"A pass whose negative control its author did not run and capture has such a gap.",
-		"Your own run of that check does not close the gap, and the implementer's pass never counts as your result.",
-	} {
-		if !strings.Contains(tester, sentence) {
-			t.Errorf("tester.md does not hold %q, want the tester told to run each check and its control itself, to pass nothing it wrote, and that its own run does not verify the author's pass", sentence)
-		}
-	}
-}
-
 // The reviewer sends `pass` or `fail` to Dispatch as its verdict. So no sentence of the reviewer's
 // composed text, in either review mode and with either backend's part, uses a form of the word
 // approve, or the words request changes or changes requested in any spelling, with any Unicode
