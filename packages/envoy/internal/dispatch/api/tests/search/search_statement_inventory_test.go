@@ -20,8 +20,6 @@ import (
 
 var embeddingsAlias = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:public\.)?embeddings\s+(?:as\s+)?([a-z_][a-z0-9_]*)`)
 
-// readsAVectorOfEmbeddings says whether a statement reads the column embedding of the table embeddings, by its name or
-// by the alias the statement gives the table.
 func readsAVectorOfEmbeddings(statement string) bool {
 	if strings.Contains(strings.ToLower(statement), "embeddings.embedding") {
 		return true
@@ -34,14 +32,42 @@ func readsAVectorOfEmbeddings(statement string) bool {
 	return false
 }
 
+func functionsReadingAVectorOfEmbeddings(statements []string, definitions map[string][]string) (map[string]bool, []string) {
+	lowered := make([]string, len(statements))
+	for i, statement := range statements {
+		lowered[i] = strings.ToLower(statement)
+	}
+	called, read := map[string]bool{}, []string{}
+	for name, bodies := range definitions {
+		call := regexp.MustCompile(`\b` + regexp.QuoteMeta(strings.ToLower(name)) + `\s*\(`)
+		for _, statement := range lowered {
+			if !strings.Contains(statement, strings.ToLower(name)) || !call.MatchString(statement) {
+				continue
+			}
+			called[name] = true
+			for _, body := range bodies {
+				if readsAVectorOfEmbeddings(body) {
+					read = append(read, name)
+					break
+				}
+			}
+			break
+		}
+	}
+	return called, read
+}
+
 // TestNoSearchStatementReadsAVectorOfEmbeddings: no statement of a search reads a vector of the table embeddings. Every
 // vector a search compares comes from meaning_vectors. The inventory is each page statement of each set of kinds, each
 // index missing and each keyword reader; the statements of the related-item check, of its leg to other projects and of
 // the nearest asks; and each statement a server sends for searches of the present, with the arms of issues and asks
 // and with every arm, with a filter, in one project, at a past time, and for the related-item check. The writes that
-// build the test's world before those searches copy vectors and are not searches. The controls: the check finds the
-// older arm of issues, which read embeddings, and a statement that reads a vector of embeddings and that the test sends
-// through the server's own traced pool; it finds no read in a statement that compares copies in meaning_vectors.
+// build the test's world before those searches copy vectors and are not searches. Each function that such a statement
+// calls is checked by its definition in the database, since a trace holds the call and not the function's body. The
+// controls: the check finds the older arm of issues, which read embeddings, a function whose definition reads it, and a
+// statement that reads a vector of embeddings and that the test sends through the server's own traced pool; it finds
+// no read in a statement that compares copies in meaning_vectors; and the searches at a past time call
+// search_texts_copied.
 func TestNoSearchStatementReadsAVectorOfEmbeddings(t *testing.T) {
 	t.Parallel()
 	const olderIssueArm = `select e.id as issue_key, e.embedding <=> $9::vector as distance
@@ -55,6 +81,10 @@ func TestNoSearchStatementReadsAVectorOfEmbeddings(t *testing.T) {
 	}
 	if readsAVectorOfEmbeddings(copies) {
 		t.Fatal("control: the check finds a read of a vector of embeddings where a statement compares copies in meaning_vectors")
+	}
+	if called, read := functionsReadingAVectorOfEmbeddings([]string{"select * from public.planted_read($1)"},
+		map[string][]string{"planted_read": {olderIssueArm}, "planted_copies": {olderIssueArm}, "planted": {copies}}); !called["planted_read"] || called["planted_copies"] || called["planted"] || len(read) != 1 {
+		t.Fatalf("control: the check of called functions found calls %v and readers %v, want planted_read alone", called, read)
 	}
 
 	var inventory []string
@@ -127,6 +157,37 @@ func TestNoSearchStatementReadsAVectorOfEmbeddings(t *testing.T) {
 	}
 	if sent == 0 {
 		t.Fatal("the trace holds no statement of a search, so the test shows nothing")
+	}
+	var searched []string
+	for _, event := range trace.Recorded()[start:] {
+		if !event.Ended {
+			searched = append(searched, event.Sql)
+		}
+	}
+	definitions := map[string][]string{}
+	rows, err := w.database.Pool.Query(t.Context(), `select p.proname, pg_get_functiondef(p.oid)
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.prokind = 'f'`)
+	if err != nil {
+		t.Fatalf("read the definitions of the functions: %v", err)
+	}
+	for rows.Next() {
+		var name, definition string
+		if err := rows.Scan(&name, &definition); err != nil {
+			rows.Close()
+			t.Fatalf("read the definition of a function: %v", err)
+		}
+		definitions[name] = append(definitions[name], definition)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the definitions of the functions: %v", err)
+	}
+	called, read := functionsReadingAVectorOfEmbeddings(searched, definitions)
+	for _, name := range read {
+		t.Errorf("a search called the function %s, whose definition reads a vector of embeddings", name)
+	}
+	if !called["search_texts_copied"] {
+		t.Error("control: no search called search_texts_copied, so the check of the functions that searches call shows nothing")
 	}
 
 	const planted = "select e.embedding <=> $1::vector from embeddings e limit 0"
