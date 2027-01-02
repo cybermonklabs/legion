@@ -13,6 +13,12 @@ Each control writes its own Dispatch and GitHub fixture responses and checks tha
 
 ## Admit a signed build
 
+The first input to a live run is an Envoy session subscribed to the smoke continuous integration (CI) feed before admission.
+Subscribe that session to `github.sjawhar.legion-smoke.ci.>` and to `github.sjawhar.legion-smoke.pr.N.>` for each known fixture pull request.
+Keep the subscriptions active through the run, then remove them.
+After Envoy confirms the subscriptions, set `LEGION_E2E_GITHUB_EVENTS_SUBSCRIBED_AT` to the current UTC timestamp from `date -u +%Y-%m-%dT%H:%M:%S.%3NZ`.
+Wait for a new smoke CI copy to arrive on the feed before starting the rig.
+
 Choose `SUBJECT_COMMIT` from merged `main` after confirming that each applicable merge commit is its ancestor.
 Keep the merge commit IDs and ancestry results with the run admission.
 Use a clean checkout of that commit and the kit described in [real-agent proof kit](role-proof-kit.md).
@@ -27,8 +33,12 @@ Use the same pinned builds and credentials for the controls and treatment.
 
 The live role drivers take the authorized Envoy GitHub feed as an input through `LEGION_E2E_GITHUB_EVENTS_NATS_URL`.
 Set `LEGION_E2E_GITHUB_EVENTS_NATS_CREDS_FILE` when that read connection uses a NATS credentials file.
+Before starting services, the rig reads the latest CI copy reference for the repository in `ENVOY_NOTIFICATIONS` and its body in `ENVOY_CI_COPIES`.
+Both records must have been stored after the subscription timestamp.
+`envoy-ci-admission.json` records `state: ready` with their sequences, timestamps, and delivery ID.
+If the check fails, the rig records `state: refused` with the setup error and exits.
 For the smoke repository, the listener publishes `notifications.github.sjawhar.legion-smoke.pr.N` and its descendants, including `notifications.github.sjawhar.legion-smoke.pr.N.checks`.
-It also publishes the repository's `notifications.github.sjawhar.legion-smoke.ci.>` copies.
+The active Envoy subscription gives the listener the interest it needs to publish `notifications.github.sjawhar.legion-smoke.ci.>` copies.
 The relay subscribes before issue admission because the pull request numbers are assigned during the run.
 It filters the pull family to the fixture's own branch prefix and reads a pull once for each accepted lifecycle change.
 It reads check runs once for an accepted settlement of that pull's current head.
@@ -36,7 +46,6 @@ It takes workflow and check-suite bodies from the Envoy CI copies and resolves a
 The scratch listener receives those bodies on its existing webhook route.
 `relay.jsonl` records the subscription and forwarded deliveries.
 An idle feed triggers zero GitHub reads from the relay.
-Both live role drivers require this feed before admitting an issue.
 
 ## Capture the single-node cases
 

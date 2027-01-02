@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { appendFile, readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import { jetstreamManager } from "@nats-io/jetstream";
+import { type JetStreamManager, jetstreamManager } from "@nats-io/jetstream";
 import { connect, credsAuthenticator } from "@nats-io/transport-node";
 
 type Pull = {
@@ -63,16 +63,35 @@ const { values: v } = parseArgs({
     "probe-sha": { type: "string" },
     "envoy-events": { type: "boolean" },
     "envoy-events-stdin": { type: "boolean" },
+    "envoy-ci-preflight": { type: "boolean" },
     "failure-file": { type: "string" },
   },
 });
 const repo = v.repo ?? "";
+const topicRepo = repo.toLowerCase().replaceAll(".", "_").replace("/", ".");
+const prSubject = `notifications.github.${topicRepo}.pr.`;
+const ciSubject = `notifications.github.${topicRepo}.ci.`;
+const copiesSubject = `envoy.ci.copies.${topicRepo}.`;
+const copiesStream = "ENVOY_CI_COPIES";
+if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
+  throw new Error("--repo must name OWNER/REPO");
+if (v["envoy-ci-preflight"]) {
+  try {
+    const evidence = await checkEnvoyCIAdmission();
+    console.log(JSON.stringify({ state: "ready", ...evidence }));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.log(JSON.stringify({ state: "refused", repository: repo, reason }));
+    console.error(reason);
+    process.exit(1);
+  }
+  process.exit(0);
+}
 const prefix = v.prefix ?? "";
 const probePull = v["probe-pull"] ?? "";
 const probeSha = v["probe-sha"] ?? "";
 const eventMode = v["envoy-events"] || v["envoy-events-stdin"];
 if (
-  !/^[^/\s]+\/[^/\s]+$/.test(repo) ||
   !prefix.startsWith("legion/") ||
   !v.listener ||
   !v["secret-file"] ||
@@ -324,10 +343,6 @@ async function checks(repository: Record<string, unknown>, pull: Pull) {
   );
 }
 
-const topicRepo = repo.toLowerCase().replaceAll(".", "_").replace("/", ".");
-const prSubject = `notifications.github.${topicRepo}.pr.`;
-const ciSubject = `notifications.github.${topicRepo}.ci.`;
-const copiesSubject = `envoy.ci.copies.${topicRepo}.`;
 const shaPattern = /^[0-9a-f]{40}$/;
 const ciActions: Readonly<Record<CIEvent, readonly string[]>> = {
   check_run: ["created", "completed"],
@@ -489,6 +504,95 @@ function eventReceiver(readCopy?: ReadCopy) {
   };
 }
 
+async function connectEnvoy() {
+  const servers = process.env.LEGION_E2E_GITHUB_EVENTS_NATS_URL;
+  if (!servers || !/^(?:nats|tls|ws|wss):\/\/[^\s@,]+$/.test(servers))
+    throw new Error("LEGION_E2E_GITHUB_EVENTS_NATS_URL must name the authorized Envoy hub");
+  const file = process.env.LEGION_E2E_GITHUB_EVENTS_NATS_CREDS_FILE;
+  return connect({
+    servers,
+    reconnect: false,
+    name: "single-node GitHub event relay",
+    ...(file ? { authenticator: credsAuthenticator(await readFile(file)) } : {}),
+  });
+}
+
+async function readEnvoyCopy(
+  js: JetStreamManager,
+  frame: EnvoyEvent,
+  body: CICopyBody,
+  kind: string
+) {
+  if (
+    frame.source !== "envoy" ||
+    body.raw_stream !== copiesStream ||
+    !Number.isSafeInteger(body.raw_sequence) ||
+    !body.raw_sequence ||
+    body.raw_sequence < 1
+  )
+    throw new Error(`the Envoy ${kind} reference has no valid copy stream location`);
+  const raw = await js.streams.getMessage(copiesStream, { seq: body.raw_sequence });
+  const copy = raw?.json<EnvoyEvent>();
+  if (
+    raw?.subject !== `${copiesSubject}${kind}` ||
+    copy?.source !== "github" ||
+    copy?.topic !== raw.subject ||
+    copy.source_event_id !== frame.source_event_id
+  )
+    throw new Error(`the Envoy ${kind} reference did not resolve to its own CI copy`);
+  return { raw, body: JSON.parse(copy.payload) as CICopyBody };
+}
+
+async function checkEnvoyCIAdmission() {
+  const subscribedAt = process.env.LEGION_E2E_GITHUB_EVENTS_SUBSCRIBED_AT ?? "";
+  const since = Date.parse(subscribedAt);
+  if (
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(subscribedAt) ||
+    !Number.isFinite(since) ||
+    since > Date.now()
+  )
+    throw new Error(
+      "LEGION_E2E_GITHUB_EVENTS_SUBSCRIBED_AT must be the UTC time of confirmed Envoy subscription"
+    );
+  const nc = await connectEnvoy();
+  try {
+    const js = await jetstreamManager(nc, { checkAPI: false });
+    const notification = await js.streams.getMessage("ENVOY_NOTIFICATIONS", {
+      last_by_subj: `${ciSubject}*.*`,
+    });
+    const absent = `no retained Envoy CI copy for ${repo} after ${subscribedAt}`;
+    if (!notification || !(notification.time.getTime() > since)) throw new Error(absent);
+    const frame = notification.json<EnvoyEvent>();
+    const reference = JSON.parse(frame.payload) as CICopyBody;
+    if (
+      frame.topic !== notification.subject ||
+      !frame.topic.startsWith(ciSubject) ||
+      reference.repository?.full_name !== repo
+    )
+      throw new Error(`the retained Envoy CI reference does not name ${repo}`);
+    const { raw, body } = await readEnvoyCopy(
+      js,
+      frame,
+      reference,
+      frame.topic.slice(ciSubject.length)
+    );
+    if (!(raw.time.getTime() > since)) throw new Error(absent);
+    if (body.body_omitted) throw new Error(`the latest Envoy CI copy for ${repo} has no body`);
+    return {
+      repository: repo,
+      subscribed_at: subscribedAt,
+      topic: notification.subject,
+      notification_sequence: notification.seq,
+      notification_stored_at: notification.timestamp,
+      raw_sequence: raw.seq,
+      raw_stored_at: raw.timestamp,
+      source_event_id: frame.source_event_id,
+    };
+  } finally {
+    await nc.close();
+  }
+}
+
 async function runEnvoyEvents() {
   const announce = () => note({ started: { repo, prefix, mode: "envoy" } });
   if (v["envoy-events-stdin"]) {
@@ -498,35 +602,10 @@ async function runEnvoyEvents() {
       await apply(JSON.parse(line) as EnvoyEvent);
     return;
   }
-  const servers = process.env.LEGION_E2E_GITHUB_EVENTS_NATS_URL;
-  if (!servers || !/^(?:nats|tls|ws|wss):\/\/[^\s@,]+$/.test(servers))
-    throw new Error("LEGION_E2E_GITHUB_EVENTS_NATS_URL must name the authorized Envoy hub");
-  const file = process.env.LEGION_E2E_GITHUB_EVENTS_NATS_CREDS_FILE;
-  const nc = await connect({
-    servers,
-    reconnect: false,
-    name: "single-node GitHub event relay",
-    ...(file ? { authenticator: credsAuthenticator(await readFile(file)) } : {}),
-  });
+  const nc = await connectEnvoy();
   const apply = eventReceiver(async ({ frame, body, event, action }) => {
-    const stream = "ENVOY_CI_COPIES";
-    if (
-      frame.source !== "envoy" ||
-      body.raw_stream !== stream ||
-      !body.raw_sequence ||
-      !Number.isSafeInteger(body.raw_sequence)
-    )
-      throw new Error(`the Envoy ${event}.${action} reference has no valid copy stream location`);
-    const js = await jetstreamManager(nc);
-    const raw = await js.streams.getMessage(stream, { seq: body.raw_sequence });
-    const copy = raw?.json<EnvoyEvent>();
-    if (
-      raw?.subject !== `${copiesSubject}${event}.${action}` ||
-      copy?.topic !== raw.subject ||
-      copy.source_event_id !== frame.source_event_id
-    )
-      throw new Error(`the Envoy ${event}.${action} reference did not resolve to its own CI copy`);
-    return JSON.parse(copy.payload) as CICopyBody;
+    const js = await jetstreamManager(nc, { checkAPI: false });
+    return (await readEnvoyCopy(js, frame, body, `${event}.${action}`)).body;
   });
   const { promise: failed, reject } = Promise.withResolvers<never>();
   let applying = Promise.resolve();

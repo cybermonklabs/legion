@@ -67,6 +67,8 @@ case "$scenario:$proof_preflight" in
   v-own-work: | v-forward-judge:)
     [ -n "${LEGION_E2E_GITHUB_EVENTS_NATS_URL:-}" ] ||
       { echo 'these role trials need LEGION_E2E_GITHUB_EVENTS_NATS_URL for Envoy GitHub events' >&2; exit 2; }
+    [ -n "${LEGION_E2E_GITHUB_EVENTS_SUBSCRIBED_AT:-}" ] ||
+      { echo 'these role trials need LEGION_E2E_GITHUB_EVENTS_SUBSCRIBED_AT from the confirmed Envoy subscription' >&2; exit 2; }
     relay_mode=(--envoy-events)
     ;;
   *) relay_mode=() ;;
@@ -1296,9 +1298,26 @@ run_relay_control() {
   note "settlement and CI intake agree on $repo#$probe_pull at $probe_sha"
 }
 
+prepare_driver_bun() {
+  bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
+  # pinned_bun prints an absolute path. Spelling its leading / out lets the source scan of
+  # scripts/e2e/lib/start-settings.test.ts see that "$bun_bin" cannot name `source`.
+  bun_bin=/${bun_bin#/}
+  if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" ]; then
+    (cd "$root" && exec "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
+      fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
+  fi
+}
+
 
 
 begin prerequisites
+check_repository
+if [ "${#relay_mode[@]}" -gt 0 ]; then
+  prepare_driver_bun
+  "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --envoy-ci-preflight --repo "$repo" >"$evidence/envoy-ci-admission.json" ||
+    fail "the Envoy GitHub feed is not ready for $repo (above)"
+fi
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
 case "$scenario:$model_route" in
   relay-control:*) model_route='' ;;
@@ -1312,7 +1331,6 @@ fi
 agent_key_file=${LEGION_E2E_ANTHROPIC_KEY_FILE:-}
 [ "$model_route" != key-file ] || [ -r "$agent_key_file" ] ||
   fail "LEGION_E2E_MODEL_ROUTE=key-file needs LEGION_E2E_ANTHROPIC_KEY_FILE, a readable file holding the model endpoint's key"
-check_repository
 proof_base=${SINGLE_NODE_FIXTURE_BASE:-}
 if [ -n "$proof_base" ]; then
   [[ $scenario = v-forward-judge || $scenario = v-own-work ]] ||
@@ -1396,14 +1414,7 @@ if [ "$model_route" = key-file ]; then
   fi
 fi
 write_role_apps
-bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
-# pinned_bun prints an absolute path. Spelling its leading / out lets the source scan of
-# scripts/e2e/lib/start-settings.test.ts see that "$bun_bin" cannot name `source`.
-bun_bin=/${bun_bin#/}
-if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" ]; then
-  (cd "$root" && exec "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
-    fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
-fi
+if [ "${#relay_mode[@]}" -eq 0 ]; then prepare_driver_bun; fi
 if [ "$scenario" != relay-control ]; then
   read_app_logins
   realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
