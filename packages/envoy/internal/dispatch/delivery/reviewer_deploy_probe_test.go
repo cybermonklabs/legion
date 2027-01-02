@@ -173,3 +173,36 @@ func TestReviewerAFirstResultDuringTheSpreadDoesNotCostTheIssueItsDeploy(t *test
 		})
 	}
 }
+
+func TestReviewerAHeardMergeWithNoStoredTimeDoesNotSilenceTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, undated := range []bool{false, true} {
+		name := "the heard merge has its time"
+		if undated {
+			name = "the heard merge has no stored time"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedLiveCheck(t, ctx, pool, 1, "renderer")
+			seedVerification(t, ctx, pool, issue, checkText(waitsForRenderer))
+			seedMerge(t, ctx, pool, "acme/widgets", 1, mergedAt(1), nil)
+			seedMerge(t, ctx, pool, "acme/widgets", 2, mergedAt(2), &issue)
+			if undated {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set merged_at = null where number = 1`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := fanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
+				t.Fatalf("with its result, %s heard the deploy %d times, want 1", issue, got)
+			}
+			if _, err := pool.Exec(ctx, `insert into check_result_retractions (result_id, reason, actor)
+				select id, 'the deploy does not hold the merge', actor from check_results where issue_key = $1`, issue); err != nil {
+				t.Fatal(err)
+			}
+			if got := fanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
+				t.Errorf("%s heard the first deploy that holds its newest merge %d times, want 1", issue, got)
+			}
+		})
+	}
+}
