@@ -1677,6 +1677,66 @@ def test_what_the_host_hands_to_a_stage_is_in_its_hands(
     assert ("table.txt" in record["unreached"]) != HANDED[call]
 
 
+@pytest.mark.parametrize(
+    "made", ["type('Kind', (), {})", "type('Kind', (), {})()", "types.ModuleType('kind')"]
+)
+def test_what_the_stage_throws_away_is_gone(
+    made: str, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Else a large table that such a class has would stay in memory until the stage is over."""
+    first = load(f"""
+        import gc, types, weakref
+        def looks(one): pass
+        def use():
+            one = {made}
+            kept = weakref.ref(one if isinstance(one, (type, types.ModuleType)) else type(one))
+            looks(one)
+            del one
+            gc.collect()
+            left.append(kept())
+        left = []
+        """)
+    stage(first.use)
+    assert first.left == [None]
+
+
+@pytest.mark.parametrize("made", ["Row", "Row()"])
+@pytest.mark.usefixtures("more_modules")
+def test_what_is_gone_by_the_end_still_says_who_made_it(
+    made: str,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    library: Callable[[str], types.ModuleType],
+) -> None:
+    """The module has no name for it, and a library gives it away."""
+    library("one")
+    pathlib.Path("gives.py").write_text(f"""
+import one
+text = open("table.txt").read() + "and more"
+def make():
+    class Row:
+        has = text
+    return {made}
+one.kept.append(make())
+""")
+    first = load("""
+        import gc
+        import one
+        def imports(): import gives
+        def looks(one): return None
+        def use():
+            looks(one.kept.pop())
+            gc.collect()
+        def uses_nothing(): looks(1)
+        """)
+    stage(first.imports)
+    nothing, record = stage(first.uses_nothing), stage(first.use)
+    del sys.modules["gives"]
+    assert nothing["unreached"] == {"table.txt": ["gives"]}
+    assert "table.txt" in record["files"]
+    assert record["unreached"] == {}
+
+
 @pytest.mark.parametrize("who", ["an earlier stage", "the stage"])
 @pytest.mark.usefixtures("more_modules")
 def test_a_seed_that_an_import_set_is_said(

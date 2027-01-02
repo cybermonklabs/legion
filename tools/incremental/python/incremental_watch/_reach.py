@@ -319,14 +319,19 @@ class Reach:
                 more = sum(bool(code.co_flags & flag) for flag in flags)
                 names = code.co_varnames[: len(given) + more]
                 self._hand([frame.f_locals.get(name) for name in names])
+            # To keep one that the stage makes and throws away would keep all that it has.
+            stays = [_stays(one) for one in kinds]
+            self._hand([one for one, is_there in zip(kinds, stays, strict=True) if not is_there])
+            kinds = [one for one, is_there in zip(kinds, stays, strict=True) if is_there]
             values = [*kinds, *(values[len(given) :] if is_strange else ())]
             self._own.append(_Own(space, values, read, is_strange or read.is_all))
         if read.targets:
             heard.hears_lines(code)
 
     def _hand(self, values: list[Any]) -> None:
-        """The host or a library gives it these, and with them all that is in them."""
-        if self._handed is None:
+        """It gets these, and with them all that is in them: from the host or a library, or they
+        can be gone before it is over."""
+        if self._handed is None or not values:
             return
         things = _Handed(self._of_project.__contains__)
         things.others = []
@@ -649,6 +654,8 @@ class Reach:
 
 
 _qualified: Callable[[type], str] = type.__dict__["__qualname__"].__get__
+_flags: Callable[[type], int] = type.__dict__["__flags__"].__get__
+_IS_MADE_BY_CODE = 1 << 9  # Py_TPFLAGS_HEAPTYPE: the others are there as long as Python is
 
 
 def _name_of(space: Space) -> str:
@@ -675,6 +682,18 @@ def _makers(things: Things) -> set[str | None]:
     for value in things.others or ():
         found |= {_home_of(value), str(module_of(type(value)))}
     return found
+
+
+def _stays(one: Any) -> bool:
+    """Whether this class or module is where it says that it is from, and so there without us."""
+    if _is_module(one):
+        return sys.modules.get(_name_of(names_in(one))) is one
+    if not _flags(one) & _IS_MADE_BY_CODE:
+        return True
+    found: Any = sys.modules.get(str(module_of(one)))
+    for name in _qualified(one).split("."):
+        found = None if found is None else _attribute(found, name)
+    return found is one
 
 
 def _is_module(value: Any) -> bool:
