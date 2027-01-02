@@ -1,8 +1,7 @@
 import { Kbd } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
+import { keyTokens } from "../../hooks/keymap";
 import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { keyTokens } from "./keymap";
 
 export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
   const first = keys[0];
